@@ -6,6 +6,7 @@ import { describe, it, expect } from "vitest";
 import {
   applyExclusiveNamespaces,
   cleanTaskRules,
+  doneTagSet,
   formatTicket,
   parseTaskRules,
   surfaceFor,
@@ -16,6 +17,20 @@ import {
   ticketTag,
   ticketTagOf,
 } from "../src/nodes/task-rules.js";
+
+describe("doneTagSet", () => {
+  it("adds each bare done tag under every namespace", () => {
+    expect([...doneTagSet(["done", "shipped"], ["stage"])].sort()).toEqual([
+      "done", "shipped", "stage:done", "stage:shipped",
+    ]);
+  });
+  it("leaves an already namespaced done tag alone", () => {
+    expect([...doneTagSet(["stage:done"], ["stage"])]).toEqual(["stage:done"]);
+  });
+  it("is just the done tags when no namespace applies", () => {
+    expect([...doneTagSet(["done"], [])]).toEqual(["done"]);
+  });
+});
 
 describe("tagNamespace", () => {
   it("reads the part before the colon, ignoring # and case", () => {

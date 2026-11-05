@@ -10,8 +10,10 @@
  */
 import { getDb } from "../db/client.js";
 import { canReadNode } from "../governance/access-guard.js";
+import { nestDoneTagSet } from "../nests/service.js";
 import { taskFieldsOf } from "./task-fields.js";
 import { openBlockerCounts } from "./relations.js";
+import { bareTag } from "./task-rules.js";
 
 export interface AssignedItem {
   nest_id: string;
@@ -43,6 +45,7 @@ export async function listAssignedTo(
     [...nestIds, `%${me}%`],
   )) as Array<{ nest_id: string; node_id: string; frontmatter_json: string }>;
 
+  const doneByNest = new Map<string, Set<string>>();
   const candidates: AssignedItem[] = [];
   for (const r of rows) {
     let fm: any;
@@ -54,6 +57,11 @@ export async function listAssignedTo(
     const f = taskFieldsOf(fm?.metadata);
     // The API lowercases on write; a file sync or import may not.
     if (f.assignee?.toLowerCase() !== me || f.completed_at) continue;
+    // Imports and file syncs land in a done column without the stamp.
+    const done = doneByNest.get(r.nest_id) ?? (await nestDoneTagSet(r.nest_id));
+    doneByNest.set(r.nest_id, done);
+    const tags: unknown[] = Array.isArray(fm?.tags) ? fm.tags : [];
+    if (tags.some((t) => done.has(bareTag(t)))) continue;
     candidates.push({
       nest_id: r.nest_id,
       nest_name: nestName.get(r.nest_id) ?? r.nest_id,

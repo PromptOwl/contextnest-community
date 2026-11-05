@@ -114,6 +114,17 @@ export function tagNamespace(tag: unknown): string | null {
   return i > 0 && i < bare.length - 1 ? bare.slice(0, i) : null;
 }
 
+/** Every tag that means "done". A done column stores its bare key ("done"),
+ *  but on a board grouped by a namespace the tag itself is `stage:done`. */
+export function doneTagSet(doneTags: string[], namespaces: string[]): Set<string> {
+  const out = new Set(doneTags);
+  for (const t of doneTags) {
+    if (tagNamespace(t)) continue;
+    for (const ns of namespaces) out.add(`${ns}:${t}`);
+  }
+  return out;
+}
+
 /** Read stored settings. Anything malformed reads as "off" rather than
  *  throwing, so a hand-edited row can't take task writes down. */
 export function parseTaskRules(raw: string | null | undefined): TaskRules {

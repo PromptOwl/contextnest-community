@@ -95,7 +95,7 @@ import {
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
-import { nestDoneTags, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
+import { nestDoneTagSet, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
 import {
   applyExclusiveNamespaces,
   bareTag,
@@ -2219,7 +2219,7 @@ async function createNodeOnce(
       await applyTaskRulesOnCreate(nestId, tags, await nestTaskRules(nestId));
     }
     if (input.type === TASK_NODE_TYPE) {
-      const done = new Set(await nestDoneTags(nestId));
+      const done = await nestDoneTagSet(nestId);
       if (tags.some((t) => done.has(String(t).toLowerCase().replace(/^#/, "")))) {
         metadata.completed_at = new Date().toISOString();
       }
@@ -3138,7 +3138,7 @@ export async function updateNode(
         if (before.size !== after.length || after.some((t) => !before.has(t))) {
           const movedAt = new Date().toISOString();
           // Entering a "done" column completes the task; leaving one reopens it.
-          const done = new Set(await nestDoneTags(nestId));
+          const done = await nestDoneTagSet(nestId);
           const wasDone = [...before].some((t) => done.has(t));
           const isDone = after.some((t) => done.has(t));
           const stamps: Record<string, unknown> = { moved_at: movedAt };
