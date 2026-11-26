@@ -119,13 +119,16 @@ describe("skipReason", () => {
     ["src/__generated__/schema.ts", /generated/],
     ["adr.png", /asset/],
     ["public/app.min.js", /asset/],
-    ["notes.txt", /not source/],
     [".env", /not source/],
     ["id_rsa.pem", /not source/],
+    ["data.csv", /not source/],
+    ["LICENSE.md", /license/],
+    ["CHANGELOG.md", /changelog/],
+    ["requirements-dev.txt", /package list/],
   ])("leaves out %s", (path, reason) => {
     expect(skipReason(path)).toMatch(reason);
   });
-  it.each(["src/index.ts", "main.go", "README.md", "docs/ARCHITECTURE.md", "adr-001.md"])("keeps %s", (path) => {
+  it.each(["src/index.ts", "main.go", "README.md", "docs/ARCHITECTURE.md", "adr-001.md", "notes.txt", "road-cars.txt", "docs/guide.md", "docs/setup.rst", "pages/intro.mdx", "manual.adoc"])("keeps %s", (path) => {
     expect(skipReason(path)).toBeNull();
   });
 });
@@ -570,7 +573,7 @@ describe("the GitHub source", () => {
     });
 
     it("reads a tree answer that is larger than a page, and walks the folders of one past 8 MB", async () => {
-      const pad = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `docs/${"p".repeat(200)}${i}.txt`, type: "blob", sha: "a".repeat(40), size: 1 }));
+      const pad = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `docs/${"p".repeat(200)}${i}.dat`, type: "blob", sha: "a".repeat(40), size: 1 }));
       const ok = { path: "src/ok.ts", type: "blob", sha: shaOf("src/ok.ts"), size: 10 };
       const mid = fakeRepo({ "src/ok.ts": "export {};" }, { tree: [...pad(12_000), ok] }); // about 3.4 MB
       expect((await read(mid)).sections.some((s) => s.locator.endsWith(":src/ok.ts"))).toBe(true);

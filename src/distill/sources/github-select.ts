@@ -21,6 +21,10 @@ const ASSET_EXT = /\.(css|scss|less|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|ma
 const GENERATED = /(^|\/)(generated|__generated__|\.pb\.|_pb2\.)/;
 const CODE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|php|cs|swift|scala|ex|exs|c|h|cpp|cc|hpp)$/i;
 const KEEP_DOCS = /(^|\/)(README|ARCHITECTURE|CONTRIBUTING|ADR|adr-)/i;
+/** Written text: a repository of notes or docs has little code. */
+const DOC_EXT = /\.(md|mdx|txt|rst|adoc)$/i;
+/** Text files that are not about the repository. Manifests are read on their own. */
+const NOT_DOCS = /(^|\/)(LICEN[CS]E|COPYING|NOTICE|CHANGELOG|CHANGES|HISTORY|requirements[\w.-]*|constraints|CMakeLists|robots)\.[a-z]+$/i;
 
 /** Why a path is left out, or null when it is eligible. */
 export function skipReason(p: string): string | null {
@@ -31,7 +35,8 @@ export function skipReason(p: string): string | null {
   // Before the kept docs, which match by the start of a name: "adr.png" is an asset.
   if (ASSET_EXT.test(p)) return "asset";
   if (KEEP_DOCS.test(p)) return null;
-  if (!CODE_EXT.test(p)) return "not source code or a kept doc";
+  if (NOT_DOCS.test(p)) return "license, changelog or package list";
+  if (!CODE_EXT.test(p) && !DOC_EXT.test(p)) return "not source code or a document";
   return null;
 }
 

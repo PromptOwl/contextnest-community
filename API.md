@@ -323,7 +323,7 @@ The API of the Distill page (`/distill`). `POST /onboarding/distill` and the MCP
 ### POST `/distill/jobs`
 Body `{ nest_id, source }`. `source` is `{ kind: "github", repo, ref? }` or `{ kind: "site", url }`. `repo` is `owner/repo`, `github.com/owner/repo`, a full GitHub URL or `git@github.com:owner/repo.git`; `ref` is a branch, a tag or a commit. The answers and the limits are those of `POST /onboarding/distill`.
 
-A GitHub read takes the description, the README, the file tree (400 paths), a scan of the repository and at most 30 files, all at one commit, in at most 10 model chunks. Secrets and email addresses are removed from the source text before a model call, and from titles, tags and bodies before the write.
+A GitHub read takes the description, the README, the file tree (400 paths), a scan of the repository and at most 30 source code and document files (`.md`, `.mdx`, `.txt`, `.rst`, `.adoc`), all at one commit, in at most 10 model chunks. Secrets and email addresses are removed from the source text before a model call, and from titles, tags and bodies before the write.
 
 A refusal can carry a `code`:
 
