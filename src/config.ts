@@ -12,6 +12,9 @@ import { z } from "zod";
 // vitest, where each test sets DATA_ROOT/PROMPTOWL_KEY before
 // vi.resetModules() re-imports this file; overriding would clobber
 // that test setup and the suite would all read the dev .env values.
+// E2E_SERVER is the same exception for the e2e launcher
+// (tests/e2e-server/start.mjs): a checkout .env would replace its DATA_ROOT
+// and PORT, and the test server would write to the dev database.
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const envCandidates = [
@@ -19,7 +22,7 @@ const envCandidates = [
   join(__dirname, "..", ".env"),
 ];
 const envFileLoaded = envCandidates.find((p) => existsSync(p)) || null;
-const isTestRun = !!process.env.VITEST;
+const isTestRun = !!process.env.VITEST || !!process.env.E2E_SERVER;
 if (envFileLoaded && !isTestRun) {
   dotenv.config({ path: envFileLoaded, override: true });
 }
@@ -801,6 +804,26 @@ export const config = {
    */
   get DISTILL_ENABLED(): boolean {
     return process.env.DISTILL_ENABLED !== "false";
+  },
+  /**
+   * The GitHub App of this server, for the Distill page. A person connects a
+   * GitHub account with it, so a private repository can be distilled. The
+   * feature is on when all five are set. Editable via /admin/settings.
+   */
+  get GITHUB_APP_ID(): string | null {
+    return process.env.GITHUB_APP_ID || null;
+  },
+  get GITHUB_APP_SLUG(): string | null {
+    return process.env.GITHUB_APP_SLUG || null;
+  },
+  get GITHUB_APP_CLIENT_ID(): string | null {
+    return process.env.GITHUB_APP_CLIENT_ID || null;
+  },
+  get GITHUB_APP_CLIENT_SECRET(): string | null {
+    return process.env.GITHUB_APP_CLIENT_SECRET || null;
+  },
+  get GITHUB_APP_PRIVATE_KEY(): string | null {
+    return process.env.GITHUB_APP_PRIVATE_KEY || null;
   },
   /**
    * Self-serve Slack (PO-1185): any signed-in person may connect their own

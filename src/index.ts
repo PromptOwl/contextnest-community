@@ -339,7 +339,7 @@ ${config.AUTH_MODE === "key" ? `
   // Distill jobs (PO-1185) run in this process too: any still "running" from a
   // previous process will never finish, and would block that person's next
   // distill until it went stale. Close them.
-  void import("./onboarding/distill.js")
+  void import("./distill/service.js")
     .then((m) => m.recoverOrphanedDistills())
     .then((n) => n && console.log(`[distill] closed ${n} job(s) left running by a previous process`))
     .catch((err) => console.error("[distill] orphan sweep failed", err));

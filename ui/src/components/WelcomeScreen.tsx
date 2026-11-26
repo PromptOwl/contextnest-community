@@ -21,7 +21,6 @@ import { ArrowRight, Check, CircleDashed, ExternalLink, Loader2, MessageSquare, 
 import * as api from "../lib/api";
 import {
   connectionLabel,
-  distillProgress,
   generalInstructionsUrl,
   harnessTiles,
   slackReturn,
@@ -30,11 +29,12 @@ import {
   type OnboardingState,
 } from "../lib/onboarding";
 import { HOOTIE_OPEN_EVENT } from "../lib/hootie-panel";
+import { distillPath } from "../lib/distill";
+import { DistillAgentPrompt, DistillProgress, useDistillJob } from "./distill/DistillProgress";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
 import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
 
@@ -188,13 +188,7 @@ function DistillCard({ state, onOpenNest }: { state: OnboardingState; onOpenNest
   const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [agentPrompt, setAgentPrompt] = useState<{ reason: string; prompt: string } | null>(null);
-  const job = useQuery({
-    queryKey: ["onboarding", "distill", jobId],
-    queryFn: () => api.getDistillJob(jobId!),
-    enabled: !!jobId,
-    refetchInterval: (q) => (q.state.data?.job.status === "running" ? 1_500 : false),
-  });
-  const progress = distillProgress(job.data?.job);
+  const job = useDistillJob(jobId);
   const running = job.data?.job.status === "running" || (!!jobId && !job.data);
 
   const submit = async (e: React.FormEvent) => {
@@ -238,24 +232,19 @@ function DistillCard({ state, onOpenNest }: { state: OnboardingState; onOpenNest
           </Button>
         </form>
         {jobId && (
-          <div className="space-y-1.5" role="status" data-testid="distill-progress">
-            <Progress value={progress.percent} aria-label="Distill progress" />
-            <p className={cn("text-xs", job.data?.job.status === "failed" ? "text-destructive" : "text-muted-foreground")}>{progress.label || "Starting"}</p>
-            {job.data?.job.status === "done" && nest && (
+          <DistillProgress job={job.data?.job}>
+            {nest && (
               <Button variant="outline" size="sm" onClick={() => onOpenNest(nest)}>
                 Review the drafts <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
               </Button>
             )}
-          </div>
+          </DistillProgress>
         )}
-        {agentPrompt && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">{agentPrompt.reason}</span>
-              <CopyButton text={agentPrompt.prompt} variant="outline" className="h-7 px-2" label="Copy prompt" />
-            </div>
-            <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 font-mono text-xs">{agentPrompt.prompt}</pre>
-          </div>
+        {agentPrompt && <DistillAgentPrompt {...agentPrompt} />}
+        {nest && (
+          <a className="inline-block text-xs text-muted-foreground underline-offset-2 hover:underline" href={distillPath({ into: nest.id })}>
+            More sources
+          </a>
         )}
       </CardContent>
     </Card>

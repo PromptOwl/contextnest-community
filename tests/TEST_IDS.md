@@ -111,3 +111,21 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `graph-pull-hud` | Step readout over the canvas during a replay |
 | `graph-pull-edges` | The edges the replayed pull walked |
 | `graph-node` | A document node on the canvas (`data-node-id`, `data-pulled="true"` when lit) |
+
+## Distill (`ui/src/pages/app/distill/page.tsx`, `ui/src/components/distill/`, `ui/src/components/connections/`)
+
+| Test ID | Element |
+|---|---|
+| `distill-page` | The Distill page |
+| `distill-nest-select` | Nest picker |
+| `distill-tab-{kind}` | Source tab (`github`, `site`) |
+| `connection-card-{provider}` | Connection card; not shown without the GitHub App |
+| `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
+| `distill-github-repos` | List of the connected repositories |
+| `distill-private-notice` | Notice for a private repository |
+| `distill-error` | Refusal of the last start |
+| `distill-next-step` | Next step for a refusal (connect, refresh or reconnect) |
+| `distill-progress` | Progress of the job (also on the welcome screen) |
+| `distill-result` | Links to the drafts |
+| `distill-agent-prompt` | Prompt for the person's own agent |
+| `distill-recent-runs` | The last 10 runs |

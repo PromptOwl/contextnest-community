@@ -60,6 +60,8 @@ const SECRET_SETTINGS = new Set([
   "SURFACES_BUFFER_KEY",
   "SURFACES_SLACK_HOSTED_CLIENT_SECRET",
   "SURFACES_SLACK_HOSTED_SIGNING_SECRET",
+  "GITHUB_APP_CLIENT_SECRET",
+  "GITHUB_APP_PRIVATE_KEY",
 ]);
 
 export function isSecretSetting(name: string): boolean {

@@ -20,7 +20,7 @@
  * 3.5.0's /api catalog). The exception is recorded per tool in
  * scripts/check-mcp-schemas.mjs and in docs/prds/api-convergence.md.
  */
-import { AppError } from "../shared/errors.js";
+import { AppError, CodedError } from "../shared/errors.js";
 import {
   connectionEvidence,
   createMyNest,
@@ -28,7 +28,7 @@ import {
   getOnboardingState,
   reopenOnboarding,
 } from "../onboarding/service.js";
-import { getDistillJob, startDistill } from "../onboarding/distill.js";
+import { getDistillJob, startDistill } from "../distill/service.js";
 import type { ToolResult } from "./tools.js";
 
 export const ONBOARDING_TOOL_DEFINITIONS = [
@@ -61,7 +61,7 @@ export const ONBOARDING_TOOL_DEFINITIONS = [
   {
     name: "context_distill",
     description:
-      "Distills a public https site or public GitHub repo into a nest with the nest's distill ontology (a versioned document in the nest). Every document lands as a draft for the person to review before agents read it. With a model on the server it starts a job (poll context_onboarding with its job_id); without one it returns the prompt for you to run yourself.",
+      "Distills a public https site or public GitHub repo into a nest with the nest's distill ontology (a versioned document in the nest). Every document lands as a draft for the person to review before agents read it. With a model on the server it starts a job (poll context_onboarding with its job_id); without one it returns the prompt for you to run yourself. A private GitHub repo works after the caller connects GitHub in a browser, on the Distill page of this server; when that step is needed, the answer has the page URL.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -85,6 +85,10 @@ interface Ctx {
   /** The server endpoint's nest resolver, gated on the caller's read access. */
   resolveNest: (ref: string) => Promise<{ id: string } | null>;
 }
+
+/** Refusals that a person clears on the Distill page, in a browser. */
+const CONNECT_CODES = new Set(["github_repo_not_found", "connection_stale", "connection_error"]);
+const connectHint = (ctx: Ctx) => `Open ${ctx.baseUrl.replace(/\/+$/, "")}/distill in a browser to connect or refresh GitHub.`;
 
 const json = (text: string, data: unknown): ToolResult => ({ text, data } as ToolResult);
 
@@ -115,7 +119,7 @@ export async function handleOnboardingTool(name: string, args: Record<string, an
         `Distill: ${state.distill.mode === "server" ? "runs on the server" : "returns a prompt for your own agent"}.`,
         `Slack: ${state.connectors.slack.connected ? "connected" : state.connectors.slack.can_connect ? "ready to connect (open the welcome screen in a browser)" : (state.connectors.slack.reason?.replace(/\.$/, "") ?? "not available")}.`,
         job
-          ? `Distill ${job.status}: ${job.phase}, ${job.done_steps}/${job.total_steps} steps, ${job.nodes.length} documents written as drafts for your review.${job.error ? ` ${job.error}` : ""}`
+          ? `Distill ${job.status}: ${job.phase}, ${job.done_steps}/${job.total_steps} steps, ${job.nodes.length} documents written as drafts for your review.${job.error ? ` ${job.error}` : ""}${job.error_code && CONNECT_CODES.has(job.error_code) ? ` ${connectHint(ctx)}` : ""}`
           : "",
       ].filter(Boolean);
       return json(lines.join("\n"), data);
@@ -142,6 +146,7 @@ export async function handleOnboardingTool(name: string, args: Record<string, an
     }
     return `Unknown onboarding tool "${name}".`;
   } catch (err) {
+    if (err instanceof CodedError && CONNECT_CODES.has(err.code)) return `${err.message} ${connectHint(ctx)}`;
     if (err instanceof AppError) return err.message;
     throw err;
   }

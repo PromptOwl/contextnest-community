@@ -63,6 +63,11 @@ describe("e2e server launcher (Playwright against this checkout's own build)", (
       });
     });
 
+    it("does not read a checkout .env, which would send it to the dev database", () => {
+      expect(env.E2E_SERVER).toBe("1");
+      expect(readFileSync(join(repoRoot, "src/config.ts"), "utf8")).toContain("!!process.env.E2E_SERVER");
+    });
+
     it("never reaches PromptOwl: the license check goes to the launcher and telemetry is off", () => {
       expect(env.PROMPTOWL_API_URL).toBe("http://127.0.0.1:4010");
       expect(env.TELEMETRY_ENABLED).toBe("false");

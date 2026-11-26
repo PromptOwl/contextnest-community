@@ -5,6 +5,8 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS } from "../distill/schema-ddl.js";
+import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 
@@ -128,6 +130,8 @@ export const HISTORICAL_MIGRATIONS = [
   "099_agent_profiles",
   "100_hired_agents",
   "101_surface_binding_history",
+  "102_distill_sources",
+  "103_source_connections",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1580,6 +1584,14 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 101 parity: Surfaces binding history (po-1437).
   await db.exec(surfacesBindingHistoryDdl(NOW));
+
+  // Migration 102 parity: the distill page.
+  for (const [name, type] of DISTILL_JOB_COLUMNS) {
+    await db.exec(`ALTER TABLE distill_jobs ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
+
+  // Migration 103 parity: source connections.
+  await db.exec(CONNECTIONS_DDL);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

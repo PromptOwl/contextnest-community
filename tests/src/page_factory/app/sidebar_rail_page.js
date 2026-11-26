@@ -23,6 +23,7 @@ export const RAIL_PAGES = [
   { id: 'my-work', label: 'My Work', group: 'work', path: '/my-work' },
   { id: 'my-drafts', label: 'My Drafts', group: 'work', path: '/my-drafts' },
   { id: 'stream', label: 'Stream', group: 'work', path: '/stream' },
+  { id: 'distill', label: 'Distill', group: 'work', path: '/distill' },
   { id: 'teams', label: 'Teams', group: 'workspace', path: '/teams' },
   { id: 'api-keys', label: 'API keys', group: 'workspace', path: '/api-keys' },
   { id: 'connected-apps', label: 'Connected apps', group: 'workspace', path: '/connected-apps' },

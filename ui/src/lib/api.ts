@@ -411,6 +411,16 @@ export interface AdminSettings {
   /** Write-only: set, or null to clear. */
   surfaces_slack_hosted_client_secret?: string | null;
   surfaces_slack_hosted_signing_secret?: string | null;
+  /** The GitHub App of the Distill page. Ready when all five values are set. */
+  github_app_ready?: boolean;
+  github_app_id?: string;
+  github_app_slug?: string;
+  github_app_client_id?: string;
+  github_app_client_secret_set?: boolean;
+  github_app_private_key_set?: boolean;
+  /** Write-only: set, or null to clear. */
+  github_app_client_secret?: string | null;
+  github_app_private_key?: string | null;
   /** Experimental cross-nest document stream (EXPERIMENTAL_DOC_STREAM). */
   experimental_doc_stream_enabled: boolean;
   /** Experimental document pins (EXPERIMENTAL_DOC_PINS). */
@@ -5871,13 +5881,17 @@ export const registerAgent = (nestId: string, body: { name: string; runtime?: st
 export interface DistillJobView {
   id: string;
   nest_id: string;
+  /** The locator of the source: a URL for a site or a repository. */
   url: string;
+  source_kind: string;
   status: "running" | "done" | "failed";
   phase: "fetching" | "extracting" | "organizing" | "writing" | "done" | "failed";
   done_steps: number;
   total_steps: number;
   nodes: Array<{ id: string; title: string }>;
   error: string | null;
+  error_code: string | null;
+  created_at: string;
 }
 
 export type DistillStart =
@@ -5897,5 +5911,32 @@ export const getConnectionEvidence = (nestId: string, since: string) =>
 export const startDistill = (nestId: string, url: string) =>
   request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
+/** The Distill page: a typed source, and the last runs of the caller. */
+export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
+  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
+export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
+/** One source provider and the connection of the caller to it. */
+export interface ConnectionView {
+  id: string;
+  /** The server has the credentials and this caller can use them. */
+  enabled: boolean;
+  connected: boolean;
+  account_label: string | null;
+  verified_at: string | null;
+  /** The last check is too old for a private read. */
+  stale: boolean;
+  error: string | null;
+  manage_url: string | null;
+}
+export interface ConnectedRepo {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+export const listConnections = () => request<{ providers: ConnectionView[] }>("/connections");
+export const disconnectProvider = (provider: string) => request<{ ok: true }>(`/connections/${encodeURIComponent(provider)}`, { method: "DELETE" });
+export const listConnectedRepos = (q: string) => request<{ repos: ConnectedRepo[]; total: number; truncated: boolean }>(`/connections/github/repos?q=${encodeURIComponent(q)}`);
+/** A browser navigation (OAuth redirect), not a fetch. */
+export const connectUrl = (provider: string, returnTo: string) => `/connections/${encodeURIComponent(provider)}/start?return_to=${encodeURIComponent(returnTo)}`;
 /** A browser navigation (OAuth redirect), not a fetch. */
 export const slackConnectUrl = (nestId: string) => `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`;

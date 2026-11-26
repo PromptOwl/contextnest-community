@@ -90,7 +90,7 @@ For redistribution, hosted-service, OEM, or regulated-industry licensing, contac
 
 ## First five minutes
 
-1. **Create a nest.** A new account with no nest opens on **Getting started**: one click makes your own nest, connects your agents and fills it (write, distill a public site or GitHub repo, or connect Slack). Otherwise use the Nests page, or **Import folder** to bring in Markdown you already have.
+1. **Create a nest.** A new account with no nest opens on **Getting started**: one click makes your own nest, connects your agents and fills it (write, distill a public site or GitHub repo, or connect Slack). The **Distill** page does the same for any nest you can edit, and for a private GitHub repository after you connect GitHub. Otherwise use the Nests page, or **Import folder** to bring in Markdown you already have.
 2. **Write a document.** `[[Title]]` links another document, `@name` mentions a person, tags go under the title. Every save is a version.
 3. **Turn on stewardship** (nest Settings) if you want review. Saves become drafts; **Submit for review**; a steward approves or rejects. Alone? Allow self-approve and you get the history without the ceremony.
 4. **Connect an agent.** Inside a nest, **Connect** (bottom of the sidebar) gives you the MCP URL and a REST snippet; **Add with AI** (nest overview) is a prompt that has an agent write context in. Mint a key under Workspace → API keys.

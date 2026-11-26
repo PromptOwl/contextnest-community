@@ -84,6 +84,9 @@ export function serverEnv(settings, dataRoot, nodeOptions = '') {
   return {
     // Idle connections outlive the pause between a spec's API calls (keep-alive.mjs).
     NODE_OPTIONS: `${nodeOptions} --import ${KEEP_ALIVE_MODULE}`.trim(),
+    // The server does not read a .env file (src/config.ts). A checkout .env
+    // would replace DATA_ROOT and PORT and send the run to the dev database.
+    E2E_SERVER: '1',
     PORT: String(settings.port),
     DATA_ROOT: dataRoot,
     DB_DRIVER: 'sqlite',

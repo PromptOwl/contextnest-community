@@ -13,11 +13,9 @@
  *   GET  /onboarding/distill/:jobId           its progress
  *   GET  /onboarding/slack/start?nest_id=     self-serve Slack (browser redirect)
  */
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
-import { AppError } from "../shared/errors.js";
-import { getDb } from "../db/client.js";
-import { writesAllowed } from "../auth/free-tier.js";
+import { personalGate } from "../auth/personal-gate.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import {
@@ -28,41 +26,20 @@ import {
   getOnboardingState,
   reopenOnboarding,
 } from "./service.js";
-import { getDistillJob, startDistill, TooManyRequestsError } from "./distill.js";
-
-type C = Context<AuthEnv>;
-
-async function callerEmail(c: C): Promise<string> {
-  const u = (await getDb().get("SELECT email FROM users WHERE id = ?", [c.get("userId")])) as { email: string } | undefined;
-  return u?.email || "anonymous@localhost";
-}
+import { fail, startAsCaller } from "../distill/routes.js";
+import { getDistillJob } from "../distill/service.js";
 
 export const onboardingRoutes = new Hono<AuthEnv>();
 
-function fail(c: C, err: unknown) {
-  if (err instanceof TooManyRequestsError) {
-    c.header("Retry-After", String(err.retryAfter));
-    return c.json({ error: err.message }, 429);
-  }
-  if (err instanceof AppError) return c.json({ error: err.message }, err.statusCode as any);
-  throw err;
-}
-
-/** Onboarding state is the person's own: a nest-scoped or system key has none. */
-onboardingRoutes.use("*", async (c, next) => {
-  if (c.get("nestScope")) return c.json({ error: "This key is scoped to one nest and has no onboarding." }, 403);
-  // A read-only key cannot write, and /slack/start begins an install, so it
-  // counts as a write although it is a GET.
-  if ((c.req.method !== "GET" || c.req.path.endsWith("/slack/start")) && c.get("keyCapability") === "read") {
-    return c.json({ error: "This API key is read-only and cannot perform write or governance actions." }, 403);
-  }
-  // Creating a nest and distilling write content: the same read-only gate as
-  // every other write (suspended, licence overdue, past the Free tier).
-  if (c.req.method === "POST" && /\/(nest|distill)$/.test(c.req.path) && !(await writesAllowed())) {
-    return c.json({ error: "This server is read-only right now, so nothing can be created. Ask your server admin.", read_only: true }, 503);
-  }
-  return next();
-});
+onboardingRoutes.use(
+  "*",
+  personalGate({
+    what: "onboarding",
+    // /slack/start begins an install, so it counts as a write although it is a GET.
+    writes: (c) => c.req.method !== "GET" || c.req.path.endsWith("/slack/start"),
+    createsContent: (c) => c.req.method === "POST" && /\/(nest|distill)$/.test(c.req.path),
+  }),
+);
 
 onboardingRoutes.get("/", async (c) => {
   try {
@@ -114,13 +91,8 @@ onboardingRoutes.get("/connection", async (c) => {
 
 onboardingRoutes.post("/distill", async (c) => {
   try {
-    // Writes into a nest and spends the nest's or the server's model key: the
-    // person's own full credential only, as for Create my nest.
-    if (!credentialMayContribute(c)) return c.json({ error: "Distilling needs your own full credential (a browser session or a read-write key)." }, 403);
-    const b = (await c.req.json().catch(() => ({}))) as { nest_id?: unknown; url?: unknown };
-    if (typeof b.nest_id !== "string" || !b.nest_id) return c.json({ error: "nest_id is required" }, 400);
-    const out = await startDistill({ nestId: b.nest_id, userId: c.get("userId"), userEmail: await callerEmail(c), url: b.url });
-    return c.json(out, out.mode === "server" ? 202 : 200);
+    const b = ((await c.req.json().catch(() => null)) ?? {}) as { nest_id?: unknown; url?: unknown };
+    return await startAsCaller(c, b, { url: b.url });
   } catch (err) {
     return fail(c, err);
   }

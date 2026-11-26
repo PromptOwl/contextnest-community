@@ -8,20 +8,11 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit, settleSeals } from "./helpers";
-import {
-  validateDistillUrl,
-  parseGithubRepo,
-  htmlToText,
-  chunkSource,
-  boundNodes,
-  stripActiveMarkdown,
-  safeLinkTarget,
-  parseJsonObject,
-  fetchSource,
-  MAX_NODES,
-  CHUNK_CHARS,
-  MAX_CHUNKS,
-} from "../src/onboarding/distill.js";
+import { chunkSource, boundNodes, stripActiveMarkdown, safeLinkTarget, parseJsonObject, MAX_NODES } from "../src/distill/service.js";
+import { fetchSource } from "../src/distill/sources/index.js";
+import { htmlToText } from "../src/distill/sources/site.js";
+import { CHUNK_CHARS, MAX_CHUNKS } from "../src/distill/sources/types.js";
+import { validateDistillUrl, parseGithubRepo } from "../src/distill/sources/web.js";
 
 describe("validateDistillUrl (SSRF fence on the typed URL)", () => {
   it.each([
@@ -450,7 +441,7 @@ describe("AC8: distill with the defaults", () => {
     const jobId = start.data.job.id;
     firstJobId = jobId;
     expect(start.data.job.status).toBe("running");
-    const { settleDistills } = await import("../src/onboarding/distill.js");
+    const { settleDistills } = await import("../src/distill/service.js");
     await settleDistills();
     const done = await jsonRequest(app, "GET", `/onboarding/distill/${jobId}`, undefined, owner.apiKey);
     expect(done.data.job.status).toBe("done");
@@ -490,7 +481,7 @@ describe("AC8: distill with the defaults", () => {
     modelRequests.length = 0;
     const start = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: nestId, url: "https://acme.test/team" }, owner.apiKey);
     expect(start.status).toBe(202);
-    const { settleDistills } = await import("../src/onboarding/distill.js");
+    const { settleDistills } = await import("../src/distill/service.js");
     await settleDistills();
     expect(modelRequests[0].system).toMatch(/ONLY-PEOPLE/);
   });
@@ -510,7 +501,7 @@ describe("AC8: distill with the defaults", () => {
   it("rate limits a person to three distills an hour", async () => {
     const r = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: nestId, url: "https://acme.test/" }, owner.apiKey);
     expect(r.status).toBe(202);
-    const { settleDistills } = await import("../src/onboarding/distill.js");
+    const { settleDistills } = await import("../src/distill/service.js");
     await settleDistills();
     const limited = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: nestId, url: "https://acme.test/" }, owner.apiKey);
     expect(limited.status).toBe(429);
@@ -519,7 +510,7 @@ describe("AC8: distill with the defaults", () => {
 
   it("does not show another person's job", async () => {
     const r = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: (await jsonRequest(app, "POST", "/onboarding/nest", {}, other.apiKey)).data.nest.id, url: "https://acme.test/" }, other.apiKey);
-    const { settleDistills } = await import("../src/onboarding/distill.js");
+    const { settleDistills } = await import("../src/distill/service.js");
     await settleDistills();
     const peek = await jsonRequest(app, "GET", `/onboarding/distill/${r.data.job.id}`, undefined, owner.apiKey);
     expect(peek.status).toBe(404);
@@ -531,7 +522,7 @@ describe("AC8: distill with the defaults", () => {
     let release!: () => void;
     hold = new Promise<void>((r) => (release = r));
     try {
-      const { startDistill } = await import("../src/onboarding/distill.js");
+      const { startDistill } = await import("../src/distill/service.js");
       const settled = await Promise.allSettled(
         ["a", "b", "c"].map((p) => startDistill({ nestId: raeNest, userId: rae.userId, userEmail: rae.email, url: `https://acme.test/${p}` })),
       );
@@ -540,7 +531,7 @@ describe("AC8: distill with the defaults", () => {
     } finally {
       release();
       hold = null;
-      const { settleDistills } = await import("../src/onboarding/distill.js");
+      const { settleDistills } = await import("../src/distill/service.js");
       await settleDistills();
     }
   });
@@ -550,7 +541,7 @@ describe("AC8: distill with the defaults", () => {
     const beaNest = (await jsonRequest(app, "POST", "/onboarding/nest", {}, bea.apiKey)).data.nest.id;
     let release!: () => void;
     hold = new Promise<void>((r) => (release = r));
-    const { settleDistills } = await import("../src/onboarding/distill.js");
+    const { settleDistills } = await import("../src/distill/service.js");
     try {
       const first = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: beaNest, url: "https://acme.test/" }, bea.apiKey);
       expect(first.status).toBe(202);
@@ -591,7 +582,7 @@ describe("AC8: distill with the defaults", () => {
     const cy = await registerUser(app, "cy@distill.test", "Cy");
     const cyNest = (await jsonRequest(app, "POST", "/onboarding/nest", {}, cy.apiKey)).data.nest.id;
     const { getDb } = await import("../src/db/client.js");
-    const { recoverOrphanedDistills, settleDistills } = await import("../src/onboarding/distill.js");
+    const { recoverOrphanedDistills, settleDistills } = await import("../src/distill/service.js");
     const now = new Date().toISOString();
     await getDb().run(
       "INSERT INTO distill_jobs (id, nest_id, user_id, url, status, phase, done_steps, total_steps, nodes_json, created_at, updated_at) VALUES ('orphan-1', ?, ?, 'https://acme.test/', 'running', 'extracting', 1, 3, '[]', ?, ?)",

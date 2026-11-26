@@ -97,6 +97,9 @@ import { metacognitionRoutes } from "./metacognition/routes.js";
 import { envRoutes } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
+import { distillRoutes } from "./distill/routes.js";
+import { connectionCallbackRoutes, connectionRoutes } from "./connections/routes.js";
+import { githubEnabled, validPrivateKey } from "./connections/github/app.js";
 import { surfacesRoutes, linkPageRoutes } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
@@ -1094,6 +1097,13 @@ export function createApp(): Hono<AuthEnv> {
     surfaces_slack_hosted_client_id: config.SURFACES_SLACK_HOSTED_CLIENT_ID ?? "",
     surfaces_slack_hosted_client_secret_set: !!config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
     surfaces_slack_hosted_signing_secret_set: !!config.SURFACES_SLACK_HOSTED_SIGNING_SECRET,
+    // The GitHub App for the Distill page; the secrets are presence only.
+    github_app_ready: githubEnabled(),
+    github_app_id: config.GITHUB_APP_ID ?? "",
+    github_app_slug: config.GITHUB_APP_SLUG ?? "",
+    github_app_client_id: config.GITHUB_APP_CLIENT_ID ?? "",
+    github_app_client_secret_set: !!config.GITHUB_APP_CLIENT_SECRET,
+    github_app_private_key_set: !!config.GITHUB_APP_PRIVATE_KEY,
     experimental_doc_stream_enabled: config.EXPERIMENTAL_DOC_STREAM,
     experimental_doc_pins: config.EXPERIMENTAL_DOC_PINS,
     experimental_agent_stream_enabled: config.EXPERIMENTAL_AGENT_STREAM,
@@ -1607,6 +1617,24 @@ export function createApp(): Hono<AuthEnv> {
       const v = typeof body[key] === "string" ? body[key].trim() : "";
       if (/\s/.test(v) || v.length > 256) addError(key, "Must be a single value with no spaces, up to 256 characters (or empty to clear it).");
       else pending.push({ name, value: v || null });
+    }
+    // The GitHub App of the Distill page. Each value goes into a GitHub URL or
+    // a JWT, so each has its own form. Empty or null clears it.
+    for (const [key, name, form, message] of [
+      ["github_app_id", "GITHUB_APP_ID", /^\d{1,20}$/, "The App ID is a number."],
+      ["github_app_slug", "GITHUB_APP_SLUG", /^[a-z0-9][a-z0-9-]{0,99}$/i, "The slug is the last part of github.com/apps/<slug>."],
+      ["github_app_client_id", "GITHUB_APP_CLIENT_ID", /^[A-Za-z0-9._-]{1,100}$/, "The client ID is a single value with no spaces."],
+      ["github_app_client_secret", "GITHUB_APP_CLIENT_SECRET", /^\S{1,256}$/, "The client secret is a single value with no spaces."],
+    ] as const) {
+      if (!(key in body)) continue;
+      const v = typeof body[key] === "string" ? body[key].trim() : "";
+      if (v && !form.test(v)) addError(key, message);
+      else pending.push({ name, value: v || null });
+    }
+    if ("github_app_private_key" in body) {
+      const v = typeof body.github_app_private_key === "string" ? body.github_app_private_key.trim() : "";
+      if (v && (v.length > 16_384 || !validPrivateKey(v))) addError("github_app_private_key", "Paste the complete private key that GitHub made (an RSA key in PEM form).");
+      else pending.push({ name: "GITHUB_APP_PRIVATE_KEY", value: v || null });
     }
     // Experimental: the cross-nest document stream. Its own switch, no
     // dependencies. Off writes a tombstone (null): the switch is off now and
@@ -2826,6 +2854,17 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/onboarding", flexAuthMiddleware);
   app.use("/onboarding/*", flexAuthMiddleware);
   app.route("/onboarding", onboardingRoutes);
+
+  // Distill jobs. The bare /distill path belongs to the app page, so nothing
+  // here may match it: a Hono "/distill/*" would.
+  app.use("/distill/jobs/*", flexAuthMiddleware);
+  app.route("/distill/jobs", distillRoutes);
+
+  // Source connections. The browser return is mounted BEFORE the auth
+  // middleware: its handler reads the session cookie itself.
+  app.route("/connections", connectionCallbackRoutes);
+  app.use("/connections/*", flexAuthMiddleware);
+  app.route("/connections", connectionRoutes);
 
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);

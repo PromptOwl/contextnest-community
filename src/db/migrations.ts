@@ -5,6 +5,8 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS } from "../distill/schema-ddl.js";
+import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 
@@ -2848,6 +2850,24 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("101_surface_binding_history")) {
     db.exec(surfacesBindingHistoryDdl("(datetime('now'))"));
     recordMigration("101_surface_binding_history");
+  }
+
+  // 102: the distill page. `source_kind` and `error_code` on distill_jobs.
+  if (!hasMigration("102_distill_sources")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_JOB_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
+      }
+    })();
+    recordMigration("102_distill_sources");
+  }
+
+  // 103: source connections (GitHub) and the state of a connect round.
+  //   Shared DDL with Postgres (src/connections/schema-ddl.ts).
+  if (!hasMigration("103_source_connections")) {
+    db.exec(CONNECTIONS_DDL);
+    recordMigration("103_source_connections");
   }
 }
 

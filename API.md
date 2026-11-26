@@ -311,10 +311,55 @@ The connect proof: `{ connected, at, via: "mcp" | "api" | "hootie", client, tool
 Body `{ nest_id, url }`. `https` only, port 443, public hosts only (checked again at connect time and on every redirect). `202 { mode: "server", job }` starts a job; `200 { mode: "agent", reason, prompt }` when server distill is off or there is no model key. `429` past 3 runs an hour, or while one of yours runs. Needs edit access to the nest. Every distilled document is written as a **draft** (never auto-published, whatever the nest's posture), because its text is model output from an untrusted page; a person reviews and publishes it. The nest's ontology document is the server's bundled text and is created normally. Images, raw HTML and links whose target is not http(s), mailto or relative (`javascript:`, `data:`…, inline or reference-style) are removed from the model's markdown (outside code) before the drafts are written. Any editor of the nest may start a distill: it spends the nest's model key, or the server's (see `DISTILL_ENABLED` in CONFIGURATION.md). One job runs per person at a time, across server processes; a job left running by a restart is closed when the server starts. Needs the person's own full credential (a session, OAuth grant or read-write personal key), like `POST /onboarding/nest`. A GitHub `tree/<ref>` must be a safe branch or tag name (no `.`, `..`, leading dot or `.lock`); a branch with slashes is resolved to the longest matching branch or tag.
 
 ### GET `/onboarding/distill/:jobId`
-`{ job: { status, phase, done_steps, total_steps, nodes, error } }`. Your own jobs only.
+`{ job: { status, phase, done_steps, total_steps, nodes, error, error_code, source_kind } }`. Your own jobs only.
 
 ### GET `/onboarding/slack/start?nest_id=`
 Browser only. Redirects to `/surfaces/slack/hosted/oauth/self-serve`, which starts the hosted Slack OAuth for a nest you own (needs `SURFACES_SLACK_SELF_SERVE`, or a server admin) and returns to `/?onboarding=slack&slack=connected`.
+
+## 1b. Distill jobs
+
+The API of the Distill page (`/distill`). `POST /onboarding/distill` and the MCP tool `context_distill` start the same jobs with a URL. The bare path `/distill` is the app page and has no API handler. A nest-scoped key gets `403` on every route.
+
+### POST `/distill/jobs`
+Body `{ nest_id, source }`. `source` is `{ kind: "github", repo, ref? }` or `{ kind: "site", url }`. `repo` is `owner/repo`, `github.com/owner/repo`, a full GitHub URL or `git@github.com:owner/repo.git`; `ref` is a branch, a tag or a commit. The answers and the limits are those of `POST /onboarding/distill`.
+
+A GitHub read takes the description, the README, the file tree (400 paths), a scan of the repository and at most 30 files, all at one commit, in at most 10 model chunks. Secrets and email addresses are removed from the source text before a model call, and from titles, tags and bodies before the write.
+
+A refusal can carry a `code`:
+
+| `code` | Meaning | Next step |
+|---|---|---|
+| `github_repo_not_found` | GitHub cannot find the repository, or it is private and the caller has no connection | Check the name, or connect GitHub |
+| `connection_stale` | The last check of the caller's GitHub access is older than 24 hours, or the app lost access to the repository | Refresh the connection in a browser |
+| `connection_error` | The app was removed on GitHub | Reconnect in a browser |
+| `private_needs_server_model` | The repository is private and the server has no model; the agent prompt cannot read it | Ask a server admin |
+
+A problem that GitHub reports during the job (for example a `404`) is in `error` and `error_code` of the job.
+
+### GET `/distill/jobs`
+`{ jobs }`: the last 10 jobs of the caller, newest first.
+
+### GET `/distill/jobs/:id`
+`{ job }`. Your own jobs only.
+
+## 1c. Source connections
+
+A connection belongs to one person and gives no other person a read. GitHub is the only provider. Each server needs its own GitHub App (see `GITHUB_APP_ID` in CONFIGURATION.md). A nest-scoped key gets `403` on every route.
+
+### GET `/connections`
+`{ providers: [{ id, enabled, connected, account_label, verified_at, stale, error, manage_url }] }`. `enabled` is true when the server has the credentials and the caller can use them. `stale` is true when the last check is older than 24 hours.
+
+### GET `/connections/:provider/start?return_to=`
+Browser only: an API key gets `403`. Redirects to the provider. `return_to` is a path of this app. 10 starts an hour for each person. A refusal redirects to `return_to` with `connect_error` (`not_configured`, `base_url` or `rate_limited`).
+
+### GET `/connections/:provider/callback`
+The browser return. The state is bound to the browser session, lives 10 minutes, and is used once, before the code is exchanged. Redirects to `return_to` with `connected=<provider>`, or with `connect_error` (`session`, `state`, `denied`, `oauth` or `no_installation`). `installation_id` in the query is ignored. The token of the person is used for this one request and is not stored.
+
+### GET `/connections/github/repos?q=`
+`{ repos: [{ full_name, private, default_branch }], total, truncated }`: at most 50 repositories of the snapshot that the last connect made. Needs the person's own full credential. `truncated` is true when the snapshot stopped at 20 installations or 1,000 repositories.
+
+### DELETE `/connections/:provider`
+Removes the connection. The app stays installed on GitHub until the person removes it there.
 
 ## 2. Nests
 

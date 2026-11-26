@@ -1,0 +1,45 @@
+/** The source registry of the distill: one entry for each adapter. */
+import { OutboundBlockedError } from "../../metacognition/net.js";
+import { AppError, ValidationError } from "../../shared/errors.js";
+import { githubSource } from "./github.js";
+import { siteSource } from "./site.js";
+import type { DistillSource, FetchLike, SourceContext, SourceDoc } from "./types.js";
+import { defaultFetch, parseGithubRepo, validateDistillUrl } from "./web.js";
+
+const SOURCES: DistillSource[] = [githubSource, siteSource];
+
+/** One checked input: the adapter and the reference that it parsed. */
+export interface ParsedSource {
+  source: DistillSource;
+  ref: unknown;
+}
+
+/** `{ kind, … }` from POST /distill/jobs. */
+export function parseSource(input: unknown): ParsedSource {
+  const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const source = SOURCES.find((s) => s.kind === raw.kind);
+  if (!source) throw new ValidationError(`source.kind must be one of: ${SOURCES.map((s) => s.kind).join(", ")}.`);
+  return { source, ref: source.parse(raw) };
+}
+
+/** The old `{ url }` input: a GitHub repository URL goes to `github`, all else to `site`. */
+export function sourceFromUrl(url: unknown): ParsedSource {
+  const source = parseGithubRepo(validateDistillUrl(url)) ? githubSource : siteSource;
+  return { source, ref: source.parse({ url }) };
+}
+
+/** Reads a source. Each failure becomes a message that a person can act on. */
+export async function readSource({ source, ref }: ParsedSource, ctx: SourceContext): Promise<SourceDoc> {
+  try {
+    return await source.fetch(ref, ctx);
+  } catch (err) {
+    if (err instanceof OutboundBlockedError) throw new ValidationError("That address is private or local. Only public sites can be distilled.");
+    if (err instanceof AppError) throw err;
+    throw new ValidationError("The site could not be read (it timed out, was too large, or refused the connection).");
+  }
+}
+
+/** Reads a URL with no person behind it, so with no connection. */
+export function fetchSource(url: URL, fetchImpl: FetchLike = defaultFetch()): Promise<SourceDoc> {
+  return readSource(sourceFromUrl(url.toString()), { userId: "", fetchImpl });
+}

@@ -1,15 +1,15 @@
 /**
- * "Distill a site or repo" (PO-1185): the server fetches one public https URL
- * and writes a small typed set of documents into the caller's nest.
+ * "Distill a site or repo" (PO-1185): the server reads one source (a public
+ * site, a public GitHub repo, or a private one that the person connected) and
+ * writes a small typed set of documents into the caller's nest.
  *
  * The METHOD is a prompt, not code. The default ontology ships as seed content
  * (seeds/distill-ontology.md), is copied into the nest on the first
  * distill, and is read back from the nest every time after that, so a person
  * edits and versions it like any other document. This file is only plumbing:
  *
- *   1. fetch    — the URL (and for a site, a few same-site pages; for a public
- *                 GitHub repo, its README, file tree and manifests), through
- *                 the SSRF fence in metacognition/net.ts;
+ *   1. fetch    — by the adapter of the source (sources/), through the SSRF
+ *                 fence in metacognition/net.ts;
  *   2. extract  — pass 1, one model call per chunk: candidate notes;
  *   3. organize — pass 2, one model call: the final documents, one overview;
  *   4. write    — each document through the normal createNode path, always as
@@ -30,35 +30,32 @@
  *     prime / always-include, mentions do not notify, and every document lands
  *     as a draft for review.
  *   - Cost: per-person rate limit and one running job per person, plus a
- *     server-wide concurrency cap; at most MAX_CHUNKS + 1 model calls a job.
+ *     server-wide concurrency cap; at most the source's maxChunks + 1 model
+ *     calls a job.
+ *   - Secrets: redactSecrets runs on the text of a repository before a model
+ *     call, and on every title, tag and body before the write.
  */
 import { randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
-import { isIP } from "node:net";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { createNode, getNodeForCaller, storagePrefix } from "../nodes/service.js";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
-import { guardedFetch, readCapped, OutboundBlockedError } from "../metacognition/net.js";
-import { isForbiddenConnectorHost } from "../notify/dispatch.js";
 import { createTurn } from "../metacognition/model.js";
 import { defang } from "../metacognition/tools.js";
 import { hootieModel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { tryConsume, isLimited, retryAfterSeconds } from "../shared/rate-limit.js";
-import { AppError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { resolveNestPermission } from "../shared/access.js";
+import { redactSecrets } from "./redact.js";
+import { parseSource, readSource, sourceFromUrl, type ParsedSource } from "./sources/index.js";
+import { CHUNK_CHARS, MAX_CHUNKS, type FetchLike, type SourceDoc } from "./sources/types.js";
+import { decodeEntities, defaultFetch } from "./sources/web.js";
 
 // ─── limits ──────────────────────────────────────────────────────────────────
 
-export const FETCH_TIMEOUT_MS = 10_000;
-export const MAX_PAGE_BYTES = 2_000_000;
-export const MAX_REDIRECTS = 3;
-/** Same-site pages read after the first one (a site, not a repo). */
-export const MAX_EXTRA_PAGES = 4;
-export const CHUNK_CHARS = 12_000;
-export const MAX_CHUNKS = 6;
 export const MAX_NODES = 20;
 export const MAX_TITLE = 120;
 export const MAX_BODY = 6_000;
@@ -80,386 +77,8 @@ export class TooManyRequestsError extends AppError {
   }
 }
 
-// ─── URL checks ──────────────────────────────────────────────────────────────
-
-/**
- * The URL a person typed, checked before anything is fetched. Returns the
- * normalized URL or throws a ValidationError naming the problem.
- */
-export function validateDistillUrl(raw: unknown): URL {
-  if (typeof raw !== "string" || !raw.trim()) throw new ValidationError("Give a URL to distill.");
-  const text = raw.trim();
-  if (text.length > 2048) throw new ValidationError("That URL is too long.");
-  let url: URL;
-  try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`);
-  } catch {
-    throw new ValidationError("That is not a valid URL.");
-  }
-  if (url.protocol !== "https:") throw new ValidationError("Only https:// addresses can be distilled.");
-  if (url.username || url.password) throw new ValidationError("A URL with a user name or password cannot be distilled.");
-  if (url.port && url.port !== "443") throw new ValidationError("Only the standard https port (443) can be distilled.");
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (isForbiddenConnectorHost(host) || (!host.includes(".") && !isIP(host))) {
-    throw new ValidationError("That address is private or local. Only public sites can be distilled.");
-  }
-  url.hash = "";
-  parseGithubRepo(url); // refuses an unsafe branch or tag before anything runs
-  return url;
-}
-
-/**
- * One segment of a branch or tag name, by git's ref rules narrowed to a safe
- * set: no `.`/`..` (or `..` anywhere), no leading dot, no `.lock` suffix, no
- * trailing dot, no encoded characters. Every segment is used in a GitHub path,
- * so this is what keeps a ref from walking to another path.
- */
-const REF_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
-function refSegmentOk(s: string): boolean {
-  return REF_SEGMENT.test(s) && !s.includes("..") && !s.endsWith(".") && !s.endsWith(".lock");
-}
-const MAX_REF_SEGMENTS = 8;
-
-/**
- * github.com/<owner>/<repo>[/tree/<ref>[/<path>…]] → its parts; anything else
- * null. A branch may contain slashes (`feature/x`), and GitHub's own URL does
- * not say where the branch ends and the path begins, so `ref` carries every
- * segment after `tree/` (up to 8) and fetchGithub resolves the longest one
- * that is a real branch or tag. A segment that is not a safe ref segment is
- * refused (ValidationError) — the first one outright, a later one ends the ref.
- */
-export function parseGithubRepo(url: URL): { owner: string; repo: string; ref: string | null } | null {
-  if (url.hostname.toLowerCase() !== "github.com" && url.hostname.toLowerCase() !== "www.github.com") return null;
-  const parts = url.pathname.split("/").filter(Boolean);
-  if (parts.length < 2) return null;
-  const ok = (s: string) => /^[A-Za-z0-9_.-]{1,100}$/.test(s);
-  const owner = parts[0]!;
-  const repo = parts[1]!.replace(/\.git$/, "");
-  if (!ok(owner) || !ok(repo)) return null;
-  if (parts[2] !== "tree" || !parts[3]) return { owner, repo, ref: null };
-  const segments: string[] = [];
-  for (const seg of parts.slice(3, 3 + MAX_REF_SEGMENTS)) {
-    if (!refSegmentOk(seg)) {
-      if (!segments.length) throw new ValidationError("That GitHub URL does not name a valid branch or tag.");
-      break;
-    }
-    segments.push(seg);
-  }
-  return { owner, repo, ref: segments.join("/") };
-}
-
-// ─── HTML → text ─────────────────────────────────────────────────────────────
-
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'" };
-
-function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e: string) => {
-    const k = e.toLowerCase();
-    if (k in ENTITIES) return ENTITIES[k]!;
-    if (k.startsWith("#x")) {
-      const n = parseInt(k.slice(2), 16);
-      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
-    }
-    if (k.startsWith("#")) {
-      const n = parseInt(k.slice(1), 10);
-      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
-    }
-    return m;
-  });
-}
-
-/**
- * Elements dropped with everything inside them (to the end if never closed).
- * Not `form`: some sites (ASP.NET WebForms, CMS themes) wrap the whole page in
- * one, so only its controls go (their option lists, typed text and labels).
- */
-const DROP_BLOCKS = new Set(["script", "style", "noscript", "svg", "template", "iframe", "canvas", "head", "nav", "footer", "select", "textarea", "button"]);
-const BLOCK_ENDS = new Set(["p", "div", "section", "article", "ul", "ol", "tr", "table", "blockquote", "pre", "main", "header"]);
-/** Attributes are read from at most this much of one tag, so a giant tag stays cheap. */
-const MAX_TAG_SCAN = 4096;
-
-/** Index of `</name` (any case) at or after `from`, followed by whitespace or `>`; -1 if none. */
-function closingTagAt(html: string, name: string, from: number): number {
-  const re = new RegExp(`</${name}[\\s>]`, "gi");
-  re.lastIndex = from;
-  return re.exec(html)?.index ?? -1;
-}
-
-/**
- * Readable text from an HTML page: headings as markdown, no scripts or chrome.
- *
- * One left-to-right pass with indexOf and literal-prefix searches, so the work
- * is linear in the page: an opener that is never closed (`<form`, `<!--`,
- * `<h1>`, a `<` with no `>`) drops the rest of the page instead of making
- * every later match scan to the end again. The old regex version was
- * quadratic on such pages and could pin the event loop.
- */
-export function htmlToText(html: string): { title: string; text: string; links: string[] } {
-  html = html.slice(0, MAX_PAGE_BYTES);
-  let title = "";
-  const titleOpen = /<title\b/i.exec(html);
-  if (titleOpen) {
-    const gt = html.indexOf(">", titleOpen.index);
-    const close = gt < 0 ? -1 : closingTagAt(html, "title", gt + 1);
-    if (close >= 0) title = decodeEntities(html.slice(gt + 1, close).replace(/<[^<>]*>/g, " ")).replace(/\s+/g, " ").trim();
-  }
-  const links: string[] = [];
-  const out: string[] = [];
-  let i = 0;
-  while (i < html.length) {
-    const lt = html.indexOf("<", i);
-    if (lt < 0) {
-      out.push(html.slice(i));
-      break;
-    }
-    out.push(html.slice(i, lt));
-    if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      if (end < 0) break;
-      out.push(" ");
-      i = end + 3;
-      continue;
-    }
-    const gt = html.indexOf(">", lt + 1);
-    if (gt < 0) break; // a tag that never closes: nothing readable follows
-    const tag = html.slice(lt + 1, Math.min(gt, lt + 1 + MAX_TAG_SCAN));
-    const m = /^(\/?)([A-Za-z][A-Za-z0-9-]{0,31})/.exec(tag);
-    i = gt + 1;
-    if (!m) {
-      out.push(" ");
-      continue;
-    }
-    const closing = m[1] === "/";
-    const name = m[2]!.toLowerCase();
-    if (!closing && DROP_BLOCKS.has(name)) {
-      const end = closingTagAt(html, name, i);
-      if (end < 0) break;
-      const after = html.indexOf(">", end);
-      if (after < 0) break;
-      out.push(" ");
-      i = after + 1;
-      continue;
-    }
-    if (/^h[1-6]$/.test(name)) {
-      out.push(closing ? "\n\n" : `\n\n${"#".repeat(Number(name[1]))} `);
-    } else if (name === "li" && !closing) {
-      out.push("\n- ");
-    } else if ((name === "br" || name === "hr") && !closing) {
-      out.push("\n");
-    } else if (closing && BLOCK_ENDS.has(name)) {
-      out.push("\n");
-    } else {
-      if (name === "a" && !closing) {
-        const href = /\bhref\s*=\s*["']([^"'#]+)/i.exec(tag); // up to a #fragment or the closing quote
-        if (href) links.push(decodeEntities(href[1]!));
-      }
-      out.push(" ");
-    }
-  }
-  const text = decodeEntities(out.join(""))
-    .replace(/[ \t\f\v\r]+/g, " ")
-    .replace(/ ?\n ?/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return { title, text, links };
-}
-
-// ─── fetching ────────────────────────────────────────────────────────────────
-
-export interface SourceSection {
-  /** Where the text came from: a URL or a repo path. */
-  locator: string;
-  text: string;
-}
-
-export interface SourceDoc {
-  title: string;
-  kind: "site" | "github";
-  url: string;
-  sections: SourceSection[];
-}
-
-export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
-
-/** The fenced fetch. Tests pass their own. */
-export function defaultFetch(): FetchLike {
-  return guardedFetch({ maxBytes: MAX_PAGE_BYTES, timeoutMs: FETCH_TIMEOUT_MS, allowPrivate: false }) as FetchLike;
-}
-
-/** GET with redirects followed by hand: every hop re-validated, at most 3. */
-async function getFollowing(fetchImpl: FetchLike, start: URL, headers: Record<string, string> = {}): Promise<{ url: URL; res: Response }> {
-  let url = start;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetchImpl(url.toString(), { method: "GET", headers: { "user-agent": "ContextNest-Distill/1.0", ...headers } });
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      await res.body?.cancel().catch(() => {});
-      if (!loc) throw new ValidationError("The site redirected without saying where to.");
-      url = validateDistillUrl(new URL(loc, url).toString());
-      continue;
-    }
-    return { url, res };
-  }
-  throw new ValidationError("The site redirected too many times.");
-}
-
-async function textOf(res: Response): Promise<string> {
-  return readCapped(res, MAX_PAGE_BYTES);
-}
-
-async function fetchSite(fetchImpl: FetchLike, start: URL): Promise<SourceDoc> {
-  const { url, res } = await getFollowing(fetchImpl, start);
-  if (!res.ok) throw new ValidationError(`The site answered ${res.status}.`);
-  const type = (res.headers.get("content-type") ?? "").toLowerCase();
-  if (type && !/text\/html|text\/plain|text\/markdown|application\/xhtml/.test(type)) {
-    throw new ValidationError("That address is not a web page (only HTML or text can be distilled).");
-  }
-  const body = await textOf(res);
-  const isHtml = !type || /html/.test(type);
-  const first = isHtml ? htmlToText(body) : { title: url.hostname, text: body, links: [] };
-  const sections: SourceSection[] = [{ locator: url.toString(), text: first.text }];
-  // A few same-site pages linked from the first one, so a landing page with
-  // little text still gives the model something to work with.
-  const seen = new Set([url.toString()]);
-  const extra: URL[] = [];
-  for (const href of first.links) {
-    if (extra.length >= MAX_EXTRA_PAGES) break;
-    let next: URL;
-    try {
-      next = new URL(href, url);
-    } catch {
-      continue;
-    }
-    next.hash = "";
-    // `host` carries the port: a same-name link on another port is another
-    // site, and only port 443 may be distilled.
-    if (next.protocol !== "https:" || next.host !== url.host) continue;
-    if (/\.(png|jpe?g|gif|svg|webp|pdf|zip|mp4|mp3|css|js|ico|xml|json)$/i.test(next.pathname)) continue;
-    if (seen.has(next.toString())) continue;
-    seen.add(next.toString());
-    extra.push(next);
-  }
-  for (const page of extra) {
-    try {
-      const got = await getFollowing(fetchImpl, page);
-      const t = (got.res.headers.get("content-type") ?? "").toLowerCase();
-      if (!got.res.ok || (t && !/html/.test(t))) {
-        await got.res.body?.cancel().catch(() => {});
-        continue;
-      }
-      const text = htmlToText(await textOf(got.res)).text;
-      if (text.length > 200) sections.push({ locator: got.url.toString(), text });
-    } catch (err) {
-      // One bad link does not fail the distill.
-      console.warn(`[distill] skipped ${page.host}${page.pathname.slice(0, 80)}: ${err instanceof Error ? err.message : err}`);
-    }
-  }
-  return { title: first.title || url.hostname, kind: "site", url: url.toString(), sections };
-}
-
-/**
- * `tree/<a>/<b>/<c>` → the longest of `a/b/c`, `a/b`, `a` that is a branch
- * (then a tag) of the repo, with its commit. One matching-refs call per kind,
- * on the first segment. Nothing matched: the first segment (a commit id, or a
- * name GitHub will answer 404 for).
- */
-async function resolveGithubRef(fetchImpl: FetchLike, api: string, ref: string): Promise<{ name: string; sha: string | null }> {
-  const segments = ref.split("/");
-  if (segments.length === 1) return { name: ref, sha: null };
-  for (const kind of ["heads", "tags"] as const) {
-    const got = await getFollowing(fetchImpl, new URL(`${api}/git/matching-refs/${kind}/${encodeURIComponent(segments[0]!)}`), {
-      accept: "application/vnd.github+json",
-    });
-    if (!got.res.ok) {
-      await got.res.body?.cancel().catch(() => {});
-      continue;
-    }
-    let refs: Array<{ ref?: string; object?: { sha?: string; type?: string } }> = [];
-    try {
-      const parsed = JSON.parse(await textOf(got.res));
-      if (Array.isArray(parsed)) refs = parsed;
-    } catch {
-      /* not JSON: no match */
-    }
-    const names = new Map<string, string | null>();
-    for (const r of refs) {
-      const name = typeof r.ref === "string" ? r.ref.replace(`refs/${kind}/`, "") : "";
-      const sha = typeof r.object?.sha === "string" && /^[0-9a-f]{40}$/.test(r.object.sha) && r.object.type !== "tag" ? r.object.sha : null;
-      if (name) names.set(name, sha);
-    }
-    for (let n = segments.length; n >= 1; n--) {
-      const candidate = segments.slice(0, n).join("/");
-      if (names.has(candidate)) return { name: candidate, sha: names.get(candidate) ?? null };
-    }
-  }
-  return { name: segments[0]!, sha: null };
-}
-
-/** A JSON body from GitHub's API. A body that is not JSON says so plainly. */
-async function githubJson<T>(res: Response): Promise<T> {
-  try {
-    return JSON.parse(await textOf(res)) as T;
-  } catch (err) {
-    if (err instanceof SyntaxError) throw new ValidationError("GitHub returned an answer that is not JSON. Try again later.");
-    throw err;
-  }
-}
-
-async function fetchGithub(fetchImpl: FetchLike, url: URL, repo: { owner: string; repo: string; ref: string | null }): Promise<SourceDoc> {
-  const api = `https://api.github.com/repos/${repo.owner}/${repo.repo}`;
-  const gh = { accept: "application/vnd.github+json" };
-  const meta = await getFollowing(fetchImpl, new URL(api), gh);
-  if (meta.res.status === 404) throw new ValidationError("That GitHub repo does not exist or is not public.");
-  if (!meta.res.ok) throw new ValidationError(`GitHub answered ${meta.res.status}.`);
-  const info = (await githubJson(meta.res)) as { full_name?: string; description?: string; default_branch?: string; private?: boolean };
-  if (info.private) throw new ValidationError("Only public GitHub repos can be distilled.");
-  const resolved = repo.ref ? await resolveGithubRef(fetchImpl, api, repo.ref) : null;
-  const ref = resolved?.name ?? info.default_branch ?? "HEAD";
-  // Paths use the commit when the ref resolved (a slash branch has no safe
-  // single-segment form); otherwise the name, which is a single safe segment.
-  const at = encodeURIComponent(resolved?.sha ?? ref);
-  const sections: SourceSection[] = [];
-  const name = info.full_name ?? `${repo.owner}/${repo.repo}`;
-  if (info.description) sections.push({ locator: url.toString(), text: `# ${name}\n\n${info.description}` });
-
-  const readme = await getFollowing(fetchImpl, new URL(`${api}/readme?ref=${encodeURIComponent(ref)}`), { accept: "application/vnd.github.raw" });
-  if (readme.res.ok) sections.push({ locator: `${name}@${ref}:README`, text: await textOf(readme.res) });
-  else await readme.res.body?.cancel().catch(() => {});
-
-  const tree = await getFollowing(fetchImpl, new URL(`${api}/git/trees/${at}?recursive=1`), gh);
-  let paths: string[] = [];
-  if (tree.res.ok) {
-    const t = (await githubJson(tree.res)) as { tree?: Array<{ path?: string; type?: string }> };
-    paths = (t.tree ?? [])
-      .filter((e) => e.type === "blob" && typeof e.path === "string")
-      .map((e) => e.path!)
-      .filter((p) => !/(^|\/)(node_modules|vendor|dist|build|\.git)\//.test(p) && !/(\.lock|lock\.json|\.min\.js)$/.test(p));
-    sections.push({ locator: `${name}@${ref}:tree`, text: `File tree (first 400 files):\n${paths.slice(0, 400).join("\n")}` });
-  } else await tree.res.body?.cancel().catch(() => {});
-
-  const manifests = ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "Gemfile"].filter((m) => paths.includes(m)).slice(0, 3);
-  for (const m of manifests) {
-    const raw = await getFollowing(fetchImpl, new URL(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${at}/${m}`));
-    if (raw.res.ok) sections.push({ locator: `${name}@${ref}:${m}`, text: (await textOf(raw.res)).slice(0, 8_000) });
-    else await raw.res.body?.cancel().catch(() => {});
-  }
-  if (!sections.length) throw new ValidationError("That repo has nothing readable to distill.");
-  return { title: name, kind: "github", url: url.toString(), sections };
-}
-
-export async function fetchSource(url: URL, fetchImpl: FetchLike = defaultFetch()): Promise<SourceDoc> {
-  try {
-    const repo = parseGithubRepo(url);
-    return repo ? await fetchGithub(fetchImpl, url, repo) : await fetchSite(fetchImpl, url);
-  } catch (err) {
-    if (err instanceof OutboundBlockedError) throw new ValidationError("That address is private or local. Only public sites can be distilled.");
-    if (err instanceof AppError) throw err;
-    throw new ValidationError("The site could not be read (it timed out, was too large, or refused the connection).");
-  }
-}
-
-/** Sections as at most MAX_CHUNKS chunks of about CHUNK_CHARS, in order. */
-export function chunkSource(doc: SourceDoc): string[] {
+/** Sections as at most `maxChunks` chunks of about CHUNK_CHARS, in order. */
+export function chunkSource(doc: SourceDoc, maxChunks = MAX_CHUNKS): string[] {
   const chunks: string[] = [];
   let cur = "";
   for (const s of doc.sections) {
@@ -477,10 +96,10 @@ export function chunkSource(doc: SourceDoc): string[] {
         chunks.push(cur);
         cur = "";
       }
-      if (chunks.length >= MAX_CHUNKS) return chunks;
+      if (chunks.length >= maxChunks) return chunks;
     }
   }
-  if (cur && chunks.length < MAX_CHUNKS) chunks.push(cur);
+  if (cur && chunks.length < maxChunks) chunks.push(cur);
   return chunks;
 }
 
@@ -677,16 +296,16 @@ export function boundNodes(raw: Record<string, unknown> | null, provenance: stri
     if (out.length >= MAX_NODES) break;
     if (!item || typeof item !== "object") continue;
     const n = item as Record<string, unknown>;
-    const title = typeof n.title === "string" ? n.title.replace(/[\r\n]+/g, " ").replace(/[#[\]<>]/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_TITLE) : "";
+    const title = typeof n.title === "string" ? redactSecrets(n.title.slice(0, MAX_BODY)).replace(/[\r\n]+/g, " ").replace(/[#[\]<>]/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_TITLE) : "";
     // Cut first: the strip regexes are quadratic on a tag with no `>`.
-    const body = typeof n.body === "string" ? stripActiveMarkdown(n.body.slice(0, MAX_BODY)).trim() : "";
+    const body = typeof n.body === "string" ? redactSecrets(stripActiveMarkdown(n.body.slice(0, MAX_BODY))).trim() : "";
     if (!title || !body || titles.has(title.toLowerCase())) continue;
     let type = typeof n.type === "string" ? n.type.toLowerCase().trim() : "component";
     if (!NODE_TYPES.has(type)) type = "component";
     if (type === "overview" && out.some((o) => o.type === "overview")) type = "subsystem";
     const tags = new Set<string>([`#${type}`, "#distilled"]);
     for (const t of Array.isArray(n.tags) ? n.tags.slice(0, 4) : []) {
-      const c = cleanTag(t);
+      const c = cleanTag(typeof t === "string" ? redactSecrets(t.slice(0, 200)) : t);
       if (c) tags.add(c);
     }
     titles.add(title.toLowerCase());
@@ -741,13 +360,17 @@ export async function organizeNodes(credential: ModelCredential, model: string, 
 export interface DistillJob {
   id: string;
   nest_id: string;
+  /** The locator of the source: a URL for a site or a repository. */
   url: string;
+  source_kind: string;
   status: "running" | "done" | "failed";
   phase: "fetching" | "extracting" | "organizing" | "writing" | "done" | "failed";
   done_steps: number;
   total_steps: number;
   nodes: Array<{ id: string; title: string }>;
   error: string | null;
+  /** Machine-readable reason of a failure, when there is one. */
+  error_code: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -755,7 +378,7 @@ export interface DistillJob {
 const iso = () => new Date().toISOString();
 const STOPPED_BY_RESTART = "The distill stopped (the server restarted). Start it again.";
 
-async function update(id: string, patch: Partial<Pick<DistillJob, "status" | "phase" | "done_steps" | "total_steps" | "error">> & { nodes?: DistillJob["nodes"] }) {
+async function update(id: string, patch: Partial<Pick<DistillJob, "status" | "phase" | "done_steps" | "total_steps" | "error" | "error_code">> & { nodes?: DistillJob["nodes"] }) {
   const sets: string[] = [];
   const vals: Array<string | number | null> = [];
   for (const [k, v] of Object.entries(patch)) {
@@ -783,12 +406,14 @@ function view(r: Record<string, any>): DistillJob {
     id: r.id,
     nest_id: r.nest_id,
     url: r.url,
+    source_kind: r.source_kind,
     status: r.status,
     phase: r.phase,
     done_steps: Number(r.done_steps),
     total_steps: Number(r.total_steps),
     nodes,
     error: r.error ?? null,
+    error_code: r.error_code ?? null,
     created_at: r.created_at,
     updated_at: r.updated_at,
   };
@@ -805,6 +430,14 @@ export async function getDistillJob(jobId: string, userId: string): Promise<Dist
   return view(r);
 }
 
+/** The last jobs of a person, newest first. */
+export async function listDistillJobs(userId: string, limit = 10): Promise<DistillJob[]> {
+  const rows = (await getDb().all("SELECT id FROM distill_jobs WHERE user_id = ? ORDER BY created_at DESC, id LIMIT ?", [userId, limit])) as Array<{ id: string }>;
+  // One read for each job: getDistillJob also closes a job whose process died.
+  const jobs = await Promise.all(rows.map((r) => getDistillJob(r.id, userId)));
+  return jobs.filter((j): j is DistillJob => !!j);
+}
+
 /** Jobs running in this process (the MAX_SERVER_JOBS cap is per process). */
 let runningJobs = 0;
 
@@ -817,34 +450,44 @@ export type StartDistillResult =
  * on, a background job (poll getDistillJob). Without either, the same
  * ontology as a prompt for the person's own agent — no server cost.
  *
- * Cheap refusals come first: the URL, nest access, then (server mode) "one of
- * yours is running", the server cap and the hourly limit, all before the
- * ontology is written into the nest. The hourly run is spent only once the
+ * Cheap refusals come first: the source, nest access, the source's preflight,
+ * then (server mode) "one of yours is running", the server cap and the hourly
+ * limit, all before the ontology is written into the nest. The hourly run is spent only once the
  * job row exists, so a failed INSERT costs nothing.
  */
 export async function startDistill(opts: {
   nestId: string;
   userId: string;
   userEmail: string;
-  url: unknown;
+  /** `{ kind, … }`. Without it, `url` is the source. */
+  source?: unknown;
+  url?: unknown;
   fetchImpl?: FetchLike;
 }): Promise<StartDistillResult> {
-  const url = validateDistillUrl(opts.url);
+  const parsed = opts.source === undefined ? sourceFromUrl(opts.url) : parseSource(opts.source);
   const perm = await resolveNestPermission(opts.nestId, opts.userId).catch(() => null);
   if (!perm || perm === "none") throw new AppError(404, "Nest not found.");
   if (perm === "read") throw new AppError(403, "You need edit access to this nest to distill into it.");
   const credential = config.DISTILL_ENABLED ? resolveModelCredential(await storedEnvValues(opts.nestId)) : null;
+  const pre = await parsed.source.preflight?.(parsed.ref, opts.userId);
+  if (pre?.private && !credential) {
+    throw new CodedError(
+      409,
+      "This server has no model for the distill, and the prompt for your own agent cannot read a private repository. Ask a server admin to turn on the server model.",
+      "private_needs_server_model",
+    );
+  }
   if (!credential) {
     const nest = (await getDb().get("SELECT name FROM nests WHERE id = ?", [opts.nestId])) as { name: string } | undefined;
     const ontology = await ensureOntology(opts.nestId, opts.userId, opts.userEmail);
     return {
       mode: "agent",
       reason: config.DISTILL_ENABLED ? "This server has no model key, so your own agent runs the distill." : "Server-side distill is off on this server, so your own agent runs the distill.",
-      prompt: agentDistillPrompt({ url: url.toString(), nestName: nest?.name ?? "my nest", nestId: opts.nestId, ontology: ontology.text, ontologyId: ontology.id }),
+      prompt: agentDistillPrompt({ url: parsed.source.locator(parsed.ref), nestName: nest?.name ?? "my nest", nestId: opts.nestId, ontology: ontology.text, ontologyId: ontology.id }),
       ontology_id: ontology.id,
     };
   }
-  return withDistillStartLock(opts.userId, () => claimAndRun(opts, url, credential));
+  return withDistillStartLock(opts.userId, () => claimAndRun(opts, parsed, credential));
 }
 
 /**
@@ -875,7 +518,7 @@ function isUniqueViolation(err: unknown): boolean {
 
 async function claimAndRun(
   opts: { nestId: string; userId: string; userEmail: string; fetchImpl?: FetchLike },
-  url: URL,
+  parsed: ParsedSource,
   credential: ModelCredential,
 ): Promise<StartDistillResult> {
   const running = (await getDb().get("SELECT id, updated_at FROM distill_jobs WHERE user_id = ? AND status = 'running'", [opts.userId])) as
@@ -897,8 +540,8 @@ async function claimAndRun(
   const id = randomUUID();
   try {
     await getDb().run(
-      "INSERT INTO distill_jobs (id, nest_id, user_id, url, status, phase, done_steps, total_steps, nodes_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', 'fetching', 0, 0, '[]', ?, ?)",
-      [id, opts.nestId, opts.userId, url.toString(), iso(), iso()],
+      "INSERT INTO distill_jobs (id, nest_id, user_id, url, source_kind, status, phase, done_steps, total_steps, nodes_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 'fetching', 0, 0, '[]', ?, ?)",
+      [id, opts.nestId, opts.userId, parsed.source.locator(parsed.ref), parsed.source.kind, iso(), iso()],
     );
   } catch (err) {
     if (isUniqueViolation(err)) throw new TooManyRequestsError(ALREADY_RUNNING, 30);
@@ -907,7 +550,7 @@ async function claimAndRun(
   // The row exists: now the run counts against the hour.
   tryConsume(key, DISTILL_RATE);
   runningJobs++;
-  const work = runJob(id, url, opts, credential, ontology.text).finally(() => {
+  const work = runJob(id, parsed, opts, credential, ontology.text).finally(() => {
     runningJobs--;
   });
   inFlight.set(id, work);
@@ -936,14 +579,14 @@ export async function settleDistills(): Promise<void> {
 
 async function runJob(
   id: string,
-  url: URL,
+  parsed: ParsedSource,
   opts: { nestId: string; userId: string; userEmail: string; fetchImpl?: FetchLike },
   credential: ModelCredential,
   ontology: string,
 ): Promise<void> {
   try {
-    const doc = await fetchSource(url, opts.fetchImpl ?? defaultFetch());
-    const chunks = chunkSource(doc);
+    const doc = await readSource(parsed, { userId: opts.userId, fetchImpl: opts.fetchImpl ?? defaultFetch() });
+    const chunks = chunkSource(doc, parsed.source.limits?.maxChunks);
     if (!chunks.length || chunks.every((c) => c.trim().length < 50)) throw new ValidationError("The page has too little text to distill.");
     const model = await resolveGatewayModel(credential, hootieModel(credential));
     // Steps: each chunk, the organize pass, then each write (added once known).
@@ -958,8 +601,7 @@ async function runJob(
     if (!nodes.length) throw new ValidationError("The model returned no documents for this source.");
     const total = chunks.length + 1 + nodes.length;
     await update(id, { phase: "writing", done_steps: chunks.length + 1, total_steps: total });
-    const host = url.hostname.replace(/^www\./, "");
-    const folder = `distilled/${(doc.kind === "github" ? doc.title : host).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "source"}`;
+    const folder = `distilled/${(doc.folder ?? doc.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "source"}`;
     const written: DistillJob["nodes"] = [];
     for (const n of nodes) {
       try {
@@ -974,7 +616,8 @@ async function runJob(
         written.push({ id: res.node.id, title: n.title });
       } catch (err) {
         // A title already in the nest, or a refused write: skip that one.
-        console.warn(`[distill] ${id}: skipped "${n.title.slice(0, 40)}" (${err instanceof AppError ? err.statusCode : "error"})`);
+        // No title: it is text from a source that can be private.
+        console.warn(`[distill] ${id}: skipped one document (${err instanceof AppError ? err.statusCode : "error"})`);
       }
       await update(id, { done_steps: chunks.length + 1 + written.length, nodes: written });
     }
@@ -988,6 +631,7 @@ async function runJob(
           ? "The model is rate limited. Try again in a few minutes."
           : "The distill failed. Try again, or use the prompt with your own agent.";
     if (!(err instanceof AppError)) console.error(`[distill] ${id} failed`, err instanceof Error ? err.message : err);
-    await update(id, { status: "failed", phase: "failed", error: message }).catch((e) => console.error(`[distill] ${id}: could not record the failure`, e));
+    const error_code = err instanceof CodedError ? err.code : null;
+    await update(id, { status: "failed", phase: "failed", error: message, error_code }).catch((e) => console.error(`[distill] ${id}: could not record the failure`, e));
   }
 }
