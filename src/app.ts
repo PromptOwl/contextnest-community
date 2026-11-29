@@ -3047,6 +3047,18 @@ export function createApp(): Hono<AuthEnv> {
           return c.json({ error: "Not found" }, 404);
         }
       }
+      // Server admins do not see everyone's chat (Misha 2026-11-28): one who
+      // was never added to the nest gets the non-member answer on every chat
+      // route and chat node — except the chat switch itself, a management
+      // action with no content. Their document access is unchanged.
+      if (
+        (chatSegment || containerInPath) &&
+        parts[0] !== "unsynced" &&
+        !(parts[1] === "chat" && parts[2] === "settings" && parts.length === 3) &&
+        (await resolveNestAccess(parts[0], c.get("userId")).catch(() => null))?.serverAdmin
+      ) {
+        return c.json({ error: "Not found" }, 404);
+      }
       // A conversation node, or a private channel node, exists for its
       // members only — whatever the switch says for a private channel (its
       // shares are a property of the node, not of the harness).
@@ -3068,6 +3080,9 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "handoffs" ||
       (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
     if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    if (isConversationRoute && (await resolveNestAccess(parts[0], c.get("userId")).catch(() => null))?.serverAdmin) {
       return c.json({ error: "Not found" }, 404);
     }
     // Hire and recommendations (PO-1201) are part of the same harness: off

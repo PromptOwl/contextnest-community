@@ -38,7 +38,7 @@ import { listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { resolveMention } from "../shared/mentions.js";
 import { ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 
 export const CONVERSATION_FOLDER = "conversations";
 export const CONVERSATION_TAG = "conversation";
@@ -111,7 +111,7 @@ export async function privateContainerIds(nestId: string): Promise<Set<string>> 
 
 // ─── Members (grants rows) ──────────────────────────────────────────────
 
-/** A person added to the nest (owner, admin, collaborator, steward, team
+/** A person added to the nest (owner, collaborator, steward, team
  *  member) — never someone who reaches it only through its visibility or a
  *  share. The same rule as channel-service's isNestMember, inlined to keep
  *  this leaf free of the service. */
@@ -119,7 +119,7 @@ export async function nestMemberOf(nestId: string, userId: string): Promise<bool
   if (config.AUTH_MODE === "open") return true;
   if (!userId) return false;
   const access = await resolveNestAccess(nestId, userId);
-  return access.permission !== "none" && !access.isPublicReader;
+  return isChatMember(access);
 }
 
 /**

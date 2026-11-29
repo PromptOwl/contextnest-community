@@ -40,6 +40,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
+import { resolveNestAccess } from "../shared/access.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { NotFoundError, ValidationError } from "../shared/errors.js";
@@ -142,7 +143,12 @@ channelMembershipRoutes.post("/:name/private", async (c) => {
 
 chatRoutes.get("/settings", async (c) => {
   const who = await caller(c);
-  if (!(await isNestMember(who.nestId, who.userId))) throw new NotFoundError("Not found");
+  // A management read with no message content: members, and the nest's
+  // admins — including a server admin who isn't a chat member, so they can
+  // still see and flip the switch (PATCH below has the same rule).
+  if (!(await isNestMember(who.nestId, who.userId)) && !["owner", "admin"].includes((await resolveNestAccess(who.nestId, who.userId)).permission)) {
+    throw new NotFoundError("Not found");
+  }
   return c.json(await getNestChatSettings(who.nestId));
 });
 
