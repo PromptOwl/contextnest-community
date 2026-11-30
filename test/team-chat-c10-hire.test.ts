@@ -891,7 +891,10 @@ describe("SEC-C10: hire is never a way up, inputs are validated, and nothing lea
     // The promoted nodes go through filterAccessible — the node list's own
     // gate — before they count or are named. For every caller, what the
     // evidence names is a subset of what GET /nodes lists them.
-    for (const u of [owner, sam]) {
+    // A steward of one document reaches the nest like a share grantee
+    // (po-1569): the nest-wide recommendations are not found for them.
+    expect((await recs(sam, gov)).status).toBe(404);
+    for (const u of [owner]) {
       const r = await recs(u, gov);
       expect(r.status, JSON.stringify(r.data)).toBe(200);
       const listed = new Set(((await jsonRequest(app, "GET", `/nests/${gov}/nodes`, undefined, u.apiKey)).data.nodes ?? []).map((n: any) => n.id));

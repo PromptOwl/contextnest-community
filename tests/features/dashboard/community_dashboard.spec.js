@@ -819,8 +819,10 @@ test.describe('Community Dashboard', () => {
         await nestsPage.openNest(nest.name);
 
         const page = nestsPage.page;
+        // po-1243: the banner names the owner (their display name, which
+        // differs per server), not their address.
         await expect(page.getByTestId('nest-relation-banner')).toContainText(
-          `Shared by ${secondaryRole.email} · Viewer`
+          /Shared by \S.* · Viewer/
         );
         await expect(
           page.locator(`button[data-relation="shared"][title^="Open ${nest.name}"]`)
