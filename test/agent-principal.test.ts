@@ -418,12 +418,21 @@ describe("AP-10: let go revokes; hiring again reuses the identity", () => {
     expect(again.status, JSON.stringify(again.data)).toBe(201);
     expect(again.data.hired.principal.id).toBe(builder.id);
     expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, again.data.api_key)).status).toBe(200);
+    builderKey = again.data.api_key;
   });
 
-  it("a person who registered the principal's address first blocks nothing and gains nothing", async () => {
+  it("sign-up refuses the reserved agent domain", async () => {
     const { agentPrincipalEmail } = await import("../src/agents/principals.js");
     await resetAuthRateLimit();
-    const squat = await registerUser(app, agentPrincipalEmail(nestId, "squatter"), "Squatter");
+    const r = await jsonRequest(app, "POST", "/auth/register", { email: agentPrincipalEmail(nestId, "squatter"), password: "Sup3r-secret-pass!", name: "Squatter" });
+    expect(r.status).toBe(400);
+  });
+
+  it("a person who already holds the principal's address blocks nothing and gains nothing", async () => {
+    const { agentPrincipalEmail } = await import("../src/agents/principals.js");
+    // An account from before the sign-up guard (or another identity provider).
+    const squat = { userId: "ap-squatter", email: agentPrincipalEmail(nestId, "squatter") };
+    await db.run("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, 'Squatter', 'x')", [squat.userId, squat.email]);
     const r = await hire(owner, { kind: "key", handle: "squatter" });
     expect(r.status).toBe(409);
     const { resolveNestAccess } = await import("../src/shared/access.js");
@@ -440,5 +449,101 @@ describe("AP-10: let go revokes; hiring again reuses the identity", () => {
     expect(r.status).toBe(400);
     const r2 = await hire(owner, { kind: "key", handle: "mimic", name: bob.email });
     expect(r2.status).toBe(400);
+  });
+});
+
+describe("Review fixes (PR #594)", () => {
+  it("a writer can't pair a key onto a webhook someone else set up; its creator or an admin can", async () => {
+    expect((await hire(owner, { kind: "webhook", handle: "relay", config: { url: RUNNER } })).status).toBe(201);
+    const r = await hire(alice, { kind: "key", handle: "relay" });
+    expect(r.status, JSON.stringify(r.data)).toBe(403);
+    expect((await hired(owner)).data.hired.filter((h: any) => h.handle === "relay").map((h: any) => h.kind)).toEqual(["webhook"]);
+    expect((await hire(owner, { kind: "key", handle: "relay" })).status).toBe(201);
+  });
+
+  it("a draft another member writes into the agent's memory folder stays withheld", async () => {
+    const planted = await callTool(alice.apiKey, "context_create", { title: "Planted", content: "codename CARP", folder: "agents/builder/memory" });
+    expect(planted.isError, planted.text).toBe(false);
+    const id = planted.data?.id as string;
+    expect(id.startsWith("nodes/agents/builder/memory/")).toBe(true);
+    const got = await callTool(builderKey, "context_get", { id });
+    expect(got.text).not.toContain("codename CARP");
+    const s = await callTool(builderKey, "context_search", { query: "CARP" });
+    expect(JSON.stringify(s.data ?? {})).not.toContain("codename CARP");
+  });
+
+  it("C10 a re-hire with a new URL and name applies both; a writer who doesn't own it can't rename it", async () => {
+    const r = await hire(owner, { kind: "key", handle: "builder", config: { url: "https://runner2.example.com/wake", name: "Builder Two" } });
+    expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    expect(r.data.api_key).toBeUndefined();
+    const { listAgentWebhooks } = await import("../src/stream/agent-webhooks.js");
+    expect((await listAgentWebhooks(nestId)).find((w) => w.handle === "builder")?.target).toContain("runner2.example.com");
+    expect(((await db.get("SELECT name FROM users WHERE id = ?", [builder.id])) as any).name).toBe("Builder Two");
+    // scout is Alice's and has no webhook: the rename gate itself refuses.
+    expect((await hire(carol, { kind: "key", handle: "scout", name: "Carol bot" })).status).toBe(403);
+  });
+
+  it("C13 two hires of one handle at once make one agent", async () => {
+    const [a, b] = await Promise.all([hire(owner, { kind: "key", handle: "twin" }), hire(owner, { kind: "key", handle: "twin" })]);
+    expect([a.status, b.status].every((s) => s < 300), JSON.stringify([a.data, b.data])).toBe(true);
+    expect([a.data.api_key, b.data.api_key].filter(Boolean)).toHaveLength(1);
+    const { agentPrincipalEmail } = await import("../src/agents/principals.js");
+    const users = (await db.all("SELECT id FROM users WHERE LOWER(email) = ?", [agentPrincipalEmail(nestId, "twin")])) as any[];
+    expect(users).toHaveLength(1);
+    expect((await db.all("SELECT id FROM api_keys WHERE user_id = ?", [users[0].id])) as any[]).toHaveLength(1);
+  });
+
+  it("a refused webhook still returns the key, with wake_error", async () => {
+    const r = await hire(owner, { kind: "key", handle: "lantern", config: { url: "http://example.com/wake" } });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    expect(r.data.api_key).toMatch(/^cnst_/);
+    expect(r.data.wake_error).toBeTruthy();
+  });
+
+  it("a revoked key no longer makes its handle a known agent", async () => {
+    const { hiredAgentHandles } = await import("../src/agents/principals.js");
+    expect(await hiredAgentHandles(nestId)).toContain("lantern");
+    await db.run("DELETE FROM api_keys WHERE id = (SELECT ref FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = 'lantern')", [nestId]);
+    expect(await hiredAgentHandles(nestId)).not.toContain("lantern");
+  });
+
+  it("names: too long, a newline, a bidi override, a leading @, or another agent's name are refused", async () => {
+    for (const name of ["x".repeat(61), "two\nlines", "evil‮txt", "@bob", "Builder Two"]) {
+      const r = await hire(owner, { kind: "key", handle: "namer", name });
+      expect(r.status, JSON.stringify({ name, data: r.data })).toBe(400);
+    }
+  });
+
+  it("canUserApproveMany refuses a principal on every node", async () => {
+    const { canUserApproveMany } = await import("../src/governance/stewardship-service.js");
+    const v = await canUserApproveMany(nestId, ["nodes/a", "nodes/b"], builder.email);
+    expect([...v.values()].every((x) => !x.allowed)).toBe(true);
+  });
+
+  it("the cap of 25 is enforced inside the hire: over it, nothing is left behind", async () => {
+    const now = new Date().toISOString();
+    for (let i = 0; i < 25; i++) {
+      await db.run("INSERT INTO hired_agents (nest_id, kind, handle, hired_by, created_at, ref) VALUES (?, 'key', ?, ?, ?, ?)", [sideNestId, `fill${i}`, OWNER_EMAIL, now, `ref-${i}`]);
+    }
+    try {
+      const r = await hire(owner, { kind: "key", handle: "overflow" }, sideNestId);
+      expect(r.status, JSON.stringify(r.data)).toBe(409);
+      const { agentPrincipalEmail } = await import("../src/agents/principals.js");
+      expect(await db.get("SELECT 1 AS hit FROM users WHERE LOWER(email) = ?", [agentPrincipalEmail(sideNestId, "overflow")])).toBeFalsy();
+      expect(await db.get("SELECT 1 AS hit FROM hired_agents WHERE nest_id = ? AND handle = 'overflow'", [sideNestId])).toBeFalsy();
+    } finally {
+      await db.run("DELETE FROM hired_agents WHERE nest_id = ? AND handle LIKE 'fill%'", [sideNestId]);
+    }
+  });
+
+  it("C14 on an archived nest the principal reads like a member and writes nothing", async () => {
+    const archId = (await jsonRequest(app, "POST", "/nests", { name: "Arch" }, owner.apiKey)).data.nest.id;
+    const r = await hire(owner, { kind: "key", handle: "keeper" }, archId);
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    await db.run("UPDATE nests SET archived_at = ? WHERE id = ?", [new Date().toISOString(), archId]);
+    const { resolveNestAccess } = await import("../src/shared/access.js");
+    expect((await resolveNestAccess(archId, r.data.hired.principal.id)).permission).toBe("read");
+    const w = await callTool(r.data.api_key, "context_create", { title: "Nope", content: "x", folder: "notes" }, archId);
+    expect(w.isError).toBe(true);
   });
 });

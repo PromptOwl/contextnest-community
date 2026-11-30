@@ -1,5 +1,4 @@
 import { getDb } from "../db/client.js";
-import { parseAgentPrincipalEmail } from "../agents/principals.js";
 import { isLicenseAdminUserId, isLicenseAdminEmail } from "../auth/license.js";
 import { auditSealedRefusal, sealedNest } from "../surfaces/sealed.js";
 import { isSuperAdmin } from "../governance/access-service.js";
@@ -10,6 +9,7 @@ import {
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
 import { config } from "../config.js";
+import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
 export type NestPermission = "none" | "read" | "write" | "admin" | "owner";
 
@@ -107,6 +107,8 @@ export interface NestAccess {
   /** A server admin on a SEALED personal nest (Surfaces): no content access;
    *  may only see it exists, delete it and see quota. */
   sealedAdmin?: boolean;
+  /** The caller is a hired agent's own identity (agents/principals.ts): its handle. */
+  agentHandle?: string;
 }
 
 const higher = (
@@ -320,7 +322,7 @@ async function resolveNestAccessRaw(
   if (agent) {
     const home = agent.nestId === String(nestId).toLowerCase();
     const permission: NestPermission = !home || !row.collab_permission ? "none" : row.collab_permission === "read" ? "read" : "write";
-    return { ...base, isSteward: false, hasGrant: home && base.hasGrant, permission, isPublicReader: false };
+    return { ...base, isSteward: false, hasGrant: home && base.hasGrant, permission, isPublicReader: false, agentHandle: agent.handle };
   }
 
   // 1. The owner.

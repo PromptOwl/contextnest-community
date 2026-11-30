@@ -7,7 +7,6 @@
  * nest 'write' to invite (escalation-capped here); the MCP tool checks the
  * caller's effective roles.
  */
-import { agentPrincipalOf } from "../agents/principals.js";
 import { isSystemUser } from "../auth/systems.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
@@ -21,6 +20,7 @@ import { isEmailish } from "../config.js";
 import { permissionLevel, type NestPermission } from "../shared/access.js";
 import type { NestCollaborator } from "../shared/types.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { agentPrincipalOf } from "../agents/principals.js";
 
 const VALID_PERMISSIONS = ["read", "write", "admin"] as const;
 

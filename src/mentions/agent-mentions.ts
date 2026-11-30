@@ -21,6 +21,7 @@
  * wrong or hostile answer here cannot reveal a thread the caller couldn't
  * open anyway (SEC-1).
  */
+import { agentPrincipalOf } from "../agents/principals.js";
 
 export interface AgentMentionCaller {
   userId: string;
@@ -34,7 +35,6 @@ export type AgentMentionResolver = (caller: AgentMentionCaller) => Promise<strin
  *  person owns none here (a legacy key agent is found by its declared label,
  *  mention-index actingAgentHandle). */
 const defaultResolver: AgentMentionResolver = async (caller) => {
-  const { agentPrincipalOf } = await import("../agents/principals.js");
   const p = await agentPrincipalOf(caller.userId);
   return p ? [p.handle] : [];
 };

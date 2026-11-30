@@ -49,10 +49,10 @@ import { config } from "../config.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { permissionLevel, resolveNestAccess, type NestAccess } from "../shared/access.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
-import { isSystemUser } from "../auth/systems.js";
+import { isSystemUser, NO_PASSWORD } from "../auth/systems.js";
 import { insertApiKey } from "../auth/keys.js";
-import { NO_PASSWORD } from "../auth/systems.js";
-import { agentPrincipalEmail, agentPrincipalOf, type AgentPrincipal } from "../agents/principals.js";
+import { AGENT_PRINCIPAL_DOMAIN, agentPrincipalEmail, agentPrincipalOf, type AgentPrincipal } from "../agents/principals.js";
+import { isUniqueViolation } from "../governance/stewardship-service.js";
 import { createNode } from "../nodes/service.js";
 import { createThread } from "../annotations/service.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
@@ -382,8 +382,9 @@ const MAX_DISPLAY_NAME = 60;
 
 function parseDisplayName(raw: unknown, handle: string): string {
   if (raw === undefined || raw === null || raw === "") return handle;
-  if (typeof raw !== "string" || raw.trim().length > MAX_DISPLAY_NAME || /[\r\n]/.test(raw)) {
-    throw new ValidationError(`name must be one line of at most ${MAX_DISPLAY_NAME} characters.`);
+  // No control or format characters (newlines, bidi overrides, zero-width), and no "@": a name never reads as a handle.
+  if (typeof raw !== "string" || raw.trim().length > MAX_DISPLAY_NAME || /[\p{Cc}\p{Cf}]/u.test(raw) || raw.trim().startsWith("@")) {
+    throw new ValidationError(`name must be one line of at most ${MAX_DISPLAY_NAME} printable characters, not starting with @.`);
   }
   return raw.trim() || handle;
 }
@@ -512,18 +513,33 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
     // without a key. The optional webhook is checked up front (its own
     // owner/admin gate) and written after, through its own service.
     const db = getDb();
-    const name = parseDisplayName(cfg.name ?? input.name, handle);
-    // An agent never wears a person's name: its messages show its name.
+    const rawName = cfg.name ?? input.name;
+    const name = parseDisplayName(rawName, handle);
+    const email = agentPrincipalEmail(nestId, handle);
+    // An agent never wears a person's name, nor another agent's of this nest:
+    // its messages show its name.
     if (name !== handle) {
-      const clash = (await listNestPeople(nestId)).some(
-        (p) => p.email.toLowerCase() === name.toLowerCase() || (p.name ?? "").trim().toLowerCase() === name.toLowerCase(),
+      const lower = name.toLowerCase();
+      const personClash = (await listNestPeople(nestId)).some(
+        (p) => p.email.toLowerCase() === lower || (p.name ?? "").trim().toLowerCase() === lower,
       );
-      if (clash) throw new ValidationError("That name belongs to a person on this nest. Give the agent its own name.");
+      if (personClash) throw new ValidationError("That name belongs to a person on this nest. Give the agent its own name.");
+      const agentClash = await db.get(
+        "SELECT 1 AS hit FROM users WHERE is_service = 1 AND LOWER(email) LIKE ? AND LOWER(email) <> ? AND LOWER(TRIM(name)) = ?",
+        [`%.${nestId.toLowerCase()}@${AGENT_PRINCIPAL_DOMAIN}`, email, lower],
+      );
+      if (agentClash) throw new ValidationError("Another agent of this nest has that name. Give the agent its own name.");
     }
     const wantsWake = cfg.url !== undefined && cfg.url !== null && cfg.url !== "";
     if (wantsWake) {
       if (!isAdminLike(access)) throw new ForbiddenError(OWNER_ADMIN_ONLY("an agent with a wake webhook"));
       await assertCanManageAgentWebhooks(nestId, caller.userId, { write: true });
+    }
+    // Pairing a key onto a webhook someone else set up would let the hirer
+    // read every dm sent to that agent: only its creator or an owner/admin.
+    const hook = (await listAgentWebhooks(nestId)).find((w) => w.handle === handle);
+    if (hook && !isAdminLike(access) && hook.created_by.toLowerCase() !== caller.userEmail.toLowerCase()) {
+      throw new ForbiddenError(`@${handle} has a wake webhook set up by someone else. Only they, or a nest owner or admin, can give it a key.`);
     }
     const stale = (await db.get("SELECT ref FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = ?", [nestId, handle])) as
       | { ref: string | null }
@@ -533,20 +549,12 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
     if (stale && (!stale.ref || !(await db.get("SELECT 1 AS ok FROM api_keys WHERE id = ?", [stale.ref])))) {
       await db.run("DELETE FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = ?", [nestId, handle]);
     }
-    const email = agentPrincipalEmail(nestId, handle);
     const existingUser = (await db.get("SELECT id, is_service FROM users WHERE LOWER(email) = ?", [email])) as
       | { id: string; is_service: number | null }
       | undefined;
     // A person who registered the address is a person: never adopted.
     if (existingUser && !(await agentPrincipalOf(existingUser.id))) {
       throw new ConflictError(`@${handle} can't be hired here: its agent address is taken by an account that is not an agent.`);
-    }
-    const alreadyHired = stale?.ref && (await db.get("SELECT 1 AS ok FROM api_keys WHERE id = ?", [stale.ref]));
-    if (!alreadyHired) {
-      const count = (await db.get("SELECT CAST(COUNT(*) AS INTEGER) AS n FROM hired_agents WHERE nest_id = ? AND kind = 'key'", [nestId])) as { n: number | string };
-      if (Number(count.n) >= MAX_KEY_AGENTS_PER_NEST) {
-        throw new ConflictError(`This nest already has ${MAX_KEY_AGENTS_PER_NEST} key agents, the most it can hold. Let one go first.`);
-      }
     }
     const keyId = uuid();
     const principalId = existingUser?.id ?? uuid();
@@ -556,6 +564,11 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
         [nestId, "key", handle, caller.userEmail, new Date().toISOString(), keyId],
       );
       if (!marker.changes) return null; // already hired
+      // Counted after our own marker, inside the transaction: over the cap rolls it back.
+      const count = (await tx.get("SELECT CAST(COUNT(*) AS INTEGER) AS n FROM hired_agents WHERE nest_id = ? AND kind = 'key'", [nestId])) as { n: number | string };
+      if (Number(count.n) > MAX_KEY_AGENTS_PER_NEST) {
+        throw new ConflictError(`This nest already has ${MAX_KEY_AGENTS_PER_NEST} key agents, the most it can hold. Let one go first.`);
+      }
       if (existingUser) {
         // Re-hire: the same identity, its name refreshed, no key or access left over.
         await tx.run("UPDATE users SET name = ? WHERE id = ? AND is_service = 1", [name, principalId]);
@@ -571,12 +584,27 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
         caller.userId,
       ]);
       return insertApiKey(tx, { id: keyId, userId: principalId, nestId, label: handle, capability: "write", origin: "service" });
+    }).catch((err) => {
+      // A person registered the agent's address between the lookup and the insert.
+      if (isUniqueViolation(err)) throw new ConflictError(`@${handle} can't be hired here: its agent address is taken by an account that is not an agent.`);
+      throw err;
     });
     if (minted) {
       apiKey = minted.apiKey;
       created = true;
+    } else if (existingUser && rawName !== undefined && rawName !== null && rawName !== "") {
+      // Already hired: a new name is applied, never dropped — by its owner or an owner/admin.
+      const marker = (await db.get("SELECT hired_by FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = ?", [nestId, handle])) as
+        | { hired_by: string }
+        | undefined;
+      if (!isAdminLike(access) && marker?.hired_by.toLowerCase() !== caller.userEmail.toLowerCase()) {
+        throw new ForbiddenError(`Only the person who hired @${handle}, or a nest owner or admin, can rename it.`);
+      }
+      await db.run("UPDATE users SET name = ? WHERE id = ? AND is_service = 1", [name, existingUser.id]);
     }
-    if (wantsWake && !(await listAgentWebhooks(nestId)).some((w) => w.handle === handle)) {
+    // Creates the webhook, or points an existing one at the new URL (its
+    // secret kept): a re-hire with a changed URL is applied, never dropped.
+    if (wantsWake) {
       try {
         const r = await putAgentWebhook(nestId, handle, { url: cfg.url }, caller.userEmail);
         secret = r.secret;
@@ -716,10 +744,12 @@ export async function letAgentGo(caller: HireCaller, rawKind: unknown, rawHandle
     // The key's own route lets only its owner revoke it; the nest's owner or
     // an admin may too — the key is fenced to the nest they administer. An
     // admin still can't let go what the nest OWNER hired.
-    if (ownerId !== caller.userId && !isAdminLike(access)) {
+    // An owner whose account is gone (null) matches nobody: admins decide.
+    const isOwner = ownerId != null && ownerId === caller.userId;
+    if (!isOwner && !isAdminLike(access)) {
       throw new ForbiddenError("Only the person who hired this agent, or a nest owner or admin, can let it go.");
     }
-    if (ownerId !== caller.userId && ownerId === access.ownerId && config.AUTH_MODE !== "open") {
+    if (!isOwner && ownerId != null && ownerId === access.ownerId && config.AUTH_MODE !== "open") {
       throw new ForbiddenError("Only the nest owner can let go an agent the owner hired.");
     }
     const db = getDb();

@@ -6,6 +6,7 @@ import type {
   ContextNode,
 } from "@promptowl/contextnest-engine";
 import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
+import { getDb } from "../db/client.js";
 import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
@@ -1955,7 +1956,16 @@ async function isOwnAgentMemory(ctx: McpToolContext, nodeId: string): Promise<bo
   if (!who || who.nestId !== String(ctx.nestId).toLowerCase()) return false;
   if (!nodeId.startsWith(`nodes/agents/${who.handle}/memory/`)) return false;
   const p = await agentPrincipalOf(ctx.userId);
-  return !!p && p.handle === who.handle && p.nestId === who.nestId;
+  if (!p || p.handle !== who.handle || p.nestId !== who.nestId) return false;
+  // The folder is writable by any editor: only text the agent wrote itself
+  // skips review. One version by anyone else (system stamps aside) withholds it.
+  const v = (await getDb().get(
+    `SELECT MAX(CASE WHEN LOWER(author) = ? THEN 1 ELSE 0 END) AS mine,
+            MAX(CASE WHEN LOWER(author) <> ? AND author NOT LIKE 'system:%' THEN 1 ELSE 0 END) AS other
+       FROM node_versions WHERE nest_id = ? AND node_id = ?`,
+    [p.email, p.email, ctx.nestId, nodeId],
+  )) as { mine: number | null; other: number | null } | undefined;
+  return Number(v?.mine) === 1 && Number(v?.other) !== 1;
 }
 
 async function resolveLlmBodyGated(

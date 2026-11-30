@@ -5,7 +5,6 @@
  * Resolution hierarchy: document(1) > tag(2) > nest(3).
  */
 
-import { isAgentPrincipalEmail } from "../agents/principals.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { isSuperAdmin } from "./access-service.js";
@@ -50,6 +49,7 @@ import type {
   StewardshipScope,
   StewardRole,
 } from "./types.js";
+import { isAgentPrincipalEmail } from "../agents/principals.js";
 
 // ─── CRUD ───────────────────────────────────────────────────────────────
 

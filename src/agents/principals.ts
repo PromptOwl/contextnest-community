@@ -99,7 +99,7 @@ export async function agentPrincipalFor(nestId: string, handle: string): Promise
   return agentPrincipalByEmail(agentPrincipalEmail(nestId, handle));
 }
 
-function principalFromRow(row: { id: string; email: string; name: string | null; is_service: number | null } | undefined): AgentPrincipal | null {
+export function principalFromRow(row: { id: string; email: string; name: string | null; is_service: number | null } | undefined): AgentPrincipal | null {
   if (!row || !Number(row.is_service)) return null;
   const parsed = parseAgentPrincipalEmail(row.email);
   if (!parsed) return null;
@@ -112,8 +112,12 @@ export function isAgentPrincipalEmail(email: string | null | undefined): boolean
   return parseAgentPrincipalEmail(email) !== null;
 }
 
-/** The hired handles of a nest that have a principal (active key agents). */
+/** The hired handles of a nest with a live key (active key agents): a marker
+ *  whose key was revoked elsewhere names no agent. */
 export async function hiredAgentHandles(nestId: string): Promise<string[]> {
-  const rows = (await getDb().all("SELECT handle FROM hired_agents WHERE nest_id = ? AND kind = 'key'", [nestId])) as Array<{ handle: string }>;
+  const rows = (await getDb().all(
+    "SELECT h.handle FROM hired_agents h JOIN api_keys k ON k.id = h.ref AND k.nest_id = h.nest_id WHERE h.nest_id = ? AND h.kind = 'key'",
+    [nestId],
+  )) as Array<{ handle: string }>;
   return rows.map((r) => r.handle);
 }

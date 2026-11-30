@@ -31,6 +31,7 @@ import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
 import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
+import { hiredAgentHandles } from "../agents/principals.js";
 
 // ─── Display names ──────────────────────────────────────────────────────
 
@@ -167,7 +168,6 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   // burst of made-up labels (anyone who can post can declare one) can't push
   // a real handle out of the list.
   // Hired key agents (C10) — each has its own identity now (agents/principals.ts).
-  const { hiredAgentHandles } = await import("../agents/principals.js");
   const handles = new Set<string>([...hooks.map((h) => normHandle(h.handle)), ...(await hiredAgentHandles(nestId)).map(normHandle)]);
   // `only`: the names a body actually uses — skip the label scan once all are hooks.
   if (!only || [...only].some((h) => !handles.has(h))) {

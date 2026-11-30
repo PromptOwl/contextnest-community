@@ -85,6 +85,7 @@ import { guardedFetch } from "../metacognition/net.js";
 import { justWritten, MENTION_EXCERPT_MAX } from "../mentions/mention-index.js";
 import { isAllowedAgentWebhookUrl, isInternalAgentWebhookUrl, storedAgentWebhook } from "./agent-webhooks.js";
 import { isReservedHandle } from "../agents/reserved.js";
+import { principalFromRow } from "../agents/principals.js";
 import { displayNames, namedActor, normHandle, writerHandles } from "../channels/message-meta.js";
 
 export const AGENT_WAKE_EVENT = "agent.mention";
@@ -435,7 +436,9 @@ export async function wakeMentionedAgents(params: {
     // Only a person added to the nest wakes an agent. Commenting is read-tier,
     // so a visitor to a public nest can write "@grok do this" on a published
     // page; that must not put instructions in front of the nest's runner.
-    const writer = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [msg.author])) as { id: string } | undefined;
+    const writer = (await db.get("SELECT id, email, name, is_service FROM users WHERE LOWER(email) = LOWER(?)", [msg.author])) as
+      | { id: string; email: string; name: string | null; is_service: number | null }
+      | undefined;
     const { isNestMember } = await import("../channels/channel-service.js");
     const trusted = !!writer && (await isNestMember(nestId, writer.id));
 
@@ -446,8 +449,7 @@ export async function wakeMentionedAgents(params: {
     const self = new Set([normHandle(actor.agent), ...writerHandles(client)].filter(Boolean));
     // A hired agent writing under its own identity (agents/principals.ts):
     // its handle is the writer, whatever it declared.
-    const { agentPrincipalOf } = await import("../agents/principals.js");
-    const writerAgent = writer ? await agentPrincipalOf(writer.id) : null;
+    const writerAgent = principalFromRow(writer);
     if (writerAgent) self.add(writerAgent.handle);
 
     // A conversation (C2): in a 1:1 with an agent, a person's message is
