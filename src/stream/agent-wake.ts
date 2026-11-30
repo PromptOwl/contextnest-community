@@ -370,22 +370,28 @@ async function dmShape(nestId: string, nodeId: string): Promise<{ kind: "dm" | "
   return { kind: tags.includes(`${CONVERSATION_TAG}:group`) ? "group" : "dm", agents: (await agentMembers(nestId, nodeId, doc)).map(normHandle) };
 }
 
-/** Did an agent write this message? A declared `client.agent`, or a key
+/** Did an agent write this message? A declared `client.agent`, a key
  *  labelled with the handle of an agent in the conversation or of one with a
- *  wake target. A person's own labelled key ("laptop") is not an agent. */
-async function isAgentAuthored(nestId: string, client: ReturnType<typeof deserializeClient>, members: string[]): Promise<boolean> {
+ *  wake target, or a hired agent's key under any label (a user's labels are
+ *  unique, so writer + label names the key). A person's own key is not an agent. */
+async function isAgentAuthored(nestId: string, client: ReturnType<typeof deserializeClient>, members: string[], writerId: string | undefined): Promise<boolean> {
   const c = (client ?? {}) as Record<string, unknown>;
   if (normHandle(c.agent)) return true;
   const label = normHandle(c.key_label);
   if (!label) return false;
   if (members.includes(label)) return true;
-  return !!(await storedAgentWebhook(nestId, label).catch(() => null));
+  if (await storedAgentWebhook(nestId, label).catch(() => null)) return true;
+  if (!writerId) return false;
+  return !!(await getDb().get(
+    "SELECT 1 AS ok FROM hired_agents h JOIN api_keys k ON k.id = h.ref WHERE h.nest_id = ? AND h.kind = 'key' AND k.user_id = ? AND LOWER(TRIM(k.label)) = ?",
+    [nestId, writerId, label],
+  ));
 }
 
 /** What happened for one tagged handle: a POST went out, it has no target
- *  (it reads its mentions from context_my_work), or nothing was sent (the
- *  writer itself, a duplicate, or the rate fence). */
-export type WakeOutcome = "sent" | "no_webhook" | "skipped";
+ *  (it reads its mentions from context_my_work), the rate fence held it
+ *  back, or nothing was sent (the writer itself, an agent's message, a duplicate). */
+export type WakeOutcome = "sent" | "no_webhook" | "rate_limited" | "skipped";
 
 /**
  * Wake every agent the message `commentId` @mentions that has a target.
@@ -419,7 +425,9 @@ export async function wakeMentionedAgents(params: {
       "SELECT DISTINCT handle FROM comment_mentions WHERE comment_id = ? AND nest_id = ? AND mentioned_user_id IS NULL",
       [commentId, nestId],
     )) as Array<{ handle: string }>;
-    if (rows.length === 0) return outcomes;
+    const client = deserializeClient(msg.client_json);
+    // A key-posted dm message may name the dm's agent as its writer (no row, see below).
+    if (rows.length === 0 && !(isConversationId(nodeId) && writerHandles(client).length)) return outcomes;
 
     // A sealed personal nest sends nothing anywhere (dispatch.ts, R3-H1b).
     const { sealedNest } = await import("../surfaces/sealed.js");
@@ -434,7 +442,6 @@ export async function wakeMentionedAgents(params: {
     // Loop guard: the agent that wrote the message is not woken by it —
     // whether it declared itself (resolveActorLabel) or only its key's label
     // names it.
-    const client = deserializeClient(msg.client_json);
     const actor = await resolveActorLabel({ email: msg.author, client });
     const self = new Set([normHandle(actor.agent), ...writerHandles(client)].filter(Boolean));
 
@@ -447,7 +454,10 @@ export async function wakeMentionedAgents(params: {
     // Agent-authored messages never wake an agent over a dm: a declared agent,
     // or a key labelled with an agent handle (a member of this conversation,
     // or one with a wake target).
-    const agentAuthored = dm ? await isAgentAuthored(nestId, client, dm.agents) : false;
+    const agentAuthored = dm ? await isAgentAuthored(nestId, client, dm.agents, writer?.id) : false;
+    // The dm's agent its writer's own handle names gets no mention row
+    // (indexAgentMembers): record why it wasn't woken instead of nothing.
+    if (dm?.kind === "dm") for (const h of dm.agents) if (self.has(h)) outcomes.set(h, "skipped");
 
     let channel: string | null | undefined;
     let nestName: string | undefined;
@@ -457,8 +467,13 @@ export async function wakeMentionedAgents(params: {
       if (!handle) continue;
       // Not named in the text: only a dm's own agent is addressed, and only
       // by a person. Anything else is no wake at all (not even an outcome).
-      const event = named.has(handle) ? AGENT_WAKE_EVENT : dm?.kind === "dm" && dm.agents.includes(handle) && !agentAuthored ? AGENT_DM_EVENT : null;
-      if (!event) continue;
+      const dmAgent = dm?.kind === "dm" && dm.agents.includes(handle);
+      const event = named.has(handle) ? AGENT_WAKE_EVENT : dmAgent && !agentAuthored ? AGENT_DM_EVENT : null;
+      if (!event) {
+        // The dm's agent, held back because an agent wrote this: say so, not silence.
+        if (dmAgent) outcomes.set(handle, "skipped");
+        continue;
+      }
       if (sealed || !trusted || self.has(handle)) {
         outcomes.set(handle, "skipped");
         continue;
@@ -470,7 +485,7 @@ export async function wakeMentionedAgents(params: {
       }
       if (await overLimit(nestId, threadId, handle)) {
         console.warn(`[agent-wake] rate limit: @${handle} in thread ${threadId}`);
-        outcomes.set(handle, "skipped");
+        outcomes.set(handle, "rate_limited");
         continue;
       }
       const key = wakeIdempotencyKey(nestId, commentId, handle);
