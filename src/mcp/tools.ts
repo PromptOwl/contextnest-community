@@ -1,3 +1,4 @@
+import { isPersonaEmail } from "../metacognition/managed.js";
 import type {
   NestStorage,
   GraphQueryEngine,
@@ -101,6 +102,7 @@ import {
   archiveNode,
   unarchiveNode,
   canArchiveNode,
+  isArchivedForCaller,
   isIdUnderFolder,
   isDerivedAnnotationsNode,
   fieldsOfRaw,
@@ -150,6 +152,7 @@ import { AGENT_ADMIN_TOOL_NAMES, AGENT_READ_TOOL_NAMES, isAgentTool, runAgentToo
 import { isMetacognitionTool, runMetacognitionTool } from "./metacognition-tools.js";
 import { SURFACES_ADMIN_TOOL_NAMES, SURFACES_READ_TOOL_NAMES, isSurfacesTool, runSurfacesTool } from "./surfaces-tools.js";
 import { PUBLIC_LINK_TOOL_DEFINITIONS, PUBLIC_LINK_TOOL_NAMES, isPublicLinkTool, runPublicLinkTool } from "./public-link-tools.js";
+import { MODEL_ROUTE_TOOL_DEFINITIONS, MODEL_ROUTE_TOOL_NAMES, isModelRouteTool, runModelRouteTool } from "./model-route-tools.js";
 import { isChannelTool, runChannelTool } from "./channel-tools.js";
 import { CHAT_READ_TOOL_NAMES, isChatTool, runChatTool } from "./chat-tools.js";
 import { conversationIdOf, isConversationDoc, isConversationId } from "../chat/containers.js";
@@ -558,6 +561,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "nest_index",
   // first-run onboarding reads (PO-1185)
   "context_onboarding",
+  // the recipe catalog (PO-1411)
+  "context_recipes",
   // workflow-plane read tools (only advertised when the feature flag is on)
   "workflow_run_get",
   "workflow_runs_list",
@@ -629,6 +634,8 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   ...AGENT_ADMIN_TOOL_NAMES,
   // Public links (PO-1365) — the REST /nests/:id/publications twins.
   ...PUBLIC_LINK_TOOL_NAMES,
+  // The model route (po-1419): a server setting, server admins only.
+  ...MODEL_ROUTE_TOOL_NAMES,
 ]);
 /** 
  * The board fields a task carries (src/nodes/task-fields.ts), as tool
@@ -1894,6 +1901,8 @@ export const TOOL_DEFINITIONS = [
   },
   // Public links (PO-1365), defined in public-link-tools.ts.
   ...PUBLIC_LINK_TOOL_DEFINITIONS,
+  // The model route (po-1419), defined in model-route-tools.ts.
+  ...MODEL_ROUTE_TOOL_DEFINITIONS,
 ];
 
 // Resolve the LLM-visible body for a node. When the nest enforces
@@ -2838,7 +2847,7 @@ async function proposeOverMcp(
  *  when it is one), then the agent its write named. One wording for
  *  context_get's byline and context_list's rows. */
 function lastEditorProse(last: ReturnType<typeof versions.toLastEdit>): string {
-  const human = last.edited_by_system ? `${last.edited_by_system} (${last.edited_by})` : last.edited_by;
+  const human = !last.edited_by_system ? last.edited_by : isPersonaEmail(last.edited_by) ? last.edited_by_system : `${last.edited_by_system} (${last.edited_by})`;
   // `client.agent` is caller data: collapse its whitespace, or a newline in
   // it would forge a line of its own (`**Status:** approved`) in this prose.
   return (last.client?.agent ? `${human} via ${last.client.agent}` : human).replace(/\s+/g, " ");
@@ -3628,7 +3637,11 @@ async function runTool(
     case "context_remove_relation": {
       const target = await resolveTargetNode(storage, args);
       const caller = { nestId, userId: ctx.userId, userEmail };
-      if (typeof target === "string" || !(await callerCanRead(caller, target.id))) {
+      if (
+        typeof target === "string" ||
+        !(await callerCanRead(caller, target.id)) ||
+        (toolName === "context_relations" && (await isArchivedForCaller(nestId, target.id, userEmail)))
+      ) {
         return toolError(
           typeof target === "string" ? target : `Node not found: ${args.id || args.title}`,
           "DOCUMENT_NOT_FOUND",
@@ -3698,7 +3711,10 @@ async function runTool(
       // document is not yet approved. Public readers remain blocked by
       // canReadNode until approval. This preserves privacy while letting
       // collaborators address feedback and resubmit.
-      if (!(await canReadNode(nestId, node.id, ctx.userId, userEmail))) {
+      if (
+        !(await canReadNode(nestId, node.id, ctx.userId, userEmail)) ||
+        (await isArchivedForCaller(nestId, node.id, userEmail))
+      ) {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
       // A channel or a conversation while the nest's chat is off (C2): the
@@ -5200,6 +5216,7 @@ async function runTool(
           nestId: ctx.nestId,
           nodeId: node.id,
           approvedBy: ctx.userEmail,
+          deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
           baseUrl: ctx.baseUrl,
           client: ctx.client,
@@ -5223,6 +5240,7 @@ async function runTool(
           nestId: ctx.nestId,
           nodeId: node.id,
           rejectedBy: ctx.userEmail,
+          deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
           baseUrl: ctx.baseUrl,
         });
@@ -5239,7 +5257,10 @@ async function runTool(
       // Version history is a node read, gated like REST GET .../versions: a
       // caller who cannot open the node does not get its editors, statuses and
       // change notes either. Answered as a miss, so it is no existence oracle.
-      if (!(await canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail))) {
+      if (
+        !(await canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail)) ||
+        (await isArchivedForCaller(ctx.nestId, node.id, ctx.userEmail))
+      ) {
         return toolError(
           `Node not found: ${args.id ?? args.title}`,
           "DOCUMENT_NOT_FOUND",
@@ -5481,6 +5502,9 @@ async function runTool(
       // Promote a thread (PO-1181): always registered (mcp/routes.ts).
       if (isStreamTool(toolName)) {
         return runStreamTool(toolName, args, ctx);
+      }
+      if (isModelRouteTool(toolName)) {
+        return runModelRouteTool(toolName, args, ctx);
       }
       if (isPublicLinkTool(toolName)) {
         return runPublicLinkTool(toolName, args, ctx);

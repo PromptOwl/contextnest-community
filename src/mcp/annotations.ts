@@ -42,9 +42,10 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   nest_index: read("List nests", "Lists the nests these credentials can read."),
   // First-run onboarding (PO-1185).
   context_onboarding: read("Onboarding status", "Reads the caller's welcome-screen state, the activity trace and the caller's own distill job; changes nothing."),
+  context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
   context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),
-  nest_create: add("Create nest", "Creates a new, empty nest; a taken name gets a suffix, never an overwrite."),
+  nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
 
   // ─── Reading a nest ─────────────────────────────────────────────────────
   context_init: read("Load nest instructions", "Returns CONTEXT.md and the always-include documents."),
@@ -191,6 +192,9 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_surfaces_links_list: read("List identity links", "Lists identity links."),
   context_surfaces_link_reviews_list: read("List link reviews", "Lists pending link reviews."),
   context_surfaces_settings_get: read("View Surfaces settings", "Returns the Surfaces settings."),
+  // The model route (po-1419): a server setting.
+  context_model_route_get: read("View model route", "Returns whether a failing own model key falls back to PromptOwl's gateway."),
+  context_model_route_update: overwrite("Set model fallback", "Overwrites the server's fallback setting; turning it on lets model calls reach PromptOwl's gateway when an own key fails."),
   context_surfaces_windows_list: read("View judgement log", "Returns the verdict log."),
   context_surfaces_proposals_list: read("List Surfaces proposals", "Lists proposals."),
   context_surfaces_my_pending: read("View my pending proposals", "Lists the caller's pending proposals."),

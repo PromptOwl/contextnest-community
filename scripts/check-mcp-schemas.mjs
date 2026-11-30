@@ -135,11 +135,20 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of POST /nests/:id/threads/:threadId/propose. An agent's approve card over the Community-only comment-thread
 //   store and review queue (the C7 proposal path), behind EXPERIMENTAL_AGENT_STREAM; the engine has no operation to
 //   import a descriptor from. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
-//   133->134 context_agent_identity (agent principal, epic recipes-and-the-central-harness, src/mcp/hire-tools.ts) —
+//   133->134 context_recipes (PO-1411, src/mcp/onboarding-tools.ts) — twin of GET /recipes: the catalog of seeds
+//   (Surfaces seed manifests with a `recipe` block) a new nest can start from. Seeds, seed libraries and their
+//   application are Community-only tables (surface_seed_applications, surface_seed_items) the engine does not model,
+//   so no engine op exists. Same maintainer decision 2026-10-24 as the onboarding tools. nest_create and
+//   context_onboarding_update gain a `recipe` argument in place (no new literal).
+//   134->136 context_model_route_get, context_model_route_update (po-1419, src/mcp/model-route-tools.ts) — twins of the
+//   model_fallback_promptowl field on GET/PATCH /admin/settings; whether a failing own model key falls back to PromptOwl's
+//   licence gateway is server state (a server setting and the licence's gateway) the engine does not model, so no engine
+//   op exists. Community-only exception, same maintainer decision 2026-10-24.
+//   136->137 context_agent_identity (agent principal, epic recipes-and-the-central-harness, src/mcp/hire-tools.ts) —
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
-const BASELINE = 134;
+const BASELINE = 137;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

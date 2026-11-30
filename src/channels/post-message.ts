@@ -128,6 +128,9 @@ export async function fanOutPostedMessage(params: {
       mentions.push({ name: m.name, kind: "nobody" });
     }
   }
+  // A dm's agent is addressed without an @: its outcome too, so a held-back wake isn't silent.
+  const listed = new Set(mentions.map((m) => normHandle(m.name)));
+  for (const [handle, wake] of wakes) if (!listed.has(handle)) mentions.push({ name: handle, kind: "agent", wake });
   return posted;
 }
 
@@ -142,7 +145,9 @@ export function mentionsLine(mentions: MentionOutcome[]): string {
         ? `@${m.name} is an agent, wake-up sent`
         : m.wake === "no_webhook"
           ? `@${m.name} is an agent with no webhook (it finds this in its context_my_work)`
-          : `@${m.name} is an agent, no wake-up sent this time`;
+          : m.wake === "rate_limited"
+            ? `@${m.name} is an agent, rate limit reached: no wake-up for now (it finds this in its context_my_work)`
+            : `@${m.name} is an agent, no wake-up sent this time`;
     }
     return `@${m.name} matched nobody`;
   });

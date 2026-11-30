@@ -9,8 +9,10 @@
  *     a failed POST is retried under the same key.
  *   - AC-DM-3 a group keeps the explicit-@mention rule: no wake and no mention
  *     row without "@builder"; with it, `agent.mention`.
- *   - AC-DM-4 an agent-authored message in the dm wakes nobody (loop guard).
- *   - AC-DM-5 the existing fences hold for `agent.dm` (sealed nest, rate fence).
+ *   - AC-DM-4 an agent-authored message in the dm wakes nobody (loop guard),
+ *     also on a hired key under another label (B6); the response says so (D).
+ *   - AC-DM-5 the existing fences hold for `agent.dm` (sealed nest, rate fence);
+ *     a rate-limited wake is reported, not silent (C).
  *   - AC-DM-6 an agent woken in a dm files its approve card in the dm; the
  *     decision wake reads the conversation back. A non-member can't.
  *
@@ -258,6 +260,33 @@ describe("AC-DM-4: agent-authored messages never wake agents", () => {
     await settle();
     expect(sent).toHaveLength(0);
   });
+
+  it("B6: the hired key relabelled to something else, with no declaration, still wakes nobody", async () => {
+    const dm = await startConversation(alice, ["@builder"]);
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE api_keys SET label = 'laptop' WHERE user_id = ? AND label = 'builder'", [alice.userId]);
+    try {
+      captureWakes();
+      await say(builderKey, dm, "Done, on the laptop key.");
+      await settle();
+      expect(sent).toHaveLength(0);
+    } finally {
+      await getDb().run("UPDATE api_keys SET label = 'builder' WHERE user_id = ? AND label = 'laptop'", [alice.userId]);
+    }
+  });
+
+  it("D: a person's own key labelled with the agent's handle is held back, and the response says so", async () => {
+    const k = await jsonRequest(app, "POST", "/auth/keys", { label: "builder" }, carol.apiKey);
+    expect(k.status, JSON.stringify(k.data)).toBeLessThan(300);
+    const carolBuilderKey = k.data.key ?? k.data.apiKey ?? k.data.api_key;
+    const dm = await startConversation(carol, ["@builder"]);
+    captureWakes();
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(dm)}/annotations`, { body: "hi there" }, carolBuilderKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    await settle();
+    expect(sent).toHaveLength(0);
+    expect(r.data.mentions).toContainEqual({ name: "builder", kind: "agent", wake: "skipped" });
+  });
 });
 
 describe("AC-DM-5: the existing fences hold for agent.dm", () => {
@@ -265,12 +294,30 @@ describe("AC-DM-5: the existing fences hold for agent.dm", () => {
     const dm = await startConversation(alice, ["@builder"]);
     captureWakes();
     const t = await say(alice.apiKey, dm, "one");
+    let last: any;
     for (let i = 0; i < wake.WAKE_PER_THREAD_LIMIT + 2; i++) {
       const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(dm)}/annotations/${t.id}/comments`, { body: `more ${i}` }, alice.apiKey);
       expect(r.status).toBeLessThan(300);
+      last = r.data;
     }
     await settle();
     expect(sent.length).toBe(wake.WAKE_PER_THREAD_LIMIT);
+    // C: the person is told the wake was held back, not left in silence.
+    expect(last.mentions).toContainEqual({ name: "builder", kind: "agent", wake: "rate_limited" });
+  });
+
+  it("B9: a sealed nest sends nothing for a dm", async () => {
+    const dm = await startConversation(owner, ["@builder"]);
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("INSERT INTO surface_personal_nests (install_id, community_user_id, nest_id, sealed) VALUES ('dm-test', ?, ?, 1)", [owner.userId, nestId]);
+    try {
+      captureWakes();
+      await say(owner.apiKey, dm, "a sealed nest says nothing outside");
+      await settle();
+      expect(sent).toHaveLength(0);
+    } finally {
+      await getDb().run("DELETE FROM surface_personal_nests WHERE install_id = 'dm-test'");
+    }
   });
 });
 
