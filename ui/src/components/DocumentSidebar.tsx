@@ -496,7 +496,7 @@ function NestTree({
   // with no document still gets a row and its own expander.
   const census = useQuery(reads.census(nestId));
   const known = useMemo<KnownFolder[]>(
-    () => (census.data?.census.folders ?? []).map((f) => ({ path: f.path, total: f.total ?? 0 })),
+    () => (census.data?.census?.folders ?? []).map((f) => ({ path: f.path, total: f.total ?? 0 })),
     [census.data],
   );
 

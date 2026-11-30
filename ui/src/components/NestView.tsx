@@ -8,7 +8,7 @@ import { lazyChunk } from "../lib/lazy-chunk";
 import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { reads } from "../lib/queries";
+import { isGrantOnly, reads } from "../lib/queries";
 import { nestNameProblem } from "../lib/nest-name";
 import { nestRelation, nestRelationText } from "../lib/dashboard-scope";
 import { matchesFilters } from "../lib/node-filter";
@@ -353,6 +353,7 @@ export function NestView({
   // reviewer-only (403 for anyone else) — swallow it and show nothing.
   const refetchPendingPushes = useCallback(async () => {
     try {
+      if (await isGrantOnly(nestId)) return setPendingPushes([]);
       const res = await api.getPendingPushes(nestId, "pending");
       setPendingPushes(res.pending_pushes);
     } catch {

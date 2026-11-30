@@ -77,7 +77,8 @@ export interface NestAccess {
   collaboratorPermission: NestPermission | null;
   /** An active steward row matches the caller's email. */
   isSteward: boolean;
-  /** The caller holds at least one document/folder share grant here. */
+  /** The caller holds at least one document/folder share grant here, or a
+   *  document/tag-scoped steward row (which reads like a grant). */
   hasGrant: boolean;
   /** Merged, highest-wins nest permission — what routes gate on. Already
    *  capped at 'read' when the nest is archived. */
@@ -227,10 +228,10 @@ async function resolveNestAccessRaw(
             u.email        AS caller_email,
             u.is_service   AS caller_is_service,
             nc.permission  AS collab_permission,
-            (SELECT 1 FROM stewards s
+            (SELECT MAX(CASE WHEN s.scope = 'nest' THEN 2 ELSE 1 END)
+               FROM stewards s
                WHERE s.nest_id = n.id AND s.is_active = 1
-                 AND LOWER(s.user_email) = LOWER(u.email)
-               LIMIT 1) AS steward_hit,
+                 AND LOWER(s.user_email) = LOWER(u.email)) AS steward_hit,
             (SELECT 1 FROM grants g
                WHERE g.nest_id = n.id AND g.user_id = ?
                LIMIT 1) AS grant_hit,
@@ -256,7 +257,8 @@ async function resolveNestAccessRaw(
         caller_email: string | null;
         caller_is_service: number | null;
         collab_permission: NestPermission | null;
-        steward_hit: number | boolean | null;
+        /** 2 = a nest-scope row, 1 = document/tag rows only, null = none. */
+        steward_hit: number | string | null;
         grant_hit: number | boolean | null;
         headless: number | null;
         headless_hit: number | boolean | null;
@@ -292,7 +294,9 @@ async function resolveNestAccessRaw(
     // Postgres returns integer 1, SQLite returns 1 — both truthy, neither a
     // boolean, so normalize rather than leaking the driver's shape.
     isSteward: !!row.steward_hit,
-    hasGrant: !!row.grant_hit,
+    // A document/tag steward reaches the nest like a share grantee: only the
+    // nodes their rows cover (grants-service.ts folds those rows in).
+    hasGrant: !!row.grant_hit || Number(row.steward_hit) === 1,
     archived: !!row.archived_at,
     isHeadlessReader: false,
     // Only ever set in the visibility branch at the bottom — every earlier
@@ -386,9 +390,9 @@ async function resolveNestAccessRaw(
     return { ...base, permission: best, isPublicReader: false };
   }
 
-  // Stewards get nest-level read so they can reach what they govern without a
-  // collaborator row. Edit/approve is still enforced per node.
-  if (base.isSteward) best = higher(best, "read");
+  // Only a NEST-scope steward gets nest-level read (po-1569). A document/tag
+  // steward reaches just its covered nodes, through hasGrant above.
+  if (Number(row.steward_hit) === 2) best = higher(best, "read");
 
   // Read conferred by visibility alone. 'public' is world-readable. 'org' is
   // every authenticated user of THIS deployment: Community has no tenant

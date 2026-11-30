@@ -659,6 +659,25 @@ export function setChannelsOn(on: boolean): void {
  * nest: someone who holds just a share on a channel node has no Channels page
  * and reads the node as the document it is.
  */
+/**
+ * Does the caller reach this nest only through a share or a document/tag
+ * steward row (GET /nests/:id `grant_only`)? Nest-wide reads (census, roster,
+ * external edits, pending pushes) 404 for them, so those reads skip the call.
+ * Never starts a request: it uses the cached nest meta, or joins a meta read
+ * already in flight (NestView starts one before these reads). No meta → false.
+ */
+export async function isGrantOnly(nestId: string): Promise<boolean> {
+  if (!activeClient) return false;
+  const opts = reads.nest(nestId);
+  const state = activeClient.getQueryState(opts.queryKey);
+  if (state?.data === undefined && state?.fetchStatus !== "fetching") return false;
+  try {
+    return ((await activeClient.ensureQueryData(opts)) as { grant_only?: boolean }).grant_only === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function hidesChannelDocs(nestId: string): Promise<boolean> {
   if (!channelsOn || !activeClient) return false;
   try {
@@ -853,7 +872,9 @@ export const reads = {
   census: (nestId: string) =>
     queryOptions({
       queryKey: keys.census(nestId),
-      queryFn: async () => asDocumentCensus(nestId, await api.getNestCensus(nestId)),
+      // null for a grant-only caller: the census is the WHOLE nest's shape.
+      queryFn: async (): Promise<{ census: api.NestCensus | null }> =>
+        (await isGrantOnly(nestId)) ? { census: null } : asDocumentCensus(nestId, await api.getNestCensus(nestId)),
       staleTime: STALE.listing,
     }),
   stewards: (nestId: string) =>
@@ -871,7 +892,8 @@ export const reads = {
   mentionable: (nestId: string) =>
     queryOptions({
       queryKey: keys.mentionable(nestId),
-      queryFn: () => api.listMentionablePeople(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { people: [] } : api.listMentionablePeople(nestId),
       staleTime: STALE.reference,
     }),
   // The channel list, archived ones included (the page splits them). This is
@@ -1025,7 +1047,8 @@ export const reads = {
   externalEditCount: (nestId: string) =>
     queryOptions({
       queryKey: keys.externalEditCount(nestId),
-      queryFn: () => api.countExternalEdits(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
       staleTime: STALE.governance,
     }),
   reviewQueue: (nestId: string, status = "pending") =>
