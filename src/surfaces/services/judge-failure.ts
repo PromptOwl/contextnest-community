@@ -6,6 +6,8 @@
 import { SlackApiError } from "../adapters/slack/api.js";
 import { SurfaceRateLimited } from "../contract.js";
 import { redact } from "../../notify/outbound-log.js";
+// Model-stage classification lives with the fallback (po-1419): one reading of the error.
+import { errorNameOf as nameOf, httpStatusOf as statusOf, modelFailureCode, TIMEOUT_NAMES } from "../../shared/model-route.js";
 
 export const JUDGE_FAILURE_CODES = [
   "model_auth",
@@ -123,33 +125,7 @@ export function safeErrorMessage(err: unknown, chat: string[]): string | null {
     .slice(0, MAX_DETAIL);
 }
 
-/** Out-of-credit refusal: Anthropic's 400 "credit balance is too low" (raw or LiteLLM-wrapped), 402, or "quota". Matched only, never kept. */
-const BILLING_RE = /credit balance|billing|insufficient[_ ](?:quota|funds|credit)|exceeded your current quota|out of credit|payment required/i;
-
-/** Every message the error carries (the SDK puts the API's under error.error.message). */
-function messagesOf(err: unknown): string {
-  const e = err as { message?: unknown; error?: { message?: unknown; error?: { message?: unknown } } } | null;
-  return [e?.message, e?.error?.message, e?.error?.error?.message].filter((m) => typeof m === "string").join(" ");
-}
-
-/** A gateway or provider saying this key can't use that model, or there is no such model. Matched only, never kept. */
-const MODEL_RE =
-  /not allowed to access (?:the )?model|model[_ ]access[_ ]denied|key_model_access|team_model_access|(?:invalid|unknown|unsupported) model\b|model\b[^.]{0,80}(?:does not exist|not found|not available|isn't available|not supported)/i;
-
-const TIMEOUT_NAMES = new Set(["AbortError", "TimeoutError", "APIConnectionTimeoutError", "APIUserAbortError"]);
 const PARSE_NAMES = new Set(["SyntaxError", "ZodError"]);
-
-function nameOf(err: unknown): string {
-  if (!(err instanceof Error)) return "error";
-  // The SDK's error classes leave `name` as "Error": the class name says more.
-  const n = err.name && err.name !== "Error" ? err.name : err.constructor?.name || "Error";
-  return /^[A-Za-z0-9_$.]{1,60}$/.test(n) ? n : "Error";
-}
-
-function statusOf(err: unknown): number | null {
-  const s = (err as { status?: unknown } | null)?.status;
-  return typeof s === "number" && Number.isInteger(s) && s >= 100 && s <= 599 ? s : null;
-}
 
 /** SQLite (better-sqlite3) or Postgres (a SQLSTATE code with a severity). */
 function isDbError(err: unknown, name: string): boolean {
@@ -168,15 +144,7 @@ export function classifyJudgeFailure(err: unknown, stage: JudgeStage): JudgeFail
   if (cause instanceof SlackApiError || cause instanceof SurfaceRateLimited) return out("slack_fetch_failed");
   // Settling spend after a failed call runs in the model stage: its DB error is not the model's.
   if (!fromModel && isDbError(cause, name)) return out("db_error");
-  if (fromModel || stage === "model") {
-    if (TIMEOUT_NAMES.has(name)) return out("model_timeout");
-    if ((status === 400 || status === 401 || status === 403 || status === 404) && MODEL_RE.test(messagesOf(cause))) return out("model_unavailable");
-    if (status === 401 || status === 403) return out("model_auth");
-    if (status === 402 || ((status === 400 || status === 429) && BILLING_RE.test(messagesOf(cause)))) return out("model_billing");
-    if (status === 429) return out("model_rate_limited");
-    if (status === 400 || status === 404 || status === 413 || status === 422) return out("model_rejected");
-    return out("model_error");
-  }
+  if (fromModel || stage === "model") return out(modelFailureCode(cause));
   if (PARSE_NAMES.has(name)) return out("invalid_output");
   if (stage === "slack") return out("slack_fetch_failed");
   if (stage === "nest") return out("nest_read_failed");

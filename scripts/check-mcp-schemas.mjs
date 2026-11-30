@@ -140,7 +140,11 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   application are Community-only tables (surface_seed_applications, surface_seed_items) the engine does not model,
 //   so no engine op exists. Same maintainer decision 2026-10-24 as the onboarding tools. nest_create and
 //   context_onboarding_update gain a `recipe` argument in place (no new literal).
-const BASELINE = 134;
+//   134->136 context_model_route_get, context_model_route_update (po-1419, src/mcp/model-route-tools.ts) — twins of the
+//   model_fallback_promptowl field on GET/PATCH /admin/settings; whether a failing own model key falls back to PromptOwl's
+//   licence gateway is server state (a server setting and the licence's gateway) the engine does not model, so no engine
+//   op exists. Community-only exception, same maintainer decision 2026-10-24.
+const BASELINE = 136;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 
