@@ -98,7 +98,8 @@ import { metacognitionRoutes } from "./metacognition/routes.js";
 import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
-import { surfacesRoutes, linkPageRoutes } from "./surfaces/routes.js";
+import { recipeRoutes } from "./nests/recipe-routes.js";
+import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
 import { surfacesEnabled } from "./surfaces/flags.js";
@@ -192,7 +193,7 @@ import {
   CodedError,
   isVaultLockTimeout,
 } from "./shared/errors.js";
-import { config, isEmailish, isEmailListish, OPENAI_APPS_CHALLENGE_RE } from "./config.js";
+import { config, isEmailish, isEmailListish, isInternalRunnerHost, OPENAI_APPS_CHALLENGE_RE } from "./config.js";
 import {
   verifyEmailTransport,
   isEmailConfigured,
@@ -211,6 +212,7 @@ import {
   getPendingRejections,
   getEntitlement,
   getOwnGateway,
+  getModelGateway,
   setOwnProviderKey,
   validateLicense,
   OWN_KEY_PROVIDERS,
@@ -1068,6 +1070,7 @@ export function createApp(): Hono<AuthEnv> {
     onboarding_enabled: config.ONBOARDING_ENABLED,
     distill_enabled: config.DISTILL_ENABLED,
     surfaces_slack_self_serve: config.SURFACES_SLACK_SELF_SERVE,
+    agent_webhook_internal_hosts: config.AGENT_WEBHOOK_INTERNAL_HOSTS.join(", "),
     // The model in use: the admin's pick, else the efficient default (see hootieModel).
     hootie_model: hootieModel(resolveModelCredential()),
     // Custom identity (enterprise). The stored values are returned even when
@@ -1088,6 +1091,11 @@ export function createApp(): Hono<AuthEnv> {
       : null,
     // Which key Hootie's calls use: own (the server's gateway) or promptowl (credits).
     model_source: resolveModelCredential()?.source ?? null,
+    // po-1419: an own key that fails (billing, auth, rate limit, outage) is
+    // retried once on PromptOwl's gateway. Default on; it acts only when the
+    // licence has a gateway (model_fallback_available).
+    model_fallback_promptowl: config.MODEL_FALLBACK_PROMPTOWL,
+    model_fallback_available: !!getModelGateway(),
     subagent_runs_enabled: config.FEATURE_SUBAGENT_RUNS,
     metacognition_enabled: config.FEATURE_METACOGNITION,
     // Surfaces (Slack → nest). The buffer key is write-only: presence only.
@@ -1449,11 +1457,24 @@ export function createApp(): Hono<AuthEnv> {
     if ("surfaces_slack_self_serve" in body) {
       pending.push({ name: "SURFACES_SLACK_SELF_SERVE", value: body.surfaces_slack_self_serve ? "true" : "false" });
     }
+    // Internal agent runner hosts: refused out loud here, where the getter drops a bad entry silently.
+    if ("agent_webhook_internal_hosts" in body) {
+      const hosts = String(body.agent_webhook_internal_hosts ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+      const bad = hosts.filter((h) => !isInternalRunnerHost(h));
+      if (bad.length)
+        addError("agent_webhook_internal_hosts", `Use bare host names such as runner, not IP addresses or localhost: ${bad.join(", ")}.`);
+      else pending.push({ name: "AGENT_WEBHOOK_INTERNAL_HOSTS", value: hosts.length ? [...new Set(hosts)].join(",") : null });
+    }
     if ("hootie_enabled" in body) {
       pending.push({
         name: "HOOTIE_ENABLED",
         value: body.hootie_enabled ? "true" : "false",
       });
+    }
+    if ("model_fallback_promptowl" in body) {
+      if (typeof body.model_fallback_promptowl !== "boolean") addError("model_fallback_promptowl", "Must be true or false.");
+      // Both states written, so the choice beats a deploy env of either value.
+      else pending.push({ name: "MODEL_FALLBACK_PROMPTOWL", value: body.model_fallback_promptowl ? "true" : "false" });
     }
     if ("hootie_model" in body) {
       const v = String(body.hootie_model ?? "").trim();
@@ -2495,7 +2516,14 @@ export function createApp(): Hono<AuthEnv> {
   app.route("/surfaces/slack", slackPublicRoutes);
   app.use("/surfaces/*", flexAuthMiddleware);
   app.route("/surfaces", surfacesRoutes);
-  app.use("/link/*", flexAuthMiddleware);
+  // A signed-out (or expired-session) browser GET gets a sign-in page, not 401 JSON.
+  app.use("/link/*", async (c, next) => {
+    const res = await flexAuthMiddleware(c, next);
+    if (res?.status === 401 && c.req.method === "GET" && (c.req.header("Accept") || "").includes("text/html")) {
+      return signedOutLinkPage(c, c.req.path.split("/")[2] ?? "");
+    }
+    return res;
+  });
   app.route("/link", linkPageRoutes);
 
   app.use("/me/*", flexAuthMiddleware);
@@ -2872,6 +2900,11 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/onboarding/*", flexAuthMiddleware);
   app.route("/onboarding", onboardingRoutes);
 
+  // Recipes (PO-1411): the catalog the create-nest dialog and the welcome
+  // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
+  app.use("/recipes", flexAuthMiddleware);
+  app.route("/recipes", recipeRoutes);
+
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);
   app.route("/systems", systemRoutes);
@@ -3046,7 +3079,7 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "ask" ||
       parts[1] === "agent-profiles" ||
       parts[1] === "handoffs" ||
-      (parts[1] === "threads" && parts.length === 4 && parts[3] === "handoff");
+      (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
     if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
       return c.json({ error: "Not found" }, 404);
     }

@@ -218,7 +218,7 @@ describe("post-time mention outcome (toast)", () => {
     const ok: PostedMention[] = [
       { name: "rita", kind: "person", display_name: "Rita Reader", notified: true },
       { name: "grok", kind: "agent", wake: "sent" },
-      // Normal for an agent's own message or a rate-limited one.
+      // Normal for an agent's own message.
       { name: "grok", kind: "agent", wake: "skipped" },
     ];
     expect(mentionNotice(ok)).toBeNull();
@@ -237,6 +237,12 @@ describe("post-time mention outcome (toast)", () => {
         { name: "scout", kind: "agent", wake: "no_webhook" },
       ]),
     ).toBe("@Rita and @bo matched nobody in this nest. @scout has no wake-up webhook. It will see this when it next checks its work.");
+  });
+
+  it("tells the person when the rate limit held an agent's wake back (PR #592, C)", () => {
+    expect(mentionNotice([{ name: "builder", kind: "agent", wake: "rate_limited" }])).toBe(
+      "@builder got too many messages here just now, so this one did not wake it. It will see it when it next checks its work.",
+    );
   });
 });
 

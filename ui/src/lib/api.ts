@@ -12,6 +12,7 @@
  * /auth/keys and shown to the user once via the Connect modal.
  */
 
+import type { Recipe, RecipeApplied } from "./recipes";
 import { clearDraft } from "./draft";
 import type { LastEdit } from "./version-author";
 import { streamQueryString, type StreamQuery } from "./doc-stream";
@@ -408,6 +409,8 @@ export interface AdminSettings {
   /** First-run onboarding switches (PO-1185). */
   onboarding_enabled?: boolean;
   distill_enabled?: boolean;
+  /** AGENT_WEBHOOK_INTERNAL_HOSTS, comma separated: internal hosts an agent webhook may target. */
+  agent_webhook_internal_hosts?: string;
   /** Any person may connect their own Slack workspace to a nest they own. */
   surfaces_slack_self_serve?: boolean;
   /** The server's one Slack app: its credentials. */
@@ -498,6 +501,10 @@ export interface AdminSettings {
   anthropic_api_key?: string | null;
   /** Which key Hootie's calls use: own (the server's gateway) or promptowl (credits). */
   model_source?: "own" | "promptowl" | null;
+  /** po-1419: a failing own key falls back to PromptOwl's gateway (default on). */
+  model_fallback_promptowl?: boolean;
+  /** Whether the licence has a PromptOwl gateway to fall back to (read-only). */
+  model_fallback_available?: boolean;
   /** Write-only: provider → key to set, or null to clear. Sent to PromptOwl, never stored here. */
   provider_keys?: Record<string, string | null>;
 }
@@ -1386,12 +1393,16 @@ export async function listNests(opts?: { archived?: boolean }) {
   );
 }
 
-export async function createNest(name: string, description?: string) {
-  return request<{ nest: any }>("/nests", {
+/** Create a nest, optionally from a recipe (an id from GET /recipes; PO-1411). */
+export async function createNest(name: string, description?: string, recipe?: string) {
+  return request<{ nest: any; recipe?: RecipeApplied }>("/nests", {
     method: "POST",
-    body: JSON.stringify({ name, description }),
+    body: JSON.stringify({ name, description, ...(recipe ? { recipe } : {}) }),
   });
 }
+
+/** The recipe catalog a new nest can start from, Blank last. */
+export const listRecipes = () => request<{ recipes: Recipe[] }>("/recipes");
 
 export async function deleteNest(nestId: string) {
   return request("/nests/" + nestId, { method: "DELETE" });
@@ -3077,7 +3088,7 @@ export async function listAnnotations(nestId: string, nodeId: string) {
  *  for a caller who can't see the roster, so `[]` never means "no mentions". */
 export type PostedMention =
   | { name: string; kind: "person"; display_name: string; notified: boolean }
-  | { name: string; kind: "agent"; wake: "sent" | "no_webhook" | "skipped" }
+  | { name: string; kind: "agent"; wake: "sent" | "no_webhook" | "rate_limited" | "skipped" }
   | { name: string; kind: "nobody" }
   /** `@channel` / `@here` (C1, PO-1196): how many people it reached. */
   | { name: "channel" | "here"; kind: "everyone"; reached: number };
@@ -5178,6 +5189,8 @@ export async function chatWithHootie(
       mention: HootieMention | null;
       answer_only?: HootieAnswerOnly | null;
       trail?: { searches: number; reads: number; broadened: boolean };
+      /** po-1419: answered on PromptOwl's gateway after the own key failed. */
+      model_fallback?: { reason: string; note: string } | null;
     }) => void;
     error?: (message: string) => void;
   },
@@ -5706,6 +5719,8 @@ export interface SurfacesBindingPreview {
     }>;
     /** `slack_email`: the confirmed email Slack has, for a member with no account match (po-1445). `is_bot`: another app's bot. */
     members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean }>;
+    /** Channel members who read the nest only as server admins (by link); never listed to add. */
+    server_admins?: Array<{ user_id: string; name: string | null; email: string | null }>;
     universe_cause: "public" | "link" | "shared_deployment" | null;
   };
 }
@@ -5959,10 +5974,10 @@ export type DistillStart =
 export const getOnboarding = () => request<OnboardingState>("/onboarding");
 export const dismissOnboarding = () => request<OnboardingState>("/onboarding/dismiss", { method: "POST", body: "{}" });
 export const reopenOnboarding = () => request<OnboardingState>("/onboarding/reopen", { method: "POST", body: "{}" });
-export const createMyNest = (name?: string) =>
-  request<{ nest: { id: string; name: string; created: boolean }; state: OnboardingState }>("/onboarding/nest", {
+export const createMyNest = (name?: string, recipe?: string) =>
+  request<{ nest: { id: string; name: string; created: boolean; recipe?: RecipeApplied }; state: OnboardingState }>("/onboarding/nest", {
     method: "POST",
-    body: JSON.stringify(name ? { name } : {}),
+    body: JSON.stringify({ ...(name ? { name } : {}), ...(recipe ? { recipe } : {}) }),
   });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
