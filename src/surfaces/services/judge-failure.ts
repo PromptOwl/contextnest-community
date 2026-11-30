@@ -1,17 +1,12 @@
 /**
- * Why a judge run failed, in one fixed code (po-1407).
- *
- * A throw out of the judge ends the window as `error` with one of these
- * codes on the window and on its failed run, so the Control room ledger, the
- * trace and the MCP ledger tools can say why. The codes sit beside the
- * judge's own (`no_listener`, `no_model`, `nest_unreadable`, …).
- *
- * Nothing here keeps an error's message: model and Slack errors can carry a
- * key fragment or chat text. Only the class name and the HTTP status leave.
+ * Why a judge run failed, as one fixed code on the window and its failed run (po-1407).
+ * The class name and HTTP status are kept. An error's message is kept only for the codes whose
+ * fixed words don't say enough, and only after `safeErrorMessage` took out secrets and chat text.
  */
 import { SlackApiError } from "../adapters/slack/api.js";
 import { SurfaceRateLimited } from "../contract.js";
-import { errorNameOf, httpStatusOf, modelFailureCode } from "../../shared/model-route.js";
+import { redact } from "../../notify/outbound-log.js";
+import { errorNameOf, httpStatusOf, modelFailureCode, TIMEOUT_NAMES } from "../../shared/model-route.js";
 
 export const JUDGE_FAILURE_CODES = [
   "model_auth",
@@ -19,10 +14,13 @@ export const JUDGE_FAILURE_CODES = [
   "model_rate_limited",
   "model_timeout",
   "model_rejected",
+  "model_unavailable",
   "model_error",
   "slack_fetch_failed",
   "nest_read_failed",
   "invalid_output",
+  "output_limit",
+  "no_verdict",
   "db_error",
   "unknown_error",
 ] as const;
@@ -37,6 +35,8 @@ export interface JudgeFailure {
   name: string;
   /** The HTTP status, when the error carries one. */
   status: number | null;
+  /** What exactly went wrong: a validation rule, a stop reason or a cleaned provider message. */
+  detail?: string | null;
 }
 
 export interface JudgeUsage {
@@ -50,19 +50,84 @@ export interface JudgeUsage {
 export class JudgeRunError extends Error {
   constructor(
     public readonly usage: JudgeUsage,
-    public readonly cause: unknown,
+    cause: unknown,
   ) {
-    super(cause instanceof Error ? cause.name : "judge run failed");
+    super(cause instanceof Error ? cause.name : "judge run failed", { cause });
     this.name = "JudgeRunError";
   }
 }
 
-// The model-stage classification lives with the fallback (po-1419), so a
-// failure the ledger calls model_billing is the one that falls back to
-// PromptOwl's gateway: one regex, one reading of the status.
+/** Each code in words, as shown on the run (the Control room words are REASON_TEXT in the UI). */
+export const JUDGE_FAILURE_TEXT: Record<JudgeFailureCode, string> = {
+  model_auth: "The model key was refused. Check the model name and the model key.",
+  model_billing: "The model account is out of credit.",
+  model_rate_limited: "The model is rate-limited. Try again later.",
+  model_timeout: "The model call timed out. Raise the listener's time limit or choose a faster model.",
+  model_rejected: "The model refused the request.",
+  model_unavailable: "This model isn't available to the model key. Check the model name, or choose another model.",
+  model_error: "The model call failed.",
+  slack_fetch_failed: "Couldn't reach Slack.",
+  nest_read_failed: "Couldn't read the nest.",
+  invalid_output: "The model's decision was invalid.",
+  output_limit: "The model ran out of output tokens before it answered. Raise the listener's max output tokens or choose another model.",
+  no_verdict: "The model answered without submitting a decision.",
+  db_error: "Database error.",
+  unknown_error: "Unexpected error.",
+};
+
+/** A broken rule of the decision (core/judge-schema.ts) in words a person can follow. */
+const RULE_TEXT: Array<[RegExp, string]> = [
+  [/^items: proposed has none|^items: propose needs/, "it said there was something to save, but gave no suggestion"],
+  [/^items: no_op has none/, "it said there was nothing to save, but gave a suggestion"],
+  [/^items$/, "it gave more than 3 suggestions, or none at all"],
+  [/^(?:not an object|verdict|reason_code|item)$/, "the answer wasn't in the expected form"],
+  [/^target_folder/, "it chose a folder this listener may not use"],
+  [/^target_node_id/, "it named a document it may not change"],
+  [/^title/, "the title was missing, too short or too long"],
+  [/^summary/, "the summary was missing, too long or over 3 sentences"],
+  [/^body/, "the text was missing or too long"],
+  [/^owner/, "the owner was not a usable name"],
+  [/^due_date/, "the due date was not a real date"],
+  [/^evidence_message_ids/, "it cited messages that aren't in the conversation"],
+  [/^tags/, "it used tags this nest doesn't have"],
+  [/^(?:kind|op|correction|agent_suggestion)/, "it mixed up what kind of note this is"],
+  [/^conflict/, "its comparison with an existing note was incomplete"],
+];
+export const ruleText = (rule: string): string => RULE_TEXT.find(([re]) => re.test(rule))?.[1] ?? `part of it was wrong: ${rule}`;
+
+/** The failure in one line, for the run's `error`. */
+export function judgeFailureText(f: JudgeFailure): string {
+  return `${JUDGE_FAILURE_TEXT[f.code]}${f.detail ? ` (${f.detail})` : ""}`;
+}
+
+/** Codes whose words don't say enough on their own: these carry the error's own message. */
+const WITH_MESSAGE = new Set<JudgeFailureCode>(["model_rejected", "model_error", "slack_fetch_failed", "nest_read_failed", "db_error", "unknown_error"]);
+const MAX_DETAIL = 300;
+/** Words a provider error needs to make sense; never masked, even if the chat used them too. */
+const PLAIN_WORDS =
+  /^(?:model|models|token|tokens|max_tokens|max_completion_tokens|temperature|request|error|invalid|invalid_request_error|limit|parameter|unsupported|support|supported|value|message|messages|timeout|connection|with|this|that|does|only|default|not|from|the)$/i;
+
+/**
+ * An error's own message, safe to store and log: credentials redacted, and every
+ * word of the judged conversation masked (AC-BUF-05: chat text never reaches a
+ * log or a table), since a provider can echo what it was sent.
+ */
+export function safeErrorMessage(err: unknown, chat: string[]): string | null {
+  const cause = err instanceof JudgeRunError ? err.cause : err;
+  const raw = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+  if (!raw.trim()) return null;
+  const said = new Set(chat.flatMap((t) => t.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter((w) => w.length >= 3));
+  return redact(raw)
+    .replace(/[\p{L}\p{N}_]+/gu, (w) => (said.has(w.toLowerCase()) && !PLAIN_WORDS.test(w) ? "…" : w))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_DETAIL);
+}
+
+// The model-stage classification lives with the fallback (po-1419): a failure the
+// ledger calls model_billing is the one that falls back to PromptOwl's gateway.
 const nameOf = errorNameOf;
 const statusOf = httpStatusOf;
-
 const PARSE_NAMES = new Set(["SyntaxError", "ZodError"]);
 
 /** SQLite (better-sqlite3) or Postgres (a SQLSTATE code with a severity). */
@@ -90,7 +155,28 @@ export function classifyJudgeFailure(err: unknown, stage: JudgeStage): JudgeFail
   return out("unknown_error");
 }
 
-/** The one server-log line for a failure: name, code, status. No message, no chat. */
-export function judgeFailureLogLine(windowId: string, f: JudgeFailure): string {
-  return `[surfaces] judging window ${windowId} failed: ${f.name} reason=${f.code}${f.status ? ` status=${f.status}` : ""}`;
+/**
+ * An agent run's failure (channel watcher, metacognition runner): an error
+ * with an HTTP status or a timeout came from the model; anything else keeps
+ * its own class (db_error, invalid_output, unknown_error).
+ */
+export function classifyRunFailure(err: unknown, timedOut = false): JudgeFailure {
+  if (timedOut) return { code: "model_timeout", name: nameOf(err), status: statusOf(err) };
+  const fromModel = statusOf(err) !== null || TIMEOUT_NAMES.has(nameOf(err));
+  return classifyJudgeFailure(err, fromModel ? "model" : "setup");
+}
+
+/** A thrown failure, classified, with the error's own cleaned message when the code alone doesn't explain it. */
+export function describeJudgeFailure(err: unknown, stage: JudgeStage, chat: string[]): JudgeFailure {
+  const f = classifyJudgeFailure(err, stage);
+  return WITH_MESSAGE.has(f.code) ? { ...f, detail: safeErrorMessage(err, chat) } : f;
+}
+
+/** The one server-log line for a failure: name, code, status, cleaned detail and run facts. No chat. */
+export function judgeFailureLogLine(windowId: string, f: JudgeFailure, facts: Record<string, string | number | null | undefined> = {}): string {
+  const extra = Object.entries({ ...facts, detail: f.detail ? JSON.stringify(f.detail) : null })
+    .filter(([, v]) => v !== null && v !== undefined && v !== "")
+    .map(([k, v]) => ` ${k}=${v}`)
+    .join("");
+  return `[surfaces] judging window ${windowId} failed: ${f.name} reason=${f.code}${f.status ? ` status=${f.status}` : ""}${extra}`;
 }

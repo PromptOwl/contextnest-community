@@ -44,6 +44,7 @@ export type ModelFailureCode =
   | "model_rate_limited"
   | "model_timeout"
   | "model_rejected"
+  | "model_unavailable"
   | "model_error";
 
 /** Every message the error carries (the SDK puts the API's under error.error.message). */
@@ -64,7 +65,11 @@ export function httpStatusOf(err: unknown): number | null {
   return typeof s === "number" && Number.isInteger(s) && s >= 100 && s <= 599 ? s : null;
 }
 
-const TIMEOUT_NAMES = new Set(["AbortError", "TimeoutError", "APIConnectionTimeoutError", "APIUserAbortError"]);
+/** A gateway or provider saying this key can't use that model, or there is no such model. Matched only, never kept. */
+const MODEL_RE =
+  /not allowed to access (?:the )?model|model[_ ]access[_ ]denied|key_model_access|team_model_access|(?:invalid|unknown|unsupported) model\b|model\b[^.]{0,80}(?:does not exist|not found|not available|isn't available|not supported)/i;
+
+export const TIMEOUT_NAMES = new Set(["AbortError", "TimeoutError", "APIConnectionTimeoutError", "APIUserAbortError"]);
 /** The SDK could not reach the endpoint (DNS, refused, reset, its own timeout). */
 const CONNECTION_NAMES = new Set(["APIConnectionError", "APIConnectionTimeoutError"]);
 
@@ -78,6 +83,7 @@ export function modelFailureCode(err: unknown): ModelFailureCode {
   const name = errorNameOf(err);
   const status = httpStatusOf(err);
   if (TIMEOUT_NAMES.has(name)) return "model_timeout";
+  if ((status === 400 || status === 401 || status === 403 || status === 404) && MODEL_RE.test(messagesOf(err))) return "model_unavailable";
   if (status === 401 || status === 403) return "model_auth";
   if (isBillingError(err)) return "model_billing";
   if (status === 429) return "model_rate_limited";
@@ -85,7 +91,7 @@ export function modelFailureCode(err: unknown): ModelFailureCode {
   return "model_error";
 }
 
-export type FallbackReason = Exclude<ModelFailureCode, "model_rejected">;
+export type FallbackReason = Exclude<ModelFailureCode, "model_rejected" | "model_unavailable">;
 
 /**
  * Whether this failure is about the account or the endpoint, so PromptOwl's
