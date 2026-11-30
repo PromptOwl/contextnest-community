@@ -61,6 +61,7 @@ import {
   assertCanManageAgentWebhooks,
   deleteAgentWebhook,
   listAgentWebhooks,
+  parseAgentWebhookUrl,
   parseAgentHandle,
   putAgentWebhook,
 } from "../stream/agent-webhooks.js";
@@ -534,6 +535,7 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
     if (wantsWake) {
       if (!isAdminLike(access)) throw new ForbiddenError(OWNER_ADMIN_ONLY("an agent with a wake webhook"));
       await assertCanManageAgentWebhooks(nestId, caller.userId, { write: true });
+      parseAgentWebhookUrl(cfg.url); // a bad URL is refused before anything is written
     }
     // Pairing a key onto a webhook someone else set up would let the hirer
     // read every dm sent to that agent: only its creator or an owner/admin.
@@ -564,9 +566,15 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
         [nestId, "key", handle, caller.userEmail, new Date().toISOString(), keyId],
       );
       if (!marker.changes) return null; // already hired
-      // Counted after our own marker, inside the transaction: over the cap rolls it back.
-      const count = (await tx.get("SELECT CAST(COUNT(*) AS INTEGER) AS n FROM hired_agents WHERE nest_id = ? AND kind = 'key'", [nestId])) as { n: number | string };
-      if (Number(count.n) > MAX_KEY_AGENTS_PER_NEST) {
+      // Live key agents only (a marker whose key was revoked counts for nothing), checked
+      // after our own marker so over the cap rolls it back. A soft cap: two hires at the
+      // same moment on Postgres (READ COMMITTED) can each see 24.
+      const count = (await tx.get(
+        `SELECT CAST(COUNT(*) AS INTEGER) AS n FROM hired_agents h JOIN api_keys k ON k.id = h.ref AND k.nest_id = h.nest_id
+          WHERE h.nest_id = ? AND h.kind = 'key'`,
+        [nestId],
+      )) as { n: number | string };
+      if (Number(count.n) >= MAX_KEY_AGENTS_PER_NEST) {
         throw new ConflictError(`This nest already has ${MAX_KEY_AGENTS_PER_NEST} key agents, the most it can hold. Let one go first.`);
       }
       if (existingUser) {
@@ -592,6 +600,13 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
     if (minted) {
       apiKey = minted.apiKey;
       created = true;
+    } else if (!existingUser && rawName !== undefined && rawName !== null && rawName !== "") {
+      // A legacy key agent (a person's key) has no identity to rename. (A hire that
+      // lost a race to create the same identity finds a principal here and says nothing.)
+      const row = (await keyAgentRows(nestId)).find((r) => r.handle === handle);
+      if (row && !principalOfRow(nestId, row)) {
+        throw new ConflictError(`@${handle} is a legacy key agent with no name of its own. Let it go and hire it again to name it.`);
+      }
     } else if (existingUser && rawName !== undefined && rawName !== null && rawName !== "") {
       // Already hired: a new name is applied, never dropped — by its owner or an owner/admin.
       const marker = (await db.get("SELECT hired_by FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = ?", [nestId, handle])) as
@@ -709,7 +724,7 @@ export async function agentIdentity(caller: HireCaller & { apiKeyId?: string | n
       ? [
           "read and write in this nest as an editor (drafts go to review)",
           "read and post in the conversations and private channels it is a member of",
-          "read the full text of its own memory under nodes/agents/" + row.handle + "/memory/, in review or not",
+          "read the full text of its own memory under nodes/agents/" + row.handle + "/memory/ while in review, when it wrote every version itself",
           "never approve or reject a review, mint keys, hire, sign in, or reach another nest",
         ]
       : ["acts with the permission of the person whose key it is (legacy)"],

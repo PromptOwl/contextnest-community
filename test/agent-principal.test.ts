@@ -386,6 +386,8 @@ describe("AP-8: legacy key agents keep working", () => {
     ]);
     const g = (await hired(owner)).data.hired.find((h: any) => h.handle === "grok");
     expect(g).toMatchObject({ kind: "key", legacy: true, principal: null });
+    // It has no identity to name: a rename says so instead of doing nothing.
+    expect((await hire(alice, { kind: "key", handle: "grok", name: "Grok" })).status).toBe(409);
     expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, k.data.api_key)).status).toBe(200);
     expect((await letGo(alice, "key", "grok")).status).toBe(200);
     expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, k.data.api_key)).status).toBe(401);
@@ -493,11 +495,36 @@ describe("Review fixes (PR #594)", () => {
     expect((await db.all("SELECT id FROM api_keys WHERE user_id = ?", [users[0].id])) as any[]).toHaveLength(1);
   });
 
-  it("a refused webhook still returns the key, with wake_error", async () => {
+  it("a webhook URL that isn't public https is refused before anything is hired", async () => {
     const r = await hire(owner, { kind: "key", handle: "lantern", config: { url: "http://example.com/wake" } });
-    expect(r.status, JSON.stringify(r.data)).toBe(201);
-    expect(r.data.api_key).toMatch(/^cnst_/);
-    expect(r.data.wake_error).toBeTruthy();
+    expect(r.status, JSON.stringify(r.data)).toBe(400);
+    expect((await hired(owner)).data.hired.map((h: any) => h.handle)).not.toContain("lantern");
+    // A re-hire with a bad URL changes nothing, its name included.
+    const bad = await hire(owner, { kind: "key", handle: "builder", name: "Not Applied", config: { url: "http://example.com/wake" } });
+    expect(bad.status).toBe(400);
+    expect(((await db.get("SELECT name FROM users WHERE id = ?", [builder.id])) as any).name).toBe("Builder Two");
+    expect((await hire(owner, { kind: "key", handle: "lantern" })).status).toBe(201);
+  });
+
+  it("a non-member can't tag someone else's conversation to let an agent in", async () => {
+    const dm = await startConversation(alice.apiKey, [bob.email]);
+    await say(alice.apiKey, dm, "just the two of us");
+    const rest = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${enc(dm)}`, { tags: ["agent:builder"] }, carol.apiKey);
+    expect(rest.status).toBe(404);
+    const mcp = await callTool(carol.apiKey, "context_update", { id: dm, tags: ["agent:builder"] });
+    expect(mcp.isError, mcp.text).toBe(true);
+    const read = await callTool(builderKey, "context_conversation_read", { conversation: dm });
+    expect(read.isError).toBe(true);
+  });
+
+  it("the agent's own memory edited by a member is withheld from it", async () => {
+    const mine = await callTool(builderKey, "context_create", { title: "Pike note", content: "codename PIKE first", folder: "agents/builder/memory" });
+    expect(mine.isError, mine.text).toBe(false);
+    const id = mine.data?.id as string;
+    expect((await callTool(builderKey, "context_get", { id })).text).toContain("codename PIKE first");
+    const edit = await callTool(alice.apiKey, "context_update", { id, content: "codename PIKE edited by alice" });
+    expect(edit.isError, edit.text).toBe(false);
+    expect((await callTool(builderKey, "context_get", { id })).text).not.toContain("codename PIKE");
   });
 
   it("a revoked key no longer makes its handle a known agent", async () => {
@@ -522,9 +549,13 @@ describe("Review fixes (PR #594)", () => {
 
   it("the cap of 25 is enforced inside the hire: over it, nothing is left behind", async () => {
     const now = new Date().toISOString();
+    const { insertApiKey } = await import("../src/auth/keys.js");
+    // 24 live key agents and one marker whose key is gone (it counts for nothing): one hire fits.
     for (let i = 0; i < 25; i++) {
-      await db.run("INSERT INTO hired_agents (nest_id, kind, handle, hired_by, created_at, ref) VALUES (?, 'key', ?, ?, ?, ?)", [sideNestId, `fill${i}`, OWNER_EMAIL, now, `ref-${i}`]);
+      if (i < 24) await insertApiKey(db, { id: `ap-fill-${i}`, userId: owner.userId, nestId: sideNestId, label: `fill${i}`, capability: "write", origin: "manual" });
+      await db.run("INSERT INTO hired_agents (nest_id, kind, handle, hired_by, created_at, ref) VALUES (?, 'key', ?, ?, ?, ?)", [sideNestId, `fill${i}`, OWNER_EMAIL, now, `ap-fill-${i}`]);
     }
+    expect((await hire(owner, { kind: "key", handle: "fits" }, sideNestId)).status).toBe(201);
     try {
       const r = await hire(owner, { kind: "key", handle: "overflow" }, sideNestId);
       expect(r.status, JSON.stringify(r.data)).toBe(409);
@@ -532,7 +563,8 @@ describe("Review fixes (PR #594)", () => {
       expect(await db.get("SELECT 1 AS hit FROM users WHERE LOWER(email) = ?", [agentPrincipalEmail(sideNestId, "overflow")])).toBeFalsy();
       expect(await db.get("SELECT 1 AS hit FROM hired_agents WHERE nest_id = ? AND handle = 'overflow'", [sideNestId])).toBeFalsy();
     } finally {
-      await db.run("DELETE FROM hired_agents WHERE nest_id = ? AND handle LIKE 'fill%'", [sideNestId]);
+      await db.run("DELETE FROM hired_agents WHERE nest_id = ? AND (handle LIKE 'fill%' OR handle = 'fits')", [sideNestId]);
+      await db.run("DELETE FROM api_keys WHERE id LIKE 'ap-fill-%'");
     }
   });
 
