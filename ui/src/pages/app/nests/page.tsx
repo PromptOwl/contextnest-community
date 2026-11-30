@@ -1412,10 +1412,10 @@ export default function NestsPage() {
                               )}
                               <span className="truncate">
                                 {nest.visibility === "public" ? "Public" : "Org-visible"}
-                                {nest.owner_email ? (
+                                {nest.owner_name ? (
                                   <>
                                     {" · "}
-                                    <span className="font-medium">{nest.owner_email}</span>
+                                    <span className="font-medium">{nest.owner_name}</span>
                                   </>
                                 ) : null}
                               </span>
@@ -1425,18 +1425,21 @@ export default function NestsPage() {
                             <p
                               className="flex items-center gap-1 mt-1 text-xs text-blue-700 truncate"
                               title={
-                                nest.owner_email
-                                  ? `Shared by ${nest.owner_email}`
+                                nest.owner_name
+                                  ? `Shared by ${nest.owner_name}`
                                   : "Shared with you"
                               }
                               data-testid="nest-relation-shared"
                             >
                               <Users className="h-3 w-3 shrink-0" />
                               <span className="truncate">
-                                Shared by{" "}
-                                <span className="font-medium">
-                                  {nest.owner_email || "unknown user"}
-                                </span>
+                                {nest.owner_name ? (
+                                  <>
+                                    Shared by <span className="font-medium">{nest.owner_name}</span>
+                                  </>
+                                ) : (
+                                  "Shared with you"
+                                )}
                               </span>
                             </p>
                           )}
@@ -1452,7 +1455,7 @@ export default function NestsPage() {
                               <span className="truncate">
                                 Imported by{" "}
                                 <span className="font-medium">
-                                  {nest.is_owner ? "you" : nest.owner_email || "unknown user"}
+                                  {nest.is_owner ? "you" : nest.owner_name || "another member"}
                                 </span>{" "}
                                 · {formatServerDate(nest.created_at, SHORT_DATE_TIME)}
                               </span>
