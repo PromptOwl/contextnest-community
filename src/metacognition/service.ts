@@ -349,11 +349,11 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   let fallbackNoted = false;
   const traceOf = () => ({
     persona,
-    model,
+    model: route.model,
     billing: route.billing(),
     ...route.trace(),
     usage,
-    est_cost_usd: estimateCostUsd(model, usage),
+    est_cost_usd: estimateCostUsd(route.model, usage),
     proposals: proposals.made,
     notifications: notifications.made,
     stopped_by: stoppedBy,
@@ -441,7 +441,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
       };
       await note(runId, {
         action: "branch",
-        detail: { kind: "turn", turn: turns, model, usage: turnUsage, est_cost_usd: estimateCostUsd(model, turnUsage) },
+        detail: { kind: "turn", turn: turns, model: route.model, usage: turnUsage, est_cost_usd: estimateCostUsd(route.model, turnUsage) },
       });
       if (text) {
         summary = text;

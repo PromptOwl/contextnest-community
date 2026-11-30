@@ -229,7 +229,7 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
       const ended = await finalize(
         w,
         token,
-        { status: "judged", verdict: "error", reason_code: failure.code, model: progress.model, cost_micros: progress.cost },
+        { status: "judged", verdict: "error", reason_code: failure.code, model: progress.route?.model ?? progress.model, cost_micros: progress.cost },
         Date.now(),
       ).catch((err) => {
         logCaught("judge", err, { window: windowId, call: "finalize" });
@@ -321,7 +321,7 @@ interface JudgeProgress {
 const runFacts = (w: WindowRow, p: JudgeProgress) => ({
   binding: w.binding_id,
   nest: p.nestId,
-  model: p.model,
+  model: p.route?.model ?? p.model,
   input_tokens: p.usage.input + p.usage.cacheRead + p.usage.cacheWrite,
   output_tokens: p.usage.output,
   ms: Date.now() - p.startedAt,
@@ -633,7 +633,8 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
     // An ending without a model answer still leaves a line to trace it by.
     if (f.verdict === "error" || f.verdict === "budget_exhausted" || f.verdict === "no_target_folder")
       console.warn(`[surfaces] judging window ${w.id} ended: verdict=${f.verdict} reason=${f.reason_code ?? "none"} binding=${w.binding_id}`);
-    const ended = await finalize(w, token, f, nowMs);
+    // po-1419: the model that answered, after a fallback.
+    const ended = await finalize(w, token, f.model && progress.route ? { ...f, model: progress.route.model } : f, nowMs);
     // Someone asked and no card is coming: tell them, privately.
     const told = ended && forced && binding ? forcedNote(f) : null;
     if (told) await noteRequester(binding!, w, told);
@@ -777,7 +778,7 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
         // Settle what was actually spent, never 0 (round 2, L1).
         const u = err instanceof JudgeRunError ? err.usage : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         addUsage(progress.usage, u);
-        const spent = costMicros(model, u.input, u.output, u.cacheRead, u.cacheWrite);
+        const spent = costMicros(route.model, u.input, u.output, u.cacheRead, u.cacheWrite);
         cost += spent;
         progress.cost = cost;
         await settle(binding.nest_id, estimate, spent, nowMs);
@@ -790,7 +791,7 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
         throw err;
       }
       addUsage(progress.usage, run.usage);
-      const actual = costMicros(model, run.usage.input, run.usage.output, run.usage.cacheRead, run.usage.cacheWrite);
+      const actual = costMicros(route.model, run.usage.input, run.usage.output, run.usage.cacheRead, run.usage.cacheWrite);
       cost += actual;
       progress.cost = cost;
       progress.stage = "setup";
@@ -974,7 +975,7 @@ async function recordRun(
   // the trace keeps the error's class name, HTTP status and words with no chat text.
   const base = {
     kind: "surfaces_judge",
-    model: p.model,
+    model: p.route?.model ?? p.model,
     ...(p.billing ? { billing: p.route?.billing() ?? p.billing } : {}),
     // po-1419: "answered via PromptOwl gateway (fallback: model_billing)".
     ...(p.route?.trace() ?? {}),

@@ -6,7 +6,8 @@
 import { SlackApiError } from "../adapters/slack/api.js";
 import { SurfaceRateLimited } from "../contract.js";
 import { redact } from "../../notify/outbound-log.js";
-import { errorNameOf, httpStatusOf, modelFailureCode, TIMEOUT_NAMES } from "../../shared/model-route.js";
+// Model-stage classification lives with the fallback (po-1419): one reading of the error.
+import { errorNameOf as nameOf, httpStatusOf as statusOf, modelFailureCode, TIMEOUT_NAMES } from "../../shared/model-route.js";
 
 export const JUDGE_FAILURE_CODES = [
   "model_auth",
@@ -124,10 +125,6 @@ export function safeErrorMessage(err: unknown, chat: string[]): string | null {
     .slice(0, MAX_DETAIL);
 }
 
-// The model-stage classification lives with the fallback (po-1419): a failure the
-// ledger calls model_billing is the one that falls back to PromptOwl's gateway.
-const nameOf = errorNameOf;
-const statusOf = httpStatusOf;
 const PARSE_NAMES = new Set(["SyntaxError", "ZodError"]);
 
 /** SQLite (better-sqlite3) or Postgres (a SQLSTATE code with a severity). */

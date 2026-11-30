@@ -99,7 +99,7 @@ export type FallbackReason = Exclude<ModelFailureCode, "model_rejected" | "model
  * the error stands.
  *
  * - billing (402, or a 400/429 naming credit/billing/quota) → model_billing
- * - 401 / 403 → model_auth
+ * - 401 / 403 → model_auth, also "key may not use this model" (PromptOwl may serve it)
  * - 429 (the SDK has already spent its retries) → model_rate_limited
  * - 5xx, 529 overloaded → model_error
  * - no connection (DNS, refused, reset) → model_error; the SDK's own timeout → model_timeout

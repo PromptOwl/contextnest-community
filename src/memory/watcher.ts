@@ -543,7 +543,7 @@ export async function runChannelWatch(
     trace: {
       kind: "channel_watch",
       persona: { name: agent.persona.name, email: agent.persona.email },
-      model,
+      model: route.model,
       trigger,
       ran: true,
       verdict: result.verdict,
@@ -554,7 +554,7 @@ export async function runChannelWatch(
       refused: result.refused,
       messages: result.messages,
       usage,
-      est_cost_usd: model ? estimateCostUsd(model, usage) : null,
+      est_cost_usd: model ? estimateCostUsd(route.model, usage) : null,
       billing: route.billing(),
       // po-1419: answered on PromptOwl's gateway after the own key failed.
       ...route.trace(),

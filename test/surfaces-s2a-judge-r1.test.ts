@@ -1282,8 +1282,11 @@ describe("po-1407: a judge failure says why (window, run, ledger, trace, MCP, lo
         note: "answered via PromptOwl gateway (fallback: model_billing)",
       });
       expect(run.trace).not.toMatch(/SECRET|credit balance/);
+      // The run and the window name the model that answered, not the one that failed.
+      expect(JSON.parse(run.trace).model).toBe("default-claude/claude-sonnet-5");
+      expect(w.model).toBe("default-claude/claude-sonnet-5");
       // The ledger row carries the code; the Control room prints the line.
-      const led = await jsonRequest(app, "GET", `/nests/${F}/ledger?${new URLSearchParams({ ...range(), binding: b.data.binding.id })}`, undefined, alice.apiKey);
+      const led = await jsonRequest(app, "GET", `/nests/${F}/ledger?${new URLSearchParams({ ...range(), binding: b.data.binding.id })}`, undefined, root.apiKey);
       const e = led.data.entries.find((x: any) => x.entry_id === `win_${w.id}`);
       expect(e.run.model_fallback).toBe("model_billing");
       const { whatCell } = await import("../ui/src/lib/control-room-overview.js");
