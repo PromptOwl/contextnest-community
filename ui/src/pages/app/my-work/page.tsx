@@ -29,7 +29,7 @@ import { localToday } from "../../../lib/board-tasks";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { QueueRow } from "../../../components/my-work/QueueRow";
-import { splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
+import { reviewQueueTotal, splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
 import { openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
@@ -68,6 +68,7 @@ export default function MyWorkPage() {
     pagination?: api.WorkPagination;
     mentions?: api.MentionItem[];
     mentions_pagination?: api.WorkPagination;
+    waiting_on_me_total?: number;
   }>({ items: [], waiting: [] });
   const [loadingMentions, setLoadingMentions] = useState(false);
   // One nest, or all of them.
@@ -92,6 +93,8 @@ export default function MyWorkPage() {
   // Gates the "My Work" empty state — without it, the empty message flashes
   // on every mount/tab switch before the best-effort /me/work fetch resolves.
   const [workLoading, setWorkLoading] = useState(true);
+  // EX-34: a failed load must not read as "caught up".
+  const [workError, setWorkError] = useState(false);
   const [loadingMoreWork, setLoadingMoreWork] = useState(false);
   // Deletion flag being resolved from the inbox, and which dialog it opens.
   const [deletionTarget, setDeletionTarget] = useState<api.WorkItem | null>(null);
@@ -106,6 +109,8 @@ export default function MyWorkPage() {
   const [workBulkAction, setWorkBulkAction] = useState<
     "approve" | "reject" | null
   >(null);
+  // The row's own Approve opened the dialog; cancelling undoes only that selection.
+  const [rowApprove, setRowApprove] = useState(false);
   // The notifications strip defaults to a compact 8-row preview (matches the
   // panel's original design); "Show all" reveals the rest of what the server
   // already fetched (up to 50, see /me/work) in a scrollable list instead of
@@ -163,6 +168,7 @@ export default function MyWorkPage() {
         notifications: next.notifications ?? prev.notifications,
         assigned: next.assigned ?? prev.assigned,
         pagination: next.pagination,
+        waiting_on_me_total: next.waiting_on_me_total,
         // Review paging leaves the mentions page where it was.
         mentions: prev.mentions,
         mentions_pagination: prev.mentions_pagination,
@@ -252,14 +258,22 @@ export default function MyWorkPage() {
   };
 
   // First page on mount, and again whenever the signed-in user changes (in
-  // open mode the page stays mounted across login). Best-effort: a failed
-  // read shows the empty inbox, not an error.
-  useEffect(() => {
+  // open mode the page stays mounted across login). A failed read shows an
+  // error with Retry, not the empty inbox.
+  const loadWork = () => {
+    setWorkLoading(true);
+    setWorkError(false);
     qc
       .fetchQuery(reads.myWork())
       .then(setWork)
-      .catch(() => setWork({ items: [], waiting: [], notifications: [] }))
+      .catch(() => {
+        setWork({ items: [], waiting: [], notifications: [] });
+        setWorkError(true);
+      })
       .finally(() => setWorkLoading(false));
+  };
+  useEffect(() => {
+    loadWork();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUserEmail]);
 
@@ -493,7 +507,9 @@ export default function MyWorkPage() {
   const draftList = queue === "sent_back" ? sentBack : draftRows;
   const onePage = !work.pagination || work.pagination.total <= work.pagination.limit;
   const reviewCount =
-    onePage || nestFilter !== "all" ? listItems.length : Math.max(0, work.pagination!.total - work.waiting.length);
+    onePage || nestFilter !== "all"
+      ? listItems.length
+      : reviewQueueTotal(work.waiting_on_me_total, work.pagination!.total, mentionCount);
   const queues: Array<{ key: ReviewQueueKey; label: string; count: number }> = [
     { key: "review", label: "Review", count: reviewCount },
     { key: "sent_back", label: "Sent back", count: sentBack.length },
@@ -854,7 +870,8 @@ export default function MyWorkPage() {
                         queue === "review" && reviewItems.length > 1 ? (
                           <Checkbox
                             checked={workSelected.has(key) && inReview}
-                            disabled={!inReview}
+                            // An Outdated review is decided in the pane, never in a batch.
+                            disabled={!inReview || stale}
                             className={inReview ? "" : "invisible"}
                             onCheckedChange={() =>
                               setWorkSelected((prev) => {
@@ -872,8 +889,10 @@ export default function MyWorkPage() {
                           <Button
                             size="sm"
                             className="h-7 bg-green-600 px-2 text-xs text-white hover:bg-green-700"
+                            aria-label={`Approve ${w.title}`}
                             onClick={() => {
                               setWorkSelected(new Set([key]));
+                              setRowApprove(true);
                               setWorkBulkAction("approve");
                             }}
                             data-testid="my-work-row-approve"
@@ -898,7 +917,14 @@ export default function MyWorkPage() {
                   />
                 ))
               )}
-              {!workLoading && !firstRow && (
+              {!workLoading && !firstRow && workError && (queue === "review" || queue === "mine") ? (
+                <div className="px-4 py-10 text-center text-sm text-muted-foreground" role="alert" data-testid="my-work-load-error">
+                  <p>Couldn't load your work.</p>
+                  <Button variant="outline" size="sm" className="mt-3" onClick={loadWork}>
+                    Retry
+                  </Button>
+                </div>
+              ) : !workLoading && !firstRow && (
                 <p className="px-4 py-10 text-center text-sm text-muted-foreground" data-testid="my-work-no-approvals">
                   {
                     {
@@ -958,7 +984,14 @@ export default function MyWorkPage() {
                 <Inbox className="mx-auto mb-3 h-6 w-6 text-muted-foreground" aria-hidden />
                 <p className="text-sm font-medium">Select an item to review</p>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Pick a draft from the list to read it, compare it with the published version, and approve it or send it back.
+                  {
+                    {
+                      review: "Pick a change from the list to read it, compare it with the published version, and approve it or send it back.",
+                      sent_back: "Pick a change to read the reviewer's reason, then edit it and submit it again.",
+                      drafts: "Pick a draft to read it, then submit it for review or discard it.",
+                      mine: "Pick a submission to see where it stands, or withdraw it.",
+                    }[queue]
+                  }
                 </p>
               </div>
             ) : (
@@ -1170,7 +1203,8 @@ export default function MyWorkPage() {
             if (o) return;
             setWorkBulkAction(null);
             // A row's own Approve selected just that row; cancelling undoes it.
-            if (workSelected.size === 1) setWorkSelected(new Set());
+            if (rowApprove) setWorkSelected(new Set());
+            setRowApprove(false);
           }}
           title={
             workBulkAction === "approve"

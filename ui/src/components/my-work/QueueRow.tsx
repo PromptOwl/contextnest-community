@@ -49,7 +49,8 @@ export function QueueRow({
         <span
           className={cn(
             "absolute right-2.5 top-2",
-            !selected && "opacity-0 focus-within:opacity-100 group-hover:opacity-100",
+            // Hover-only on desktop; touch screens below lg have no hover.
+            !selected && "lg:opacity-0 lg:focus-within:opacity-100 lg:group-hover:opacity-100",
           )}
         >
           {action}

@@ -45,7 +45,7 @@ import { summarizeChange } from "./change-summary";
 import { unifiedDiff } from "./diff-util";
 import { rowDiffLines, tableRowDiff } from "../../lib/table-row-diff";
 import { crumbFolders } from "../../lib/review-queues";
-import { reviewActivity } from "../../lib/review-activity";
+import { latestSendBack, reviewActivity } from "../../lib/review-activity";
 import type { ReviewRequest } from "./ReviewQueue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -256,9 +256,9 @@ export function ReviewPane({
     runId: request.runId,
     lastEdit: (node as { last_edit?: any } | undefined)?.last_edit ?? null,
   });
-  const verdict = state === "sent_back" ? versions?.versions?.find((v: any) => v.version === pendingVersion) : null;
+  const verdict: any = state === "sent_back" ? latestSendBack(versions?.versions ?? []) : null;
   const callout = verdict?.resolutionNote
-    ? { tone: "back" as const, title: `${verdict.resolvedBy} ${verdict.resolutionKind === "reject" ? "rejected this" : "asked for changes"}`, text: verdict.resolutionNote as string }
+    ? { tone: "back" as const, title: `${displayNameFor(verdict.resolvedBy)} ${verdict.resolutionKind === "reject" ? "rejected this" : "asked for changes"}`, text: verdict.resolutionNote as string }
     : request.requestNote
       ? { tone: "note" as const, title: `${requester}’s note · submitted ${since(request.requestedAt)}`, text: request.requestNote }
       : null;
@@ -592,7 +592,7 @@ export function ReviewPane({
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="break-words text-muted-foreground">
-                          <span className="font-medium text-foreground">{e.who}</span> {e.text}
+                          <span className="font-medium text-foreground">{displayNameFor(e.who)}</span> {e.text}
                           {e.at && ` · ${since(e.at)}`}
                         </p>
                         {e.note && <p className="mt-1 whitespace-pre-wrap rounded-md bg-muted/60 px-2 py-1.5">{e.note}</p>}

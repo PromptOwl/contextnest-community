@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { crumbFolders, splitDrafts, upToDateReviews } from "./review-queues";
-import { reviewActivity } from "./review-activity";
+import { crumbFolders, reviewQueueTotal, splitDrafts, upToDateReviews } from "./review-queues";
+import { latestSendBack, reviewActivity } from "./review-activity";
 
 const draft = (id: string, status: "draft" | "rejected") => ({ node_id: id, status }) as any;
 const item = (id: string, over = {}) => ({ type: "review", node_id: id, ...over }) as any;
@@ -34,5 +34,30 @@ describe("review activity", () => {
     expect(ev.map((e) => e.text)).toEqual([
       "submitted for review", "saved v3", "requested changes on v2", "saved v2", "approved v1", "started this document",
     ]);
+  });
+});
+
+describe("review queue total", () => {
+  it("uses the server's total across pages, not the page's own rows", () => {
+    // 120 waiting on me + 3 open mentions; my own 40 submissions don't count.
+    expect(reviewQueueTotal(123, 160, 3)).toBe(120);
+  });
+  it("falls back to the page total from an older server", () => {
+    expect(reviewQueueTotal(undefined, 7, 0)).toBe(7);
+  });
+});
+
+describe("latest send-back", () => {
+  it("keeps the reason after the author saves a newer version", () => {
+    const v = latestSendBack([
+      { version: 1, resolutionStatus: "approved", resolutionNote: "ok" },
+      { version: 2, resolutionStatus: "rejected", resolutionNote: "old reason" },
+      { version: 3, resolutionStatus: "rejected", resolutionNote: "fix the title" },
+      { version: 4, editedBy: "a@x" },
+    ]);
+    expect(v?.resolutionNote).toBe("fix the title");
+  });
+  it("is null when nothing was sent back", () => {
+    expect(latestSendBack([{ version: 1, resolutionStatus: "approved", resolutionNote: "ok" }])).toBeNull();
   });
 });

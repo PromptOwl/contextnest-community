@@ -50,3 +50,11 @@ export function reviewActivity(
   }
   return out.slice(0, limit);
 }
+
+/** The newest send-back with a reason, so the reason survives the author's later edits. */
+export function latestSendBack<V extends ActivityVersion>(versions: readonly V[]): V | null {
+  return versions.reduce<V | null>(
+    (a, v) => (v.resolutionNote && v.resolutionStatus !== "approved" && (!a || v.version > a.version) ? v : a),
+    null,
+  );
+}

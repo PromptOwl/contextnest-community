@@ -12,7 +12,7 @@ export function splitDrafts(drafts: readonly MyDraft[]) {
 }
 
 /** Only the reviews whose version is still the newest. A server that doesn't
- *  say counts as up to date: the bulk call refuses a stale one anyway. */
+ *  say counts as up to date. Outdated rows are not selectable either. */
 export function upToDateReviews(items: readonly WorkItem[]): WorkItem[] {
   return items.filter((w) => w.type === "review" && w.up_to_date !== false);
 }
@@ -22,4 +22,10 @@ export function crumbFolders(nodeId: string): string[] {
   const parts = nodeId.split("/");
   if (parts[0] === "nodes") parts.shift();
   return parts.slice(0, -1);
+}
+
+/** The Review queue's count across every page: the server's waiting-on-me
+ *  total includes the open mentions, so they come off. */
+export function reviewQueueTotal(waitingOnMeTotal: number | undefined, pageTotal: number, mentions: number): number {
+  return Math.max(0, (waitingOnMeTotal ?? pageTotal) - mentions);
 }
