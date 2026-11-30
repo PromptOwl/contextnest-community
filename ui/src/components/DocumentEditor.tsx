@@ -988,7 +988,7 @@ export function DocumentEditor({
     (async () => {
       try {
         const { census } = await qc.fetchQuery(reads.census(nestId));
-        if (!cancelled) setNestFolders(census.folders.map((f) => f.path));
+        if (!cancelled && census) setNestFolders(census.folders.map((f) => f.path));
       } catch {
         /* best-effort: the picker still offers document-derived folders */
       }

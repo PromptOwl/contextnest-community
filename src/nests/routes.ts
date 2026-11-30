@@ -65,7 +65,7 @@ import {
   deleteUnsyncedFolder,
 } from "./unsynced-service.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
-import { grantCoversNode } from "../governance/grants-service.js";
+import { grantCoversNode, listUserGrants } from "../governance/grants-service.js";
 import { AppError, ValidationError, NotFoundError, ForbiddenError, isVaultLockTimeout } from "../shared/errors.js";
 import { ContextNestError } from "@promptowl/contextnest-engine";
 import {
@@ -198,20 +198,6 @@ nestRoutes.get("/", async (c) => {
   // lookup per card. Stamped onto every row below so the dashboard can float
   // them to the top without a second round-trip.
   const pinned = await pinnedNestIds(userId);
-  // Nests the caller reaches ONLY through a share grant (one document or one
-  // folder). resolveNestPermission returns "none" for them by design — a grant
-  // is not nest-wide access — so the card is labelled from these rows instead,
-  // and its counts/roster are scoped below. One query, not one per card.
-  const myGrantRows = (await db.all(
-    "SELECT nest_id, target FROM grants WHERE user_id = ?",
-    [userId],
-  )) as Array<{ nest_id: string; target: string }>;
-  const grantTargetsByNest = new Map<string, Array<{ target: string }>>();
-  for (const r of myGrantRows) {
-    const arr = grantTargetsByNest.get(r.nest_id) ?? [];
-    arr.push({ target: r.target });
-    grantTargetsByNest.set(r.nest_id, arr);
-  }
   const annotate = async (n: { id: string; user_id: string; stewardship_enabled?: number }) => {
     const { permission, access } = await effectiveAccess(n.id, userId);
     // Grant-only card: the caller reaches this nest ONLY through a share
@@ -357,6 +343,13 @@ nestRoutes.get("/", async (c) => {
   const grantOnlyIds = out.filter((n) => n.grant_only).map((n) => n.id);
   const grantedDocsByNest = new Map<string, number>();
   if (grantOnlyIds.length) {
+    // Share grants AND document/tag steward rows (po-1569) — the same slice
+    // the node list shows them.
+    const grantTargetsByNest = new Map(
+      await Promise.all(
+        grantOnlyIds.map(async (id) => [id, await listUserGrants(id, userId)] as const),
+      ),
+    );
     const rows = (await db.all(
       `SELECT DISTINCT nest_id, node_id FROM node_versions
         WHERE nest_id IN (${grantOnlyIds.map(() => "?").join(",")})`,
@@ -635,10 +628,11 @@ nestRoutes.get("/:nestId", async (c) => {
   // reviewer/editor needs their own rows to gate per-node affordances.
   const myStewards = await getStewardsForUser(nestId, email);
 
-  // A reader with no role at all is either a public reader or a share
-  // grantee. Label the grantee so the client can present a shared slice
-  // (viewer badge, no nest-wide affordances) instead of a bare nest.
-  const grant_only = roles.length === 0 && isGrantOnly(access);
+  // A share grantee, or a document/tag steward (po-1569): no nest-wide
+  // permission, only a slice. Label it so the client skips nest-wide reads.
+  // Gate on the effective permission, not `roles` — those count every steward
+  // row, scoped or not; open-mode promotion still reads as owner here.
+  const grant_only = permission === "read" && isGrantOnly(access);
 
   const nest = await getNest(nestId);
   // A headless access key (CU-wdqcq0314u) sees the nest's public face only —
