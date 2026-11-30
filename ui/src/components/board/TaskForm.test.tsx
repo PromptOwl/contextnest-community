@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RESIZABLE_DIALOG, TaskForm } from "./CreateTaskDialog";
 
 vi.mock("../MarkdownEditor", () => ({
-  MarkdownEditor: (p: { editable?: boolean; nestId?: string }) => <div data-testid="rich-editor" data-editable={String(p.editable)} data-nest={p.nestId} />,
+  MarkdownEditor: (p: { editable?: boolean; nestId?: string; className?: string }) => (
+    <div data-testid="rich-editor" data-editable={String(p.editable)} data-nest={p.nestId} data-class={p.className} />
+  ),
 }));
 
 const noop = () => {};
@@ -26,6 +30,16 @@ describe("TaskForm", () => {
     expect(classes).toContain("min-w-full");
     expect(RESIZABLE_DIALOG).toContain("w-fit");
     expect(RESIZABLE_DIALOG).not.toContain("overflow");
+  });
+  it("po-1205: the writing area fills the description, so a drag grows the text, not empty space", () => {
+    const out = html();
+    const field = out.match(/aria-label="Description" class="([^"]*)"/)?.[1].split(" ") ?? [];
+    expect(field).toEqual(expect.arrayContaining(["flex", "flex-col"]));
+    expect(out.match(/data-class="([^"]*)"/)?.[1].split(" ")).toEqual(expect.arrayContaining(["flex-1", "min-h-0"]));
+    // Compact editor: a flex column whose body takes the height left, with no cap of its own.
+    const editor = readFileSync(fileURLToPath(new URL("../MarkdownEditor/MarkdownEditor.tsx", import.meta.url)), "utf8");
+    expect(editor).toContain('compact && "flex flex-col"');
+    expect(editor).toContain('compact ? "min-h-0 flex-1 overflow-y-auto"');
   });
   it("po-1204: the description is the rich editor of this nest, locked while saving", () => {
     expect(html()).toContain('data-testid="rich-editor" data-editable="true" data-nest="n1"');
