@@ -1,19 +1,11 @@
 /**
- * Server appearance (PO-1430): the navigation rail's color.
- *
- * One server-wide setting, NAV_COLOR, kept in the ordinary server-settings
- * store (db/settings.ts) next to COMMUNITY_NAME and LOGO_URL, so the deploy
- * env and Server settings → Basic both work with the usual precedence. Unset
- * means the built-in navy, and the UI renders exactly as before.
- *
- * Read by anyone (GET /health `nav_color`, MCP `context_appearance`); written
- * by a server admin (PATCH /admin/settings, MCP `context_appearance_update`).
- * Both writes go through validateAppearanceFields, so they accept and refuse
- * the same values.
+ * Server appearance (PO-1430): the navigation rail color, one NAV_COLOR server setting.
+ * REST and MCP both read and write it here, so they accept and refuse the same values.
  */
 import { z } from "zod";
 import { normalizeHex, readableForeground } from "./branding.js";
 import { applySettings } from "../db/settings.js";
+import { config } from "../config.js";
 
 export const NAV_COLOR_SETTING = "NAV_COLOR";
 
@@ -22,8 +14,8 @@ export const DEFAULT_NAV_COLOR = "#11226a";
 
 /** The stored color, validated again on read (a hand-edited env var must not
  *  reach the UI unchecked). null = unset or invalid → the default. */
-export function navColor(env: NodeJS.ProcessEnv = process.env): string | null {
-  return normalizeHex((env[NAV_COLOR_SETTING] ?? "").trim());
+export function navColor(): string | null {
+  return normalizeHex(config.NAV_COLOR ?? "");
 }
 
 export interface Appearance {

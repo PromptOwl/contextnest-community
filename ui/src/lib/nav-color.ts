@@ -1,18 +1,6 @@
 /**
- * The navigation rail's color (PO-1430) — pure helpers.
- *
- * The server stores one hex (`nav_color` on /health; null = the default navy).
- * The rail restyles itself by re-pointing the shared color tokens on its root
- * (every control inside reads them), so one color here becomes the whole
- * palette: text, muted text, hover/active surface, borders, inputs, the count
- * pill and the focus ring.
- *
- * Regression guarantee: no color (or an invalid one) → NAVY_RAIL_TOKENS, the
- * exact tokens the rail had before this setting existed.
- *
- * Accessibility guarantee: text and muted text clear 4.5:1 (WCAG AA) on both
- * the rail and its hover surface, and the pill's text clears it on the pill.
- * Light rails get near-black text; dark rails get white.
+ * Navigation rail color (PO-1430): one hex from /health becomes every rail token.
+ * No or invalid color → NAVY_RAIL_TOKENS unchanged; text always clears WCAG AA 4.5:1.
  */
 import type { CSSProperties } from "react";
 import { contrastRatio, ensureContrast, hexToHslTriplet, mixHex, normalizeHex, readableForeground } from "./branding";
@@ -161,7 +149,6 @@ export function navRail(color: string | null | undefined): NavRail {
 }
 
 /** The rail root's style: its background plus the token overrides. */
-export function navRailStyle(color: string | null | undefined): CSSProperties {
-  const r = navRail(color);
+export function navRailStyle(r: NavRail): CSSProperties {
   return { ...r.vars, backgroundColor: r.background } as CSSProperties;
 }

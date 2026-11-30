@@ -12,15 +12,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
-  ChevronDown,
-  ChevronRight,
   Folder,
   FolderOpen,
   Globe,
   Building2,
   LayoutGrid,
   Lock,
-  PanelLeftClose,
   Plus,
   Search,
   Users,
@@ -42,7 +39,6 @@ import {
 import { FolderTree, type KnownFolder } from "./FolderTree";
 import { appRail, type AppPage } from "../lib/pages";
 import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
 
 export interface SidebarNestTarget {
   nestId: string;
@@ -142,7 +138,7 @@ export function DocumentSidebar({
       className="flex h-full flex-col text-sm text-foreground"
       // The rail's color: the admin's (Server settings → Basic, PO-1430) or
       // the default navy. One color re-points every token the rail reads.
-      style={navRailStyle(navColor)}
+      style={navRailStyle(rail)}
       data-nav-color={rail.custom ? rail.background : "default"}
       data-testid="document-sidebar"
     >

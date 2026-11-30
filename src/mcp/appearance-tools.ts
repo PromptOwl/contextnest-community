@@ -1,19 +1,6 @@
 /**
- * Server appearance over MCP (PO-1430), at parity with the REST surface:
- *
- *   context_appearance         read   the navigation rail color — GET /health
- *                                     `nav_color`, plus the default and the
- *                                     readable text color the UI derives
- *   context_appearance_update  write  set or reset it — PATCH /admin/settings
- *                                     `nav_color`, server admin only
- *
- * Server-level /mcp only: the color is the deployment's, not a nest's. Both
- * tools call the same functions as REST (src/shared/appearance.ts), so they
- * accept and refuse the same values.
- *
- * Schemas are generated from zod (mcpInputSchema), so src/mcp/ gains no
- * inline schema literal (lint:mcp-schemas, no baseline raise). Community-only:
- * server settings are this edition's state, which the engine does not model.
+ * Server-level MCP tools for the navigation rail color (PO-1430), at parity with
+ * GET /health and PATCH /admin/settings `nav_color`. Community-only server state.
  */
 import { serverAdminAllowed } from "../shared/access.js";
 import {
@@ -56,7 +43,7 @@ function describe(a: Appearance): string {
 /** A tool result plus the HTTP status REST would answer, for the trace row. */
 export interface AppearanceToolOutcome {
   result: ToolResult;
-  status: 200 | 400 | 403;
+  status: 200 | 400 | 403 | 500;
 }
 
 export async function handleAppearanceTool(
@@ -78,7 +65,13 @@ export async function handleAppearanceTool(
       return refused("Only a server admin can change the navigation color, with a credential that isn't scoped to one nest.");
     if (typeof args.nav_color !== "string")
       return invalid('nav_color is required: a hex color like "#1e40af", or "" for the default.');
-    const out = await updateAppearance({ nav_color: args.nav_color });
+    let out;
+    try {
+      out = await updateAppearance({ nav_color: args.nav_color });
+    } catch (e) {
+      // A failed DB write: answer 500 like REST, so the trace row still lands.
+      return { result: toolError(e instanceof Error ? e.message : String(e), "INTERNAL"), status: 500 };
+    }
     if (!out.ok) return invalid(out.fieldErrors.nav_color ?? "Invalid appearance.");
     return ok({ text: `Saved. ${describe(out.appearance)}`, data: out.appearance });
   }
