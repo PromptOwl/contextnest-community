@@ -144,7 +144,11 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   model_fallback_promptowl field on GET/PATCH /admin/settings; whether a failing own model key falls back to PromptOwl's
 //   licence gateway is server state (a server setting and the licence's gateway) the engine does not model, so no engine
 //   op exists. Community-only exception, same maintainer decision 2026-10-24.
-const BASELINE = 136;
+//   136->137 context_agent_identity (agent principal, epic recipes-and-the-central-harness, src/mcp/hire-tools.ts) —
+//   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
+//   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
+//   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
+const BASELINE = 137;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

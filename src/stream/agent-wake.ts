@@ -85,6 +85,7 @@ import { guardedFetch } from "../metacognition/net.js";
 import { justWritten, MENTION_EXCERPT_MAX } from "../mentions/mention-index.js";
 import { isAllowedAgentWebhookUrl, isInternalAgentWebhookUrl, storedAgentWebhook } from "./agent-webhooks.js";
 import { isReservedHandle } from "../agents/reserved.js";
+import { principalFromRow } from "../agents/principals.js";
 import { displayNames, namedActor, normHandle, writerHandles } from "../channels/message-meta.js";
 
 export const AGENT_WAKE_EVENT = "agent.mention";
@@ -435,7 +436,9 @@ export async function wakeMentionedAgents(params: {
     // Only a person added to the nest wakes an agent. Commenting is read-tier,
     // so a visitor to a public nest can write "@grok do this" on a published
     // page; that must not put instructions in front of the nest's runner.
-    const writer = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [msg.author])) as { id: string } | undefined;
+    const writer = (await db.get("SELECT id, email, name, is_service FROM users WHERE LOWER(email) = LOWER(?)", [msg.author])) as
+      | { id: string; email: string; name: string | null; is_service: number | null }
+      | undefined;
     const { isNestMember } = await import("../channels/channel-service.js");
     const trusted = !!writer && (await isNestMember(nestId, writer.id));
 
@@ -444,6 +447,10 @@ export async function wakeMentionedAgents(params: {
     // names it.
     const actor = await resolveActorLabel({ email: msg.author, client });
     const self = new Set([normHandle(actor.agent), ...writerHandles(client)].filter(Boolean));
+    // A hired agent writing under its own identity (agents/principals.ts):
+    // its handle is the writer, whatever it declared.
+    const writerAgent = principalFromRow(writer);
+    if (writerAgent) self.add(writerAgent.handle);
 
     // A conversation (C2): in a 1:1 with an agent, a person's message is
     // addressed to that agent without an @mention (`agent.dm`); in a group
@@ -454,7 +461,7 @@ export async function wakeMentionedAgents(params: {
     // Agent-authored messages never wake an agent over a dm: a declared agent,
     // or a key labelled with an agent handle (a member of this conversation,
     // or one with a wake target).
-    const agentAuthored = dm ? await isAgentAuthored(nestId, client, dm.agents, writer?.id) : false;
+    const agentAuthored = dm ? !!writerAgent || (await isAgentAuthored(nestId, client, dm.agents, writer?.id)) : false;
     // The dm's agent its writer's own handle names gets no mention row
     // (indexAgentMembers): record why it wasn't woken instead of nothing.
     if (dm?.kind === "dm") for (const h of dm.agents) if (self.has(h)) outcomes.set(h, "skipped");

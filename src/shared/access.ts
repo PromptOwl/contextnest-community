@@ -9,6 +9,7 @@ import {
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
 import { config } from "../config.js";
+import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
 export type NestPermission = "none" | "read" | "write" | "admin" | "owner";
 
@@ -106,6 +107,8 @@ export interface NestAccess {
   /** A server admin on a SEALED personal nest (Surfaces): no content access;
    *  may only see it exists, delete it and see quota. */
   sealedAdmin?: boolean;
+  /** The caller is a hired agent's own identity (agents/principals.ts): its handle. */
+  agentHandle?: string;
 }
 
 const higher = (
@@ -308,6 +311,18 @@ async function resolveNestAccessRaw(
       permission: row.headless ? "read" : "none",
       isPublicReader: !!row.headless,
     };
+  }
+
+  // 0b. An agent principal (agents/principals.ts): a hired agent's own
+  //     identity. It reaches its HOME nest only, through its collaborator
+  //     row, and never above 'write' — not as owner (even if a nest were
+  //     handed to it), not through a team, a steward row or visibility, and
+  //     nothing at all on any other nest, whatever rows say.
+  const agent = row.caller_is_service ? parseAgentPrincipalEmail(row.caller_email) : null;
+  if (agent) {
+    const home = agent.nestId === String(nestId).toLowerCase();
+    const permission: NestPermission = !home || !row.collab_permission ? "none" : row.collab_permission === "read" ? "read" : "write";
+    return { ...base, isSteward: false, hasGrant: home && base.hasGrant, permission, isPublicReader: false, agentHandle: agent.handle };
   }
 
   // 1. The owner.
