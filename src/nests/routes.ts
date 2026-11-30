@@ -183,7 +183,12 @@ nestRoutes.get("/", async (c) => {
   // owner's email so the card can show "shared by …" instead of a
   // bare badge.
   const db = getDb();
-  const ownerEmailSql = "SELECT email FROM users WHERE id = ?";
+  // The name is what a card shows; the email stays for code that matches on it.
+  const ownerSql = "SELECT email, name FROM users WHERE id = ?";
+  const ownerOf = async (ownerId: string) =>
+    ownerId === ANON_USER_ID
+      ? undefined
+      : ((await db.get(ownerSql, [ownerId])) as { email?: string; name?: string } | undefined);
   // Resolve the caller's email once so we can merge steward roles into the
   // per-card label. A steward (editor/reviewer) without a collaborator grant
   // resolves to permission='read' (see resolveNestPermission), so the card
@@ -217,16 +222,13 @@ nestRoutes.get("/", async (c) => {
       permission !== "owner" && // open-mode commons promotion outranks a grant
       isGrantOnly(access)
     ) {
-      const owner_email =
-        n.user_id === ANON_USER_ID
-          ? null
-          : ((await db.get(ownerEmailSql, [n.user_id])) as { email?: string } | undefined)
-              ?.email ?? null;
+      const owner = await ownerOf(n.user_id);
       return {
         ...n,
         permission: "read" as const,
         is_owner: false,
-        owner_email,
+        owner_email: owner?.email ?? null,
+        owner_name: owner?.name ?? null,
         roles: ["viewer"],
         grant_only: true,
         stewardship_enabled: !!n.stewardship_enabled,
@@ -236,21 +238,16 @@ nestRoutes.get("/", async (c) => {
     // Ownership, not the effective permission: an archived nest caps everyone
     // at 'read', and the card still has to offer its owner Restore and Delete.
     const is_owner = access.rawPermission === "owner";
-    const needOwnerEmail = !is_owner && n.user_id !== ANON_USER_ID;
     // Role badge on shared cards. resolveGrantRoles merges the caller's RAW
     // grants (collaborator + steward + team) in parallel — NOT resolveUserRoles,
     // which folds a license/super admin to "admin" on every nest and would
     // mislabel a server admin who is only an editor here. Owner-email lookup is
     // independent, so fire both together.
-    const [roles, owner_email] = await Promise.all([
+    const [roles, owner] = await Promise.all([
       is_owner
         ? Promise.resolve<string[]>(["owner"])
         : resolveGrantRoles(n.id, callerEmail, userId),
-      needOwnerEmail
-        ? (db.get(ownerEmailSql, [n.user_id]) as Promise<{ email?: string } | undefined>).then(
-            (row) => row?.email ?? null,
-          )
-        : Promise.resolve<string | null>(null),
+      is_owner ? undefined : ownerOf(n.user_id),
     ]);
     // Surface governance state so the dashboard card's "Ungoverned" badge
     // reflects whether stewardship is actually on — not just anon-ownership.
@@ -259,7 +256,8 @@ nestRoutes.get("/", async (c) => {
       ...n,
       permission,
       is_owner,
-      owner_email,
+      owner_email: owner?.email ?? null,
+      owner_name: owner?.name ?? null,
       roles,
       grant_only: false,
       stewardship_enabled: !!n.stewardship_enabled,
