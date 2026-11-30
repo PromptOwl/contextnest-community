@@ -3079,7 +3079,7 @@ export async function listAnnotations(nestId: string, nodeId: string) {
  *  for a caller who can't see the roster, so `[]` never means "no mentions". */
 export type PostedMention =
   | { name: string; kind: "person"; display_name: string; notified: boolean }
-  | { name: string; kind: "agent"; wake: "sent" | "no_webhook" | "skipped" }
+  | { name: string; kind: "agent"; wake: "sent" | "no_webhook" | "rate_limited" | "skipped" }
   | { name: string; kind: "nobody" }
   /** `@channel` / `@here` (C1, PO-1196): how many people it reached. */
   | { name: "channel" | "here"; kind: "everyone"; reached: number };
