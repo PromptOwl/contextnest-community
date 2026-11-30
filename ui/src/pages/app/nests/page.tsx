@@ -11,7 +11,7 @@ import { useAppNav } from "../../../lib/app-nav";
 import { nestChat } from "../../../lib/chat-harness";
 import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
-  FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Bookmark, Building2, UserCheck,
+  FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
   MessagesSquare,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
@@ -37,7 +37,7 @@ import {
 import { canRequestNestRemoval } from "../../../lib/nest-caps";
 import { filterAndSortArchivedNests } from "../../../lib/archived-nests";
 import { pendingInviteNestIds } from "../../../lib/pending-invites";
-import { useNestPin } from "../../../lib/nest-pin";
+import { NestPinButton } from "../../../components/NestPinButton";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from "@/components/ui/card";
@@ -280,10 +280,6 @@ export default function NestsPage() {
   const [harness, setHarness] = useState<HarnessKind>("local");
   const [connectFor, setConnectFor] = useState<{ id: string; name: string; anon: boolean } | null>(null);
   const recipesQuery = useRecipes();
-  // Pin or unpin, optimistically — the same toggle the left rail and the nest
-  // header use (PO-1441), so the card, the rail and the header move together.
-  // `pinBusy`: nest ids with a pin write in flight, one click at a time.
-  const { toggle: togglePin, busy: pinBusy } = useNestPin();
   // Pending target sits in state so the modal can render the nest name in
   // the confirmation copy without prop-drilling through a separate child.
   const [deleteTarget, setDeleteTarget] = useState<
@@ -1290,35 +1286,7 @@ export default function NestsPage() {
                             angle and read as clutter beside the upright pencil
                             and bin. Not a star either — that already means
                             "prime document" elsewhere in the app. */}
-                        <button
-                          type="button"
-                          aria-label={
-                            nest.pinned
-                              ? `Unpin nest ${nest.name}`
-                              : `Pin nest ${nest.name}`
-                          }
-                          aria-pressed={!!nest.pinned}
-                          title={
-                            nest.pinned
-                              ? "Unpin — stop keeping this nest at the top"
-                              : "Pin — keep this nest at the top for you"
-                          }
-                          disabled={pinBusy.has(nest.id)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void togglePin(nest.id, !nest.pinned);
-                          }}
-                          className={`p-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 ${
-                            nest.pinned
-                              ? "text-amber-500 hover:text-amber-600 hover:bg-amber-50"
-                              : "text-muted-foreground hover:text-foreground hover:bg-secondary"
-                          }`}
-                          data-testid="pin-nest"
-                        >
-                          <Bookmark
-                            className={`h-3.5 w-3.5 ${nest.pinned ? "fill-current" : ""}`}
-                          />
-                        </button>
+                        <NestPinButton nestId={nest.id} nest={nest} variant="card" />
                       </div>
 
                       {/* Reserve room for up to four controls — a long nest name

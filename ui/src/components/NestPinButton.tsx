@@ -19,8 +19,9 @@ interface Props {
    *  skips its own lookup in the cached list. */
   nest?: { name: string; pinned?: boolean };
   /** "rail": a small row control — shown while pinned, on hover/focus
-   *  otherwise. "header": always shown beside the nest name. */
-  variant: "rail" | "header";
+   *  otherwise. "header": always shown beside the nest name. "card": the
+   *  All nests card's corner control, beside its pencil and bin. */
+  variant: "rail" | "header" | "card";
   className?: string;
 }
 
@@ -35,6 +36,7 @@ export function NestPinButton({ nestId, nest: given, variant, className }: Props
   if (!nest) return null;
   const pinned = !!nest.pinned;
   const rail = variant === "rail";
+  const card = variant === "card";
   return (
     <button
       type="button"
@@ -46,7 +48,7 @@ export function NestPinButton({ nestId, nest: given, variant, className }: Props
       aria-pressed={pinned}
       aria-label={pinned ? `Unpin nest ${nest.name}` : `Pin nest ${nest.name}`}
       title={pinned ? "Unpin — stop keeping this nest at the top" : "Pin — keep this nest at the top for you"}
-      data-testid={rail ? "document-sidebar-nest-pin" : "nest-header-pin"}
+      data-testid={rail ? "document-sidebar-nest-pin" : card ? "pin-nest" : "nest-header-pin"}
       className={cn(
         "shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
         rail
@@ -56,11 +58,12 @@ export function NestPinButton({ nestId, nest: given, variant, className }: Props
               // the rest offer it on hover or keyboard focus — and always on a
               // touch screen (the phone drawer), which has no hover.
               pinned
-                ? "text-amber-400"
+                ? "text-amber-500"
                 : "opacity-0 group-hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-60",
             )
           : cn(
               "p-1.5",
+              card && "rounded-md",
               pinned
                 ? "text-amber-500 hover:bg-amber-50 hover:text-amber-600"
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -68,7 +71,7 @@ export function NestPinButton({ nestId, nest: given, variant, className }: Props
         className,
       )}
     >
-      <Bookmark className={cn(rail ? "h-3.5 w-3.5" : "h-4 w-4", pinned && "fill-current")} />
+      <Bookmark className={cn(rail || card ? "h-3.5 w-3.5" : "h-4 w-4", pinned && "fill-current")} />
     </button>
   );
 }
