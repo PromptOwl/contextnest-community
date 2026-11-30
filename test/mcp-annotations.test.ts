@@ -21,6 +21,7 @@ const READ_ONLY = [
   "context_public_links",
   "nest_index",
   "context_onboarding",
+  "context_appearance",
   "context_recipes",
   "context_init",
   "context_instructions_history",
@@ -93,6 +94,7 @@ const READ_ONLY = [
 
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
+  "context_appearance_update",
   // po-1419: overwrites the server's fallback setting.
   "context_model_route_update",
   "context_public_link_update",
