@@ -32,6 +32,8 @@ export interface SlackConnectorState {
   admin_settings_path: string | null;
   reason: string | null;
   disclosure: string;
+  /** Server admins to ask when blocked (po-1571). Email is null on a shared deployment. */
+  contacts?: Array<{ name: string | null; email: string | null }>;
 }
 
 export interface OnboardingState {
@@ -279,12 +281,14 @@ export function distillProgress(job: { status: string; phase: string; done_steps
 export function slackTile(s: SlackConnectorState | null | undefined, hasNest: boolean): {
   action: "connect" | "connected" | "admin" | "blocked";
   text: string;
+  /** Who to ask, on a blocked tile only. */
+  contacts?: Array<{ name: string | null; email: string | null }>;
 } {
   if (!s) return { action: "blocked", text: "" };
   if (s.connected) return { action: "connected", text: "Slack is connected to this nest. Bind a channel to start capturing." };
   if (s.can_connect && hasNest) return { action: "connect", text: "Connect your own Slack workspace. You choose the channels later." };
   if (s.admin_settings_path) return { action: "admin", text: "Configure the Slack app in Server settings first. You are a server admin." };
-  return { action: "blocked", text: s.reason ?? "A server admin must configure Slack first." };
+  return { action: "blocked", text: s.reason ?? "A server admin must configure Slack first.", contacts: s.contacts ?? [] };
 }
 
 /** Read the `?onboarding=slack&slack=connected` return and strip it. */

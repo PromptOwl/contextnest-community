@@ -270,6 +270,7 @@ describe("discovery — the grantee finds the nest by logging in", () => {
     expect(card.is_owner).toBe(false);
     expect(card.roles).toEqual(["viewer"]);
     expect(card.owner_email).toBe(owner.email);
+    expect(card.owner_name).toBe("Owner"); // what the banner shows (po-1243)
   });
 
   it("the grantee can open the nest detail page", async () => {

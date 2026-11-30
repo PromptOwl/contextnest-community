@@ -136,13 +136,19 @@ describe("nestRole — the role a shared nest's badge and banner name", () => {
 describe("nestRelationText — sidebar tooltip and nest page banner", () => {
   it("names owner and role for shared, tier for discovered, nothing for mine", () => {
     expect(
-      nestRelationText({ is_owner: false, permission: "write", roles: ["editor"], owner_email: "a@x.com" }),
-    ).toBe("Shared by a@x.com · Editor");
+      nestRelationText({ is_owner: false, permission: "write", roles: ["editor"], owner_name: "Ann Lee" }),
+    ).toBe("Shared by Ann Lee · Editor");
     expect(
-      nestRelationText({ is_owner: false, permission: "read", visibility: "org", discovered: true, owner_email: "a@x.com" }),
-    ).toBe("Org-visible · a@x.com");
+      nestRelationText({ is_owner: false, permission: "read", visibility: "org", discovered: true, owner_name: "Ann Lee" }),
+    ).toBe("Org-visible · Ann Lee");
     expect(nestRelationText({ is_owner: false, visibility: "public", discovered: true })).toBe("Public");
     expect(nestRelationText({ is_owner: true, permission: "owner" })).toBeNull();
+  });
+
+  it("never shows the owner's email — no name means no owner in the text (po-1243)", () => {
+    const shared = { is_owner: false, permission: "write", roles: ["editor"], owner_email: "a@x.com" } as any;
+    expect(nestRelationText(shared)).toBe("Shared with you · Editor");
+    expect(nestRelationText({ ...shared, owner_name: "" })).toBe("Shared with you · Editor");
   });
 });
 

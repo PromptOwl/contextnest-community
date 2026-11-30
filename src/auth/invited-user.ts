@@ -10,6 +10,8 @@ import { config } from "../config.js";
 import { normalizeEmail } from "../shared/email.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import { hashPassword } from "./keys.js";
+import { ValidationError } from "../shared/errors.js";
+import { isAgentPrincipalEmail } from "../agents/principals.js";
 
 interface InviteOpts {
   /** Who added them — named in the email. */
@@ -24,6 +26,8 @@ export async function createInvitedUser(
   opts: InviteOpts = {},
 ): Promise<{ id: string; tempPassword: string }> {
   const email = normalizeEmail(rawEmail);
+  // Reserved for hired agents' own identities (agents/principals.ts).
+  if (isAgentPrincipalEmail(email)) throw new ValidationError("That address is reserved for hired agents.");
   const id = uuid();
   const tempPassword = uuid().replace(/-/g, "").slice(0, 16);
   await getDb().run(

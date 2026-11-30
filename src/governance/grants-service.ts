@@ -42,6 +42,30 @@ export interface GrantRow {
 
 const rank = (r: GrantRole): number => (r === "write" ? 2 : 1);
 
+/**
+ * The caller's share grants PLUS their document/tag steward rows, as the same
+ * (target, role) pairs (po-1569): a scoped steward reads only what its rows
+ * cover, exactly like a grantee. A tag row expands to each tagged node id; an
+ * editor steward is `write`, reviewer/viewer `read`. Nest-scope rows are left
+ * out — they get nest-wide read in resolveNestAccess. Params: (nestId, userId) ×3.
+ */
+const STEWARD_ROLE = "CASE WHEN s.role = 'editor' THEN 'write' ELSE 'read' END";
+const GRANT_ROWS_SQL = `
+  SELECT target, role FROM grants WHERE nest_id = ? AND user_id = ?
+  UNION ALL
+  SELECT s.node_pattern AS target, ${STEWARD_ROLE} AS role
+    FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+   WHERE s.nest_id = ? AND u.id = ? AND s.is_active = 1
+     AND s.scope = 'document' AND s.node_pattern IS NOT NULL
+  UNION ALL
+  SELECT t.node_id AS target, ${STEWARD_ROLE} AS role
+    FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+    JOIN node_tag_index t ON t.nest_id = s.nest_id AND t.tag_name = s.tag_name
+   WHERE s.nest_id = ? AND u.id = ? AND s.is_active = 1 AND s.scope = 'tag'`;
+const grantRowParams = (nestId: string, userId: string) => [
+  nestId, userId, nestId, userId, nestId, userId,
+];
+
 /** Highest grant role the user holds over `nodeId` in this nest, or null.
  *  An archived nest is read-only for everyone, so a `write` grant reads back
  *  as `read` there — the same cap resolveNestAccess puts on nest permission.
@@ -56,10 +80,9 @@ export async function resolveNodeGrant(
   if (!userId || !nodeId) return null;
   const rows = (await getDb().all(
     `SELECT g.target, g.role, n.archived_at
-       FROM grants g
-       JOIN nests n ON n.id = g.nest_id
-      WHERE g.nest_id = ? AND g.user_id = ?`,
-    [nestId, userId],
+       FROM (${GRANT_ROWS_SQL}) g
+       JOIN nests n ON n.id = ?`,
+    [...grantRowParams(nestId, userId), nestId],
   )) as Array<{
     target: string;
     role: GrantRole;
@@ -86,10 +109,10 @@ export async function listUserGrants(
   userId: string,
 ): Promise<Array<{ target: string; role: GrantRole }>> {
   if (!userId) return [];
-  return (await getDb().all(
-    "SELECT target, role FROM grants WHERE nest_id = ? AND user_id = ?",
-    [nestId, userId],
-  )) as Array<{ target: string; role: GrantRole }>;
+  return (await getDb().all(GRANT_ROWS_SQL, grantRowParams(nestId, userId))) as Array<{
+    target: string;
+    role: GrantRole;
+  }>;
 }
 
 /** True if any of the user's grants covers this node id. */

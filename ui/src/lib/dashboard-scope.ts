@@ -72,13 +72,14 @@ export function nestRole(n: { roles?: string[] | null; permission?: string | nul
 }
 
 /** One line naming whose nest this is, for nests that aren't mine — the
- *  sidebar tooltip and the nest page banner. Null for my own. */
+ *  sidebar tooltip and the nest page banner. Null for my own. Names the
+ *  owner by display name only, never by email. */
 export function nestRelationText(
-  n: ScopedNest & { owner_email?: string | null; roles?: string[] | null },
+  n: ScopedNest & { owner_name?: string | null; roles?: string[] | null },
 ): string | null {
   const relation = nestRelation(n);
   if (relation === "owned") return null;
-  const owner = n.owner_email ?? null;
+  const owner = n.owner_name || null;
   if (relation === "discovered") {
     const tier = n.visibility === "public" ? "Public" : "Org-visible";
     return owner ? `${tier} · ${owner}` : tier;

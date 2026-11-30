@@ -40,12 +40,11 @@ import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabFromParam } from "./lib/nest-tabs";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
-import { nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
+import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
 import { historyWrite, needsViewStamp, nextChannelLocation } from "./lib/view-history";
 import { channelNameOfDoc } from "./lib/channel-docs";
 import { channelForDocument } from "./lib/queries";
 import { appPageIdFromPath, appPath, appRail, DEFAULT_PAGE_ID, visibleAppPage } from "./lib/pages";
-import { useAdministersNest } from "./lib/administers-nest";
 import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
@@ -57,6 +56,7 @@ import {
 import hootieIcon from "./assets/hootie.svg";
 import { ReaderBrandFooter } from "./components/ReaderBrandFooter";
 import { brandingToCssVars, isBranded, type NestBranding } from "./lib/branding";
+import { ACCOUNT_TRIGGER_SIDEBAR, AccountTriggerBody, ROW, ROW_ICON, ROW_IDLE } from "./components/rail/RailParts";
 import { Shield, Info, ChevronDown, LogOut, BookOpen, Activity, Search, FileText, Keyboard, PanelLeft, ChevronRight, UserRound, Settings } from "lucide-react";
 const AgentDocsPage = lazyNamed(() => import("./components/AgentDocsPage"), "AgentDocsPage");
 const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage"), "ActivityTracePage");
@@ -294,13 +294,8 @@ export default function App() {
     error,
     logout,
   } = useAuth();
-  // Does the person administer any nest (the Control room, po-1186 CR2)?
-  // Only asked while Surfaces is on; unknown counts as yes here so a
-  // /control-room link isn't bounced before the nest list arrives — the rail
-  // (DocumentSidebar) waits for the answer instead.
-  const administersNest = useAdministersNest(authenticated && surfacesEnabled && !isAdmin);
   // What gates an app page (meta.visible). Superadmin is never open mode.
-  const pageCaps = { isAdmin, isSuperadmin: isAdmin && authMode !== "open", mcpOauthEnabled, docStreamEnabled, surfacesEnabled, administersNest: administersNest ?? true };
+  const pageCaps = { isAdmin, isSuperadmin: isAdmin && authMode !== "open", mcpOauthEnabled, docStreamEnabled, surfacesEnabled };
   const [view, setViewNow] = useState<View>(() => ({
     page: "dashboard",
     // /my-work, /teammates, … open straight onto their page.
@@ -715,6 +710,7 @@ export default function App() {
   useEffect(() => {
     if (loading || !authenticated) return;
     const back = takeNestReturn() ?? nextFromSearch(window.location.search);
+    if (back && isLinkPage(back)) return window.location.assign(back);
     if (!back || nestIdFromLocation()) return;
     window.history.replaceState(null, "", back);
     setDeepLinkProbe({ status: "loading" });
@@ -1613,10 +1609,10 @@ export default function App() {
                           type="button"
                           onClick={() => setView({ page: "docs" })}
                           title="API, MCP & CLI docs for agents"
-                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground/80 hover:bg-muted hover:text-foreground"
+                          className={`${ROW} ${ROW_IDLE}`}
                           data-testid="document-sidebar-docs"
                         >
-                          <BookOpen className="h-4 w-4 shrink-0" />
+                          <BookOpen className={ROW_ICON} />
                           Docs
                         </button>
                       )}
@@ -1678,7 +1674,7 @@ export default function App() {
           style={readerHeaderStyle}
           data-reader-brand-header={readerHeaderStyle ? "" : undefined}
         >
-        <div className={`${shellWidth} h-16 px-4 flex items-center justify-between gap-2`}>
+        <div className={`${shellWidth} [container:topbar/inline-size] h-16 px-4 flex items-center justify-between gap-2`}>
           {/* min-w-0 so the breadcrumb truncates on a phone instead of
               pushing the account row past the window edge. */}
           <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -1773,15 +1769,15 @@ export default function App() {
                   ? "Search nests and documents (⌘K)"
                   : "Search this nest (⌘K)"
               }
-              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2 rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
+              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? "bar-sm:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
               aria-label="Search"
               data-testid="global-search-trigger"
             >
               <Search className="h-4 w-4 shrink-0" />
-              <span className="hidden sm:inline flex-1 text-left truncate">
+              <span className={`hidden ${withSidebar ? "bar-sm:inline" : "sm:inline"} flex-1 text-left truncate`}>
                 {view.page === "dashboard" ? "Search nests and documents…" : "Search this nest…"}
               </span>
-              <kbd className="hidden sm:inline text-[10px] font-mono bg-muted text-muted-foreground px-1 py-0.5 rounded border border-border">
+              <kbd className={`hidden ${withSidebar ? "bar-sm:inline" : "sm:inline"} text-[10px] font-mono bg-muted text-muted-foreground px-1 py-0.5 rounded border border-border`}>
                 ⌘K
               </kbd>
             </button>
@@ -2218,14 +2214,28 @@ export default function App() {
               onReviewed={doc.returnTo ? () => setView(doc.returnTo!) : undefined}
               onOpenReviewPane={() => appNav.openReviewPane(doc.nestId, doc.nestName, doc.nodeId)}
               onOpenNestSettings={() => openNest({ openSettings: true })}
-              onSaved={(_id, info) => {
-                // New doc → the nest; a published draft → where it was opened
+              onSaved={(savedId, info) => {
+                // New doc → itself; a published draft → where it was opened
                 // from (Board, review queue); otherwise stay (see saveDestination).
                 const dest = saveDestination(doc.nodeId, {
                   publishedDraft: info?.publishedDraft,
                   hasReturnTo: !!doc.returnTo,
+                  savedId,
                 });
-                if (dest === "nest") openNest();
+                if (dest === "document") {
+                  // In place of the empty form, so Back never returns to it.
+                  replaceNextRef.current = true;
+                  setView({
+                    page: "document",
+                    nestId: doc.nestId,
+                    nestName: doc.nestName,
+                    nodeId: savedId,
+                    isOwner: doc.isOwner,
+                    isAnonOwned: doc.isAnonOwned,
+                    breadcrumb: doc.breadcrumb,
+                    returnTo: doc.returnTo,
+                  });
+                } else if (dest === "nest") openNest();
                 else if (dest === "return") setView(doc.returnTo!);
               }}
               onNavigateDocument={(linkNestId, linkNodeId, currentTitle) => {
@@ -2457,22 +2467,10 @@ function UserMenu({
         <Button
           variant="ghost"
           size="sm"
-          className={inSidebar ? "group h-10 w-full justify-start gap-2 px-2" : "group h-9 gap-2 px-2"}
+          className={inSidebar ? ACCOUNT_TRIGGER_SIDEBAR : "group h-9 gap-2 px-2"}
           data-testid="user-menu-trigger"
         >
-          <Avatar className="h-[1.8rem] w-[1.8rem] rounded-sm shrink-0">
-            <AvatarFallback className="rounded-sm">{initial}</AvatarFallback>
-          </Avatar>
-          <span
-            className={
-              inSidebar
-                ? "min-w-0 flex-1 truncate text-left text-sm font-medium"
-                : "hidden sm:inline max-w-[140px] truncate text-sm font-medium"
-            }
-          >
-            {displayName}
-          </span>
-          <ChevronDown className={`h-3.5 w-3.5 text-muted-foreground ${inSidebar ? "rotate-180" : ""}`} />
+          <AccountTriggerBody displayName={displayName} inSidebar={inSidebar} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

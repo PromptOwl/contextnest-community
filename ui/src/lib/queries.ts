@@ -190,8 +190,8 @@ export const keys = {
   /** My open mentions on their own (the chat sidebar, PO-1200); under
    *  myWorkAll so a reply or Mark done refreshes it with the rest. */
   myMentions: () => [...keys.myWorkAll(), "mentions"] as const,
-  myWork: (limit?: number, offset?: number, mentionsOffset?: number) =>
-    [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null] as const,
+  myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
+    [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
     [...keys.me, "drafts", limit ?? null, offset ?? null, q ?? null, sort ?? null] as const,
 
@@ -210,6 +210,9 @@ export const keys = {
  * wrong in both directions — a reviewer must never act on a stale queue, while
  * the nest list barely changes between sessions.
  */
+/** How often an open approvals list re-reads on its own. */
+const LIVE_QUEUE_MS = 30_000;
+
 const STALE = {
   /** Structure and configuration the user rarely changes mid-session. */
   reference: 5 * 60_000,
@@ -363,7 +366,7 @@ const NEST_WRITE_SCOPES: Array<{
   // already drops the body — naming one would only risk naming the wrong one.
   {
     match:
-      /^\/nodes\/(.+)\/(?:approve|reject|submit-review|revert|external-edits)(?:\/|$)/,
+      /^\/(?:nodes\/(.+)\/(?:approve(?:-with-edits)?|reject|submit-review|revert|external-edits)|review-queue\/bulk)(?:\/|$)/,
     affects: (n) => [
       keys.nodes(n),
       [...keys.nest(n), "review-queue"],
@@ -517,7 +520,7 @@ const NEST_WRITE_SCOPES: Array<{
  * and dropped once when it ends.
  */
 export const VERDICT_REFETCH_WINDOW_MS = 2500;
-const VERDICT_PATH = /^\/nodes\/.+\/(?:approve|reject)(?:\/|$)/;
+const VERDICT_PATH = /^\/(?:nodes\/.+\/(?:approve(?:-with-edits)?|reject)|review-queue\/bulk)(?:\/|$)/;
 const queuedVerdictDrops = new Map<
   string,
   { qc: QueryClient; queryKey: readonly unknown[] }
@@ -656,6 +659,25 @@ export function setChannelsOn(on: boolean): void {
  * nest: someone who holds just a share on a channel node has no Channels page
  * and reads the node as the document it is.
  */
+/**
+ * Does the caller reach this nest only through a share or a document/tag
+ * steward row (GET /nests/:id `grant_only`)? Nest-wide reads (census, roster,
+ * external edits, pending pushes) 404 for them, so those reads skip the call.
+ * Never starts a request: it uses the cached nest meta, or joins a meta read
+ * already in flight (NestView starts one before these reads). No meta → false.
+ */
+export async function isGrantOnly(nestId: string): Promise<boolean> {
+  if (!activeClient) return false;
+  const opts = reads.nest(nestId);
+  const state = activeClient.getQueryState(opts.queryKey);
+  if (state?.data === undefined && state?.fetchStatus !== "fetching") return false;
+  try {
+    return ((await activeClient.ensureQueryData(opts)) as { grant_only?: boolean }).grant_only === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function hidesChannelDocs(nestId: string): Promise<boolean> {
   if (!channelsOn || !activeClient) return false;
   try {
@@ -850,7 +872,9 @@ export const reads = {
   census: (nestId: string) =>
     queryOptions({
       queryKey: keys.census(nestId),
-      queryFn: async () => asDocumentCensus(nestId, await api.getNestCensus(nestId)),
+      // null for a grant-only caller: the census is the WHOLE nest's shape.
+      queryFn: async (): Promise<{ census: api.NestCensus | null }> =>
+        (await isGrantOnly(nestId)) ? { census: null } : asDocumentCensus(nestId, await api.getNestCensus(nestId)),
       staleTime: STALE.listing,
     }),
   stewards: (nestId: string) =>
@@ -868,7 +892,8 @@ export const reads = {
   mentionable: (nestId: string) =>
     queryOptions({
       queryKey: keys.mentionable(nestId),
-      queryFn: () => api.listMentionablePeople(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { people: [] } : api.listMentionablePeople(nestId),
       staleTime: STALE.reference,
     }),
   // The channel list, archived ones included (the page splits them). This is
@@ -1022,7 +1047,8 @@ export const reads = {
   externalEditCount: (nestId: string) =>
     queryOptions({
       queryKey: keys.externalEditCount(nestId),
-      queryFn: () => api.countExternalEdits(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
       staleTime: STALE.governance,
     }),
   reviewQueue: (nestId: string, status = "pending") =>
@@ -1030,6 +1056,12 @@ export const reads = {
       queryKey: keys.reviewQueue(nestId, status),
       queryFn: () => api.getReviewQueue(nestId, status),
       staleTime: STALE.governance,
+      // Someone else approving (or an agent filing) changes this list without
+      // any action here, so it re-reads on focus and every half minute while
+      // the tab is in view.
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
   deletionRequests: (nestId: string, status = "pending") =>
     queryOptions({
@@ -1209,7 +1241,7 @@ export const reads = {
       queryFn: () => api.listConversations(nestId),
       staleTime: 0,
     }),
-  containerMembers: (nestId: string, key: string, fetcher: () => Promise<api.ChatMember[]>) =>
+  containerMembers: (nestId: string, key: string, fetcher: () => Promise<api.ContainerMembers>) =>
     queryOptions({
       queryKey: keys.containerMembers(nestId, key),
       queryFn: fetcher,
@@ -1263,11 +1295,14 @@ export const reads = {
       queryFn: () => api.getMyMentions({ limit: 50 }),
       staleTime: 0,
     }),
-  myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number }) =>
+  myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
     queryOptions({
-      queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset),
+      queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
       queryFn: () => api.getMyWork(opts),
       staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {
     limit?: number;
