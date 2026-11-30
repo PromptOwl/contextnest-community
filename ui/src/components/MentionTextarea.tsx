@@ -263,7 +263,7 @@ export const MentionTextarea = forwardRef<
               return;
             }
           }
-          if (onEnterSend && enterAddsLine({ key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) {
+          if (enterAddsLine({ key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) {
             e.preventDefault();
             const el = e.currentTarget;
             const at = el.selectionStart;

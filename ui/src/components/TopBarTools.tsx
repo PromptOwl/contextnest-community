@@ -13,7 +13,7 @@
  */
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, FileDiff, Home, LayoutGrid, MessagesSquare, Plug, Plus } from "lucide-react";
+import { ChevronDown, FileDiff, Home, LayoutGrid, Plug, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,

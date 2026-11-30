@@ -43,6 +43,8 @@ import {
 } from "@/lib/api";
 import { useSidePanel } from "@/lib/side-panel";
 import { MentionTextarea } from "./MentionTextarea";
+import { useChatSummary } from "./chat/ChatEntry";
+import { nestChat } from "@/lib/chat-harness";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import hootieIcon from "../assets/hootie.svg";
@@ -118,6 +120,9 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // One side panel at a time: opening the chat closes Hootie and the other
   // way round (lib/side-panel.ts, PO-1200).
   const [panelOpen, setOpen] = useSidePanel("hootie");
+  // The way to chat shows only where this nest's chat would open (as HeaderChat).
+  const chatSummary = useChatSummary();
+  const chatHere = !!page && !!nestChat(chatSummary.data, page.nestId);
   const open = inline || panelOpen;
   const [width, setWidth] = useState<number>(() => readPanelWidth());
   const [viewport, setViewport] = useState<number>(() =>
@@ -129,6 +134,10 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     return () => window.removeEventListener("resize", onResize);
   }, []);
   // Opened from elsewhere in the app (the welcome screen's Hootie tile).
+  // Drawn in place: the side-panel copy (same state) closes, so only one shows.
+  useEffect(() => {
+    if (inline) setOpen(false);
+  }, [inline, setOpen]);
   useEffect(() => {
     if (inline) return;
     const onOpen = () => setOpen(true);
@@ -436,7 +445,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                 <RotateCcw className="h-4 w-4" />
               </button>
             )}
-            {!inline && onOpenChat && (
+            {!inline && onOpenChat && chatHere && (
               <button type="button" onClick={onOpenChat} data-testid="hootie-to-chat" className="rounded-md px-2 py-1 text-xs opacity-90 hover:bg-black/10">
                 Chat
               </button>

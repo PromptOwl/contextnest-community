@@ -134,18 +134,19 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
   }
   const list = [...threads.values()];
   if (list.length > 0) {
-    // The last message of each thread: answered when it is not my agent's.
+    // The last message of each thread: answered when someone else wrote it
+    // (my own reply, typed or by my agent, is not an answer).
     const last = (await getDb().all(
-      `SELECT c.thread_id, c.author, c.client_json FROM annotation_comments c
+      `SELECT c.thread_id, c.author FROM annotation_comments c
         JOIN (SELECT thread_id, MAX(created_at) AS at FROM annotation_comments
                WHERE deleted_at IS NULL AND thread_id IN (${list.map(() => "?").join(", ")}) GROUP BY thread_id) m
           ON m.thread_id = c.thread_id AND m.at = c.created_at
        WHERE c.deleted_at IS NULL`,
       list.map((t) => t.thread_id),
-    )) as Array<{ thread_id: string; author: string; client_json: string | null }>;
+    )) as Array<{ thread_id: string; author: string }>;
     for (const c of last) {
       const t = threads.get(c.thread_id);
-      if (t) t.answered = !(c.author.toLowerCase() === email && writerHandlesOf(c.client_json).length > 0);
+      if (t) t.answered = c.author.toLowerCase() !== email;
     }
   }
   out.threads = list;

@@ -286,7 +286,7 @@ export default function ChatHome() {
                           {t.channel ? `, #${t.channel}` : t.kind === "conversation" ? ", direct message" : ", document comment"} · {relTime(t.at)}
                         </span>
                       </p>
-                      <p className="mt-0.5 break-words text-sm text-muted-foreground">{plainExcerpt(t.excerpt, [adminStatus?.me ?? null].flatMap((x) => (x ? [x] : [])) as any)}</p>
+                      <p className="mt-0.5 break-words text-sm text-muted-foreground">{plainExcerpt(t.excerpt, adminStatus?.me ? [adminStatus.me] : [])}</p>
                     </div>
                     <Button size="sm" variant={t.answered ? "default" : "outline"} onClick={() => openAgentThread(t)} data-testid="my-agents-open">
                       {t.answered ? "Read the reply" : "Open"}

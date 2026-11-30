@@ -44,6 +44,11 @@ describe("my agents", () => {
     expect(r.status).toBeLessThan(300);
     expect((await mine(misha)).threads[0].answered).toBe(true);
   });
+  it("my own typed reply is not an answer", async () => {
+    const t = (await mine(misha)).threads[0].thread_id;
+    expect((await post(misha, "general", "Thanks", undefined, t)).status).toBeLessThan(300);
+    expect((await mine(misha)).threads[0].answered).toBe(false);
+  });
   it("EX-14 an agent name someone else declares is theirs, not mine", async () => {
     await post(ed, "general", "from Ed's grok", "grok");
     expect((await mine(misha)).threads).toHaveLength(1);
@@ -77,7 +82,6 @@ describe("my agents", () => {
     process.env.TEAM_CHAT_ENABLED = "false";
     const off = await jsonRequest(app, "GET", "/me/chat/agents", undefined, misha.apiKey);
     process.env.TEAM_CHAT_ENABLED = "true";
-    if (off.status < 400) expect(off.data.threads).toEqual([]);
-    expect(JSON.stringify(off.data)).not.toContain("Tiers conflict");
+    expect(off.status).toBe(404);
   });
 });
