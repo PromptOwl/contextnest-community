@@ -10,6 +10,7 @@
 import { Hono, type Context } from "hono";
 import { createHmac, timingSafeEqual } from "crypto";
 import type { AuthEnv } from "../auth/middleware.js";
+import { logCaught } from "./log.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
@@ -50,7 +51,7 @@ import { listInstalls } from "./services/install-store.js";
 import { bufferKeyConfigured } from "./services/buffer-crypto.js";
 import { publicUrlProblem, slackUrls } from "./adapters/slack/manifest.js";
 import { resolveModelCredential } from "../shared/model-credential.js";
-import { createBindingWithListener } from "./services/listener-service.js";
+import { createBindingWithListener, setListenerJudge } from "./services/listener-service.js";
 
 type C = Context<AuthEnv>;
 
@@ -141,6 +142,8 @@ surfacesRoutes.get("/status", async (c) => {
       // the one the public member page shows; hosted = one-click install on.
       org_name: config.SURFACES_ORG_NAME ?? null,
       slack_hosted: hostedEnabled(),
+      // Accounts are matched to Slack members only within the connection's email domains.
+      shared_deployment: config.SHARED_DEPLOYMENT,
       disclosure: SERVER_ADMIN_DISCLOSURE,
       // po-1444: what Slack setup needs from this server, for the admin's
       // checklist. Booleans and the public URL only, never a secret.
@@ -223,6 +226,11 @@ surfacesRoutes.patch("/bindings/:id", async (c) => {
     await scopedRow(c, c.req.param("id"));
     const b = await readBody(c);
     refuseListener(b);
+    // The listener's model settings are saved on their own: the guard has nothing to re-check.
+    if (b.judge !== undefined) {
+      if (Object.keys(b).length > 1) throw new UnprocessableError("Send judge on its own.");
+      return c.json(await setListenerJudge(c.req.param("id"), c.get("userId"), b.judge));
+    }
     return c.json(
       await updateBinding(c.req.param("id"), c.get("userId"), {
         explicitPublicBind: bool(b.explicit_public_bind, "explicit_public_bind"),
@@ -295,7 +303,10 @@ surfacesRoutes.post("/bindings/:id/resume", async (c) => {
     // consent — send them the one-tap "Allow Nest back" prompt.
     if (err instanceof AppError && err.statusCode === 409 && /hasn't agreed/.test(err.message)) {
       const { askBooterConsent: ask } = await import("./services/boot-consent.js");
-      const sent = await ask(c.req.param("id")).catch(() => false);
+      const sent = await ask(c.req.param("id")).catch((e) => {
+        logCaught("lifecycle", e, { binding: c.req.param("id"), call: "booter_consent" }, "warn");
+        return false;
+      });
       return c.json(
         {
           error: sent
@@ -411,7 +422,28 @@ const wantsHtml = (c: C) => (c.req.header("Accept") || "").includes("text/html")
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 function page(title: string, body: string) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#111}button{padding:8px 16px}</style></head><body>${body}</body></html>`;
+<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#111}button{padding:8px 16px}</style></head><body>${body}<p><a href="/">Back to ContextNest</a></p></body></html>`;
+}
+
+/** A signed-out browser on /link/:token: who the link is for, and a sign-in that comes back here. */
+export async function signedOutLinkPage(c: C, token: string): Promise<Response> {
+  if (!surfacesEnabled()) return c.json({ error: "Not found" }, 404);
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  const d = await describeLinkToken(token, null);
+  if (!d.ok) {
+    const msg = d.reason === "expired" ? "This link has expired. Click the button again for a new one." : d.reason === "used" ? "This link was already used." : "This link isn't valid.";
+    return c.html(page("Link", `<p>${esc(msg)}</p>`), 410);
+  }
+  const next = `/?next=${encodeURIComponent(`/link/${token}`)}`;
+  return c.html(
+    page(
+      "Link your account",
+      `<h1>Link your account</h1><p>${esc(d.surface_identity)}</p>
+<p>Sign in to ContextNest to link this account. You'll come back to this page.</p>
+<p><a href="${esc(next)}">Sign in to link</a></p>`,
+    ),
+  );
 }
 
 export const linkPageRoutes = new Hono<AuthEnv>();
