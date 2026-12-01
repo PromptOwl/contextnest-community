@@ -62,10 +62,10 @@ class NestArchivePage {
     this.reasonConfirm = page.getByTestId('reason-dialog-confirm');
     this.reasonSecondary = page.getByTestId('reason-dialog-secondary');
 
-    // ── My Work inbox rows (one per request, across nests) ────────────────
-    this.requestRows = page
-      .locator('main div.group')
-      .filter({ has: page.locator('span.uppercase') });
+    // ── My Work queue rows and the pane a row opens ───────────────────────
+    this.requestRows = page.getByTestId('my-work-row');
+    this.requestPane = page.getByTestId('my-work-request-pane');
+    this.requestApprove = this.requestPane.getByRole('button', { name: 'Approve', exact: true });
 
     // ── Document view ─────────────────────────────────────────────────────
     this.editableContent = this.main.locator('[contenteditable="true"]');
@@ -152,34 +152,16 @@ class NestArchivePage {
     await this.page.getByTestId('my-work-filter-chips').waitFor({ state: 'visible' });
   }
 
-  /** The My Work row of one request, found by its reason. */
-  requestRow(reason) {
-    return this.requestRows.filter({ hasText: reason });
+  /** A nest's Archive request row. Rows carry no reason, so it is found by the nest id. */
+  requestRow(nestId) {
+    return this.requestRows
+      .filter({ hasText: nestId })
+      .filter({ has: this.page.locator('span.uppercase', { hasText: 'Archive' }) });
   }
 
   /** The confirm dialog that honouring an archive request opens. */
   approveDialog(nestName) {
     return this.page.getByRole('dialog').filter({ hasText: `Archive "${nestName}"?` });
-  }
-
-  /** Reject a request from its My Work row, with a note. */
-  async rejectRequest(reason, note) {
-    this._log('Rejecting an archive request');
-    await this.requestRow(reason).getByRole('button', { name: 'Reject', exact: true }).click();
-    await this.rejectDialog.waitFor({ state: 'visible' });
-    await this.reasonInput.fill(note);
-    await this.reasonConfirm.click();
-    await this.rejectDialog.waitFor({ state: 'hidden', timeout: 60_000 });
-  }
-
-  /** Approve an archive request from its My Work row and confirm it. */
-  async approveRequest(reason, nestName) {
-    this._log('Approving an archive request');
-    await this.requestRow(reason).getByRole('button', { name: 'Approve', exact: true }).click();
-    const dialog = this.approveDialog(nestName);
-    await dialog.waitFor({ state: 'visible' });
-    await this.reasonConfirm.click();
-    await dialog.waitFor({ state: 'hidden', timeout: 60_000 });
   }
 }
 
