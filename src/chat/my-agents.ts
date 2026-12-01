@@ -60,8 +60,9 @@ export function myAgents(params: { userId: string; email: string }): Promise<MyA
   if (hit && hit.at > Date.now() - CACHE_MS) return hit.value;
   if (cache.size > 2000) for (const [k, v] of cache) if (v.at <= Date.now() - CACHE_MS) cache.delete(k);
   // Joined by concurrent polls; a failed build is not kept.
-  const value = build(params).catch((err) => {
-    cache.delete(params.userId);
+  const value: Promise<MyAgents> = build(params).catch((err) => {
+    // Only my own entry: a newer build may have replaced it meanwhile.
+    if (cache.get(params.userId)?.value === value) cache.delete(params.userId);
     throw err;
   });
   cache.set(params.userId, { at: Date.now(), value });
@@ -141,7 +142,7 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
         JOIN (SELECT thread_id, MAX(created_at) AS at FROM annotation_comments
                WHERE deleted_at IS NULL AND thread_id IN (${list.map(() => "?").join(", ")}) GROUP BY thread_id) m
           ON m.thread_id = c.thread_id AND m.at = c.created_at
-       WHERE c.deleted_at IS NULL`,
+       WHERE c.deleted_at IS NULL ORDER BY c.id`,
       list.map((t) => t.thread_id),
     )) as Array<{ thread_id: string; author: string }>;
     for (const c of last) {
