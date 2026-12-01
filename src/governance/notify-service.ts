@@ -298,10 +298,12 @@ export async function listNotifications(
   opts: { unreadOnly?: boolean; limit?: number } = {},
 ): Promise<Notification[]> {
   const limit = Math.min(opts.limit ?? 50, 200);
+  // Over-read: rows the person can no longer open are dropped below.
+  const scan = Math.min(limit * 4, 800);
   // subject_id is a review or deletion-request id, not a node id, so the
   // document comes from those tables — resolved in the same read rather than
   // a second round of lookups. Folder/nest deletions have no document to open.
-  return (await getDb().all(
+  const rows = (await getDb().all(
     `SELECT n.id, n.nest_id, n.kind, n.subject_id, n.message, n.created_at, n.read_at,
             COALESCE(
               rr.node_id,
@@ -320,9 +322,49 @@ export async function listNotifications(
        LEFT JOIN deletion_requests dr ON dr.id = n.subject_id
        LEFT JOIN access_requests ar ON ar.id = n.subject_id
       WHERE LOWER(n.user_email) = LOWER(?)${opts.unreadOnly ? " AND n.read_at IS NULL" : ""}
-      ORDER BY n.created_at DESC LIMIT ${limit}`,
+      ORDER BY n.created_at DESC LIMIT ${scan}`,
     [userEmail],
   )) as Notification[];
+  return (await readableNotifications(userEmail, rows)).slice(0, limit);
+}
+
+/** Kinds whose row is about a live document the person must still be able to open. */
+const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
+
+/**
+ * Inbox rows are written only for people who could read the node then, but
+ * access can be lost afterwards (removed from the nest, a share revoked, a
+ * server admin's chat cut off). At read time, keep a row only while its nest
+ * — and its document, when it names one — is still open to this person, so
+ * an inbox never repeats what a nest they can't read said.
+ */
+// ponytail: serial check per distinct nest/node (memoized); a page can come back short
+// when most of the scan is dropped. Batch the checks or page by cursor if inboxes grow.
+async function readableNotifications(userEmail: string, rows: Notification[]): Promise<Notification[]> {
+  if (rows.length === 0) return rows;
+  const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [userEmail])) as { id: string } | undefined;
+  if (!user) return [];
+  const { resolveNestAccess } = await import("../shared/access.js");
+  const { canOpenNode } = await import("./mention-notify.js");
+  const nestOk = new Map<string, boolean>();
+  const nodeOk = new Map<string, boolean>();
+  const out: Notification[] = [];
+  for (const r of rows) {
+    if (!nestOk.has(r.nest_id)) {
+      const a = await resolveNestAccess(r.nest_id, user.id).catch(() => null);
+      // A nest that no longer exists keeps its rows ("… was deleted"): there
+      // is nothing left in it to reveal.
+      nestOk.set(r.nest_id, !!a && (!a.exists || a.permission !== "none" || a.hasGrant));
+    }
+    if (!nestOk.get(r.nest_id)) continue;
+    if (r.node_id && NODE_KINDS.has(r.kind)) {
+      const k = `${r.nest_id}\u0000${r.node_id}`;
+      if (!nodeOk.has(k)) nodeOk.set(k, await canOpenNode(r.nest_id, r.node_id, user.id, userEmail).catch(() => false));
+      if (!nodeOk.get(k)) continue;
+    }
+    out.push(r);
+  }
+  return out;
 }
 
 export async function markNotificationsRead(

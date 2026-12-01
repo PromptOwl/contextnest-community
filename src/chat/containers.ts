@@ -40,7 +40,7 @@ import { listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { resolveMention } from "../shared/mentions.js";
 import { ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { agentPrincipalOf } from "../agents/principals.js";
 
 export const CONVERSATION_FOLDER = "conversations";
@@ -114,15 +114,14 @@ export async function privateContainerIds(nestId: string): Promise<Set<string>> 
 
 // ─── Members (grants rows) ──────────────────────────────────────────────
 
-/** A person added to the nest (owner, admin, collaborator, steward, team
+/** A person added to the nest (owner, collaborator, steward, team
  *  member) — never someone who reaches it only through its visibility or a
- *  share. The same rule as channel-service's isNestMember, inlined to keep
- *  this leaf free of the service. */
+ *  share, or a server admin through the override alone (isChatMember). */
 export async function nestMemberOf(nestId: string, userId: string): Promise<boolean> {
   if (config.AUTH_MODE === "open") return true;
   if (!userId) return false;
   const access = await resolveNestAccess(nestId, userId);
-  return access.permission !== "none" && !access.isPublicReader;
+  return isChatMember(access);
 }
 
 /**
@@ -154,7 +153,7 @@ export async function memberContainers(nestId: string, userId: string): Promise<
   // One access read answers both "a member?" and "a hired agent?" (the
   // principal's clamp already says none off its home nest).
   const access = await resolveNestAccess(nestId, userId);
-  if (config.AUTH_MODE !== "open" && (access.permission === "none" || access.isPublicReader)) return new Set();
+  if (config.AUTH_MODE !== "open" && !isChatMember(access)) return new Set();
   if (access.agentHandle) {
     const tagged = (await getDb().all(
       `SELECT node_id FROM node_tag_index WHERE nest_id = ? AND tag_name = ?

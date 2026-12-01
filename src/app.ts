@@ -3013,6 +3013,9 @@ export function createApp(): Hono<AuthEnv> {
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
     if (parts.length < 2) return next();
+    // One access read per request: the chat checks below and the gate share it.
+    let accessP: ReturnType<typeof resolveNestAccess> | undefined;
+    const nestAccess = () => (accessP ??= resolveNestAccess(parts[0], c.get("userId")));
 
     // Experimental document pins (CU-wdqcq02crw): while the switch is off the
     // routes do not exist — 404 before the license gate, the permission merge
@@ -3060,6 +3063,18 @@ export function createApp(): Hono<AuthEnv> {
           return c.json({ error: "Not found" }, 404);
         }
       }
+      // Server admins do not see everyone's chat (Misha 2026-11-28): one who
+      // was never added to the nest gets the non-member answer on every chat
+      // route and chat node — except the chat switch itself, a management
+      // action with no content. Their document access is unchanged.
+      if (
+        (chatSegment || containerInPath) &&
+        parts[0] !== "unsynced" &&
+        !(parts[1] === "chat" && parts[2] === "settings" && parts.length === 3) &&
+        (await nestAccess().catch(() => null))?.serverAdmin
+      ) {
+        return c.json({ error: "Not found" }, 404);
+      }
       // A conversation node, or a private channel node, exists for its
       // members only — whatever the switch says for a private channel (its
       // shares are a property of the node, not of the harness).
@@ -3081,6 +3096,10 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "handoffs" ||
       (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
     if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    // Agent profiles are management, not chat content: a server admin keeps them.
+    if (isConversationRoute && parts[1] !== "agent-profiles" && (await nestAccess().catch(() => null))?.serverAdmin) {
       return c.json({ error: "Not found" }, 404);
     }
     // Hire and recommendations (PO-1201) are part of the same harness: off
@@ -3286,7 +3305,7 @@ export function createApp(): Hono<AuthEnv> {
     // One fetch: the permission merge AND whether the caller holds any share
     // grant here, which the grant branches below read off this row instead of
     // re-querying once per branch.
-    const access = await resolveNestAccess(nestId, userId);
+    const access = await nestAccess();
     const permission = access.permission;
 
     // An archived nest does not exist as far as agents are concerned. It is
