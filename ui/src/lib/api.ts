@@ -3047,8 +3047,12 @@ export function hostedArtifactUrl(
  * folder share grant is matched against the path under /nodes/, so only the
  * full id lets a grantee open a view shared with them.
  */
-export function viewPageUrl(nestId: string, nodeId: string, version?: number | null): string {
-  const qs = version != null ? `?v=${encodeURIComponent(String(version))}` : "";
+export function viewPageUrl(nestId: string, nodeId: string, version?: number | null, mode?: "page" | "app"): string {
+  const params: string[] = [];
+  if (version != null) params.push(`v=${encodeURIComponent(String(version))}`);
+  // App mode: only the view's app (its first html block), edge to edge.
+  if (mode === "app") params.push("mode=app");
+  const qs = params.length ? `?${params.join("&")}` : "";
   return `${API_BASE}/nests/${nestId}/nodes/${nodeId}/view/hosted${qs}`;
 }
 

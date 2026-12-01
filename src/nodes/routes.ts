@@ -1,3 +1,4 @@
+import { viewAppInfo } from "../views/app-mode.js";
 import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
 import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
@@ -827,6 +828,13 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // The block list (refs, selectors) goes to writers only: views/core.ts treats
   // denied and missing refs alike, and handing a reader the refs would undo that.
   const viewBlock = node.frontmatter?.view;
+  // Everyone who can read a view learns two booleans, never a ref: whether
+  // its layout has an html block (an app the UI can open on its own,
+  // `…/view/hosted?mode=app`), and whether its author made App the default
+  // with the `#view:app` tag.
+  if (response.type === "view") {
+    (response as any).view_app = viewAppInfo(viewBlock, (response as any).tags ?? node.frontmatter?.tags);
+  }
   if (
     response.type === "view" &&
     viewBlock &&

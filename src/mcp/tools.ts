@@ -1,3 +1,4 @@
+import { viewAppInfo, viewAppLine } from "../views/app-mode.js";
 import { isPersonaEmail } from "../metacognition/managed.js";
 import type {
   NestStorage,
@@ -3420,6 +3421,9 @@ async function runTool(
         lastEditLine,
         // Prose only, for the same reason (PO-1336).
         webUrl ? `**Web link (for people):** ${webUrl}` : null,
+        // App mode (prose only, like the lines above): whether the view has
+        // an app and how it opens; the author sets it with the view:app tag.
+        node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
