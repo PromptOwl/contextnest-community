@@ -112,6 +112,34 @@ export async function deleteSession(id: string): Promise<void> {
 }
 
 /**
+ * For a long-lived response (an SSE stream): a check that the browser session
+ * the request was made with is still alive and still that user's. A stream is
+ * authorised once, when it opens; without this a sign-out left it running, and
+ * the next person in that tab kept receiving the previous person's events.
+ *
+ * A valid cookie wins over a Bearer key (authMiddleware), so the guard binds
+ * exactly when the cookie authenticated the request; otherwise (an API key,
+ * open mode) the check always passes: there is no session to outlive. Unlike
+ * resolveSession this does not bump `last_seen_at`, so a stream can call it
+ * before every write. A failing lookup counts as gone (fail closed).
+ */
+export async function sessionGuard(c: Context, userId: string): Promise<() => Promise<boolean>> {
+  const id = getSessionIdFromRequest(c);
+  if (!id) return async () => true;
+  const owner = await sessionOwner(id).catch(() => null);
+  if (owner !== userId) return async () => true; // not authenticated by this cookie
+  return async () => (await sessionOwner(id).catch(() => null)) === userId;
+}
+
+async function sessionOwner(id: string): Promise<string | null> {
+  const row = (await getDb().get(`SELECT user_id, expires_at FROM sessions WHERE id = ?`, [id])) as
+    | { user_id: string; expires_at: string }
+    | undefined;
+  if (!row || new Date(row.expires_at).getTime() <= Date.now()) return null;
+  return row.user_id;
+}
+
+/**
  * Sign a user out everywhere — e.g. on password change, admin reset or
  * removal. That includes the MCP OAuth grants their agents hold: a refresh
  * token lives 60 days, so leaving it would undo the point of the reset.

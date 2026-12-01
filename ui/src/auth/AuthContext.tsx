@@ -25,6 +25,7 @@ import { DEFAULT_HOOTIE_BRAND, type HootieBrand } from "../lib/api";
 import { initAnalytics } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
 import { captureOAuthReturn, takeOAuthReturn } from "../lib/oauth-return";
+import { createIdentityTracker, hardReset } from "../lib/identity-switch";
 
 type AuthMode = "open" | "key" | null;
 type Me = {
@@ -113,7 +114,7 @@ export interface AuthContextValue {
   subagentMaxChildren: number;
   loading: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<AdminStatus | null>;
   /** Re-read the public feature flags from /health and update them live —
    *  call after an admin toggles a flag in Settings so gated UI (workflow
    *  plane, sub-agent runs) reacts without a full page reload. */
@@ -164,6 +165,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [error, setError] = useState<string | null>(null);
 
   const seqRef = useRef(0);
+  // Who this page has been signed in as — an identity change reloads the page
+  // (lib/identity-switch.ts), so nothing opened as the previous person survives.
+  const identity = useRef(createIdentityTracker());
 
   // Derive `authenticated` from whether the server says we have a user.
   // In open mode the server treats every caller as the anonymous admin,
@@ -209,17 +213,25 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
+  useEffect(() => {
+    // Every path that sets adminStatus lands here, so a switch to another
+    // person resets even when the sibling-tab refresh lost the seq race.
+    if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
+  }, [adminStatus?.me?.email]);
+
   const refresh = useCallback(async () => {
     const mySeq = ++seqRef.current;
     try {
       const s = await api.getAdminStatus();
-      if (seqRef.current !== mySeq) return;
+      if (seqRef.current !== mySeq) return null;
       setAdminStatus(s);
       // Don't downgrade open-mode to false even if /admin-status returns
       // me:null — authMode is the gate for that.
       setAuthenticated(authMode === "open" ? true : !!s.me);
+      return s;
     } catch {
       /* silent; surfaced via error state elsewhere */
+      return null;
     }
   }, [authMode]);
 
@@ -329,7 +341,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // Auth changed in a sibling tab — this tab's read cache may belong to
       // the previous identity.
       api.invalidateNestReads();
-      void refresh();
+      void refresh().then((s) => {
+        // Signed out or switched in that tab: start this one clean too.
+        if (s && identity.current.siblingNeedsReset(s.me?.email ?? null)) hardReset(window, "/");
+      });
     };
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();
@@ -363,6 +378,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // (anonymous view, or another user on a shared machine) — access is
       // per-user, so never let them cross an auth transition.
       api.invalidateNestReads();
+      if (user && identity.current.signInNeedsReset(user.email)) {
+        // Someone else was signed in on this page before: reload as this
+        // person rather than reuse anything the previous one had open.
+        broadcastAuthChange();
+        hardReset(window, "/");
+        return;
+      }
       if (user) {
         const name = user.name ?? null;
         setAdminStatus((prev) => ({
@@ -417,6 +439,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     setAuthenticated(authMode === "open");
     setAdminStatus((prev) => (prev ? { ...prev, me: null } : prev));
     broadcastAuthChange();
+    // A full page load ends every live stream, timer, in-flight read and
+    // screen state the signed-out person had (lib/identity-switch.ts).
+    hardReset(window, "/");
   }, [authMode, broadcastAuthChange]);
 
   const isAdmin = !!adminStatus?.me?.is_admin;

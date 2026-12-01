@@ -31,6 +31,7 @@
  * resolveModelCredential (own key with the byok feature, else PromptOwl's
  * gateway). Off → 404 (the route doesn't exist); none → 503 with a reason.
  */
+import { sessionGuard } from "../auth/sessions.js";
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -338,11 +339,15 @@ hootieRoutes.post("/chat", async (c) => {
   // middleware's nest check ran once, at the start of the turn (access.ts).
   // A failing check fails closed: no access, the same empty `done`, never
   // reported as a model error.
-  const stillAllowed = () =>
-    canStillAsk(nestId, userId).catch((err) => {
+  // The browser session that asked must still be alive: a sign-out mid-turn
+  // ends the answer, as it ends the chat stream.
+  const sessionAlive = await sessionGuard(c, userId);
+  const stillAllowed = async () =>
+    (await sessionAlive()) &&
+    (await canStillAsk(nestId, userId).catch((err) => {
       console.error("[hootie] access re-check failed; ending the turn", nestId, err);
       return false;
-    });
+    }));
 
   return streamSSE(c, async (stream) => {
     // A client that hangs up mid-answer (panel closed, nest switched, a new

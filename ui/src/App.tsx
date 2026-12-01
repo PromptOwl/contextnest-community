@@ -59,7 +59,7 @@ import hootieIcon from "./assets/hootie.svg";
 import { ReaderBrandFooter } from "./components/ReaderBrandFooter";
 import { brandingToCssVars, isBranded, type NestBranding } from "./lib/branding";
 import { ACCOUNT_TRIGGER_SIDEBAR, AccountTriggerBody, ROW, ROW_ICON, ROW_IDLE } from "./components/rail/RailParts";
-import { Shield, Info, ChevronDown, LogOut, BookOpen, Activity, Search, FileText, Keyboard, PanelLeft, ChevronRight, UserRound, Settings } from "lucide-react";
+import { Shield, Info, ChevronDown, LogOut, BookOpen, Activity, Search, FileText, Keyboard, PanelLeft, ChevronRight, UserRound, Settings, ArrowLeftRight } from "lucide-react";
 const AgentDocsPage = lazyNamed(() => import("./components/AgentDocsPage"), "AgentDocsPage");
 const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage"), "ActivityTracePage");
 import { Input } from "@/components/ui/input";
@@ -396,6 +396,10 @@ export default function App() {
   const [showConnect, setShowConnect] = useState(false);
 
   const requestLogout = useCallback(() => setLogoutConfirm(true), []);
+  // Switch account: sign out without the confirm; the page reloads to sign-in.
+  const switchAccount = useCallback(() => {
+    void logout();
+  }, [logout]);
 
   const qc = useQueryClient();
   // A search hit names its nest but says nothing about the caller's standing in
@@ -523,9 +527,7 @@ export default function App() {
   const confirmLogout = useCallback(async () => {
     setLogoutPending(true);
     try {
-      await logout();
-      setLogoutConfirm(false);
-      toast.success("Logged out successfully");
+      await logout(); // reloads the page (identity-switch.ts)
     } finally {
       setLogoutPending(false);
     }
@@ -1517,6 +1519,7 @@ export default function App() {
         }
         onHelp={() => setView({ page: "dashboard", tab: "guide" })}
         onLogout={requestLogout}
+        onSwitchAccount={authMode === "key" ? switchAccount : undefined}
       />
     ) : null;
 
@@ -2454,6 +2457,8 @@ interface UserMenuProps {
   onSettings?: () => void;
   onHelp: () => void;
   onLogout: () => void;
+  /** Signs out with no confirm and lands on the sign-in page, to sign in as someone else. */
+  onSwitchAccount?: () => void;
   /** At the foot of the left column: a full-width row, menu opening upward. */
   inSidebar?: boolean;
 }
@@ -2467,6 +2472,7 @@ function UserMenu({
   onSettings,
   onHelp,
   onLogout,
+  onSwitchAccount,
 }: UserMenuProps) {
   const displayName = me.name?.trim() || me.email;
   const initial = displayName.charAt(0);
@@ -2545,6 +2551,16 @@ function UserMenu({
           Keyboard shortcuts
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        {onSwitchAccount && (
+          <DropdownMenuItem
+            onSelect={onSwitchAccount}
+            className="cursor-pointer"
+            data-testid="user-menu-switch-account"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5 mr-2" />
+            Switch account
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           onSelect={onLogout}
           className="cursor-pointer text-red-600 focus:text-red-700"

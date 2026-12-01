@@ -36,6 +36,7 @@
  * gate still refuses read-only keys), and license-gates them like channels.
  * Each handler checks its own rule through the service, as MCP does.
  */
+import { sessionGuard } from "../auth/sessions.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
@@ -210,6 +211,10 @@ chatRoutes.get("/events", async (c) => {
   // to that person only, as it was delivered live.
   const missed = replay.events.filter((ev) => !ev.only || ev.only === who.userId);
   const tooOld = replay.tooOld;
+  // The stream lives as long as the session that opened it: a sign-out (or
+  // an expired session) ends it at the next heartbeat, and nothing is
+  // written after the session is gone.
+  const sessionAlive = await sessionGuard(c, who.userId);
 
   // May this subscriber see an event about this container? Public channels
   // and nest-wide events: yes. A conversation or a private channel: members
@@ -248,13 +253,17 @@ chatRoutes.get("/events", async (c) => {
     };
     const unsubscribe = subscribeChat(who.nestId, { userId: who.userId, deliver: push });
     const write = async (ev: StoredChatEvent) => {
+      // Visibility first: the session lookup runs only for events this
+      // subscriber would actually be sent.
       if (!(await canSee(ev))) return;
+      if (!(await sessionAlive())) return hangUp();
       await stream.writeSSE({ id: String(ev.id), event: String(ev.event.type), data: JSON.stringify(ev.event) });
     };
     // Every heartbeat also re-asks whether the person is still added to the
     // nest with chat on: someone removed from the nest stops hearing it.
     const heartbeat = setInterval(() => {
       void (async () => {
+        if (!(await sessionAlive())) return hangUp();
         if (!(await isNestMember(who.nestId, who.userId)) || !(await nestChatEnabled(who.nestId))) return hangUp();
         await stream.write(": ping\n\n");
       })().catch(hangUp);
