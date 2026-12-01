@@ -114,7 +114,7 @@ export interface AuthContextValue {
   subagentMaxChildren: number;
   loading: boolean;
   error: string | null;
-  refresh: () => Promise<unknown>;
+  refresh: () => Promise<AdminStatus | null>;
   /** Re-read the public feature flags from /health and update them live —
    *  call after an admin toggles a flag in Settings so gated UI (workflow
    *  plane, sub-agent runs) reacts without a full page reload. */
@@ -214,7 +214,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
-    identity.current.seen(adminStatus?.me?.email ?? null);
+    // Every path that sets adminStatus lands here, so a switch to another
+    // person resets even when the sibling-tab refresh lost the seq race.
+    if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
   }, [adminStatus?.me?.email]);
 
   const refresh = useCallback(async () => {

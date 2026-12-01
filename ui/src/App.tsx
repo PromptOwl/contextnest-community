@@ -527,9 +527,7 @@ export default function App() {
   const confirmLogout = useCallback(async () => {
     setLogoutPending(true);
     try {
-      await logout();
-      setLogoutConfirm(false);
-      toast.success("Logged out successfully");
+      await logout(); // reloads the page (identity-switch.ts)
     } finally {
       setLogoutPending(false);
     }
@@ -1521,7 +1519,7 @@ export default function App() {
         }
         onHelp={() => setView({ page: "dashboard", tab: "guide" })}
         onLogout={requestLogout}
-        onSwitchAccount={switchAccount}
+        onSwitchAccount={authMode === "key" ? switchAccount : undefined}
       />
     ) : null;
 

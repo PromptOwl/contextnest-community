@@ -117,8 +117,9 @@ export async function deleteSession(id: string): Promise<void> {
  * authorised once, when it opens; without this a sign-out left it running, and
  * the next person in that tab kept receiving the previous person's events.
  *
- * Requests not made by a valid session cookie (an API key, open mode) get a
- * check that always passes: there is no session to outlive. Unlike
+ * A valid cookie wins over a Bearer key (authMiddleware), so the guard binds
+ * exactly when the cookie authenticated the request; otherwise (an API key,
+ * open mode) the check always passes: there is no session to outlive. Unlike
  * resolveSession this does not bump `last_seen_at`, so a stream can call it
  * before every write. A failing lookup counts as gone (fail closed).
  */

@@ -253,8 +253,10 @@ chatRoutes.get("/events", async (c) => {
     };
     const unsubscribe = subscribeChat(who.nestId, { userId: who.userId, deliver: push });
     const write = async (ev: StoredChatEvent) => {
-      if (!(await sessionAlive())) return hangUp();
+      // Visibility first: the session lookup runs only for events this
+      // subscriber would actually be sent.
       if (!(await canSee(ev))) return;
+      if (!(await sessionAlive())) return hangUp();
       await stream.writeSSE({ id: String(ev.id), event: String(ev.event.type), data: JSON.stringify(ev.event) });
     };
     // Every heartbeat also re-asks whether the person is still added to the

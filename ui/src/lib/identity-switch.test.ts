@@ -38,6 +38,23 @@ describe("identity tracker", () => {
     expect(t.siblingNeedsReset("b@example.com")).toBe(true);
   });
 
+  it("EX-6: after a 401, the same person signing back in from a sibling tab does not reload", () => {
+    const t = createIdentityTracker();
+    t.seen("a@example.com");
+    t.seen(null); // this tab's session expired
+    expect(t.siblingNeedsReset("A@example.com")).toBe(false);
+    expect(t.siblingNeedsReset("b@example.com")).toBe(true);
+  });
+
+  it("EX-7: seen() flags a switch to a different signed-in person, also across a 401", () => {
+    const t = createIdentityTracker();
+    expect(t.seen("a@example.com")).toBe(false);
+    expect(t.seen("a@example.com")).toBe(false);
+    expect(t.seen(null)).toBe(false);
+    expect(t.seen("a@example.com")).toBe(false);
+    expect(t.seen("b@example.com")).toBe(true);
+  });
+
   it("a sibling change on a page that never had anyone signed in does not reload", () => {
     const t = createIdentityTracker();
     expect(t.siblingNeedsReset(null)).toBe(false);

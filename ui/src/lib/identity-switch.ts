@@ -17,10 +17,13 @@ export function createIdentityTracker() {
   let current: string | null = null;
   let last: string | null = null;
   return {
-    /** What /auth/admin-status (or a sign-in) says is current. */
-    seen(email: string | null | undefined) {
+    /** What /auth/admin-status (or a sign-in) says is current. True when it
+     *  is a different signed-in person than the last one: reset. */
+    seen(email: string | null | undefined): boolean {
       current = norm(email);
+      const switched = current !== null && last !== null && current !== last;
       if (current) last = current;
+      return switched;
     },
     /** A sign-in as `email`: reset when someone else was signed in before. */
     signInNeedsReset(email: string): boolean {
@@ -29,8 +32,10 @@ export function createIdentityTracker() {
     },
     /** Another tab changed auth and the server now says `email`. */
     siblingNeedsReset(email: string | null | undefined): boolean {
-      const next = norm(email);
-      return (last !== null || current !== null) && next !== current;
+      // After a 401 (current null) compare with the last person, so the same
+      // person signing back in elsewhere does not reload this tab.
+      const base = current ?? last;
+      return base !== null && norm(email) !== base;
     },
   };
 }
