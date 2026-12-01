@@ -24,6 +24,7 @@ const CHANNELS = num("LOAD_CHANNELS", 100);
 const PER_CHANNEL = num("LOAD_PER_CHANNEL", 40);
 const BUSY_WINDOWS = num("LOAD_BUSY_WINDOWS", 50);
 const NEST_DOCS = num("LOAD_NEST_DOCS", 1000);
+const ROUND_MS = num("LOAD_ROUND_MS", 30_000); // guard round interval (GUARD_TICK_MS)
 /** Calls per minute per method (Slack tiers: Tier 4 ≈ 100+, Tier 3 ≈ 50+). */
 const LIMITS: Record<string, number> = { "users.info": 100, "conversations.members": 100, "conversations.info": 50, "users.list": 20 };
 
@@ -281,7 +282,7 @@ beforeAll(async () => {
 afterAll(async () => {
   const lines = Object.entries(report).flatMap(([s, kv]) => Object.entries(kv).map(([k, v]) => `${s.padEnd(18)} ${k.padEnd(44)} ${v}`));
   console.log(`\n── Slack scaling load report (slack ${SLACK_MS} ms, storage ${STORAGE_MS} ms, model ${MODEL_MS} ms) ──\n${lines.join("\n")}\n`);
-  writeFileSync(process.env.LOAD_REPORT || "load-report.json", JSON.stringify({ at: new Date().toISOString(), knobs: { SLACK_MS, STORAGE_MS, MODEL_MS, BIG_CHANNEL, CHANNELS, PER_CHANNEL, BUSY_WINDOWS, NEST_DOCS, LIMITS }, report }, null, 2));
+  writeFileSync(process.env.LOAD_REPORT || "load-report.json", JSON.stringify({ at: new Date().toISOString(), knobs: { SLACK_MS, STORAGE_MS, MODEL_MS, ROUND_MS, BIG_CHANNEL, CHANNELS, PER_CHANNEL, BUSY_WINDOWS, NEST_DOCS, LIMITS }, report }, null, 2));
   vi.unstubAllGlobals();
   vi.doUnmock("../../src/metacognition/model.js");
   await env?.cleanup();
@@ -378,17 +379,40 @@ describe("Slack scaling load", () => {
     put(sc, "profile change: Slack calls", [...slack.calls.values()].reduce((a, b) => a + b, 0));
     put(sc, "profile change: 429s", slack.limited);
 
-    // The full re-check of every channel (as the 24-hour round does).
+    const pausedCount = async () => {
+      let n = 0;
+      for (const id of ids) if ((await status(id)) !== "active") n++;
+      return n;
+    };
+    // The 24-hour re-check of every channel: all checks a day old, guard rounds ROUND_MS apart.
+    resetSlackCounters();
+    const dayOld = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+    await db().run(`UPDATE surface_bindings SET guard_checked_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`, [dayOld, ...ids]);
+    let rounds = 0;
+    const [, dayMs] = await timed(async () => {
+      for (; rounds < 60; ) {
+        await S.runner.runGuardSweep(Date.now());
+        rounds++;
+        const left = await one(`SELECT COUNT(*) AS n FROM surface_bindings WHERE guard_checked_at = ? AND id IN (${ids.map(() => "?").join(",")})`, [dayOld, ...ids]);
+        if (!Number(left.n)) break;
+        await sleep(ROUND_MS);
+      }
+    });
+    put(sc, "24 h re-check: guard rounds", rounds);
+    put(sc, "24 h re-check: ms", dayMs);
+    put(sc, "24 h re-check: Slack calls", [...slack.calls.values()].reduce((a, b) => a + b, 0));
+    put(sc, "24 h re-check: 429s", slack.limited);
+    put(sc, "24 h re-check: bindings paused after", await pausedCount());
+
+    // A server-wide change (for example a new server admin) marks every channel at once.
+    await sleep(60_000); // a fresh Slack minute
     resetSlackCounters();
     await S.invalidate.invalidateAllGuards();
     const [full, fullMs] = await timed(() => S.runner.runGuardSweep(Date.now()));
-    put(sc, "full re-check: bindings re-checked", Array.isArray(full) ? full.length : String(full));
-    put(sc, "full re-check: ms", fullMs);
-    put(sc, "full re-check: Slack calls", [...slack.calls.values()].reduce((a, b) => a + b, 0));
-    put(sc, "full re-check: 429s", slack.limited);
-    let paused = 0;
-    for (const id of ids) if ((await status(id)) !== "active") paused++;
-    put(sc, "full re-check: bindings paused after", paused);
+    put(sc, "server-wide change: bindings re-checked", Array.isArray(full) ? full.length : String(full));
+    put(sc, "server-wide change: ms", fullMs);
+    put(sc, "server-wide change: 429s", slack.limited);
+    put(sc, "server-wide change: bindings paused after", await pausedCount());
     slack.limitsOn = false;
   }, 1_800_000);
 

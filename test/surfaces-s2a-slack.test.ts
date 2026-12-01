@@ -873,6 +873,62 @@ describe("binding and listener", () => {
     }
   });
 
+  // po-1596: periodic-only re-checks are spread out, and a Slack rate limit on one does not pause the channel.
+  const spreadIds: string[] = [];
+  const checkedAt = async (id: string) => (await one("SELECT guard_checked_at FROM surface_bindings WHERE id = ?", [id])).guard_checked_at as string;
+  const backdate = (ids: string[]) =>
+    Promise.all(ids.map((id) => db().run("UPDATE surface_bindings SET guard_checked_at = ? WHERE id = ?", [new Date(Date.now() - 25 * 60 * 60_000).toISOString(), id])));
+
+  it("po-1596: periodic re-checks are capped per round, oldest first; the rest follow next round", async () => {
+    const n3 = (await jsonRequest(app, "POST", "/nests", { name: "Spread nest" }, alice.apiKey)).data.nest.id;
+    const count = S.runner.PERIODIC_PER_ROUND + 2;
+    for (let i = 0; i < count; i++) {
+      setChannel(`C_SP${i}`, ["U_ALICE", "UBOT"]);
+      const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: `C_SP${i}`, nest_id: n3 }, alice.apiKey);
+      expect(r.status).toBe(201);
+      spreadIds.push(r.data.binding.id);
+    }
+    await S.runner.runGuardSweep(Date.now()); // settle: nothing dirty
+    await backdate(spreadIds);
+    const first = (await S.runner.runGuardSweep(Date.now())).filter((id) => spreadIds.includes(id));
+    expect(first.length).toBe(S.runner.PERIODIC_PER_ROUND);
+    const second = (await S.runner.runGuardSweep(Date.now())).filter((id) => spreadIds.includes(id));
+    expect(second.length).toBe(2);
+    expect(new Set([...first, ...second]).size).toBe(count);
+    for (const id of spreadIds) expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+  });
+
+  it("po-1596: a rate-limited periodic re-check keeps the binding active and stays due for the next round", async () => {
+    const id = spreadIds[0];
+    await S.runner.runGuardSweep(Date.now()); // settle: nothing else due, so the one 429 lands on this binding
+    await backdate([id]);
+    const old = await checkedAt(id);
+    slack.rateLimit.set("conversations.info", 30); // the next conversations.info answers 429
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status, capture_ok FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+    expect(await checkedAt(id)).toBe(old);
+    await S.runner.runGuardSweep(Date.now()); // Slack answers again: checked now
+    expect(await checkedAt(id)).not.toBe(old);
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+  });
+
+  it("po-1596: a rate-limited re-check after a real change still fails closed", async () => {
+    const id = spreadIds[1];
+    await S.runner.runGuardSweep(Date.now()); // settle
+    await send({ type: "member_joined_channel", channel: "C_SP1", user: "U_ALICE", channel_type: "G" });
+    slack.rateLimit.set("conversations.info", 30);
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+  });
+
   // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.
   const noticesIn = (channel: string, since: number) => slack.posted.slice(since).filter((p) => p.channel === channel && !p.blocks).map((p) => p.text);
 

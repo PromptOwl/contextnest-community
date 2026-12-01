@@ -684,7 +684,7 @@ async function failClosed(row: BindingRow): Promise<void> {
  * guard_dirty is cleared only if no invalidation arrived since the re-check
  * started (dirty epoch, H2). A throw fails closed (M1).
  */
-export async function recheckBinding(id: string): Promise<BindingRow> {
+export async function recheckBinding(id: string, opts: { periodic?: boolean } = {}): Promise<BindingRow> {
   const row = await rowOrThrow(id);
   const now = nowIso();
   if (row.status === "removed") {
@@ -718,6 +718,9 @@ export async function recheckBinding(id: string): Promise<BindingRow> {
     await failClosed(row);
     return rowOrThrow(id);
   }
+  // A periodic-only re-check (nothing changed) that Slack rate-limited keeps the last
+  // verdict and stays due, so the next round retries it. A real change still fails closed.
+  if (opts.periodic && !ev.members.known && ev.members.reason === "ratelimited") return row;
   const next = nextStatusAfterGuard(row.status, ev.guard.capture_ok);
   const conv = ev.conversation;
   const res = await getDb().run(

@@ -21,6 +21,7 @@ import type {
   SurfaceUserProfile,
   VerifyResult,
 } from "../../contract.js";
+import { SurfaceRateLimited } from "../../contract.js";
 import { getSecret } from "../../services/secret-store.js";
 import { getInstall } from "../../services/install-store.js";
 import { getProfile } from "../../services/identity-service.js";
@@ -271,7 +272,7 @@ export function createSlackConnector(): SurfaceConnector {
         };
       } catch (err) {
         logCaught("guard", err, { install: install.id, call: "members" }, "warn"); // unknown members: fails closed
-        return { known: false, reason: "error" };
+        return { known: false, reason: err instanceof SurfaceRateLimited ? "ratelimited" : "error" };
       }
     },
 
