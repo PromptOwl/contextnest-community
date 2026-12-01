@@ -188,6 +188,8 @@ The same read gate covers governance around a document: the activity log, commen
 
 **Channels** (team chat) are members-only: only people added to the nest read or post in them. A visitor to a public nest sees no channel, and the docs site leaves channel nodes out. A private channel is visible only to its members.
 
+**Slack and Teams conversations bound to a nest** are re-checked by a guard: Nest captures a conversation only while everyone who can read the nest is in it, and posts nest text only while everyone in it can read the nest. A change (someone joins or leaves, the nest's readers change) is re-checked within 60 seconds, and if that re-check can't be completed the conversation is paused. On top of that, every conversation is re-checked once a day even when nothing changed; these daily re-checks run a few at a time so they stay inside Slack's rate limits. One deliberate exception to "pause when unsure": if Slack rate-limits a daily re-check where nothing changed, the conversation keeps its last verdict and is retried in the next round, for at most 48 hours after its last completed check. After 48 hours, a rate-limited re-check pauses the conversation like any other failed check.
+
 ## Structure rules — who edits them
 
 A nest's structure rules (folders, node types, name formats, templates; see `API.md → Structure rules`) are a nest setting, not a stewardship role:
