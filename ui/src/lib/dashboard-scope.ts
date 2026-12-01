@@ -17,6 +17,7 @@ export type NestScope =
   | "shared"
   | "org"
   | "public"
+  | "pinned"
   | "synced"
   | "unsynced";
 
@@ -38,6 +39,8 @@ export interface ScopedNest {
   /** Reachable through visibility alone — no membership (the dashboard's
    *  listPublicNests extras). */
   discovered?: boolean;
+  /** The caller pinned this nest (GET /nests `pinned`). */
+  pinned?: boolean;
 }
 
 export function nestOwned(n: ScopedNest): boolean {
@@ -69,13 +72,14 @@ export function nestRole(n: { roles?: string[] | null; permission?: string | nul
 }
 
 /** One line naming whose nest this is, for nests that aren't mine — the
- *  sidebar tooltip and the nest page banner. Null for my own. */
+ *  sidebar tooltip and the nest page banner. Null for my own. Names the
+ *  owner by display name only, never by email. */
 export function nestRelationText(
-  n: ScopedNest & { owner_email?: string | null; roles?: string[] | null },
+  n: ScopedNest & { owner_name?: string | null; roles?: string[] | null },
 ): string | null {
   const relation = nestRelation(n);
   if (relation === "owned") return null;
-  const owner = n.owner_email ?? null;
+  const owner = n.owner_name || null;
   if (relation === "discovered") {
     const tier = n.visibility === "public" ? "Public" : "Org-visible";
     return owner ? `${tier} · ${owner}` : tier;
@@ -103,6 +107,9 @@ export function nestInScope(n: ScopedNest, scope: NestScope): boolean {
       return n.visibility === "org";
     case "public":
       return n.visibility === "public";
+    // Only the nests I pinned (PO-1441), whoever's they are.
+    case "pinned":
+      return !!n.pinned;
     default:
       return true;
   }
@@ -146,6 +153,7 @@ const NEST_SCOPES: NestScope[] = [
   "shared",
   "org",
   "public",
+  "pinned",
   "synced",
   "unsynced",
 ];

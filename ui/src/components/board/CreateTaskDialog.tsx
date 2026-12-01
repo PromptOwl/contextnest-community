@@ -61,7 +61,7 @@ export const RESIZABLE_DIALOG = [
 ].join(" ");
 
 /** The description field: full width to start, then as wide and tall as it is dragged. */
-export const RESIZABLE_FIELD = "h-64 min-h-40 max-h-[55vh] resize overflow-auto rounded-md border border-input min-w-full w-0 max-w-[calc(100vw-4rem)] sm:max-w-[calc(50vw+11.5rem)]";
+export const RESIZABLE_FIELD = "flex flex-col h-64 min-h-40 max-h-[55vh] resize overflow-auto rounded-md border border-input min-w-full w-0 max-w-[calc(100vw-4rem)] sm:max-w-[calc(50vw+11.5rem)]";
 
 interface Props {
   nestId: string;
@@ -198,7 +198,8 @@ export function TaskForm({
           placeholder="Description"
           autofocus={false}
           compact
-          className="min-h-full rounded-none border-0 shadow-none"
+          // Fills the field, so dragging its corner grows the writing area (po-1205).
+          className="min-h-0 flex-1 rounded-none border-0 shadow-none"
         />
       </div>
       <div className="flex flex-wrap items-center gap-4 text-sm">

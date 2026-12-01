@@ -59,6 +59,8 @@ import { useAuth } from "../../../auth/AuthContext";
 import { AgentConnectPanel } from "./AgentConnectPanel";
 import { LicensePanel } from "./LicensePanel";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
+import { NavColorField } from "./NavColorField";
+import hootieIcon from "../../../assets/hootie.svg";
 import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
@@ -104,6 +106,7 @@ const TABS: {
       "community_name",
       "public_base_url",
       "logo_url",
+      "nav_color",
       "manual_sign_in",
       "promptowl_sign_in_gate",
       "posthog_key",
@@ -191,6 +194,7 @@ const TABS: {
       "provider_keys",
       "anthropic_base_url",
       "anthropic_api_key",
+      "model_fallback_promptowl",
       "hootie_enabled",
       "hootie_model",
       "hootie_name",
@@ -986,6 +990,23 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     default.
                   </p>
                 </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Navigation color</CardTitle>
+                <CardDescription>
+                  The color of the left navigation, for everyone on this server.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <NavColorField
+                  value={draft.nav_color ?? ""}
+                  error={fieldErrors.nav_color}
+                  logoUrl={draft.logo_url || hootieIcon}
+                  onChange={(v) => set({ nav_color: v })}
+                />
               </CardContent>
             </Card>
 
@@ -2625,6 +2646,29 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                         Keep current key
                       </button>
                     )}
+                  </div>
+                  {/* po-1419: when an own key fails (out of credit, refused,
+                      rate-limited, down) the call is retried once on
+                      PromptOwl's gateway, on credits. Off for servers that
+                      must keep content off PromptOwl. */}
+                  <div className="flex items-start justify-between gap-4 border-t pt-4">
+                    <div className="space-y-1">
+                      <Label htmlFor="model-fallback-promptowl">Fall back to PromptOwl's gateway</Label>
+                      <p className="text-xs text-muted-foreground">
+                        When this gateway or a nest's own key fails (out of credit, key refused,
+                        rate-limited, or down), the call is retried once on PromptOwl's gateway and
+                        metered in credits. Your key never goes to PromptOwl. Turn this off if nest
+                        content must not leave your network.
+                        {settings?.model_fallback_available === false &&
+                          " This licence has no PromptOwl gateway, so there is nothing to fall back to."}
+                      </p>
+                    </div>
+                    <Switch
+                      id="model-fallback-promptowl"
+                      checked={draft.model_fallback_promptowl !== false}
+                      onCheckedChange={(v) => set({ model_fallback_promptowl: v })}
+                      data-testid="settings-model-fallback"
+                    />
                   </div>
                 </CardContent>
               </Card>

@@ -706,6 +706,10 @@ export const config = {
   get COMMUNITY_NAME(): string | null {
     return process.env.COMMUNITY_NAME?.trim() || null;
   },
+  /** Navigation rail color (Server settings → Basic), raw; navColor() validates it. */
+  get NAV_COLOR(): string | null {
+    return process.env.NAV_COLOR?.trim() || null;
+  },
   /**
    * Workflow plane ("turing" track): typed edges, edge-type registry, runs.
    * OFF by default — an optional feature an admin turns on (env or Settings).
@@ -836,6 +840,17 @@ export const config = {
     return (process.env.ANTHROPIC_BASE_URL || "").trim().replace(/\/$/, "");
   },
   /**
+   * po-1419: a model call on an own key (a nest's, or the server's own
+   * gateway) that fails for billing, auth, rate limit, 5xx or no connection
+   * is retried once on PromptOwl's licence gateway. Default ON (it only acts
+   * when the licence has a gateway); "false" turns it off, for byok servers
+   * that must not send content to PromptOwl (air-gapped, data residency).
+   * Superadmin-editable (model_fallback_promptowl; MCP context_model_route_*).
+   */
+  get MODEL_FALLBACK_PROMPTOWL(): boolean {
+    return process.env.MODEL_FALLBACK_PROMPTOWL !== "false";
+  },
+  /**
    * Sub-agent runs: lets a run spawn nested runs (an external runner calling
    * back into POST /run for a child agent). Gated SEPARATELY from the base
    * plane because recursion is the risky surface — unbounded fan-out,
@@ -944,7 +959,9 @@ export const config = {
   /**
    * The team chat harness (PO-1197): channels, direct and group messages,
    * private channels, presence, the live event stream and the chat MCP tools.
-   * Default OFF. On by `TEAM_CHAT_ENABLED=true` (or its older alias
+   * Off unless set, but a NEW installation stores it on at first boot
+   * (db/settings.ts seedNewInstallDefaults); an existing server keeps what it
+   * has. On by `TEAM_CHAT_ENABLED=true` (or its older alias
    * `EXPERIMENTAL_AGENT_STREAM=true`), or by a superadmin under Settings
    * (`team_chat_enabled`), live, no restart. Off → every /nests/:id/channels,
    * /conversations and /chat route and every /me/chat route answers 404, the

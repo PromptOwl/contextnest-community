@@ -25,6 +25,7 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { createNest, listNestsGrantedTo } from "../nests/service.js";
 import { isServerAdminUserId, resolveNestPermission } from "../shared/access.js";
 import { isOrgAdmin } from "../surfaces/services/binding-service.js";
+import { serverAdminUsers } from "../surfaces/services/notices.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 
 import { hostedEnabled } from "../surfaces/flags.js";
@@ -61,7 +62,11 @@ export interface SlackConnectorState {
   /** Why the tile cannot connect, in one sentence, when it cannot. */
   reason: string | null;
   disclosure: string;
+  /** po-1571: server admins to ask, when only an admin can unblock this person. No emails on a shared deployment. */
+  contacts: Array<{ name: string | null; email: string | null }>;
 }
+
+const MAX_CONTACTS = 5;
 
 export interface OnboardingState {
   enabled: boolean;
@@ -170,6 +175,14 @@ export async function slackState(userId: string, nestId: string | null): Promise
   if (!configured) reason = "A server admin must configure the Slack app on this server first.";
   else if (!selfServe && !admin) reason = "Self-serve Slack is not turned on for this server. Contact your server admin to turn it on, or to connect Slack for you.";
   else if (!nestId) reason = "Create your nest first.";
+  const hideEmail = config.SHARED_DEPLOYMENT;
+  const contacts =
+    !admin && (!configured || !selfServe)
+      ? (await serverAdminUsers())
+          .map((a) => ({ name: a.name || null, email: hideEmail ? null : a.email }))
+          .filter((c) => c.name || c.email)
+          .slice(0, MAX_CONTACTS)
+      : [];
   return {
     configured,
     can_connect: canConnect,
@@ -177,6 +190,7 @@ export async function slackState(userId: string, nestId: string | null): Promise
     admin_settings_path: !configured && admin ? "/settings" : null,
     reason,
     disclosure: "This server's administrators can read every nest.",
+    contacts,
   };
 }
 

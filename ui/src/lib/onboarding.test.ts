@@ -136,6 +136,12 @@ describe("Slack tile (AC9, AC10)", () => {
     expect(user.text).toMatch(/server admin must configure/);
     expect(slackTile({ ...base, configured: false, can_connect: false, admin_settings_path: "/settings" }, true).action).toBe("admin");
   });
+  it("po-1571: a blocked tile carries the server admins to ask; other tiles carry none", () => {
+    const contacts = [{ name: "Ann", email: "ann@x.ai" }];
+    expect(slackTile({ ...base, configured: false, can_connect: false, reason: "r", contacts }, true).contacts).toEqual(contacts);
+    expect(slackTile({ ...base, configured: false, can_connect: false, reason: "r" }, true).contacts).toEqual([]);
+    expect(slackTile({ ...base, contacts }, true).contacts).toBeUndefined();
+  });
 });
 
 /**

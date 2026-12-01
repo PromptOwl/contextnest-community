@@ -29,6 +29,8 @@ import { RequestAccessHost } from "./components/RequestAccessDialog";
 import { BillingConfirmHost } from "./components/BillingConfirmDialog";
 import { HootiePanel, type HootieScope } from "./components/HootiePanel";
 import { ChatLauncher } from "./components/chat/ChatLauncher";
+import { HeaderChat } from "./components/chat/HeaderChat";
+import { setSidePanel } from "./lib/side-panel";
 import { useQueryClient } from "@tanstack/react-query";
 import { reads } from "./lib/queries";
 import { ANON_USER_ID } from "./lib/constants";
@@ -56,6 +58,7 @@ import {
 import hootieIcon from "./assets/hootie.svg";
 import { ReaderBrandFooter } from "./components/ReaderBrandFooter";
 import { brandingToCssVars, isBranded, type NestBranding } from "./lib/branding";
+import { ACCOUNT_TRIGGER_SIDEBAR, AccountTriggerBody, ROW, ROW_ICON, ROW_IDLE } from "./components/rail/RailParts";
 import { Shield, Info, ChevronDown, LogOut, BookOpen, Activity, Search, FileText, Keyboard, PanelLeft, ChevronRight, UserRound, Settings, ArrowLeftRight } from "lucide-react";
 const AgentDocsPage = lazyNamed(() => import("./components/AgentDocsPage"), "AgentDocsPage");
 const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage"), "ActivityTracePage");
@@ -1613,10 +1616,10 @@ export default function App() {
                           type="button"
                           onClick={() => setView({ page: "docs" })}
                           title="API, MCP & CLI docs for agents"
-                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground/80 hover:bg-muted hover:text-foreground"
+                          className={`${ROW} ${ROW_IDLE}`}
                           data-testid="document-sidebar-docs"
                         >
-                          <BookOpen className="h-4 w-4 shrink-0" />
+                          <BookOpen className={ROW_ICON} />
                           Docs
                         </button>
                       )}
@@ -1799,6 +1802,13 @@ export default function App() {
             />
           )}
 
+          {adminStatus?.me && !readerMode && view.page !== "docs" && (
+            <HeaderChat
+              nestId={"nestId" in view ? view.nestId : null}
+              onChatPage={view.page === "channels" || (view.page === "dashboard" && view.tab === "chat")}
+              onOpenPage={() => setView({ page: "dashboard", tab: "chat" })}
+            />
+          )}
           {withSidebar && adminStatus?.me && !readerMode && (
             <div className="hidden md:block">
               <TopBarTools
@@ -2386,6 +2396,7 @@ export default function App() {
       {(authenticated || authMode === "open") && (
         <HootiePanel
           page={hootieScope}
+          onOpenChat={agentStreamEnabled ? () => setSidePanel("chat", "open") : undefined}
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
           onOpenSettings={
             isAdmin ? () => setView({ page: "dashboard", tab: "settings" }) : undefined
@@ -2398,7 +2409,7 @@ export default function App() {
         <ChatLauncher
           nestId={"nestId" in view ? view.nestId : null}
           nestName={"nestId" in view ? view.nestName : null}
-          onChatPage={view.page === "channels"}
+          onChatPage={view.page === "channels" || (view.page === "dashboard" && view.tab === "chat")}
           onOpenFull={(t, channel, thread) => {
             const here = "nestId" in view && view.nestId === t.nestId ? view : null;
             // Off a nest: the nav's own route, which reads ownership first.
@@ -2474,22 +2485,10 @@ function UserMenu({
         <Button
           variant="ghost"
           size="sm"
-          className={inSidebar ? "group h-10 w-full justify-start gap-2 px-2" : "group h-9 gap-2 px-2"}
+          className={inSidebar ? ACCOUNT_TRIGGER_SIDEBAR : "group h-9 gap-2 px-2"}
           data-testid="user-menu-trigger"
         >
-          <Avatar className="h-[1.8rem] w-[1.8rem] rounded-sm shrink-0">
-            <AvatarFallback className="rounded-sm">{initial}</AvatarFallback>
-          </Avatar>
-          <span
-            className={
-              inSidebar
-                ? "min-w-0 flex-1 truncate text-left text-sm font-medium"
-                : "hidden sm:inline max-w-[140px] truncate text-sm font-medium"
-            }
-          >
-            {displayName}
-          </span>
-          <ChevronDown className={`h-3.5 w-3.5 text-muted-foreground ${inSidebar ? "rotate-180" : ""}`} />
+          <AccountTriggerBody displayName={displayName} inSidebar={inSidebar} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
