@@ -27,6 +27,7 @@ import { isPlainDocumentType } from "../core/judge-schema.js";
 import type Anthropic from "@anthropic-ai/sdk";
 import { getDb } from "../../db/client.js";
 import { engineCache } from "../../nodes/engine.js";
+import { mapBatched } from "../../shared/batch.js";
 import { config } from "../../config.js";
 import { createTurn } from "../../metacognition/model.js";
 import { TOOLS, runTool, defang, attr, metacognitionHoldFor, type ToolContext } from "../../metacognition/tools.js";
@@ -359,24 +360,26 @@ async function nestView(nestId: string, ownerUserId: string, scope: { folders: s
   const texts: Array<{ id: string; text: string }> = [];
   const published = new Map<string, string[]>();
   const { storage } = await engineCache.get(nestId);
-  for (const n of nodes) {
+  // Bodies only where the listener can read (its folders) plus the thesis:
+  // the only places a leak could come from (rule 5). Titles for the rest.
+  // Read in parallel batches: each read is a round trip on a network mount (po-1595).
+  const bodies = await mapBatched(nodes, async (n) => {
+    if (n.approvedVersion === null || n.approvedVersion === undefined) return "";
+    if (!inListenerFolders(n.id, scope.folders) && n.id !== scope.thesisNodeId) return "";
+    judgeTestHooks.bodiesRead?.push(n.id);
+    let working = "";
+    try {
+      working = String((await storage.readDocument(n.id)).body ?? "");
+    } catch (err) {
+      logCaught("judge", err, { nest: nestId, call: "read_document" }, "warn");
+    }
+    return (await resolveExportBody(nestId, n.id, working)) ?? "";
+  });
+  for (const [i, n] of nodes.entries()) {
     types.set(n.id, String(n.type ?? ""));
     if (!isHidden(hidden, n.id)) nodeIds.add(n.id);
     if (n.approvedVersion === null || n.approvedVersion === undefined) continue;
-    // Bodies only where the listener can read (its folders) plus the thesis:
-    // the only places a leak could come from (rule 5). Titles for the rest.
-    let approved = "";
-    if (inListenerFolders(n.id, scope.folders) || n.id === scope.thesisNodeId) {
-      judgeTestHooks.bodiesRead?.push(n.id);
-      let working = "";
-      try {
-        working = String((await storage.readDocument(n.id)).body ?? "");
-      } catch (err) {
-        logCaught("judge", err, { nest: nestId, call: "read_document" }, "warn");
-        working = "";
-      }
-      approved = (await resolveExportBody(nestId, n.id, working)) ?? "";
-    }
+    const approved = bodies[i];
     texts.push({ id: n.id, text: `${n.title}\n${approved}` });
     const f = folderOf(n.id);
     published.set(f, [...(published.get(f) ?? []), n.title]);
