@@ -744,6 +744,94 @@ describe("binding and listener", () => {
     await S.runner.runGuardSweep(Date.now());
     expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [bindingC1])).status).toBe("active");
   });
+
+  // po-1592: the member read uses surface_users_cache, so a big channel does not cost one users.info per member.
+  async function readMembers(channel: string) {
+    const { safeMembers } = await import("../src/surfaces/services/members.js");
+    const { getConnector } = await import("../src/surfaces/registry.js");
+    const { getInstall, installRef } = await import("../src/surfaces/services/install-store.js");
+    return safeMembers(getConnector("slack"), installRef((await getInstall(installId))!), channel);
+  }
+  const usersInfoCalls = () => slack.calls.filter((c) => c.method === "users.info").length;
+
+  it("po-1592: fresh cached profiles are not fetched again; only the missing one calls users.info", async () => {
+    setChannel("C_CACHE", ["U_ALICE", "U_BOB", "U_DAN"]);
+    await readMembers("C_CACHE"); // warm every profile
+    await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_DAN'", [installId]);
+    const before = usersInfoCalls();
+    const m = await readMembers("C_CACHE");
+    expect(m.known).toBe(true);
+    expect(usersInfoCalls() - before).toBe(1);
+    expect(await one("SELECT 1 AS x FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_DAN'", [installId])).toBeTruthy();
+  });
+
+  it("po-1592: an expired cached profile that Slack cannot refresh fails closed, never the old row", async () => {
+    setChannel("C_CACHE", ["U_ALICE", "U_DAN"]);
+    await readMembers("C_CACHE");
+    await db().run("UPDATE surface_users_cache SET fetched_at = ? WHERE install_id = ? AND surface_user_id = 'U_DAN'", [
+      new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+      installId,
+    ]);
+    slack.usersFail.add("U_DAN");
+    try {
+      const m = await readMembers("C_CACHE");
+      expect(m.known).toBe(false);
+    } finally {
+      slack.usersFail.delete("U_DAN");
+    }
+  });
+
+  it("po-1592: a user_change that makes a member a guest is seen by the next member read", async () => {
+    setChannel("C_CACHE", ["U_ALICE", "U_BOB"]);
+    await readMembers("C_CACHE");
+    await S.identity.recordUserChange(installId, {
+      surface_user_id: "U_BOB", home_team_id: "T1", enterprise_id: null, email: "bob@surf.test", email_confirmed: true,
+      is_restricted: true, is_ultra_restricted: false, is_stranger: false, is_bot: false, deleted: false, user_role: null, display_name: "Bob",
+    });
+    try {
+      const m = await readMembers("C_CACHE");
+      expect(m.known && m.members.find((x) => x.surface_user_id === "U_BOB")?.is_guest).toBe(true);
+    } finally {
+      // Restore Bob as a full member for the tests that follow.
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_BOB'", [installId]);
+      await S.runner.runGuardSweep(Date.now()); // recordUserChange marked the bindings dirty
+    }
+  });
+
+  // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.
+  const noticesIn = (channel: string, since: number) => slack.posted.slice(since).filter((p) => p.channel === channel && !p.blocks).map((p) => p.text);
+
+  it("a reader added to the nest who is not in the channel pauses it and the channel is told", async () => {
+    const n2 = (await jsonRequest(app, "POST", "/nests", { name: "Notice nest" }, alice.apiKey)).data.nest.id;
+    setChannel("C_NOTE1", ["U_ALICE", "UBOT"]);
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_NOTE1", nest_id: n2 }, alice.apiKey);
+    expect(r.status).toBe(201);
+    await S.runner.runGuardSweep(Date.now());
+    const since = slack.posted.length;
+    await jsonRequest(app, "POST", `/nests/${n2}/collaborators`, { email: bob.email, permission: "read" }, alice.apiKey);
+    await S.runner.runGuardSweep(Date.now());
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [r.data.binding.id])).status).toBe("paused_guard");
+    const told = noticesIn("C_NOTE1", since);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatch(/Nest paused saving notes from this channel\. 1 person who can read the nest is not in this channel/);
+    expect(told[0]).not.toMatch(/bob/i);
+  });
+
+  it("a channel member who can't read the nest is told cards now hide nest text; capture stays on", async () => {
+    setChannel("C_NOTE2", ["U_ALICE", "U_BOB", "UBOT"]);
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_NOTE2", nest_id: N }, alice.apiKey);
+    expect(r.status).toBe(201);
+    await S.runner.runGuardSweep(Date.now());
+    const since = slack.posted.length;
+    setChannel("C_NOTE2", ["U_ALICE", "U_BOB", "U_DAN", "UBOT"]);
+    await send({ type: "member_joined_channel", channel: "C_NOTE2", user: "U_DAN", channel_type: "G" });
+    await S.runner.runGuardSweep(Date.now());
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [r.data.binding.id])).status).toBe("active");
+    expect(noticesIn("C_NOTE2", since)).toEqual(["1 member of this channel can't read the nest, so Nest cards here now hide nest text. A nest admin can give them access to the nest."]);
+    // No repeat on the next round: the message is sent once per change.
+    await S.runner.runGuardSweep(Date.now());
+    expect(noticesIn("C_NOTE2", since)).toHaveLength(1);
+  });
 });
 
 // ═══ Gate and ingestion (M4) ═════════════════════════════════════════════════
