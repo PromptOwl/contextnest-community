@@ -18,7 +18,7 @@
  */
 import { getDb } from "../../db/client.js";
 import type { SurfaceSignal } from "../contract.js";
-import { invalidateConversationGuards, invalidateInstallGuards } from "../invalidate.js";
+import { invalidateConversationGuards, invalidateInstallGuards, invalidateUserGuards } from "../invalidate.js";
 import { surfacesEnabled } from "../flags.js";
 import { effectiveReaders } from "./readers.js";
 import { failClosedBinding, markRemoved, recheckBinding, type BindingRow } from "./binding-service.js";
@@ -41,7 +41,8 @@ export async function handleSurfaceSignal(installId: string, signal: SurfaceSign
       if (signal.conversation) await invalidateConversationGuards(installId, signal.conversation);
       return;
     case "user_change":
-      await invalidateInstallGuards(installId);
+      // Only that person's bindings; no user id → the whole install, fail-safe.
+      await (signal.user ? invalidateUserGuards(installId, signal.user) : invalidateInstallGuards(installId));
       return;
     case "conversation_archived":
     case "conversation_deleted":

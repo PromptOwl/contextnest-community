@@ -798,6 +798,19 @@ describe("binding and listener", () => {
     }
   });
 
+  it("po-1594: a user_change re-checks only the bindings that person is a member of", async () => {
+    await S.runner.runGuardSweep(Date.now()); // nothing dirty to start with
+    const c2 = (await one("SELECT id FROM surface_bindings WHERE install_id = ? AND conversation_id = 'C2' AND status <> 'removed'", [installId])).id;
+    const dirty = async (id: string) => (await one("SELECT guard_dirty FROM surface_bindings WHERE id = ?", [id])).guard_dirty;
+    expect(await dirty(bindingC1)).toBe(0);
+    expect(await dirty(c2)).toBe(0);
+    // U_DAN is in C1 only.
+    await send({ type: "user_change", user: { id: "U_DAN", team_id: "T1", name: "Dan", is_email_confirmed: true, profile: { email: "dan@elsewhere.test", display_name: "Dan R" } } });
+    expect(await dirty(bindingC1)).toBe(1);
+    expect(await dirty(c2)).toBe(0);
+    await S.runner.runGuardSweep(Date.now());
+  });
+
   // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.
   const noticesIn = (channel: string, since: number) => slack.posted.slice(since).filter((p) => p.channel === channel && !p.blocks).map((p) => p.text);
 
@@ -1053,6 +1066,58 @@ describe("windows and judge", () => {
     await Promise.all([a, b]);
     await S.work.waitForSurfacesWork();
     expect(modelCalls.length).toBe(calls + 1);
+  });
+
+  // po-1594: at most MAX_BACKGROUND_JUDGES automatic judges at once; explicit asks are never held back.
+  async function closingWindow(i: number, forced = false): Promise<string> {
+    const root = nextTs();
+    await say("C1", "U_BOB", `a long enough message so the judge has to call the model, window ${i}`, { thread_ts: root });
+    const w = await one("SELECT id FROM surface_windows WHERE binding_id = ? AND thread_key = ? AND status = 'open'", [bindingC1, root]);
+    await db().run("UPDATE surface_windows SET status = 'closing', close_reason = 'size', closed_at = ?, forced = ? WHERE id = ?", [new Date().toISOString(), forced ? 1 : 0, w.id]);
+    return w.id;
+  }
+
+  it("po-1594: a fourth automatic judge waits in closing for the tick; an explicit ask starts at once", async () => {
+    await tick(21); // flush anything open
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    modelImpl = async () => {
+      await gate;
+      return submit(noop());
+    };
+    // Every window first: say() waits for all background work, so none may be held by the gate yet.
+    const ids = [];
+    for (let i = 1; i <= 4; i++) ids.push(await closingWindow(i));
+    const forced = await closingWindow(5, true);
+    const calls = modelCalls.length;
+    try {
+      for (const id of ids) await S.windows.judgeInBackground(id);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(S.windows.MAX_BACKGROUND_JUDGES).toBe(3);
+      expect(modelCalls.length).toBe(calls + 3);
+      expect((await one("SELECT status FROM surface_windows WHERE id = ?", [ids[3]])).status).toBe("closing");
+      // An explicit ask is not capped.
+      await S.windows.judgeInBackground(forced);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(modelCalls.length).toBe(calls + 4);
+    } finally {
+      release(); // never leave judges (and the cap) held for the tests that follow
+      await S.work.waitForSurfacesWork();
+    }
+    // The held window is judged by the next tick.
+    modelImpl = () => submit(noop());
+    expect(await S.windows.windowTick(Date.now())).toContain(ids[3]);
+    expect((await one("SELECT status FROM surface_windows WHERE id = ?", [ids[3]])).status).toBe("judged");
+  });
+
+  it("po-1594: the tick judges explicit asks before automatic windows", async () => {
+    await tick(21);
+    modelImpl = () => submit(noop());
+    const auto = await closingWindow(6);
+    const forced = await closingWindow(7, true);
+    const judged = await S.windows.windowTick(Date.now());
+    expect(judged.indexOf(forced)).toBeGreaterThanOrEqual(0);
+    expect(judged.indexOf(forced)).toBeLessThan(judged.indexOf(auto));
   });
 
   it("AC-WIN-05: a message in a judged thread opens a new window", async () => {
