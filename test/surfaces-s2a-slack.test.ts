@@ -916,6 +916,34 @@ describe("binding and listener", () => {
     expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
   });
 
+  it("po-1596: after 48 h without a check, a rate-limited periodic re-check fails closed", async () => {
+    const id = spreadIds[2];
+    await S.runner.runGuardSweep(Date.now()); // settle
+    await db().run("UPDATE surface_bindings SET guard_checked_at = ? WHERE id = ?", [new Date(Date.now() - 49 * 60 * 60_000).toISOString(), id]);
+    slack.rateLimit.set("conversations.info", 30);
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+  });
+
+  it("po-1596: a failed profile fill is retried after 5 minutes, not 12 hours", async () => {
+    slack.listPage = 0; // users.list fails
+    const before = listCalls();
+    await S.identity.warmDueProfiles(Date.now() + 2 * S.identity.PROFILE_WARM_EVERY_MS + 120_000); // due: starts and fails
+    await S.work.waitForSurfacesWork();
+    const failed = listCalls();
+    expect(failed).toBeGreaterThan(before);
+    await S.identity.warmDueProfiles(Date.now() + 60_000); // 1 min later: not yet
+    await S.work.waitForSurfacesWork();
+    expect(listCalls()).toBe(failed);
+    await S.identity.warmDueProfiles(Date.now() + S.identity.WARM_RETRY_MS + 1_000); // past 5 min: tried again
+    await S.work.waitForSurfacesWork();
+    expect(listCalls()).toBeGreaterThan(failed);
+  });
+
   it("po-1596: a rate-limited re-check after a real change still fails closed", async () => {
     const id = spreadIds[1];
     await S.runner.runGuardSweep(Date.now()); // settle

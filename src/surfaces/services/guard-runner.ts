@@ -106,12 +106,14 @@ export async function runGuardSweep(now: number = Date.now()): Promise<string[]>
   // Periodic-only re-checks (nothing changed) are spread out, oldest first, so many channels
   // checked together don't burst past Slack's per-minute limits. Real changes are never capped.
   periodic.sort((a, b) => (a.guard_checked_at ?? "").localeCompare(b.guard_checked_at ?? ""));
-  const spread = new Set(periodic.slice(0, PERIODIC_PER_ROUND).map((b) => b.id));
-  due.push(...spread);
+  const picked = periodic.slice(0, PERIODIC_PER_ROUND);
+  due.push(...picked.map((b) => b.id));
+  // A rate-limited periodic re-check may keep the last verdict only while that verdict is under 48 h old.
+  const deferrable = new Set(picked.filter((b) => b.guard_checked_at && now - Date.parse(b.guard_checked_at) < 2 * GUARD_PERIODIC_MS).map((b) => b.id));
   const done: string[] = [];
   for (const id of due) {
     try {
-      await recheckBinding(id, { periodic: spread.has(id) });
+      await recheckBinding(id, { periodic: deferrable.has(id) });
       done.push(id);
     } catch (err) {
       // recheckBinding fails closed itself; this covers a throw before it got

@@ -182,6 +182,8 @@ export async function getProfile(
 export const PROFILE_WARM_EVERY_MS = 12 * 60 * 60_000;
 const MAX_WARM_PAGES = 500; // 100k profiles
 const MAX_WARM_WAITS = 10; // Retry-After waits per fill
+const MAX_WARM_WAIT_SEC = 120; // cap on one Retry-After wait
+export const WARM_RETRY_MS = 5 * 60_000; // a failed fill is retried this soon
 // ponytail: per-server memory; each server fills once per 12 h. A DB timestamp when that is too many calls.
 const lastWarm = new Map<string, number>();
 
@@ -199,10 +201,12 @@ export async function warmProfiles(installId: string): Promise<number> {
       r = await connector.listProfiles(installRef(install), cursor);
     } catch (err) {
       if (err instanceof SurfaceRateLimited && waits++ < MAX_WARM_WAITS) {
-        await new Promise((ok) => setTimeout(ok, err.retryAfterSec * 1000));
+        await new Promise((ok) => setTimeout(ok, Math.min(err.retryAfterSec, MAX_WARM_WAIT_SEC) * 1000));
         continue; // same page again
       }
       logCaught("identity", err, { install: installId, call: "users_list" }, "warn");
+      // Failed fill: the guard round tries again in 5 min, not 12 h.
+      lastWarm.set(installId, Date.now() - PROFILE_WARM_EVERY_MS + WARM_RETRY_MS);
       return written;
     }
     for (const p of r.profiles) await upsertProfile(installId, p);
