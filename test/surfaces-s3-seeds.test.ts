@@ -1550,6 +1550,39 @@ describe("S7-R3 R2-L2: the leak filter reads bodies only where the listener can,
     delete S.judge.judgeTestHooks.bodiesRead;
   });
 
+  it("po-1595: the judge reads the listener's bodies in parallel batches, the same set as before", async () => {
+    const { engineCache } = await import("../src/nodes/engine.js");
+    const { IO_CONCURRENCY } = await import("../src/shared/batch.js");
+    const { storage } = await engineCache.get(N1);
+    let inFlight = 0;
+    let peak = 0;
+    const original = storage.readDocument.bind(storage);
+    const spy = vi.spyOn(storage, "readDocument").mockImplementation((async (...args: Parameters<typeof original>) => {
+      peak = Math.max(peak, ++inFlight);
+      try {
+        await new Promise((r) => setTimeout(r, 5)); // a network round trip
+        return await original(...args);
+      } finally {
+        inFlight--;
+      }
+    }) as any);
+    S.judge.judgeTestHooks.bodiesRead = [];
+    try {
+      modelImpl = () => submit(noop());
+      await say("C1", "U_BOB", "a little more chatter about lunch plans for the whole team");
+      await tick(21);
+      const read = S.judge.judgeTestHooks.bodiesRead!;
+      expect(read.length).toBeGreaterThan(1);
+      expect(new Set(read).size).toBe(read.length); // each body read once
+      for (const id of read) expect(id === "nodes/thesis" || PROPOSE.some((f) => id.startsWith(`nodes/${f}`))).toBe(true);
+      expect(peak).toBeGreaterThan(1); // in parallel, not one at a time
+      expect(peak).toBeLessThanOrEqual(IO_CONCURRENCY);
+    } finally {
+      spy.mockRestore();
+      delete S.judge.judgeTestHooks.bodiesRead;
+    }
+  });
+
   it("R2-L2: the node cap applies BEFORE any body is read", async () => {
     S.judge.judgeTestHooks.maxNestNodes = 1;
     S.judge.judgeTestHooks.bodiesRead = [];
