@@ -387,10 +387,10 @@ async function resolveNestAccessRaw(
     }
     // Admin through the override alone, or also added to the nest? Only the
     // first is flagged: an admin who is a collaborator, steward or team member
-    // is a chat member like anyone else added.
+    // is a chat member like anyone else added. Only a NEST steward counts.
     const added =
       !!row.collab_permission ||
-      !!row.steward_hit ||
+      Number(row.steward_hit) === 2 ||
       (await resolveTeamRolesFromShared(parseSharedTeams(row.shared_teams), userId)).length > 0;
     return { ...base, permission: "admin", isPublicReader: false, ...(added ? {} : { serverAdmin: true }) };
   }

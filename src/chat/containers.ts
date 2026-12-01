@@ -116,8 +116,7 @@ export async function privateContainerIds(nestId: string): Promise<Set<string>> 
 
 /** A person added to the nest (owner, collaborator, steward, team
  *  member) — never someone who reaches it only through its visibility or a
- *  share. The same rule as channel-service's isNestMember, inlined to keep
- *  this leaf free of the service. */
+ *  share, or a server admin through the override alone (isChatMember). */
 export async function nestMemberOf(nestId: string, userId: string): Promise<boolean> {
   if (config.AUTH_MODE === "open") return true;
   if (!userId) return false;

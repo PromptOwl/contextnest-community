@@ -3013,6 +3013,9 @@ export function createApp(): Hono<AuthEnv> {
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
     if (parts.length < 2) return next();
+    // One access read per request: the chat checks below and the gate share it.
+    let accessP: ReturnType<typeof resolveNestAccess> | undefined;
+    const nestAccess = () => (accessP ??= resolveNestAccess(parts[0], c.get("userId")));
 
     // Experimental document pins (CU-wdqcq02crw): while the switch is off the
     // routes do not exist — 404 before the license gate, the permission merge
@@ -3068,7 +3071,7 @@ export function createApp(): Hono<AuthEnv> {
         (chatSegment || containerInPath) &&
         parts[0] !== "unsynced" &&
         !(parts[1] === "chat" && parts[2] === "settings" && parts.length === 3) &&
-        (await resolveNestAccess(parts[0], c.get("userId")).catch(() => null))?.serverAdmin
+        (await nestAccess().catch(() => null))?.serverAdmin
       ) {
         return c.json({ error: "Not found" }, 404);
       }
@@ -3095,7 +3098,8 @@ export function createApp(): Hono<AuthEnv> {
     if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
       return c.json({ error: "Not found" }, 404);
     }
-    if (isConversationRoute && (await resolveNestAccess(parts[0], c.get("userId")).catch(() => null))?.serverAdmin) {
+    // Agent profiles are management, not chat content: a server admin keeps them.
+    if (isConversationRoute && parts[1] !== "agent-profiles" && (await nestAccess().catch(() => null))?.serverAdmin) {
       return c.json({ error: "Not found" }, 404);
     }
     // Hire and recommendations (PO-1201) are part of the same harness: off
@@ -3301,7 +3305,7 @@ export function createApp(): Hono<AuthEnv> {
     // One fetch: the permission merge AND whether the caller holds any share
     // grant here, which the grant branches below read off this row instead of
     // re-querying once per branch.
-    const access = await resolveNestAccess(nestId, userId);
+    const access = await nestAccess();
     const permission = access.permission;
 
     // An archived nest does not exist as far as agents are concerned. It is

@@ -328,6 +328,9 @@ export async function listNotifications(
   return (await readableNotifications(userEmail, rows)).slice(0, limit);
 }
 
+/** Kinds whose row is about a live document the person must still be able to open. */
+const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
+
 /**
  * Inbox rows are written only for people who could read the node then, but
  * access can be lost afterwards (removed from the nest, a share revoked, a
@@ -335,9 +338,8 @@ export async function listNotifications(
  * — and its document, when it names one — is still open to this person, so
  * an inbox never repeats what a nest they can't read said.
  */
-/** Kinds whose row is about a live document the person must still be able to open. */
-const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
-
+// ponytail: serial check per distinct nest/node (memoized); a page can come back short
+// when most of the scan is dropped. Batch the checks or page by cursor if inboxes grow.
 async function readableNotifications(userEmail: string, rows: Notification[]): Promise<Notification[]> {
   if (rows.length === 0) return rows;
   const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [userEmail])) as { id: string } | undefined;

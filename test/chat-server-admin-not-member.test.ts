@@ -130,6 +130,12 @@ describe("EX-3: server admins keep document and management access", () => {
     expect(on.status).toBe(200);
   });
 
+  it("a superadmin who stewards only one document still gets no chat", async () => {
+    const st = await jsonRequest(app, "POST", `/nests/${nestId}/stewards`, { scope: "document", nodePattern: "nodes/plan", email: SUPER, role: "reviewer" }, hiren.apiKey);
+    expect(st.status, JSON.stringify(st.data)).toBeLessThan(300);
+    expect((await get(sup, `/nests/${nestId}/channels/general`)).status).toBe(404);
+  });
+
   it("a superadmin who IS added to the nest has chat like any member", async () => {
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: SUPER, permission: "read" }, hiren.apiKey)).status).toBeLessThan(300);
     expect((await get(sup, `/nests/${nestId}/channels/general`)).status).toBe(200);
