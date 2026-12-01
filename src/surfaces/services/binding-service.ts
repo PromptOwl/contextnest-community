@@ -580,9 +580,11 @@ async function tellChannel(row: BindingRow, kind: "paused" | "redacted"): Promis
   const outside = Number(d.members_not_readers ?? 0);
   let text: string;
   if (kind === "paused") {
-    text = absent
-      ? `Nest paused saving notes from this channel. ${plural(absent, "person who can read the nest is", "people who can read the nest are")} not in this channel. A nest admin can add them here or remove them from the nest, then resume Nest in the control room.`
-      : "Nest paused saving notes from this channel because who can read the nest changed. A nest admin can review it and resume Nest in the control room.";
+    text = !row.members_known
+      ? "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes."
+      : absent
+        ? `Nest paused saving notes from this channel. ${plural(absent, "person who can read the nest is", "people who can read the nest are")} not in this channel. A nest admin can add them here or remove them from the nest, then resume Nest in the control room.`
+        : "Nest paused saving notes from this channel because who can read the nest changed. A nest admin can review it and resume Nest in the control room.";
   } else {
     if (!outside) return;
     text = `${plural(outside, "member of this channel can't", "members of this channel can't")} read the nest, so Nest cards here now hide nest text. A nest admin can give them access to the nest.`;
@@ -761,7 +763,7 @@ export async function recheckBinding(id: string): Promise<BindingRow> {
   if (next.paused) await pause(updated, next.status, "guard");
   // One channel message per change: the pause, else cards now hiding nest text.
   if (next.paused) await tellChannel(updated, "paused");
-  else if (row.surface_ok && !ev.guard.surface_ok) await tellChannel(updated, "redacted");
+  else if (next.status === "active" && row.surface_ok && !ev.guard.surface_ok) await tellChannel(updated, "redacted");
   return updated;
 }
 

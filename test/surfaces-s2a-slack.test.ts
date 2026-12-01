@@ -832,6 +832,26 @@ describe("binding and listener", () => {
     await S.runner.runGuardSweep(Date.now());
     expect(noticesIn("C_NOTE2", since)).toHaveLength(1);
   });
+
+  it("a pause because members could not be read says so, not that the readers changed", async () => {
+    setChannel("C_NOTE3", ["U_ALICE", "U_BOB", "UBOT"]);
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_NOTE3", nest_id: N }, alice.apiKey);
+    expect(r.status).toBe(201);
+    await S.runner.runGuardSweep(Date.now());
+    const since = slack.posted.length;
+    await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_BOB'", [installId]);
+    slack.usersFail.add("U_BOB");
+    try {
+      await send({ type: "member_joined_channel", channel: "C_NOTE3", user: "U_BOB", channel_type: "G" });
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.usersFail.delete("U_BOB");
+    }
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [r.data.binding.id])).status).toBe("paused_guard");
+    expect(noticesIn("C_NOTE3", since)).toEqual([
+      "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes.",
+    ]);
+  });
 });
 
 // ═══ Gate and ingestion (M4) ═════════════════════════════════════════════════
