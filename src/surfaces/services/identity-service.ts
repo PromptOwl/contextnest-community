@@ -25,7 +25,7 @@ import { AppError, ConflictError, NotFoundError, ValidationError } from "../../s
 import type { SurfaceUserProfile } from "../contract.js";
 import { autoMatchVerdict, firstUsePrompt, COMMIT_VERBS, type AutoMatchCandidate, type AutoMatchVerdict, type CommitVerb } from "../core/identity-rules.js";
 import { getConnector } from "../registry.js";
-import { invalidateInstallGuards } from "../invalidate.js";
+import { invalidateInstallGuards, invalidateUserGuards } from "../invalidate.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { recordNotice } from "./notices.js";
 import { ORG_ID } from "../flags.js";
@@ -180,11 +180,11 @@ export async function getProfile(
 /**
  * `user_change` (AC-IDN-08): refresh the cache only. A changed email never
  * re-points or revokes an existing link. Guest/restricted changes can move
- * the guard, so this install's bindings are re-checked.
+ * the guard, so the bindings this person is a member of are re-checked.
  */
 export async function recordUserChange(installId: string, p: SurfaceUserProfile): Promise<void> {
   await upsertProfile(installId, p);
-  await invalidateInstallGuards(installId);
+  await invalidateUserGuards(installId, p.surface_user_id);
 }
 
 // ─── auto-match ────────────────────────────────────────────────────────────

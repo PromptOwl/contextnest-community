@@ -32,6 +32,14 @@ export function invalidateInstallGuards(installId: string): Promise<void> {
   return mark(" AND install_id = ?", [installId]);
 }
 
+/** A person's profile changed: only the bindings that person is a member of (surface_members_cache). */
+export function invalidateUserGuards(installId: string, surfaceUserId: string): Promise<void> {
+  return mark(
+    " AND install_id = ? AND EXISTS (SELECT 1 FROM surface_members_cache m WHERE m.binding_id = surface_bindings.id AND m.surface_user_id = ?)",
+    [installId, surfaceUserId],
+  );
+}
+
 export function invalidateConversationGuards(installId: string, conversationId: string): Promise<void> {
   return mark(" AND install_id = ? AND conversation_id = ?", [installId, conversationId]);
 }

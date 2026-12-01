@@ -173,10 +173,21 @@ export async function claimClose(windowId: string, reason: CloseReason, nowMs = 
   return r.changes > 0;
 }
 
-/** Judge in the background (lazy import: the judge imports this module). */
+/** Automatic judge runs at once on this server; more wait in `closing` for the 1-minute tick. */
+export const MAX_BACKGROUND_JUDGES = 3;
+let backgroundJudges = 0;
+
+/**
+ * Judge in the background (lazy import: the judge imports this module).
+ * An explicit ask (forced window) always starts: a person waits for it.
+ */
 export async function judgeInBackground(windowId: string): Promise<void> {
+  const w = (await getDb().get("SELECT forced FROM surface_windows WHERE id = ?", [windowId])) as { forced: number } | undefined;
   const { judgeWindow } = await import("./judge-service.js");
-  track(judgeWindow(windowId), "judge");
+  if (w?.forced) return void track(judgeWindow(windowId), "judge");
+  if (backgroundJudges >= MAX_BACKGROUND_JUDGES) return; // ponytail: per-server count; a shared DB budget when there are several servers
+  backgroundJudges++;
+  track(judgeWindow(windowId).finally(() => backgroundJudges--), "judge");
 }
 
 export async function decryptWindow(windowId: string): Promise<Array<BufferedRow & { text: string }>> {
@@ -213,7 +224,8 @@ export async function windowTick(nowMs: number = Date.now()): Promise<string[]> 
     );
     if (reason) await claimClose(w.id, reason, nowMs);
   }
-  const closing = (await db.all("SELECT id FROM surface_windows WHERE status = 'closing' ORDER BY closed_at")) as Array<{ id: string }>;
+  // Explicit asks first: a person is waiting for those.
+  const closing = (await db.all("SELECT id FROM surface_windows WHERE status = 'closing' ORDER BY forced DESC, closed_at")) as Array<{ id: string }>;
   const judged: string[] = [];
   for (const { id } of closing) {
     if (await judgeWindow(id, nowMs)) judged.push(id);
