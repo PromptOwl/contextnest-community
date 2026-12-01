@@ -179,9 +179,9 @@ const list = (names: string[]) =>
 
 /**
  * One line for the toast after posting, or null when every mention landed.
- * Only two outcomes are worth interrupting for: a name that matched nobody,
- * and an agent with no wake-up webhook. `wake: "skipped"` is normal (an
- * agent's own message, a rate limit), and an empty list is what a caller who
+ * Worth interrupting for: a name that matched nobody, an agent with no
+ * wake-up webhook, and an agent held back by the rate limit. `wake: "skipped"`
+ * is normal (an agent's own message), and an empty list is what a caller who
  * can't see the roster gets, so neither says anything.
  */
 export function mentionNotice(outcomes: PostedMention[] | undefined): string | null {
@@ -200,6 +200,8 @@ export function mentionNotice(outcomes: PostedMention[] | undefined): string | n
         asleep.length === 1 ? "It" : "They"
       } will see this when ${asleep.length === 1 ? "it next checks its" : "they next check their"} work.`,
     );
+  const limited = uniq(outcomes.filter((o) => o.kind === "agent" && o.wake === "rate_limited").map((o) => `@${o.name}`));
+  if (limited.length) parts.push(`${list(limited)} got too many messages here just now, so this one did not wake it. It will see it when it next checks its work.`);
   return parts.length ? parts.join(" ") : null;
 }
 

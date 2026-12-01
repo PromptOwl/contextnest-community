@@ -32,6 +32,7 @@ import { createTurn } from "../../metacognition/model.js";
 import { TOOLS, runTool, defang, attr, metacognitionHoldFor, type ToolContext } from "../../metacognition/tools.js";
 import { McpPool } from "../../metacognition/mcp-client.js";
 import { credentialLabel, resolveModelCall, resolveModelCredential, hootieModel } from "../../shared/model-credential.js";
+import { ModelRoute } from "../../shared/model-route.js";
 import { resolveNestPermission, permissionLevel } from "../../shared/access.js";
 import { storedEnvValues } from "../../workflow/env-routes.js";
 import { listNodesForCaller, derivedNodeId } from "../../nodes/service.js";
@@ -228,7 +229,7 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
       const ended = await finalize(
         w,
         token,
-        { status: "judged", verdict: "error", reason_code: failure.code, model: progress.model, cost_micros: progress.cost },
+        { status: "judged", verdict: "error", reason_code: failure.code, model: progress.route?.model ?? progress.model, cost_micros: progress.cost },
         Date.now(),
       ).catch((err) => {
         logCaught("judge", err, { window: windowId, call: "finalize" });
@@ -306,6 +307,8 @@ interface JudgeProgress {
   cost: number;
   /** Whose key the call runs on. */
   billing?: "own_key" | "promptowl_credits";
+  /** The window's model route: set once there is a credential (po-1419). */
+  route?: ModelRoute;
   /** The answer was sent back once: did that help? */
   repair?: "fixed" | "not_fixed";
   startedAt: number;
@@ -318,7 +321,7 @@ interface JudgeProgress {
 const runFacts = (w: WindowRow, p: JudgeProgress) => ({
   binding: w.binding_id,
   nest: p.nestId,
-  model: p.model,
+  model: p.route?.model ?? p.model,
   input_tokens: p.usage.input + p.usage.cacheRead + p.usage.cacheWrite,
   output_tokens: p.usage.output,
   ms: Date.now() - p.startedAt,
@@ -494,8 +497,7 @@ const charsOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JS
  */
 async function runJudge(
   ctx: ToolContext,
-  model: string,
-  credential: any,
+  route: ModelRoute,
   system: string,
   user: string,
   folders: string[],
@@ -504,6 +506,7 @@ async function runJudge(
   maxTurns: number,
 ): Promise<RunResult> {
   let stop = "turn_limit";
+  const { credential, model } = route;
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: user }];
   const usage: Usage4 = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const tools = judgeTools();
@@ -524,6 +527,7 @@ async function runJudge(
       }
       const res = await createTurn({
         credential,
+        route,
         request: { model, system, messages, tools, max_tokens: Math.max(256, maxOutput - usage.output), temperature } as any,
         signal: ctx.signal,
       });
@@ -629,7 +633,8 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
     // An ending without a model answer still leaves a line to trace it by.
     if (f.verdict === "error" || f.verdict === "budget_exhausted" || f.verdict === "no_target_folder")
       console.warn(`[surfaces] judging window ${w.id} ended: verdict=${f.verdict} reason=${f.reason_code ?? "none"} binding=${w.binding_id}`);
-    const ended = await finalize(w, token, f, nowMs);
+    // po-1419: the model that answered, after a fallback.
+    const ended = await finalize(w, token, f.model && progress.route ? { ...f, model: progress.route.model } : f, nowMs);
     // Someone asked and no card is coming: tell them, privately.
     const told = ended && forced && binding ? forcedNote(f) : null;
     if (told) await noteRequester(binding!, w, told);
@@ -677,6 +682,11 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
   progress.model = model;
   progress.billing = credential.source === "own" ? "own_key" : "promptowl_credits";
   console.log(`[surfaces] judging window ${w.id} model=${model} ${credentialLabel(credential)}`);
+  // One route for the window (both attempts of a forced one): an own key
+  // that fails for billing, auth, rate limit or an outage is asked again on
+  // PromptOwl's gateway, and the run trace says so (po-1419).
+  const route = new ModelRoute(credential, model);
+  progress.route = route;
   progress.stage = "nest";
   const nv = await nestView(binding.nest_id, owner.userId, { folders, thesisNodeId });
   progress.stage = "setup";
@@ -763,12 +773,12 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
       let run: RunResult;
       progress.stage = "model";
       try {
-        run = await runJudge(ctx, model, credential, SYSTEM(nv.nestName, folders, { neverPropose, domainTags }), repair ? `${user}\n\n${repair}` : user, folders, maxOutput, tuning.temperature ?? 0, tuning.max_turns ?? MAX_TURNS);
+        run = await runJudge(ctx, route, SYSTEM(nv.nestName, folders, { neverPropose, domainTags }), repair ? `${user}\n\n${repair}` : user, folders, maxOutput, tuning.temperature ?? 0, tuning.max_turns ?? MAX_TURNS);
       } catch (err) {
         // Settle what was actually spent, never 0 (round 2, L1).
         const u = err instanceof JudgeRunError ? err.usage : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         addUsage(progress.usage, u);
-        const spent = costMicros(model, u.input, u.output, u.cacheRead, u.cacheWrite);
+        const spent = costMicros(route.model, u.input, u.output, u.cacheRead, u.cacheWrite);
         cost += spent;
         progress.cost = cost;
         await settle(binding.nest_id, estimate, spent, nowMs);
@@ -781,7 +791,7 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
         throw err;
       }
       addUsage(progress.usage, run.usage);
-      const actual = costMicros(model, run.usage.input, run.usage.output, run.usage.cacheRead, run.usage.cacheWrite);
+      const actual = costMicros(route.model, run.usage.input, run.usage.output, run.usage.cacheRead, run.usage.cacheWrite);
       cost += actual;
       progress.cost = cost;
       progress.stage = "setup";
@@ -819,6 +829,9 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
   }
   if (progress.repair) console.log(`[surfaces] judging window ${w.id} repair=${progress.repair}`);
   await recordRun(binding.nest_id, listener.node_id, progress, verdict, w.id, verdict ? null : failure);
+  // Answered, but the own key is still out of credit: the admins hear it the
+  // way they would have without the fallback (daily, counts only).
+  if (route.fallback?.fallback === "model_billing") await alertModelBilling(binding.nest_id, binding.id).catch((err) => logCaught("alert", err, { nest: binding.nest_id, binding: binding.id, call: "model_billing" }));
   progress.stage = "commit";
   if (!verdict) {
     await end({ status: "judged", verdict: "error_schema", reason_code: failure?.code ?? null, model, cost_micros: cost });
@@ -962,8 +975,10 @@ async function recordRun(
   // the trace keeps the error's class name, HTTP status and words with no chat text.
   const base = {
     kind: "surfaces_judge",
-    model: p.model,
-    ...(p.billing ? { billing: p.billing } : {}),
+    model: p.route?.model ?? p.model,
+    ...(p.billing ? { billing: p.route?.billing() ?? p.billing } : {}),
+    // po-1419: "answered via PromptOwl gateway (fallback: model_billing)".
+    ...(p.route?.trace() ?? {}),
     ...(p.repair ? { repair: p.repair } : {}),
     prompt_version: PROMPT_VERSION,
     est_cost_usd: Math.round(p.cost) / 1_000_000,

@@ -233,13 +233,14 @@ describe("AC-ARG-04: people added to the nest read all of it, as before", () => 
     expect(Object.keys(two.data.activity[0])).toEqual(expect.arrayContaining(["actor", "at", "nodeId", "type"]));
   });
 
-  it("AC-ARG-04 a steward of one document is a person added to the nest: they read its drafts' trail like any viewer", async () => {
-    // A steward row confers nest-level read (see resolveNestAccess), so this
-    // caller opens every document that isn't a pending chat draft.
-    expect((await get(`/nests/${teamNest}/nodes/${DRAFT}`, scoped)).status).toBe(200);
-    expect(nodesIn((await nestActivity(teamNest, scoped)).data)).toEqual(expect.arrayContaining([DRAFT, "nodes/scoped-doc"]));
-    expect((await nodeComments(teamNest, DRAFT, scoped)).data.comments.map((c: any) => c.body)).toEqual([DRAFT_NOTE]);
-    expect(JSON.stringify((await nodeActivity(teamNest, DRAFT, scoped)).data)).toContain(DRAFT_NOTE);
+  it("AC-ARG-04 a steward of one document reads that document's trail and nothing else (po-1569)", async () => {
+    // A document steward reaches the nest like a share grantee: its own
+    // document only, never the nest-wide feed or another document's drafts.
+    expect((await nodeComments(teamNest, "nodes/scoped-doc", scoped)).status).toBe(200);
+    expect(nodesIn((await nodeActivity(teamNest, "nodes/scoped-doc", scoped)).data)).toEqual(["nodes/scoped-doc"]);
+    expect((await nestActivity(teamNest, scoped)).status).toBe(404);
+    expect((await get(`/nests/${teamNest}/nodes/${DRAFT}`, scoped)).status).toBe(404);
+    expect((await nodeComments(teamNest, DRAFT, scoped)).status).toBe(404);
   });
 });
 

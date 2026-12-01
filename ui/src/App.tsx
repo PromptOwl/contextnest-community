@@ -29,6 +29,8 @@ import { RequestAccessHost } from "./components/RequestAccessDialog";
 import { BillingConfirmHost } from "./components/BillingConfirmDialog";
 import { HootiePanel, type HootieScope } from "./components/HootiePanel";
 import { ChatLauncher } from "./components/chat/ChatLauncher";
+import { HeaderChat } from "./components/chat/HeaderChat";
+import { setSidePanel } from "./lib/side-panel";
 import { useQueryClient } from "@tanstack/react-query";
 import { reads } from "./lib/queries";
 import { ANON_USER_ID } from "./lib/constants";
@@ -40,7 +42,7 @@ import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabFromParam } from "./lib/nest-tabs";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
-import { nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
+import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
 import { historyWrite, needsViewStamp, nextChannelLocation } from "./lib/view-history";
 import { channelNameOfDoc } from "./lib/channel-docs";
 import { channelForDocument } from "./lib/queries";
@@ -56,6 +58,7 @@ import {
 import hootieIcon from "./assets/hootie.svg";
 import { ReaderBrandFooter } from "./components/ReaderBrandFooter";
 import { brandingToCssVars, isBranded, type NestBranding } from "./lib/branding";
+import { ACCOUNT_TRIGGER_SIDEBAR, AccountTriggerBody, ROW, ROW_ICON, ROW_IDLE } from "./components/rail/RailParts";
 import { Shield, Info, ChevronDown, LogOut, BookOpen, Activity, Search, FileText, Keyboard, PanelLeft, ChevronRight, UserRound, Settings } from "lucide-react";
 const AgentDocsPage = lazyNamed(() => import("./components/AgentDocsPage"), "AgentDocsPage");
 const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage"), "ActivityTracePage");
@@ -709,6 +712,7 @@ export default function App() {
   useEffect(() => {
     if (loading || !authenticated) return;
     const back = takeNestReturn() ?? nextFromSearch(window.location.search);
+    if (back && isLinkPage(back)) return window.location.assign(back);
     if (!back || nestIdFromLocation()) return;
     window.history.replaceState(null, "", back);
     setDeepLinkProbe({ status: "loading" });
@@ -1607,10 +1611,10 @@ export default function App() {
                           type="button"
                           onClick={() => setView({ page: "docs" })}
                           title="API, MCP & CLI docs for agents"
-                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground/80 hover:bg-muted hover:text-foreground"
+                          className={`${ROW} ${ROW_IDLE}`}
                           data-testid="document-sidebar-docs"
                         >
-                          <BookOpen className="h-4 w-4 shrink-0" />
+                          <BookOpen className={ROW_ICON} />
                           Docs
                         </button>
                       )}
@@ -1793,6 +1797,13 @@ export default function App() {
             />
           )}
 
+          {adminStatus?.me && !readerMode && view.page !== "docs" && (
+            <HeaderChat
+              nestId={"nestId" in view ? view.nestId : null}
+              onChatPage={view.page === "channels" || (view.page === "dashboard" && view.tab === "chat")}
+              onOpenPage={() => setView({ page: "dashboard", tab: "chat" })}
+            />
+          )}
           {withSidebar && adminStatus?.me && !readerMode && (
             <div className="hidden md:block">
               <TopBarTools
@@ -2212,14 +2223,28 @@ export default function App() {
               onReviewed={doc.returnTo ? () => setView(doc.returnTo!) : undefined}
               onOpenReviewPane={() => appNav.openReviewPane(doc.nestId, doc.nestName, doc.nodeId)}
               onOpenNestSettings={() => openNest({ openSettings: true })}
-              onSaved={(_id, info) => {
-                // New doc → the nest; a published draft → where it was opened
+              onSaved={(savedId, info) => {
+                // New doc → itself; a published draft → where it was opened
                 // from (Board, review queue); otherwise stay (see saveDestination).
                 const dest = saveDestination(doc.nodeId, {
                   publishedDraft: info?.publishedDraft,
                   hasReturnTo: !!doc.returnTo,
+                  savedId,
                 });
-                if (dest === "nest") openNest();
+                if (dest === "document") {
+                  // In place of the empty form, so Back never returns to it.
+                  replaceNextRef.current = true;
+                  setView({
+                    page: "document",
+                    nestId: doc.nestId,
+                    nestName: doc.nestName,
+                    nodeId: savedId,
+                    isOwner: doc.isOwner,
+                    isAnonOwned: doc.isAnonOwned,
+                    breadcrumb: doc.breadcrumb,
+                    returnTo: doc.returnTo,
+                  });
+                } else if (dest === "nest") openNest();
                 else if (dest === "return") setView(doc.returnTo!);
               }}
               onNavigateDocument={(linkNestId, linkNodeId, currentTitle) => {
@@ -2366,6 +2391,7 @@ export default function App() {
       {(authenticated || authMode === "open") && (
         <HootiePanel
           page={hootieScope}
+          onOpenChat={agentStreamEnabled ? () => setSidePanel("chat", "open") : undefined}
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
           onOpenSettings={
             isAdmin ? () => setView({ page: "dashboard", tab: "settings" }) : undefined
@@ -2378,7 +2404,7 @@ export default function App() {
         <ChatLauncher
           nestId={"nestId" in view ? view.nestId : null}
           nestName={"nestId" in view ? view.nestName : null}
-          onChatPage={view.page === "channels"}
+          onChatPage={view.page === "channels" || (view.page === "dashboard" && view.tab === "chat")}
           onOpenFull={(t, channel, thread) => {
             const here = "nestId" in view && view.nestId === t.nestId ? view : null;
             // Off a nest: the nav's own route, which reads ownership first.
@@ -2451,22 +2477,10 @@ function UserMenu({
         <Button
           variant="ghost"
           size="sm"
-          className={inSidebar ? "group h-10 w-full justify-start gap-2 px-2" : "group h-9 gap-2 px-2"}
+          className={inSidebar ? ACCOUNT_TRIGGER_SIDEBAR : "group h-9 gap-2 px-2"}
           data-testid="user-menu-trigger"
         >
-          <Avatar className="h-[1.8rem] w-[1.8rem] rounded-sm shrink-0">
-            <AvatarFallback className="rounded-sm">{initial}</AvatarFallback>
-          </Avatar>
-          <span
-            className={
-              inSidebar
-                ? "min-w-0 flex-1 truncate text-left text-sm font-medium"
-                : "hidden sm:inline max-w-[140px] truncate text-sm font-medium"
-            }
-          >
-            {displayName}
-          </span>
-          <ChevronDown className={`h-3.5 w-3.5 text-muted-foreground ${inSidebar ? "rotate-180" : ""}`} />
+          <AccountTriggerBody displayName={displayName} inSidebar={inSidebar} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

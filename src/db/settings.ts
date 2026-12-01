@@ -81,6 +81,26 @@ export async function persistSetting(
   );
 }
 
+export class SettingPersistError extends Error {
+  constructor(readonly setting: string, cause: unknown) {
+    super(`Could not persist ${setting}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+/** Persist each setting, then make it live, so a failed write never leaves an unsaved live value.
+ *  Throws SettingPersistError on the first failure; earlier settings stay saved. */
+export async function applySettings(pending: Array<{ name: string; value: string | null }>): Promise<void> {
+  for (const { name, value } of pending) {
+    try {
+      await persistSetting(name, value);
+    } catch (e) {
+      throw new SettingPersistError(name, e);
+    }
+    if (value === null) delete process.env[name];
+    else process.env[name] = value;
+  }
+}
+
 /**
  * Boot step: overlay durable settings onto process.env so the config getters
  * (which read process.env) see them. MUST run after initDb() and BEFORE
