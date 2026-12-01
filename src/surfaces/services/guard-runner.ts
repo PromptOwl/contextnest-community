@@ -31,6 +31,8 @@ export const GUARD_TICK_MS = 30_000;
 /** Test-only hook point (inert in production). */
 export const guardRunnerTestHooks: { beforeFingerprint?: (nestId: string) => unknown } = {};
 export const GUARD_PERIODIC_MS = 24 * 60 * 60_000;
+/** Periodic-only re-checks per round: 10 per 30 s = 20 conversations.info a minute, under Slack's 50. */
+export const PERIODIC_PER_ROUND = 10;
 
 export async function handleSurfaceSignal(installId: string, signal: SurfaceSignal): Promise<void> {
   switch (signal.kind) {
@@ -78,6 +80,7 @@ export async function runGuardSweep(now: number = Date.now()): Promise<string[]>
   const live = (await db.all("SELECT * FROM surface_bindings WHERE status IN ('active', 'paused_guard')")) as BindingRow[];
   const fingerprints = new Map<string, string | null>();
   const due: string[] = [];
+  const periodic: BindingRow[] = [];
   for (const b of live) {
     const key = `${b.nest_id}\u0000${b.listener_agent_node_id ?? ""}\u0000${b.id}`;
     if (!fingerprints.has(key)) {
@@ -97,12 +100,20 @@ export async function runGuardSweep(now: number = Date.now()): Promise<string[]>
     }
     const changed = b.readers_fingerprint !== fingerprints.get(key);
     const stale = !b.guard_checked_at || now - Date.parse(b.guard_checked_at) >= GUARD_PERIODIC_MS;
-    if (b.guard_dirty || changed || stale) due.push(b.id);
+    if (b.guard_dirty || changed) due.push(b.id);
+    else if (stale) periodic.push(b);
   }
+  // Periodic-only re-checks (nothing changed) are spread out, oldest first, so many channels
+  // checked together don't burst past Slack's per-minute limits. Real changes are never capped.
+  periodic.sort((a, b) => (a.guard_checked_at ?? "").localeCompare(b.guard_checked_at ?? ""));
+  const picked = periodic.slice(0, PERIODIC_PER_ROUND);
+  due.push(...picked.map((b) => b.id));
+  // A rate-limited periodic re-check may keep the last verdict only while that verdict is under 48 h old.
+  const deferrable = new Set(picked.filter((b) => b.guard_checked_at && now - Date.parse(b.guard_checked_at) < 2 * GUARD_PERIODIC_MS).map((b) => b.id));
   const done: string[] = [];
   for (const id of due) {
     try {
-      await recheckBinding(id);
+      await recheckBinding(id, { periodic: deferrable.has(id) });
       done.push(id);
     } catch (err) {
       // recheckBinding fails closed itself; this covers a throw before it got

@@ -101,6 +101,8 @@ const slack = {
   users: new Map<string, SlackUser>(),
   usersFail: new Set<string>(),
   usersGate: null as null | Promise<void>,
+  /** users.list page size; 0 = users.list answers unknown_method. */
+  listPage: 0,
   convs: new Map<string, { info: Record<string, unknown>; members: string[] }>(),
   history: new Map<string, Array<{ ts: string; user: string; text: string; thread_ts?: string }>>(),
   rateLimit: new Map<string, number>(),
@@ -161,6 +163,14 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
       if (slack.usersFail.has(params.user)) return json({ ok: false, error: "fatal_error" }, 500);
       const user = slack.users.get(params.user);
       return json(user ? { ok: true, user: slackUser(user) } : { ok: false, error: "user_not_found" });
+    }
+    case "users.list": {
+      // Off unless a test turns it on, so the guard round's profile fill changes nothing elsewhere.
+      if (!slack.listPage) return json({ ok: false, error: "unknown_method" });
+      const all = [...slack.users.values()];
+      const start = Number(params.cursor || 0);
+      const next = start + slack.listPage < all.length ? String(start + slack.listPage) : "";
+      return json({ ok: true, members: all.slice(start, start + slack.listPage).map(slackUser), response_metadata: { next_cursor: next } });
     }
     case "conversations.info": {
       const c = slack.convs.get(params.channel);
@@ -809,6 +819,142 @@ describe("binding and listener", () => {
     expect(await dirty(bindingC1)).toBe(1);
     expect(await dirty(c2)).toBe(0);
     await S.runner.runGuardSweep(Date.now());
+  });
+
+  // po-1596: users.list fills the profile cache in bulk, so a cold member read costs no users.info calls.
+  const listCalls = () => slack.calls.filter((c) => c.method === "users.list").length;
+
+  it("po-1596: warmProfiles fills the cache page by page; the next member read makes no users.info call", async () => {
+    slack.listPage = 3;
+    try {
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ?", [installId]);
+      const before = listCalls();
+      const written = await S.identity.warmProfiles(installId);
+      expect(written).toBe(slack.users.size);
+      expect(listCalls() - before).toBe(Math.ceil(slack.users.size / 3));
+      expect(Number((await one("SELECT COUNT(*) AS n FROM surface_users_cache WHERE install_id = ?", [installId])).n)).toBe(slack.users.size);
+      // Guest status comes through users.list too.
+      expect(Number((await one("SELECT is_restricted FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_GUEST'", [installId])).is_restricted)).toBe(1);
+      setChannel("C_WARM", ["U_ALICE", "U_BOB", "U_DAN", "U_GUEST"]);
+      const calls = usersInfoCalls();
+      expect((await readMembers("C_WARM")).known).toBe(true);
+      expect(usersInfoCalls()).toBe(calls);
+    } finally {
+      slack.listPage = 0;
+    }
+  });
+
+  it("po-1596: a 429 from users.list waits for Retry-After and finishes the fill", async () => {
+    slack.listPage = 3;
+    slack.rateLimit.set("users.list", 1); // the next users.list answers 429, retry after 1 s
+    try {
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ?", [installId]);
+      expect(await S.identity.warmProfiles(installId)).toBe(slack.users.size);
+    } finally {
+      slack.listPage = 0;
+      slack.rateLimit.delete("users.list");
+    }
+  });
+
+  it("po-1596: the guard round starts a fill once per 12 hours per install", async () => {
+    slack.listPage = 50;
+    try {
+      const later = Date.now() + S.identity.PROFILE_WARM_EVERY_MS + 60_000;
+      const before = listCalls();
+      await S.identity.warmDueProfiles(later);
+      await S.work.waitForSurfacesWork();
+      const first = listCalls() - before;
+      expect(first).toBeGreaterThan(0);
+      await S.identity.warmDueProfiles(later + 60_000); // the next round: not due yet
+      await S.work.waitForSurfacesWork();
+      expect(listCalls() - before).toBe(first);
+    } finally {
+      slack.listPage = 0;
+    }
+  });
+
+  // po-1596: periodic-only re-checks are spread out, and a Slack rate limit on one does not pause the channel.
+  const spreadIds: string[] = [];
+  const checkedAt = async (id: string) => (await one("SELECT guard_checked_at FROM surface_bindings WHERE id = ?", [id])).guard_checked_at as string;
+  const backdate = (ids: string[]) =>
+    Promise.all(ids.map((id) => db().run("UPDATE surface_bindings SET guard_checked_at = ? WHERE id = ?", [new Date(Date.now() - 25 * 60 * 60_000).toISOString(), id])));
+
+  it("po-1596: periodic re-checks are capped per round, oldest first; the rest follow next round", async () => {
+    const n3 = (await jsonRequest(app, "POST", "/nests", { name: "Spread nest" }, alice.apiKey)).data.nest.id;
+    const count = S.runner.PERIODIC_PER_ROUND + 2;
+    for (let i = 0; i < count; i++) {
+      setChannel(`C_SP${i}`, ["U_ALICE", "UBOT"]);
+      const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: `C_SP${i}`, nest_id: n3 }, alice.apiKey);
+      expect(r.status).toBe(201);
+      spreadIds.push(r.data.binding.id);
+    }
+    await S.runner.runGuardSweep(Date.now()); // settle: nothing dirty
+    await backdate(spreadIds);
+    const first = (await S.runner.runGuardSweep(Date.now())).filter((id) => spreadIds.includes(id));
+    expect(first.length).toBe(S.runner.PERIODIC_PER_ROUND);
+    const second = (await S.runner.runGuardSweep(Date.now())).filter((id) => spreadIds.includes(id));
+    expect(second.length).toBe(2);
+    expect(new Set([...first, ...second]).size).toBe(count);
+    for (const id of spreadIds) expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+  });
+
+  it("po-1596: a rate-limited periodic re-check keeps the binding active and stays due for the next round", async () => {
+    const id = spreadIds[0];
+    await S.runner.runGuardSweep(Date.now()); // settle: nothing else due, so the one 429 lands on this binding
+    await backdate([id]);
+    const old = await checkedAt(id);
+    slack.rateLimit.set("conversations.info", 30); // the next conversations.info answers 429
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status, capture_ok FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+    expect(await checkedAt(id)).toBe(old);
+    await S.runner.runGuardSweep(Date.now()); // Slack answers again: checked now
+    expect(await checkedAt(id)).not.toBe(old);
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+  });
+
+  it("po-1596: after 48 h without a check, a rate-limited periodic re-check fails closed", async () => {
+    const id = spreadIds[2];
+    await S.runner.runGuardSweep(Date.now()); // settle
+    await db().run("UPDATE surface_bindings SET guard_checked_at = ? WHERE id = ?", [new Date(Date.now() - 49 * 60 * 60_000).toISOString(), id]);
+    slack.rateLimit.set("conversations.info", 30);
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+  });
+
+  it("po-1596: a failed profile fill is retried after 5 minutes, not 12 hours", async () => {
+    slack.listPage = 0; // users.list fails
+    const before = listCalls();
+    await S.identity.warmDueProfiles(Date.now() + 2 * S.identity.PROFILE_WARM_EVERY_MS + 120_000); // due: starts and fails
+    await S.work.waitForSurfacesWork();
+    const failed = listCalls();
+    expect(failed).toBeGreaterThan(before);
+    await S.identity.warmDueProfiles(Date.now() + 60_000); // 1 min later: not yet
+    await S.work.waitForSurfacesWork();
+    expect(listCalls()).toBe(failed);
+    await S.identity.warmDueProfiles(Date.now() + S.identity.WARM_RETRY_MS + 1_000); // past 5 min: tried again
+    await S.work.waitForSurfacesWork();
+    expect(listCalls()).toBeGreaterThan(failed);
+  });
+
+  it("po-1596: a rate-limited re-check after a real change still fails closed", async () => {
+    const id = spreadIds[1];
+    await S.runner.runGuardSweep(Date.now()); // settle
+    await send({ type: "member_joined_channel", channel: "C_SP1", user: "U_ALICE", channel_type: "G" });
+    slack.rateLimit.set("conversations.info", 30);
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
   });
 
   // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.

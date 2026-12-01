@@ -21,6 +21,7 @@ import type {
   SurfaceUserProfile,
   VerifyResult,
 } from "../../contract.js";
+import { SurfaceRateLimited } from "../../contract.js";
 import { getSecret } from "../../services/secret-store.js";
 import { getInstall } from "../../services/install-store.js";
 import { getProfile } from "../../services/identity-service.js";
@@ -271,12 +272,19 @@ export function createSlackConnector(): SurfaceConnector {
         };
       } catch (err) {
         logCaught("guard", err, { install: install.id, call: "members" }, "warn"); // unknown members: fails closed
-        return { known: false, reason: "error" };
+        return { known: false, reason: err instanceof SurfaceRateLimited ? "ratelimited" : "error" };
       }
     },
 
     userProfile(install: SurfaceInstallRef, surfaceUserId: string) {
       return userInfo(install.id, surfaceUserId);
+    },
+
+    /** users.list: up to 200 profiles per call (Tier 2). Throws SurfaceRateLimited on 429. */
+    async listProfiles(install: SurfaceInstallRef, cursor: string) {
+      const r = await slackCall("users.list", { limit: 200, ...(cursor ? { cursor } : {}) }, { token: await token(install.id) });
+      const users = Array.isArray(r.members) ? (r.members as Record<string, any>[]) : [];
+      return { profiles: users.filter((u) => u?.id).map(profileOf), next: String(r.response_metadata?.next_cursor ?? "") };
     },
 
     async postProposal(binding: BindingRef, view: ProposalView): Promise<CardRef> {
