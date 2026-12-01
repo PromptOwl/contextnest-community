@@ -14,7 +14,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setupTestEnv } from "./helpers";
 
-const TOUCHED = ["TEAM_CHAT_ENABLED", "EXPERIMENTAL_AGENT_STREAM"];
+const TOUCHED = ["TEAM_CHAT_ENABLED", "EXPERIMENTAL_AGENT_STREAM", "LOGO_URL"];
 
 let env: ReturnType<typeof setupTestEnv>;
 
@@ -80,7 +80,6 @@ describe("team chat default for new installations", () => {
     const { seeded, chatOn } = await boot();
     expect(seeded).toBe(false);
     expect(chatOn).toBe(false);
-    delete process.env.LOGO_URL;
   });
 
   it("EX-4: on a seeded install, a superadmin turning chat off survives a restart", async () => {
@@ -98,6 +97,13 @@ describe("team chat default for new installations", () => {
   it("EX-5: a deploy env that says false wins on a new install", async () => {
     process.env.TEAM_CHAT_ENABLED = "false";
     const { chatOn } = await boot();
+    expect(chatOn).toBe(false);
+  });
+
+  it("EX-5b: a deploy env that sets only the alias to false also wins", async () => {
+    process.env.EXPERIMENTAL_AGENT_STREAM = "false";
+    const { seeded, chatOn } = await boot();
+    expect(seeded).toBe(false);
     expect(chatOn).toBe(false);
   });
 

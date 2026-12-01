@@ -64,11 +64,6 @@ async function main() {
   // when configured) and run migrations before anything touches the DB.
   const db = await initDb();
 
-  // Overlay durable, DB-backed server settings (admin Settings + the installed
-  // license key) onto process.env before anything reads config. This is what
-  // makes those values survive a Cloud Run rebuild and stay consistent across
-  // instances (see db/settings.ts). MUST run before validateLicense() below,
-  // since PROMPTOWL_KEY may be one of the persisted settings.
   // A new installation (empty database) starts with the defaults in
   // NEW_INSTALL_DEFAULTS — team chat on. Existing servers are untouched.
   try {
@@ -76,6 +71,12 @@ async function main() {
   } catch (err) {
     console.error("[settings] failed to seed new-install defaults:", err);
   }
+
+  // Overlay durable, DB-backed server settings (admin Settings + the installed
+  // license key) onto process.env before anything reads config. This is what
+  // makes those values survive a Cloud Run rebuild and stay consistent across
+  // instances (see db/settings.ts). MUST run before validateLicense() below,
+  // since PROMPTOWL_KEY may be one of the persisted settings.
   try {
     const loaded = await loadServerSettings();
     if (loaded > 0) {
