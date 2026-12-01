@@ -758,9 +758,9 @@ function MaturityBoardInner({
     // The New task dialog's folder picker needs them on any board.
     enabled: effectiveConfig.dimension === "folder" || addingIn !== null,
   });
-  const allFolders = useMemo(() => (census.data?.census.folders ?? []).map((f) => f.path), [census.data]);
+  const allFolders = useMemo(() => (census.data?.census?.folders ?? []).map((f) => f.path), [census.data]);
   const emptyFolders = useMemo(
-    () => (census.data?.census.folders ?? []).filter((f) => !f.total).map((f) => f.path),
+    () => (census.data?.census?.folders ?? []).filter((f) => !f.total).map((f) => f.path),
     [census.data],
   );
   const { columns, byColumn } = useMemo(

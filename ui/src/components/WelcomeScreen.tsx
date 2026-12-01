@@ -293,6 +293,23 @@ function SlackCard({ state }: { state: OnboardingState }) {
             <a href={state.connectors.slack.admin_settings_path}>Open Server settings</a>
           </Button>
         )}
+        {s.action === "blocked" && !!s.contacts?.length && (
+          <p className="text-sm text-muted-foreground" data-testid="slack-admin-contacts">
+            Ask a server admin:{" "}
+            {s.contacts.map((c, i) => (
+              <span key={c.email ?? c.name ?? i}>
+                {i > 0 && ", "}
+                {c.email ? (
+                  <a className="underline" href={`mailto:${c.email}`}>
+                    {c.name ? `${c.name} (${c.email})` : c.email}
+                  </a>
+                ) : (
+                  c.name
+                )}
+              </span>
+            ))}
+          </p>
+        )}
         {(s.action === "connect" || s.action === "connected") && <p className="text-xs text-muted-foreground">{state.connectors.slack.disclosure}</p>}
       </CardContent>
     </Card>

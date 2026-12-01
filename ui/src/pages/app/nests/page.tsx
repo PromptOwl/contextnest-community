@@ -11,7 +11,7 @@ import { useAppNav } from "../../../lib/app-nav";
 import { nestChat } from "../../../lib/chat-harness";
 import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
-  FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Bookmark, Building2, UserCheck,
+  FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
   MessagesSquare,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
@@ -37,6 +37,7 @@ import {
 import { canRequestNestRemoval } from "../../../lib/nest-caps";
 import { filterAndSortArchivedNests } from "../../../lib/archived-nests";
 import { pendingInviteNestIds } from "../../../lib/pending-invites";
+import { NestPinButton } from "../../../components/NestPinButton";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from "@/components/ui/card";
@@ -279,8 +280,6 @@ export default function NestsPage() {
   const [harness, setHarness] = useState<HarnessKind>("local");
   const [connectFor, setConnectFor] = useState<{ id: string; name: string; anon: boolean } | null>(null);
   const recipesQuery = useRecipes();
-  // Nest ids with a pin write in flight — one click at a time per card.
-  const [pinBusy, setPinBusy] = useState<Set<string>>(new Set());
   // Pending target sits in state so the modal can render the nest name in
   // the confirmation copy without prop-drilling through a separate child.
   const [deleteTarget, setDeleteTarget] = useState<
@@ -418,46 +417,6 @@ export default function NestsPage() {
     const n = created;
     resetCreate();
     if (n) onSelectNest(n.id, n.name, true, n.anon);
-  };
-
-  /**
-   * Pin or unpin, optimistically. A pin is a one-click reordering of the grid
-   * the user is looking at, so waiting a round trip to see the card move reads
-   * as a dropped click. The cached row is patched first and the write's own
-   * invalidation reconciles it; on failure the patch is rolled back and the
-   * error surfaces, since a silently-unpinned nest is worse than a toast.
-   */
-  const togglePin = async (nestId: string, pinned: boolean) => {
-    // Ignore a second click while the first is in flight. Both would read the
-    // same `pinned` off the current render and send the SAME request rather
-    // than a pin/unpin pair — the server is idempotent about that now, but
-    // firing it at all is just a wasted round trip.
-    if (pinBusy.has(nestId)) return;
-    setPinBusy((prev) => new Set(prev).add(nestId));
-    const patch = (value: boolean) =>
-      qc.setQueryData(reads.nestList().queryKey, (prev: any) =>
-        prev
-          ? {
-            ...prev,
-            nests: prev.nests.map((n: any) =>
-              n.id === nestId ? { ...n, pinned: value } : n,
-            ),
-          }
-          : prev,
-      );
-    patch(pinned);
-    try {
-      await api.setNestPinned(nestId, pinned);
-    } catch (err: any) {
-      patch(!pinned);
-      toast.error(err?.message ?? `Failed to ${pinned ? "pin" : "unpin"} this nest`);
-    } finally {
-      setPinBusy((prev) => {
-        const next = new Set(prev);
-        next.delete(nestId);
-        return next;
-      });
-    }
   };
 
   const runBulk = async (kind: "archive" | "delete") => {
@@ -773,6 +732,7 @@ export default function NestsPage() {
                 <option value="shared">Shared with me</option>
                 <option value="org">Organization</option>
                 <option value="public">Public</option>
+                <option value="pinned">Pinned</option>
                 {/* Sync scopes are only meaningful while a folder is actually
                     waiting to sync — otherwise "Synced only" just restates
                     "All nests". Kept mounted when selected so the Select never
@@ -1326,35 +1286,7 @@ export default function NestsPage() {
                             angle and read as clutter beside the upright pencil
                             and bin. Not a star either — that already means
                             "prime document" elsewhere in the app. */}
-                        <button
-                          type="button"
-                          aria-label={
-                            nest.pinned
-                              ? `Unpin nest ${nest.name}`
-                              : `Pin nest ${nest.name}`
-                          }
-                          aria-pressed={!!nest.pinned}
-                          title={
-                            nest.pinned
-                              ? "Unpin — stop keeping this nest at the top"
-                              : "Pin — keep this nest at the top for you"
-                          }
-                          disabled={pinBusy.has(nest.id)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void togglePin(nest.id, !nest.pinned);
-                          }}
-                          className={`p-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 ${
-                            nest.pinned
-                              ? "text-amber-500 hover:text-amber-600 hover:bg-amber-50"
-                              : "text-muted-foreground hover:text-foreground hover:bg-secondary"
-                          }`}
-                          data-testid="pin-nest"
-                        >
-                          <Bookmark
-                            className={`h-3.5 w-3.5 ${nest.pinned ? "fill-current" : ""}`}
-                          />
-                        </button>
+                        <NestPinButton nestId={nest.id} nest={nest} variant="card" />
                       </div>
 
                       {/* Reserve room for up to four controls — a long nest name
@@ -1412,10 +1344,10 @@ export default function NestsPage() {
                               )}
                               <span className="truncate">
                                 {nest.visibility === "public" ? "Public" : "Org-visible"}
-                                {nest.owner_email ? (
+                                {nest.owner_name ? (
                                   <>
                                     {" · "}
-                                    <span className="font-medium">{nest.owner_email}</span>
+                                    <span className="font-medium">{nest.owner_name}</span>
                                   </>
                                 ) : null}
                               </span>
@@ -1425,18 +1357,21 @@ export default function NestsPage() {
                             <p
                               className="flex items-center gap-1 mt-1 text-xs text-blue-700 truncate"
                               title={
-                                nest.owner_email
-                                  ? `Shared by ${nest.owner_email}`
+                                nest.owner_name
+                                  ? `Shared by ${nest.owner_name}`
                                   : "Shared with you"
                               }
                               data-testid="nest-relation-shared"
                             >
                               <Users className="h-3 w-3 shrink-0" />
                               <span className="truncate">
-                                Shared by{" "}
-                                <span className="font-medium">
-                                  {nest.owner_email || "unknown user"}
-                                </span>
+                                {nest.owner_name ? (
+                                  <>
+                                    Shared by <span className="font-medium">{nest.owner_name}</span>
+                                  </>
+                                ) : (
+                                  "Shared with you"
+                                )}
                               </span>
                             </p>
                           )}
@@ -1452,7 +1387,7 @@ export default function NestsPage() {
                               <span className="truncate">
                                 Imported by{" "}
                                 <span className="font-medium">
-                                  {nest.is_owner ? "you" : nest.owner_email || "unknown user"}
+                                  {nest.is_owner ? "you" : nest.owner_name || "another member"}
                                 </span>{" "}
                                 · {formatServerDate(nest.created_at, SHORT_DATE_TIME)}
                               </span>
