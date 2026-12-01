@@ -145,8 +145,15 @@ async function upsertProfile(installId: string, p: SurfaceUserProfile): Promise<
   }
 }
 
-/** Cached profile (≤ 24h), else fetched through the connector and cached. */
-export async function getProfile(installId: string, surfaceUserId: string, opts: { refresh?: boolean } = {}): Promise<SurfaceUserProfile | null> {
+/**
+ * Cached profile (≤ 24h), else fetched through the connector and cached.
+ * `noStale`: a failed fetch gives null, never the expired row (the guard's member read).
+ */
+export async function getProfile(
+  installId: string,
+  surfaceUserId: string,
+  opts: { refresh?: boolean; noStale?: boolean } = {},
+): Promise<SurfaceUserProfile | null> {
   const row = (await getDb().get("SELECT * FROM surface_users_cache WHERE install_id = ? AND surface_user_id = ?", [
     installId,
     surfaceUserId,
@@ -154,7 +161,7 @@ export async function getProfile(installId: string, surfaceUserId: string, opts:
   if (row && !opts.refresh && Date.now() - Date.parse(row.fetched_at) < USER_CACHE_TTL_MS) return rowToProfile(row);
   // A forced refresh is strict: if the surface can't answer now, there is no
   // profile — never a stale cached one (re-review M6).
-  const fallback = opts.refresh ? null : row ? rowToProfile(row) : null;
+  const fallback = opts.refresh || opts.noStale ? null : row ? rowToProfile(row) : null;
   const install = await getInstall(installId);
   const connector = install ? getConnector(install.surface) : null;
   if (!install || !connector) return fallback;

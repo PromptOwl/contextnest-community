@@ -564,6 +564,45 @@ export async function createBinding(input: BindInput) {
   return { binding: await bindingView(row), guard: ev.guard, disclosure: SERVER_ADMIN_DISCLOSURE };
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Tell the channel why Nest changed, so members (not only admins in the control room) see it.
+ * Counts only, never names: who reads the nest is not the channel's business. Best effort, capped at 5 s.
+ */
+async function tellChannel(row: BindingRow, kind: "paused" | "redacted"): Promise<void> {
+  if (row.conversation_kind === "dm") return;
+  let d: { readers_absent?: number; members_not_readers?: number } = {};
+  try {
+    d = JSON.parse(row.guard_detail || "{}");
+  } catch {}
+  const absent = Number(d.readers_absent ?? 0);
+  const outside = Number(d.members_not_readers ?? 0);
+  let text: string;
+  if (kind === "paused") {
+    text = !row.members_known
+      ? "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes."
+      : absent
+        ? `Nest paused saving notes from this channel. ${plural(absent, "person who can read the nest is", "people who can read the nest are")} not in this channel. A nest admin can add them here or remove them from the nest, then resume Nest in the control room.`
+        : "Nest paused saving notes from this channel because who can read the nest changed. A nest admin can review it and resume Nest in the control room.";
+  } else {
+    if (!outside) return;
+    text = `${plural(outside, "member of this channel can't", "members of this channel can't")} read the nest, so Nest cards here now hide nest text. A nest admin can give them access to the nest.`;
+  }
+  const install = await getInstall(row.install_id);
+  const connector = install ? getConnector(install.surface) : null;
+  if (!connector?.postNotice) return;
+  const { bindingRef } = await import("./card-service.js");
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([connector.postNotice(bindingRef(row), text), new Promise((_, rej) => (t = setTimeout(() => rej(new Error("timeout")), 5_000)))]);
+  } catch (err) {
+    logCaught("guard", err, { binding: row.id, call: `notice_${kind}` }, "warn");
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function pause(row: BindingRow, to: BindingStatus, reason: PauseReason, extra: Record<string, unknown> = {}): Promise<void> {
   // po-1437: pauses nobody chose still go on the binding's history, as Nest.
   if (reason === "guard") {
@@ -722,6 +761,9 @@ export async function recheckBinding(id: string): Promise<BindingRow> {
     await runSurfaceOkLostHooks({ id: row.id, install_id: row.install_id, nest_id: row.nest_id, conversation_id: row.conversation_id });
   }
   if (next.paused) await pause(updated, next.status, "guard");
+  // One channel message per change: the pause, else cards now hiding nest text.
+  if (next.paused) await tellChannel(updated, "paused");
+  else if (next.status === "active" && row.surface_ok && !ev.guard.surface_ok) await tellChannel(updated, "redacted");
   return updated;
 }
 

@@ -23,6 +23,8 @@ import type {
 } from "../../contract.js";
 import { getSecret } from "../../services/secret-store.js";
 import { getInstall } from "../../services/install-store.js";
+import { getProfile } from "../../services/identity-service.js";
+import { mapBatched } from "../../../shared/batch.js";
 import { slackCall } from "./api.js";
 import { verifySlackSignature } from "./verify.js";
 import { renderCard, renderCardText } from "./card.js";
@@ -45,6 +47,8 @@ import { REMEMBER_RE, SKIP_ME_RE } from "../../core/gate.js";
 import { logCaught } from "../../log.js";
 
 const MAX_MEMBER_PAGES = 50;
+/** users.info calls in flight per member read. Slack Tier 4 allows ~100/min, so a burst of 8 stays well under. */
+const PROFILE_CONCURRENCY = 8;
 
 /** The message token() throws when the install has no usable bot token. */
 export const NO_BOT_TOKEN = "no bot token";
@@ -236,9 +240,11 @@ export function createSlackConnector(): SurfaceConnector {
           if (!cursor) break;
         }
         const home = install.team_id ?? install.tenant_key;
+        // Profiles from surface_users_cache (≤ 24h, kept fresh by user_change); misses fetched a few at a time.
+        const profiles = await mapBatched(ids, (id) => getProfile(install.id, id, { noStale: true }), PROFILE_CONCURRENCY);
         const members: SurfaceMember[] = [];
-        for (const id of ids) {
-          const p = await userInfo(install.id, id);
+        for (const [i, id] of ids.entries()) {
+          const p = profiles[i];
           if (!p) return { known: false, reason: "profile_unreadable" };
           members.push({
             surface_user_id: id,
