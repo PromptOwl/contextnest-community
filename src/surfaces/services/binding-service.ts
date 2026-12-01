@@ -597,7 +597,7 @@ async function tellChannel(row: BindingRow, kind: "paused" | "redacted"): Promis
   try {
     await Promise.race([connector.postNotice(bindingRef(row), text), new Promise((_, rej) => (t = setTimeout(() => rej(new Error("timeout")), 5_000)))]);
   } catch (err) {
-    logCaught("guard", err, { binding: row.id, call: `notice_${kind}` }, "warn");
+    logCaught("guard", err, { install: row.install_id, binding: row.id, call: `notice_${kind}` }, "warn");
   } finally {
     clearTimeout(t);
   }

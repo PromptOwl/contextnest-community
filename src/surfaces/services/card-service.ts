@@ -133,7 +133,7 @@ export async function buildCardModel(p: ProposalRow, binding: BindingRow, items:
   const recordTitles = new Map<string, string>();
   for (const it of items) {
     if (it.op === "edit" && it.target_node_id) {
-      const t = (await getDb().get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [p.nest_id, it.target_node_id]).catch((err) => void logCaught("card", err, { proposal: p.id, call: "record_title" }, "warn"))) as
+      const t = (await getDb().get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [p.nest_id, it.target_node_id]).catch((err) => void logCaught("card", err, { install: binding.install_id, binding: binding.id, proposal: p.id, call: "record_title" }, "warn"))) as
         | { title?: string }
         | undefined;
       recordTitles.set(it.id, t?.title ?? it.target_node_id.replace(/^nodes\//, ""));
@@ -327,7 +327,7 @@ export async function updateCardOnce(proposalId: string, outcome: CardOutcome, i
   try {
     await connector.updateProposal(ref, viewOf(model, null));
   } catch (err) {
-    await cardUpdateFailed(p.id, err);
+    await cardUpdateFailed(p.id, err, { install: install.id, binding: binding.id });
     return false;
   }
   await getDb().run("UPDATE surface_proposals SET outcome_rendered = ?, updated_at = ? WHERE id = ?", [outcome.type, nowIso(), p.id]);
@@ -349,8 +349,8 @@ function errCode(err: unknown): string | null {
 }
 
 /** A card update failed: retry later with backoff, or give up properly. */
-async function cardUpdateFailed(proposalId: string, err: unknown): Promise<void> {
-  logCaught("card", err, { proposal: proposalId, call: "update" }, "warn");
+async function cardUpdateFailed(proposalId: string, err: unknown, ids: { install: string; binding: string }): Promise<void> {
+  logCaught("card", err, { ...ids, proposal: proposalId, call: "update" }, "warn");
   const row = (await getDb().get("SELECT redaction_attempts FROM surface_proposals WHERE id = ?", [proposalId])) as { redaction_attempts: number } | undefined;
   const attempts = Number(row?.redaction_attempts ?? 0) + 1;
   const code = errCode(err);
@@ -384,7 +384,7 @@ async function giveUp(proposalId: string, attempts: number): Promise<void> {
       ]);
       return;
     } catch (err) {
-      logCaught("card", err, { proposal: p.id, binding: binding.id, call: "delete" });
+      logCaught("card", err, { install: install.id, binding: binding.id, proposal: p.id, call: "delete" });
     }
   }
   const first = await getDb().run(
@@ -395,7 +395,7 @@ async function giveUp(proposalId: string, attempts: number): Promise<void> {
   let permalink: string | null = null;
   if (ref && connector?.permalink) {
     permalink = await connector.permalink(installRef(install), ref.conversation, ref.message_ref).catch((err) => {
-      logCaught("card", err, { proposal: p.id, call: "permalink" }, "warn");
+      logCaught("card", err, { install: install.id, binding: binding.id, proposal: p.id, call: "permalink" }, "warn");
       return null;
     });
   }
@@ -408,7 +408,7 @@ async function giveUp(proposalId: string, attempts: number): Promise<void> {
     detail: { proposal_id: p.id, attempts, permalink },
     subject: "Nest couldn't redact a card",
     text: `A Nest card could not be updated or deleted after ${attempts} attempt(s), so it may still show text that some people in that conversation can't read. Remove it by hand${permalink ? `: ${permalink}` : ""}.`,
-  }).catch((err) => logCaught("notice", err, { proposal: p.id, binding: binding.id, call: "card_redaction_failed" }));
+  }).catch((err) => logCaught("notice", err, { install: install.id, binding: binding.id, proposal: p.id, call: "card_redaction_failed" }));
 }
 
 /**
@@ -485,7 +485,7 @@ async function redactOne(proposalId: string): Promise<boolean> {
   try {
     await connector.updateProposal(ref, viewOf(model, null));
   } catch (err) {
-    await cardUpdateFailed(p.id, err); // stays pending with backoff, or gives up properly
+    await cardUpdateFailed(p.id, err, { install: install.id, binding: binding.id }); // stays pending with backoff, or gives up properly
     return false;
   }
   await getDb().run("UPDATE surface_proposals SET redaction_pending = 0, redaction_attempts = 0, redaction_next_at = NULL, updated_at = ? WHERE id = ?", [nowIso(), p.id]);

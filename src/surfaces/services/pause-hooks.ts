@@ -76,7 +76,7 @@ export async function runPauseHooks(binding: PausedBinding, reason: PauseReason)
     try {
       await h(binding, reason);
     } catch (err) {
-      logCaught("lifecycle", err, { binding: binding.id, reason, call: "pause_hook" });
+      logCaught("lifecycle", err, { install: binding.install_id, binding: binding.id, reason, call: "pause_hook" });
     }
   }
 }
