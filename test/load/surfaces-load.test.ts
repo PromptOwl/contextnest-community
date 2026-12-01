@@ -25,7 +25,7 @@ const PER_CHANNEL = num("LOAD_PER_CHANNEL", 40);
 const BUSY_WINDOWS = num("LOAD_BUSY_WINDOWS", 50);
 const NEST_DOCS = num("LOAD_NEST_DOCS", 1000);
 /** Calls per minute per method (Slack tiers: Tier 4 ≈ 100+, Tier 3 ≈ 50+). */
-const LIMITS: Record<string, number> = { "users.info": 100, "conversations.members": 100, "conversations.info": 50 };
+const LIMITS: Record<string, number> = { "users.info": 100, "conversations.members": 100, "conversations.info": 50, "users.list": 20 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -135,6 +135,17 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
         ok: true,
         user: { id: user.id, team_id: user.team_id, name: user.id, deleted: false, is_bot: !!user.is_bot, is_restricted: false, is_ultra_restricted: false, is_email_confirmed: true, profile: { email: user.email, display_name: user.id, real_name: user.id } },
       });
+    }
+    case "users.list": {
+      const all = [...slack.users.values()];
+      const start = Number(params.cursor || 0);
+      const size = Number(params.limit || 200);
+      const next = start + size < all.length ? String(start + size) : "";
+      const members = all.slice(start, start + size).map((u) => ({
+        id: u.id, team_id: u.team_id, name: u.id, deleted: false, is_bot: !!u.is_bot, is_restricted: false, is_ultra_restricted: false,
+        is_email_confirmed: true, profile: { email: u.email, display_name: u.id, real_name: u.id },
+      }));
+      return json({ ok: true, members, response_metadata: { next_cursor: next } });
     }
     case "conversations.info": {
       const c = slack.convs.get(params.channel);
@@ -292,16 +303,39 @@ describe("Slack scaling load", () => {
     put(sc, "cold bind: users.info calls", slackCalls("users.info"));
     put(sc, "cold bind: 429s", slack.limited);
 
-    // Warm: every profile cached (as user_change events or earlier reads leave it).
+    // Fill: the guard round starts the bulk profile fill (users.list), Slack limits on.
+    resetSlackCounters();
+    const [, fillMs] = await timed(async () => {
+      await S.runner.runGuardSweep(Date.now());
+      await S.work.waitForSurfacesWork();
+    });
+    const cached = Number((await one("SELECT COUNT(*) AS n FROM surface_users_cache WHERE install_id = ?", [installId])).n);
+    put(sc, "profile fill: ms", fillMs);
+    put(sc, "profile fill: users.list calls", slackCalls("users.list"));
+    put(sc, "profile fill: 429s", slack.limited);
+    put(sc, "profile fill: profiles cached", cached);
+    // Code without the bulk fill: cache the profiles the slow way so the re-check can still be measured.
     slack.limitsOn = false;
-    for (let i = 1; i <= BIG_CHANNEL; i++) {
-      await S.identity.recordUserChange(installId, {
-        surface_user_id: pool(i), home_team_id: "T1", enterprise_id: null, email: `p${i}@people.load.test`, email_confirmed: true,
-        is_restricted: false, is_ultra_restricted: false, is_stranger: false, is_bot: false, deleted: false, user_role: null, display_name: pool(i),
-      });
+    if (cached < BIG_CHANNEL) {
+      for (let i = 1; i <= BIG_CHANNEL; i++) {
+        await S.identity.recordUserChange(installId, {
+          surface_user_id: pool(i), home_team_id: "T1", enterprise_id: null, email: `p${i}@people.load.test`, email_confirmed: true,
+          is_restricted: false, is_ultra_restricted: false, is_stranger: false, is_bot: false, deleted: false, user_role: null, display_name: pool(i),
+        });
+      }
     }
     let id = cold.id;
-    if (!id) id = (await bind("CBIG")).id; // cold bind refused: bind now so the re-check can be measured
+    if (!id) {
+      // Cold bind refused: bind again now the cache is full, Slack limits on.
+      resetSlackCounters();
+      slack.limitsOn = true;
+      const [again, againMs] = await timed(() => bind("CBIG"));
+      slack.limitsOn = false;
+      put(sc, "bind after fill: HTTP status", again.status);
+      put(sc, "bind after fill: ms", againMs);
+      put(sc, "bind after fill: users.info calls", slackCalls("users.info"));
+      id = again.id ?? (await bind("CBIG")).id;
+    }
     put(sc, "binding exists", id ? "yes" : "no");
     if (!id) return;
     await S.runner.runGuardSweep(Date.now());

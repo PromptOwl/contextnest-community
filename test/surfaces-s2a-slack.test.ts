@@ -101,6 +101,8 @@ const slack = {
   users: new Map<string, SlackUser>(),
   usersFail: new Set<string>(),
   usersGate: null as null | Promise<void>,
+  /** users.list page size; 0 = users.list answers unknown_method. */
+  listPage: 0,
   convs: new Map<string, { info: Record<string, unknown>; members: string[] }>(),
   history: new Map<string, Array<{ ts: string; user: string; text: string; thread_ts?: string }>>(),
   rateLimit: new Map<string, number>(),
@@ -161,6 +163,14 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
       if (slack.usersFail.has(params.user)) return json({ ok: false, error: "fatal_error" }, 500);
       const user = slack.users.get(params.user);
       return json(user ? { ok: true, user: slackUser(user) } : { ok: false, error: "user_not_found" });
+    }
+    case "users.list": {
+      // Off unless a test turns it on, so the guard round's profile fill changes nothing elsewhere.
+      if (!slack.listPage) return json({ ok: false, error: "unknown_method" });
+      const all = [...slack.users.values()];
+      const start = Number(params.cursor || 0);
+      const next = start + slack.listPage < all.length ? String(start + slack.listPage) : "";
+      return json({ ok: true, members: all.slice(start, start + slack.listPage).map(slackUser), response_metadata: { next_cursor: next } });
     }
     case "conversations.info": {
       const c = slack.convs.get(params.channel);
@@ -809,6 +819,58 @@ describe("binding and listener", () => {
     expect(await dirty(bindingC1)).toBe(1);
     expect(await dirty(c2)).toBe(0);
     await S.runner.runGuardSweep(Date.now());
+  });
+
+  // po-1596: users.list fills the profile cache in bulk, so a cold member read costs no users.info calls.
+  const listCalls = () => slack.calls.filter((c) => c.method === "users.list").length;
+
+  it("po-1596: warmProfiles fills the cache page by page; the next member read makes no users.info call", async () => {
+    slack.listPage = 3;
+    try {
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ?", [installId]);
+      const before = listCalls();
+      const written = await S.identity.warmProfiles(installId);
+      expect(written).toBe(slack.users.size);
+      expect(listCalls() - before).toBe(Math.ceil(slack.users.size / 3));
+      expect(Number((await one("SELECT COUNT(*) AS n FROM surface_users_cache WHERE install_id = ?", [installId])).n)).toBe(slack.users.size);
+      // Guest status comes through users.list too.
+      expect(Number((await one("SELECT is_restricted FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_GUEST'", [installId])).is_restricted)).toBe(1);
+      setChannel("C_WARM", ["U_ALICE", "U_BOB", "U_DAN", "U_GUEST"]);
+      const calls = usersInfoCalls();
+      expect((await readMembers("C_WARM")).known).toBe(true);
+      expect(usersInfoCalls()).toBe(calls);
+    } finally {
+      slack.listPage = 0;
+    }
+  });
+
+  it("po-1596: a 429 from users.list waits for Retry-After and finishes the fill", async () => {
+    slack.listPage = 3;
+    slack.rateLimit.set("users.list", 1); // the next users.list answers 429, retry after 1 s
+    try {
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ?", [installId]);
+      expect(await S.identity.warmProfiles(installId)).toBe(slack.users.size);
+    } finally {
+      slack.listPage = 0;
+      slack.rateLimit.delete("users.list");
+    }
+  });
+
+  it("po-1596: the guard round starts a fill once per 12 hours per install", async () => {
+    slack.listPage = 50;
+    try {
+      const later = Date.now() + S.identity.PROFILE_WARM_EVERY_MS + 60_000;
+      const before = listCalls();
+      await S.identity.warmDueProfiles(later);
+      await S.work.waitForSurfacesWork();
+      const first = listCalls() - before;
+      expect(first).toBeGreaterThan(0);
+      await S.identity.warmDueProfiles(later + 60_000); // the next round: not due yet
+      await S.work.waitForSurfacesWork();
+      expect(listCalls() - before).toBe(first);
+    } finally {
+      slack.listPage = 0;
+    }
   });
 
   // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.

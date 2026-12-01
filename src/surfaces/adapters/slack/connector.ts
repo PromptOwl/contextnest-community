@@ -279,6 +279,13 @@ export function createSlackConnector(): SurfaceConnector {
       return userInfo(install.id, surfaceUserId);
     },
 
+    /** users.list: up to 200 profiles per call (Tier 2). Throws SurfaceRateLimited on 429. */
+    async listProfiles(install: SurfaceInstallRef, cursor: string) {
+      const r = await slackCall("users.list", { limit: 200, ...(cursor ? { cursor } : {}) }, { token: await token(install.id) });
+      const users = Array.isArray(r.members) ? (r.members as Record<string, any>[]) : [];
+      return { profiles: users.filter((u) => u?.id).map(profileOf), next: String(r.response_metadata?.next_cursor ?? "") };
+    },
+
     async postProposal(binding: BindingRef, view: ProposalView): Promise<CardRef> {
       const out = blocksFor(view);
       const r = await slackCall(
