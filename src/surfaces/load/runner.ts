@@ -100,10 +100,14 @@ function quantile(before: MetricsJson, after: MetricsJson, name: string, q: numb
   }
   return prevLe;
 }
-function counterBy(before: MetricsJson, after: MetricsJson, name: string, label: string): string {
+/** Growth of a counter with one label, per label value (e.g. Slack 429s per Slack method). */
+function counterBy(before: MetricsJson, after: MetricsJson, name: string): string {
   const sum = (j: MetricsJson) => {
     const m = new Map<string, number>();
-    for (const v of j.find((x) => x.name === name)?.values ?? []) m.set(String(v.labels[label]), (m.get(String(v.labels[label])) ?? 0) + v.value);
+    for (const v of j.find((x) => x.name === name)?.values ?? []) {
+      const key = String(Object.values(v.labels)[0] ?? "");
+      m.set(key, (m.get(key) ?? 0) + v.value);
+    }
     return m;
   };
   const b = sum(before);
@@ -215,7 +219,7 @@ export async function runSlackLoadTest(nestId: string, opts: { perMin: number; m
       "judge wait (close → start) ms p50 / p95": `${q("contextnest_surfaces_judge_wait_seconds", 0.5)} / ${q("contextnest_surfaces_judge_wait_seconds", 0.95)}`,
       "judge duration ms p50 / p95": `${q("contextnest_surfaces_judge_duration_seconds", 0.5)} / ${q("contextnest_surfaces_judge_duration_seconds", 0.95)}`,
       "guard round ms p95 (rounds)": `${q("contextnest_surfaces_guard_round_seconds", 0.95)} (${countOf(before, after, "contextnest_surfaces_guard_round_seconds")})`,
-      "Slack 429s by method": counterBy(before, after, "contextnest_slack_ratelimited_total", "method"),
+      "Slack 429s by method": counterBy(before, after, "contextnest_slack_ratelimited_total"),
       "windows waiting for a judge, max sampled": Math.max(0, ...waiting),
       "drain after the last event ms": drainMs,
       "event-loop delay ms p50 / p99 / max": `${Math.round(loop.percentile(50) / 1e6)} / ${Math.round(loop.percentile(99) / 1e6)} / ${Math.round(loop.max / 1e6)}`,
