@@ -447,7 +447,7 @@ export function BoardListView({
   return (
     <div className="relative">
       <div className="overflow-hidden rounded-lg border border-border bg-card">
-        <div ref={scroller} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} className="max-h-[calc(100vh-300px)] min-h-[240px] overflow-auto">
+        <div ref={scroller} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} className="relative max-h-[calc(100vh-300px)] min-h-[240px] overflow-auto">
           {/* Header */}
           <div
             role="row"

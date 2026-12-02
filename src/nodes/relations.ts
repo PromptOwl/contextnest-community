@@ -40,7 +40,7 @@ import {
 } from "../shared/errors.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { canReadNode, filterAccessible } from "../governance/access-guard.js";
-import { nestDoneTags } from "../nests/service.js";
+import { nestDoneTagSet } from "../nests/service.js";
 import { canUserEdit } from "../governance/stewardship-service.js";
 import { ensureNodeIndex } from "./node-index.js";
 
@@ -185,7 +185,7 @@ async function indexedMeta(
   const out = new Map<string, IndexedMeta>();
   if (ids.length === 0) return out;
   await ensureNodeIndex(nestId);
-  const done = new Set(await nestDoneTags(nestId));
+  const done = await nestDoneTagSet(nestId);
   const unique = [...new Set(ids)];
   // Chunked: SQLite caps bound parameters per statement.
   for (let i = 0; i < unique.length; i += 500) {

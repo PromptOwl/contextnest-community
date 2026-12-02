@@ -1628,7 +1628,9 @@ function MaturityBoardInner({
   const renderCards = (col: { key: string }, cards: BoardNode[], laneKey?: string) => {
     const cell = laneKey !== undefined ? `${laneKey}\u0001${col.key}` : col.key;
     return (
-      <div className={`flex-1 overflow-y-auto p-2 space-y-2 ${laneKey !== undefined ? "min-h-12" : ""}`}>
+      // relative: absolute bits inside a card (the sr-only "Overdue:") scroll
+      // with the column instead of stretching the page below it.
+      <div className={`relative flex-1 overflow-y-auto p-2 space-y-2 ${laneKey !== undefined ? "min-h-12" : ""}`}>
         {cards.map((n, i) => {
           const kids = subItems.get(n.id) ?? [];
           const completed = !!n.completed_at || inDoneFolder(n.id, doneTags);

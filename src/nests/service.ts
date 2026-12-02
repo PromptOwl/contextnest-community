@@ -17,7 +17,7 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
-import { defaultTaskRules, newNestTaskRules, parseTaskRules, serializeTaskRules, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -532,6 +532,34 @@ export async function nestDoneTags(nestId: string): Promise<string[]> {
     nestId,
   ])) as { done_tags: string | null } | undefined;
   return parsePrimeTags(row?.done_tags);
+}
+
+/**
+ * The tags that actually mark a node done in this nest: the done tags, plus
+ * each under the namespaces its columns live in (shared tag boards and the
+ * stage group). Private boards don't get a say in what done means for everyone.
+ */
+export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
+  const [doneTags, rules, boards] = await Promise.all([
+    nestDoneTags(nestId),
+    nestTaskRules(nestId),
+    getDb().all("SELECT config_json FROM boards WHERE nest_id = ? AND private = 0", [
+      nestId,
+    ]) as Promise<Array<{ config_json: string }>>,
+  ]);
+  const namespaces = new Set<string>();
+  const stage = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0];
+  if (stage) namespaces.add(stage.toLowerCase());
+  for (const b of boards) {
+    try {
+      const c = JSON.parse(b.config_json);
+      const ns = c.dimension === "tag" && bareTag(c.tagNamespace ?? "").split(":")[0];
+      if (ns) namespaces.add(ns);
+    } catch {
+      /* unparseable config: the board adds no namespace */
+    }
+  }
+  return doneTagSet(doneTags, [...namespaces]);
 }
 
 export async function setDoneTags(nestId: string, tags: string[]): Promise<void> {
