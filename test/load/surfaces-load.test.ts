@@ -246,6 +246,7 @@ beforeAll(async () => {
   process.env.METACOGNITION_STARTS_PER_HOUR = "100000";
   vi.stubGlobal("fetch", fakeFetch);
   env = setupTestEnv();
+  process.env.SLACK_CALL_BUDGET = "true"; // the per-workspace budget is what this test measures
   app = await createTestApp("key", {
     superAdmins: ["root@load.test"],
     gateway: { baseUrl: "https://gateway.promptowl.test", key: "po-key", defaultModel: "default-claude/claude-sonnet-5" },

@@ -24,7 +24,7 @@ import type {
 import { SurfaceRateLimited } from "../../contract.js";
 import { getSecret } from "../../services/secret-store.js";
 import { getInstall } from "../../services/install-store.js";
-import { getProfile } from "../../services/identity-service.js";
+import { getProfile, warmNow } from "../../services/identity-service.js";
 import { mapBatched } from "../../../shared/batch.js";
 import { slackCall } from "./api.js";
 import { verifySlackSignature } from "./verify.js";
@@ -50,6 +50,8 @@ import { logCaught } from "../../log.js";
 const MAX_MEMBER_PAGES = 50;
 /** users.info calls in flight per member read. Slack Tier 4 allows ~100/min, so a burst of 8 stays well under. */
 const PROFILE_CONCURRENCY = 8;
+/** Uncached profiles a member read fetches one by one; past this it starts the bulk fill instead. */
+const MAX_PROFILE_MISSES = 50;
 
 /** The message token() throws when the install has no usable bot token. */
 export const NO_BOT_TOKEN = "no bot token";
@@ -242,7 +244,12 @@ export function createSlackConnector(): SurfaceConnector {
         }
         const home = install.team_id ?? install.tenant_key;
         // Profiles from surface_users_cache (≤ 24h, kept fresh by user_change); misses fetched a few at a time.
-        const profiles = await mapBatched(ids, (id) => getProfile(install.id, id, { noStale: true }), PROFILE_CONCURRENCY);
+        const profiles = await mapBatched(ids, (id) => getProfile(install.id, id, { cacheOnly: true }), PROFILE_CONCURRENCY);
+        const misses = ids.flatMap((_, i) => (profiles[i] ? [] : [i]));
+        // Many misses: one users.list fill beats a users.info per member (100 a minute).
+        if (misses.length > MAX_PROFILE_MISSES && warmNow(install.id)) return { known: false, reason: "warming" };
+        const fetched = await mapBatched(misses, (i) => getProfile(install.id, ids[i], { noStale: true }), PROFILE_CONCURRENCY);
+        misses.forEach((i, k) => (profiles[i] = fetched[k]));
         const members: SurfaceMember[] = [];
         for (const [i, id] of ids.entries()) {
           const p = profiles[i];

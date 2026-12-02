@@ -124,6 +124,10 @@ export const config = {
   get METRICS_TOKEN(): string {
     return process.env.METRICS_TOKEN?.trim() ?? "";
   },
+  /** Per-workspace Slack read budget (api.ts). On by default; the unit-test helper turns it off. */
+  get SLACK_CALL_BUDGET(): boolean {
+    return process.env.SLACK_CALL_BUDGET !== "false";
+  },
   /** Slack load test inside the server (dev only): deploy env, never a UI setting. */
   get SLACK_LOAD_TEST_ALLOWED(): boolean {
     return process.env.SLACK_LOAD_TEST_ALLOWED === "true";

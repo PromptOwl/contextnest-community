@@ -21,6 +21,28 @@ export function slackErrorCode(err: unknown): string {
   return err instanceof Error ? err.name : "error";
 }
 
+/** Per-workspace (bot token) budget for the read methods, in calls a minute (Slack's tiers). */
+const BUDGET_PER_MIN: Record<string, number> = { "users.info": 100, "conversations.members": 100, "conversations.info": 50, "users.list": 20 };
+/** Longest a call waits for its budget; past it the call fails as rate-limited (under the 10 s guard limit). */
+export const MAX_BUDGET_WAIT_MS = 8_000;
+// ponytail: per-server memory; with several servers each gets the full budget. Shared store if that bites.
+const budgets = new Map<string, number[]>(); // token + method → call times in the last minute
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+/** Wait for a slot in this workspace's budget for `method`, or throw SurfaceRateLimited when the wait is too long. */
+async function takeSlot(key: string, limit: number): Promise<void> {
+  let calls = budgets.get(key);
+  if (!calls) budgets.set(key, (calls = []));
+  for (;;) {
+    const now = Date.now();
+    while (calls.length && now - calls[0] >= 60_000) calls.shift();
+    const wait = calls.length >= limit ? calls[0] + 60_000 - now : 0;
+    if (wait <= 0) return void calls.push(now);
+    if (wait > MAX_BUDGET_WAIT_MS) throw new SurfaceRateLimited(Math.ceil(wait / 1000));
+    await sleep(wait);
+  }
+}
+
 export async function slackCall(
   method: string,
   params: Record<string, string | number | boolean | null | undefined>,
@@ -30,11 +52,18 @@ export async function slackCall(
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) form.set(k, String(v));
   const headers: Record<string, string> = { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
-  const res = await fetch(`${SLACK_API}${method}`, { method: "POST", headers, body: form.toString(), signal: AbortSignal.timeout(10_000) });
-  if (res.status === 429) {
+  const limit = opts.token && config.SLACK_CALL_BUDGET ? BUDGET_PER_MIN[method] : undefined;
+  let res!: Response;
+  for (let attempt = 0; ; attempt++) {
+    if (limit) await takeSlot(`${opts.token}\u0000${method}`, limit);
+    res = await fetch(`${SLACK_API}${method}`, { method: "POST", headers, body: form.toString(), signal: AbortSignal.timeout(10_000) });
+    if (res.status !== 429) break;
     if (config.METRICS_ENABLED) void import("../../../ops/metrics.js").then((m) => m.recordSlackRateLimit(method));
     const ra = Number(res.headers.get("retry-after"));
-    throw new SurfaceRateLimited(Number.isFinite(ra) && ra > 0 ? ra : 60);
+    const sec = Number.isFinite(ra) && ra > 0 ? ra : 60;
+    // A budgeted read waits out a short Retry-After and retries once; anything else is the caller's to handle.
+    if (!limit || attempt > 0 || sec * 1000 > MAX_BUDGET_WAIT_MS) throw new SurfaceRateLimited(sec);
+    await sleep(sec * 1000);
   }
   let body: Record<string, any> | null = null;
   try {
