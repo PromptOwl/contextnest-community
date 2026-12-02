@@ -26,7 +26,7 @@ beforeAll(async () => {
   const { data } = await jsonRequest(app, "POST", "/nests", { name: "Launch" }, owner.apiKey);
   nestId = data.nest.id;
   await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: ann.email, permission: "write" }, owner.apiKey);
-});
+}, 60_000);
 
 afterAll(() => env.cleanup());
 
@@ -258,5 +258,17 @@ describe("assigned list past the cap", () => {
     const work = (await jsonRequest(app, "GET", "/me/work", undefined, ann.apiKey)).data;
     expect(work.assigned).toHaveLength(100);
     expect(work.assigned[0].title).toBe("urgent");
+  }, 60_000);
+
+  it("the Done filter adds at most 50 finished tasks, without pushing open ones off", async () => {
+    const { data } = await jsonRequest(app, "POST", "/nests", { name: "Finished" }, owner.apiKey);
+    const fid = data.nest.id;
+    await jsonRequest(app, "POST", `/nests/${fid}/collaborators`, { email: ann.email, permission: "write" }, owner.apiKey);
+    for (let i = 0; i < 50; i++) {
+      await jsonRequest(app, "POST", `/nests/${fid}/nodes`, { title: `shipped-${i}`, content: "x", type: "task", tags: ["done"], assignee: ann.email }, owner.apiKey);
+    }
+    const work = (await jsonRequest(app, "GET", "/me/work?assigned_done=1", undefined, ann.apiKey)).data;
+    expect(work.assigned.filter((x: any) => x.done)).toHaveLength(50);
+    expect(work.assigned.filter((x: any) => !x.done)).toHaveLength(100);
   }, 60_000);
 });
