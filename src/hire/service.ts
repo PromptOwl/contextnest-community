@@ -278,6 +278,11 @@ export interface KeyAgentRow {
   /** The key's owner: the agent principal, or the hirer for a legacy key. */
   user_id: string;
   hired_by: string;
+  /** The hirer's user id (PO-1580): ownership follows the account, not the address. */
+  hired_by_user_id: string | null;
+  /** The owner's current email and name, read by id; null when the account is gone. */
+  owner_email: string | null;
+  owner_name: string | null;
   created_at: string;
   last_used_at: string | null;
   user_email: string | null;
@@ -289,10 +294,11 @@ export interface KeyAgentRow {
  *  A marker whose key was revoked elsewhere (DELETE /auth/keys) is dropped. */
 export async function keyAgentRows(nestId: string): Promise<KeyAgentRow[]> {
   return (await getDb().all(
-    `SELECT h.handle, k.id, k.user_id, h.hired_by, h.created_at, k.last_used_at,
-            u.email AS user_email, u.name AS user_name, u.is_service
+    `SELECT h.handle, k.id, k.user_id, h.hired_by, h.hired_by_user_id, h.created_at, k.last_used_at,
+            u.email AS user_email, u.name AS user_name, u.is_service, o.email AS owner_email, o.name AS owner_name
        FROM hired_agents h JOIN api_keys k ON k.id = h.ref AND k.nest_id = h.nest_id
        LEFT JOIN users u ON u.id = k.user_id
+       LEFT JOIN users o ON o.id = h.hired_by_user_id
       WHERE h.nest_id = ? AND h.kind = 'key'
       ORDER BY h.created_at ASC`,
     [nestId],
@@ -302,15 +308,18 @@ export async function keyAgentRows(nestId: string): Promise<KeyAgentRow[]> {
 /** The principal behind a key agent row, or null for a legacy (personal) key. */
 function principalOfRow(nestId: string, r: KeyAgentRow): PrincipalView | null {
   if (!Number(r.is_service) || !r.user_email || r.user_email.toLowerCase() !== agentPrincipalEmail(nestId, r.handle)) return null;
-  return { id: r.user_id, email: r.user_email.toLowerCase(), name: r.user_name?.trim() || r.handle, nest_id: nestId, owner: r.hired_by };
+  return { id: r.user_id, email: r.user_email.toLowerCase(), name: r.user_name?.trim() || r.handle, nest_id: nestId, owner: hirerEmail(r) };
 }
+
+/** Who hired it, as shown: the owner's current email, else the address recorded at hire. */
+const hirerEmail = (r: KeyAgentRow) => r.owner_email?.toLowerCase() ?? r.hired_by;
 
 function keyView(nestId: string, r: KeyAgentRow): HiredAgentView {
   const principal = principalOfRow(nestId, r);
   return {
     kind: "key",
     handle: r.handle,
-    hired_by: r.hired_by,
+    hired_by: hirerEmail(r),
     hired_at: r.created_at,
     status: "active",
     detail: null,
@@ -562,8 +571,8 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
     const principalId = existingUser?.id ?? uuid();
     const minted = await db.transaction(async (tx) => {
       const marker = await tx.run(
-        insertOrIgnore(db, "INSERT INTO hired_agents (nest_id, kind, handle, hired_by, created_at, ref) VALUES (?, ?, ?, ?, ?, ?)"),
-        [nestId, "key", handle, caller.userEmail, new Date().toISOString(), keyId],
+        insertOrIgnore(db, "INSERT INTO hired_agents (nest_id, kind, handle, hired_by, hired_by_user_id, created_at, ref) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+        [nestId, "key", handle, caller.userEmail, caller.userId, new Date().toISOString(), keyId],
       );
       if (!marker.changes) return null; // already hired
       // Live key agents only (a marker whose key was revoked counts for nothing), checked
@@ -609,10 +618,10 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
       }
     } else if (existingUser && rawName !== undefined && rawName !== null && rawName !== "") {
       // Already hired: a new name is applied, never dropped — by its owner or an owner/admin.
-      const marker = (await db.get("SELECT hired_by FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = ?", [nestId, handle])) as
-        | { hired_by: string }
+      const marker = (await db.get("SELECT hired_by_user_id FROM hired_agents WHERE nest_id = ? AND kind = 'key' AND handle = ?", [nestId, handle])) as
+        | { hired_by_user_id: string | null }
         | undefined;
-      if (!isAdminLike(access) && marker?.hired_by.toLowerCase() !== caller.userEmail.toLowerCase()) {
+      if (!isAdminLike(access) && (!marker?.hired_by_user_id || marker.hired_by_user_id !== caller.userId)) {
         throw new ForbiddenError(`Only the person who hired @${handle}, or a nest owner or admin, can rename it.`);
       }
       await db.run("UPDATE users SET name = ? WHERE id = ? AND is_service = 1", [name, existingUser.id]);
@@ -666,11 +675,6 @@ export async function hireAgent(caller: HireCaller, input: HireInput): Promise<H
   };
 }
 
-async function userIdByEmail(email: string): Promise<string | null> {
-  const row = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND COALESCE(is_service, 0) = 0", [email])) as { id: string } | undefined;
-  return row?.id ?? null;
-}
-
 // ─── Who am I (an agent principal) ───────────────────────────────────────
 
 export interface AgentIdentityView {
@@ -707,16 +711,14 @@ export async function agentIdentity(caller: HireCaller & { apiKeyId?: string | n
   if (!row) {
     return { agent: false, detail: "This credential is a person's, not a hired agent's. Hire one with context_hire_agent { kind: \"key\", handle }." };
   }
-  const owner = (await db.get("SELECT email, name FROM users WHERE LOWER(email) = LOWER(?) AND COALESCE(is_service, 0) = 0", [row.hired_by])) as
-    | { email: string; name: string | null }
-    | undefined;
   return {
     agent: true,
     handle: row.handle,
     name: p?.name ?? row.handle,
     email: p?.email ?? row.user_email ?? undefined,
     nest: { id: caller.nestId, name: nest?.name ?? null },
-    owner: owner ? { email: owner.email.toLowerCase(), name: owner.name } : { email: row.hired_by, name: null },
+    // By id (PO-1580): a new account on the old address is never the owner; a deleted one is none.
+    owner: row.owner_email ? { email: row.owner_email.toLowerCase(), name: row.owner_name } : null,
     hired_at: row.created_at,
     legacy: !p,
     webhook: (await listAgentWebhooks(caller.nestId)).some((w) => w.handle === row.handle),
@@ -755,7 +757,7 @@ export async function letAgentGo(caller: HireCaller, rawKind: unknown, rawHandle
     if (!row) throw new NotFoundError("No key agent with that handle.");
     const principal = principalOfRow(nestId, row);
     // Its owner: the person who hired it (a legacy key: the key's own person).
-    const ownerId = principal ? await userIdByEmail(row.hired_by) : row.user_id;
+    const ownerId = principal ? row.hired_by_user_id : row.user_id;
     // The key's own route lets only its owner revoke it; the nest's owner or
     // an admin may too — the key is fenced to the nest they administer. An
     // admin still can't let go what the nest OWNER hired.

@@ -579,3 +579,46 @@ describe("Review fixes (PR #594)", () => {
     expect(w.isError).toBe(true);
   });
 });
+
+describe("PO-1580: a hired agent's owner is stored by user id", () => {
+  const me = (key: string) => jsonRequest(app, "GET", `/nests/${nestId}/hire/me`, undefined, key);
+  const member = async (email: string, name: string) => {
+    await resetAuthRateLimit();
+    const u = await registerUser(app, email, name);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission: "write" }, owner.apiKey)).status).toBeLessThan(300);
+    return u;
+  };
+
+  it("EX-1/EX-2 the owner keeps it after an email change; a new account on the old address gains nothing", async () => {
+    const erin = await member("erin@ap.test", "Erin");
+    const r = await hire(erin, { kind: "key", handle: "courier" });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    await db.run("UPDATE users SET email = 'erin.new@ap.test' WHERE id = ?", [erin.userId]);
+    expect((await me(r.data.api_key)).data.owner).toMatchObject({ email: "erin.new@ap.test" });
+    expect((await hired(owner)).data.hired.find((h: any) => h.handle === "courier").hired_by).toBe("erin.new@ap.test");
+
+    const sam = await member("erin@ap.test", "Sam");
+    expect((await letGo(sam, "key", "courier")).status).toBe(403);
+    expect((await me(r.data.api_key)).data.owner.email).not.toBe(sam.email);
+    expect((await letGo(erin, "key", "courier")).status).toBe(200);
+  });
+
+  it("EX-3/EX-4 an owner whose account is gone: a writer can't let it go, the nest owner can", async () => {
+    const r = await hire(carol, { kind: "key", handle: "porter" });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    await db.run("UPDATE hired_agents SET hired_by_user_id = 'gone-account' WHERE nest_id = ? AND handle = 'porter'", [nestId]);
+    expect((await me(r.data.api_key)).data.owner).toBeNull();
+    expect((await letGo(bob, "key", "porter")).status).toBe(403);
+    expect((await letGo(owner, "key", "porter")).status).toBe(200);
+  });
+
+  it("EX-5 the backfill fills the owner id of an older hire whose address still names a person", async () => {
+    const r = await hire(carol, { kind: "key", handle: "elder" });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    await db.run("UPDATE hired_agents SET hired_by_user_id = NULL WHERE nest_id = ? AND handle = 'elder'", [nestId]);
+    const { HIRED_AGENT_OWNER_BACKFILL } = await import("../src/db/migrations.js");
+    await db.run(HIRED_AGENT_OWNER_BACKFILL);
+    expect(((await db.get("SELECT hired_by_user_id FROM hired_agents WHERE nest_id = ? AND handle = 'elder'", [nestId])) as any).hired_by_user_id).toBe(carol.userId);
+    expect((await letGo(carol, "key", "elder")).status).toBe(200);
+  });
+});
