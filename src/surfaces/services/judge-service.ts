@@ -213,10 +213,17 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
   if (claimed.changes === 0) return false;
   const w = (await getWindow(windowId))!;
   const progress: JudgeProgress = { stage: "setup", nestId: null, agentNode: null, model: null, cost: 0, startedAt: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, chat: [] };
+  const observe = (result: "judged" | "failed") => {
+    if (!config.METRICS_ENABLED) return;
+    const waitMs = w.closed_at ? progress.startedAt - Date.parse(w.closed_at) : null;
+    void import("../../ops/metrics.js").then((m) => m.recordJudge(result, Date.now() - progress.startedAt, waitMs));
+  };
   try {
     await judgeClaimed(w, token, nowMs, progress);
+    observe("judged");
     return true;
   } catch (err) {
+    observe("failed");
     // po-1407: one fixed reason code; a log line and a run with no chat text.
     const failure = describeJudgeFailure(err, progress.stage, progress.chat);
     console.error(judgeFailureLogLine(windowId, failure, { attempt: retry ? 2 : 1, ...runFacts(w, progress) }));

@@ -12,6 +12,7 @@
 import { describe, it, beforeAll, afterAll, vi } from "vitest";
 import { createHmac, randomBytes, randomUUID } from "crypto";
 import { writeFileSync } from "fs";
+import { monitorEventLoopDelay } from "perf_hooks";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit, settleSeals } from "../helpers.js";
 
 // ─── knobs ───────────────────────────────────────────────────────────────────
@@ -25,6 +26,9 @@ const PER_CHANNEL = num("LOAD_PER_CHANNEL", 40);
 const BUSY_WINDOWS = num("LOAD_BUSY_WINDOWS", 50);
 const NEST_DOCS = num("LOAD_NEST_DOCS", 1000);
 const ROUND_MS = num("LOAD_ROUND_MS", 30_000); // guard round interval (GUARD_TICK_MS)
+const STEADY_PER_MIN = num("LOAD_STEADY_PER_MIN", 100); // scenario 5: Slack events a minute into one pod
+const STEADY_MINUTES = num("LOAD_STEADY_MINUTES", 10);
+const STEADY_CHANNELS = num("LOAD_STEADY_CHANNELS", 20);
 /** Calls per minute per method (Slack tiers: Tier 4 ≈ 100+, Tier 3 ≈ 50+). */
 const LIMITS: Record<string, number> = { "users.info": 100, "conversations.members": 100, "conversations.info": 50, "users.list": 20 };
 
@@ -282,7 +286,7 @@ beforeAll(async () => {
 afterAll(async () => {
   const lines = Object.entries(report).flatMap(([s, kv]) => Object.entries(kv).map(([k, v]) => `${s.padEnd(18)} ${k.padEnd(44)} ${v}`));
   console.log(`\n── Slack scaling load report (slack ${SLACK_MS} ms, storage ${STORAGE_MS} ms, model ${MODEL_MS} ms) ──\n${lines.join("\n")}\n`);
-  writeFileSync(process.env.LOAD_REPORT || "load-report.json", JSON.stringify({ at: new Date().toISOString(), knobs: { SLACK_MS, STORAGE_MS, MODEL_MS, ROUND_MS, BIG_CHANNEL, CHANNELS, PER_CHANNEL, BUSY_WINDOWS, NEST_DOCS, LIMITS }, report }, null, 2));
+  writeFileSync(process.env.LOAD_REPORT || "load-report.json", JSON.stringify({ at: new Date().toISOString(), knobs: { SLACK_MS, STORAGE_MS, MODEL_MS, ROUND_MS, STEADY_PER_MIN, STEADY_MINUTES, STEADY_CHANNELS, BIG_CHANNEL, CHANNELS, PER_CHANNEL, BUSY_WINDOWS, NEST_DOCS, LIMITS }, report }, null, 2));
   vi.unstubAllGlobals();
   vi.doUnmock("../../src/metacognition/model.js");
   await env?.cleanup();
@@ -502,5 +506,103 @@ describe("Slack scaling load", () => {
     } finally {
       spy.mockRestore();
     }
+  }, 3_600_000);
+
+  it("5. steady traffic", async () => {
+    const sc = "5-steady-traffic";
+    slack.limitsOn = false;
+    const channels: string[] = [];
+    const bindingIds: string[] = [];
+    for (let c = 0; c < STEADY_CHANNELS; c++) {
+      const ch = `CST${String(c).padStart(2, "0")}`;
+      setChannel(ch, ["U_ALICE", "UBOT", ...Array.from({ length: 5 }, (_, i) => pool(i + 1))]);
+      const b = await bind(ch);
+      if (!b.id) throw new Error(`setup: bind ${ch} refused (${b.status})`);
+      channels.push(ch);
+      bindingIds.push(b.id);
+    }
+    await S.spend.setBudgetForTest(N, { cap_micros: 1_000_000_000_000, spent_micros: 0 });
+    await S.runner.runGuardSweep(Date.now());
+    await S.work.waitForSurfacesWork();
+
+    // One pod: the events, plus the server's own timers (guard round 30 s, window tick 60 s).
+    resetSlackCounters();
+    slack.limitsOn = true;
+    model.peak = 0;
+    const loop = monitorEventLoopDelay({ resolution: 20 });
+    loop.enable();
+    const rss: number[] = [process.memoryUsage().rss];
+    const acks: number[] = [];
+    let notOk = 0;
+    const waiting: number[] = [];
+    const total = STEADY_PER_MIN * STEADY_MINUTES;
+    const gap = 60_000 / STEADY_PER_MIN;
+    const ph = (ids: string[]) => ids.map(() => "?").join(",");
+    const t0 = Date.now();
+    const timers = [
+      setInterval(() => void S.runner.runGuardSweep(Date.now()).catch(() => {}), 30_000),
+      setInterval(() => void S.windows.windowTick(Date.now()).catch(() => {}), 60_000),
+      setInterval(async () => {
+        rss.push(process.memoryUsage().rss);
+        const w = await one(`SELECT COUNT(*) AS n FROM surface_windows WHERE status IN ('closing', 'judging') AND binding_id IN (${ph(bindingIds)})`, bindingIds);
+        waiting.push(Number(w.n));
+      }, 10_000),
+    ];
+    const sends: Promise<void>[] = [];
+    const long = "the team walked through the rollout plan and agreed who owns each step ".repeat(55).slice(0, 3500);
+    let thread = "";
+    try {
+      for (let i = 0; i < total; i++) {
+        await sleep(Math.max(0, t0 + i * gap - Date.now()));
+        const ch = channels[i % channels.length];
+        // Every 20 events: 4 long messages in one new thread (closes a window by size), 16 short ones.
+        const k = i % 20;
+        if (k === 0) thread = nextTs();
+        const event =
+          k < 4
+            ? { type: "message", channel: channels[Math.floor(i / 20) % channels.length], user: pool(1 + (k % 5)), text: `${long} ${i}`, ts: nextTs(), thread_ts: thread, channel_type: "group" }
+            : { type: "message", channel: ch, user: pool(1 + (i % 5)), text: `status update ${i}: the project timeline still holds for this week`, ts: nextTs(), channel_type: "group" };
+        const s = Date.now();
+        sends.push(
+          postEvent(event).then((res: Response) => {
+            acks.push(Date.now() - s);
+            if (res.status !== 200) notOk++;
+          }),
+        );
+      }
+      await Promise.all(sends);
+    } finally {
+      for (const t of timers) clearInterval(t);
+    }
+    const sendMs = Date.now() - t0;
+    const pct = (xs: number[], p: number) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor((p / 100) * xs.length))] : 0);
+    put(sc, "events sent", total);
+    put(sc, "events per minute (target / actual)", `${STEADY_PER_MIN} / ${Math.round((total / sendMs) * 60_000)}`);
+    put(sc, "ack ms p50 / p95 / p99 / max", `${pct(acks, 50)} / ${pct(acks, 95)} / ${pct(acks, 99)} / ${Math.max(...acks)}`);
+    put(sc, "acks over 3 s (Slack retries these)", acks.filter((a) => a > 3000).length);
+    put(sc, "non-200 replies", notOk);
+    put(sc, "windows waiting for a judge, max during run", Math.max(0, ...waiting));
+    put(sc, "windows waiting for a judge, at end of run", waiting[waiting.length - 1] ?? 0);
+
+    // Drain what is left with the minute tick, then measure close → judged.
+    const d0 = Date.now();
+    for (let i = 0; i < 300; i++) {
+      await S.work.waitForSurfacesWork();
+      const left = await one(`SELECT COUNT(*) AS n FROM surface_windows WHERE status IN ('closing', 'judging') AND binding_id IN (${ph(bindingIds)})`, bindingIds);
+      if (!Number(left.n)) break;
+      await S.windows.windowTick(Date.now());
+    }
+    put(sc, "drain after the last event: ms", Date.now() - d0);
+    const judged = await all(`SELECT closed_at, updated_at FROM surface_windows WHERE status = 'judged' AND closed_at IS NOT NULL AND binding_id IN (${ph(bindingIds)})`, bindingIds);
+    const waits = judged.map((w) => Date.parse(w.updated_at) - Date.parse(w.closed_at)).filter((n) => Number.isFinite(n) && n >= 0);
+    put(sc, "windows judged", judged.length);
+    // judged_at is stamped with the judge's start time, so this is the wait for a judge slot, not judge duration.
+    put(sc, "window close → judge start (queue wait) ms p50 / p95 / max", `${pct(waits, 50)} / ${pct(waits, 95)} / ${Math.max(0, ...waits)}`);
+    put(sc, "most model calls at once", model.peak);
+    put(sc, "Slack 429s", slack.limited);
+    loop.disable();
+    put(sc, "event-loop delay ms p50 / p99 / max", `${Math.round(loop.percentile(50) / 1e6)} / ${Math.round(loop.percentile(99) / 1e6)} / ${Math.round(loop.max / 1e6)}`);
+    put(sc, "memory RSS MB start / peak / end", `${Math.round(rss[0] / 1e6)} / ${Math.round(Math.max(...rss) / 1e6)} / ${Math.round(process.memoryUsage().rss / 1e6)}`);
+    slack.limitsOn = false;
   }, 3_600_000);
 });

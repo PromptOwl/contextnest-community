@@ -11,3 +11,4 @@ tests/.env/
 tests/test-results/
 tests/src/cookies_storage/
 load-report.json
+cloudrun-load-report.json
