@@ -35,6 +35,7 @@ import { tryConsume } from "../shared/rate-limit.js";
 import { insertNotification, personLabel } from "../notify/inbox.js";
 import { listWatchers } from "./notify-service.js";
 import { resolveStewardsForNode } from "./stewardship-service.js";
+import { yieldAgentNameTo } from "../agents/principals.js";
 
 /**
  * Can this person open this document at all?
@@ -152,6 +153,7 @@ async function inviteMentioned(
         WHERE NOT EXISTS (SELECT 1 FROM nest_collaborators WHERE nest_id = ? AND user_id = ?)`,
       [uuid(), nestId, r.userId, actor.id, nestId, r.userId],
     );
+    await yieldAgentNameTo(nestId, r.userId);
   }
 }
 

@@ -20,7 +20,7 @@ import { isEmailish } from "../config.js";
 import { permissionLevel, type NestPermission } from "../shared/access.js";
 import type { NestCollaborator } from "../shared/types.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { agentPrincipalOf } from "../agents/principals.js";
+import { agentPrincipalOf, yieldAgentNameTo } from "../agents/principals.js";
 
 const VALID_PERMISSIONS = ["read", "write", "admin"] as const;
 
@@ -162,6 +162,7 @@ export async function addCollaborator(params: {
     "INSERT INTO nest_collaborators (id, nest_id, user_id, permission, granted_by) VALUES (?, ?, ?, ?, ?)",
     [collabId, nestId, userId, params.permission, granterId],
   );
+  await yieldAgentNameTo(nestId, userId);
 
   const shareNestName = await nestName(nestId);
   void notifyNestEvent(

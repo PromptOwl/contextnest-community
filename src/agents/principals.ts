@@ -121,3 +121,36 @@ export async function hiredAgentHandles(nestId: string): Promise<string[]> {
   )) as Array<{ handle: string }>;
   return rows.map((r) => r.handle);
 }
+
+/** PO-1581: an agent (let go included) named `name` on a nest this person owns or collaborates on. */
+export async function agentNamedOnNestsOf(userId: string, name: string): Promise<AgentPrincipal | null> {
+  const lower = name.trim().toLowerCase();
+  if (!lower) return null;
+  const row = (await getDb().get(
+    `SELECT u.id, u.email, u.name, u.is_service FROM users u, nests n
+      WHERE u.is_service = 1 AND LOWER(TRIM(u.name)) = ?
+        AND LOWER(u.email) LIKE '%.' || LOWER(n.id) || '@' || ?
+        AND (n.user_id = ? OR EXISTS (SELECT 1 FROM nest_collaborators c WHERE c.nest_id = n.id AND c.user_id = ?))
+      LIMIT 1`,
+    [lower, AGENT_PRINCIPAL_DOMAIN, userId, userId],
+  )) as { id: string; email: string; name: string | null; is_service: number | null } | undefined;
+  return principalFromRow(row);
+}
+
+/** PO-1581: a person joins a nest where an agent wears their name. The person is never
+ *  blocked: the agent falls back to its @handle, the name an unnamed agent has. */
+export async function yieldAgentNameTo(nestId: string, userId: string): Promise<void> {
+  const db = getDb();
+  const person = (await db.get("SELECT name FROM users WHERE id = ? AND COALESCE(is_service, 0) = 0", [userId])) as { name: string | null } | undefined;
+  const lower = person?.name?.trim().toLowerCase();
+  if (!lower) return;
+  const rows = (await db.all("SELECT id, email FROM users WHERE is_service = 1 AND LOWER(email) LIKE ? AND LOWER(TRIM(name)) = ?", [
+    `%.${nestId.toLowerCase()}@${AGENT_PRINCIPAL_DOMAIN}`,
+    lower,
+  ])) as Array<{ id: string; email: string }>;
+  for (const r of rows) {
+    const handle = parseAgentPrincipalEmail(r.email)?.handle;
+    // ponytail: a person named exactly the handle still matches it; rename the person then.
+    if (handle && handle !== lower) await db.run("UPDATE users SET name = ? WHERE id = ? AND is_service = 1", [handle, r.id]);
+  }
+}
