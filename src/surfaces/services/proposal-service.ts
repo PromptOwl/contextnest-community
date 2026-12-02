@@ -139,7 +139,7 @@ export async function createProposal(input: {
     const evidence = item.evidence_message_ids.map((id) => input.rows.get(id)).filter((r): r is { id: string; ts: string } => !!r);
     let link: string | null = null;
     if (connector?.permalink && evidence[0]) link = await connector.permalink(installRef(install), binding.conversation_id, evidence[0].id).catch((err) => {
-        logCaught("card", err, { binding: binding.id, call: "permalink" }, "warn");
+        logCaught("card", err, { install: binding.install_id, binding: binding.id, call: "permalink" }, "warn");
         return null;
       });
     const where = binding.conversation_name ? `#${binding.conversation_name.replace(/^#/, "")}` : "a conversation";
@@ -164,7 +164,7 @@ export async function createProposal(input: {
             ? await proposeNewDraft(ctx, { folder: p.folder, title: item.title, content, note, ...(item.tags?.length ? { tags: item.tags } : {}) }, { id: p.expectedId, bypassHold: forced })
             : { ok: false as const, message: "no free id" };
     } catch (err) {
-      logCaught("judge", err, { binding: binding.id, nest: binding.nest_id, call: "draft" });
+      logCaught("judge", err, { install: binding.install_id, binding: binding.id, nest: binding.nest_id, call: "draft" });
       r = { ok: false as const, message: "error" };
     }
     if (!r.ok) {
@@ -276,7 +276,7 @@ export async function withdrawProposalItems(proposalId: string, reason = "bindin
       );
       if (r.changes) done++;
     } catch (err) {
-      logCaught("lifecycle", err, { proposal: proposalId, call: "withdraw" }, "warn"); // retried automatically
+      logCaught("lifecycle", err, { binding: p.binding_id, proposal: proposalId, call: "withdraw" }, "warn"); // retried automatically
       failed++;
     }
   }
@@ -293,7 +293,7 @@ export async function withdrawProposalItems(proposalId: string, reason = "bindin
       detail: { items: failed },
       subject: "Nest couldn't withdraw some proposals yet",
       text: `${failed} proposal(s) from a conversation that stopped capturing couldn't be withdrawn yet. They stay hidden from readers, and Nest retries automatically.`,
-    }).catch((err) => logCaught("notice", err, { proposal: proposalId, call: "withdraw_failed" }));
+    }).catch((err) => logCaught("notice", err, { binding: p.binding_id, proposal: proposalId, call: "withdraw_failed" }));
   }
   const left = (await db.get("SELECT COUNT(*) AS n FROM surface_proposal_items WHERE proposal_id = ? AND state IN ('creating', 'pending')", [proposalId])) as { n: number | string };
   if (Number(left.n) === 0) {

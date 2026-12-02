@@ -675,7 +675,7 @@ async function validateEdit(a: Extract<Authorized, { ok: true }>, it: ItemRow, e
   try {
     guard = a.p.window_guard ? (JSON.parse(a.p.window_guard) as WindowGuard) : null;
   } catch (err) {
-    logCaught("commit", err, { proposal: a.p.id, call: "window_guard" });
+    logCaught("commit", err, { install: a.install.id, binding: a.binding.id, proposal: a.p.id, call: "window_guard" });
     guard = null;
   }
   const index = (await getDb().all("SELECT node_id AS id, title FROM node_index WHERE nest_id = ? AND node_id <> ?", [it.nest_id, it.node_id ?? ""])) as Array<{

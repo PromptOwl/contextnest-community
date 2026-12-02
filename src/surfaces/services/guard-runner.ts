@@ -90,12 +90,12 @@ export async function runGuardSweep(now: number = Date.now()): Promise<string[]>
       } catch (err) {
         // This nest's readers can't be computed: fail its bindings closed and
         // carry on with every other nest (M1).
-        logCaught("guard", err, { nest: b.nest_id, call: "readers" }); // failing its bindings closed
+        logCaught("guard", err, { nest: b.nest_id, install: b.install_id, binding: b.id, call: "readers" }); // failing its bindings closed
         fingerprints.set(key, null);
       }
     }
     if (fingerprints.get(key) === null) {
-      await failClosedBinding(b.id).catch((err) => logCaught("guard", err, { binding: b.id, call: "fail_closed" }));
+      await failClosedBinding(b.id).catch((err) => logCaught("guard", err, { install: b.install_id, binding: b.id, call: "fail_closed" }));
       continue;
     }
     const changed = b.readers_fingerprint !== fingerprints.get(key);
