@@ -948,7 +948,7 @@ export async function bindingActivity(id: string, actorUserId: string) {
   for (const w of windows) {
     const n = Number(w.n);
     if (w.status !== "judged") waiting += n;
-    else if (w.verdict === "propose") judged.proposed += n;
+    else if (w.verdict === "proposed" || w.verdict === "forced") judged.proposed += n;
     else if (w.verdict && FAILED_VERDICTS.has(w.verdict)) judged.failed += n;
     else judged.nothing_kept += n;
   }
