@@ -35,12 +35,15 @@ import { engineCache } from "../nodes/engine.js";
 import { resolveExportBody, agentInstructionsBody } from "../nodes/readable-body.js";
 import { discardDraft } from "../nodes/service.js";
 import { appendRunStep, closeRun } from "../workflow/run-service.js";
+import { runTotals } from "../workflow/run-totals.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { getAgent, SERVER_CLAIM, type MetacognitionAgent } from "./store.js";
 import { createTurn, estimateCostUsd, type Usage } from "./model.js";
+import { ModelRoute } from "../shared/model-route.js";
 import { runTool, toolsFor, mcpTokenFrom, defang, type ToolContext } from "./tools.js";
 import { notifyOn } from "./config.js";
 import { McpPool } from "./mcp-client.js";
+import { classifyRunFailure } from "../surfaces/services/judge-failure.js";
 
 /** Runs in flight, so shutdown and tests can wait for them. */
 const inFlight = new Set<Promise<void>>();
@@ -72,7 +75,7 @@ export async function recoverOrphanedRuns(opts: { olderThanMs?: number; nodeId?:
       ...(await usageFromSteps(r.id)),
       stopped_by: "crashed",
       error: "The server stopped while this run was in progress (a restart or crash). Nothing it did after its last step was kept.",
-    });
+    }, "server_stopped");
     closed++;
   }
   return closed;
@@ -166,8 +169,8 @@ export async function startMetacognitionRun(opts: {
         throw new ConflictError(`too many concurrent runs: ${roots.n} already running`);
       }
       await tx.run(
-        `INSERT INTO runs (id, nest_id, agent_node, triggered_by, status, inputs, started_at, parent_run_id, depth, claimed_by, claimed_at)
-         VALUES (?, ?, ?, ?, 'running', ?, ?, NULL, 0, ?, ?)`,
+        `INSERT INTO runs (id, nest_id, agent_node, triggered_by, status, inputs, started_at, parent_run_id, depth, claimed_by, claimed_at, source)
+         VALUES (?, ?, ?, ?, 'running', ?, ?, NULL, 0, ?, ?, 'server:metacognition')`,
         [
           id,
           opts.nestId,
@@ -227,9 +230,9 @@ async function closedUnderUs(runId: string): Promise<boolean> {
   return !r || r.status !== "running";
 }
 
-async function finish(runId: string, status: "succeeded" | "failed" | "cancelled", trace: unknown): Promise<void> {
+async function finish(runId: string, status: "succeeded" | "failed" | "cancelled", trace: unknown, reasonCode?: string): Promise<void> {
   try {
-    await closeRun(runId, { status, trace });
+    await closeRun(runId, { status, trace, reasonCode });
   } catch (err) {
     if (!(err instanceof ConflictError)) throw err; // already closed by a person
   }
@@ -240,8 +243,12 @@ async function recordCancelledUsage(runId: string, trace: Record<string, unknown
   const row = (await db.get("SELECT trace FROM runs WHERE id = ? AND status = 'cancelled'", [runId])) as { trace: string | null } | undefined;
   if (!row) return;
   const prior = (safeJson(row.trace) as Record<string, unknown> | null) ?? {};
-  await db.run("UPDATE runs SET trace = ? WHERE id = ? AND status = 'cancelled'", [
-    JSON.stringify({ ...prior, ...trace, stopped_by: "cancelled" }),
+  const merged = { ...prior, ...trace, stopped_by: "cancelled" };
+  const totals = runTotals(merged);
+  await db.run("UPDATE runs SET trace = ?, est_cost_micros = ?, tokens = ? WHERE id = ? AND status = 'cancelled'", [
+    JSON.stringify(merged),
+    totals.costMicros,
+    totals.tokens,
     runId,
   ]);
 }
@@ -294,7 +301,6 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
     await skip("No model key: this server has no PromptOwl model gateway and no own Anthropic key. Add one under Settings, or the nest's runner key.");
     return;
   }
-  const billing = credential.source === "own" ? "own_key" : "promptowl_credits";
 
   // Instructions are the agent node's APPROVED text: a change to what an
   // autonomous agent is told to do is reviewed like any other change.
@@ -307,7 +313,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   } catch (err) {
     // Only a missing document is "no instructions"; a storage error fails the run.
     if (!(err instanceof DocumentNotFoundError)) {
-      await finish(runId, "failed", { persona, error: describe(err) });
+      await finish(runId, "failed", { persona, error: describe(err) }, "nest_read_failed");
       return;
     }
   }
@@ -337,12 +343,17 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   const mcp = new McpPool(mcpTokenFrom(env));
   let stoppedBy = "end_turn";
   let summary = "";
+  // The run's model route: one fallback to PromptOwl's gateway, then it
+  // stays there (po-1419). The trace names what actually answered.
+  const route = new ModelRoute(credential, model);
+  let fallbackNoted = false;
   const traceOf = () => ({
     persona,
-    model,
-    billing,
+    model: route.model,
+    billing: route.billing(),
+    ...route.trace(),
     usage,
-    est_cost_usd: estimateCostUsd(model, usage),
+    est_cost_usd: estimateCostUsd(route.model, usage),
     proposals: proposals.made,
     notifications: notifications.made,
     stopped_by: stoppedBy,
@@ -396,12 +407,17 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
       turns++;
       const res = await createTurn({
         credential,
+        route,
         // Don't let one turn's output overrun what the run has left. Input is
         // only known after the call, so the cap is still soft by one turn's
         // input (documented in API.md).
         request: { model, system, messages, tools, max_tokens: Math.max(1024, Math.min(TURN_MAX_TOKENS, caps.max_tokens - spent)) },
         signal: ac.signal,
       });
+      if (route.fallback && !fallbackNoted) {
+        fallbackNoted = true;
+        await note(runId, { action: "branch", detail: { kind: "model_fallback", ...route.fallback } });
+      }
       usage.input_tokens += res.usage?.input_tokens ?? 0;
       usage.output_tokens += res.usage?.output_tokens ?? 0;
       usage.cache_read_input_tokens += res.usage?.cache_read_input_tokens ?? 0;
@@ -425,7 +441,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
       };
       await note(runId, {
         action: "branch",
-        detail: { kind: "turn", turn: turns, model, usage: turnUsage, est_cost_usd: estimateCostUsd(model, turnUsage) },
+        detail: { kind: "turn", turn: turns, model: route.model, usage: turnUsage, est_cost_usd: estimateCostUsd(route.model, turnUsage) },
       });
       if (text) {
         summary = text;
@@ -484,14 +500,16 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
       await finish(runId, "failed", {
         ...traceOf(),
         error: `Stopped at its ${caps.max_seconds}s limit before it finished. Raise caps.max_seconds or narrow its instructions.`,
-      });
+      }, "model_timeout");
     } else if (cancelled || (err instanceof ConflictError && (await closedUnderUs(runId)))) {
       // Cancelled by a person mid-run: the row is already terminal, but the
       // tokens it spent still belong in the trace.
       await recordCancelledUsage(runId, traceOf());
     } else {
       console.error(`[metacognition] run ${runId} failed`, err);
-      await finish(runId, "failed", { ...traceOf(), error: describe(err) });
+      // po-1452: the ledger reads runs.reason_code, not the trace's error text.
+      const failure = classifyRunFailure(err);
+      await finish(runId, "failed", { ...traceOf(), error: describe(err), http_status: failure.status }, failure.code);
     }
   } finally {
     clearTimeout(timer);

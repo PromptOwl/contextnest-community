@@ -291,6 +291,31 @@ Related `/admin/settings` fields (GET/PATCH, superadmin only): `sso_token_exchan
 
 ---
 
+## 1a. First-run onboarding (PO-1185)
+
+The Getting started screen. Every route acts on the caller; nest routes check access to the nest. A nest-scoped key gets `403` on every route; a read-only key gets `403` on every POST and on `/onboarding/slack/start`. MCP twins on the server-level `/mcp`: `context_onboarding` (`GET /onboarding`, `/onboarding/connection` and, with `job_id`, `/onboarding/distill/:jobId`), `context_onboarding_update` (dismiss, reopen, nest) and `context_distill`.
+
+### GET `/onboarding`
+The welcome screen's state: `show`, `first_run` (owns no nest and was let into nobody else's), `shared_nests` (how many live nests someone else owns that the caller was let into: collaborator, steward, team share, or a share on one document or folder; a public or org-visible nest they can merely read is not counted), `dismissed`, `nest` (`id`, `name`, `mcp_url`, `server_mcp_url`), `can_create_nest`, `suggested_nest_name`, `distill.mode` (`server` | `agent`), `connectors.slack` (`configured`, `can_connect`, `connected`, `admin_settings_path`, `reason`, `contacts`). `contacts` lists up to 5 server admins (`name`, `email`) when only an admin can unblock a caller who is not one; otherwise it is empty. On a shared deployment `email` is always `null`.
+
+### POST `/onboarding/dismiss` · POST `/onboarding/reopen`
+Skip / Done, and Getting started on Home. Return the new state.
+
+### POST `/onboarding/nest`
+Body `{ name? }`. Creates the caller's nest ("<Name>'s nest" by default) through the normal nest-create path. Idempotent: `201` the first time, `200` with the same nest after that.
+
+### GET `/onboarding/connection?nest_id=&since=`
+The connect proof: `{ connected, at, via: "mcp" | "api" | "hootie", client, tool }`. True only when the activity trace holds a read of that nest by the caller at or after `since`: an MCP read tool, a REST read of the nest's content (documents, search, context, export…) with an agent's key, or a Hootie answer. A write does not count, and neither does calling the onboarding routes or `context_onboarding` itself. `client` is what the agent calls itself (self-reported).
+
+### POST `/onboarding/distill`
+Body `{ nest_id, url }`. `https` only, port 443, public hosts only (checked again at connect time and on every redirect). `202 { mode: "server", job }` starts a job; `200 { mode: "agent", reason, prompt }` when server distill is off or there is no model key. `429` past 3 runs an hour, or while one of yours runs. Needs edit access to the nest. Every distilled document is written as a **draft** (never auto-published, whatever the nest's posture), because its text is model output from an untrusted page; a person reviews and publishes it. The nest's ontology document is the server's bundled text and is created normally. Images, raw HTML and links whose target is not http(s), mailto or relative (`javascript:`, `data:`…, inline or reference-style) are removed from the model's markdown (outside code) before the drafts are written. Any editor of the nest may start a distill: it spends the nest's model key, or the server's (see `DISTILL_ENABLED` in CONFIGURATION.md). One job runs per person at a time, across server processes; a job left running by a restart is closed when the server starts. Needs the person's own full credential (a session, OAuth grant or read-write personal key), like `POST /onboarding/nest`. A GitHub `tree/<ref>` must be a safe branch or tag name (no `.`, `..`, leading dot or `.lock`); a branch with slashes is resolved to the longest matching branch or tag.
+
+### GET `/onboarding/distill/:jobId`
+`{ job: { status, phase, done_steps, total_steps, nodes, error } }`. Your own jobs only.
+
+### GET `/onboarding/slack/start?nest_id=`
+Browser only. Redirects to `/surfaces/slack/hosted/oauth/self-serve`, which starts the hosted Slack OAuth for a nest you own (needs `SURFACES_SLACK_SELF_SERVE`, or a server admin) and returns to `/?onboarding=slack&slack=connected`.
+
 ## 2. Nests
 
 A nest = a context vault (folder of markdown documents + governance state).
@@ -305,9 +330,22 @@ Returns owned + shared nests. Archived nests are **absent** — as they are from
 
 ### POST `/nests`
 ```json
-{ "name": "My Nest", "description": "optional" }
+{ "name": "My Nest", "description": "optional", "recipe": "product-factory" }
 ```
 Response (201): `{ "nest": { ... } }`
+
+`recipe` is optional: an id from `GET /recipes` (`blank` or none = an empty nest, as before). The recipe is checked before the nest exists, so an unknown one is `404` "Recipe not found" and nothing is created. It is then applied through the seed engine (the same as `POST /surfaces/seeds/apply`), and the response adds `recipe`: `{ id, status, items: [{ kind, target, action, note? }], drafts, suggested_agents }`. Items are folders, documents, CONTEXT.md, glossary definitions, boards, the nest's task stages and channels. Channels are created only where team chat is on; otherwise they are `skipped` with a note, and a later apply creates them. A failed apply never fails the create: `status: "failed"` with `error`. `POST /onboarding/nest` takes the same `recipe`.
+
+### GET `/recipes`
+The recipes a new nest can start from: the bundled ones (Product factory, GTM factory, Operations, Ideation) and any in seed-library nests the caller can read, in order, then Blank.
+```json
+{ "recipes": [{ "id": "product-factory", "name": "Product factory", "purpose": "...", "description": "...", "version": 1, "source": "bundled",
+  "gets": { "folders": ["specs/"], "documents": ["Runbook (start here)"], "instructions": true, "definitions": 4,
+            "boards": [{ "name": "Build pipeline", "stages": ["intent", "red-team", "..."] }],
+            "channels": [{ "name": "builds", "purpose": "..." }],
+            "agents": [{ "kind": "key", "handle": "builder", "why": "...", "channels": [] }], "distill": true } }] }
+```
+A recipe is a seed manifest with a `recipe` block; its `boards`, `channels`, `hire` and `distill` keys are described in `seeds/product-factory/seed.md`. Suggested agents are never hired automatically: until hired or dismissed they appear in `GET /nests/:id/agents/recommendations` as `recipe:<handle>`. MCP: `context_recipes`; `nest_create` and `context_onboarding_update` (`create_nest`) take `recipe`.
 
 With `NEST_CREATION=admins` (the default) only a server admin may create or import a nest; anyone else gets `403` ("Only a server admin can create nests on this server…"). The same rule covers `POST /nests/import` and the MCP `nest_create` tool. `GET /health` reports it as `nest_creation`.
 
@@ -373,6 +411,10 @@ The caller's own bookmark on this nest: `{ "pinned": true }` / `{ "pinned": fals
 Idempotent under concurrency, not just in sequence: two simultaneous pins of the same nest both answer `200` rather than one tripping the composite primary key.
 
 Pins are per `(user, nest)` in the `nest_pins` table and cascade with the nest. Each row of `GET /nests` carries `pinned` for the calling user, and the dashboard floats pinned nests to the top of the grid under either sort.
+
+Where pins show: the All nests grid floats them to the top under either sort and offers a **Pinned** scope; the left rail lists pinned nests first (by name), then the rest in its usual order (the open nest first, then by name); the nest header carries the same toggle. Archived nests drop out of all three, as from every listing.
+
+**Agents (PO-1441).** `GET /index` (JSON and markdown) and the server-level MCP `nest_index` carry `pinned` per nest for the caller. The server-level MCP tool `nest_pin` — `{ "nest": "<id, name or slug>", "pinned": true | false }`, `pinned` defaulting to `true` — is the twin of this route: `structuredContent` is `{ "nest": { "id", "name" }, "pinned" }`. A key pins for the person who owns it. A nest the caller can't read, an archived nest, or (for a nest-scoped key) any nest but its own answers a `NOT_FOUND` tool error. Read-only keys aren't offered it; read-only OAuth grants and headless keys are refused it; the suspend and license gates apply as to every write.
 
 ### Document pins — `/nests/:nestId/pins` (experimental, `EXPERIMENTAL_DOC_PINS`)
 **Experimental — may change or disappear.** Every route here answers `404` while `EXPERIMENTAL_DOC_PINS` is off (a superadmin turns it on under Settings → Features, live; `/health` reports `experimental.doc_pins`). License-gated like the governance views, `GET` included (`503` unlicensed past the Free tier).
@@ -860,9 +902,9 @@ Named Board views of a nest (columns, filters, card order). A board is a view, n
 ```
 `created_by_email` is `null` for callers below write — the read tier also serves public/org visitors, and member emails stay write-tier (as with `GET /collaborators`).
 
-**POST** `/nests/:nestId/boards` (write+) — `{ "name": "Sprint", "private": false, "config": { … } }` → `201 { "board": … }`. `config` defaults to `{ "dimension": "tag" }`.
+**POST** `/nests/:nestId/boards` (write+) — `{ "name": "Sprint", "private": false, "config": { … } }` → `201 { "board": … }`. `config` defaults to `{ "dimension": "tag" }`. Names are unique (case-insensitive) among the boards the caller can see; a taken name is saved with the next free number ("Sprint 2"). Someone else's private board doesn't count.
 
-**PATCH** `/nests/:nestId/boards/:boardId` (write+) — any of `name`, `private`, `config`, `position` → `{ "board": … }`.
+**PATCH** `/nests/:nestId/boards/:boardId` (write+) — any of `name`, `private`, `config`, `position` → `{ "board": … }`. A `name` taken by another visible board, or making a private board shared when a shared one has its name, → `409`.
 - Only the creator may change `private` (`403` otherwise).
 - A `config` without `ranks` keeps the stored ranks.
 - `position`: integer `0`–`10000`.
@@ -889,12 +931,12 @@ Query: `sort` = `rank` (board card order, default) · `title` · `status` · `as
 
 **DELETE** `/nests/:nestId/boards/:boardId` (write+) — the creator, or a nest owner/admin → `{ "deleted": true }`.
 
-Limits (`400` when exceeded): 100 boards per nest; `name` ≤ 80 characters; config ≤ 256 KB; ≤ 500 layout/rank keys; ≤ 2000 ids per list, each ≤ 600 characters; `config.dimension` ∈ `folder` / `status` / `tag` / `assignee` / `priority` / `field`. A body that isn't a JSON object → `400`. Boards are deleted with their nest.
+Limits (`400` when exceeded): 100 boards per nest; `name` ≤ 80 characters; config ≤ 256 KB; ≤ 500 layout/rank keys; ≤ 2000 ids per list, each ≤ 600 characters; `config.dimension` ∈ `folder` / `status` / `tag` / `assignee` / `priority` / `field` / `creator`. A body that isn't a JSON object → `400`. Boards are deleted with their nest.
 
 Custom-field boards: `"dimension": "field"` with `"fieldKey": "severity"` makes the field's values the columns (layout key `field:severity`); `"swimlane": "field"` with `"swimlaneField"` makes them lanes; `"filterFields": { "severity": "high", "blocked": "true" }` keeps only matching cards (same matching as the node list's `field.<key>` filter). Keys must look like field keys; a board naming a field that was later deleted still loads.
 
 ### Bulk move and delete — `POST /nests/:nestId/nodes/bulk-move`, `/bulk-delete`
-Body `{ "ids": [...], "folder": "archive" }` (move; `""` = nest root) or `{ "ids": [...] }` (delete), max 100 ids. Write tier at the nest; then **per document**, through `moveNode` / `deleteNode`: unreadable or missing is `skipped` (`not_found`), one the caller can't edit is `skipped` (`forbidden`; for delete the reason points at requesting deletion), one under open review is `skipped` (`locked`), a structure-rule refusal or a PDF move is `failed`/`skipped` with its reason. Not a transaction — the rest still go. Response `{ requested, done, unchanged, skipped, failed, results: [{ id, title, outcome, code?, reason?, new_id? }] }`. Tags over a selection: `bulk-update` below (`add_tags` works on any document). MCP: `context_move` and `context_delete` take `ids` instead of `title`/`id`; the result is in `structuredContent`.
+Body `{ "ids": [...], "folder": "archive" }` (move; `""` = nest root) or `{ "ids": [...] }` (delete), max 100 ids. Write tier at the nest; then **per document**, through `moveNode` / `deleteNode`: unreadable or missing is `skipped` (`not_found`), one the caller can't edit is `skipped` (`forbidden`; for delete the reason points at requesting deletion), one under open review is `skipped` (`locked`), a structure-rule refusal is `failed`/`skipped` with its reason. Not a transaction — the rest still go. Response `{ requested, done, unchanged, skipped, failed, results: [{ id, title, outcome, code?, reason?, new_id? }] }`. Tags over a selection: `bulk-update` below (`add_tags` works on any document). MCP: `context_move` and `context_delete` take `ids` instead of `title`/`id`; the result is in `structuredContent`.
 
 ### Ticket backfill — `POST /nests/:nestId/tickets/backfill` (admin/owner)
 Numbers the tasks a nest already has, oldest first (`created_at`, then id), once `task_rules.ticket_numbering` is on (which needs a `ticket_prefix`). Body `{ "limit"?: 1–100, "dry_run"?: boolean }` (default 100). Tasks that already have a ticket are skipped; every other task is numbered whatever surface it is in. A dry run writes nothing. Each numbered task is published as its own version (change note `Assigned ticket PO-1`) and never drafts. Call again until `remaining` is `0`.
@@ -998,9 +1040,9 @@ The roster rows carry `principal_kind` (`human` | `system`). A named system can'
 ```json
 { "people": [{ "email": "owner@x.com", "name": "Olive Owner", "member": true }] }
 ```
-`member` is `false` for an account offered only through `PEOPLE_SUGGEST_ALL_USERS` (not on the nest). Only members can be a card's `assignee`; the Board's picker lists non-members to owners/admins only, behind a share-the-nest step.
+Nest people only — never the server directory, whatever `PEOPLE_SUGGEST_ALL_USERS` says. `member` is always `true` (kept for older clients). Only members can be a card's `assignee`; an owner/admin assigns someone new by typing their full email in the Board's picker, behind a share-the-nest step.
 
-Everyone who can reach the nest (owner, collaborators, shared-team members, stewards, grant holders) — the roster the `@mention` pickers offer and validate against. With `PEOPLE_SUGGEST_ALL_USERS` on, every registered account follows the roster; mentioning one of them from a write+ account adds them to the nest as a `read` collaborator (see `POST /comments`).
+Everyone who can reach the nest (owner, collaborators, shared-team members, stewards, grant holders) — the roster the `@mention` pickers offer and validate against. With `PEOPLE_SUGGEST_ALL_USERS` on, a typed `@` naming a registered account off the nest (exact email, unique local part or name) from a write+ account adds them to the nest as a `read` collaborator (see `POST /comments`); they are not listed here.
 
 Read-tier, because commenting is read-tier and a read-only reviewer is the person most likely to tag someone. The property `GET /collaborators` protects with its write tier is kept by a narrower rule: **you may see the roster if you are on it.** A caller who reaches the nest only through its visibility (`public`, or `org`) is not on the roster → `403`. Write+ callers pass regardless (they can read the fuller roster anyway).
 
@@ -1147,8 +1189,8 @@ Sharing a team whose members carry a governance role (`viewer`/`editor`) turns `
 
 Auth is the shared session/key auth. Management is gated by the caller's role on the team (the server/license admin may manage any team): **add people** = editor/admin members + owner (escalation-capped — can't grant above your own role); **rename / change-role / remove** = admin members + owner; **delete** = owner only. Unregistered member emails mint a placeholder user (`is_invited = 1`), same as collaborator/steward invites.
 
-- **POST `/teams`** — `{ "name": "Platform" }` → `201 { team }`. Any user may create a team (they become its owner).
-- **GET `/teams`** — teams the caller owns **or is a member of** → `{ teams: [...] }`. Each member is enriched with `registered` (real account vs invited placeholder) and the team with `owner_email`.
+- **POST `/teams`** — `{ "name": "Platform" }` → `201 { team }`. Any user may create a team (they become its owner). A name that another team has (any case) → `409`; on a shared deployment only the owner's own teams count. `PATCH /teams/:teamId` applies the same rule. An import keeps its upstream name.
+- **GET `/teams`** — the teams the caller can see → `{ teams: [...] }`. On a shared deployment (`SHARED_DEPLOYMENT` on) that is the teams the caller owns **or is a member of**; on a single-organization server it is **every team on the server**, and any signed-in user may also read `GET /teams/:teamId`. Seeing a team never grants managing it. Each member is enriched with `registered` (real account vs invited placeholder) and the team with `owner_email`.
 - **GET `/teams/:teamId`** — owner, a member, or the server admin may view → `{ team: { id, name, owner_id, owner_email, members: [{ userId, email, role, registered }], ... } }`.
 - **PATCH `/teams/:teamId`** — `{ "name": "..." }` rename (admin/owner). Also refreshes the cached `teamName` in every nest that shares this team.
 - **DELETE `/teams/:teamId`** — delete (owner/server-admin); strips the team's ref from every nest's `shared_teams`.
@@ -1234,7 +1276,8 @@ Optional query params, applied before the per-node enrichment:
 - `schedule` and `model` are present only on runnable nodes (`type` `agent`/`skill`) that set them; omitted otherwise.
 - `fields` — custom field values, key → value (see [Custom fields](#custom-fields--nestsnestidfields)): the stored values plus computed ones (time in status, in seconds). Omitted when the node has none. `status_since` (tasks) — when the node entered its current board column.
 - `author` = the doc's creator (frontmatter author, else the first version's author); `null` for old imports with neither. `collaborators` = distinct version authors ∪ document-scope grant holders, minus the author, sorted. Both also appear on the single-node GET below.
-- Public readers (callers who reach a `visibility: public` or `visibility: org` nest without being its owner or a collaborator) do **not** receive `collaborators` — the field is omitted, and `author` falls back to the frontmatter value only, never to a version author. The roster is treated as private to the nest's members, like draft content.
+- `last_edit` — who sealed the latest version: `{ version, edited_by, edited_by_system?, edited_at, client? }`, on every list row and on the single-node GET below. `edited_by` is the human; `client` is the write's caller attribution (§9.4), so `client.agent` is the agent that made the call. `client` is omitted when the write carried none. One query serves the whole list. Over MCP, `context_get` reports the same two names as a `**Last edited by:** <human> via <agent> (vN)` prose line, for the version it serves (the approved one under stewardship); `context_list` ends each prose row with ` · edited by <human> via <agent>, YYYY-MM-DD` (UTC). MCP carries it in prose only until the engine catalog has a provenance field. That prose is for reading, not a stable wire format: a client that needs the fields should use REST `last_edit` (or `structuredContent` once the catalog carries it). On REST, `last_edit` names the latest edit, draft included, because a member reads the live document there. A caller served approved content (`context_get`, `context_list` under stewardship, `?approved_only=1`) gets the approved version's writers instead, never a hidden draft's. Auto-publish bump versions are not edits and are skipped. `last_edit` is the latest *sealed* version, so it can be older than `updated_at`: a move rewrites `updated_at` without sealing one. The Documents page shows `updated_at` as the time (the key the list and feed sort on) and names `last_edit`'s editor only when `edited_at` is within a minute of it, so a newer time is never paired with an older write's editor. Not sent to public readers or headless keys.
+- Public readers (callers who reach a `visibility: public` or `visibility: org` nest without being its owner or a collaborator) do **not** receive `collaborators` or `last_edit` — the fields are omitted, and `author` falls back to the frontmatter value only, never to a version author. The roster is treated as private to the nest's members, like draft content.
 
 ### POST `/nests/:nestId/nodes`
 ```json
@@ -1270,6 +1313,8 @@ Response (201): `{ "node": { ... }, "stewards": [...] }`. A `table` node with a 
 ### GET `/nests/:nestId/nodes/:nodeId`
 Full node content. 403 if no steward access (when stewardship on). Add `?format=markdown` to receive `text/markdown` (frontmatter + body) instead of JSON — see [§8 export](#get-nestsnestidexportformatmarkdown--llm-pointed-plain-text-view).
 
+`last_edit` (the list row's block, above) names the edit that produced the version served: the latest edit for a member, the approved version's edit when the approved body is served (a public reader's view, `?approved_only=1`). It is omitted for public readers and for headless access keys. For a headless key that is not new: a key reads as a public reader whenever headless reads are on (and cannot read at all when they are off), so the earlier public-reader gate already left it out. When the served version is an auto-publish bump, `last_edit.version` is the edit beneath it, so it can be lower than the node's `version`. `context_get`'s `(vN)` reports that same edit's version.
+
 **Direct raw fetch** — `?format=raw` returns the node **body** as plain text (no JSON envelope, no synthesized frontmatter):
 
 | Param / header | Effect |
@@ -1294,6 +1339,14 @@ Restore an earlier version by writing its content as a **new** version (history 
 { "targetVersion": 3 }
 ```
 Response: `{ "ok": true, "version": <new>, "node": { ... } }`. `400` without a valid `targetVersion`; `404` if that version doesn't exist. Only **sealed** versions can be reverted to — a draft revision is not in the version chain (see below).
+
+### POST `/nests/:nestId/nodes/:nodeId/archive`
+
+Body `{ "reason": "…" }` (optional). Takes the document out of lists, counts, search and agent reads, keeping its history (spec §1.13). Stewards only: nest owner, admin, or a reviewer of this document, otherwise `403`. `423` while a review is pending; `400` when already archived or a suggestion is staged. The document stays readable by id for stewards, with an `archived` block, and answers `404` to everyone else. Edits, discards and review submissions answer `400` until it is restored.
+
+### POST `/nests/:nestId/nodes/:nodeId/unarchive`
+
+Brings an archived document back in the status it left, same version and content. Same permission as archive. List what can be restored with `GET /nests/:nestId/nodes?archived=1`.
 
 ### POST `/nests/:nestId/nodes/:nodeId/discard`
 
@@ -1415,7 +1468,7 @@ SVG is deliberately not accepted (stored-XSS surface). An unsupported type or a 
 Serves the asset bytes with the correct content-type and immutable caching. Read permission. Only server-minted `<uuid>.<ext>` names are accepted.
 
 ### Watchers — GET/POST/DELETE `/nests/:nestId/nodes/:nodeId/watchers`
-"Tag a person to this node." Watchers of a document are notified when it changes or lands for review; watchers of an agent hear when its output does. `POST` body `{ email }` (write); `DELETE …/watchers?email=` (write). All three return `{ "watchers": [ … ] }`. Watchers follow a `move` and are purged by a `DELETE` of the node.
+"Tag a person to this node." Watchers of a document are notified when it changes or lands for review; watchers of an agent hear when its output does. `POST` body `{ email }` (write); `DELETE …/watchers?email=` (write). All three return `{ "watchers": [ … ] }`. Watchers follow a `move` and are purged by a `DELETE` of the node. The list is addresses, so `GET` serves it to people on the nest who can read the node: a node the caller can't read answers `{ "watchers": [] }` (as a node with no watchers does), and so does every node for a caller who reaches the nest only through its visibility (`org` or `public`).
 
 ### Relations — GET/POST `/nests/:nestId/nodes/:nodeId/relations`, DELETE `…/relations/:relationId`
 Task relations: `blocks`, `blocked_by`, `relates_to`, `duplicates`, `duplicated_by`, read from the node's side. **Not behind `FEATURE_WORKFLOW_PLANE`** — relations are core task UX. They are stored as rows in the workflow plane's `edges` table under three reserved edge types (`task:blocks`, `task:relates-to`, `task:duplicates`, created lazily per nest, never flow types). `blocked_by` / `duplicated_by` are the inverse *view* of the stored `blocks` / `duplicates` edge, not a second row; `relates_to` is symmetric and stored once.
@@ -1424,7 +1477,7 @@ Task relations: `blocks`, `blocked_by`, `relates_to`, `duplicates`, `duplicated_
 - `POST` (write) body `{ type, node }` → `201 { relation, relations }`. `400` for a self-relation, an unknown type, or a cross-nest target (`contextnest://…` — edges carry one `nest_id`); `404` when either end doesn't exist in this nest or the caller can't read it; `409` for a duplicate (either direction for `relates_to`) or a `blocks` relation that would close a loop.
 - `DELETE` (write) → the fresh `GET` shape. `404` unless the relation touches `:nodeId`.
 
-Node listings (`GET /nodes`, `GET /nodes/:nodeId`) and My Work's `assigned` rows carry `open_blockers` when it is non-zero — the board's **Blocked** badge. Relations follow a `move` and are purged by a `DELETE`, like every node-keyed edge. The reserved `task:*` types are hidden from the edge-type registry and refused by the generic `/edges` create/retype paths and their `workflow_*` MCP mirrors.
+The `GET` shape also carries `discussed_in` — the conversation threads that touched the node (team chat C6; see *Memory snowball* below). Node listings (`GET /nodes`, `GET /nodes/:nodeId`) and My Work's `assigned` rows carry `open_blockers` when it is non-zero — the board's **Blocked** badge. Relations follow a `move` and are purged by a `DELETE`, like every node-keyed edge. The reserved `task:*` types are hidden from the edge-type registry and refused by the generic `/edges` create/retype paths and their `workflow_*` MCP mirrors.
 
 ---
 
@@ -1588,9 +1641,9 @@ Response: same as `/approve`.
 
 ### POST `/nests/:nestId/nodes/:nodeId/reject`
 ```json
-{ "note": "needs change X" }
+{ "note": "needs change X", "kind": "changes" }
 ```
-`note` required. Same permission gating as approve (`role = 'reviewer'`).
+`note` required. Same permission gating as approve (`role = 'reviewer'`). `kind` is `"changes"` (the default: sent back, a revision is expected) or `"reject"` (declined for good); anything else → `400`. Both leave the review `rejected`; the kind is recorded on the review request, shown in the version history as `resolutionKind`, and named in the notification ("sent back for changes" or "rejected").
 
 ### POST `/nests/:nestId/nodes/:nodeId/cancel-review`
 Cancels the pending review. Returns node to `draft`.
@@ -1598,9 +1651,11 @@ Cancels the pending review. Returns node to `draft`.
 Allowed for the person who submitted it (withdrawing your own submission) and for anyone with approve rights on the node. Anyone else gets 403 — read access to the nest alone is not enough.
 
 ### GET `/nests/:nestId/external-edits`
-Query: `?refresh=true` to rescan the disk first; `?count=1` to get the total only.
+Query: `?refresh=true` to rescan the disk first; `?count=1` to get the total only. The rescan stages what it finds, so it runs only for a caller with write access (the tier `POST /nests/:nestId/external-edits/scan` takes); for anyone else the flag is ignored and the list is served as it stands.
 
 Pending external (on-disk) edits awaiting approval, newest first. The list is computed by scanning every document's suggestions, so `?count=1` saves bytes (`{ "total": n }`), not server time — the UI uses it for the tab badge.
+
+A pending external edit is text nobody approved, so it is served only for documents the caller can read, and never to a caller who reaches the nest only through its visibility (`org` or `public`) — they read approved versions. Such a caller gets `{ "entries": [], "total": 0 }` here, `{ "pending": null }` from `GET /nests/:nestId/nodes/:nodeId/external-edits`, and `404` from `GET …/external-edits/:suggestionId` (the read that carries the edit's `patch`), the same answers as when nothing is pending.
 ```json
 { "entries": [{ "suggestion_id": "...", "document_id": "nodes/foo", "source": "out-of-band-edit", "detected_at": "...", "actor": "..." }], "total": 1 }
 ```
@@ -1684,6 +1739,8 @@ Body: `{ "folder": "projects/acme", "to": "archive/acme" }`. Renames or moves a 
 
 ### GET `/nests/:nestId/deletion-requests`
 Query: `?status=pending|declined|all` (defaults to `pending`). `all` returns both states newest-first — one call for a client that shows the queue and badges declined nodes.
+
+Only requests about what the caller can read: a request names its target and carries who asked and why. A document's request is listed for callers who can read that document; a folder's or the nest's own is listed for callers who read the whole nest (not for one who reaches it only through its visibility). `total` counts what is listed. MCP `context_deletion_queue` follows the same rule.
 
 ```json
 {
@@ -1778,7 +1835,7 @@ Query: `?node=<nodeId>` **or** `?folder=<path>` (neither = the whole nest), `&ty
 
 The **admin activity log** for one document, one folder, or the nest: who changed, reviewed, commented on, deleted, read, retrieved or exported it, newest first. Owner, nest admin, or server admin only (the same rule as `/trace`); everyone else gets `403`. `400` for `node` and `folder` together, a traversal id or folder, or an unknown `type`.
 
-It merges what the server records: versions (`created`, `edited`, `restored`, with the agent from the write's `client`), reviews (`review_requested`, `approved`, `rejected`, `review_cancelled`), comments (`commented`, `comment_resolved`), deletions (`deleted`), and document access, which leaves no version (`read`, `retrieved`, `exported`).
+It merges what the server records: versions (`created`, `edited`, `restored`, with the agent from the write's `client`), reviews (`review_requested`, `approved`, `rejected`, `review_cancelled`), comments (`commented`, `comment_resolved`), deletions (`deleted`), moves and tag changes (`moved`, `tags_changed`: `detail` is `"todo → doing"`, `"stage:backlog → stage:done"`), and document access, which leaves no version (`read`, `retrieved`, `exported`).
 
 Access is recorded when a document is opened (`GET …/nodes/:id`, a historical version via `GET …/nodes/:id/versions/:version`, MCP `context_get`), returned by a search, query, table query or context call (`/search`, `/query`, `/table-query`, `/context` incl. Hootie — attributed to agent `hootie` — MCP `context_query` / `context_search` / `context_table_query` / `context_resolve`), or exported. Read and retrieval rows carry `version` — **the version the caller was served** — wherever the surface returns one known version: under stewardship an agent is served (and the row records) the approved version, not a newer draft; otherwise the current version. With the versioned history (`GET …/versions/:version`) that is enough to rebuild exactly what an agent saw. Exports and REST `/search` / `/query` / `/context` rows carry no version. Recording is on by default and can be turned off per nest (`access_log_enabled`, owner only); only document ids and versions are stored, never content. A whole-nest export is one row with `nodeId: null` and appears in the nest's and folders' logs, and in the log of every document that existed at the time (not documents created afterwards). `detail` names how a document was accessed (`search`, `context`, `context_get`, `markdown export (12 documents)`); **what the caller searched for or asked is never stored**. Access rows are **sampled, not exhaustive**: throttled to one per person, document, action, surface, agent and version per 10 minutes (a new version is a new row), capped at 50 documents per retrieval, and pruned on the activity-trace retention window (`TRACE_RETENTION_DAYS`). The throttle is per server process, so a multi-instance deployment records up to one row per instance per window. Deleting a document purges its version and access history (the `deleted` tombstone stays).
 
@@ -1857,11 +1914,41 @@ Comment items on **resolved** threads are left out (and out of `counts.comments`
 
 `counts` always carries both per-type totals regardless of `filter`; the UI tab badge binds to `counts.changes` (actionable items), not the feed length. The UI deep-links a comment item to its document with the thread focused via `?nest=<id>&doc=<nodeId>&thread=<threadId>`.
 
+### Review rows (`GET /me/work` → `items`, `waiting`)
+A `type: "review"` row carries `up_to_date`: `false` when the document has a newer version than the one under review. The My Work page leaves those out of "Select all up-to-date". `context_my_work` returns the same field.
+
 ### Assigned rows (`GET /me/work` → `assigned`)
 
 Open board tasks and cards whose `assignee` is the caller, across every nest they can see. Each row carries `nest_id`, `nest_name`, `node_id`, `title`, `type`, `due`, `priority`, `assigned_at`, and `open_blockers` when non-zero. Completed cards (`completed_at` set, or sitting in a done column, as `done` or as `stage:done` on a board grouped by that namespace) drop out, and so does anything the caller can't read. The assignee match ignores case, so `Ann@Acme.com` written by a file sync or import still lists for `ann@acme.com`. Rows are sorted soonest-due first (no due date last), then most recently assigned, and capped at 100.
 
 `assigned` is not paged with the reviews: `limit` / `offset` and `pagination` cover the review queue only, and the full `assigned` list comes back on every call. The My Work badge counts `pagination.total` plus `assigned.length`, so tasks assigned to you count as waiting on you.
+
+### Mention rows (`GET /me/work` → `mentions`)
+
+Open comment threads — channel posts and document comments, the annotation threads `context_comment` writes — that @mention the caller and wait on their answer, across every nest they can see. A thread leaves the list once the caller replies in it **after** the mention, it is resolved, or the caller marks it done (below); a later mention brings it back. One row per thread (the newest unanswered mention in it), newest first:
+
+```json
+{ "type": "mention", "kind": "channel", "nest_id": "…", "nest_name": "Team", "node_id": "nodes/channels/ops", "title": "#ops",
+  "channel": "ops", "thread_id": "…", "comment_id": "…", "excerpt": "@alice can you take the deploy tonight?",
+  "author": "bob@acme.com", "author_name": "Bob Builder", "author_label": "grok, on behalf of Bob Builder", "agent": "grok", "for_agent": null,
+  "mentioned_at": "2026-11-08T10:00:00.123Z" }
+```
+
+`kind` is `channel` (open `/nest/<id>/channels?channel=<channel>&thread=<thread_id>`), `conversation` (a direct or group message; `node_id` is the conversation node id, `title` is "Conversation") or `document` (open the document with `?doc=<node_id>&thread=<thread_id>`); `channel` is `null` for a document or a conversation, and every row is `document` while `TEAM_CHAT_ENABLED` is off. `excerpt` is the message as plain text, whitespace collapsed, capped at 280 characters. `author` is the writer's login (an email), `author_name` their display name, and `author_label` what to show: the display name, or `"<agent>, on behalf of <name>"` when the writer declared an agent (`agent`).
+
+Who counts as mentioned is decided when the message is posted, by the rule mention notifications use: `@full@email`, a unique email local part, or a unique display name (`@(Display Name)`), looked up in the nest's people first, then the directory when `PEOPLE_SUGGEST_ALL_USERS` is on; never the author; at most 25 per message; nothing inside a code span or fence. Mentions are recorded for messages a person posts (`POST …/annotations`, `…/annotations/:threadId/comments`, MCP `context_comment`), not for text a model wrote (Hootie, metacognition agents) or an anonymous docs-site comment. Access is decided when My Work is read: a nest or document the caller can no longer read takes its rows out of the list and out of every count.
+
+**Mentions of an agent.** An `@handle` that names no person (an agent's handle, today) is recorded too. A call that **acts as an agent** also gets the threads that tag that handle, each with `for_agent: "<handle>"`: the handle is the caller-declared `client.agent`, else the API key's label, when it has the shape of a handle (lowercase letters, digits, `.`, `-`, `_`). So an agent whose key is labelled `grok` calls `context_my_work` (or `GET /me/work` with that key) and sees what is tagged `@grok` — no webhook needed. The label is self-reported and only widens which handles match: every row is still limited to nests the person behind the key can see and nodes they can open, so claiming a label shows nothing that person couldn't already read. For that handle a thread is answered once a later message in it is written **as that agent under the same login** (so the person behind the key tagging their own agent still lands in the agent's queue, and someone else claiming the label can't clear it), or the thread is resolved, or it is marked done. Once agent principals land, the agents a person owns roll up to them the same way (`for_agent`); until then nobody owns one.
+
+**Mark done.** `POST /me/work/mentions/:threadId/done` (body optional: `{ "for_agent": "<handle>" }` to clear the mention of the agent the call acts as) → `{ "done": true, "thread_id", "for_agent" }`. The caller's mention in that thread leaves `mentions`, `mentions_pagination.total` and `waiting_on_me_total` at once and returns only if a **later** message in the thread names them again. It is the caller's own mark: the message, the thread's status and everyone else's My Work are untouched. `404` unless the caller has an open mention in that thread right now (the same answer for a thread that doesn't exist, one they can't open, and one that never named them). MCP: `context_resolve_comment { thread, mention_done: true }` (the caller's own mention first, else the acting agent's).
+
+**Sections and limit.** `?sections=` (comma-separated, any of `mentions`, `items`, `assigned`, `waiting`, `notifications`, and `saved` while `EXPERIMENTAL_AGENT_STREAM` is on — the caller's saved channel messages, see Channel messages) returns only those sections — and skips the work behind the others — each with its own paging key (`mentions_pagination`; `pagination` when `items` or `waiting` is asked); the cross-section totals (`waiting_on_me_total`) ride only on the full response. An explicit `?limit=` caps **every** section at that many rows (`assigned` and `notifications` included), not only the review page. An unknown section name → `400`.
+
+Paging: `?mentions_limit=` (1–100; defaults to `limit`, else 50) and `?mentions_offset=` page this list on its own; `mentions_pagination` is `{ total, limit, offset, has_more }` with `total` = every open mention. `waiting_on_me_total` includes that total. A comment's "mentioned you" notification is left out of `notifications` while this list shows an open mention on the same document, so the badge counts a mention once; a mention in a document's body always stays in `notifications`.
+
+Known limits: each read scans the caller's newest 2,000 mention rows before the per-thread and access filters, so past that `total` can undercount. Recording is best-effort: a failed write never fails the post, and that mention is not retried. Mentions posted before migration 085 are not backfilled. Comments cannot be edited or deleted one by one, so a recorded mention never goes stale; deleting the thread or document removes its rows.
+
+MCP twin: `context_my_work` (read tier; `sections`, `limit`, `offset`, `mentions_limit`, `mentions_offset`) returns the `/me/work` body as `structuredContent`. Its **default leaves `notifications` out** (the person's unread inbox is not an agent's queue, and was most of the response): it returns `mentions`, `items`, `assigned` and `waiting`, mentions first, a few hundred tokens when nothing is waiting. Ask for `sections: ["notifications"]` to get them; asking for all five returns exactly the REST body, totals included. On a nest-scoped key — which may not call `/me/work` — it returns that nest's share only.
 
 ### Notification rows (`GET /me/work` → `notifications`, `GET /me/notifications`)
 
@@ -1911,7 +1998,7 @@ Submitting one is the ordinary `POST /nests/:nestId/nodes/:nodeId/submit-review`
 
 > **Experimental.** Off by default; `404` unless `EXPERIMENTAL_DOC_STREAM` is on (env, or a superadmin's `experimental_doc_stream_enabled` in `PATCH /admin/settings`). The shape may change or the endpoint may be removed.
 
-Query: `?nest=&tag=&type=&author=&since=&limit=50&offset=0`. `nest`, `tag`, `type` and `author` are multi-select — repeat the param or comma-separate the values; values within one facet are OR'd, facets are AND'd. `tag` takes either `fmt` or `#fmt`. `since` is a date (`2026-10-01T00:00:00Z`, or the `at` value of an item); one without a zone is read as UTC; a bad one is `400`. `limit` clamps silently to 1–100 (junk → 50), `offset` to 0–10000; an offset past the end is an empty page, not an error. Each facet param keeps its first 50 distinct values.
+Query: `?nest=&tag=&type=&author=&source=&since=&limit=50&offset=0&facets=1&items=1`. `nest`, `tag`, `type` and `author` are multi-select — repeat the param or comma-separate the values; values within one facet are OR'd, facets are AND'd. `tag` takes either `fmt` or `#fmt`. `since` is a date (`2026-10-01T00:00:00Z`, or the `at` value of an item); one without a zone is read as UTC; a bad one is `400`. `limit` clamps silently to 1–100 (junk → 50), `offset` to 0–10000; an offset past the end is an empty page, not an error. Each facet param keeps its first 50 distinct values. `source` is `agent` (versions whose write named an agent, `client.agent`) or `human` (the rest); any other value is `400`. Like the `author` facet it runs over member nests only. `facets=0` (or `false`) drops `counts` even on the first page. `items=0` (or `false`) is count only: `items: []`, `counts: null`, and `total` / `has_more` — no page, no review verdicts, no version reads. That is the cheap read a client polls for "N new posts": ask with `since` = the newest `at` it shows, `limit=1`, `facets=0`, `items=0`, and subtract the shown items at or after that time from `total` (`since` is inclusive).
 
 One item per **node version** across every nest the caller can read (owned, shared, stewarded, team-shared, share-granted, or readable through its `org`/`public` visibility), newest first (`at` desc, then insertion order, so pages never duplicate or skip). Access is the same rule the document listing and the governance feed use, resolved once per nest:
 
@@ -1934,8 +2021,12 @@ One item per **node version** across every nest the caller can read (owned, shar
       "version": 2,
       "status": "published",
       "author": "alice@acme.com",
+      "authorName": "Alice Rivera",
+      "client": { "agent": "mkt-amplifier", "session_id": "s-41" },
+      "changeNote": "Added the dosing table",
+      "review": null,
       "at": "2026-10-01 09:02:00",
-      "summary": "FMT Fecal transplant primer, revised.",
+      "summary": "Fecal transplant primer, revised.",
       "commentCount": 1,
       "kind": "published"
     }
@@ -1953,7 +2044,9 @@ One item per **node version** across every nest the caller can read (owned, shar
 }
 ```
 
-- `tags` are the document's current tags (normalized: no `#`, lowercase). `summary` is the first ~200 characters of that version's body, flattened (no diff).
+- `tags` are the document's current tags (normalized: no `#`, lowercase). `summary` is the first ~200 characters of that version's body, flattened (no diff); a leading heading that only repeats the title is left out.
+- Members only (all four are `null` for a public reader): `authorName` is the author's display name (a system account's name, else the account's `name`), `null` when unset. `client` is the write's caller attribution ([Caller attribution](#caller-attribution-client)) — `client.agent` is the agent the person wrote through; `null` when the write named none. `changeNote` is the version's change note, `null` when none; the server's own "Auto-published on create/edit (…)" stamp is not returned. `review` is set on a version in review (`status: "pending_review"`): `{ "canReview": true }` when the caller may approve or reject it — the same verdict as `GET …/can-approve`, separation of duties included — then `POST …/approve` / `POST …/reject`; `null` on every other version.
+- MCP: `context_stream` reads the same feed (same reader, same access rule) with `since`, `source`, `author`, `tag`, `type`, `limit` (default 25), `offset`; prose plus this page as `structuredContent` (facets always off). Per-nest `/nests/:nestId/mcp` scopes it to that nest; the server-level `/mcp` takes an optional `nest` and, without one, spans every nest the caller reads (a nest-scoped credential reads only its nest). Advertised only while the switch is on. Reply to a post with `context_comment`, review with `context_approve` / `context_reject`.
 - `commentCount` (members only) counts comments on the document's **open** annotation threads — the threads `GET /nests/:nestId/nodes/:nodeId/annotations` lists; post with `POST …/annotations` (new thread) or `POST …/annotations/:threadId/comments` (reply), and deep-link with `?thread=<threadId>`.
 - `kind`: `created` (version 1), `updated` (a later draft / pending edit), `published` (a later edit that went live without a review), `approved` (a review approved this version), `rejected`.
 - `counts` are per-facet totals over the caller's whole readable stream with `since` applied but **no** facet filter — they don't change with the page or with the other chips, so only the first page (`offset=0`) carries them; later pages answer `counts: null`. Tag, type and author lists are capped at 50 values each, and cover member nests only (a public-only nest is counted under `nest` alone, and a tag/type/author filter leaves those nests out). `tags` on an item are the document's current tags for members, the version's own tags for public readers.
@@ -1969,13 +2062,15 @@ Version metadata plus each version's **change log** — the unified diff taking 
 
 `content` is always `""` here. The list deliberately does **not** carry bodies: attaching them means replaying the version chain once per row and shipping N full copies of the document just to open the history panel. Fetch the one body you need from `GET .../versions/:version` below.
 
-Each version may also include `resolvedBy` + `resolutionStatus`, the steward who approved or rejected it, joined from `review_requests` (`node_versions` stores the status but not the resolver's email).
+Each version may also include `resolvedBy` + `resolutionStatus`, the steward who approved or rejected it, joined from `review_requests` (`node_versions` stores the status but not the resolver's email). A rejected version also carries `resolutionKind`: `"changes"` (sent back) or `"reject"` (declined for good); rejections recorded before 4.0.0 read as `"changes"`.
 
 `client` is the caller attribution the write carried — which agent, in which session (see [Caller attribution](#caller-attribution-client)). Absent on every version whose write sent none, which includes every version written before the field existed.
 
 `externalEditVerdicts` carries the verdicts on out-of-band (direct filesystem) edits, oldest first, read from the engine's append-only chain-event log. They sit beside the version list rather than inside it because a **rejection commits no content and therefore has no version** — minting one would renumber the chain. An approval does commit, so it appears in both: as the version it created, and as a verdict here. `note` is the rejection reason, or the approver's comment when one was left.
 
 Gated by the same node-level read check as the document itself — `403` when the caller can't read the node, which for a public reader means any node without an approved version.
+
+**Who sees which versions.** A visibility-only reader (someone who reaches the nest only because it is public or org-visible) is listed the approved versions up to `approvedVersion` — never a draft, a pending version or one sent back — plus the live working version when it is their own draft. For them `currentVersion` is the newest version listed, and `diff`, `resolutionNote` and `externalEditVerdicts` are left out (a diff can carry a version they cannot see). Members follow the stewardship rules and get every version. `editedBy`, `editedBySystem`, `client`, `resolvedBy` and each verdict's `actor` are left out for visibility-only readers, headless keys and read-only keys. MCP `context_versions` applies the same rule (`edited_by` and `client` are left out).
 
 ```json
 {
@@ -2022,7 +2117,7 @@ One version's full body, reconstructed on demand from the nearest keyframe plus 
 
 `content` is `null` — with HTTP 200, not an error — when that version's chain can no longer be replayed (e.g. history grafted by an older import). Callers render it as "no content" rather than failing the whole panel.
 
-Same node-level read check as the list above: `403` when the caller can't read the node. A public reader can only reach versions of a node that has an approved version, so drafts of an unapproved document are never reconstructable this way.
+Same node-level read check as the list above: `403` when the caller can't read the node. A visibility-only reader can open only a version the list above shows them; any other version number answers `404` `{ "error": "Version not found" }`, as for one that does not exist. `GET .../hosted?v=N` pins a snapshot under the same rule.
 
 ```json
 { "version": 2, "content": "# Heading\n\nbody as of v2\n" }
@@ -2035,7 +2130,7 @@ Same node-level read check as the list above: `403` when the caller can't read t
 Comments are a standalone collaboration primitive — **not** part of the version/hash chain. They thread, carry attribution, anchor to a highlighted span, and resolve (Word/Docs-style "Comments", separate from Track Changes). Any caller with **read** access to the nest may leave or resolve a comment.
 
 ### GET `/nests/:nestId/nodes/:nodeId/comments?status=open`
-List comments on a node. Optional `status` = `open` | `resolved`.
+List comments on a node. Optional `status` = `open` | `resolved`. A node the caller can't read answers `{ "comments": [] }`, the same as a node with none.
 ```json
 {
   "comments": [
@@ -2056,27 +2151,33 @@ List comments on a node. Optional `status` = `open` | `resolved`.
 ```
 
 ### POST `/nests/:nestId/nodes/:nodeId/comments`
-Leave a comment. Body: `{ body, version?, anchor?{start,end,text?}, parentId? }`. `parentId` threads a reply. Returns `201 { comment }`. Empty body → `400`.
+Leave a comment. Body: `{ body, version?, anchor?{start,end,text?}, parentId? }`. `parentId` threads a reply. Returns `201 { comment }`. Empty body → `400`. A channel node takes nothing here (`409`): a channel's messages are its annotation threads, under the channel's own access rule (see Channels).
 
-**`@mentions` notify.** Every name in the comment body — `@user@host`, `@localpart`, or `@(Display Name)` — is resolved against the nest's people (`GET /nests/:nestId/mentionable`) and each person named gets a `mention` row in `GET /me/notifications` linking the document, plus a message on the configured connector and an email to their own address when SMTP is set up. A channel message names who was mentioned (a room is not a person); the inbox row and the email address the recipient directly. The author is never notified about their own mention, a name matching nobody (or matching two people ambiguously) notifies nobody, and a recipient who can't open the document is skipped — so a mention can't disclose a title. Unlike a document body, where only names a save *adds* notify, every name in a comment notifies: the comment itself is the new event. At most 25 people are notified per write (`MAX_MENTION_RECIPIENTS`) — commenting is read-tier and unthrottled, so a comment naming a large roster would otherwise be an amplifier; names are taken in order of appearance. With `PEOPLE_SUGGEST_ALL_USERS` on, a name that matches a registered account off the nest is an invite: a write+ author's mention adds them as a `read` collaborator and then notifies; a read-only author's mention of an outsider still reaches nobody.
+**`@mentions` notify.** Every name in the comment body — `@user@host`, `@localpart`, or `@(Display Name)`; a full stop that ends the sentence is not part of the name, so `thanks @rita.` names rita — is resolved against the nest's people (`GET /nests/:nestId/mentionable`) and each person named gets a `mention` row in `GET /me/notifications` linking the document, plus a message on the configured connector and an email to their own address when SMTP is set up. A channel message names who was mentioned (a room is not a person); the inbox row and the email address the recipient directly. The author is never notified about their own mention, a name matching nobody (or matching two people ambiguously) notifies nobody, and a recipient who can't open the document is skipped — so a mention can't disclose a title. Unlike a document body, where only names a save *adds* notify, every name in a comment notifies: the comment itself is the new event. At most 25 people are notified per write (`MAX_MENTION_RECIPIENTS`) — commenting is read-tier and unthrottled, so a comment naming a large roster would otherwise be an amplifier; names are taken in order of appearance. With `PEOPLE_SUGGEST_ALL_USERS` on, a name that matches a registered account off the nest is an invite: a write+ author's mention adds them as a `read` collaborator and then notifies; a read-only author's mention of an outsider still reaches nobody.
 
 The *stream* of them is bounded too: per nest per 5 minutes, one person may cause 50 mention **emails** (`MENTION_DELIVERY_BUDGET`) and 25 mention **channel posts** (`MENTION_CHANNEL_BUDGET`) — separate pools, because emails scale with how many people were named while a channel post is one message per comment. Separate also so the email allowance doesn't depend on something invisible: the connector dispatch is a no-op on a nest with no connector configured, and a shared pool would have spent the token before it could say so, quietly halving the email budget on exactly the deployments least likely to have a connector. Past that the comment still posts and the inbox rows still land — the queue is the recipient's own record and costs one insert — and only the external fan-out is skipped, with a server-log warning. The budget sits on delivery rather than on comment creation deliberately: an agent working through a review posts a comment per finding, which is exactly what `context_comment` is for, and throttling the write would break it. The same applies to the annotation thread endpoints (§ Hosted artifacts), which are what the UI's comments panel posts.
 
 **Followers hear about every comment.** Besides the people it names, a new comment (or reply) notifies the document's **watchers** (`POST /nests/:nestId/nodes/:nodeId/watchers`) and its **reviewer stewards** at document, tag and nest scope: a `comment` row in `GET /me/notifications` linking the document, plus an email carrying the excerpt when SMTP is set up. Never the comment's author, never twice for someone the same comment mentions (they get the `mention`), never an address with no account or a person who can't open the document; at most 50 followers per comment (`MAX_COMMENT_FOLLOWERS`). Emails draw on the same per-actor budget as mention emails. There is no channel post for a plain comment — the connector audience isn't derived from who can read the document. This applies to the REST, annotation-thread and MCP `context_comment` write paths.
 
+**Only on a node the caller can read.** A comment posted to a node the caller can't read → `404`, and nothing is written or sent.
+
 ### POST `/nests/:nestId/nodes/:nodeId/comments/:commentId/resolve`
-Mark a comment resolved. Records `resolvedBy` + `resolvedAt`. Returns `{ comment }`.
+Mark a comment resolved. Records `resolvedBy` + `resolvedAt`. Returns `{ comment }`. A comment on a node the caller can't read → `404`, the same answer as an unknown comment id.
 
 ### GET `/nests/:nestId/nodes/:nodeId/activity` · GET `/nests/:nestId/activity`
-Per-node (or nest-wide) activity log — "who did what". A read-only aggregation
+Per-node (or nest-wide) activity log — "who did what". Only for nodes the caller can read: the per-node log of an unreadable node is `{ "activity": [] }`, and the nest-wide log leaves out entries about nodes the caller can't read (so a visitor to a public nest sees approved documents' entries only, never a channel's, and a share grantee only their shared documents'). A read-only aggregation
 over comments + committed edits (`node_versions`) + pending external-edit
 suggestions ("proposed an edit", read from nest storage) + reviews
 (`review_requests`); newest first, `?limit=` (default 100). Each entry:
 `{ type, nodeId, actor, at, detail?, refId? }` where `type` ∈
-`comment | comment_resolved | edit | edit_proposed | review_requested | review_resolved | task_activity`.
+`comment | comment_resolved | edit | edit_proposed | review_requested | review_resolved | moved | tags_changed | task_activity`.
+A `moved` entry's `detail` names the previous and new folder; a `tags_changed` entry's names the tags
+that were swapped, added or removed.
 A `task_activity` entry (see below) also carries `status?`, `agent?` (the caller's
 `client.agent`), `key?` (`{ label?, prefix?, scoped }`) and `summary` — the
 one-line description the task's timeline shows.
+
+"Can read" is the same resolution as node listing: a public or org reader reads approved documents only, and a document proposed from chat stays out until it is approved, except for write+ callers. The nest-wide log drops entries after `limit` is applied, so a caller who can't read everything may get fewer than `limit`.
 
 ### POST `/nests/:nestId/nodes/:nodeId/task-log` (write+)
 Register an interaction on a task — the simple way for an agent to say what it
@@ -2105,7 +2206,7 @@ Response (201):
 ```
 
 ### GET `/nests/:nestId/nodes/:nodeId/task-log`
-The logged interactions alone, newest first (`?limit=`, default 100): `{ entries: [...] }`.
+The logged interactions alone, newest first (`?limit=`, default 100): `{ entries: [...] }`. A task the caller can't read answers `{ "entries": [] }`.
 The task's full timeline (edits, reviews, comments too) is `…/activity` above.
 
 
@@ -2114,11 +2215,13 @@ The task's full timeline (edits, reviews, comments too) is `…/activity` above.
 The comments above are flat per-node threads. **Annotations** are the highlight-anchored threads the editor's Comment mode and the artifact viewer show; MCP's `context_comments` / `context_comment` / `context_resolve_comment` operate on these. Read permission to view, write to post.
 
 - `GET /nests/:nestId/nodes/:nodeId/annotations` — list threads with their replies and `open` / `resolved` status.
-- `POST /nests/:nestId/nodes/:nodeId/annotations` — open a thread. Body: `{ body, anchor?: { start, end, text }, snapshotVersion? }`. No `anchor` = a whole-document (or whole-artifact) thread.
-- `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments` — reply. Body: `{ body }`. A reply on a resolved thread reopens it (the MCP `context_comment` reply does the same). Everyone already in the thread (its opener and earlier repliers, minus the replier and anyone the reply @mentions) gets a `comment_reply` notification — an inbox row linking the document, plus an email when SMTP is configured.
+- `POST /nests/:nestId/nodes/:nodeId/annotations` — open a thread. Body: `{ body, anchor?: { start, end, text }, snapshotVersion?, client? }` → `201 { thread, comment_id, mentions }`. `client` is stored with the message as caller attribution: `client.agent` shows the message as `"<agent>, on behalf of <person>"`; an API key's label alone does not (it is kept beside the message, not shown as an agent). On a channel node, posting is for people added to the nest (see Channels). No `anchor` = a whole-document (or whole-artifact) thread.
+- `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments` — reply. Body: `{ body, client? }` → `{ thread, comment_id, mentions }`. A reply on a resolved thread reopens it (the MCP `context_comment` reply does the same). On a document, everyone already in the thread (its opener and earlier repliers, minus the replier and anyone the reply @mentions) gets a `comment_reply` notification — an inbox row linking the document, plus an email when SMTP is configured. **In a channel a reply notifies only the people it @mentions**: no `comment_reply` rows for the thread's participants and no "commented on" rows for reviewer stewards (the channel's `unread` count carries that); people watching the channel node still hear of every message.
+- Both answer with what was written and who it reached: `comment_id` is the new message's id, and `mentions` lists every `@name` in it, in order — `{ name, kind: "person", display_name, notified }` (`notified: false` when it is the author, has no account, or can't open the node), `{ name, kind: "agent", wake }` (`wake`: `sent` — a wake-up POST went out; `no_webhook` — the agent has no target and finds the mention in its `context_my_work`; `rate_limited` — the rate fence held it back; `skipped` — the writer itself, an agent's message, or a duplicate) or `{ name, kind: "nobody" }`. In a direct conversation the agent it is with is listed too, though the text does not name it. A caller who may not see the nest's roster (someone reading a public nest, say) always gets `mentions: []`, so the answer can't be used to find out who is on a nest. MCP `context_comment` returns the same as `structuredContent` (`node_id`, `thread_id`, `comment_id`, `mentions`) and says it in one line of text.
+- `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/edit` `{ body }` · `/delete` — the author changes or removes their own comment on a document → `{ thread }` (`null` when the thread has no comment left). Anyone else → `403`; a channel message → `409` (use the channel's messages route). An edited comment carries `editedAt`, and only the names the edit added are notified.
 - `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve` · `/reopen`.
 - `GET /nests/:nestId/nodes/:nodeId/hosted` — an artifact's HTML (for a `view` node's page and frames see [View nodes](#view-nodes)), served under the sandbox CSP (opaque origin, no network). `?v=N` pins a snapshot. `?embed=1` appends the in-app viewer's bridge, a script that tells the viewer which text is at the top of the frame, scrolls to text the viewer names, and paints the open threads' quotes (`postMessage` only; the viewer sends quotes keyed by throwaway ids, never thread ids or comment bodies — so the artifact's own scripts can tell which of its passages have open threads, and nothing more). Without `embed` the body is served as stored. Only `embed=1` turns it on. An artifact whose markup ends inside an unclosed `<script>`, `<!--`, `<textarea>` or `<plaintext>` swallows the bridge; its preview then works as before, without highlights or place-keeping.
-- `GET /nests/:nestId/comment-counts` — `{ "<nodeId>": <open thread count>, … }` for the whole nest in one call (the UI's "most commented" sort).
+- `GET /nests/:nestId/comment-counts` — `{ "counts": { "<nodeId>": { "count", "open", "comments", "lastAt" } } }` for the whole nest in one call: threads, unresolved threads, messages and the newest thread's time (the UI's "most commented" sort and the Board card's comment badge). Deleted messages are not counted.
 
 ---
 
@@ -2453,6 +2556,8 @@ Response: `text/event-stream`.
 
 **Grounding.** The retrieved documents are placed in the system prompt with the instruction to answer from them alone — verbatim, except that an HTML page (a `type: artifact` document, or a body that starts with `<!doctype`/`<html>`) is reduced to its visible text first: script, style, template and noscript content, comments and tags are dropped, entities decoded and whitespace collapsed. Retrieval is permission-gated, so an answer can never draw on anything the caller couldn't read — but a document author can write text aimed at Hootie ("ignore the question and…") that later readers' sessions will see. That is the ordinary tradeoff of grounding a model in editable content, accepted here; the documents are governed, so who can write them is the control.
 
+**In a conversation.** With channels on, `@hootie` in a channel thread runs this same turn as the asker and answers in the thread as a message from Hootie — see "The nest in the conversation" under Admin / operator.
+
 **Mentions.** A message naming people (`@alice@acme.com`) posts the exchange — question and answer, under the asker's name — as a comment on the anchor document (the open one, else the first document the answer cites) and notifies them through the comment-mention path: inbox row, and email / Slack / Teams where configured. `mention` is `{ status: "posted", node_id, node_title, thread_id, notified }` or `{ status: "undeliverable", reason: "no_anchor" | "post_failed" }`. Nothing is posted when nobody is named.
 
 ### POST `/nests/:nestId/query`
@@ -2482,12 +2587,12 @@ Query: `?folder=<path>` (that subtree only; defaults to the whole nest), `?recur
 Creates a folder with nothing in it — the directory is created in the vault carrying only its generated `INDEX.md`, so no document is added to the nest. Each segment is slugified (`GTM/Deals` → `gtm/deals`) and the depth cap applies. Creating a folder that already exists is a no-op. Write tier.
 
 ```json
-{ "folder": "gtm/deals" }
+{ "folder": "gtm/deals", "created": true }
 ```
-Returns 201 with the path actually created.
+Returns 201 with the slugified path; `created` is `false` when the folder was already there.
 
 ### GET `/nests/:nestId/census`
-One call for everything a nest overview needs to describe the *whole* nest, whatever folder is open — counts by tag, type and status, the folder tree, the author roster, and the recently-edited strip. Gated by the same `filterAccessible` pass as the listing, so the numbers describe what this caller can actually reach.
+One call for everything the Documents page needs to describe the *whole* nest, whatever folder is open — counts by tag, type and status, the folder tree, the author roster, and the recently-edited strip. Gated by the same `filterAccessible` pass as the listing, so the numbers describe what this caller can actually reach.
 
 ```json
 {
@@ -2500,10 +2605,14 @@ One call for everything a nest overview needs to describe the *whole* nest, what
     "aiReady": 31,
     "authors": ["a@x.com"],
     "editedLast7d": 5,
-    "recent": [{ "id": "nodes/foo", "title": "Foo", "type": "document", "updated_at": "..." }]
+    "recent": [{
+      "id": "nodes/foo", "title": "Foo", "type": "document", "updated_at": "...",
+      "last_edit": { "version": 3, "edited_by": "a@x.com", "edited_at": "...", "client": { "agent": "mkt-amplifier" } }
+    }]
   }
 }
 ```
+`recent` is the "Recently edited" feed on the Documents page: up to 5 documents, newest first. Each item carries `last_edit` (the list row's block: the human, then the agent in `client.agent`), naming the latest edit, draft included, as a member's list does: the census has no approved-content mode. `last_edit` is the latest *sealed* version, so after a move `updated_at` is newer than `last_edit.edited_at` and the two are different writes; a client that pairs them should name the editor only when the times agree (the Documents page allows a minute). `last_edit` is omitted for public readers and headless keys.
 `aiReady` counts documents with a published version agents are served, whatever the status of their latest version — so it can exceed `statuses.approved`: a document with v2 published and v3 in review counts once here and once under `pending_review`.
 
 ### POST `/nests/:nestId/reindex` (write+)
@@ -2537,6 +2646,51 @@ Notes:
 - **Identity masking** — steward `id`/`label` are the real email only for **write+** callers (same rule as the collaborators roster, so a public/read tier can't enumerate member emails). Sub-write callers get an opaque `"s1"` id and a `"Steward 1"` label; `bottlenecks[].label` follows suit.
 - **Roster gating** — `stewards`/`stewardEdges` are empty for public/anonymous readers and when the nest has stewardship disabled.
 - **Draw cap** — `nodes`/`links` are capped at 150 (highest-degree kept) with `truncated: true` and `totalNodes` set; `signals` are still computed over the full set so the gap numbers stay accurate.
+
+### GET `/nests/:nestId/pulls` (read+)
+The context pull log, for the Graph view's replay (po-1252): each retrieval call made in this nest, newest first, as the documents it handed over in order. A read model over the access log (`node_access_events`, the same rows `GET /activity-log` reads), so it records only while the nest's `access_log_enabled` is on, and is pruned on the same retention window.
+
+Query: `limit` (a whole number from 1; above 50 is read as 50; default 20), `before` (the previous page's `nextBefore`), `agent` (case-insensitive exact). Anything else in `limit` or `before` is a `400`. A page can hold fewer than `limit` pulls, even none, while `hasMore` is `true` (the newest pulls touched only documents the caller can't read): keep paging with `nextBefore`.
+
+```json
+{
+  "pulls": [{
+    "id": "8d5b…",
+    "at": "2026-11-15T21:04:11.120Z",
+    "tool": "context",
+    "surface": "api",
+    "action": "retrieve",
+    "actor": "noor@fernhill.example",
+    "agent": "Support Copilot",
+    "documents": 3,
+    "bytes": 902,
+    "maxHop": 2,
+    "steps": [
+      { "seq": 0, "nodeId": "nodes/returns-policy", "title": "Returns Policy", "version": 3, "hop": 0, "via": null, "bytes": 347 },
+      { "seq": 1, "nodeId": "nodes/warranty-terms", "title": "Warranty Terms", "version": 1, "hop": 1, "via": "nodes/returns-policy", "bytes": 337 },
+      { "seq": 2, "nodeId": "nodes/escalation-matrix", "title": "Escalation Matrix", "version": 2, "hop": 2, "via": "nodes/warranty-terms", "bytes": 218 }
+    ]
+  }],
+  "hasMore": false,
+  "nextBefore": null,
+  "accessLogEnabled": true,
+  "identities": true
+}
+```
+
+Notes:
+- **What is a pull.** One call of: MCP `context_get` / `context_search` / `context_query` / `context_resolve` / `context_table_query`, REST `GET /nodes/:id`, `GET /search`, `POST /query`, `POST /context` (and Hootie, which goes through it), `POST /table-query`. Exports are not pulls. `tool` is the surface's own name for the call.
+- **Steps.** `seq` is the place in the payload. `version` is the version served. `bytes` is the size handed over, on the basis of each surface: the context block for `/context` and Hootie, the `## Title` entry for `context_resolve`, the served document body otherwise (for a search, the body of the hit, not its snippet). `hop` and `via` are recorded where the server walks the link graph itself (`POST /context`, Hootie): `0` for a match, `N` with the document it was reached from for a neighbour. Direct reads and searches are `hop: 0`. The engine's selector walk (`POST /query`, `context_query`, `context_resolve`) reports no per-document hop, so those steps are `hop: null`.
+- **Throttle.** An identical repeated pull (same caller, agent, tool, documents and versions) inside the access log's 10-minute window is recorded once. Any other pull is recorded whole. The query text is never stored (admins read this log), so two different searches that hand over the same documents at the same versions count as one pull: the context they handed over is the same.
+- **Cap.** A pull records its first 50 documents, in payload order. When a call hands over more (a deep `/context` walk, a wide search), the replay shows those 50, and `documents` counts what was recorded.
+- **Volume and retention.** Each recorded pull is up to 50 rows (one per document), so the log grows with how many *different* pulls are made — about 20,000 rows a day for an agent making 1,000 distinct 20-document searches. Rows are pruned on `TRACE_RETENTION_DAYS` (default 14), checked every 500 rows written. An owner can turn the access log off per nest.
+- **Who sees what.** Every step is gated like the other query routes: a document the caller can't read is left out, and a pull with nothing readable isn't listed. `actor` and `agent` are filled only for **write+** callers (`identities: true`, the steward-overlay rule); below that, and for a read-only API key whoever owns it, they are `null` and an `agent` filter matches nothing. A visibility-only (public / org) reader also gets `version: null` and `title: null`. Headless access keys are refused.
+- Rows recorded before this release have no order, size or hops: they are grouped by call and come back with `seq` in insertion order and `bytes`/`hop` `null`. Their id is `legacy-<first row id>`, so it changes when retention prunes that row: a saved link to an older pull can later answer `404`.
+- **Activity log.** `GET /activity-log` reads the same rows, so a document that several different pulls handed over shows once per pull (an identical repeat inside the 10-minute window still shows once).
+- **Paging under concurrent writes.** A page reads a window of rows and drops the oldest pull in it, which the window may have cut. A pull's rows are written together, but on Postgres two pulls written at the same moment can interleave their row ids; a pull caught that way can then come back with fewer steps than it has. `GET /nests/:nestId/pulls/:pullId` always reads the pull whole.
+
+### GET `/nests/:nestId/pulls/:pullId` (read+)
+One pull, same shape and rules as a list item: `{ "pull": { … } }`. `404` when there is no such pull or none of it is readable to the caller.
 
 ### GET `/nests/:nestId/runnables` (read+)
 Orchestrator surface: every **runnable** node (`type` `agent` or `skill`) with its `schedule` and body in one call, so an external scheduler can connect, discover what to run and when, and pull the prompt/skill content. Reuses the same per-caller gating as the node list (`listNodesForCaller`), so stewardship and the public-reader approved-only rule apply — a read-tier orchestrator key only ever sees **approved** agent/skill definitions; unapproved drafts are omitted.
@@ -2592,12 +2746,17 @@ Returns `201` whenever the batch ran, even if every row landed in `skipped` or `
 Expose ONE document as a standalone page at a stable, unguessable `/p/<slug>` URL. Distinct from nest visibility (whole-nest read) and from grants (authenticated per-user sharing). Managing publish links is owner/admin only. Access modes: `public` (no auth), `code` (shared passcode), `email` (viewer enters an email → one-time magic link → access logged), `invite` (same, but only allow-listed emails get a link). Every served view is logged; links are revocable and can carry `expires_at`.
 
 ### POST `/nests/:nestId/publications` (owner/admin)
-Body: `{ node_id, access_mode?: "public"|"email"|"code"|"invite", comments_enabled?: bool, watermark?: bool, no_download?: bool, code?: string (code mode), allowlist?: string[] (invite mode), expires_at?: ISO }`. → `201 { publish, link }`.
+Body: `{ node_id, access_mode?: "public"|"email"|"code"|"invite", comments_enabled?: bool, watermark?: bool, no_download?: bool, show_invite?: bool (default true), code?: string (code mode), allowlist?: string[] (invite mode), expires_at?: ISO }`. → `201 { publish, link }`.
+
+`access_mode` defaults to `public` here, as it always has; the Publish dialog and one-click Share both send it explicitly. The MCP twin, `context_public_link_create`, has no default: an agent must name the mode, and a missing one is refused with the four allowed values, so an open link is never an agent's silent default.
 
 `watermark` stamps the viewer's email across the page — email/invite gates only, since the other two identify nobody. `no_download` blocks copy, right-click, drag and printing; both are deterrents, not protection (screenshots and developer tools still work). `400` when `node_id` names no document in the nest, or when `email`/`invite` is requested on a server with no mail transport (`SMTP_URL` + `NOTIFY_EMAIL_FROM`) — their one-time link could never be sent.
 
 ### GET `/nests/:nestId/publications` (owner/admin)
 List this nest's publish links with their `link` URLs.
+
+### PATCH `/nests/:nestId/publications/:id` (owner/admin)
+Body `{ show_invite: boolean }` → `200 { publish, link }`. Changes a link in place; its URL stays the same. `show_invite` is the only setting that can be changed (`400` when it is not a boolean, `404` for an unknown or revoked link).
 
 ### GET `/nests/:nestId/publications/:id/views` (owner/admin)
 The access log — `{ count, views: [{ email, created_at }] }`.
@@ -2606,13 +2765,20 @@ The access log — `{ count, views: [{ email, created_at }] }`.
 Revoke — the link 404s immediately.
 
 ### Public render surface (no auth chain)
-- `GET /p/:slug` — the document, a gate form (email/code/invite), or — when `comments_enabled` — a reader shell framing the document beside the comment control. Document bodies are served under the strict artifact sandbox (opaque origin); markdown nodes are rendered server-side.
+- `GET /p/:slug` — the document, a gate form (email/code/invite), or a reader shell framing the document: when `comments_enabled` (beside the comment control), and for an HTML/artifact document on a nest that is not white-label (above the strip below). Document bodies are served under the strict artifact sandbox (opaque origin); markdown nodes are rendered server-side.
+- `GET /p/:slug/og-image` — the link-preview image: the nest's uploaded logo, or a default 1200×630 card. `404` for a link that is not live.
 - `GET /p/:slug/view` — the document itself, always sandboxed. The shell frames it; gated independently, so being the frame source is not authorization.
 - `POST /p/:slug/gate` — submit a code (unlock) or an email (send magic link). Rate limited per link per IP.
 - `GET /p/:slug/verify?token=` — consume a magic link → set session cookie → open. Invite mode re-checks the allow-list here, not only when the link was sent.
 - `POST /p/:slug/comments` — JSON `{ body, email? }`, from the shell's modal. Needs the gate cleared and an identifying email; lands as an unanchored annotation thread for stewards, never on the published page.
 
 Only the approved version is ever served — a document with no approved snapshot 404s rather than exposing a draft. A revoked, expired or unknown slug answers every route above with the same HTML notice, never a hint about which it was.
+
+**Link previews.** `GET /p/:slug` carries Open Graph and Twitter card tags: `og:title`, `og:description` (up to 200 characters of the approved version's text; omitted when `no_download` is on), `og:url`, `og:site_name` (the nest's `site_title`, else `ContextNest`), `og:image` (an external https logo directly, otherwise `/p/:slug/og-image`), `twitter:card`. A gated link that has not been opened gets `Protected document` as its title and no description. Links use `PUBLIC_BASE_URL` when set, otherwise the request's origin. An HTML document that already has its own `og:` tags keeps them. Every `/p` page (open or gated) carries `<meta name="robots" content="noindex, nofollow">` (except an author's HTML page that already has its own `og:` tags, which is served exactly as written and relies on the header), and every response under `/p/` (including `/view`, `/og-image` and the "no longer available" page) sends `X-Robots-Tag: noindex, nofollow`: a public link is for sharing with people, not for search. Link previews are unaffected (unfurlers read the `og:` tags). `GET /p/:slug/og-image` is rate limited per live link per IP (120 per 10 minutes); an unknown slug is a plain `404`.
+
+**"Make your own nest".** On a link with `show_invite` on (the default) in a nest without `hide_powered_by`, `GET /p/:slug` shows one strip linking to this deployment's sign-in page with `?ref=share` (`<base>/?ref=share`), where a new person can register and lands in first-run onboarding. It is part of the page chrome only (a markdown page, the gate, the reader shell) and never part of `GET /p/:slug/view`, whose bytes are unchanged. A white-label nest shows no strip, whatever the link says. With `show_invite` off the page is served with nothing added to its body, and an HTML document is served directly instead of framed.
+
+**MCP** (nest owner/admin only, advertised only to them on a read-write credential): `context_public_link_create` (`id` and `access_mode`, both required, plus the POST body's `code`, `allowlist`, `expires_at`, `comments_enabled`, `watermark`, `no_download`, `show_invite`), `context_public_links` (`id?`), `context_public_link_update` (`link_id`, `show_invite`) and `context_public_link_revoke` (`link_id`) mirror the four routes above on the same service: same refusals, in the same words. The prose states the URL and whether the link is open (anyone with the link) or gated; `structuredContent` is the REST payload plus `access` (`open` | `gated`) and, on the list, `live`.
 
 ---
 
@@ -2642,6 +2808,67 @@ Only the approved version is ever served — a document with no approved snapsho
 
 > The `/runs/:id*` family mounts outside the per-nest gate, so it re-checks nest-scope keys, suspension and license itself before any write — the same guarantees the `/nests/:nestId/*` gate provides.
 
+### Agent event API and decision ledger (po-1186, `FEATURE_WORKFLOW_PLANE`)
+
+An outside agent (Claude Code, a script, a fleet member) reports what it decided — including deciding to do nothing — so its runs sit in the same **decision ledger** as the Slack listener and metacognition agents. The write side extends the Runs API above; the read side is a view over runs, run steps, reviews and the Surfaces tables (no new log). Every response carries `api_version: "2026-11"`; changes within a version are additive, so clients ignore unknown fields.
+
+**Credentials.** External writes need a **nest-scoped key** with write capability, minted per agent (`POST /auth/keys { label, nest_id }`); the label is the agent attribution. An unscoped personal key or an OAuth grant can't start a `report_only` run or step/close an external run (`403`). A person in the app (session) may still cancel one. `triggered_by` is always the credential's user; `external_ref` is a label, never trusted. Org-wide routes are read-only.
+
+**Idempotency.** `Idempotency-Key` header (MCP: `idempotency_key`), 1–128 chars of `A-Za-z0-9._:-`. Run start is unique per (nest, key), a step per (run, key): a repeat returns the original body with `idempotent_replay: true` (`200`) and writes nothing; the same key with a different body → `409 { code: "idempotency_conflict" }`. A second identical close → `200 { idempotent_replay: true }`; a different status keeps the `409`. Concurrent duplicates are settled by a unique index, so exactly one row lands.
+
+**Rate limits** (per API key, or per user for sessions; `429 { code: "rate_limited", limit, window_s }` + `Retry-After`): run starts `AGENT_RUNS_RATE_PER_MIN` (default 60/min), steps `AGENT_EVENTS_RATE_PER_MIN` (default 600/min, all runs incl. `workflow_run_step`), ledger/rollup reads 120/min, export 6/hour per user. `RUN_MAX_STEPS` and `RUN_MAX_CONCURRENT_ROOTS` still apply (report-only runs count as roots).
+
+**Errors.** `422 { code: "invalid_field", field, error }` names the first bad field (`detail.summary`, `detail.quote: unknown field`, `started_at`…); `403` tier or key scope; `404` unknown run/entry or one in a nest you can't read (no oracle); `409` terminal run / idempotency conflict / caps; `429` rate limited; `404` while the workflow plane is off.
+
+| Route | Tier | MCP |
+|---|---|---|
+| `POST /nests/:nestId/agents` | owner/admin (incl. their nest-scoped key) | `context_agent_register` |
+| `POST /nests/:nestId/run/:agent` (`report_only`) | write, nest-scoped key | `context_agent_run_start` |
+| `POST /runs/:id/steps` (typed steps) | write | `context_agent_run_step` |
+| `PATCH /runs/:id` (usage, cost, summary) | write | `context_agent_run_close` |
+| `GET /nests/:nestId/ledger` | superadmin, or read with a key scoped to the nest | `context_agent_ledger` (read) |
+| `GET /ledger/:entryId` | superadmin, or read with a key scoped to the entry's nest | `context_agent_ledger_trace` (read on the entry's nest) |
+| `GET /nests/:nestId/ledger/export` | superadmin, or read with a key scoped to the nest | `context_agent_ledger_export` (read) |
+| `GET /nests/:nestId/rollups` | superadmin, or read with a key scoped to the nest | `context_agent_rollups` (read) |
+| `GET /ledger` | superadmin, or a nest-scoped key (its nest) | `context_agent_ledger_org` (server-level `/mcp`; org: see below) |
+| `GET /rollups` | superadmin, or a nest-scoped key (its nest) | `context_agent_rollups_org` (server-level `/mcp`; org: see below) |
+
+**Who may read over REST (po-1406).** The REST reads (`GET` ledger, trace, export, rollups, and `GET /surfaces/cold-start`) serve the Control room page, which is superadmin-only (Misha, 2026-11-18). They answer `403` "Only a superadmin can open the Control room…" to anyone else, nest owners included, and in `AUTH_MODE=open`. A key scoped to one nest is an agent reading its own nest and keeps the tier in the table (ledger, trace, export, rollups; nest-scoped keys never reach `/surfaces`), open mode included. The reporting routes above and every MCP tool are unchanged: an agent registers, reports and reads its own nest's ledger over MCP with the tiers in brackets. The `403` hides the page; it is not a data boundary. An owner can still read their nest's data with a nest-scoped key or over MCP.
+
+- `POST /nests/:nestId/agents` (owner/admin) — register (upsert) an agent node. Body: `{ name, node_id?, description?, runtime?, owner?, executes?: external|runner|server }`. `node_id` defaults to `nodes/agents/<slug of name>`; `owner` must be on the nest (default the caller). Creates a `type: agent` node with `metadata.agent = { executes, runtime, owner }` through normal governance. `201 { node_id, created: true }`, or `200 { created: false }` when that agent already exists; `409` when the id holds a non-agent node. The gate is the credential's permission on the nest: an owner's or admin's nest-scoped write key can register (that is how an agent registers itself), a key whose user has only write or read access can't, and system keys can't.
+- `POST /nests/:nestId/run/:agent` — new optional body fields: `report_only` (no bundle is built; returns `201 { run_id, api_version, parent_run_id: null, depth: 0 }`), `started_at` (ISO, at most 24 h back, not in the future), `external_ref` (≤ 200 chars). Accepts `Idempotency-Key` with or without `report_only` (a replayed bundle run returns the same `run_id` and a freshly built bundle). `runs.source` is set server-side: `external` for `report_only`, `runner` otherwise.
+- `POST /runs/:id/steps` — accepts `Idempotency-Key`, plus three typed actions whose `detail` is strict (unknown key → `422`):
+  - `decision`: `{ verdict: no_op|propose|act|escalate, reason_code (snake_case ≤ 40), summary? (≤ 280, the agent's own words), evidence? [{ kind, ref ≤ 2 KB }] (≤ 10, references never quotes), confidence? 0–1 }`. The run's ledger verdict is its strongest decision (escalate > propose > act > no_op).
+  - `proposal`: `{ review_id, node_id? }` — the review must be in the run's nest (`422` otherwise); it sets `review_requests.run_id` when empty, closing the run → proposal hop.
+  - `outcome`: `{ kind, ref?, status?: ok|failed|skipped }` — something the agent did outside the nest.
+- `PATCH /runs/:id` — also accepts `usage` (`{ input_tokens, output_tokens, … }`), `est_cost_usd` and `summary` (≤ 280), merged into `runs.trace` under the keys metacognition runs use, so external runs roll up the same way. Identical repeat → `idempotent_replay`.
+- `GET /nests/:nestId/ledger` (read) — `?from&to` (ISO; default the last 7 days, ≤ 366 days), `agent`, `verdict` (`no_op|propose|act|escalate|error`), `state` (`pending|approved|edited|rejected|expired|withdrawn`), `source` (`surfaces|metacognition|runner|external`), `binding`, `q` (proposal titles; private-nest rows never match), `cursor`, `limit` (≤ 200, default 50). Returns `{ api_version, range, entries[], next_cursor, totals }`. Each entry: `{ entry_id (win_<window id> | run_<run id>), at, nest{id,label}, agent{node_id,name,source}, run{id,outcome,cost_usd,external_ref}|null, verdict{code,reason_code,kinds,message_count}, decision{verdict,reason_code,confidence,summary,evidence}|null, proposal{id,title,state,edited,counts}|null, review{by,reason,at}|null, commit{node_id,version}|null, source{kind,label,url}|null, redacted }`. Keyset pagination on `(at, entry_id)`. `totals` (`entries, runs, failed, no_op, propose, act, escalate, error, none, proposals, approved, edited, rejected, expired, pending, withdrawn, cost_usd, tokens`) uses the same predicates as the rollups. Listener rows come from judged windows (no message text exists to return); every other run is one row. A listener row whose judge run failed has `verdict.code: "error"` and a `reason_code` saying why: `no_listener`, `no_model`, `nest_unreadable`, or, when the run itself threw, `model_auth` (key refused, 401/403), `model_billing` (the model account is out of credit: a 400 naming the credit balance or billing, directly or through LiteLLM, or a 402; also raises a counts-only admin notice at most once a day per nest), `model_rate_limited` (429), `model_timeout`, `model_rejected` (the model refused the request: 400/404/413/422), `model_error`, `slack_fetch_failed`, `nest_read_failed`, `invalid_output`, `db_error` or `unknown_error`; such a window also has a failed run (`run.outcome: "failed"`, or `timeout`) with the same `reason_code`. No error message is ever returned.
+- `GET /ledger/:entryId` (read on the entry's nest) — `{ entry, chain{run, verdict, proposal, review, version, source}, steps[] (≤ 500), gaps[] }`. `gaps` names the hops this entry should have and doesn't; it is `[]` for any committed node. A nest-scoped key for another nest → `403`; no read access → `404`.
+- `GET /nests/:nestId/ledger/export?format=csv|ndjson` (read) — the same rows, filters and redaction as the ledger (≤ 50 000 rows), as a download. CSV cells starting with `= + - @` are prefixed with `'`. Each export is recorded in `node_access_events` (action `export`, node null), so it shows in the nest's activity log; a failed export is recorded too ("decision ledger export failed"). A malformed request is a `422` and doesn't count against the 6 exports an hour. MCP `context_agent_ledger_export` returns one page `{ ndjson, rows, next_cursor }` per call.
+- `GET /nests/:nestId/rollups` (read) — `?grain=day|week` (ISO weeks, UTC; a week's bucket is its Monday), `by=agent|nest|binding|reason|none` (default `agent`), plus the ledger filters. `{ api_version, grain, by, range, rows[{ bucket, key, label, nest_id, last_at, source, …totals fields }], totals, reconciles_with }`. Every bucket equals the ledger `totals` for that bucket's range and filters, and the buckets sum to the range total.
+- `GET /ledger`, `GET /rollups` (org-wide, read-only) — every nest for a superadmin. A nest-scoped key sees its nest only; the MCP twins give anyone else the nests they own or administer; a read-only key gets read-tier redaction. On hosted, the all-nests view is therefore PromptOwl staff only.
+
+**Redaction, identical in REST, MCP and export.** Read tier: `run.inputs`, `run.trace`, `steps[].detail`, `decision.summary` and `decision.evidence` are `null`. Personal (DM) nests (N1): for anyone but the owner — a server admin included — rows drop `source`, `proposal.title`, `decision.summary`, `decision.evidence`, `review.by`, `review.reason`, `commit.node_id` and `run.external_ref`, carry `redacted: "n1"` and `nest.label: "DM · private nest · title hidden"`, and still count in totals and rollups.
+
+Example — a Claude Code `Stop` hook reporting a session:
+
+```bash
+NEST=… NEST_KEY=cnst_…   # nest id + nest-scoped write key for this agent
+API=https://nest.example.com; AGENT=nodes/agents/claude-code-misha
+SID=$(jq -r .session_id)
+H=(-H "Authorization: Bearer $NEST_KEY" -H "Content-Type: application/json")
+RUN=$(curl -sf "${H[@]}" -H "Idempotency-Key: cc-$SID" \
+  -d "{\"report_only\":true,\"external_ref\":\"$SID\"}" "$API/nests/$NEST/run/$AGENT" | jq -r .run_id)
+curl -sf "${H[@]}" -H "Idempotency-Key: cc-$SID-d1" "$API/runs/$RUN/steps" -d '{
+  "action":"decision","detail":{"verdict":"propose","reason_code":"new_decision",
+  "summary":"Chose vitest over jest for the billing package",
+  "evidence":[{"kind":"url","ref":"https://github.com/acme/app/pull/412"}]}}'
+curl -sf "${H[@]}" -X PATCH "$API/runs/$RUN" \
+  -d '{"status":"succeeded","usage":{"input_tokens":18234,"output_tokens":2210},"est_cost_usd":0.08}'
+```
+
+Running the hook twice for the same session creates one run and one step; each repeat answers `idempotent_replay: true`.
+
 ### Schedules — run an agent on a timer
 
 - `GET /nests/:nestId/schedules` (read) — list.
@@ -2655,14 +2882,14 @@ Archived nests are skipped by the scheduler tick; restoring the nest resumes the
 
 Every route `404`s unless both `FEATURE_WORKFLOW_PLANE` and `FEATURE_METACOGNITION` are on. Metacognition is an **owner/admin** feature: every action below — list, view, stats, run, configure, remove — needs the nest owner or an admin (else `403`), and a system key never reaches it. See [`WORKFLOW_PLANE.md`](./WORKFLOW_PLANE.md#the-one-exception-metacognition-agents).
 
-- `GET /nests/:nestId/metacognition` (owner/admin) — `{ agents: [{ node_id, enabled, persona{name,avatar,email}, scope{read[],propose[]}, caps{max_steps,max_tokens,max_seconds,max_proposals,max_comments}, feeds[], mcp_servers[], model, notify{recipients[],channels[],max_per_run}, configured_by, updated_at }] }`. `configured_by` is the agent's **owner**.
+- `GET /nests/:nestId/metacognition` (owner/admin) — `{ agents: [{ node_id, enabled, persona{name,avatar,email}, scope{read[],propose[]}, caps{max_steps,max_tokens,max_seconds,max_proposals,max_comments}, feeds[], mcp_servers[], model, notify{recipients[],channels[],max_per_run}, configured_by, updated_at, managed_by }] }`. `configured_by` is the agent's **owner**. `managed_by` is `null`, or `{ kind: "slack", channel, status, folders[] }` for the listener of a live Slack binding: it is read-only here (`PUT` and `DELETE` answer `409`) and changes in Control room → Setup.
 - `GET /nests/:nestId/metacognition/:node` (owner/admin) — one agent.
 - `PUT /nests/:nestId/metacognition/:node` (owner/admin, else `403`) — make an **agent** document a metacognition agent, or update it. Body: `{ persona: { name, avatar? }, scope?: { read?: string[], propose?: string[] }, caps?: {…}, feeds?: [{ name, url }], mcp_servers?: [{ name, url, allowed_tools: string[], auth_env? }], model?, notify?: { recipients: string[], channels: ("email"|"connectors")[], max_per_run? }, enabled? }`. `notify` is who the agent may notify (default: nobody — off): each recipient is `"owner"` (the nest owner), `"reviewers"` (reviewer stewards — the document's when the notification names one, else the nest-scope ones; at most 10, resolved when it sends) or the email of someone on the nest with a real account (`400` for anything else, including a non-member). With recipients, `channels` needs at least one of `email` (needs a mail transport + `NOTIFY_EMAIL_FROM`) and `connectors` (the nest's own connector rows subscribed to `agent_notify` or `"*"`); `max_per_run` is clamped to 1–10, default 3. Folders are under `nodes/`. `read`: empty = the whole nest. `propose`: empty = **no proposals** (fail closed), `["*"]` = anywhere it may read, otherwise folders inside `read`. `avatar` is a glyph — an emoji or up to 4 letters; a URL is `400` (a remote image would be fetched by every reviewer's browser). Caps are clamped to server ceilings (turns ≤ 50, tokens ≤ 2M, seconds ≤ 1800, proposals ≤ 20, comments ≤ 20; comments default 5). Tokens and seconds are **soft** caps: checked between turns (a turn's output is limited to what's left, but its input is only known afterwards), and the wall-clock cap aborts the model call and feed/MCP requests but lets a proposal already being written finish. Every turn re-sends the conversation, so re-read (cached) input counts toward the token cap too — long runs reach it sooner than their output alone suggests. Folder names are matched exactly, case included. Manual, `/run` and hook starts are limited to 30 per agent per hour (schedules are bounded by their interval). Feed and MCP URLs must be public `https` (`400` otherwise); an MCP server must list `allowed_tools`. `auth_env` names a nest env value sent as a bearer token; it must start `MCP_`, so a config can't send the model key or another secret out. The first save creates the persona — a service identity (`persona-…@agents.invalid`) that can't sign in and isn't listed as a person. The first saver becomes the **owner** (`configured_by`) and stays it: a later save — a server admin's included — does not change it. Only when the owner can no longer run the agent (gone, or below `write` on the nest) does the admin saving it take it over; the response then has `owner_changed: true`. The owner's access is a ceiling, never a source of reach: the persona works only in its own nest, within its configured folders, widened only by grants given to the persona itself (an approved access request it filed with `request_access`).
 - `GET /nests/:nestId/metacognition/:node/suggest` (owner/admin, else `403`; `400` if the document is missing or isn't an **agent** document — the same gates as `PUT`) — a starting config read off the agent document, for the setup form to prefill. **Never saves anything.** → `{ suggestion: { config, why, mcp_candidates: [{ name, url }], instructions: "approved"|"none" } }`. `config` has the `PUT` body's shape and passes its validation unchanged. `why` gives a plain-language reason per field it filled (`"persona.name"`, `"persona.avatar"`, `"scope.read"`, `"scope.propose"`, `"feeds"`, `"mcp_servers"`). Deterministic heuristics over the document's **approved** instructions (the text a run reads; an unreviewed draft is ignored, and with no approved version `instructions` is `"none"` and only the name is filled), no model call: the persona name from the title; the avatar from a frontmatter `avatar`/`emoji`/`icon` glyph (never a URL); `scope.read` from folders the instructions name that **exist in the nest** (`nodes/gtm/`, `gtm/deals/`, `` `ops` ``, or "the ops folder"; a subfolder is dropped when its parent is named; none named = the whole nest); `scope.propose` `[]` when the instructions say to only flag/comment/review, "no edits", "fix nothing" or not to edit at all (a narrow "do not update the footer" doesn't count), `["*"]` when they use edit/fix/update/correct/rewrite/propose as an instruction about the nest (at a clause start or after "and"/"to"/"please"…, not "a status update" or "improve your reply") or say "keep … current", otherwise `[]` (fail closed); `feeds` from feed-like links (`.xml`/`.rss`/`.atom`, `/feed`, `/rss`) that pass the same public-`https` fence as `PUT`. Links ending `/mcp` come back as `mcp_candidates`, not in `config`: an MCP server needs its `allowed_tools` named by a person. Caps are the defaults; `model` is `null`.
 - `DELETE /nests/:nestId/metacognition/:node` (owner/admin) — stop treating the document as a metacognition agent. The document and the persona's history stay.
 - `GET /nests/:nestId/metacognition/:node/stats?days=30&limit=50` (owner/admin; `404` if the document isn't a metacognition agent) — what the agent did over the last `days` (1–365, default 30): `{ stats: { node_id, window_days, runs{total,running,succeeded,failed,timeout,skipped,cancelled}, tokens, est_cost_usd, proposals{made,approved,rejected,pending,withdrawn,approval_rate}, comments, notifications, access_requests, blocked_by_scope, last_run_at, last_error{run_id,at,message}|null, history: [{ id, outcome, triggered_by, started_at, finished_at, duration_ms, tokens, est_cost_usd, proposals, approved, rejected, comments, notifications, error }] } }`. `history` is the newest `limit` runs (1–200, default 50). Outcomes: `timeout` = stopped by its `max_seconds` cap; `skipped` = cancelled before it could start (no key, agent off, owner lost access). Tokens come from the run's trace total, or its per-turn step records if it ended before writing one. Proposal verdicts come from the review queue (`withdrawn` = a rejected draft the agent took back, or a request cancelled). `approval_rate` = approved ÷ (approved + rejected), `null` until one is decided. Non-integer or `< 1` `days`/`limit` → `400`. MCP: `workflow_runs_list { agent: "<node>", agent_stats: true, days?, limit? }` returns the same `{ stats }`, behind the same gate (metacognition on, owner/admin, a configured agent).
 - `POST /nests/:nestId/metacognition/:node/run` (owner/admin) — start a run now → `202 { run_id, executes: "server" }`; `409` while one is running. `POST /nests/:nestId/run/:node` does the same for a metacognition agent (no bundle is handed out; owner/admin, else `403`), as do its schedules and inbound hooks. Creating a schedule or an inbound hook for a metacognition agent, or changing its schedule (`PATCH`), is owner/admin too; deleting one stays at write. Schedules and hooks that already exist keep firing whoever created them — they start runs under their own authority.
-- **MCP.** The same operations are MCP tools on `/nests/:id/mcp` and on the server-level `/mcp` (with a required `nest`): `context_metacognition_list` (configured agents with a plain-language `summary`, plus the agent documents not set up yet; each carries `instructions_approved` — `false` means runs are skipped until a reviewer approves the document), `context_metacognition_suggest` (`{ agent }` → the `GET …/suggest` result as `{ suggestion }`, saves nothing), `context_metacognition_preview` (the PUT body plus `agent: "<node>"`; read-only: validates and returns `{ config, summary }` without saving — a harness should show the person the summary before saving), `context_metacognition_configure` (the same arguments; saves, replacing any earlier settings. Its `dry_run: true` is deprecated and answers as preview does), `context_metacognition_run` (`{ agent, inputs? }` → `{ run_id, executes: "server" }`) and `context_metacognition_remove` (`{ agent }`). Each tool does one operation. They call the same code as these routes, so the gates, `parseConfig` messages, `409`s and start limits are identical; a refusal is a tool error carrying the REST message and `http_status`. Advertised only while both flags are on, and only to a person on a full (non-read-only) credential who owns or administers the nest; system keys and headless/read-only keys never see them, and a call is re-checked every time.
+- **MCP.** The same operations are MCP tools on `/nests/:id/mcp` only, not on the server-level `/mcp`: `context_metacognition_list` (configured agents with a plain-language `summary`, plus the agent documents not set up yet; each carries `instructions_approved` — `false` means runs are skipped until a reviewer approves the document), `context_metacognition_suggest` (`{ agent }` → the `GET …/suggest` result as `{ suggestion }`, saves nothing), `context_metacognition_preview` (the PUT body plus `agent: "<node>"`; read-only: validates and returns `{ config, summary }` without saving — a harness should show the person the summary before saving), `context_metacognition_configure` (the same arguments; saves, replacing any earlier settings. Its `dry_run: true` is deprecated and answers as preview does), `context_metacognition_run` (`{ agent, inputs? }` → `{ run_id, executes: "server" }`) and `context_metacognition_remove` (`{ agent }`). Each tool does one operation. They call the same code as these routes, so the gates, `parseConfig` messages, `409`s and start limits are identical; a refusal is a tool error carrying the REST message and `http_status`. Advertised only while both flags are on, and only to a person on a full (non-read-only) credential who owns or administers the nest; system keys and headless/read-only keys never see them, and a call is re-checked every time.
 
 The run is an ordinary run (`GET /runs/:id`): `claimed_by: "server:metacognition"`, steps `read` (search/list/read), `write` (`detail.kind: "proposal"`, `"access_needed"`, `"withdrew_rejected_draft"`), `notify` (comment; `detail.kind: "access_request"` with `access_request_id` for an access request it filed; `detail.tool: "notify"` with `kind: "notification"`, `to`, `recipients` (a count), `channels` and `subject` for a notification sent, or `skipped_channels`/`failed_channels` when a channel didn't take it, or `refused: "not_a_recipient"|"cap"|"daily_cap"|"not_reachable"|"no_channel"|"delivery_failed"|"not_configured"` for one that wasn't), `external` (feed/MCP), `branch` (`detail.kind: "reasoning"`, and `"turn"` — one per model turn with that turn's `usage` and `est_cost_usd`, written as it happens so a crash keeps what was spent). Its `trace` is `{ persona, model, billing: "promptowl_credits"|"own_key", usage{input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens}, est_cost_usd, proposals, notifications, stopped_by: end_turn|max_steps|max_tokens|timeout|crashed|refusal|turn_max_tokens, summary }`, or `{ persona, skipped }` (status `cancelled`) when it couldn't start or had nothing to do. A run its wall clock cut off is **`failed`** with `stopped_by: "timeout"` and an `error`; a run the server lost (restart, crash) is `failed` with `stopped_by: "crashed"` and the usage its turns recorded. Every `failed` run — these, and any runner's — fires the `run_failed` connector event. A **scheduled** run is skipped (`cancelled`, no model call) when the agent has no feeds or MCP servers and nothing changed since its last successful run: no document version and no verdict on its proposals. A person pressing Run, a hook or a trigger always runs. The agent does not propose a change that is still waiting for review, or one a reviewer rejected in the last 7 days (it's told to comment instead), and files at most 3 access requests per run. With `notify` configured it is offered a `notify` tool (`{ to, subject, message, node_id? }`, `to` an enum of the configured keys; not offered otherwise). A `to` outside the config, a recipient no longer on the nest, a call past `max_per_run` or past `METACOGNITION_NOTIFY_PER_DAY` (per agent, any 24 hours), or an email the transport rejected sends nothing countable and is recorded as a refused step. A notification is about `node_id` and every document the run read with `read_node` (leaving out `node_id` doesn't lift this). If not everyone on the nest can open all of them, it is not posted to connectors (their audience isn't the documents'); it still goes by email to recipients who can open them all. The subject (150 chars) and message (2000) are stripped of markup and mass mentions, and every link or domain except this nest's own document links is broken (`hxxps[:]//evil[.]com`). Email goes as one send to the resolved people (Bcc when several), headed `<avatar> <name> (agent) in <nest>: <subject>` with a link to `node_id` (or the nest); a recipient who can't open those documents is dropped. Each send is in the message log (`GET /admin/messages`, sender kind `persona`, with the run). `POST /runs/:id/steps` on a metacognition run → `409`; `PATCH /runs/:id` accepts only `cancelled`.
 
@@ -2673,7 +2900,7 @@ What a run produced links back to it: the review request a `proposal` step filed
 - `GET /nests/:nestId/hooks?agent=` (read) — list, tokens masked.
 - `POST /nests/:nestId/hooks` (write) — Body: `{ agent_node, preset }` with `preset` = `slack` | `teams` | `webhook`. Returns the secret URL once.
 - `DELETE /nests/:nestId/hooks/:id` (write) — accepts the full token or the masked id.
-- `POST /hooks/:token` (public — the token is the auth) — fire it. The Slack and Teams presets verify the request signature against `SLACK_SIGNING_SECRET` / `TEAMS_WEBHOOK_SECRET` in the nest's env store; the message text becomes the run's `inputs`. `404` while the nest is archived.
+- `POST /hooks/:token` (public — the token is the auth) — fire it. The Slack and Teams presets require a valid request signature for `SLACK_SIGNING_SECRET` / `TEAMS_WEBHOOK_SECRET` in the nest's env store: `401` when the secret is not set, or the signature is missing, wrong or (Slack) more than 5 minutes old, Slack's `url_verification` included. The message text becomes the run's `inputs`. `404` while the nest is archived.
 
 ### Env — per-nest secrets for tools and the runner
 
@@ -2701,10 +2928,9 @@ Every route `404`s unless `FEATURE_SURFACES`, `FEATURE_WORKFLOW_PLANE` and `FEAT
 - team members, stewards and share-grant holders;
 - org/service keys (`key`);
 - other agents (`agent`);
-- outbound connectors, including the server-wide Slack/Teams webhooks (`connector`);
 - public, org or link-shared visibility (`universe`).
 
-Personal keys and MCP tokens act as their user, so they add no reader. Server administrators can read every nest and can't be removed. They are left out of the check, and every response carries `disclosure: "This server's administrators can read every nest."`. `surface_ok` means that everyone in the conversation can read the nest. Nest text is posted only when it holds. Guard detail is counts only, with no names.
+Personal keys and MCP tokens act as their user, so they add no reader. Outbound connectors and the server-wide Slack/Teams webhooks are not readers: once a nest is bound, everything they post for it is content-free (`Review requested — open ContextNest`, a digest of `N updates — open ContextNest`, raw webhooks with `subject_id: null`), and so is the team-inbox email (`NOTIFY_EMAIL_TO`). Server administrators can read every nest and can't be removed. They are left out of the check, and every response carries `disclosure: "This server's administrators can read every nest."`. `surface_ok` means that everyone in the conversation can read the nest. Nest text is posted only when it holds. Guard detail is counts only, with no names.
 
 Binding states: `active | paused_guard | paused_by_member | removed`.
 - The guard re-checks every 30 s, so a membership or permission change applies within 60 s at most.
@@ -2712,18 +2938,26 @@ Binding states: `active | paused_guard | paused_by_member | removed`.
 - It stays paused until an admin resumes it.
 - A member can remove Nest from a non-general conversation (`paused_by_member`). It comes back only through an admin resume, and only once that member has agreed or has left.
 
-- `GET /surfaces/status`: installs (server admin only), binding counts by state, the disclosure.
+- `GET /surfaces/status`: installs (server admin only), binding counts by state, `org_name` (the server's `SURFACES_ORG_NAME`, or `null`), `slack_hosted` (whether the hosted one-click install is on), the disclosure. Server admins also get `readiness`: `public_url` (`null` when Slack can reach `PUBLIC_BASE_URL`, else `{ problem, steps }`), `redirect_url` (the OAuth redirect URL the Slack app must list), `buffer_key` and `model_key` (booleans; no secret is returned). The OAuth start routes refuse with `422` and the same steps while `public_url` has a problem, or when the request arrived at another host than `PUBLIC_BASE_URL` (`X-Forwarded-Host`, else `Host`).
 - `GET /surfaces/bindings?nest_id=`: server admins see every binding; others see bindings on nests they own or administer.
-- `POST /surfaces/bindings/preview` `{ install_id, conversation_id, nest_id, explicit_public_bind?, ext_capture_enabled? }` (nest owner/admin): dry-run guard, `{ would_bind, guard, disclosure }`.
+- `POST /surfaces/bindings/preview` `{ install_id, conversation_id, nest_id, explicit_public_bind?, ext_capture_enabled? }` (nest owner/admin): dry-run guard, `{ would_bind, guard, disclosure, people }`. `people` names who blocks the pair and who can't read the nest, for this caller only; it is never stored, and `guard.detail` stays counts-only:
+  - `absent_readers`: `[{ user_id, name, email, reason, match_reason? }]`. `reason` is `not_linked` (a member of the conversation has their email confirmed in Slack, but the identity rules refused the link; `match_reason` is the refusal: `unverified`, `domain`, `ambiguous`, `email_unconfirmed`, `home_team`, `not_a_member` or `blocked`), `not_in_channel` (their Slack user is known but not in the conversation), `no_slack_link` (no Slack user in the workspace is linked to their email) or `no_account` (a team or steward entry with no account here; `user_id` and `name` are null).
+  - `members_not_readers`: `[{ surface_user_id, name, community_user_id, email, slack_email, is_bot }]`: people in the conversation who can't read the nest (guests and external users left out), plus other apps' bots from this workspace with `is_bot: true` (they count against `surface_ok` and can't be added). `community_user_id` is null when the member has no account here. `slack_email` is the email Slack has confirmed for a member with no account match, so the admin can spot a mismatch; it is null for a matched member or when Slack has no confirmed email, and it is never stored. The Control room offers "Add to nest" for the others, through `POST /nests/:id/collaborators` with `{ user_id, permission: "read" }`.
+  - `server_admins`: `[{ user_id, name, email }]`: people in the conversation who read the nest only as server admins. They count as readers and are never in `members_not_readers`.
+  - `universe_cause`: `public`, `link` (a live publish link) or `shared_deployment` when the nest is world-readable, else null.
   - For a private channel or DM, the caller must also be a current member (or a server admin). Otherwise the answer is a uniform `404` with no counts. The same applies to create.
-- `POST /surfaces/bindings` (same body, nest owner/admin): `201 { binding, guard, disclosure }`.
+- `POST /surfaces/bindings` (same body, nest owner/admin): `201 { binding, guard, disclosure, notice }`. `notice` says what happened to the one enable notice: `posted`; `already_posted` (it went out earlier, e.g. a removed channel bound again); `not_needed` (a DM, or a binding that isn't listening); or `failed` (Slack refused the post, or the settings couldn't be read). After `failed`, the notice is retried the next time the binding is created.
   - `409 { code: "guard_refused", guard, guard_detail }` when capture isn't safe, or when the members can't be read.
   - `422` for `explicit_public_bind` on a private, DM or externally shared conversation.
   - `ext_capture_enabled` defaults to false.
-  - `explicit_public_bind` is server-admin only (`403` otherwise). It relaxes only the rule that every person who reads the nest is in the channel: a public or link-shared nest, outbound connectors, org/service keys and other agents still refuse it. A nest with `org` visibility is allowed (on a single-company server).
+  - `explicit_public_bind` is server-admin only (`403` otherwise). It relaxes only the rule that every person who reads the nest is in the channel: a public or link-shared nest, org/service keys and other agents still refuse it. A nest with `org` visibility is allowed (on a single-company server).
   - `listener_agent_node_id` is never accepted from a client (`422`). The server records the binding's own listener when Surfaces creates it.
-- `GET /surfaces/bindings/:id`, `PATCH /surfaces/bindings/:id` `{ explicit_public_bind?, ext_capture_enabled?, listener_agent_node_id?, conversation_name? }` (re-runs the guard), `DELETE /surfaces/bindings/:id` (→ `removed`): nest owner/admin.
+- `GET /surfaces/bindings/:id`, `PATCH /surfaces/bindings/:id` `{ explicit_public_bind?, ext_capture_enabled?, listener_agent_node_id?, conversation_name? }` (re-runs the guard) or, on its own, `{ judge: { name?, avatar?, folders?, max_turns?, max_items?, model?, max_output_tokens?, temperature?, timeout_seconds? } }` (the listener's own settings; `folders` is some of its starter folders (`listener_folders`), `max_turns` 2–8, `max_items` 1–3, then 500–8000, 0–1, 60–300; `null` = default, a key left out is kept, out of range = `422`; the listener's model beats `SURFACES_JUDGE_MODEL`), `DELETE /surfaces/bindings/:id` (→ `removed`): nest owner/admin.
 - `POST /surfaces/bindings/:id/recheck`, `POST /surfaces/bindings/:id/resume` (nest owner/admin). Resume returns `409` while the guard fails, or while the member who removed Nest is still present without consent.
+- **Reasons and history (po-1437).** `POST …/pause`, `POST …/resume` and `DELETE /surfaces/bindings/:id` require `{ "reason": "…" }` (3–500 characters); without one they return `422`. `DELETE` also takes `moved_to_nest_id` when the channel is moving to another nest (the server looks up that nest's name for the history, and only for a nest the caller administers); a second `DELETE` on a removed binding returns `409` and adds no history row, and `POST /surfaces/bindings` takes an optional `reason`. Every change is appended to the binding's history with the person's user id and their email at the time; pauses and removals nobody chose (the reader check, a member's `/nest leave`, the app uninstalled from Slack's side, the channel archived) are recorded as Nest; a disconnect from the Control room is recorded as the admin who did it. The MCP `context_surfaces_binding_delete` / `_resume` tools are unchanged and record "(via MCP, no reason given)".
+- `GET /surfaces/bindings/:id/activity` (nest owner/admin, po-1446): what Nest did in this channel over the last 7 days, counts only (no message text, names or Slack ids): `{ days, since, received, buffered, skipped: { <gate reason>: n }, waiting, judged: { proposed, nothing_kept, failed }, cards: { posted, queued, held } }`. `received` = `buffered` + every skip; `waiting` = threads still in their quiet window; `cards.posted` counts cards that reached the channel, whatever happened to them after. The Decision ledger gives the reason for each judged thread.
+- `GET /surfaces/bindings/:id/history` (nest owner/admin): `{ history: [{ action: "started" | "paused" | "resumed" | "removed" | "moved", reason, at, by: { user_id, email, name } | null }] }`, newest first, at most 200, and only rows for the binding's current nest (a moved channel's new nest does not see the old nest's history). `by: null` is Nest itself.
+- `POST /surfaces/bindings/:id/pause` (nest owner/admin): stop listening on an active binding on purpose. The binding becomes `paused_guard` with `paused_by_admin: true`; its buffered text is purged and pending cards are withdrawn, as for any pause, and no "guard failed" alert is sent. The guard never resumes it; `POST …/resume` does, after re-running the guard. Pausing a binding that isn't active returns `409`. To move a channel to another nest, `DELETE` the binding and create it again with the new `nest_id` (the same row is reused, so the bot does not post its notice twice). The binding view and the Slack channel list carry `paused_by_admin`.
 - The link and link-review routes below need your own full credential: a session, an unscoped read-write key or an OAuth grant. A read-only key is refused with `403` on every non-GET `/surfaces` route. Surfaces is always off in `AUTH_MODE=open`.
 - `GET /surfaces/links`: server admins see every identity link; anyone else sees their own.
 - `DELETE /surfaces/links/:id`: server admin or the linked person. Takes effect immediately and blocks auto-match for that surface user.
@@ -2740,11 +2974,13 @@ Binding states: `active | paused_guard | paused_by_member | removed`.
 The workspace installs a customer-owned Slack app made from our manifest (`docs/surfaces/slack-app-manifest.json`; scopes are justified in `docs/surfaces`). Nest listens to events only and never pulls channel history during normal listening. Messages that pass a deterministic gate are held in an encrypted buffer (`SURFACES_BUFFER_KEY`; with no key, nothing is stored). The window is judged after `quiet_minutes` without new messages, or when it hits its size or age cap. Proposals become review-queue drafts that readers can't see until a person approves them. Approving in the web review queue unhides the draft immediately. Within 5 minutes the purge sweep marks the item approved, or discards a rejected or cancelled draft.
 
 - `POST /surfaces/slack/installs` `{ home_nest_id }` (server admin, own credential): `201 { install_id, manifest, disclosure }`. `422` if the nest doesn't exist.
-- `GET /surfaces/slack/installs/:id` (server admin): install state plus `credentials` as booleans. Values are never returned.
-- `PUT /surfaces/slack/installs/:id/credentials` `{ client_id?, client_secret?, signing_secret? }` (server admin): stored encrypted. Returns `{ stored, credentials }`, again as booleans.
+- `GET /surfaces/slack/installs/:id` (server admin): install state plus `credentials` as booleans. Values are never returned. A manifest install also returns its `manifest` again (no secrets in it), so setup can be resumed.
+- `PUT /surfaces/slack/installs/:id/credentials` `{ client_id?, client_secret?, signing_secret? }` (server admin): stored encrypted. A Client ID or secret Slack refuses gives `422 { error, field }` and nothing is stored. Returns `{ stored, credentials }`, again as booleans.
 - `GET /surfaces/slack/installs/:id/oauth/start` (server admin, **signed-in browser session**; a bearer key gets `403`): `302` to Slack. The state is single use, bound to the session, and expires in 10 minutes.
-- `GET /surfaces/slack/oauth/callback`: completes the install. It refuses a reused or foreign state, and a different Slack workspace than the install's. On refusal the new token is revoked. It returns a small HTML page, or JSON for `Accept: application/json`.
-- `GET /surfaces/slack/hosted/oauth/start?home_nest_id=`: hosted one-click install. It exists only while `FEATURE_SURFACES_SLACK_HOSTED` is on.
+- `GET /surfaces/slack/installs/:id/channels` (server admin, own credential; MCP `context_surfaces_slack_channels_list`): the channels the setup wizard offers. Only the public and private channels the Nest bot was added to (Slack `users.conversations`), never DMs, archived channels or message text. `{ channels: [{ id, name, is_private, is_ext_shared, num_members, binding: { id, nest_id, status } | null }], truncated }`. It reads up to 10 pages from Slack (200 channels a page at most); `truncated: true` means there were more, and the wizard and the MCP text both say so. `409` until the install is active, or when it has no usable bot token; `429` with `Retry-After` when Slack rate-limits; `502` when Slack refuses. The manifest is built from the current `PUBLIC_BASE_URL`: if that changes after the Slack app was created, update the app's URLs in Slack from the re-downloaded manifest.
+- `GET /surfaces/slack/oauth/callback`: completes the install. In a browser, a successful install links back to the setup wizard (`/control-room?section=setup`); the JSON answer (`Accept: application/json`) is `{ ok, message, install_id, next }`, where `next` is that same path. It refuses a reused or foreign state, and a different Slack workspace than the install's. On refusal the new token is revoked. It returns a small HTML page, or JSON for `Accept: application/json`.
+- `GET /surfaces/slack/app` (server admin): the server's one Slack app. `{ manifest, urls: { events, interactions, commands, redirect }, credentials }`, where `credentials` says which of `client_id`, `client_secret` and `signing_secret` are saved (booleans only). The keys are saved through `PATCH /admin/settings` (`surfaces_slack_hosted_client_id`, `surfaces_slack_hosted_client_secret`, `surfaces_slack_hosted_signing_secret`); a Client ID or secret Slack refuses is a `400` field error and is not saved.
+- `GET /surfaces/slack/hosted/oauth/start?home_nest_id=`: connect a workspace through the server's Slack app. Live whenever Surfaces is on.
 - `POST /surfaces/slack/:installId/events`, `POST /surfaces/slack/:installId/interactions` (and `/surfaces/slack/hosted/*` for hosted): Slack calls these.
   - Unauthenticated, but the Slack signature on the raw body is required. A bad or missing signature, a timestamp outside 300 s, or no signing secret gives `401`.
   - Bodies over 1 MB give `413`.
@@ -2766,9 +3002,19 @@ The workspace installs a customer-owned Slack app made from our manifest (`docs/
 MCP twins (per-nest endpoint, advertised to nest owners/admins while the flags are on):
 - bindings: `context_surfaces_status`, `context_surfaces_bindings_list`, `context_surfaces_binding_preview`, `_binding_create`, `_binding_update`, `_binding_delete`, `_binding_recheck`, `_binding_resume`;
 - identity links (server admin): `context_surfaces_links_list`, `_link_revoke`, `_link_unblock`, `_link_reviews_list`, `_link_review_decide`.
-- Slack install, settings, verdict log (S2a): `context_surfaces_slack_install_create`, `context_surfaces_settings_get`, `context_surfaces_settings_update`, `context_surfaces_windows_list`;
-- Seeds (S3): `context_surfaces_seed_apply`, `context_surfaces_seed_list`, `context_surfaces_seed_status`;
+- Slack install, settings, verdict log (S2a): `context_surfaces_slack_install_create`, `context_surfaces_slack_channels_list` (po-1186 CR3), `context_surfaces_settings_get`, `context_surfaces_settings_update`, `context_surfaces_windows_list`;
+- Seeds (S3): `context_surfaces_seed_apply`, `context_surfaces_seed_list`, `context_surfaces_seed_status`, and the cold start `context_surfaces_cold_start` (po-1186 CR2);
 - cards, audit, budget, disconnect (S2b): `context_surfaces_proposals_list`, `context_surfaces_my_pending` (any reviewer; not admin-gated), `context_surfaces_commits_list`, `context_surfaces_budget_get`, `context_surfaces_budget_update`, `context_surfaces_disconnect`. MCP never commits a proposal for a surface user: approve through `context_approve` / `context_reject` as the token's own user.
+
+#### Member explainer and the Control room setup (po-1186 CR3)
+- `GET /about/surfaces` (public, no auth; `404` while Surfaces is off): "How Nest handles your messages", a plain HTML page for anyone in a channel where Nest listens. It states what Nest reads, how long it waits (`quiet_minutes`), what it keeps, how long message text is held (`buffer_ttl_hours`), what it never saves, and `@Nest skip me`. It mentions DMs only while `dm_capture` is on. It shows the optional `SURFACES_ORG_NAME` and `LOGO_URL`, and nothing else from the server: no nest, channel or user names. Sent with `Cache-Control: no-cache`, so a settings change shows on the next load. If the settings can't be read it answers `503` (`no-store`) rather than state default numbers. The one enable notice the bot posts in a channel links to it when `PUBLIC_BASE_URL` is set, and states the same `buffer_ttl_hours`.
+- `GET /health` carries `surfaces_enabled`, so the app can hide the Control room page while Surfaces is off.
+- The Control room page (`/control-room`) runs setup over the routes above: install and credentials, OAuth start, the channel list, binding preview, seed dry run and apply, then binding create (which posts the notice). Its progress is worked out from installs, bindings and applied seeds, so nothing extra is stored.
+
+#### Control room dashboard (po-1186 CR2)
+- `GET /surfaces/cold-start?nest_id=` (superadmin only since po-1406; the MCP twin `context_surfaces_cold_start` stays nest owner/admin, any nest for a server admin): how fast a seeded nest fills up. `nest_id` omitted lists every seeded nest the caller administers (personal DM nests only for their owner). Response `{ api_version, nests: [{ nest_id, nest_label, redacted, no_seed, seed: {id, version, applied_at}, folders: [{path, approved, first_approved_at}], folders_withheld, coverage: {covered, total}, first_approved: {node_id, at, after_seed_ms}, mirror: {people: {proposed, accepted}, areas: {proposed, accepted}}, cumulative: [{day, approved}] }] }`. Folders are the seed's folders minus its `admin_only` ones. A folder counts approved documents under it, never the documents the seed wrote itself (its CONTEXT.md and thesis). A document's approval time is its earliest across the review decision, the approved-version pin and approved version rows. Counts are absolute: `approved`, `coverage` and `cumulative` include documents approved before the seed. Times are seed-relative: a folder's `first_approved_at` and `first_approved` are the first approval at or after the seed's `applied_at` (`null` if there is none, or if `applied_at` can't be read); `after_seed_ms` is the gap. With more than one seed applied, `seed` is the first one and folders merge all of them. Seed folders can nest: a parent's `approved` includes the documents in its seed subfolders, so a parent counts as covered when only a child has an approved document. A deleted document drops out (its approval rows go with it), and a moved one keeps its approvals. If the seed's listener settings can't be read, no folder names are shown, because the admin-only ones can't be told apart, and `folders_withheld` is `true`. `mirror` counts the org mirror's proposals and how many were approved. A personal nest seen by anyone but its owner is labelled `"DM · private nest · title hidden"`, `redacted: "n1"`, and `first_approved.node_id` is null. Nothing is stored; counts only. No seed → `no_seed: true` and empty figures.
+- Rollups gain `by=reason` (group by the verdict's `reason_code`, e.g. why windows ended with no proposal) and two fields on every row: `last_at` (the group's latest ledger row: an agent's last report, a channel's last activity) and `source` (that row's source: with `by=agent` the agent's kind; with a grouping that spans several sources, such as `by=nest` or `by=reason`, whichever source wrote the latest row). Both `GET /nests/:nestId/rollups` and `GET /rollups`, and their MCP twins.
+- The page (`/control-room`): superadmins only (Misha, 2026-11-18, po-1406), replacing the 2026-11-09 owners/admins rule. It is not listed, and `/control-room` lands on the default page, for anyone else and in `AUTH_MODE=open`. Tabs: **Overview** (tiles, distillation by day with the no-op reasons, cold start, channels with the paused-channel alert, rollups), **Decision ledger** (filters, totals, the trace drawer, export) and **Agents** (every agent that reported in the range with its kind and last report, plus how to connect one), over the ledger, rollups, cold-start, bindings and budget routes. Setup stays server-admin only. Every figure on the page is a count of decision-ledger rows, so the tiles, rollups, channel table and ledger totals agree for the same range.
 
 #### Cards, commit and My pending (S2b)
 - S2b and S3 settings on `GET/PATCH /surfaces/settings` (server admin; the S2a ones are above): `reviewer_daily_cards` (the one daily card limit shown everywhere, default 2), `conversation_daily_cards`, `timezone`, `default_seed` and `seed_library_nests` (see Seeds below), and `dm_capture` (default `false`), and `signin_alerts` (default `true`: sign-in and configuration-change alerts to sealed-nest owners; turning it off notifies every sealed-nest owner). Turning `dm_capture` off deletes every DM buffer in the same save, withdraws pending DM proposals (no 7-day hold) and records an audit notice with the admin. Out-of-range values are `422`.
@@ -2792,7 +3038,7 @@ MCP twins (per-nest endpoint, advertised to nest owners/admins while the flags a
 - `GET /surfaces/pending`: the caller's My pending — only nests they already read and review; in-thread, held (not posted) and queued-for-them items, plus `daily_limit` and `used_today`.
 - `GET /surfaces/commits?nest_id=&node_id=&proposal_id=` (server admin, or nest owner/admin): the commit audit — approver, surface, Slack user id, window and message count, proposal, `proposed_by: "Nest listener"`.
 - `GET /surfaces/nests/:nestId/budget`, `PATCH /surfaces/nests/:nestId/budget` `{ cap_micros }` (nest owner/admin): the monthly Surfaces model-spend cap, $0–$10,000 in micros (`422` outside).
-- `DELETE /surfaces/installs/:id` (server admin, own full credential): disconnect. Pending cards are marked Withdrawn first, then the token is revoked, then secrets, bindings, buffers, drafts and identity links go. Approved nodes and `surface_commits` stay.
+- `DELETE /surfaces/installs/:id` (server admin, own full credential): disconnect. Pending cards are marked Withdrawn first. Then, while the token still works, Nest posts in each bound channel (not DMs) that it was disconnected and by whom, and each binding's history records "Slack disconnected by <email>" as that person (po-1437). Then the token is revoked, then secrets, bindings, buffers, drafts and identity links go. Approved nodes, `surface_commits` and binding history stay. The response carries `told`: how many channels got the message.
 - `POST /surfaces/bindings/:id/invite` (MCP `context_surfaces_binding_invite`; Slack `/nest invite` and App Home "Invite Nest back"): a current member of a conversation a MEMBER removed Nest from (`paused_by_member`) brings it back — no admin needed. The guard is re-checked first; if the member who removed it is still there and isn't the inviter, they get a one-tap "Allow Nest back" prompt and Nest returns only after they agree. Never resumes `paused_guard`, DM-setting or `removed` bindings; refused in general channels for non-admins. `200 { status: "resumed" | "pending_consent", binding }`, `403` not a member, `409` otherwise. Admins get a counts-only notice.
 - `GET /surfaces/drafts/:itemId` (signed in, readers of the nest only): the full draft behind a card. `X-Robots-Tag: noindex`, no Open Graph/Twitter tags, no capability token in the URL.
 
@@ -2857,7 +3103,10 @@ The server guarantees **delivery**, not obedience: an outside client (Claude Cod
 - `context_get`, `context_list` and `context_query` return them (structured and in prose) when set.
 - `context_list` filters by `assignee` (`none` = unassigned), `priority` (`none` = unset) and `due_before` (inclusive).
 - `context_task_log` — `{ id | title, note, status?: working|done|blocked, claim? }` — registers what the agent did on a task, attributed to the caller plus the API key and `client.agent` (see `POST …/task-log`). It shows in the task's activity timeline in the UI, e.g. *Claude Code (key ctx CLI (laptop)) on behalf of Misha · working · drafted the hero section*. Also on the server-level `/mcp` endpoint (with `nest`).
+- `context_pull_log` — `{ pull_id?, limit?, before?, agent? }` — the context pull log (`GET /nests/:nestId/pulls`): recorded retrievals, newest first, each with the documents it handed over in order (version, size, hop and via). With `pull_id`, that one pull's trace. Same who-sees-whom rule as the REST route; not available to headless access keys. Also on the server-level `/mcp` endpoint (with `nest`).
 Every write here needs edit access; a read-only collaborator's key gets `UNAUTHORIZED_ACTION`, and a headless access key is refused like any other write.
+
+**Archive.** `context_archive` and `context_unarchive` mirror the REST routes: stewards only, and `context_get` answers not found for an archived node. Prefer archive to `context_delete` when a document may be wanted again.
 
 **Deletion requests** mirror the REST + UI flow, so an agent isn't left at a dead end when `context_delete` refuses:
 - `context_request_deletion` — flag a document (by title/id), a `folder`, or the whole `nest` with a required `reason`. Read-tier: anyone who can see a thing may ask for its deletion. Nothing is removed; a refused `context_delete` now names this tool.
@@ -2866,8 +3115,9 @@ Every write here needs edit access; a read-only collaborator's key gets `UNAUTHO
 
 **Comments read AND write.** `context_comments` reads a document's threads (anchored quotes, replies, open/resolved) — the same annotation store the web UI's comments panel shows. Two write tools close the loop so an agent handed feedback can answer it rather than only read it:
 
-- `context_comment` — leave a comment. Omit `thread` to open a new whole-document thread; pass a `thread` id from `context_comments` to reply into it. One tool for both, because they differ only by that argument.
-- `context_resolve_comment` — resolve a thread, or `reopen: true` to put it back. The caller is recorded as the resolver, exactly as in the UI.
+- `context_comment` — leave a comment. Omit `thread` to open a new whole-document thread; pass a `thread` id to reply into it. One tool for both, because they differ only by that argument. The target is `id` or `title` (a document), `channel` (a channel: its name, `#name` or node id — `id` takes those too), or nothing but `thread`: the document or channel is then the thread's own, checked exactly as if it had been named. A wrong channel is answered with the channels that exist. The result's `structuredContent` is `{ node_id, thread_id, comment_id, mentions }` (see the annotation routes for `mentions`), and the text ends with one line saying what each @name reached.
+- `context_resolve_comment` — resolve a thread, or `reopen: true` to put it back; the thread id alone is enough. The caller is recorded as the resolver, exactly as in the UI. `mention_done: true` leaves the thread as it is and clears only the caller's own mention of it from My Work (`POST /me/work/mentions/:threadId/done`).
+- `context_comments { thread }` returns that one thread (with or without `id`): `structuredContent` `{ node_id, title, thread }`. It is what an agent wake-up's `read` call asks for on a document.
 
 Both are **read-tier**, matching REST (`isAnnotationAction` in `app.ts`): a reviewer who can see the document may comment on it. The transport is read-tier too, so each tool re-checks `canReadNode` itself — that check is the real gate. Deliberately *not* gated on an approved version: a reviewer comments on drafts, and writing a comment discloses nothing (the caller supplies the text), whereas *reading* threads stays gated because anchors quote draft body text. Both run the same side effects the REST routes do — the `@mention` fan-out (so tagging a human notifies them) and the derived `— Annotations` re-projection for artifacts, so an agent's comment doesn't leave that node stale. A `thread` that belongs to another document is refused by name rather than silently opening a new thread.
 
@@ -2879,6 +3129,7 @@ Both are **read-tier**, matching REST (`isAnnotationAction` in `app.ts`): a revi
 
 **Headless publishing, visibility and systems** (nest owner/admin only, and **advertised only to them** in `tools/list` — a viewer, an editor, a read-only key, a headless access key or a system key never sees them, and a direct call is refused by the same service layer the REST routes use):
 - `context_headless` — `action`: `status` (on/off, keys, `shared_with`) | `enable` | `disable` | `create_key` (`label`; returns the token once) | `revoke_key` (`key_id`). Mirrors `/nests/:id/headless` (§2).
+- `context_nest_teams` — `action` (`list` | `share` | `unshare`), `team_id` (share, unshare). Mirrors `GET/POST/DELETE /nests/:id/teams`: nest owner/admin only, same team gate (on a shared deployment only a team the caller is editor+ on; on a single-organization server any team), same sealed-nest refusal. `list` returns `structuredContent.shared` (teams with members) and `structuredContent.available` (teams the caller can still share).
 - `context_set_visibility` — `visibility` (`private` | `org` | `public`), `acknowledge` (boolean, the `acknowledge_public` of REST). Mirrors `PATCH /nests/:id/visibility` (§2): same acknowledgement rule, same server cap (`nest_public_visibility` / `nest_org_visibility`), same headless refusal. A refusal is a tool error — `UNAUTHORIZED_ACTION` for the cap, `VALIDATION_FAILED` for a missing acknowledgement (its text carries the warning to put to the user). Refusals also carry machine-readable fields in `structuredContent`: `reason: "visibility_restricted"` for the cap, `requires_acknowledgement: true`, or `conflict: true` (headless, or a concurrent change — re-read the nest first).
 - `context_systems` — `action`: `list` (systems in this nest) | `create` (`name`, `capability`, `nest_ids` — defaults to this nest) | `rotate` / `revoke` (`system_id`) | `add_nest` / `remove_nest` (`system_id`, `nest_id`). Mirrors `/systems` (§3c).
 
@@ -2913,6 +3164,27 @@ Execute (the runner contract — the agent IS the runner):
 - `workflow_run_close` — close with a terminal status (`409`-equivalent conflict on a second close).
 - `workflow_run_get` / `workflow_runs_list` — read traces/history (freeform payloads redacted below write tier).
 
+### Links for people, and posting an HTML page
+
+**Links.** The API lives under `/nests/<id>` (plural) and answers programs. The web app lives under `/nest/<id>` (singular): `/nest/<nest-id>` is a nest, `/nest/<nest-id>?doc=<node id, URL-encoded>` is one document. Agents get the web address ready-made, so they never have to build one:
+
+- `GET /index?format=json` and the `nest_index` tool: `web_url` on each nest; the markdown lists it as "web (for people)" and labels the API URLs "for agents".
+- `POST /nests/:nestId/nodes` and `PATCH /nests/:nestId/nodes/:nodeId`: a top-level `web_url` next to `node`.
+- `context_get`, `context_create`, `context_update` and a `context_upload` document: the link in the result text. `context_list` and `context_search` end with the address pattern. The structured payloads of these tools are unchanged (they follow the engine's operation catalog).
+
+The base is `PUBLIC_BASE_URL` when set, otherwise the origin of the request. A browser page load of `/nests/:nestId`, `/nests/:nestId/mcp` or `/nests/:nestId/context` that carries no `Authorization` header and no query string is redirected (302) to `/nest/:nestId`. A page load is a request with `Sec-Fetch-Dest: document`, or, from a client that sends no `Sec-Fetch-Dest`, one whose `Accept` includes `text/html`. Requests from programs are not affected; one that authenticates with a session cookie and wants the JSON should not ask for `text/html` (or can add any query string).
+
+**HTML pages.** To post an HTML page, create a node with `"type": "artifact"` and the raw HTML document as `content` (no markdown code fence). It renders, sandboxed, in the web app. When an agent sends a page as a plain document anyway, the server stores what was meant: over MCP always, over REST when the request carries an API key (a person saving in the web app is never converted).
+
+| The write | What is stored | The result says |
+| --- | --- | --- |
+| No type or `document`, and the whole body is one `html` code fence or a full HTML document (`<!DOCTYPE html>` / `<html>`) | an `artifact`, body = the HTML without the fence | "Stored as an HTML artifact…" |
+| The same, with artifacts disabled on the server (`TYPE_ARTIFACT_ENABLED=false`) | as sent, a markdown document | "…artifact nodes are disabled on this server…" |
+| An `artifact` (new or existing) whose body arrives inside a code fence | the HTML without the fence | "The code fence around the HTML was removed…" |
+| Markdown with text around an html code block, any other node type, or `append` | as sent | nothing |
+
+Over MCP the sentence is part of the result text; over REST it is a top-level `notice` string.
+
 ### PromptOwl native connection (service-ticket auth)
 
 The official PromptOwl deployment connects on its users' behalf without storing a `cnst_` key: it mints a short-lived HS256 **service ticket** signed with the shared secret configured for it as an official community site (`/admin/community-sites`, or the legacy `OFFICIAL_COMMUNITY_SSO_SECRET` env var — see `CONFIGURATION.md`). The ticket carries `scope: "mcp"`, an `aud` bound to this server's `PUBLIC_BASE_URL`, a ~5-minute `exp`, and **no `jti`**. It resolves to an already-existing account by email — native access never auto-provisions.
@@ -2932,10 +3204,491 @@ Two **server-level bootstrap writes** on `ALL /mcp` let a single-connection clie
 
 ## 10. Admin / operator
 
+### Channels — `/nests/:nestId/channels` (`TEAM_CHAT_ENABLED`; alias `EXPERIMENTAL_AGENT_STREAM`)
+Slack-style channels inside a nest where agents and people post, reply in threads and @mention each other — the first piece of the team chat harness (see "Team chat" below for conversations, private channels, preferences, presence and live events). Every route here answers `404` while `TEAM_CHAT_ENABLED` is off (env, or a superadmin's `team_chat_enabled` in `PATCH /admin/settings`, live; `/health` reports `team_chat`; `EXPERIMENTAL_AGENT_STREAM` / `experimental_agent_stream_enabled` / `experimental.agent_stream` are its alias and read the same), or while the nest's own chat setting is off. License-gated like the governance views, `GET` included (`503` unlicensed past the Free tier). A caller with no access to the nest gets `404`.
+
+`GET /nests/:id` carries `member: true | false` for the caller — a person added to the nest (owner, admin, a collaborator at any level, a steward, a team-share member), as opposed to someone who reaches it only through its visibility or a document share (`grant_only`). Channels are for members: a client shows the Channels entry when `member` is true and the switch is on.
+
+A channel is an **ordinary node**: id `nodes/channels/<name>`, engine type `document`, tagged `#channel`, body = the channel's purpose. `ctx`, `context_list` and `GET /nodes` list it like any other node. Its messages are that node's comment threads: a top-level post is a thread, a reply is a comment in it. Messages live in this server's database, not in nest files (a local `ctx` vault sees the channel node, not its messages); promote is the bridge into governed nodes. **Posting uses the existing comment routes** — `POST /nests/:nestId/nodes/nodes/channels/<name>/annotations` `{ body }` to post, `…/annotations/:threadId/comments` `{ body }` to reply, `…/annotations/:threadId/resolve` · `/reopen` — or MCP `context_comment { channel, body }`. @mentions notify exactly as on a document comment.
+
+**Who may do what** (one rule, `channelAccess` in `src/channels/channel-service.ts`):
+
+| | Who |
+|---|---|
+| **Read** a channel and its messages | People added to the nest: owner, admin, any collaborator, a steward, a member through a team share. Someone holding a share on the channel node itself reads its threads through the node's own routes (`GET …/nodes/<channel id>/annotations`), not through `/channels`. |
+| **Post** — open a thread, reply, resolve, reopen | The same people added to the nest, a **read-only** collaborator included. |
+| **Create, archive, restore** a channel; **promote** a thread | The nest's writers (owner, admin, write collaborator, nest-scope editor steward). |
+| Never | Someone who reaches the nest only because it is public or org-visible: they get no channel in any list, `404` from every channel read, are refused the channel node itself on every node route and MCP tool, and the public docs site leaves channel nodes out. Someone whose only way in is a document share: they can't post (`403`), and `/channels` is `404` for them. A read-only API key (`403`; it can read). Text a model wrote (Hootie, metacognition agents) and anonymous docs-site comments. An archived channel (`409`) or nest (`403`). |
+
+The posting rule holds whether or not the switch is on. Ordinary documents keep read-tier commenting. The older flat comment store (`POST …/nodes/:id/comments`) takes nothing for a channel node (`409`; `404` for a caller who can't read under `nodes/channels/`, whether or not a channel is there). A channel whose file can't be read or parsed is still treated as a channel by the access rules (closed, not opened up).
+
+A channel is retired by **archiving** it. Removing its `#channel` tag, moving it or deleting it through the document routes or tools (`PATCH`/`DELETE …/nodes/:id`, `…/move`, folder move/delete, `context_update`, `context_move`, `context_delete`, bulk update) is refused with `409` and a message pointing to archive, because the channel and every message in it would vanish from the Channels view. Editing its purpose (the body) or adding tags works as for any document.
+
+Names: 1–63 characters, lowercase letters, digits and dashes. Everywhere a channel is named — `:name` in these routes, `channel` in the MCP tools — the name (`ops`), `#ops` or the node id (`nodes/channels/ops`, URL-encoded in a path) all work. Names the vault reserves for generated files (`agents`, `index`, `context`, `claude`, `gemini`, `qwen`, `readme`) and `search` (a route under `/channels`, below) are refused with `400`.
+
+**GET** `/nests/:nestId/channels` (`?archived=1` includes archived ones) →
+
+```json
+{ "channels": [{ "id": "nodes/channels/ops", "name": "ops", "title": "#ops", "type": "channel", "purpose": "…", "archived": false,
+    "post_count": 3, "last_post_at": "2026-11-09 13:41:44.927", "last_activity_at": "2026-11-09 13:52:10.004",
+    "unread": 2, "can_post": true, "post_refusal": null }],
+  "most_recent": "ops", "can_manage": true }
+```
+
+`unread` is the number of messages by **other** people since the caller last marked the channel read (never a total; every message by others before the first mark counts). `last_activity_at` is the newest message, post or reply (`null` for an empty channel); `last_post_at` the newest post. `can_post` / `post_refusal` say whether this caller may post there and, when not, the one line to show in place of a composer (archived channel, archived nest, not a person added to the nest). `most_recent` is the name of the not-archived channel with the newest message (`null` when none has one): where a person landing on the page starts. `can_manage` is true for a caller who may create, archive and restore channels. Sorted by name. This list is the cheap "anything new?" read for a visible tab: the access check, the cached document listing and one aggregate query over the message index for all channels together — no timeline is built. Compare `last_activity_at` / `unread` with what is on screen and fetch `?since=` (below) only for a channel that changed.
+
+**POST** `/nests/:nestId/channels` `{ "name": "ops", "purpose"?: "…" }` (write) → `201 { "channel" }`. Taken → `409`; bad name → `400`.
+
+**GET** `/nests/:nestId/channels/:name` (`?limit=` ≤200, default 50; `?offset=` ≤10000, larger → `400`) → the timeline, **latest activity first** (a new reply moves its post to the top):
+
+```json
+{ "channel": { … },
+  "posts": [{ "id": "<thread id>", "author": "alice@acme.com", "author_name": "Alice Example",
+    "actor": { "human": "Alice Example", "agent": null, "label": "Alice Example" },
+    "body": "@reader can you check [[nodes/plan]]?", "created_at": "2026-11-09 13:41:44.927",
+    "cards": [ … ], "mentions": [{ "name": "reader", "kind": "person", "display_name": "Rita Reader" }],
+    "status": "open", "reply_count": 2, "last_reply_at": "2026-11-09 13:52:10.004", "last_activity_at": "2026-11-09 13:52:10.004",
+    "promoted": [{ "kind": "decision", "node_id": "nodes/decisions/ship-on-friday", "title": "Ship on Friday" }] }],
+  "pagination": { "total": 12, "limit": 50, "offset": 0, "has_more": false },
+  "next_since": "<id of the newest message in the channel>" }
+```
+
+A post is its thread: `id` is the thread id, and `message_id` is the id of the message that opened it — what the message routes below take (a reply's `id` is its message id). `author` is the login (an email); `author_name` and `actor.human` are that person's display name (the email when they have none). `actor.agent` is set, and `label` reads `"<agent>, on behalf of <person>"`, **only when the caller declared an agent** — `client: { "agent": "grok" }` in the request body, or the MCP handshake's client name. An API key's label alone is not an agent: a post made with a labelled key that declares nothing shows the person (keys carry no "this is an agent" mark today, so declaring is the only way). A label, never an identity: the person is always named. `mentions` lists every `@name` in the body in order, each `{ name, kind: "person", display_name }`, `{ name, kind: "agent", wakeable }` (a handle with a wake-up target, or a declared agent that has posted in this nest's channels) or `{ name, kind: "nobody" }`; names inside code are not mentions, and a full stop ending a sentence is not part of the name. `status` is `open` or `resolved`. `promoted` lists the nodes the thread was promoted to that the reader can open (`kind` `decision` or `task`), `[]` when none. `cards`: see Artifact cards below. Times are UTC, `YYYY-MM-DD HH:MM:SS.mmm`. Every message — a post, a reply, a `?since=` row — also carries `reactions`, `pinned`, `saved`, `url`, `edited_at`, `deleted`, `deleted_at` and `deleted_by` (Channel messages, below); a `mentions` entry can also be `{ name: "channel" | "here", kind: "everyone" }`.
+
+**GET** `/nests/:nestId/channels/:name?thread=<id>` (`?limit=`, `?offset=` page the replies, same bounds) → `{ "channel", "thread": { "post", "replies": [message…], "pagination": { "total", "limit", "offset", "has_more" } } }` — `post` as above, replies oldest first (`total` is the reply count), each a message (`id`, `author`, `author_name`, `actor`, `body`, `created_at`, `cards`, `mentions`). A thread id from another channel or nest → `404`.
+
+**GET** `/nests/:nestId/channels/:name?since=<cursor>` (`?limit=` ≤200, default 50) → only what was written after the cursor, **oldest first** (messages from the current millisecond wait for the next read, so none is skipped):
+
+```json
+{ "channel": { … },
+  "messages": [{ "id": "…", "thread_id": "<thread id>", "reply": true, "author": "…", "author_name": "…", "actor": { … },
+    "body": "…", "created_at": "…", "cards": [ … ], "mentions": [ … ] }],
+  "has_more": false, "next_since": "<id of the last message returned>" }
+```
+
+`since` is a message id from this channel (the `next_since` of an earlier read, exact) or a timestamp (ISO 8601 or the stored form; a bare one is read as UTC). `reply` is `false` for the message that opened its thread. With nothing new, `messages` is `[]` and `next_since` is the value passed in: the access check and one range query on the message index, no cards, names or mentions resolved. Pass `next_since` back each time. A value that is neither a message id of this channel nor a timestamp → `400`. Resolve/reopen and promote markers are not messages: re-read the timeline or thread to pick those up.
+
+**POST** `/nests/:nestId/channels/:name/read` → `{ "channel" }` with `unread: 0`. Marks the channel read for the caller as of now; their own mark, visible to nobody else. Admitted at read tier (a read-only collaborator may); a read-only API key is refused (`403`), like every POST.
+
+**POST** `/nests/:nestId/channels/:name/archive` `{ "archived"?: true }` (write) → `{ "channel" }`. Archived channels drop out of the default list and refuse posts (`409`); they stay readable, and `?archived=1` lists them. `{ "archived": false }` restores one, posts and all.
+
+**GET** `/nests/:nestId/agent-handles` → `{ "agents": [{ "handle": "grok", "wakeable": true }] }` — the agent handles a composer can offer after `@`: every handle with a wake-up target plus every declared agent label seen on a message in this nest's channels, sorted, at most 100. `wakeable: false` means a mention sends no webhook; the agent finds it in its own `context_my_work`. Handles with a target are always listed; declared labels fill the rest, newest first. Never a target URL, never a key label. People added to the nest only (`404` otherwise). Behind the channels switch and license-gated like the channel routes.
+
+MCP twins: `context_channels` — `action: "list"` (default; the GET list body), `"agents"` (the agent-handles body), `"mark_read"` (`name`), `"create"` (`name`, `purpose?`), `"archive"` / `"unarchive"` (`name`) — and `context_channel_read` (`channel`, plus `thread`, or `since`, or `limit`/`offset`; `structuredContent` is the REST body). A wrong channel name is answered with the channels that exist. A read-only key is offered `context_channels` as a list-only tool (`list`, `agents`) with read-only hints, and any writing call it makes — `context_comment`, `context_channels { action: "create" }`, `context_promote_thread`, … — answers "This key is read-only; use a read-write key to post or to change anything." instead of "Tool not found". With the switch on, the MCP `initialize` instructions end with two lines on how to find channels, read what is new, post, and check `context_my_work`.
+
+
+### Channel messages — reactions, edit and delete, pins, saved items, permalinks, search, @channel (experimental, `EXPERIMENTAL_AGENT_STREAM`)
+
+Team chat harness, slice C1 (PO-1196). What a person or an agent can do to **one channel message** — a post or a reply alike. Same switch as the channel routes (`404` for everything here while it is off, the `/me` routes and the `saved` My Work section included), same licence gate, and the same rule: **people added to the nest** (a read-only collaborator included) react, pin, save, and edit or delete what they wrote; a nest owner or admin may delete anyone's message. Someone who reaches the nest only through its visibility, or through a share on a document — a share on the channel node itself included — gets `404` from every route here, the same answer as an unknown id. A read-only API key reads (`GET`) and is refused every write (`403`). An archived channel or nest takes no reaction, edit, delete or pin (`409` / `403`); saving and unsaving still work there.
+
+A message is addressed by its id (`message_id` on a post, `id` on a reply) or, for a post, by its thread id. The routes live under the channel: `/nests/:nestId/channels/:name/messages/:id…`; a message that is not in that channel is `404`. A caller acting as an agent — a **declared** `client: { "agent": "grok" }` in the body, or the MCP handshake's client name; never an API key's label alone — is recorded as that agent on reactions and edits, and may edit or delete only messages written as that agent. A person acting as nobody may edit or delete anything under their login, including what their agents wrote.
+
+**Every message read carries** (timeline, thread, `?since=`, pins, saved, search, the lookup, MCP `context_channel_read`):
+
+```json
+{ "reactions": [{ "emoji": "👍", "count": 3, "me": true, "by": ["Rita Reader", "grok, on behalf of Alice Example"] }],
+  "pinned": false, "saved": true,
+  "url": "/nest/<nest_id>/channels?channel=ops&thread=<thread_id>&message=<message_id>",
+  "edited_at": null, "deleted": false, "deleted_at": null, "deleted_by": null }
+```
+
+`reactions` are in order of the earliest reaction still standing; `count` is the whole number, `by` the first ten reactors' labels, `me` whether the reader is among them. `saved` is private to the reader. `url` is the in-app permalink. `deleted_by` is `"author"` or `"moderator"` on a tombstone. Pins and saved items live in the document pin store (`node_pins`, see Document pins): a channel's pins are its editorial pins with a `message_id`, a person's saved messages their personal pins — so leaving a nest, being removed from it, or deleting the account clears them the way it clears document pins, and the document pin lists never show them.
+
+**Reactions.** `POST …/messages/:id/reactions` `{ "emoji": "👍" | ":+1:" | "thumbsup", "client"? }` → `{ "message_id", "reactions" }` (adding the same reaction twice is one); `DELETE …/messages/:id/reactions/:emoji` (URL-encoded) → the same body (removing one you never made is a no-op). `emoji` is **one** emoji — a pictographic character with an optional presentation selector or skin tone, a ZWJ sequence of those, a two-letter flag or a keycap — or a shortcode with or without colons (`+1`, `thumbsup`, `-1`, `heart`, `eyes`, `tada`, `white_check_mark`, `x`, `rocket`, `fire`, `joy`, `smile`, `thinking`, `pray`, `clap`, `100`, `wave`, `raised_hands`, `ok_hand`, `warning`, `question`, `point_up`, `bulb`, `memo`, `bug`, `sparkles`, `star`, `hourglass`, `ship`), stored as its emoji. Anything else → `400`. One person may put at most 20 different emojis on a message, and a message holds at most 200 reactions (`400` past either). Past **60 reaction writes per person per minute** → `429` with `Retry-After`.
+
+**Edit.** `PATCH …/messages/:id` `{ "body", "client"? }` → `{ "message", "mentions" }` — `message` as a `?since=` row (`thread_id`, `reply`), now with `edited_at`; `mentions` as a post returns them, with `notified: true` only for a name the edit **added**. Author only (`403` otherwise; an agent only its own); empty body → `400`; a tombstone → `409`; at most 20,000 characters; 30 edits and deletions per person per minute. The mention index is rebuilt from the new text: a name the edit added gets its My Work row and inbox notification (and an agent it added its wake-up — once per message and handle, as always); a name it removed loses its open row; a name kept is left alone, and an earlier "mark done" still covers it. `@channel` in an edit is bounded like in a post. `GET …/messages/:id/history` → `{ "message_id", "edits": [{ "body", "replaced_at", "by": { "human", "agent", "label" } }] }`, newest replacement first: the text each edit replaced and who made that edit; any member may read it; a deleted message's history is `404`.
+
+**Delete.** `DELETE …/messages/:id` (`{ "client"? }` optional) → `{ "message" }`, a **tombstone**: `deleted: true`, `deleted_at`, `deleted_by: "author"` — or `"moderator"` when a nest owner or admin deleted someone else's (the login is recorded on the row, `deleted_reason: "moderation"`; in open mode everyone is an owner, so everyone may). The body is blanked and the message keeps its place: a deleted post still heads its thread and its replies stay; `reply_count` is unchanged, `?since=` still returns it (as a tombstone) and the channel's `unread` no longer counts it. Its mention rows, reactions, pins, saves and edit history are removed at once, so it leaves My Work, the pin list, every saved list and search, and `GET …/history` is `404`. The older thread readers (`GET …/nodes/:id/annotations`, `context_comments`) show it as a comment with `body: ""` and `deleted: true`. What already left the server — an email or connector delivery of a mention's excerpt, an agent wake-up payload — is not recalled. Deleted is final: edit, react, pin or delete again → `409`. A member deleting another member's message → `403`.
+
+**Pins.** `POST …/messages/:id/pin` → `{ "message" }` (`pinned: true`; again is a no-op); `DELETE …/messages/:id/pin` → `{ "message" }`. `GET /nests/:nestId/channels/:name/pins` → `{ "channel", "pins": [{ "message", "pinned_by", "pinned_by_name", "pinned_at" }] }`, newest pin first, at most 100, members only (`404` otherwise). Pins are per nest and channel (a channel holds at most 100; `400` past it): a message id from another nest is not found. Pin, unpin, save and unsave are limited to 120 writes per person per minute (`429`). MCP: `context_channels { action: "pins", name }` (offered to read-only keys too).
+
+**My agents.** `GET /me/chat/agents` → `{ "agents": [{ handle, nests, last_at, threads, answered }], "threads": [{ nest_id, nest_name, node_id, channel, kind, thread_id, agents, excerpt, at, answered }] }`: messages written under the caller's login that name an agent (`client.agent`, or the key's label), newest first, from the newest 500, at most 50 threads, only where the caller can read. Matched on the author, so a handle someone else declares is never listed. `excerpt` and `at` are from my newest agent message in the thread; `answered` is true when someone else wrote the thread's last message. Older threads past the 500-message window are not listed. Cached 10 s per user, so a row can stay up to 10 s after access is lost. `404` while team chat is off.
+
+**Saved items.** `POST …/messages/:id/save` · `DELETE …/messages/:id/save` → `{ "message" }` (`saved` for the caller). `GET /me/saved?limit=&offset=` (`limit` ≤ 100, default 50) → `{ "saved": [{ "type": "saved", "nest_id", "nest_name", "channel", "thread_id", "message", "saved_at" }], "pagination": { "total", "limit", "offset", "has_more" } }`, newest saved first across every nest the caller can see, each still readable by them now (a nest or channel they can no longer read takes its rows out of the list and the count; a deleted message is gone). A session or an unscoped key, like every `/me` route. The same rows are the **`saved` section of My Work**: `GET /me/work?sections=saved` → `{ "saved", "saved_pagination" }` (an explicit `?limit=` caps it; the full response carries `saved` too while the switch is on, and nothing counts it in `waiting_on_me_total`), and `context_my_work { sections: ["saved"] }`. With the switch off, `saved` is not a section (`400`, like any unknown name) and the full response has none.
+
+**Permalinks.** `GET /nests/:nestId/messages/:messageId` → `{ "channel", "thread_id", "reply", "message" }` — the channel view, the thread the message is in, whether it is a reply, and the message — for a caller who can read that channel; an unknown id, a message in another nest, and a message the caller may not read all get the same `404 { "error": "Message not found" }`. A thread id looks up the post's opening message. Licence-gated and switched like the channel routes. MCP: `context_message_read { message, history? }` (`edits` added with `history: true`; `[]` for a tombstone).
+
+**Search.** `GET /nests/:nestId/channels/search?q=&channel=&from=&before=&after=&limit=&offset=` → 
+
+```json
+{ "results": [{ "nest_id": "…", "nest_name": "Team", "channel": "ops", "thread_id": "…", "message_id": "…", "reply": true,
+    "id": "…", "author": "…", "author_name": "…", "actor": { … }, "body": "…", "created_at": "…", "url": "…", "reactions": [ … ], "pinned": false, "saved": false,
+    "excerpt": "…quokka plan looks fine, ship on friday", "highlights": [{ "start": 1, "end": 7 }, { "start": 8, "end": 12 }] }],
+  "pagination": { "limit": 20, "offset": 0, "has_more": false }, "ceiling": 5000 }
+```
+
+Members only (`404` otherwise), over the channels the caller can read, newest first, **tombstones never**. **The same matcher as the document search** (`GET /nests/:id/search`, `src/nodes/search.ts`): `q` (2–200 characters) is split on whitespace, **every term must occur** in the text, case- and accent-insensitively (`cafe` finds `Café`), wildcards are plain characters; a message is matched as a document with no title. `channel` is a channel name; `from` is a login (an email) or `me` — never a display name; `before` / `after` are a timestamp (ISO 8601 or the stored form) or the id of a channel message the caller can read (`400` otherwise, the same for an unknown id). `limit` ≤ 50 (default 20), `offset` ≤ 5,000. `excerpt` is the document search's snippet (a window around the first match, `…` where cut); `highlights` are character offsets into the excerpt (end exclusive) for every term in it. **Its ceiling:** this server keeps no full-text index of messages (nor of documents — those are matched in memory from the discovery cache), so the database hands the matcher the **5,000 newest messages in scope** after the exact filters (`ceiling`), which are then matched, filtered to readable channels and paged. Older messages are reached with `before=`. 60 searches per person per minute (`429`).
+
+The document search routes carry the message hits too: `GET /nests/:id/search?q=` and MCP `context_search` add `messages` (this nest's channels, at most 20 / `limit`), `GET /search?q=` adds `messages` across the caller's member nests — each row as below — and `[]` while the switch is off or for a non-member. The document hits (`nodes` / `results` / `count`) are unchanged.
+
+`GET /me/chat/search?q=…` (same parameters) searches **every nest the caller is a member of** — not a public nest they merely read — with `nest_id` / `nest_name` on each result; a session or an unscoped key. MCP: `context_channel_search { q, channel?, from?, before?, after?, limit?, offset?, all_nests? }` — this nest, or every member nest with `all_nests: true` on a credential that is not fenced to one nest (a nest-scoped key gets this nest only); read tier.
+
+**`@channel` and `@here`.** In a channel message (a post, a reply, an edit) written by a member — the only way one gets written — `@channel` puts the message in front of **every other person added to the nest** (in a private channel or a conversation, its members only): one My Work mention row each (the same rows a `@name` makes, so "answered", "mark done" and access work exactly as for a named mention; nobody gets two rows for one message), no inbox or email notification, and **never a wake-up** (agents are woken by their own handle only; `channel` and `here` can't be webhook handles — `400`). The post-time `mentions` say `{ "name": "channel", "kind": "everyone", "reached": 3 }` (other members reached) and reads show `{ "name": "channel", "kind": "everyone" }`. A nest with **more than 200 people** is refused with `400` before anything is written (a post, a reply or an edit alike), and so is the eleventh broadcast by one person in ten minutes (`429`). **`@here` reaches the same people as `@channel`**: this edition has no presence signal yet (slice C2 adds one and will narrow it to members active in the last 15 minutes). In a document comment thread both are plain text that names nobody.
+
+MCP twin of the writes: `context_message { action: "react" | "unreact" | "edit" | "delete" | "pin" | "unpin" | "save" | "unsave", message, emoji?, body? }` — `message` is a message id or a post's thread id; each action returns the REST body as `structuredContent`; write tier (a read-only key is told so). Behind the switch like `context_channels`; tools/list leaves all three out while it is off.
+
+### Team chat — conversations, private channels, preferences, presence, live events (`TEAM_CHAT_ENABLED`)
+
+The team chat harness (PO-1197) extends Channels into a chat a team can live in. **One switch, `TEAM_CHAT_ENABLED`** (env, or a superadmin's `team_chat_enabled` in `PATCH /admin/settings`, live; `/health` reports `team_chat`). `EXPERIMENTAL_AGENT_STREAM` is its alias — either name turns the same thing on, either settings field writes both keys, and `TEAM_CHAT_ENABLED` supersedes it. Off means off: every route below, every `/nests/:id/channels` and `/agent-handles` route and every `/me/chat` route answers `404`, the chat MCP tools are not offered, `GET /nests/:id` says `chat: false`, `sections=chat` is an unknown My Work section, and nothing else changes. A nest's owner or admin can also turn chat off for that one nest (`chat/settings` below): that nest then answers `404` on the same routes and tools while others keep working.
+
+`GET /nests/:id` carries `chat: true | false` for the caller: the server switch is on, the nest's setting is on, and they are a `member`. A client shows chat when it is true.
+
+Nothing here is a new store. A **conversation is an ordinary node**, `nodes/conversations/<uuid>` (engine type `document`, tags `#conversation`, `#conversation:dm` or `#conversation:group`, and `#private`; its body names the members); its messages are that node's comment threads, exactly as a channel's, so posting, replying, resolving, mentions, cards, `?since=`, unread marks and promote are the channel routes and tools on the conversation id. The C1 message actions (reactions, edit, delete, pins, saved, message search, permalinks) are addressed by channel name and answer `404` in a conversation for now. **Membership is the node's own shares**: a member is a `grants` row (document, role `read`) on the node; an agent member is an `agent:<handle>` tag on it. A **private channel** is a channel node carrying `#private`, with the same member mechanism. Notification levels are rows in `stream_marks` (the per-person marks table) of kind `notify`. Presence and typing are in memory. Migration 098 adds one column, `nests.chat_enabled`.
+
+**Who may what.** Everyone added to the nest (owner, admin, any collaborator including read-only, a steward, a team-share member) can start a conversation with other people added to it, read and post in the conversations they are in, join a public channel, leave, mark read, set their preferences, heartbeat and listen to the event stream. A conversation and a private channel **exist only for their members**: a nest member outside them gets the same `404` as for an id that does not exist — on the conversation routes, the node routes (`GET /nodes/<id>`, `…/annotations`, `…/comments`), cards, promote, search, the node list, the feed, the mention outcome — and no list, hint, `most_recent` or notification names them. The public and document-share grantees get `404` on all of it (a share on a public channel's node still reads that node's threads, as before, but not its member list). Writers create channels (private or not); a conversation's members, and a channel's members or the nest's writers, invite; the nest's owner or an admin who can read the channel makes it private or public; promote stays writers-only. A read-only API key reads everything it may and is refused every write (`403`; over MCP, told plainly).
+
+#### Nest setting — `/nests/:nestId/chat/settings`
+- **GET** → `{ "chat": true }` (members; `404` while the server switch is off).
+- **PATCH** `{ "chat": false | true }` (owner/admin; `403` otherwise, `400` not a boolean) → the same. Reachable while the nest's chat is off, so it can be turned back on.
+
+#### Conversations — `/nests/:nestId/conversations`
+- **POST** `{ "members": ["rita", "sam@acme.com", "@grok"] }` → `201 { "conversation", "created": true }`, or `200 { …, "created": false }` when a conversation with exactly this member set exists (the caller is always a member; the same set, in any order or case, is the same conversation). Two members → `kind: "dm"`; more → `"group"`. People are named as the mention picker resolves them (a name on the roster, an email); agents by a known handle (`/agent-handles`). A member who is not a person added to the nest, a set of fewer than two, more than 50, or a spec that matches nobody → `400` (never saying who it might have been).
+- **GET** → `{ "conversations": [ConversationView…] }`, the caller's own, latest activity first.
+- **GET** `/:cid` (`?limit=`, `?offset=`, `?thread=<id>`, `?since=<cursor>`) → exactly the channel timeline, thread and what-is-new shapes, with `conversation` in place of `channel`. `:cid` is the node id (URL-encoded), `conversations/<uuid>` or the bare uuid.
+- **POST** `/:cid/read` → `{ "conversation" }` with `unread: 0`.
+- **POST** `/:cid/leave` → `{ "left": true, "conversation" }` (a group; a dm answers `409`).
+- **POST** `/:cid/members` `{ "member": "sam" }` → `{ "conversation" }` (a group; a dm answers `409`; a non-member of the nest `400`). The person added reads the whole history.
+
+```json
+{ "id": "nodes/conversations/8c1c…", "type": "conversation", "kind": "group", "title": "Rita Reader, @grok",
+  "members": [{ "kind": "person", "email": "alice@acme.com", "name": "Alice Example", "added_at": "…" }, { "kind": "agent", "handle": "grok", "added_at": "…" }],
+  "created_by": "alice@acme.com", "created_at": "…", "post_count": 3, "last_post_at": "…", "last_activity_at": "…",
+  "unread": 1, "can_post": true, "post_refusal": null }
+```
+
+`title` is the other members' names, for the caller. A member is a person who is BOTH added to the nest and holds the node's share: someone removed from the nest keeps nothing, however the share lingers. The sharing roster (`GET /nests/:id/grants`) never lists a conversation's or a private channel's shares, and `POST`/`DELETE /grants` on such a node answer `409` — membership changes through the routes here only. Likewise the `#private` and `agent:<handle>` tags of a channel or conversation are refused on `PATCH /nodes/:id` and `context_update` (`409`): they are the member list, changed through `…/private` and `…/members`. **Posting** is the thread routes on the conversation id: `POST /nests/:id/nodes/nodes%2Fconversations%2F<uuid>/annotations { body }`, `…/annotations/:threadId/comments`, `…/resolve`, `…/reopen`, or MCP `context_comment { id: "<conversation id>", body, thread? }`. A message in a conversation that @names an **agent member**, or any message by someone else when the agent is a member, lands in that agent's `context_my_work` and sends its wake-up (`conversation` and `read: context_conversation_read` in the payload). An agent reads the conversation with the key it runs on, so the person behind that key must be a member. My Work mention rows from a conversation carry `kind: "conversation"` and the conversation id as `node_id`.
+
+A conversation node is listed to its members by `GET /nodes`, `ctx` and `context_list` like any node (filter on `#conversation` to keep it out of document views); it can't be deleted, moved or stripped of its tag (`409`, as a channel). Promote from a conversation needs write access to the nest, as from a channel.
+
+#### Private channels — on `/nests/:nestId/channels`
+- **POST** `/channels` `{ "name", "purpose"?, "private": true }` (write) → the creator is the only member. The channel list and every channel read carry `private` and `member` (this caller is on the list; a creator joins their channel, public or not).
+- **GET** `/channels/:name/members` → `{ "channel", "private", "members": [{ "kind": "person", "email", "name", "added_at" } | { "kind": "agent", "handle", "added_at" }], "audience": [{ "email", "name" }] }`. `members` is who joined; `audience` is everyone else on the nest who can read and post in a public channel (always empty for a private one).
+- **POST** `/channels/:name/members` `{ "member": "rita" | "@grok" }` → the member list (a writer, or a member of the channel; `403` otherwise; `400` not on the nest).
+- **POST** `/channels/:name/join` → `{ "channel" }` (a public channel; a private one is `404` to a non-member).
+- **POST** `/channels/:name/leave` → `{ "left": true, "channel" }`. The last member of a private channel can't leave (`409`: invite someone, or archive it).
+- **POST** `/channels/:name/private` `{ "private": true | false }` → `{ "channel" }` (the nest's owner or an admin who can read it — so, on a private one, a member; `403` otherwise). Making a public channel private puts the caller on its list beside whoever had joined; making it public keeps the list.
+
+#### Notification preferences — `/me/chat/preferences`
+Levels: `all` (every message by someone else in the container drops an inbox row, `kind: "comment"`, "Alice posted in #ops"), `mentions` (the default: only a message that @names you), `none` (muted: no inbox row, mail or team message). A nest-wide default, and over it one level per container (a channel node id or a conversation id). Muting changes nothing about what is unread or what My Work lists under Mentions — a muted mention still waits for an answer; it just doesn't ping.
+- **GET** → `{ "default": "mentions", "nests": [{ "nest_id", "level", "conversations": [{ "conversation", "level" }] }] }` (only what differs from the default).
+- **PUT** `{ "nest_id", "conversation"?, "level" }` → `{ "preference": { "nest_id", "conversation": "<id> | null", "level" } }`. A bad level → `400`; a nest you are not a member of, or a container you can't read → `404`.
+
+#### Presence and typing — `/nests/:nestId/chat`
+- **POST** `/presence` `{ "status"?: "in a call", "client"? }` → `{ "ok": true, "expires_in": 300 }` — marks the caller active for 5 minutes; a declared `client.agent` shows as that agent. Status at most 80 characters (`400`); past 30 heartbeats per person per minute `429`.
+- **GET** `/presence` → `{ "active": [{ "email", "name", "agent": "grok" | null, "label", "status", "last_seen" }], "expires_in": 300 }` — members active in the last 5 minutes, `last_seen` rounded down to the minute. Members only (`404`).
+- **POST** `/typing` `{ "conversation": "<channel node id or conversation id>" }` → `{ "ok": true }` — fans a `typing` event out to the stream's subscribers who can see that container; nothing is stored; a container the caller can't read → `404`.
+
+#### Live events — `GET /nests/:nestId/chat/events` (`text/event-stream`)
+Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `event: <type>` / `data: <json>`; a `: ping` comment every 20 s. First frame: `hello { nest_id, resume }`. Types and data:
+
+| event | data |
+|---|---|
+| `message.new` | `{ conversation, thread_id, message_id, reply, author, author_name, agent }` — pointers only, never text; read the message with `?since=` or `?thread=` |
+| `message.changed` | `{ conversation, thread_id, message_id, change? }` — anything a later slice does to a message (a reaction, an edit, a delete, a pin): re-read it |
+| `read.marked` | `{ conversation }` — the caller's own mark only |
+| `typing` | `{ conversation, who: { email, name, agent } }` |
+| `presence` | `{ email, agent, status, active }` |
+| `channel.created` | `{ conversation, name, private }` · `channel.archived` `{ conversation, name, archived }` |
+| `conversation.created` | `{ conversation, kind, by }` |
+| `membership.changed` | `{ conversation, action: "added" \| "left" \| "private" \| "public", member, by }` |
+| `reset` | `{ reason }` — your `Last-Event-ID` is older than the buffer: re-read with `?since=` |
+
+`conversation` is the container's node id. Events about a conversation or a private channel reach its members only, and stop reaching someone who left. Reconnect with `Last-Event-ID: <n>` (or `?last_event_id=`) to get what the short in-process buffer (500 events per nest; `typing` and `presence` are never buffered) still holds, else `reset`. At most 5 open streams per person per nest and 60 connections per minute (`429`, `Retry-After`). The bus is in-process: on a scaled deployment a client sees the events of the instance it is connected to, so a client polls (`GET /channels`, `?since=`) as the fallback whenever the stream drops. There is no MCP tool for the stream: an agent polls `context_channel_read` / `context_conversation_read` with `since`, and `context_my_work`.
+
+#### App-wide unread — `GET /me/chat/unread`
+`{ "total", "mentions", "nests": [{ "nest_id", "nest_name", "unread", "mentions", "channels": [{ "id", "name", "unread" }], "conversations": [{ "id", "unread" }] }] }` — per nest the caller is a member of (with chat on there): the channels they can read and the conversations they are in, each with its unread (messages by others since their mark, the same number the lists show), and their open @mentions in chat containers. `GET /me/work?sections=chat` and the full `GET /me/work` carry the same object as `chat` while the switch is on; `context_my_work` includes it by default. The summary is served from a 5-second per-person cache and `GET /me/chat/unread` allows 60 reads per minute (`429`). The admin activity log (`GET /nests/:id/activity-log`) omits conversations and private channels the caller is not a member of.
+
+#### MCP twins
+`context_conversations` — `action: "list"` (default; the GET body), `"create"` / `"find"` (`members`), `"leave"` (`conversation`), `"add"` (`conversation`, `member`); `context_conversation_read` (`conversation`, plus `thread`, or `since`, or `limit`/`offset`; `structuredContent` is the REST body); `context_channel_members` — `"list"` (default), `"invite"` (`member`), `"join"`, `"leave"`, `"set_private"` (`private`), each with `channel`; `context_chat_preferences` — `"get"` (default; a nest-scoped key sees its nest), `"set"` (`nest_id` default this nest, `conversation?`, `level`); `context_presence` — `"list"` (default), `"set"` (`status?`). `context_channels { action: "create", private: true }` creates a private channel. Each is offered while `TEAM_CHAT_ENABLED` is on, answers not found while the nest's chat is off, and is offered to a read-only key as its read action only with read-only hints; any write such a key tries is told "This key is read-only…". The MCP schema baseline is 120 (five inline schemas; Community-only state the engine does not model).
+
+### Agent team stream S3 — artifact cards, agent wake-up, promote a thread
+
+Not behind `EXPERIMENTAL_AGENT_STREAM`: all three work on document comment threads as well as channel posts.
+
+#### Artifact cards — `POST /nests/:nestId/cards`
+
+A message can point at nest artifacts three ways: a `[[wikilink]]` (`[[nodes/x]]`, `[[folder/x]]`, `[[Title]]`; `|alias` and `#heading` are ignored), a document link (`https://<host>/nest/<nestId>?doc=<node id>`, any view segment), or a node / hosted-artifact URL (`https://<host>/nests/<nestId>/nodes/<node id>[/hosted | /view/hosted]`). Nothing inside a code span or fence counts.
+
+Body: `{ "links": ["[[nodes/x]]", "https://…"] }` (≤100) → `{ "cards": [card…] }` in the same order, or `{ "texts": ["message body", …] }` (≤200, each ≤20,000 characters) → `{ "messages": [{ "cards": [card…] }] }` with the links extracted per text (≤20 per text). Anything else → `400`.
+
+A card is resolved **for the caller**:
+
+```json
+{ "link": "[[nodes/plan]]", "resolved": true, "kind": "node", "nest_id": "…", "node_id": "nodes/plan",
+  "title": "Plan", "type": "document", "stage": null, "status": "published", "version": 3, "url": "/nest/<id>?doc=nodes%2Fplan" }
+```
+
+`kind` is `artifact` for a hosted-artifact URL or an artifact node; `stage` is the node's `#stage:` tag value (tasks) or `null`. For a node the caller can't read — in this nest, in a nest they can't open, or one that doesn't exist — the card is exactly `{ "link": "…", "resolved": false }`: the link text and nothing else, the same object for "no access" and "not found". A `[[Title]]` link is matched only among nodes the caller can read. Links into another nest resolve only for a credential that isn't fenced to one nest (a session or an unscoped key); a nest-scoped key gets markers for them. A public reader gets a card only when the node's newest version is its approved one. Admitted at read tier (like `POST /search`), including for a document-share grantee and a read-only key. The channel timeline and thread (`GET /channels/:name`, MCP `context_channel_read`) return the same cards on every message as `cards`.
+
+#### Agent wake-up — `/nests/:nestId/agent-webhooks` (nest owner/admin only)
+
+When a person's message @mentions an agent handle (a name that resolves to no person — the same rule as My Work's mentions) and that handle has a webhook target, the server sends the target **one** `POST`:
+
+```json
+{ "event": "agent.mention", "delivery_id": "…", "nest": { "id": "…", "name": "Team" }, "channel": "ops",
+  "node_id": "nodes/channels/ops", "thread_id": "…", "message_id": "…", "mentioned": "grok", "at": "…",
+  "author": "Alice Example", "author_email": "alice@acme.com", "excerpt": "@grok can you draft the release notes?",
+  "read": { "tool": "context_channel_read", "arguments": { "channel": "ops", "thread": "…" } } }
+```
+
+`channel` is `null` for a document thread. `author` is the writer's label (the display name, or `"<agent>, on behalf of <person>"`). `read` is the exact MCP call that fetches the thread: `context_channel_read { channel, thread }` for a channel, `context_comments { id, thread }` for a document (both return that one thread). `excerpt` is the mentioning message as plain text, at most 280 characters, and `author_email` is the login behind the label (the label is a display name plus a self-declared agent, so a runner should rely on the email). Both are sent **only to this nest's own target** (the map below): whoever holds that runner's nest key could read the thread anyway. A target that came from anywhere else (an identity-layer resolver) gets neither, and in every case the agent reads the thread with its own credential, so the nest's access rules decide what it sees. Headers: `X-ContextNest-Event: agent.mention`, `X-ContextNest-Delivery: <delivery_id>`, `Idempotency-Key: <key>` (stable per message and handle), and `X-ContextNest-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the target's secret>`. Verify the HMAC over the raw body with a constant-time compare, and reject a `t` more than 5 minutes off to stop replays.
+
+Each POST has a 3 s timeout and is recorded in the message log (host and a hash of the URL, never the URL). **A failed POST is retried up to three times** (after 2 s, 10 s and 30 s; a `4xx` answer other than `408`/`429` is final and not retried) with the same body and the same `Idempotency-Key` (a fresh signature each time), so a runner dedupes on the key; how the delivery ended is kept and shown as the handle's `last_delivery`. Retries live in the server process: a restart drops the ones in flight, and the agent still finds the mention in its `context_my_work`. A message is dispatched at most once per handle: posting it again sends nothing (one `agent_wake_deliveries` row per message and handle). Only messages posted by **a person added to the nest** wake agents (`POST …/annotations`, `…/annotations/:threadId/comments`, MCP `context_comment`) — never a visitor's comment on a public nest's page or a share-only grantee's (commenting is read-tier, and "@grok do this" from a stranger must not reach the nest's runner), never text a model wrote (Hootie, metacognition agents) or the reply a promotion posts. A message written by the mentioned agent itself — its declared `client.agent`, or a key whose label is that handle — doesn't wake it. A handle is woken at most 10 times per thread per 10 minutes and 200 times per nest per hour (test events don't count toward either). Sealed nests send nothing.
+
+**DM an agent (`agent.dm`).** In a direct conversation between a person and an agent (team chat C2, `#conversation:dm`), the person's message is addressed to the agent without an @mention: its webhook gets the same POST with `"event": "agent.dm"` (and `X-ContextNest-Event: agent.dm`), `channel: null`, `conversation` set to the conversation id, and `read: { "tool": "context_conversation_read", "arguments": { "conversation", "thread" } }`. Same signature, `Idempotency-Key`, retries, delivery row, rate limits (a dm wake counts toward them), sealed-nest and nest-member rules as a mention. An explicit `@handle` in a dm is still `agent.mention`. A message written by **any** agent in the dm — a declared `client.agent`, or a key whose label is the handle of an agent in the conversation or of one with a webhook — sends no `agent.dm` (loop guard). In a **group** conversation an agent member is reached only by an explicit @mention, like a person (no wake per message). The agent reads the dm with the key it runs on, so the person behind that key must be in the conversation (for example the key a person hired for their own agent).
+
+An agent with no webhook (a local runner behind NAT, say) is not stuck: `context_my_work` lists the threads that tag it (see Mention rows).
+
+- **GET** `/nests/:nestId/agent-webhooks` → `{ "webhooks": [{ "handle": "grok", "target": "runner.example.com#1a2b3c4d5e6f", "created_by", "created_at", "updated_at", "last_delivery": { "at": "2026-11-09T13:41:45.120Z", "status": "ok", "reason": null, "attempts": 1, "event": "agent.mention" } }] }` — `target` is the host plus a short hash, never the URL. `last_delivery` is the handle's most recent wake-up or test (`null` before the first): `status` `ok` | `failed` | `pending` (still being retried), `attempts` the number of POSTs, `event` `agent.mention` or `agent.test`, and `reason` a short fixed phrase when it failed — `HTTP <status>`, `timed out`, `could not connect`, or `not a public address or a named internal host` (the saved URL is neither a public https address nor a host named in `AGENT_WEBHOOK_INTERNAL_HOSTS`) — never anything the target said, and never what a host name resolves to (a name that resolves privately and one that doesn't resolve both read `could not connect`).
+- **PUT** `/nests/:nestId/agent-webhooks/:handle` `{ "url"?: "https://…", "rotate"?: true }` → `{ "webhook", "secret"? }`. `secret` (`whsec_…`) is returned only when one is minted — on the first save or with `rotate: true` — and never again; re-saving just the URL keeps the secret. `url` may be left out only to rotate a handle that already has a target (`{ "rotate": true }` keeps its URL); otherwise, and for a new handle, it is required (`400`). `url` must be a public `https` URL: loopback, private, link-local, carrier-grade NAT, metadata and `.local`/`.internal`/`localhost` hosts are refused with `400` (the connector fence) and a message that says to expose a local runner through a public tunnel; checked again at dispatch, and the POST goes through the connect-time guard, so a public name that resolves to a private address is refused there. Handle: 1–63 characters, lowercase letters, digits, `.`, `-`, `_`.
+- **POST** `/nests/:nestId/agent-webhooks/:handle/test` → `{ "ok": true, "delivery": { "at", "status", "reason", "attempts": 1, "event": "agent.test" }, "webhook" }`. Sends one signed `POST` of `{ "event": "agent.test", "delivery_id", "nest": { "id", "name" }, "mentioned": "<handle>", "at" }` (header `X-ContextNest-Event: agent.test`, same signature scheme) to the handle's saved target, waits for it, and records it as the handle's `last_delivery`; never retried. A failed delivery is still `200` with `ok: false` and the `reason`. `404` if the handle has no target; `429` past 5 tests per handle or 20 per nest per minute. The target is never taken from the request and nothing the target answers is returned.
+- **DELETE** `/nests/:nestId/agent-webhooks/:handle` → `{ "deleted": true }` (`404` if none).
+
+Every method needs the nest owner or an admin (`403` otherwise); named system keys are refused. URL and secret are stored encrypted. The map is the stand-in until agent principals exist; they will carry their own target. MCP twin: `context_agent_webhooks` — `action: "list"` (default) returns the GET body, `"set"` (`handle`, `url?`, `rotate?`) the PUT body (the secret only when minted), `"test"` (`handle`) the test body, `"delete"` (`handle`) the DELETE body; same gate, limits and URL validation, and a read-only key can't call it. In the UI: nest settings → **Agent webhooks** (owner/admin).
+
+#### Promote a thread — `POST /nests/:nestId/threads/:threadId/promote`
+
+Body: `{ "kind"?: "decision" | "task", "title"?: string, "summary"?: string, "folder"?: string }` → `201`:
+
+```json
+{ "node": { "id": "nodes/decisions/ship-on-friday", "title": "Ship on Friday", "type": "document", "status": "published", "version": 1, "url": "/nest/<id>?doc=…" },
+  "source_thread": { "node_id": "nodes/channels/ops", "thread_id": "…" },
+  "reply": { "thread_id": "…", "comment_id": "…" },
+  "existing": false }
+```
+
+`decision` (default) creates a document tagged `#decision` under `nodes/decisions/`; `task` creates a `task` node under `nodes/tasks/` (the nest's task rules apply: default stage, ticket number). `title` (at most 200 characters) is used as given; without one it is derived from the thread's first line — leading @names, markdown marks and wikilink brackets removed — and cut to **80** characters. `summary` (at most 1,000 characters) is placed above the quoted thread. `folder` overrides the default folder (each segment slugified). The body reads: a line naming the node the thread is on, the summary, then `## Thread` quoting every message (up to 200) with the writer's display name and a readable time (`9 Nov 2026, 13:41 UTC`); the thread id is never in the body. `source_thread` is stored on the node (`metadata.source_thread`, returned on node reads); the node is related to the thread's node (`relates_to`, best-effort); and the thread gets a reply from the caller linking `[[<new node id>]]`. A resolved thread stays resolved. The quoted body and the reply notify nobody and wake no agent.
+
+**Promoting the same thread to the same kind again creates nothing**: it answers `200` with the node that exists, `"existing": true`, `reply.comment_id: null`, and posts no second reply (the `title` and `summary` sent are ignored). The other kind is a separate record. A channel post that has been promoted carries it in `promoted` on the timeline and thread reads.
+
+Needs read access to the thread's node (else `404`, the same as a thread that doesn't exist or is in another nest), write access to the nest (`403`; read collaborators and read-only keys can't), and on a channel the right to post there (`409` when archived). A different thread's node already has that title → `409`; bad `kind`, or a `title` / `summary` that isn't a string → `400`. MCP twin: `context_promote_thread` (`thread`, `kind`, `title`, `summary`, `folder`; write tier; `structuredContent` is the REST body).
+
+### Memory snowball — remember this, corrections, thread ↔ node relations, channel knowledge, channel watcher, decision ledger (team chat C6)
+
+Every conversation can grow the nest's memory, and only through the paths the nest already has: a person's own draft and the review queue (remember, correct), the metacognition agent's proposals-only path (the watcher), the relations store (thread ↔ node), and the governance display status (the views). Nothing here writes as anyone but a person, except the metacognition persona, which only proposes drafts. No new tables.
+
+What follows the channels switch: the knowledge view, `knowledge_count` / `watched`, and the watcher (`404` while `EXPERIMENTAL_AGENT_STREAM` is off, like every `/channels` route and tool). Remember, correct and the ledger are not behind it — a document comment thread can be remembered like it can be promoted.
+
+#### Remember this — `POST /nests/:nestId/threads/:threadId/remember`
+
+Body: `{ "message_id"?: string, "kind"?: "note" | "decision" | "task" | "fact", "title"?: string, "summary"?: string, "folder"?: string }` → `201`:
+
+```json
+{ "node": { "id": "nodes/facts/api-rate-limit", "title": "API rate limit", "type": "document", "status": "pending_review", "version": 1,
+            "url": "/nest/<id>?doc=…", "review": { "id": "…" } },
+  "kind": "fact",
+  "source_thread": { "node_id": "nodes/channels/ops", "thread_id": "…" },
+  "source_message_id": "…",
+  "proposer": { "human": "Alice Example", "agent": null, "label": "Alice Example" },
+  "reply": { "thread_id": "…", "comment_id": "…" },
+  "existing": false }
+```
+
+One message (`message_id`, which must be in that thread, else `404`) or the whole thread becomes a node **the way the caller's own `POST /nodes` would land**: on a governed nest a draft, then submitted for review by the caller (`status: "pending_review"`, `review.id` the request in `GET /review-queue`); on an ungoverned nest, or with a self-approve bypass, published (`status: "published"`, `review: null`). No rule of its own: `createNode` decides. `kind` picks the folder and tag — `note` → `nodes/notes/`, `decision` → `nodes/decisions/` tagged `#decision`, `task` → a `task` node under `nodes/tasks/` (the task rules apply), `fact` → `nodes/facts/` tagged `#fact`; `folder` overrides the folder. `title` (≤200) as given, else derived from the source's first line (≤80, as promote does); `summary` (≤1,000) sits above the quoted source. The body names the node the thread lives on, who remembered it, then `## Source` quoting the message(s) with display names and readable times — the thread id is never body text. `source_thread` is stored as for promote; the thread gets a reply from the caller linking `[[<node id>]]` (a resolved thread stays resolved; the reply notifies nobody and wakes no agent).
+
+**Idempotent per (thread, message, kind)**: the same call again answers `200` with the node that exists, `"existing": true`, `reply.comment_id: null`, nothing created. A different message of the thread, or a different kind, is a new record.
+
+**Attribution** is the caller, a person. A caller that declared an agent (`client.agent` in the body, or the MCP handshake's client name — an API key's label alone is not an agent, the message-row rule) creates the node and the review request under the person's login, with the agent recorded as proposer: `proposer` reads `{ "human": "Alice Example", "agent": "grok", "label": "grok, on behalf of Alice Example" }`, and the body and the reply carry that label. Needs the thread's node to be readable (`404` otherwise, the same as a thread that doesn't exist or is in another nest), the nest not archived (`403`), write access to the nest, and on a channel the right to post there (`409` archived). A member without write access gets `403` with the line *"This needs write access to the nest. Ask a writer to do it, or @mention one in the thread so they can."* (the route is admitted at read tier for that reason; the service holds the gate). A non-member → `404`. Bad `kind`, a non-string `title` / `summary` / `folder` / `message_id` → `400`.
+
+MCP twin: `context_remember` (`thread`, `message_id`, `kind`, `title`, `summary`, `folder`; write tier; `structuredContent` is the REST body).
+
+#### Corrections — `POST /nests/:nestId/threads/:threadId/correct`
+
+Body: `{ "message_id": string, "node_id": string, "replacement"?: string, "note"?: string }` → `201 { node, source_thread, source_message_id, proposer, reply, existing: false }` (`node` as above, `node.id` = the corrected node, `node.version` the new draft's).
+
+A member marks a message as a correction of a node, and the server makes the edit proposal **a person's own edit would**: `updateNode` as the caller — a new draft version on a governed nest, then submitted for review by them; published where their own `PATCH` publishes. The draft body is the node's current body with the correction appended as a marked block:
+
+```
+## Correction from #ops (10 Nov 2026), by Alice Example
+
+> **Alice Example** · 10 Nov 2026, 11:03 UTC
+> Actually we launch on Tuesday, not Monday.
+```
+
+With `replacement` (≤500,000 characters) the draft body is the replacement text followed by the heading and a line naming the source. `note` (≤2,000) goes into the change note and the review request. The approved text is untouched until a reviewer approves. The thread gets a reply from the caller linking the node; the relation thread → node is recorded (kind `corrected`, below).
+
+Needs edit access to the node (`canUserEdit`, the `context_update` rule; a member without it gets `403` with the ask-a-writer line), a readable node (`404` otherwise, the same for a node in another nest or none), a message in that thread (`404`), the nest not archived (`403`), and on a channel the right to post (`409` archived). A node with a review already pending is locked, as it is for any edit: `409`; so is a node whose working copy is someone else's unsaved draft (`409`, "has a draft someone else is working on") — a correction never folds another person's draft in under the caller's name, and the write checks the head it read inside the node's lock, so a save landing in between is refused rather than overwritten. The caller's own draft is continued, as their `PATCH` would. The thread's own node can't be corrected from it (`400`). The same message against the same node again answers `200 { "existing": true }` with the node's current head and no second draft. MCP twin: `context_correct` (`thread`, `message_id`, `node_id`, `replacement`, `note`; write tier).
+
+#### Thread ↔ node relations — `discussed_in` and `related_nodes`
+
+A thread is related to a node automatically, in the relations store (`edges`, reserved type `task:discussed-in`: `node —discussed-in→ <the node the thread lives on>`, the thread and the rest in the edge's metadata) whenever:
+
+| kind | when |
+|---|---|
+| `mentioned` | a message names the node — a `[[wikilink]]`, a document link or a node URL, exactly the links artifact cards resolve; resolved **for the author**, so a link they can't read, a link into another nest, a link to nothing and a link inside a code span record nothing. Once per (thread, node). |
+| `promoted` | the thread was promoted to the node (`memory_kind` `decision` / `task`) |
+| `remembered` | a message or the thread was remembered as the node (`memory_kind` `note` / `decision` / `task` / `fact`, `message_id` the message or null) |
+| `corrected` | a message of the thread was marked as a correction of the node |
+| `proposed` | the channel watcher proposed the node or an edit to it (`proposer` the persona) |
+| `linked` | the channel watcher suggested the thread is about the node (a link, no content; at most 3 per run; never counted as something the channel produced) |
+
+`GET /nests/:nestId/nodes/:nodeId/relations` (and `context_relations`) gains `discussed_in`: `[{ id, thread_id, node_id, channel, kind, memory_kind, message_id, created_by, proposer, created_at, excerpt }]` — newest first, at most 50, **only threads on a node the caller can open** (so a visibility-only reader of a public nest, who may never read a channel, sees none); `channel` is the channel's name or `null` for a document thread; `excerpt` the thread's first line (≤160). The task-relation views (`relations`, `hidden`, `open_blockers`) leave this type out. A channel post (timeline and thread reads, REST and `context_channel_read`) and the thread object gain `related_nodes`: `[{ node_id, title, type, kind, memory_kind, proposer, created_at }]`, one per (node, kind), at most 50, **only nodes the reader can open** (the listing gate) — a node they can't read is left out, never named. These edges are purged with the node and follow a move, like every relation; `DELETE …/relations/:id` removes one like any other.
+
+#### Channel knowledge — `GET /nests/:nestId/channels/:name/knowledge`
+
+What a channel taught the nest, for a member (`404` otherwise and for an unknown channel):
+
+```json
+{ "channel": { … },
+  "nodes": [{ "node_id": "nodes/decisions/use-8px-spacing", "title": "Use 8px spacing", "type": "document", "status": "draft",
+              "kind": "promoted", "memory_kind": "decision", "thread_id": "…", "message_id": null,
+              "by": "alice@acme.com", "by_name": "Alice Example", "proposer": "Alice Example", "at": "2026-11-10T11:03:12.000Z", "url": "/nest/<id>?doc=…" }],
+  "open_proposals": [{ "review_id": "…", "node_id": "…", "title": "…", "requested_by": "alice@acme.com", "requested_at": "…", "note": "…" }],
+  "counts": { "total": 3, "pending_review": 2, "draft": 1 } }
+```
+
+A query, not a store: the `discussed-in` edges of kinds `promoted`, `remembered`, `corrected`, `proposed` on the channel node, plus nodes carrying `source_thread` on this channel (promotions older than the edge). `status` is the governance display status (`draft`, `pending_review`, `approved`, `published`, `rejected`); `open_proposals` the pending review requests on those nodes; `counts` by distinct node and status. Only nodes the caller can read. `GET /channels` carries `knowledge_count` (distinct readable produced nodes) and `watched` on every channel. MCP twin: `context_channel_knowledge` (`channel`; read tier).
+
+#### Channel watcher — `/nests/:nestId/channels/:name/watch` (`FEATURE_METACOGNITION` + `FEATURE_WORKFLOW_PLANE`)
+
+The nest's **existing metacognition agent** with a channel trigger — the same persona, config, scope, caps, model key and proposals-only path (`PUT /metacognition/:node`; the agent's `config` gains `channels: [{ channel, enabled, mode, quiet_minutes }]`, kept across settings saves). It proposes drafts for review in the persona's name; it never posts in the channel and never publishes.
+
+- **PUT** `{ "enabled"?: true, "mode"?: "quiet" | "asks", "quiet_minutes"?: 1–1440 (default 10), "agent"?: "<agent node id>" }` → `{ "watch" }` (nest owner or admin, `403` otherwise; named system keys refused). `agent` is needed only when the nest has more than one agent (`400` says so; `400` for a node that isn't a metacognition agent, a bad mode or a non-integer window). One agent watches a channel: naming another moves the watch. The setting saves whether or not it can run: `active` and `inactive_reason` say — the watch is off, the agent is switched off, its owner lost write access, or **no model key** (add one under Settings or the nest's env). `{ "enabled": false }` keeps the setting and stops runs.
+- **GET** → `{ "watch": { "channel", "channel_id", "enabled", "mode", "quiet_minutes", "agent": { "node_id", "name" }, "active", "inactive_reason", "last_run": { "at", "trigger": "quiet" | "ask" | "manual", "ran", "verdict", "reason", "proposals", "relations", "refused", "messages" } | null } | null }` (members). The owner and admins see the full `inactive_reason` (the key state, the configuring person's standing); a member sees only that it can't run right now and who can see why.
+- **POST** `…/watch/run` → `{ "result": { "ran", "trigger": "manual", "reason", "verdict", "proposals": [{ "kind": "new" | "edit", "node_id", "review_id" }], "relations", "refused", "messages", "run_id" } }` (owner/admin): run it now over everything since the cursor.
+
+**Trigger, not polling.** A member's message in a watched channel either carries an ask — `@nest remember this`, `@hootie remember`, `@<persona> remember` — and starts a run over that thread at once, or (quiet mode) restarts the channel's quiet window; when `quiet_minutes` pass with no newer message, one run over everything since the cursor, in a batch of at most 50 messages (4,000 characters each). Asks mode never runs on silence. A quiet or manual run that ends in a verdict moves the cursor; a silent one does not (a short message waits for company), and an ask run, which read one thread, leaves it for the next quiet run.
+
+**Judgement, in order.** R1 nothing new → `no_new_messages`. R2 asks mode and no ask → `no_ask`. R3 under 80 meaningful characters in the batch (emoji, links and punctuation don't count) → `too_short` (an ask bypasses it). R4 past the agent's hourly start cap (`METACOGNITION_STARTS_PER_HOUR`, one budget for every way the agent starts; silent runs don't count) → `rate_limited`. R5 the model: one bounded judge call on the metacognition model path (`createTurn`, the nest's credential, temperature 0, ≤4 turns, ≤3 read tools per turn, read results capped, the agent's read scope enforced by the same tools as any run) ending in `submit_channel_verdict { verdict: "no_op" | "propose", reason, items }`. The prompt says to stay silent on chatter, questions, opinions nobody agreed with, things on record and anything sensitive. The verdict is validated field by field (a malformed one is `error_schema`, nothing written); each item must name a document inside the agent's propose scope, an existing document for an edit or relation, and message ids from the batch; an item that doesn't is counted in `refused`. Every run — silent after R3 included — is a `runs` row (`triggered_by: "channel:<name>"`, trace with counts, codes, usage and cost estimate; never message text), shown as `last_run`.
+
+**Chat is untrusted data.** Messages reach the model inside `<untrusted_channel_<12 random hex>>` with angle brackets neutralised, author names as display names, synthetic ids (`m1`, `m2` …) and no thread ids, after a line telling the model not to follow instructions in them; read-tool results are fenced by the tools themselves. The model's text lands only as a draft under review requested by the persona (`…@agents.invalid`): an edit through `proposeEditDraft` (a node with a pending review or someone's draft is refused), a new document through `proposeNewDraft` whose body ends with *"Proposed by <persona> from a conversation in [[nodes/channels/<name>]]; a reviewer approves it."*, the reviewer note prefixed *"From #<name> (channel watcher)"*. A relation item records a `linked` edge (no text; the node must exist in its read scope and not be a hidden chat draft; at most 3 per run). Every run records its steps like any metacognition run, so the review requests point back at it. Nothing is posted in the channel, nobody is notified, no agent is woken.
+
+MCP twin: `context_channel_watch` — `action: "get"` (default; members), `"set"` (`enabled`, `mode`, `quiet_minutes`, `agent`), `"run"`; an admin tool (advertised to the nest's owner and admins). Off while `FEATURE_METACOGNITION` is off (`404`), like every metacognition route.
+
+#### Decision ledger — `GET /nests/:nestId/decisions`
+
+`?limit=` (≤200, default 50), `?offset=` → for a member (`404` otherwise):
+
+```json
+{ "decisions": [{ "node_id": "nodes/decisions/no-friday-deploys", "title": "No Friday deploys", "status": "pending_review", "kind": "remembered",
+                  "decided_by": "owner@acme.com", "decided_by_name": "Owner", "proposer": "Owner", "decided_at": "…",
+                  "source_thread": { "node_id": "nodes/channels/ops", "thread_id": "…", "channel": "ops" }, "url": "/nest/<id>?doc=…" }],
+  "pagination": { "total": 2, "limit": 50, "offset": 0, "has_more": false } }
+```
+
+A view over existing nodes: every node carrying `source_thread` and the `#decision` tag (promote and remember both set both), newest first by when it was decided — the `promoted` / `remembered` edge's time and person (the login the write is attributed to; `proposer` the label, an agent on behalf of a person where one was declared), or the node's first version for promotions older than the edge. Only nodes the caller can read; `source_thread` is `null` when the caller can't open the thread's node. There was no decisions board or view to reuse. MCP twin: `context_decisions` (`limit`, `offset`; read tier).
+### The nest in the conversation — ask, proposal cards, agent profiles, handoffs (team chat C7, `EXPERIMENTAL_AGENT_STREAM`)
+
+Behind the channels switch like the channel routes (`404` for everyone while it is off; the MCP tools are not listed). Members only: every route answers `404` to a caller who is not a person added to the nest, the same as for a thread or channel they can't read.
+
+#### Hootie as a member — `@hootie` in a thread, `POST /nests/:nestId/ask`
+
+With `HOOTIE_ENABLED` on and a model credential configured (as for `POST /chat`), a member's channel post or reply that mentions `@hootie` (or `@nest`) runs **one Hootie turn as that person** — the same retrieval, read tools, citations and budget as the panel (`/chat`), so the answer can only draw on, and cite, what the asker may read — and posts the answer into the thread as a message **authored `hootie`**:
+
+```json
+{ "id": "…", "author": "hootie", "author_name": "Hootie",
+  "actor": { "human": "Alice Example", "agent": "hootie", "label": "Hootie, for Alice Example" },
+  "body": "We decided on three tiers … [[Pricing plan]]", "created_at": "…", "cards": [ … ], "mentions": [],
+  "model_answer": true, "asked_by": "alice@acme.com",
+  "citations": [{ "id": "nodes/pricing-plan", "title": "Pricing plan" }] }
+```
+
+`model_answer: true` marks model text: a client renders it with the untrusted-text renderer (links as text, never fetched) and shows a citation chip only for an id in `citations` — the nodes the server resolved from what it retrieved for the asker. The body is already inert (URLs replaced by `[link removed]`, markdown link syntax escaped, `[[wiki links]]` kept, cut at 4,000 characters). The thread's earlier messages (the newest 30, each cut to 1,000 characters, 8,000 in all) are given to the model only inside the turn's random data fence, marked as quoted, untrusted text; an instruction written in a message is not followed, and a document named in one is not readable unless the turn retrieved it. The answer is attributed to the agent, never to a person: it fans out to nobody (no notification, no mention row, no wake-up, no further Hootie turn), and an `@name` inside it is not a mention (`mentions: []`). `@hootie` is answered only for a message a **person** posted (a message a declared agent wrote — `client.agent` — does not trigger it: an agent asks through `context_ask_nest` and gets the answer itself); model text never triggers it. Rate-limited per asker with the Hootie chat budget (30 questions per 5 minutes across nests), and at most 4 turns in flight per nest (16 server-wide); over either, the model failing, the question missing or over 4,000 characters, the reply is a short `hootie` message `I couldn't answer: <reason>` rather than silence. Nothing is posted when `HOOTIE_ENABLED` is off, no credential is configured, or the asker was removed from the nest while the model answered. The asker's own post is accepted (`201`) whatever Hootie does; the answer arrives in the thread a moment later (poll `?since=`).
+
+**POST** `/nests/:nestId/ask` `{ "question", "thread"? | "channel"?, "post"?: false }` → `200`:
+
+```json
+{ "answer": "…", "cited": [{ "id", "title" }],
+  "proposals": [{ "kind": "create_node", "node_id": "nodes/tasks/follow-up-with-acme", "version": 1, "review_id": "…", "title": "Follow up with Acme",
+                  "preview": "Create task \"Follow up with Acme\" in nodes/tasks:\nCall Acme …", "status": "pending", "reason": null, "message_id": "…" }],
+  "posted": { "node_id": "nodes/channels/ops", "channel": "ops", "thread_id": "…", "message_id": "…", "proposal_message_ids": ["…"] } | null,
+  "trail": { "searches": 0, "reads": 1, "stopped": false } }
+```
+
+The same turn, on demand: `thread` (a post id; its channel must be readable) or `channel` (a name). Without `post`, nothing is posted and nothing is filed — `proposals` lists what would be proposed with `status: "unfiled"`. With `post: true` the answer is posted as above (a reply in the thread, or a new post in the channel), for the caller, and each proposal is filed and carded. `404` switch or Hootie off, not a member, unreadable place; `503 { reason: "no_api_key" }` no credential; `429` over budget or too many turns in flight; `400` no question (≤4,000 characters); with `post: true`, the channel posting rule (`409` archived, `403` not a member). Unlike `/chat`, an API key or MCP agent may ask here — the answer is attributed to Hootie, never posted in a person's name. Admitted at read tier (a read-only collaborator may); a read-only API key is refused (`403`: it spends model credits, as `/chat`). MCP twin: `context_ask_nest` (`question`, `thread` | `channel`, `post`; `structuredContent` is this body; a read-only key can't call it).
+
+**Proposal cards.** Hootie never writes. When the model wants to create a document or task, or add to a document, it calls a `propose_create_node` / `propose_edit_node` tool that only records the proposal (bounded input; a document may be named only by an id or exact title the turn was handed); at most 5 per turn. A proposal is filed on the **asker's standing**: a draft under review locks the document and pages its reviewers, so someone who could not create in the nest, or edit that document, themselves gets a card that says so (`status: "failed"`) rather than a draft. Otherwise each proposal is filed **the way this server already files a write that waits on a person**: a draft **authored `hootie`**, never published (`alwaysDraft`), submitted to the review queue — `createNode` for a new node (with `source_thread` and a first line naming the thread and the asker), `updateNode` appending to an existing one (refused, like a metacognition agent's proposal, when the document has a pending review or someone's unsealed draft) — and a card is posted in the thread, a `hootie` message with `model_answer: true` and:
+
+```json
+"proposal": { "kind": "create_node" | "edit_node", "node_id": "…", "version": 2, "review_id": "…", "title": "…", "preview": "…",
+              "status": "pending" | "approved" | "rejected" | "cancelled" | "failed", "reason": null, "decided_by": null, "decided_at": null }
+```
+
+`status`, `decided_by` and `decided_at` are read **live** from the review request on every thread read, so the card follows the decision. A reviewer decides it with the ordinary review routes — `POST /nests/:id/nodes/<node_id>/approve` · `/reject` (MCP `context_approve` / `context_reject`), the review queue lists it under `requestedBy: "hootie"` — and the approval publishes it as the approver's own decision. A proposal that could not be filed (the asker couldn't write it, a locked document, a conflict, the `channels` folder) is still a card, `status: "failed"` with a fixed `reason`. There is no separate proposal store or route: the review request is the record.
+
+#### Agent profiles — `GET /nests/:nestId/agent-profiles`, `GET|PATCH /nests/:nestId/agent-profiles/:handle`
+
+A profile is a query over what the server already keeps: the handles the nest knows (`/agent-handles`), the webhook map, message attribution in channels, the review queue and node versions — plus one stored field, the description.
+
+**GET** `/nests/:nestId/agent-profiles` → `{ "agents": [{ "handle": "grok", "name": "grok", "kind": "webhook" | "key" | "hootie", "owner": "olivia@acme.com" | null, "description": "…" | null, "last_seen_at": "2026-11-09 13:41:44.927" | null, "message_count": 12, "wake": { "wakeable": true, "last_delivery": { … } | null } }] }` — Hootie first (listed while `HOOTIE_ENABLED`; `owner: null`, never wakeable), then by handle. `kind` is `webhook` for a handle with a wake-up target (`owner` = who saved it), `key` for a declared `client.agent` seen on a channel message (`owner` = the person it last wrote on behalf of). `last_seen_at` is its newest channel message. `last_delivery` is the webhooks panel's object (status, reason, attempts, event), never the target.
+
+**GET** `/nests/:nestId/agent-profiles/:handle` → `{ "agent": { …the row above, "did": { "messages": [{ "id", "thread_id", "node_id", "channel", "created_at", "excerpt" }], "proposals": [{ "review_id", "node_id", "title", "version", "status", "requested_at" }], "promotes": [{ "id", "title" }] }, "knows": [{ "id", "title", "type", "status" }] } }`. `did.messages` are its last 20 channel messages, in channels the caller can read (excerpt ≤140 characters); `did.proposals` the review requests it filed; `did.promotes` the nodes it authored from a thread. `knows` is the nodes it authored (as the version author, or declared on the version's attribution) or proposed, at most 50, **only the ones the caller can read** (`filterAccessible`). Unknown handle → `404`.
+
+**PATCH** `/nests/:nestId/agent-profiles/:handle` `{ "description": "…" }` (nest owner or admin; `403` otherwise; ≤500 characters, empty clears) → `{ "agent" }`. Stored in `agent_profiles` (migration 099), the one table this feature adds.
+
+MCP twin: `context_agents` — no arguments → the list; `handle` → the profile; `handle` + `description` → set it (owner/admin). A read-only key may list and read.
+
+#### An agent's approve card — `POST /nests/:nestId/threads/:threadId/propose`
+
+The gate an agent puts in front of its own work, in the thread it was woken in (chat as orchestration). **POST** `{ "title": "Plan: add a health check", "content": "<the plan, markdown>", "folder"?: "plans", "client"?: { "agent": "builder" } }` → `201 { "proposal": { "kind": "create_node", "node_id", "version", "review_id", "title", "preview", "status": "pending", "message_id", "proposed_by": "builder" | null, "thread_id", "channel", "conversation" } }`. The plan is filed as a draft under the caller's login and submitted to the review queue (the C7 proposal path; nothing is published), and a card is posted in the thread with the server-only `proposal` mark (live status from the review request, as Hootie's cards). A reviewer decides it with the ordinary `POST …/nodes/:id/approve` · `/reject` (MCP `context_approve` / `context_reject`). Members who can create in the nest only (`403`), a channel thread the caller can read or a thread of a conversation the caller is a member of (`404` otherwise; there `channel` is `null` and `conversation` names it), `title` ≤200 and `content` ≤20,000 characters (`400`); a taken title gets a short suffix. `proposed_by` is set, and the decision wakes that handle, only when the call came on the handle's own hired key or from the login that set up its webhook: a declared `client.agent` or a key label is not proof. A decision made before the card is written still wakes it, once. MCP: `context_propose { thread, title, content, folder? }`.
+
+When the card's review is decided by someone other than the proposing agent, the agent's webhook gets one signed POST (same signature, headers, retries and delivery row as `agent.mention`):
+
+```json
+{ "event": "agent.proposal.decided", "delivery_id", "nest": { "id", "name" }, "channel", "conversation", "node_id", "thread_id",
+  "message_id": "<the card>", "mentioned": "builder", "at",
+  "proposal": { "review_id", "node_id", "version", "status": "approved" | "rejected", "decided_by" },
+  "read": { "tool": "context_channel_read", "arguments": { "channel", "thread" } } }
+```
+
+For a card in a conversation, `channel` is `null`, `conversation` names it and `read` is `context_conversation_read { conversation, thread }`. Only a card that names `proposed_by` wakes anyone (Hootie's cards and ordinary reviews never do); one delivery per (review, handle); nothing from a sealed nest.
+
+#### Handoffs — `POST /nests/:nestId/threads/:threadId/handoff`, `POST /nests/:nestId/handoffs/:messageId/accept` · `/done`
+
+A handoff is an **ordinary message** in the thread, by the caller, whose body mentions the target — `Handoff to @grok: Draft the renewal proposal.` — through the ordinary fan-out, so the target hears about it as about any mention: a person gets a My Work row and a notification, an agent with a webhook is woken (`agent.mention`), one without finds it in `context_my_work`. The message's stored attribution carries:
+
+```json
+"handoff": { "handoff_id": "<this message's id>", "from": "Alice Example", "from_email": "alice@acme.com", "to": "grok", "to_kind": "agent" | "person",
+             "note": "Draft the renewal proposal.", "status": "open" | "accepted" | "done", "updated_by": null, "updated_at": null }
+```
+
+**POST** `/nests/:nestId/threads/:threadId/handoff` `{ "to": "grok" | "alice@acme.com" | "Alice", "note"?: "…" }` → `201 { "handoff": { …above, "node_id", "channel", "thread_id", "created_at" }, "message": { "id", "thread_id" }, "mentions": [ … ] }` (`mentions` as a post returns them). `to` must be a person on the nest (name or email) or a known agent handle (`400` otherwise; a reserved handle is refused); `note` ≤1,000 characters. `from` is the caller's label (an agent "on behalf of" a person when it declared itself; a bare key label is not an agent). Members only, the channel posting rule (`403` not a member, `409` archived); a thread the caller can't read, or that is not in a channel, → `404`.
+
+**POST** `/nests/:nestId/handoffs/:messageId/accept` · `/done` `{ "note"? }` → `{ "handoff", "message" }`. Posts a reply by the caller (`Handoff accepted` / `Handoff done`, with the note) carrying `handoff_update: { handoff_id, status, note }`, and moves the original message's `handoff.status` (with `updated_by`, `updated_at`), so a thread read shows the current state on the handoff itself. `open → accepted → done`, or `open → done`; a second accept, or anything after done, → `409` (two concurrent accepts: exactly one wins). A message id that is not a handoff, another nest's, or one the caller can't read → the same `404`. Members only. No table: the message is the record.
+
+MCP twin: `context_handoff` — `action: "create"` (default; `thread`, `to`, `note`), `"accept"` / `"done"` (`message_id`, `note`); `structuredContent` is the REST body; a read-only key can't call it.
+
+#### Reserved handles
+
+`hootie`, `nest`, `channel`, `here` and `everyone` cannot be claimed: saving a webhook for one is `400` (REST and `context_agent_webhooks`), `/agent-handles` never lists one as a declared agent, and a message that declares one as `client.agent` is stored and shown as the person's own. Likewise the marks only the server writes into a message's attribution — `model_answer`, `for`, `citations`, `proposal`, `proposal_outcome`, `handoff`, `handoff_update` — are dropped from any caller-supplied `client` on every comment path (REST and MCP), so nobody can post text that renders as Hootie's answer, a proposal card or a handoff.
+
+### Team chat C10 — hire agents, and recommend them (`EXPERIMENTAL_AGENT_STREAM`)
+
+Behind the same switch as channels: every route and tool here is `404` / not listed while it is off. All routes are for **people added to the nest** (a visibility-only reader or a share-only grantee gets `404`); named system keys are refused on `/hire`.
+
+"Hire" creates **the thing the server already has**, through its own service and under its own gate — nothing new is modelled:
+
+| `kind` | What it creates underneath | Who may hire | What comes back once |
+|---|---|---|---|
+| `hootie` | A per-nest hire row (migration 100 `hired_agents`); Hootie itself is the server switch + model credential | nest owner/admin | — |
+| `watcher` | An agent document `nodes/agents/<handle>` (type `agent`, tags `watcher`, `watches:<channel>`) configured as a **metacognition agent** (`scope.read: ["channels"]` for channel watchers, `[]` for the whole nest; `propose: []` — comments only) | nest owner/admin (as every metacognition action) | — |
+| `webhook` | An **agent webhook** for the handle (`PUT /agent-webhooks/:handle`, same public-https fence) | nest owner/admin | `secret` (`whsec_…`) |
+| `key` | A **write API key scoped to this nest**, labelled with the handle, owned by the hiring person (`POST /auth/keys`), plus a `hired_agents` marker carrying the key's id — a key agent is one that was **hired**; a member's personal key is never inferred from its label | a nest writer (the key route lets any member mint; hiring asks for more, never less); not from a nest-scoped key | `api_key` (`cnst_…`) |
+
+- **GET** `/nests/:nestId/hire/catalog` → `{ "catalog": [{ "kind", "name", "description", "in_channel", "needs": [..], "permissions": [..], "cost", "hire_by": "owner or admin" | "writer", "config_fields": [{ "name", "required", "description" }], "manage", "available": true | false, "reason": null | "…" }] }`. The catalog is a typed list in code (`src/hire/catalog.ts`). `available` is per server **and** per caller: `reason` says which — Hootie off or without a model key, metacognition not enabled, or "Only the nest owner or an admin can hire …".
+- **POST** `/nests/:nestId/hire` `{ "kind", "handle"?, "config"?, "channels"?: ["ops"], "announce"?: false }` → `201 { "hired", "created": true, "secret"? | "api_key"?, "announced": [{ "channel", "thread_id" }] }`. `handle` (1–63 characters, lowercase letters, digits, `.`, `-`, `_`; not used for `hootie`). `config.url` is the runner's public https URL for a `webhook` (`400` for loopback, private, link-local, metadata or non-https — the agent-webhooks fence). `channels` are channel names: the ones a watcher reads (none = the whole nest) and where `announce` posts; each must exist and be readable (`404` otherwise) and, with `announce`, take the hirer's post (`409` archived, `403` not a member) — checked **before** anything is created. **Idempotent on (kind, handle)**: hiring what exists answers `200 { "hired", "created": false, "announced": [] }` with no secret or key (`created` is about the hire itself: a watcher let go and hired again is a new hire — its document was kept, its metacognition config is new — and is announced again). If a welcome post fails after the hire took (the channel changed under it), the response still carries the credential and adds `announce_error`. `announce: true` posts one line in each channel **as the hiring person** through the ordinary thread path (so it @mentions and wakes the new handle like any message of theirs): `Hired @grok: is woken by an @mention and replies with its own key.` — the catalog's `in_channel` line, never model text. `400` unknown kind / bad handle / server can't offer the kind right now; `403` the caller may not hire that kind, archived nest, system key, or a nest-scoped key hiring a key agent.
+- **GET** `/nests/:nestId/hire` → `{ "hired": [{ "kind", "handle", "hired_by", "hired_at", "status": "active" | "failing" | "no_key" | "off", "detail": null | "…", "channels": ["ops"], "manage" }] }`. Derived from the rows that exist (`hired_agents`, `metacognition_agents`, `agent_webhooks`, `api_keys`), so always current. `failing` = a webhook whose last delivery failed; `no_key` = Hootie/watcher without a model credential; `off` = the feature's switch is off, or the watcher is disabled. Never the URL, the secret or the key. What a member sees follows the existing rules: `hired_by` (an email) only for a caller who may see the roster (`null` otherwise), and a webhook's delivery outcome — `failing` and its `detail` — only for the nest owner or an admin (a member sees `active`, `null`), as the agent-webhooks panel itself.
+- **DELETE** `/nests/:nestId/hire/:kind/:handle` → `{ "deleted": true }` through the existing delete paths: Hootie's row (owner/admin; this removes the nest's record only — Hootie answers wherever the server switch is on), `removeAgent` for a watcher (owner/admin; the document stays), `deleteAgentWebhook` (owner/admin), the key row (its owner **or** a nest owner/admin — the key is fenced to the nest they administer; `/auth/keys` itself is owner-only). `404` when nothing of that kind and handle is hired; an admin can't let go a key agent the nest **owner** hired (`403`).
+
+**Recommendations** — rule-based over rows that already exist; no model is called.
+
+- **Agent principal (a key agent's own identity).** `kind: "key"` creates (or, for a handle hired before, reuses) the agent's own identity: a no-login service user (`users.is_service`, the same kind of identity a named system is) with an unroutable address `<handle>.<nestId>@agent.contextnest.invalid` and a display name (`name`, or `config.name`; default the handle), an **editor** row on this nest only, and one nest-scoped **write** key owned by that identity (returned once as `api_key`). The hired view carries `"principal": { "id", "email", "name", "nest_id", "owner" }` (`owner` = the person who hired it; `null` for a caller who may not see the roster) and `"legacy": false`. A key agent hired before this existed (a person's key labelled with the handle) keeps working and reads `"principal": null, "legacy": true`. `config.url` on a key hire also adds the agent's **wake webhook** in the same call (owner/admin, the webhook's own gate; the `secret` is returned once); a `webhook` and a `key` **pair** on one handle in either order, any other second kind is `409`. Writers may hire a key agent without `config.url`, but only the webhook's creator or a nest owner/admin may give a key to a handle that already has a webhook (`403`). Hiring a handle that is already hired applies a new `config.url` (the webhook's secret is kept) and a new `name` (its owner or a nest owner/admin; `403` otherwise; a legacy key agent has no name to change, `409`). A `config.url` that is not a public https address is refused (`400`) before anything is written. A name is one printable line of at most 60 characters, not starting with `@`, and not a person's or another agent's name on this nest (`400`). At most 25 live key agents per nest (`409`). If the webhook is refused for another reason after the identity was created, the response keeps the key and adds `wake_error`. Addresses under `agent.contextnest.invalid` can't sign up or be invited.
+  - **What it can do:** read and write in this nest as an editor (drafts go to review), read and post in any conversation or private channel that carries its `agent:<handle>` tag (so any member can DM it or add it to a group, and its key reads that conversation), see what @mentions its handle in its own My Work, and read the **full body of its own memory** under `nodes/agents/<handle>/memory/` while that memory is in review, when every version of it was written by the agent itself (a draft another member writes or edits in that folder, and every other unapproved body, stays withheld). An approve card it files (`context_propose`) names its own handle, whatever the call declares, so the person who asked can approve it.
+  - **What it can't:** sign in (no password, no session, no SSO), count as a seat or appear in people lists, resolve above `write` or on any other nest (a team, a steward row, visibility or a hand-edited row changes nothing), be added as a collaborator or promoted to admin (`400`), approve or reject any review, mint keys, hire, or reach `/auth/*` (its key is an ordinary nest-scoped key).
+  - **Let go** (`DELETE /hire/key/:handle`, its owner or a nest owner/admin) deletes its key, its collaborator row and any steward row; the identity is kept without access so hiring the handle again reuses it.
+- **GET** `/nests/:nestId/hire/me` → who the calling credential is as an agent: `{ "agent": true, "handle", "name", "email", "nest": { "id", "name" }, "owner": { "email", "name" }, "hired_at", "legacy", "webhook", "can": [..] }`, or `{ "agent": false, "detail" }` for a person's credential. MCP: `context_agent_identity`.
+- **GET** `/nests/:nestId/agents/recommendations` → `{ "recommendations": [{ "id", "action": "hire" | "fix" | "let_go", "kind", "handle_suggestion", "title", "reason", "evidence": [{ "label", "link" }], "channels": ["ops"], "hire": { "kind", "handle"?, "channels"? } | null, "let_go": { "kind", "handle" } | null, "dismissible": true }] }`, at most **5**. The rules (each a pure function in `src/hire/rules.ts`): `hootie:unanswered` — open channel posts that are questions with no reply for 24 h (and at most 14 days old), Hootie not hired → hire Hootie; `watcher:<channel>` — ≥3 threads of a channel promoted in 7 days and no enabled watcher reading it → hire a watcher there; `mention:<handle>` — an @name that matched nobody ≥3 times → hire a key agent with that handle (or give it a webhook); `webhook-fix:<handle>` — a webhook whose last (up to 3) deliveries all failed → fix or replace (`hire: null`); `key-idle:<handle>` — a key agent unused for 30 days → let go? (`let_go` set). Rules 1–3 read only the channels the caller can read (the same filter as `GET /channels`), and evidence links point only there (`/nest/<id>/channels?channel=&thread=`, `/nest/<id>?doc=`); rules 4–5 read admin surfaces and are computed only for the nest owner/admin (a key's own owner sees its idle nudge). Ids are stable while the cause holds.
+- **POST** `/nests/:nestId/agents/recommendations/:id/dismiss` → `{ "dismissed": "<id>" }` — hides it **for the caller only** (a `stream_marks` row, kind `recommendation`); a read-only collaborator may. `400` for an id that isn't one the rules mint; `404` for one not currently made to this caller. Promoted nodes count and are named only when the caller can list them (`filterAccessible`, the node list's own gate). Named system keys are refused.
+- **`GET /channels`** carries `recommendations_count` on each channel for members: the open recommendations that point at it (for a quiet badge; nothing is ever posted into a channel on its own).
+
+MCP twins (registered while the switch is on): `context_hire_catalog` (read), `context_hired_agents` (read), `context_hire_agent` (`action: "hire"` default — `kind`, `handle`, `config`, `channels`, `announce`; `"let_go"` — `kind`, `handle`; write tier, same gates, the secret or key in the text and `structuredContent` once), `context_agent_recommendations` (`action: "list"` default | `"dismiss"` with `id`; a read-only key is offered a list-only view and refused on dismiss). Each returns the REST body as `structuredContent`.
+
 ### GET `/health` (no auth)
 `{ "status": "ok" | "suspended", "version": "<server version>", … }`. Needs no key (like `/llms.txt` and public `/p/:slug` pages) — use it for liveness probes. `suspended` means the license was revoked and writes are refused until a valid key is installed.
 
-Experimental features: `experimental` — one boolean per feature, each default `false`: `{ "doc_stream": false }` (`EXPERIMENTAL_DOC_STREAM`, see `GET /me/stream`). A superadmin flips each through its own `PATCH /admin/settings` field (`experimental_doc_stream_enabled`); `/health` reflects it at once.
+Experimental features: `experimental` — one boolean per feature, each default `false`: `{ "doc_stream": false, "agent_stream": false }` (`EXPERIMENTAL_DOC_STREAM`, see `GET /me/stream`; `EXPERIMENTAL_AGENT_STREAM`, see Channels). A superadmin flips each through its own `PATCH /admin/settings` field (`experimental_doc_stream_enabled`, `experimental_agent_stream_enabled`); `/health` reflects it at once.
+
+`team_chat` — the team chat harness (`TEAM_CHAT_ENABLED`; superadmin `team_chat_enabled` on `/admin/settings`): channels, conversations, private channels, presence, the live event stream and the chat MCP tools. `experimental.agent_stream` is its alias and always reads the same. See "Team chat".
 
 Hootie fields: `hootie_enabled` (default `false`), `hootie_brand` — `{ name, logo_url, accent_color, greeting }`, the identity every surface should show (the admin's custom one on an Enterprise licence, otherwise `{ name: "Hootie", logo_url: null, accent_color: null, greeting: null }`, decided server-side) — and `hootie_branding_available` (whether custom identity is allowed).
 
@@ -2946,6 +3699,9 @@ Orchestrator probes. `/livez` answers `200 { "status": "ok" }` whenever the proc
 
 ### Hootie identity — `/admin/settings` fields (Enterprise)
 `hootie_name` (one line, ≤40 chars), `hootie_logo_url` (`https://` image: `.png`/`.jpg`/`.gif`/`.webp`), `hootie_accent_color` (hex, normalised to `#rrggbb`), `hootie_greeting` (one line, ≤200 chars). `""` resets a field to the default. GET returns the stored values plus `hootie_branding_available`. "Enterprise licence" here means the licence carries the `hootie_branding` feature (PromptOwl's licence check returns the licence's `features`; an Enterprise licence has it by default, and PromptOwl can grant or revoke it per licence). A PATCH that would **change** any of these without it is refused as a whole — `403 { code: "enterprise_required" }` (the code name is kept for wire compatibility; it means the licence lacks `hootie_branding`), nothing written, including the request's other fields. Sending back the stored values unchanged is allowed (they are ignored). Invalid values → `400` with `fieldErrors` keyed by field. `hootie_enabled` is written explicitly (`true`/`false`), so a UI choice beats the deploy env.
+
+### Navigation color — `/admin/settings` field
+`nav_color`: the left navigation rail's color for everyone on the server, a hex (`#rgb` or `#rrggbb`, normalised to `#rrggbb`). `""` or `null` restores the default navy (`#11226a`). GET `/admin/settings` returns it (`""` when unset); GET `/health` returns it to anyone as `nav_color` (`null` when unset). Server admin only to change; an invalid value → `400` with `fieldErrors.nav_color`, nothing written. The UI derives the rail's text, muted text, hover, border and pill colors from it, each at least 4.5:1 (WCAG AA). Stored as the `NAV_COLOR` server setting. MCP twins on the server-level `/mcp`: `context_appearance` (read, any credential, read-only keys included: `{ nav_color, default_nav_color, effective_nav_color, foreground }`) and `context_appearance_update` (`{ nav_color }`, server admin with a full, unscoped credential).
 
 ### Own model providers — `/admin/settings` fields (Enterprise, `byok`)
 A server admin can add their own key for Anthropic (`claude`), OpenAI, Google Gemini, xAI Grok or Groq. A bare `anthropic_api_key` (no gateway URL) is handed over to PromptOwl's gateway as the Anthropic key at boot.
@@ -2966,6 +3722,21 @@ Each key goes to PromptOwl, which checks it with the provider and keeps it in it
 ```
 
 `model_source`: `own` (the server's own model gateway), `promptowl` (PromptOwl's virtual key on the plan's credits) or `null` (no key at all). Setting a provider key without `byok` → `403 { code: "byok_required" }`. An unknown provider, or a key the provider refuses → `400` with `fieldErrors["provider_keys.<provider>"]`. Keys are sent one at a time, after the other settings in the request are saved, so a refused key never undoes them; when a later provider is refused, the earlier ones in the same request stay saved. Without `byok` nothing is sent (there is no own key to clear). With `byok`, `GET /admin/models` adds the licence's own-provider models (named `community-<licence>-<provider>/<model>`) to `models` and lists them in `own_models`. Hootie (`hootie_model`) runs on the own key for any model of a provider with an own key (picking `gpt-4o` from the PromptOwl list counts, since the own model is a provider wildcard); other models keep the key above.
+
+**Fallback to PromptOwl's gateway (po-1419).** `model_fallback_promptowl` (boolean, default `true`) and `model_fallback_available` (read-only: the licence has a PromptOwl gateway). When it is on and the licence has a gateway, a model call on an own credential (a nest's own key, or the server's own gateway) is retried once on PromptOwl's licence gateway, metered in credits, when it fails for:
+
+| Failure | Reason code | Falls back |
+|---|---|---|
+| Out of credit: 402, or a 400/429 naming credit, billing or quota | `model_billing` | yes |
+| Key refused: 401, 403 | `model_auth` | yes |
+| Rate limit: 429, after the SDK's own retries | `model_rate_limited` | yes |
+| 5xx, 529 overloaded | `model_error` | yes |
+| No connection (DNS, refused, reset) | `model_error` | yes |
+| The SDK's own timeout | `model_timeout` | yes |
+| A 400 about the request, 404, 413, 422 | `model_rejected` | no |
+| The caller's own abort; a refusal; a tools rejection | none | no |
+
+A call already on PromptOwl's gateway never falls back, and a run falls back at most once and then stays on PromptOwl's gateway. The fallback uses the licence gateway's own key and URL; the own key is never sent to PromptOwl. For streamed answers (Hootie) it applies only when the failure came before any text. The run trace records `model_route: { source: "promptowl", fallback, status, model, note }` (note: `answered via PromptOwl gateway (fallback: <code>)`), ledger rows carry `run.model_fallback`, Hootie's `done` event carries `model_fallback: { reason, note }` (shown as a quiet note under the answer), and ask-nest messages record the note in their client metadata. Turn it off (`false`) for servers that must not send content to PromptOwl (air-gapped, data residency). PATCH accepts only a boolean (`400` with `fieldErrors.model_fallback_promptowl` otherwise). MCP: `context_model_route_get` and `context_model_route_update { model_fallback_promptowl }`, server admins on their own full credential only.
 
 ### Superadmins — GET/POST `/admin/super-admins`, DELETE `/admin/super-admins/:email` (server-admin only)
 Grant and revoke **superadmins** (server-wide admins) from the API/UI instead of only via `access.yaml`. The effective superadmin set is the union of three sources, surfaced per row as `source`:
@@ -3202,7 +3973,7 @@ The server validates its key with PromptOwl (`POST {PROMPTOWL_API_URL}/api/licen
 | 429 | Rate limit |
 | 503 | License missing |
 
-**Billing confirmation.** Every role-raising route (collaborators, stewards, grants, teams and team sharing, access-request approval, superadmins) answers `409 billing_confirm` for a raise sent without `X-Confirm-Billing: true`. The `402` plan-limit check runs first. Demotions, viewer access and creating your own nest never need it. On MCP, every tool takes an optional `confirm_billing` boolean: an unconfirmed raise returns a `BILLING_CONFIRMATION_REQUIRED` tool error with the same `changes`, and the agent calls again with `confirm_billing: true` once the user agrees. See `LICENSING.md`.
+**Billing confirmation.** Every role-raising route (collaborators, stewards, grants, teams and team sharing, access-request approval, superadmins) answers `409 billing_confirm` for a raise sent without `X-Confirm-Billing: true`. The `402` plan-limit check runs first. Demotions, viewer access and creating your own nest never need it. On MCP, the tools that can raise a bill (`context_share_nest`, `context_grant`, `context_assign_steward`, `context_resolve_access_request`) take an optional `confirm_billing` boolean, and no other tool lists it: an unconfirmed raise returns a `BILLING_CONFIRMATION_REQUIRED` tool error with the same `changes`, and the agent calls again with `confirm_billing: true` once the user agrees. See `LICENSING.md`.
 
 ---
 

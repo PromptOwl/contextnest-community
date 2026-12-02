@@ -60,6 +60,7 @@ import { isEmailConfigured } from "../notify/email.js";
 import { createInvitedUser } from "./invited-user.js";
 import { markEmailVerified } from "./email-verified.js";
 import { requestBaseUrl } from "../shared/base-url.js";
+import { isAgentPrincipalEmail } from "../agents/principals.js";
 
 /** is_admin for user-facing payloads: license admin OR superadmin. */
 function isServerAdminEmail(email: string): boolean {
@@ -375,6 +376,8 @@ authRoutes.post("/register", async (c) => {
     }
     throw new ValidationError("Email already registered");
   }
+  // Reserved for hired agents' own identities (agents/principals.ts).
+  if (isAgentPrincipalEmail(email)) throw new ValidationError("That address is reserved for hired agents.");
 
   const userId = uuid();
   const passwordHash = await hashPassword(body.password);

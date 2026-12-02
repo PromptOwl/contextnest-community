@@ -132,7 +132,7 @@ export function writeDocPagePrefs(
 }
 
 export interface NestSidebarView {
-  /** "overview" / "review" for the nest page's own tabs; a registry page id
+  /** "documents" / "review" for the nest page's own tabs; a registry page id
    *  (its folder name under pages/nest) for the rest. */
   id: string;
   label: string;
@@ -142,9 +142,9 @@ export interface NestSidebarView {
    *  collapsed "Views" group so the sidebar reads as nest → docs. */
   group?: "views";
   /** App view page to open. */
-  page: "nest" | "board" | "ontology-graph" | "definitions" | "workflows" | "structure";
+  page: "nest" | "board" | "ontology-graph" | "definitions" | "workflows" | "structure" | "channels";
   /** Nest-page tab, for views that are tabs of the nest page. */
-  tab?: "overview" | "review";
+  tab?: "documents" | "review";
 }
 
 /**
@@ -158,6 +158,12 @@ export function nestSidebarViews(
   caps: { isReadOnly: boolean; isReaderView: boolean; canEditDocs: boolean },
   opts: {
     workflowPlaneEnabled: boolean;
+    /** Experimental channels switch (PO-1179). */
+    agentStreamEnabled?: boolean;
+    /** The caller is a person added to the nest (channels are members-only). */
+    isMember?: boolean;
+    /** The nest's own chat answer (GET /nests/:id `chat`). */
+    chatOn?: boolean;
     /** The nest runs stewardship — the queue is a standing surface then. */
     stewardshipEnabled?: boolean;
     /** Something is already waiting (reviews, deletion flags) — the queue
@@ -166,17 +172,17 @@ export function nestSidebarViews(
   },
 ): NestSidebarView[] {
   const views: NestSidebarView[] = [
-    { id: "overview", label: "Overview", page: "nest", tab: "overview" },
+    { id: "documents", label: "Documents", page: "nest", tab: "documents" },
   ];
   if (caps.isReaderView) return views;
   // Mirrors NestView's showReviewTab && !isReadOnly: an editor on an
   // ungoverned nest with nothing pending would otherwise get a row that
-  // lands on the overview.
+  // lands on Documents.
   if (!caps.isReadOnly && (opts.stewardshipEnabled || opts.hasPending))
     views.push({ id: "review", label: "Review queue", page: "nest", tab: "review" });
   // The registry pages, each gated by its own meta.visible (workflows: the
   // workflow-plane flag and write access).
-  for (const p of visibleNestPages({ ...caps, workflowPlaneEnabled: opts.workflowPlaneEnabled }))
+  for (const p of visibleNestPages({ ...caps, workflowPlaneEnabled: opts.workflowPlaneEnabled, agentStreamEnabled: !!opts.agentStreamEnabled, isMember: opts.isMember === true, chatOn: opts.chatOn }))
     views.push({ id: p.id, label: p.label, icon: p.icon, page: p.viewPage, group: "views" });
   return views;
 }

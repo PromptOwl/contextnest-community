@@ -19,17 +19,22 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Lightbulb,
+  ListChecks,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { reads } from "../lib/queries";
+import { keys, reads } from "../lib/queries";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
+import { ArtifactCards, useCommentCards } from "./ArtifactCards";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import { formatServerDate } from "../lib/dates";
 import { splitThreads } from "../lib/comment-threads";
+import { useAuth } from "../auth/AuthContext";
+import { ReasonDialog } from "./governance";
 import { displayNameFor } from "../lib/person-name";
 
 interface Props {
@@ -37,6 +42,9 @@ interface Props {
   nodeId: string;
   /** Hide composer/actions for read-only (public) viewers. */
   readOnly?: boolean;
+  /** May create documents in this nest, so a thread can be promoted to a
+   *  decision or task node (PO-1181). The server checks again. */
+  canPromote?: boolean;
   /** Anchor staged by a text selection in the document, if any. */
   pendingAnchor?: api.AnnotationAnchor | null;
   /** Clear the staged anchor (after submit or cancel). */
@@ -69,6 +77,7 @@ export function AnnotationsPanel({
   nestId,
   nodeId,
   readOnly,
+  canPromote,
   pendingAnchor,
   onClearAnchor,
   onFocusAnchor,
@@ -86,6 +95,10 @@ export function AnnotationsPanel({
   const [replyFor, setReplyFor] = useState<string | null>(null);
   const [replyText, setReplyText] = useState("");
   const [busy, setBusy] = useState(false);
+  // One's own comment being edited, or asked about before its delete.
+  const me = useAuth().adminStatus?.me?.email?.toLowerCase();
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [deleting, setDeleting] = useState<{ threadId: string; id: string } | null>(null);
   // Resolved threads fold under "Resolved (n)", closed by default.
   const [showResolved, setShowResolved] = useState(false);
   const qc = useQueryClient();
@@ -104,6 +117,10 @@ export function AnnotationsPanel({
     [roster],
   );
   const itemRefs = useRef<Record<string, HTMLLIElement | null>>({});
+  // Artifact cards for every comment that links one (PO-1181), resolved for
+  // this viewer in one request.
+  const allComments = useMemo(() => (threads ?? []).flatMap((t) => t.comments), [threads]);
+  const cardsByComment = useCommentCards(nestId, allComments);
 
   // `fresh` after a write: fetchQuery would otherwise hand back the cached
   // list for up to STALE.governance, hiding the comment just posted.
@@ -177,6 +194,20 @@ export function AnnotationsPanel({
     }
   };
 
+  const saveEdit = async (threadId: string) => {
+    if (!editing?.text.trim()) return;
+    setBusy(true);
+    try {
+      await api.editAnnotationComment(nestId, nodeId, threadId, editing.id, editing.text.trim());
+      setEditing(null);
+      await load(true);
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to edit the comment");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggleStatus = async (t: api.AnnotationThread) => {
     setBusy(true);
     try {
@@ -188,6 +219,23 @@ export function AnnotationsPanel({
       await load(true);
     } catch (e: any) {
       toast.error(e?.message || "Failed to update thread");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Promote a thread to a decision or task node (PO-1181). The server posts a
+  // reply linking the node; a resolved thread stays resolved.
+  const promote = async (threadId: string, kind: "decision" | "task") => {
+    setBusy(true);
+    try {
+      const r = await api.promoteThread(nestId, threadId, { kind });
+      toast.success(`Promoted to a ${kind}: ${r.node.title}`);
+      await load(true);
+      // The new node joins the nest's tree.
+      void qc.invalidateQueries({ queryKey: keys.nest(nestId) });
+    } catch (e: any) {
+      toast.error(e?.message || "Could not promote the thread");
     } finally {
       setBusy(false);
     }
@@ -210,6 +258,60 @@ export function AnnotationsPanel({
       setShowResolved(true);
     }
   }, [activeThreadId, resolvedThreads]);
+
+  /** A comment's text, with Edit and Delete under one's own; or its edit box. */
+  const renderBody = (t: api.AnnotationThread, c: api.AnnotationComment) =>
+    editing?.id === c.id ? (
+      <div className="mt-1" data-testid="annotations-edit">
+        <MentionTextarea
+          formatting
+          members={members}
+          value={editing.text}
+          onValueChange={(text) => setEditing({ id: c.id, text })}
+          rows={2}
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm resize-y"
+          aria-label="Edit comment"
+          autoFocus
+        />
+        <div className="mt-1 flex justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={() => setEditing(null)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button size="sm" onClick={() => saveEdit(t.id)} disabled={busy || !editing.text.trim()}>
+            Save
+          </Button>
+        </div>
+      </div>
+    ) : (
+      <>
+        <CommentBody body={c.body} members={members} />
+        <ArtifactCards cards={cardsByComment.get(c.id)} />
+        {!readOnly && !!me && c.author.toLowerCase() === me && (
+          <div className="mt-0.5 flex gap-2 text-xs text-muted-foreground">
+            <button
+              type="button"
+              className="hover:text-foreground hover:underline"
+              disabled={busy}
+              onClick={() => setEditing({ id: c.id, text: c.body })}
+              data-testid="annotations-edit-comment"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className="hover:text-destructive hover:underline"
+              disabled={busy}
+              onClick={() => setDeleting({ threadId: t.id, id: c.id })}
+              data-testid="annotations-delete-comment"
+            >
+              Delete
+            </button>
+          </div>
+        )}
+      </>
+    );
+  const editedMark = (c: api.AnnotationComment) =>
+    c.editedAt ? <span title={`Edited ${when(c.editedAt)}`}> · Edited</span> : null;
 
   const renderThread = (t: api.AnnotationThread) => (
     <li
@@ -270,6 +372,7 @@ export function AnnotationsPanel({
               {displayNameFor(t.comments[0].author, members)}
             </span>{" "}
             · {when(t.comments[0].createdAt)}
+            {editedMark(t.comments[0])}
             {t.comments[0].runId && (
               <>
                 {" · "}
@@ -277,7 +380,7 @@ export function AnnotationsPanel({
               </>
             )}
           </div>
-          <CommentBody body={t.comments[0].body} members={members} />
+          {renderBody(t, t.comments[0])}
         </div>
       )}
       {t.comments.length > 1 && (
@@ -289,6 +392,7 @@ export function AnnotationsPanel({
                   {displayNameFor(c.author, members)}
                 </span>{" "}
                 replied · {when(c.createdAt)}
+                {editedMark(c)}
                 {c.runId && (
                   <>
                     {" · "}
@@ -296,7 +400,7 @@ export function AnnotationsPanel({
                   </>
                 )}
               </div>
-              <CommentBody body={c.body} members={members} />
+              {renderBody(t, c)}
             </li>
           ))}
         </ul>
@@ -359,7 +463,7 @@ export function AnnotationsPanel({
             </div>
           </div>
         ) : (
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
               className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -388,6 +492,30 @@ export function AnnotationsPanel({
               >
                 <RotateCcw className="h-3 w-3" /> Reopen
               </button>
+            )}
+            {canPromote && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  onClick={() => promote(t.id, "decision")}
+                  title="Turn this thread into a decision node that links back here"
+                  data-testid="annotations-promote-decision"
+                >
+                  <Lightbulb className="h-3 w-3" /> Decision
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  onClick={() => promote(t.id, "task")}
+                  title="Turn this thread into a task node that links back here"
+                  data-testid="annotations-promote-task"
+                >
+                  <ListChecks className="h-3 w-3" /> Task
+                </button>
+              </>
             )}
           </div>
         ))}
@@ -459,6 +587,9 @@ export function AnnotationsPanel({
                 : (e) => {
                     e.preventDefault();
                     onSetCommentMode?.(true);
+                    // preventDefault stops the click's own focus; the first
+                    // keystroke belongs in the box.
+                    e.currentTarget.focus();
                   }
             }
             onFocus={commenting ? undefined : () => onSetCommentMode?.(true)}
@@ -529,6 +660,21 @@ export function AnnotationsPanel({
           </>
         )}
       </div>
+
+      {deleting && (
+        <ReasonDialog
+          open
+          onOpenChange={(o) => !o && setDeleting(null)}
+          title="Delete this comment?"
+          description="This cannot be undone."
+          confirmLabel="Delete"
+          destructive
+          onConfirm={async () => {
+            await api.deleteAnnotationComment(nestId, nodeId, deleting.threadId, deleting.id);
+            await load(true);
+          }}
+        />
+      )}
     </section>
   );
 }

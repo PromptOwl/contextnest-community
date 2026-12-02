@@ -8,7 +8,8 @@ import { lazyChunk } from "../lib/lazy-chunk";
 import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { reads } from "../lib/queries";
+import { isGrantOnly, reads } from "../lib/queries";
+import { nestNameProblem } from "../lib/nest-name";
 import { nestRelation, nestRelationText } from "../lib/dashboard-scope";
 import { matchesFilters } from "../lib/node-filter";
 import { reviewIdFromSearch, withReviewParam } from "../lib/review-pane";
@@ -20,7 +21,7 @@ import {
   Pencil, Trash2, Globe, Building2, FolderInput, Users,
   FileStack, FolderPlus, X, ListChecks,
   Activity, BookOpen, Archive, Eye, Palette, History,
-  KeyRound,
+  KeyRound, LayoutGrid, List as ListIcon, SlidersHorizontal,
 } from "lucide-react";
 import { RequestAccessDialog } from "./RequestAccessDialog";
 import type { AccessOffer } from "../lib/access-requests";
@@ -52,9 +53,12 @@ import {
 import { foldersCoveredBy } from "../lib/reader";
 import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
-import { FolderDeleteDialog, type FolderDeleteTarget } from "./nest/FolderDeleteDialog";
+import { NestPinButton } from "./NestPinButton";
+import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
+import { DEFAULT_NEST_TAB, nestTabOpening, nestViewMenuItems } from "../lib/nest-tabs";
 // Each tab is its own chunk, loaded when first opened.
 const ExternalEditsTab = lazyChunk(() => import("./nest/ExternalEditsTab").then((m) => ({ default: m.ExternalEditsTab })));
+const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
 const FieldsTab = lazyChunk(() => import("./nest/FieldsTab").then((m) => ({ default: m.FieldsTab })));
 const DocStream = lazyChunk(() => import("./DocStream").then((m) => ({ default: m.DocStream })));
 const InstructionsTab = lazyChunk(() =>
@@ -63,7 +67,6 @@ const InstructionsTab = lazyChunk(() =>
 const StewardsTab = lazyChunk(() => import("./nest/StewardsTab").then((m) => ({ default: m.StewardsTab })));
 const CollaboratorsTab = lazyChunk(() => import("./nest/CollaboratorsTab").then((m) => ({ default: m.CollaboratorsTab })));
 const ReviewTab = lazyChunk(() => import("./nest/ReviewTab").then((m) => ({ default: m.ReviewTab })));
-const OverviewTab = lazyChunk(() => import("./nest/OverviewTab").then((m) => ({ default: m.OverviewTab })));
 const DocumentsTab = lazyChunk(() => import("./nest/DocumentsTab").then((m) => ({ default: m.DocumentsTab })));
 import { useFeedComments } from "./nest/feed-query";
 import { Button } from "@/components/ui/button";
@@ -91,6 +94,7 @@ import {
 import { useAuth } from "../auth/AuthContext";
 import { PinnedStrip } from "./nest/DocPins";
 import { ActivityLogPanel } from "./ActivityLogPanel";
+import { ActivityTracePage } from "./ActivityTracePage";
 import { toast } from "sonner";
 
 
@@ -130,6 +134,10 @@ interface NestViewProps {
   /** Tab to open on mount, from ?tab= — falls back to overview when the
    *  slug names a tab this user can't see. */
   initialTab?: string;
+  /** A change to open in the Review tab's pane on arrival (from My Work). */
+  initialReview?: string;
+  /** Changes when the top bar's New document button is pressed. */
+  newDocRequest?: number;
   /** Reports tab changes up so App can mirror them into ?tab=. */
   onTabChange?: (tab: string) => void;
   /** Open the settings dialog once the nest has loaded (deep link). */
@@ -141,6 +149,11 @@ interface NestViewProps {
 /** Nest tab strip, in the reader's text-tab style (CU-wdqcq02qb1). */
 const NEST_TAB =
   "relative rounded-none px-0 pb-2.5 pt-1 text-muted-foreground hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent data-[state=active]:after:bg-primary";
+
+/** How long after the last review decision the page re-reads itself, and the
+ *  longest a run of decisions can postpone that. */
+const RECONCILE_QUIET_MS = 2000;
+const RECONCILE_MAX_WAIT_MS = 10_000;
 
 export function NestView({
   nestId,
@@ -159,6 +172,8 @@ export function NestView({
   initialTags,
   initialFolder,
   initialTab,
+  initialReview,
+  newDocRequest,
   onTabChange,
   initialSettings,
   onRenamed,
@@ -185,16 +200,23 @@ export function NestView({
     lastSavedName.current = nestName;
   }, [nestName, nestId]);
   const renameTimer = useRef<number | null>(null);
-  const renameRef = useRef<() => void>(() => { });
+  const renameRef = useRef<(final?: boolean) => void>(() => { });
   // Escape reverts editableName via setState, which is batched and hasn't
   // applied yet when the input's own blur (triggered synchronously by the
   // Escape handler) fires flushRename — so flushRename would still see the
   // stale, edited value. This flag tells that one flush to no-op instead.
   const skipNextFlush = useRef(createConsumeOnceFlag()).current;
   const [renameError, setRenameError] = useState<string | null>(null);
-  renameRef.current = async () => {
+  // `final` = Enter/blur: a name that can't be saved puts the last good one
+  // back (PO-1209); mid-typing it only says why, so retyping isn't undone.
+  renameRef.current = async (final = false) => {
     const trimmed = editableName.trim();
-    if (!trimmed) return;
+    const problem = nestNameProblem(editableName);
+    if (problem) {
+      setRenameError(problem);
+      if (final) setEditableName(lastSavedName.current);
+      return;
+    }
     if (trimmed === lastSavedName.current.trim()) return;
     try {
       await api.updateNest(nestId, { name: trimmed });
@@ -219,7 +241,7 @@ export function NestView({
       renameTimer.current = null;
     }
     if (skipNextFlush.consume()) return;
-    void renameRef.current();
+    void renameRef.current(true);
   }, []);
   useEffect(
     () => () => {
@@ -332,6 +354,7 @@ export function NestView({
   // reviewer-only (403 for anyone else) — swallow it and show nothing.
   const refetchPendingPushes = useCallback(async () => {
     try {
+      if (await isGrantOnly(nestId)) return setPendingPushes([]);
       const res = await api.getPendingPushes(nestId, "pending");
       setPendingPushes(res.pending_pushes);
     } catch {
@@ -364,7 +387,9 @@ export function NestView({
   // The change open in the Review tab's pane. Mirrored into ?review= so a
   // review can be linked and survives a refresh (CU-wdqcq05mhk).
   const [openReviewId, setOpenReviewIdState] = useState<string | null>(() =>
-    typeof window === "undefined" ? null : reviewIdFromSearch(window.location.search),
+    typeof window === "undefined"
+      ? null
+      : reviewIdFromSearch(window.location.search) ?? initialReview ?? null,
   );
   const setOpenReviewId = (nodeId: string | null) => {
     setOpenReviewIdState(nodeId);
@@ -377,8 +402,19 @@ export function NestView({
     );
   };
   const [showAssignSteward, setShowAssignSteward] = useState(false);
-  // Admin activity log for the whole nest (CU-wdqcq03aw2).
-  const [showNestActivity, setShowNestActivity] = useState(false);
+  // Activity tab segment: document changes/reads, or raw API + agent calls.
+  const [activitySeg, setActivitySegState] = useState<"documents" | "calls">(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("seg") === "calls"
+      ? "calls"
+      : "documents",
+  );
+  const setActivitySeg = (v: "documents" | "calls") => {
+    setActivitySegState(v);
+    const u = new URL(window.location.href);
+    if (v === "calls") u.searchParams.set("seg", "calls");
+    else u.searchParams.delete("seg");
+    window.history.replaceState(window.history.state, "", u);
+  };
   const [showConnect, setShowConnect] = useState(false);
   const [showGenerate, setShowGenerate] = useState(false);
   const [showNewFolder, setShowNewFolder] = useState(false);
@@ -401,7 +437,12 @@ export function NestView({
       // Folders are path-derived, so the server records the path rather than
       // seeding a starter document that would count as real content
       // (CU-wdqcpzzzut). Nesting works via "parent/child".
-      await api.createFolder(nestId, folder);
+      const { created } = await api.createFolder(nestId, folder);
+      if (!created) {
+        // The dialog stays open, so another name can be typed.
+        toast.error(`Folder "${prettyFolderPath(folder)}" already exists`);
+        return;
+      }
       setNewFolderPath("");
       setShowNewFolder(false);
       // An empty folder barely changes the tree, so say it landed
@@ -430,23 +471,54 @@ export function NestView({
   const [folderFilter, setFolderFilter] = useState<string | null>(
     initialFolder ?? null,
   );
-  // A folder breadcrumb or tag chip click arrives pre-scoped, and both filtered
-  // lists live on Documents — Overview would hide the scope entirely.
-  const [activeTab, setActiveTabState] = useState(
-    initialTab ??
-    (initialFolder || initialTags?.length ? "documents" : "overview"),
-  );
-  // Wrapper so every tab change — the tab strip, and the Overview folder
-  // clicks that jump to Documents — mirrors into ?tab= via App.
+  // Documents is the nest's one home (po-1213): Overview merged into it, and
+  // Fields moved to the header's ⋯ menu, where it opens as a dialog over
+  // Documents — so an old ?tab=fields link opens that dialog.
+  const [activeTab, setActiveTabState] = useState(() => nestTabOpening(initialTab).tab);
+  const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(initialTab).fieldsOpen);
+  // Wrapper so every tab change mirrors into ?tab= via App.
   const setActiveTab = (tab: string) => {
+    if (tab === "fields") {
+      setFieldsOpen(true);
+      return;
+    }
     setActiveTabState(tab);
     if (tab !== "review" && openReviewId) setOpenReviewId(null);
     onTabChange?.(tab);
   };
   // Follow tab changes made outside the tab strip (sidebar, breadcrumb, back/forward).
   useEffect(() => {
-    if (initialTab) setActiveTabState(initialTab);
+    if (!initialTab) return;
+    const opening = nestTabOpening(initialTab);
+    setActiveTabState(opening.tab);
+    if (opening.fieldsOpen) {
+      // Open the dialog over Documents, and put the URL and breadcrumb back
+      // on Documents so closing it leaves no stale ?tab=fields.
+      setFieldsOpen(true);
+      onTabChange?.(opening.tab);
+    }
   }, [initialTab]);
+  // List or grid for Documents, persisted per browser (a reading preference,
+  // not a nest setting). The switch is in the ⋯ menu.
+  const [viewMode, setViewMode] = useState<"list" | "cards">(() => {
+    try {
+      return localStorage.getItem("nest:viewMode") === "cards" ? "cards" : "list";
+    } catch {
+      return "list";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("nest:viewMode", viewMode);
+    } catch {
+      /* storage blocked — the choice just doesn't persist */
+    }
+  }, [viewMode]);
+  // A change opened from elsewhere while this nest is already on screen.
+  useEffect(() => {
+    if (initialReview) setOpenReviewId(initialReview);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialReview]);
   // Expanded folders, not collapsed ones: a folder's documents are fetched on
   // first expand, so the default has to be closed.
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
@@ -540,12 +612,6 @@ export function NestView({
     ]);
   }, [fetchLevel, fetchCensus]);
 
-
-  const openFolderInDocuments = (folder: string) => {
-    // "Root" is the loose top-level bucket — its "View all" is the unscoped list.
-    setFolderFilter(folder && folder !== "Root" ? folder : null);
-    setActiveTab("documents");
-  };
 
   // Open a folder (and load its level) without toggling — drag-over uses it.
   const expandFolder = (path: string) => {
@@ -696,16 +762,17 @@ export function NestView({
   );
 
 
-  // Human-readable chips for every active filter, each with its own clear.
-  // Quick-access strip; shown on the Overview tab as recently-edited rows.
-  // Nest-wide on purpose — the Overview tab has no document filter of its
-  // own, so this reflects the whole nest, unlike documentsRecentlyEdited above.
+  // The "Recently edited" feed on Documents: nest-wide, newest first, each
+  // item with its last editor (census, capped server-side).
   const recentlyEdited = census?.recent ?? [];
 
-  // Genuine, non-capped metric for the Overview stat tile: how many documents
-  // were edited in the last 7 days across the whole nest. The recentlyEdited
-  // strip above is sliced to 3 for display, so its length is not a real count.
+  // Genuine, non-capped count for the summary line: documents edited in the
+  // last 7 days across the whole nest. The feed is capped, so its length is
+  // not a real count.
   const recentlyEditedCount = census?.editedLast7d ?? 0;
+  // Roster for display names on the Recently edited feed — the same cached
+  // read DocumentsTab makes for its rows, so no second request.
+  const { data: roster } = useQuery({ ...reads.mentionable(nestId), enabled: !!currentEmail });
 
   // myStewards (caller's own scoped rows) comes from GET /nests/:id, so
   // non-admin reviewers/editors keep per-node affordances without reading the
@@ -858,24 +925,28 @@ export function NestView({
     (feedFirstPage?.items ?? []).filter((i) => i.type === "comment").length;
   const showReviewTab = reviewTabShownAnyway || feedCommentsTotal > 0;
 
-  // A shared ?tab= link can name a tab this viewer doesn't get (Stewards on a
+  // The steward roster is admin-only and sits in Collaborators, so it can open
+  // that tab on its own, without the access controls.
+  const showAccess = canManage || collabCanWrite;
+  const showStewards = stewardshipEnabled && canManageGovernance;
+
+  // A shared ?tab= link can name a tab this viewer doesn't get (Collaborators on a
   // nest they only read, Review Queue while read-only). Radix would render an
   // empty content area against a value with no trigger, so fall back to
-  // overview once the permission flags have resolved.
+  // Documents once the permission flags have resolved.
   const tabVisible: Record<string, boolean> = {
-    overview: true,
     documents: true,
     instructions: !grantOnly,
     review: showReviewTab && !isReadOnly,
     "external-edits": !isReadOnly,
-    stewards: stewardshipEnabled && canManageGovernance,
-    collaborators: canManage || collabCanWrite,
-    fields: !grantOnly,
+    collaborators: showAccess || showStewards,
+    settings: !grantOnly,
+    activity: canManageGovernance,
     // Experimental document stream, pinned to this nest.
     stream: docStreamEnabled && !isReaderView,
   };
   useEffect(() => {
-    if (!initialLoad && !tabVisible[activeTab]) setActiveTab("overview");
+    if (!initialLoad && !tabVisible[activeTab]) setActiveTab(DEFAULT_NEST_TAB);
   }, [initialLoad, activeTab, tabVisible[activeTab]]);
   // Deep link from a document: open settings only after the first load, so the
   // dialog never seeds itself from the pre-load defaults (stewardship "off").
@@ -885,22 +956,6 @@ export function NestView({
     settingsOpenedRef.current = true;
     if (!isReadOnly && canManageGovernance) setShowSettings(true);
   }, [initialSettings, initialLoad, isReadOnly, canManageGovernance]);
-  // The governance stat cards open the queue they count (CU-wdqcq04wnu).
-  const reviewCardProps = tabVisible.review
-    ? {
-      role: "button",
-      tabIndex: 0,
-      title: "Open the review queue",
-      onClick: () => setActiveTab("review"),
-      onKeyDown: (e: React.KeyboardEvent) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        e.preventDefault();
-        setActiveTab("review");
-      },
-      className:
-        "cursor-pointer transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-    }
-    : {};
 
   // Computed here so the Review Queue card binds to reviewableQueue.length
   // (what the user can actually act on) instead of reviewQueue.length
@@ -923,17 +978,11 @@ export function NestView({
     ownBlocked: myPendingSubmissions.filter((r) => !reviewableQueue.includes(r)).length,
   });
 
-  // Overview/index landing (CU-wdqcpztgwp): a grouped table-of-contents +
-  // recently-edited, so opening a nest presents an index rather than only the
-  // flat node list. Grouped by the node id's top-level folder.
-  // NOTE: the engine also generates a canonical INDEX.md via regenerateIndex()
-  // (excluded from the node list as a meta-file); surfacing that engine-built
-  // index is a deeper follow-up — this is the lightweight UI overview.
-  // Grouping logic lives in lib/nest-overview (tested there).
-  // Memoised: the Overview index and FolderTree memoise on this reference.
+  // Documents grouped by folder, for Reader Mode's nav (lib/nest-overview,
+  // tested there). Memoised: FolderTree memoises on this reference.
   const tocGroups = useMemo(() => groupNodesByFolder(nodes), [nodes]);
 
-  // Overview stat tile: Root is a synthetic tocGroups entry for docs with no
+  // Summary line: Root is a synthetic tocGroups entry for docs with no
   // folder, not a user-created folder, so it's excluded from the count.
   const folderCount = census?.folders.length ?? 0;
 
@@ -953,6 +1002,52 @@ export function NestView({
     }
   };
 
+  // A decision already removes its row from the queue here, so the full page
+  // reload that follows is only a reconcile. Running it after every decision
+  // meant a reviewer clearing the queue re-read the nest, its settings, the
+  // queue, deletion requests and the folder tree once per click. Decisions now
+  // share one reconcile: it runs after a short quiet spell, and no later than
+  // RECONCILE_MAX_WAIT_MS after the first decision of a run.
+  const fetchDataRef = useRef(fetchData);
+  fetchDataRef.current = fetchData;
+
+  // Approvals change without anything happening here (another steward decides,
+  // an agent files a change). While the nest is in view, re-read on focus and
+  // every half minute so the queue and its counts match what is really waiting.
+  useEffect(() => {
+    if (!stewardshipEnabled) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") void fetchDataRef.current();
+    };
+    const timer = setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [stewardshipEnabled]);
+  const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconcileRunStart = useRef(0);
+  const reconcileSoon = useCallback(() => {
+    const now = Date.now();
+    if (reconcileTimer.current) clearTimeout(reconcileTimer.current);
+    else reconcileRunStart.current = now;
+    const overdue = now - reconcileRunStart.current >= RECONCILE_MAX_WAIT_MS;
+    reconcileTimer.current = setTimeout(
+      () => {
+        reconcileTimer.current = null;
+        void fetchDataRef.current();
+      },
+      overdue ? 0 : RECONCILE_QUIET_MS,
+    );
+  }, []);
+  useEffect(
+    () => () => {
+      if (reconcileTimer.current) clearTimeout(reconcileTimer.current);
+    },
+    [],
+  );
+
   // Decisions from the review pane. Errors are rethrown so the pane shows
   // them inline beside the button that failed (a 403 from SoD, scope or
   // licensing must not look like nothing happened).
@@ -964,9 +1059,9 @@ export function NestView({
       throw new Error(err?.message || "Approve failed");
     }
     toast.success("Approved and published");
-    // Drop the row now; fetchData below reconciles in the background.
+    // Drop the row now; reconcileSoon below reconciles in the background.
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
-    fetchData();
+    reconcileSoon();
   };
 
   const handleRequestChanges = async (nodeId: string, note: string) => {
@@ -978,7 +1073,18 @@ export function NestView({
     }
     toast.success("Sent back to the author");
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
-    fetchData();
+    reconcileSoon();
+  };
+
+  const handleReject = async (nodeId: string, note: string) => {
+    try {
+      await api.rejectNode(nestId, nodeId, note, "reject");
+    } catch (err: any) {
+      throw new Error(err?.message || "Reject failed");
+    }
+    toast.success("Rejected");
+    setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
+    reconcileSoon();
   };
 
   // Cancel your own pending review — the document goes back to Draft rather
@@ -1109,8 +1215,13 @@ export function NestView({
   const [importing, setImporting] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
+  // The top bar's New document button opens the same dialog as Import: a blank
+  // page or files, one place for both.
+  useEffect(() => {
+    if (newDocRequest) setImportMenuOpen(true);
+  }, [newDocRequest]);
   // Folder picked for deletion from the Overview index.
-  const [overviewDeleteFolder, setOverviewDeleteFolder] = useState<FolderDeleteTarget | null>(null);
+
   // Phone width: Share folds into the ⋮ menu so the header actions keep one row.
   const isPhone = useMediaQuery("(max-width: 639px)");
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
@@ -1340,27 +1451,6 @@ export function NestView({
                   title="Click to rename — saved automatically"
                   className="w-full min-w-0 truncate text-xl font-semibold bg-transparent outline-none border-b border-transparent hover:border-border focus:border-primary px-1 -ml-1 rounded-sm"
                 />
-                {/* Same rename the overflow menu used to offer (name + description
-                  dialog), beside the name so it is discoverable; the input itself
-                  still edits inline. !loading: the description only lands with
-                  fetchData, so opening earlier would prefill it empty. */}
-                {!loading && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      // Flush a pending inline rename first so the dialog primes
-                      // from the latest text instead of racing the debounce.
-                      flushRename();
-                      setShowRename(true);
-                    }}
-                    className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                    title="Rename nest"
-                    aria-label="Rename nest"
-                    data-testid="nest-rename"
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                )}
               </div>
               {renameError && (
                 <p
@@ -1376,25 +1466,14 @@ export function NestView({
         }
         badges={
           <>
-            {/* Visibility — a three-tier menu for owner/admin (so the switch
-              isn't buried in the Share dialog), a read-only badge for
-              everyone else. Gated on !initialLoad (not `loading`,
+            {/* Pin this nest to the top of the rail (PO-1441). */}
+            <NestPinButton nestId={nestId} variant="header" />
+            {/* Visibility — a read-only badge for everyone who can't manage
+              the nest (owner/admin get the menu in the action row). Gated on !initialLoad (not `loading`,
               which flips on every background refetch too — see its
               definition above) so the header never flashes the "private"
               default before the real value lands from fetchData. */}
-            {!initialLoad && (canManage ? (
-              // All three tiers, the acknowledgements and the server's
-              // admins-only caps — the same control as the Collaborators tab
-              // and the document top bar, behind the header's badge button.
-              <NestVisibilityControl
-                nestId={nestId}
-                variant="header"
-                onChanged={fetchData}
-                onError={(m) => {
-                  if (m) toast.error(m);
-                }}
-              />
-            ) : (
+            {!initialLoad && !canManage && (
               visibility !== "private" && (
                 <Badge
                   variant="outline"
@@ -1418,31 +1497,22 @@ export function NestView({
                   {visibility === "public" ? "Public" : "Organization"}
                 </Badge>
               )
-            ))}
-            {/* Public Docs Reader Mode config — server admin, or this nest's own
-              owner/admin (see canManageReaderMode). A menu rather than a
-              toggle: the landing document is part of the same setting, and
-              changing it must not mean switching reader mode off and on
-              again. Also gated on !initialLoad — same flash-of-default-state
-              reason as the visibility badge above. */}
-            {canManageReaderMode && !nestArchived && !initialLoad && (
-              <Button
-                variant="outline"
-                size="sm"
+            )}
+            {/* Reader mode's switch lives in Settings and the ⋯ menu. While it
+              is on, a quiet badge says so — public readers then get the
+              docs view, which the owner should not have to open a menu to
+              learn. */}
+            {canManageReaderMode && !nestArchived && !initialLoad && readerModeEnabled && (
+              <button
+                type="button"
                 onClick={() => setReaderDialogOpen(true)}
-                className={`shrink-0 h-7 gap-1.5 ${readerModeEnabled
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                  : ""
-                  }`}
-                title="Public Docs Reader Mode — the clean, read-only docs view public readers get."
+                data-testid="nest-reader-badge"
+                title="Public Docs Reader Mode is on — public readers get the clean docs view. Click to change."
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {readerModeSaving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <BookOpen className="h-3.5 w-3.5" />
-                )}
-                {readerModeEnabled ? "Reader: On" : "Reader: Off"}
-              </Button>
+                {readerModeSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <BookOpen className="h-3 w-3" />}
+                Reader on
+              </button>
             )}
             {isImported && (
               <Badge
@@ -1490,11 +1560,48 @@ export function NestView({
           </>
         }
       >
+        {/* Rename and visibility, first in the action row (owner/admin).
+            Rename opens the name + description dialog; the name input still
+            edits inline. Visibility: all three tiers, the acknowledgements
+            and the server's admins-only caps. !initialLoad (not `loading`,
+            which flips on every background refetch): the description has
+            landed, the "private" default never flashes, and the row does not
+            jump on a refetch. */}
+        {canManage && !initialLoad && (
+          <button
+            type="button"
+            onClick={() => {
+              // Flush a pending inline rename first so the dialog primes
+              // from the latest text instead of racing the debounce.
+              flushRename();
+              setShowRename(true);
+            }}
+            className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            title="Rename nest"
+            aria-label="Rename nest"
+            data-testid="nest-rename"
+          >
+            <Pencil className="h-4 w-4" />
+          </button>
+        )}
+        {canManage && !initialLoad && (
+          <NestVisibilityControl
+            nestId={nestId}
+            variant="header"
+            // Team sharing lives on the Collaborators tab, whose add
+            // control opens on Team on a shared deployment.
+            onShareWithTeam={() => setActiveTab("collaborators")}
+            onChanged={fetchData}
+            onError={(m) => {
+              if (m) toast.error(m);
+            }}
+          />
+        )}
         {/* Connect (external clients) and Add-with-AI (seed content) are
               distinct first-class actions — Connect wires tools, Add-with-AI
               generates context into the nest. */}
         {!nestArchived && (
-          <Button variant="outline" size="sm" onClick={() => setShowConnect(true)}>
+          <Button variant="outline" size="sm" className="md:hidden" onClick={() => setShowConnect(true)}>
             <Link2 className="h-3.5 w-3.5 mr-1.5" />
             Connect
           </Button>
@@ -1527,8 +1634,8 @@ export function NestView({
             Request edit access
           </Button>
         )}
-        {canManage && !isPhone && (
-          // Inside the nest, Share IS the Collaborators tab — one surface
+        {canManage && (
+          // Inside the nest, Invite opens the Collaborators tab — one surface
           // for visibility, people and teams (CU-wdqcpzzzy6). On a phone it
           // is the ⋮ menu's first item instead.
           <Button
@@ -1536,8 +1643,8 @@ export function NestView({
             size="sm"
             onClick={() => setActiveTab("collaborators")}
           >
-            <Users className="h-3.5 w-3.5 mr-1.5" />
-            Share
+            <Users className="h-3.5 w-3.5 sm:mr-1.5" />
+            <span className="max-sm:sr-only">Invite</span>
           </Button>
         )}
         {!isReadOnly && canEditDocs && (
@@ -1580,103 +1687,33 @@ export function NestView({
             />
           </>
         )}
-        {/* Secondary actions collapsed into an overflow menu at the end.
-              Connect: view-only export/data-egress. Share: owner/admin only
-              (server requires admin on /collaborators + /visibility). Delete:
-              destructive, write+admin gated. */}
+        {/* How this page shows (po-1213; which items, and when, is
+            lib/nest-tabs, tested there): the list/grid switch on Documents —
+            a reading preference; Fields, whose dialog's own controls appear
+            only for those who manage them (server-decided); and Public Docs
+            Reader Mode. Managing the nest lives in the action row and the
+            Settings tab. */}
         {(() => {
-          const actions: OverflowAction[] = [];
-          if (canManage && isPhone)
-            actions.push({
-              label: "Share",
-              icon: Users,
-              onSelect: () => setActiveTab("collaborators"),
-            });
-          if (!isReadOnly && canManageGovernance)
-            actions.push({
-              label: "Nest settings",
-              icon: SettingsIcon,
-              onSelect: () => setShowSettings(true),
-            });
-          // This nest's own folder rules — owners and admins set them.
-          if (canManageGovernance && onOpenStructure && !nestArchived)
-            actions.push({
-              label: "Structure rules",
-              icon: ListChecks,
-              onSelect: () => onOpenStructure(),
-            });
-          // Gate on canManageGovernance (owner/admin on THIS nest), not the
-          // server-admin flag — otherwise a license admin who is only an
-          // editor collaborator here sees "Assign Steward" in the menu while
-          // the Steward tab (also canManageGovernance-gated) stays hidden.
-          if (!isReadOnly && stewardshipEnabled && canManageGovernance)
-            actions.push({
-              label: "Assign Steward",
-              icon: Shield,
-              onSelect: () => setShowAssignSteward(true),
-            });
-          // Nest-scoped activity trace — a read-only audit view, so not
-          // gated on isReadOnly (a viewer may see it); withheld on an archived
-          // nest with the rest of its management. Same owner/nest-admin rule
-          // as the server's GET /nests/:id/trace (canManageStewards).
-          if (canManageGovernance && onOpenTrace && !nestArchived)
-            actions.push({
-              label: "Activity trace",
-              icon: Activity,
-              onSelect: onOpenTrace,
-            });
-          // Who changed, read, pulled or exported what in this nest — the
-          // document-level log, nest-wide. Same owner/nest-admin rule as
-          // GET /activity-log; read-only, so shown on an archived nest too.
-          if (canManageGovernance)
-            actions.push({
-              label: "Activity",
-              icon: History,
-              testId: "nest-activity-log",
-              onSelect: () => setShowNestActivity(true),
-            });
-          // One Delete entry, like a document's: the owner deletes the nest
-          // outright, an editor raises a request an owner/admin actions.
-          // Hidden below owner once a nest flag is already pending, and
-          // withheld from viewers and reviewer-only stewards — neither may
-          // ask for a nest to be destroyed (canRequestDeletion). Also
-          // withheld outright when read-only (e.g. an archived nest) —
-          // canDeleteNest/canEditDocs don't fold in isArchived themselves.
-          if (
-            !isReadOnly &&
-            (canDeleteNest || canEditDocs) &&
-            (canDeleteNest || !nestFlagPending)
-          )
-            actions.push({
-              label: "Delete",
-              icon: Trash2,
-              destructive: canDeleteNest,
-              separatorBefore: true,
-              onSelect: () =>
-                canDeleteNest ? setShowDelete(true) : setNestFlagOpen(true),
-            });
-          return (
-            <OverflowMenu
-              actions={actions}
-              variant="outline"
-              className="h-8 w-8"
-            />
-          );
+          const viewActions = {
+            grid: { icon: LayoutGrid, onSelect: () => setViewMode("cards") },
+            list: { icon: ListIcon, onSelect: () => setViewMode("list") },
+            fields: { icon: SlidersHorizontal, onSelect: () => setFieldsOpen(true) },
+            reader: { icon: BookOpen, onSelect: () => setReaderDialogOpen(true) },
+          } as const;
+          const actions: OverflowAction[] = nestViewMenuItems({
+            activeTab,
+            viewMode,
+            grantOnly,
+            canManageReaderMode,
+            nestArchived,
+            initialLoad,
+            readerModeEnabled,
+          }).map((item) => ({ label: item.label, testId: item.testId, ...viewActions[item.key] }));
+          return actions.length > 0 ? (
+            <OverflowMenu actions={actions} variant="outline" className="h-8 w-8" />
+          ) : null;
         })()}
       </NestPageHeader>
-      {showNestActivity && (
-        <ActivityLogPanel
-          nestId={nestId}
-          scope={{ kind: "nest" }}
-          label={editableName || nestName}
-          onClose={() => setShowNestActivity(false)}
-          onOpenNode={(id) => {
-            setShowNestActivity(false);
-            onOpenDocument(id);
-          }}
-        />
-      )}
-
       {relationText && (
         <div
           data-testid="nest-relation-banner"
@@ -1700,9 +1737,9 @@ export function NestView({
           </span>
         </div>
       )}
-      {/* Tabbed layout — Documents / Review Queue / Stewards.
-          When stewardship is off the latter two tabs are hidden because
-          their data is empty by definition. */}
+      {/* Tabbed layout — Documents / Review Queue / Collaborators.
+          When stewardship is off the review queue and the steward roster are
+          hidden because their data is empty by definition. */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full min-w-0">
         {/* New Folder sits beside the tab row — it acts on the content area
             below (Overview/Documents), not on the nest as a whole.
@@ -1717,23 +1754,12 @@ export function NestView({
             rule. */}
         <div className="flex flex-wrap items-end gap-x-2 gap-y-3 mb-5 min-w-0 border-b">
           <TabsList className="h-auto min-h-0 max-w-full justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
-            <TabsTrigger value="overview" className={NEST_TAB}>Overview</TabsTrigger>
             <TabsTrigger value="documents" className={NEST_TAB}>Documents</TabsTrigger>
             {/* The nest's CONTEXT.md — what every agent reads first. */}
             {!grantOnly && (
               <TabsTrigger value="instructions" className={NEST_TAB}>Instructions</TabsTrigger>
             )}
-            {/* Governance tabs hidden for view-only. */}
-            {showReviewTab && !isReadOnly && (
-              <TabsTrigger value="review" className={NEST_TAB + " gap-2"}>
-                Review Queue
-                {reviewableQueue.length > 0 && (
-                  <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                    {reviewableQueue.length}
-                  </Badge>
-                )}
-              </TabsTrigger>
-            )}
+            {/* Review lives in My Work, across every nest. */}
             {!isReadOnly && (
               <TabsTrigger value="external-edits" className={NEST_TAB + " gap-2"}>
                 External Edits
@@ -1747,24 +1773,24 @@ export function NestView({
                 )}
               </TabsTrigger>
             )}
-            {/* Steward roster is admin-only (list + manage), and hidden when
-              the admin is viewing a real user's nest. */}
-            {stewardshipEnabled && canManageGovernance && (
-              <TabsTrigger value="stewards" className={NEST_TAB}>Stewards</TabsTrigger>
-            )}
             {/* Collaborators — plain access sharing, independent of
-              stewardship. Owner/admin manage the full roster; write
+              stewardship, with the steward roster below it. Owner/admin manage the full roster; write
               collaborators can invite (escalation-capped server-side), so
               they see the tab too. The roster controls cap themselves by the
               caller's permission (see CollaboratorManager). */}
-            {(canManage || collabCanWrite) && (
+            {(showAccess || showStewards) && (
               <TabsTrigger value="collaborators" className={NEST_TAB}>Collaborators</TabsTrigger>
             )}
-            {/* Custom fields — readable by everyone on the nest (they explain
-              the values on its documents); the tab's own controls appear only
-              for admins and nest-wide reviewers (server-decided can_manage). */}
+            {/* Settings: fields (readable by everyone on the nest — they explain
+              the values on its documents; their controls appear only for
+              admins and nest-wide reviewers), review settings, reader mode. */}
             {!grantOnly && (
-              <TabsTrigger value="fields" className={NEST_TAB}>Fields</TabsTrigger>
+              <TabsTrigger value="settings" className={NEST_TAB} data-testid="nest-settings-tab">Settings</TabsTrigger>
+            )}
+            {/* Document log and API/agent call log, one place. Owner/nest-admin only,
+                like the endpoints behind it. */}
+            {canManageGovernance && (
+              <TabsTrigger value="activity" className={NEST_TAB} data-testid="nest-activity-log">Activity</TabsTrigger>
             )}
             {/* Experimental: this nest's document stream (EXPERIMENTAL_DOC_STREAM). */}
             {docStreamEnabled && !isReaderView && (
@@ -1776,7 +1802,6 @@ export function NestView({
               <Button
                 variant="outline"
                 size="sm"
-                className="text-muted-foreground"
                 onClick={() => setShowNewFolder(true)}
                 title="Create a folder (nest with parent/child)"
                 aria-label="New Folder"
@@ -1785,212 +1810,44 @@ export function NestView({
                 {/* Icon-only on a phone so the three actions fit one row. */}
                 <span className="max-sm:hidden">New Folder</span>
               </Button>
-              {/* Import and New Document act on the content area too, so they
-                sit with New Folder rather than in the nest header. */}
-              <Button
-                variant="outline"
-                size="sm"
-                data-testid="nest-import-files"
-                onClick={() => setImportMenuOpen(true)}
-              >
-                <Upload className="h-3.5 w-3.5 mr-1.5" />
-                Import
-              </Button>
-              <Button
-                size="sm"
-                // Default into the folder the Documents tab is scoped to, so a
-                // doc lands where the user is looking (CU-wdqcq0247w). The
-                // editor's folder picker still lets them change it.
-                onClick={() =>
-                  onOpenDocument("new", {
-                    folder:
-                      activeTab === "documents" && folderFilter
-                        ? folderFilter
-                        : undefined,
-                  })
-                }
-              >
-                <Plus className="h-3.5 w-3.5 mr-1.5" />
-                New Document
-              </Button>
             </div>
           )}
         </div>
 
-        {/* Stats Cards — only governance-related stats when stewardship is on.
-          In ungoverned mode every doc is auto-approved so the pending/review
-          columns are always zero and just add noise. Not on Overview: it
-          carries the same numbers as its own summary line (CU-wdqcq02qb1). */}
-        {activeTab !== "overview" && (
-          <div
-            // While a review is open, small screens skip the stats so the
-            // review itself is the first thing on screen.
-            className={`${activeTab === "review" && openReviewId ? "hidden lg:grid" : "grid"} grid-cols-1 gap-4 mb-4 ${stewardshipEnabled
-              ? "md:grid-cols-4"
-              : "md:grid-cols-1 max-w-sm"
-              }`}
-          >
-            <Card>
-              <CardHeader className="pb-2">
-                <CardDescription>Total Documents</CardDescription>
-                {/* initialLoad, not `loading`: a background refetch keeps the real
-                numbers on screen, and only a cold load — where every stat is
-                still 0 — shows the placeholder. */}
-                <CardTitle className="text-3xl">
-                  {initialLoad ? <CountSkeleton className="h-8 w-12" /> : stats.total}
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <FileText className="h-4 w-4" />
-                  {/* An empty nest has nothing to be approved or AI-ready, so the
-                  readiness line would be a promise about content that isn't
-                  there — say what's true instead (CU-wdqcq00x8y). */}
-                  <span>
-                    {/* Gated on the same cold-load flag as the count above: every
-                    stat is 0 until the first read lands, and claiming an empty
-                    nest before then is wrong on a slow connection. */}
-                    {initialLoad
-                      ? "Loading…"
-                      : stats.total === 0
-                        ? "No documents yet"
-                        : stewardshipEnabled
-                          ? "In your context"
-                          : "Auto-approved, AI-ready"}
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
-            {stewardshipEnabled && (
-              <>
-                <Card {...reviewCardProps} data-testid="nest-stat-pending">
-                  <CardHeader className="pb-2">
-                    <CardDescription>Pending Approvals</CardDescription>
-                    <CardTitle className="text-3xl text-amber-600">
-                      {initialLoad ? (
-                        <CountSkeleton className="h-8 w-12" />
-                      ) : (
-                        stats.pending
-                      )}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <Clock className="h-4 w-4" />
-                      <span>Awaiting approval</span>
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardDescription>AI Ready</CardDescription>
-                    <CardTitle className="text-3xl text-green-600">
-                      {initialLoad ? (
-                        <CountSkeleton className="h-8 w-12" />
-                      ) : (
-                        stats.approved
-                      )}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>
-                        {initialLoad
-                          ? "Loading…"
-                          : stats.total === 0
-                            ? "Nothing to evaluate yet"
-                            : "Approved for AI"}
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card {...reviewCardProps} data-testid="nest-stat-review">
-                  <CardHeader className="pb-2">
-                    <CardDescription>Your Review Queue</CardDescription>
-                    <CardTitle className="text-3xl text-blue-600">
-                      {initialLoad ? (
-                        <CountSkeleton className="h-8 w-12" />
-                      ) : (
-                        stats.reviewable
-                      )}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <Shield className="h-4 w-4" />
-                      <span>
-                        Need your review
-                        {queueNote && (
-                          <span className="ml-1 text-xs" data-testid="nest-stat-review-note">
-                            ({queueNote})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Overview — the nest's index/landing: stat tiles, recently-edited
-            rows, and a grouped table-of-contents grid so opening a nest
-            presents an index rather than just the flat node list. */}
-        <TabsContent value="overview" className="space-y-4">
+        <TabsContent value="documents" className="space-y-4">
           {/* An org contributor's way in (CU-wdqcq05rz6); renders nothing for
               anyone else. */}
           <OrgContributorPanel nestId={nestId} />
-          <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-            <OverviewTab
-              initialLoad={!shellReady || !censusSettled}
-              stats={stats}
-              recentlyEdited={recentlyEdited}
-              recentlyEditedCount={recentlyEditedCount}
-              folderCount={folderCount}
-              tocGroups={tocGroups}
-              knownFolders={knownFolders}
-              isReadOnly={isReadOnly}
-              canEditDocs={canEditDocs}
-              onOpenDocument={onOpenDocument}
-              onOpenFolder={openFolderInDocuments}
-              nestName={editableName}
-              loadingFolders={loadingFolders}
-              onExpandFolder={fetchLevel}
+          {/* What Overview carried: the lede, the summary line and the
+              Recently edited feed, each item naming its editor (po-1213). */}
+          {shellReady && censusSettled && (
+            <DocumentsHome
               description={nestDescription}
+              stats={stats}
+              folderCount={folderCount}
+              editedThisWeek={recentlyEditedCount}
               governance={stewardshipEnabled ? stats : undefined}
               onOpenReview={showReviewTab && !isReadOnly ? () => setActiveTab("review") : undefined}
-              onImport={canEditDocs && !isReadOnly ? () => setImportMenuOpen(true) : undefined}
-              // Same gate as the header's Add with AI button.
-              onAddWithAI={!isReadOnly ? () => setShowGenerate(true) : undefined}
-              // Same gate as the Documents tree's folder trash icon.
-              onDeleteFolder={!isReadOnly && (canManage || canEditDocs) ? setOverviewDeleteFolder : undefined}
-            />
-          </Suspense>
-          {overviewDeleteFolder && (
-            <FolderDeleteDialog
-              nestId={nestId}
-              folder={overviewDeleteFolder}
-              canManage={canManage}
-              onClose={() => setOverviewDeleteFolder(null)}
-              onDone={() => {
-                // Don't leave Documents filtered to a folder that's gone.
-                const gone = overviewDeleteFolder.path;
-                if (canManage && folderFilter && (folderFilter === gone || folderFilter.startsWith(gone + "/")))
-                  setFolderFilter(null);
-                fetchData();
-              }}
+              recent={recentlyEdited}
+              people={roster?.people}
+              onOpenDocument={(id) => onOpenDocument(id)}
             />
           )}
-        </TabsContent>
-
-        <TabsContent value="documents" className="space-y-4">
           {/* Experimental document pins — renders nothing while the switch is
               off or the nest has no pins the caller can read. */}
           <PinnedStrip nestId={nestId} onOpenDocument={(id) => onOpenDocument(id)} />
+          {shellReady && censusSettled && stats.total === 0 && knownFolders.length === 0 ? (
+            <EmptyNest
+              canWrite={!isReadOnly && canEditDocs}
+              onNewDocument={() => onOpenDocument("new")}
+              onImport={canEditDocs && !isReadOnly ? () => setImportMenuOpen(true) : undefined}
+              // Same gate as the header's Add with AI button.
+              onAddWithAI={!isReadOnly ? () => setShowGenerate(true) : undefined}
+            />
+          ) : (
           <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
             <DocumentsTab
+              viewMode={viewMode}
               nestId={nestId}
               onOpenStructure={isReaderView ? undefined : onOpenStructure}
               initialSearch={initialSearch}
@@ -2037,6 +1894,7 @@ export function NestView({
               importInputRef={importInputRef}
             />
           </Suspense>
+          )}
         </TabsContent>
 
         {showReviewTab && (
@@ -2058,12 +1916,14 @@ export function NestView({
                 onOpenReview={setOpenReviewId}
                 onApproveReview={handleApprove}
                 onRequestChanges={handleRequestChanges}
+                onReject={handleReject}
                 currentUser={currentEmail}
                 canEditDocs={canEditDocs}
                 primeTags={primeTags}
                 alwaysIncludeTags={alwaysIncludeTags}
                 onResolveDeletion={(request, action) => setResolveTarget({ request, action })}
                 onWithdrawSubmission={(id) => void withdrawSubmission(id)}
+                titleOf={(id) => nodes.find((n) => n.id === id)?.title}
               />
             </Suspense>
           </TabsContent>
@@ -2080,21 +1940,6 @@ export function NestView({
           </Suspense>
         </TabsContent>
 
-        {stewardshipEnabled && canManageGovernance && (
-          <TabsContent value="stewards" className="space-y-4">
-            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <StewardsTab
-                nestId={nestId}
-                canManage={canManageGovernance && !caps.isReadOnly}
-                currentUserEmail={currentEmail}
-                onAssign={() => setShowAssignSteward(true)}
-                onRemove={setRemoveStewardId}
-                onEditRole={setEditingSteward}
-              />
-            </Suspense>
-          </TabsContent>
-        )}
-
         {!grantOnly && (
           <TabsContent value="instructions" className="space-y-4">
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
@@ -2104,10 +1949,96 @@ export function NestView({
         )}
 
         {!grantOnly && (
-          <TabsContent value="fields" className="space-y-4">
-            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <FieldsTab nestId={nestId} />
+          <TabsContent value="settings" className="space-y-6">
+            {canManageGovernance && !isReadOnly && (
+            <section className="space-y-2" aria-labelledby="settings-governance">
+              <h2 id="settings-governance" className="text-base font-semibold">Review and access</h2>
+              <p className="text-sm text-muted-foreground">
+                Stewardship, self-approval, prime tags, review deadlines and the access log.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => setShowSettings(true)} data-testid="nest-settings-governance">
+                  <SettingsIcon className="mr-1.5 h-3.5 w-3.5" />
+                  Edit review settings
+                </Button>
+                {onOpenStructure && !nestArchived && (
+                  <Button variant="outline" size="sm" onClick={() => onOpenStructure()}>
+                    <ListChecks className="mr-1.5 h-3.5 w-3.5" />
+                    Structure rules
+                  </Button>
+                )}
+                {canManageReaderMode && !nestArchived && (
+                  <Button variant="outline" size="sm" onClick={() => setReaderDialogOpen(true)} data-testid="nest-settings-reader">
+                    <BookOpen className="mr-1.5 h-3.5 w-3.5" />
+                    {readerModeEnabled ? "Reader mode: On" : "Reader mode: Off"}
+                  </Button>
+                )}
+              </div>
+            </section>
+            )}
+            {/* Team chat (C2/C3): the nest's own switch and my default level. */}
+            <Suspense fallback={null}>
+              <NestChatPanel nestId={nestId} canManage={canManageGovernance && !isReadOnly} />
             </Suspense>
+            {!grantOnly && (
+              <section className="space-y-2" aria-labelledby="settings-fields">
+                <h2 id="settings-fields" className="text-base font-semibold">Fields and task rules</h2>
+                <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
+                  <FieldsTab nestId={nestId} />
+                </Suspense>
+              </section>
+            )}
+            {!isReadOnly && (canDeleteNest || canEditDocs) && (canDeleteNest || !nestFlagPending) && (
+              <section className="space-y-2 rounded-md border border-destructive/40 p-4" aria-labelledby="settings-danger">
+                <h2 id="settings-danger" className="text-base font-semibold text-destructive">Danger zone</h2>
+                <p className="text-sm text-muted-foreground">
+                  {canDeleteNest
+                    ? "Deleting this nest removes it and everything in it."
+                    : "Ask an owner or admin to delete this nest."}
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-destructive/50 text-destructive hover:bg-destructive/10"
+                  onClick={() => (canDeleteNest ? setShowDelete(true) : setNestFlagOpen(true))}
+                  data-testid="nest-settings-delete"
+                >
+                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                  {canDeleteNest ? "Delete nest" : "Request deletion"}
+                </Button>
+              </section>
+            )}
+          </TabsContent>
+        )}
+
+        {canManageGovernance && (
+          <TabsContent value="activity" className="space-y-4">
+            <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Activity view">
+              {([["documents", "Changes and reads"], ["calls", "API and agent calls"]] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={activitySeg === id}
+                  onClick={() => setActivitySeg(id)}
+                  data-testid={`nest-activity-seg-${id}`}
+                  className={`rounded px-3 py-1 text-sm ${activitySeg === id ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {activitySeg === "documents" ? (
+              <ActivityLogPanel
+                embedded
+                nestId={nestId}
+                scope={{ kind: "nest" }}
+                label={editableName || nestName}
+                onClose={() => {}}
+                onOpenNode={(id) => onOpenDocument(id)}
+              />
+            ) : (
+              <ActivityTracePage nestId={nestId} />
+            )}
           </TabsContent>
         )}
 
@@ -2122,20 +2053,34 @@ export function NestView({
           </TabsContent>
         )}
 
-        {(canManage || collabCanWrite) && (
+        {(showAccess || showStewards) && (
           <TabsContent value="collaborators" className="space-y-4">
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <CollaboratorsTab
-                nestId={nestId}
-                nestName={nestName}
-                canManage={canManage}
-                canManageGovernance={canManageGovernance}
-                stewardshipEnabled={stewardshipEnabled}
-                currentUserEmail={currentEmail}
-                callerPermission={permission ?? undefined}
-                onOpenSettings={() => setShowSettings(true)}
-                onChanged={fetchData}
-              />
+              {showAccess && (
+                <CollaboratorsTab
+                  nestId={nestId}
+                  nestName={nestName}
+                  canManage={canManage}
+                  canManageGovernance={canManageGovernance}
+                  stewardshipEnabled={stewardshipEnabled}
+                  currentUserEmail={currentEmail}
+                  callerPermission={permission ?? undefined}
+                  onOpenSettings={() => setShowSettings(true)}
+                  onChanged={fetchData}
+                />
+              )}
+              {showStewards && (
+                <section aria-label="Stewards" className="space-y-4" data-testid="nest-stewards-section">
+                  <StewardsTab
+                    nestId={nestId}
+                    canManage={canManageGovernance && !caps.isReadOnly}
+                    currentUserEmail={currentEmail}
+                    onAssign={() => setShowAssignSteward(true)}
+                    onRemove={setRemoveStewardId}
+                    onEditRole={setEditingSteward}
+                  />
+                </section>
+              )}
             </Suspense>
           </TabsContent>
         )}
@@ -2224,12 +2169,12 @@ export function NestView({
           onClose={() => setShowSettings(false)}
           onManageFields={() => {
             setShowSettings(false);
-            setActiveTab("fields");
+            setActiveTab("settings");
           }}
           onChanged={(next) => {
             setShowSettings(false);
             // Flip the governance UI (Pending/AI Ready/Review Queue tiles,
-            // Stewards tab, etc.) instantly instead of waiting for the full
+            // steward roster, etc.) instantly instead of waiting for the full
             // refetch to land — then reconcile counts in the background.
             setStewardshipEnabled(next.stewardshipEnabled);
             setAllowSelfApprove(next.allowSelfApprove);
@@ -2308,10 +2253,24 @@ export function NestView({
       <Dialog open={importMenuOpen} onOpenChange={setImportMenuOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Import into this nest</DialogTitle>
-            <DialogDescription>Pick what to bring in.</DialogDescription>
+            <DialogTitle>New document</DialogTitle>
+            <DialogDescription>Start with a blank page, or bring something in.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
+            <button
+              type="button"
+              data-testid="new-document-blank"
+              className="rounded-md border border-primary/40 bg-primary/5 p-3 text-left hover:bg-primary/10"
+              onClick={() => {
+                setImportMenuOpen(false);
+                onOpenDocument("new", {
+                  folder: activeTab === "documents" && folderFilter ? folderFilter : undefined,
+                });
+              }}
+            >
+              <div className="text-sm font-medium">Blank document</div>
+              <div className="text-xs text-muted-foreground">Write it here in the editor</div>
+            </button>
             {[
               { ref: importInputRef, label: "Files", detail: ".md, .html, .pdf, .pptx, .docx or .xlsx — one or many", testId: undefined },
               { ref: pdfInputRef, label: "Upload PDF", detail: "Becomes a PDF document with its text extracted", testId: "nest-upload-pdf" },
@@ -2385,6 +2344,24 @@ export function NestView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Fields — opened from the ⋯ menu (po-1213); same component and
+          permissions the Fields tab had. */}
+      {!grantOnly && (
+        <Dialog open={fieldsOpen} onOpenChange={setFieldsOpen}>
+          <DialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-3xl overflow-y-auto" data-testid="nest-fields-dialog">
+            <DialogHeader>
+              <DialogTitle>Fields</DialogTitle>
+              <DialogDescription>Custom fields on this nest's documents.</DialogDescription>
+            </DialogHeader>
+            {fieldsOpen && (
+              <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
+                <FieldsTab nestId={nestId} />
+              </Suspense>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
 
       {/* Reader mode settings — the switch and the landing document in one
           place, so changing the home document never means turning the mode off

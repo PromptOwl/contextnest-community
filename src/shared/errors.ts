@@ -8,6 +8,9 @@ export class AppError extends Error {
   }
 }
 
+/** A review decision refused for a reason written for the person who asked; safe to show them. */
+export class ReviewRefusal extends Error {}
+
 export class NotFoundError extends AppError {
   constructor(message = "Not found") {
     super(404, message);
@@ -70,6 +73,25 @@ export class ConflictError extends AppError {
   constructor(message: string) {
     super(409, message);
     this.name = "ConflictError";
+  }
+}
+
+/**
+ * An error whose JSON body carries a machine-readable `code` (and optional
+ * extra fields / headers), for APIs agents parse: the agent event API's
+ * `idempotency_conflict` (409), schema violations naming the field (422) and
+ * `rate_limited` (429 + Retry-After). Rendered by app.onError.
+ */
+export class CodedError extends AppError {
+  constructor(
+    statusCode: number,
+    message: string,
+    public code: string,
+    public extra: Record<string, unknown> = {},
+    public headers: Record<string, string> = {},
+  ) {
+    super(statusCode, message);
+    this.name = "CodedError";
   }
 }
 

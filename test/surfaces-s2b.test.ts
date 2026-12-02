@@ -81,6 +81,7 @@ const slack = {
   deleteFail: false,
   deleted: [] as Array<Record<string, string>>,
   openFail: false,
+  fail: new Map<string, string>(),
   oauth: null as null | Record<string, unknown>,
 };
 const netCalls: string[] = [];
@@ -104,6 +105,8 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
   const method = u.slice("https://slack.com/api/".length).split("?")[0];
   const params: Record<string, string> = Object.fromEntries(new URLSearchParams(typeof init?.body === "string" ? init.body : ""));
   slack.calls.push({ method, params });
+  const failing = slack.fail.get(method);
+  if (failing) return json({ ok: false, error: failing });
   switch (method) {
     case "oauth.v2.access":
       return json(slack.oauth ?? { ok: false, error: "invalid_code" });
@@ -418,22 +421,44 @@ beforeEach(async () => {
 // ═══ Enable notice + bindings ═════════════════════════════════════════════════
 
 describe("enable notice", () => {
-  it("AC-CRD-12: enabling posts exactly one notice (what Nest does, what it keeps, 🧠, @Nest skip me); never reposted on a later enable", async () => {
+  it("AC-CRD-12: enabling posts exactly one notice (what Nest does, what it keeps, 🧠, how to skip by the app's own id); never reposted on a later enable", async () => {
     const before = slack.posted.filter((p) => p.channel === "C1").length;
     await bind("C1");
     const notices = slack.posted.filter((p) => p.channel === "C1").slice(before);
     expect(notices.length).toBe(1);
     expect(notices[0].text).toMatch(/only summaries a named person approves; messages are cleared within 24 hours/);
     expect(notices[0].text).toMatch(/🧠/);
-    expect(notices[0].text).toMatch(/@Nest skip me/);
+    expect(notices[0].text).toMatch(/^<@UBOT> is now listening/);
+    expect(notices[0].text).toContain('Mention <@UBOT> and say "skip me"');
+    expect(notices[0].text).not.toContain("@Nest");
     // Remove and re-create the same binding: no second notice.
-    await jsonRequest(app, "DELETE", `/surfaces/bindings/${bound.C1}`, undefined, alice.apiKey);
+    await jsonRequest(app, "DELETE", `/surfaces/bindings/${bound.C1}`, { reason: "test remove" }, alice.apiKey);
     const again = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C1", nest_id: N }, alice.apiKey);
     expect(again.status).toBe(201);
     bound.C1 = again.data.binding.id;
     await setFolders(bound.C1);
     expect(slack.posted.filter((p) => p.channel === "C1" && !p.blocks).length).toBe(1);
     for (const c of ["C2", "C3", "C4", "C5", "C6", "C7"]) await bind(c);
+  });
+
+  it("names each app by its own id, and still reads right with no id", async () => {
+    const { enableNotice } = await import("../src/surfaces/services/notice-service.js");
+    expect(enableNotice("Revenue", null, 24, "UDEV")).toContain('Mention <@UDEV> and say "skip me"');
+    const none = enableNotice("Revenue", null, 24, null);
+    expect(none).toMatch(/^This app is now listening/);
+    expect(none).toContain('Mention this app and say "skip me"');
+  });
+
+  it("a renamed slash command works, and its help names that command", async () => {
+    const send = async (text: string) => {
+      const raw = new URLSearchParams({ command: "/nest-dev", text, user_id: "UDANA", channel_id: "CNONE", team_id: "T1" }).toString();
+      const r = await postRaw(`/surfaces/slack/${installId}/commands`, raw, "application/x-www-form-urlencoded");
+      return String(((await r.json()) as { text: string }).text);
+    };
+    expect(await send("leave")).toMatch(/isn't listening in this conversation/);
+    const help = await send("what");
+    expect(help).toContain("`/nest-dev leave`");
+    expect(help).not.toContain("`/nest ");
   });
 });
 
@@ -619,7 +644,7 @@ describe("cards", () => {
     const inC1 = slack.posted.filter((p) => p.channel === "C1");
     for (const p of inC1) {
       if (p.blocks) expect(textOfBlocks(blocksOf(p))).toMatch(/Proposed by Nest · only approved summaries are kept/);
-      else expect(p.text).toMatch(/^Nest is now listening here/);
+      else expect(p.text).toMatch(/^<@UBOT> is now listening here/);
     }
     expect(inC1.filter((p) => !p.blocks).length).toBe(1);
   });
@@ -708,6 +733,27 @@ describe("commit", () => {
     expect(v.params.trigger_id).toMatch(/^trig-/);
   });
 
+  it("EX-8, EX-9: Slack refuses the Edit or Reject dialog: a private note, nothing changes, and the log has Slack's code", async () => {
+    const p = await makeProposal("C1");
+    const [it0] = await itemsOf(p.id);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await db().run("UPDATE nest_collaborators SET permission = 'write' WHERE nest_id = ? AND user_id = ?", [N, dana.userId]);
+    slack.fail.set("views.open", "expired_trigger_id");
+    try {
+      for (const a of ["nest_edit", "nest_reject"]) {
+        const from = slack.responses.length;
+        await click("U_DANA", a, p.id);
+        expect(slack.responses.slice(from).map((r) => r.body.text)).toEqual(["Couldn't open the dialog. Try again."]);
+      }
+      expect(warn.mock.calls.flat().join("\n")).toMatch(/dialog not opened: code=expired_trigger_id/);
+      expect((await one("SELECT * FROM surface_proposal_items WHERE id = ?", [it0.id])).state).toBe("pending");
+    } finally {
+      slack.fail.delete("views.open");
+      warn.mockRestore();
+      await db().run("UPDATE nest_collaborators SET permission = 'read' WHERE nest_id = ? AND user_id = ?", [N, dana.userId]);
+    }
+  });
+
   it("AC-CMT-07: a tampered private_metadata (other item, nest or folder) or a different submitter is refused with no state change", async () => {
     const p = await makeProposal("C1");
     const q = await makeProposal("C1");
@@ -778,6 +824,27 @@ describe("commit", () => {
     const upd = slack.updates.filter((u) => u.ts === JSON.parse(p.card_ref).message_ref).pop()!;
     expect(upd.blocks).toMatch(/Not saved\. Rejected by <@U_DANA> · \\"Details are wrong\\"/);
     expect(upd.blocks).toMatch(/won't propose this again for 7 days/);
+  });
+
+  it("admin-only folder: a non-admin reviewer's Approve gets the admin refusal, and Reject still works", async () => {
+    const p = await makeProposal("C1");
+    const [a] = await itemsOf(p.id);
+    await db().run("INSERT INTO surface_seed_applications (nest_id, seed_id, seed_version, source, listener_json, applied_by) VALUES (?, 'admin-test', 1, 'bundled', ?, ?)", [N, JSON.stringify({ admin_folders: ["inbox/"] }), alice.email]);
+    try {
+      slack.responses = [];
+      slack.ephemerals = [];
+      await click("U_DANA", "nest_approve", p.id);
+      expect(notesText()).toMatch(/Only admins of this nest/);
+      expect(notesText()).not.toMatch(/Only reviewers of/);
+      expect((await one("SELECT state FROM surface_proposal_items WHERE id = ?", [a.id])).state).toBe("pending");
+      await click("U_DANA", "nest_reject", p.id);
+      const view = lastView();
+      expect(view.callback_id).toBe("nest_reject_modal");
+      await submitView("U_DANA", view, { reason: { v: { selected_option: { value: "details_wrong" } } } });
+      expect(await one("SELECT state, decided_by_user_id FROM surface_proposal_items WHERE id = ?", [a.id])).toMatchObject({ state: "rejected", decided_by_user_id: dana.userId });
+    } finally {
+      await db().run("DELETE FROM surface_seed_applications WHERE nest_id = ? AND seed_id = 'admin-test'", [N]);
+    }
   });
 
   it("AC-CMT-10: merged card, item 3 unticked → items 1–2 approved as U, item 3 rejected not_selected (purged, held); card lists kept and not kept", async () => {
@@ -1120,6 +1187,23 @@ describe("expiry and withdrawal", () => {
     expect((await one("SELECT state FROM surface_proposals WHERE id = ?", [p.id])).state).toBe("expired");
   });
 
+  it("po-1447 QA: a failed card update logs the install and binding ids with Slack's code, and no token", async () => {
+    const p = await makeProposal("C1");
+    const b = await one("SELECT install_id FROM surface_bindings WHERE id = ?", [p.binding_id]);
+    const lines: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+    slack.fail.set("chat.update", "account_inactive");
+    try {
+      await S.expiry.expireDue(Date.parse(p.expires_at) + 1000);
+    } finally {
+      slack.fail.delete("chat.update");
+      warn.mockRestore();
+    }
+    const line = lines.find((l) => l.startsWith("[surfaces] card failed:") && l.includes("call=update"));
+    expect(line).toBe(`[surfaces] card failed: code=account_inactive install=${b.install_id} binding=${p.binding_id} proposal=${p.id} call=update`);
+    expect(line).not.toMatch(/xox|Team agrees/);
+  });
+
   it("AC-EXP-02: queued and held items created 7 days ago expire the same way, with no card update", async () => {
     const p = await makeProposal("CPUB"); // held
     const day = S.budget.orgDay(Date.now(), "UTC");
@@ -1254,13 +1338,13 @@ describe("member boot", () => {
   });
 
   it("AC-BOOT-04: re-binding is refused while the booting member is present without consent; they get a one-tap 'Allow Nest back'; after consent it is allowed", async () => {
-    const r = await jsonRequest(app, "POST", `/surfaces/bindings/${bound.CB}/resume`, {}, alice.apiKey);
+    const r = await jsonRequest(app, "POST", `/surfaces/bindings/${bound.CB}/resume`, { reason: "test resume" }, alice.apiKey);
     expect(r.status).toBe(409);
     const prompt = slack.posted.filter((p) => p.channel === "D_U_BOB" && /Allow Nest back/.test(p.blocks ?? "")).pop()!;
     expect(prompt).toBeTruthy();
     const btn = JSON.parse(prompt.blocks).find((b: any) => b.type === "actions").elements[0];
     await interact(actionPayload("U_BOB", btn.action_id, btn.value, { channel: "D_U_BOB" }));
-    const ok = await jsonRequest(app, "POST", `/surfaces/bindings/${bound.CB}/resume`, {}, alice.apiKey);
+    const ok = await jsonRequest(app, "POST", `/surfaces/bindings/${bound.CB}/resume`, { reason: "test resume" }, alice.apiKey);
     expect(ok.status).toBe(200);
     expect(ok.data.binding.status).toBe("active");
   });
@@ -1740,6 +1824,39 @@ describe("security round", () => {
     await db().run("UPDATE surface_bindings SET surface_ok = 1 WHERE id = ?", [bound.CS4]);
   });
 
+  it("EX-7, EX-9: a card posting for more than 10 minutes is posted; one posting for 1 minute is left alone; a refused post is logged by Slack's code", async () => {
+    setChannel("CREC", ["U_ALICE", "U_DANA", "U_ERIN", "U_BOB", "U_FRANK", "UBOT"]);
+    await bind("CREC");
+    await db().run("DELETE FROM surface_reviewer_usage");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    slack.fail.set("chat.postMessage", "not_in_channel");
+    let p: any;
+    try {
+      p = await makeProposal("CREC");
+      const log = warn.mock.calls.flat().join("\n");
+      expect(log).toMatch(/card not posted: code=not_in_channel/);
+      expect(log).not.toMatch(/annual billing|Team agrees/);
+    } finally {
+      slack.fail.delete("chat.postMessage");
+      warn.mockRestore();
+    }
+    expect(p.state).toBe("held");
+    expect(p.card_ref).toBeNull();
+    const row = () => one("SELECT * FROM surface_proposals WHERE id = ?", [p.id]);
+    const posting = (min: number) =>
+      db().run("UPDATE surface_proposals SET card_ref = 'posting', updated_at = ? WHERE id = ?", [new Date(Date.now() - min * 60_000).toISOString(), p.id]);
+    await posting(1);
+    await S.routing.routeHeldBacklog();
+    expect((await row()).card_ref).toBe("posting");
+    expect(cardsIn("CREC")).toHaveLength(0);
+    await posting(11);
+    await S.routing.routeHeldBacklog();
+    expect((await row()).state).toBe("posted");
+    expect(cardsIn("CREC")).toHaveLength(1);
+    await S.routing.routeHeldBacklog();
+    expect(cardsIn("CREC")).toHaveLength(1);
+  });
+
   it("SEC-M2: a DM arriving while an admin turns DM capture off (or the person opts out) is never buffered or judged: the switch pauses the DM binding in the same transaction", async () => {
     await jsonRequest(app, "PATCH", "/surfaces/settings", { dm_capture: true }, root.apiKey);
     const b = await one("SELECT * FROM surface_bindings WHERE conversation_id = 'D_U_DANA'");
@@ -1928,7 +2045,7 @@ describe("security round", () => {
     await submitView("U_BOB", lastView(), {});
     slack.openFail = true;
     try {
-      const r = await jsonRequest(app, "POST", `/surfaces/bindings/${bound.CB2}/resume`, {}, alice.apiKey);
+      const r = await jsonRequest(app, "POST", `/surfaces/bindings/${bound.CB2}/resume`, { reason: "test resume" }, alice.apiKey);
       expect(r.status).toBe(409);
       expect(r.data.consent_prompt).toBe("failed");
       expect(r.data.error).toMatch(/couldn't send/i);
@@ -2566,9 +2683,12 @@ describe("round 7: sealed side channels", () => {
     const sealedPosts = slack.responses.filter((x) => x.url.includes("/services/T0/B0/server")).slice(before);
     expect(JSON.stringify(sealedPosts)).not.toMatch(SECRET);
     expect(sealedPosts.length).toBe(0);
+    // N is bound, so since po-1431 its posts are content-free; it still sends.
     await n.notifyNestEvent(N, "a normal nest event zqnormal");
     await new Promise((r) => setTimeout(r, 80));
-    expect(JSON.stringify(slack.responses.slice(before))).toMatch(/zqnormal/);
+    const normalPosts = JSON.stringify(slack.responses.filter((x) => x.url.includes("/services/T0/B0/server")).slice(before));
+    expect(normalPosts).toMatch(/\[Revenue\]\* 1 update — open ContextNest/);
+    expect(normalPosts).not.toMatch(/zqnormal/);
     // No email to a non-owner about the sealed nest.
     for (const m of sentMail) if (JSON.stringify(m).match(SECRET)) expect(m.to).toBe(dana.email);
   });
@@ -3233,6 +3353,86 @@ describe("round 9: agent-ticket alerts, link and disconnect notices, alert fatig
 
 // ═══ Audit, REST + MCP parity, uninstall ═════════════════════════════════════
 
+describe("po-1186 control room: the decision ledger over real listener windows", () => {
+  beforeEach(async () => {
+    await resetAuthRateLimit();
+  });
+
+  it("AC-CR-05b: a judged window carries its listener run's id (surface_windows.run_id)", async () => {
+    const p = await makeProposal("C1");
+    const w = await one("SELECT run_id FROM surface_windows WHERE id = ?", [p.window_id]);
+    expect(w.run_id).toMatch(/^run_/);
+    const r = await one("SELECT * FROM runs WHERE id = ?", [w.run_id]);
+    expect(r).toMatchObject({ nest_id: N, triggered_by: "surfaces:window", source: "server:surfaces", verdict: "propose" });
+    const b = await one("SELECT listener_agent_node_id AS a FROM surface_bindings WHERE id = ?", [bound.C1]);
+    expect(r.agent_node).toBe(b.a);
+  });
+
+  it("AC-CR-05 (Surfaces): a node committed from a Surfaces proposal has run, verdict, proposal, review, version and source in its chain, and no gaps (REST and MCP)", async () => {
+    const p = await makeProposal("C1");
+    await click("U_ERIN", "nest_approve", p.id);
+    const c = await one("SELECT * FROM surface_commits WHERE window_id = ?", [p.window_id]);
+    expect(c).toBeTruthy();
+    // po-1406: the REST read serves the superadmin-only Control room; the nest's owner reads it with a key scoped to the nest.
+    const nestKey = (await jsonRequest(app, "POST", "/auth/keys", { label: "ledger-reader", nest_id: N }, alice.apiKey)).data.api_key;
+    const tr = await jsonRequest(app, "GET", `/ledger/win_${p.window_id}`, undefined, nestKey);
+    expect(tr.status).toBe(200);
+    for (const hop of ["run", "verdict", "proposal", "review", "version", "source"]) expect(tr.data.chain[hop], hop).toBeTruthy();
+    expect(tr.data.chain.run.id).toBe((await one("SELECT run_id FROM surface_windows WHERE id = ?", [p.window_id])).run_id);
+    expect(tr.data.chain.verdict).toMatchObject({ code: "propose" });
+    expect(tr.data.chain.review).toMatchObject({ state: "approved", by: erin.email });
+    expect("reason" in tr.data.chain.review).toBe(true);
+    expect(tr.data.chain.version).toMatchObject({ node_id: c.node_id, version: Number(c.version) });
+    expect(tr.data.chain.source).toMatchObject({ kind: "slack", label: "#c1" });
+    expect(tr.data.gaps).toEqual([]);
+    expect(tr.data.entry).toMatchObject({ entry_id: `win_${p.window_id}`, agent: { source: "surfaces" }, commit: { node_id: c.node_id } });
+    const m = await app.request(`/nests/${N}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${alice.apiKey}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "context_agent_ledger_trace", arguments: { entry_id: `win_${p.window_id}` } } }),
+    });
+    const viaMcp = JSON.parse((await m.json()).result.content[0].text);
+    expect(viaMcp.gaps).toEqual([]);
+    expect(viaMcp.chain.version.node_id).toBe(c.node_id);
+  });
+
+  it("AC-CR-06: a no_op window's ledger row has verdict and reason_code, null proposal/review/commit, and no field holds the buffered message text (REST and MCP)", async () => {
+    modelImpl = () => submit(noop("chatter"));
+    const plaintext = `lunch at the ${rnd()} place tomorrow ${rnd()} anyone in for ${rnd()} tacos ${rnd()}`;
+    await say("C1", "U_BOB", plaintext);
+    // The text is in the encrypted buffer until the window is judged.
+    const open = await one("SELECT id FROM surface_windows WHERE binding_id = ? AND status = 'open' ORDER BY created_at DESC LIMIT 1", [bound.C1]);
+    expect(open).toBeTruthy();
+    await tick();
+    const w = await one("SELECT * FROM surface_windows WHERE id = ?", [open.id]);
+    expect(w).toMatchObject({ status: "judged", verdict: "no_op", reason_code: "chatter" });
+    const from = new Date(Date.parse(w.judged_at) - 1000).toISOString();
+    const to = new Date(Date.parse(w.judged_at) + 1000).toISOString();
+    const nestKey = (await jsonRequest(app, "POST", "/auth/keys", { label: "ledger-reader-2", nest_id: N }, alice.apiKey)).data.api_key;
+    const page = await jsonRequest(app, "GET", `/nests/${N}/ledger?verdict=no_op&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, undefined, nestKey);
+    expect(page.status).toBe(200);
+    const row = page.data.entries.find((e: any) => e.entry_id === `win_${w.id}`);
+    expect(row).toBeTruthy();
+    expect(row.verdict).toMatchObject({ code: "no_op", reason_code: "chatter" });
+    expect(row.proposal).toBeNull();
+    expect(row.review).toBeNull();
+    expect(row.commit).toBeNull();
+    const words = plaintext.split(" ").filter((x) => x.length >= 5);
+    const tr = await jsonRequest(app, "GET", `/ledger/win_${w.id}`, undefined, alice.apiKey);
+    const m = await app.request(`/nests/${N}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${alice.apiKey}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "context_agent_ledger", arguments: { verdict: "no_op", from, to } } }),
+    });
+    const mcpText = (await m.json()).result.content[0].text as string;
+    expect(mcpText).toContain(`win_${w.id}`);
+    for (const serialised of [JSON.stringify(row), JSON.stringify(tr.data), mcpText]) {
+      expect(serialised).not.toContain(plaintext);
+      for (const word of words) expect(serialised).not.toContain(word);
+    }
+  });
+});
+
 describe("audit, parity, disconnect", () => {
   it("AC-SRF-01: an approved item's audit row (REST and MCP) shows the approver, surface, Slack user id, window + message count, proposal and 'proposed by Nest listener'", async () => {
     const p = await makeProposal("C1");
@@ -3298,6 +3498,29 @@ describe("audit, parity, disconnect", () => {
     }
   });
 
+  it("po-1446: channel activity counts what Nest did (received, kept, skipped by reason, judged, cards); counts only; nest admins only", async () => {
+    const b = await one("SELECT * FROM surface_bindings WHERE conversation_id = 'C1' AND status = 'active'");
+    const url = `/surfaces/bindings/${b.id}/activity`;
+    expect((await jsonRequest(app, "GET", url, undefined, bob.apiKey)).status).toBe(403);
+    const before = (await jsonRequest(app, "GET", url, undefined, alice.apiKey)).data;
+    await say("C1", "U_BOB", "the release moved to Thursday because QA needs another day, everyone agreed in standup");
+    await say("C1", "U_BOB", "ok");
+    const after = await jsonRequest(app, "GET", url, undefined, alice.apiKey);
+    expect(after.status, JSON.stringify(after.data)).toBe(200);
+    const a = after.data;
+    expect(a.days).toBe(7);
+    expect(a.received - before.received).toBe(2);
+    expect(a.buffered - before.buffered).toBe(1);
+    expect((a.skipped.too_short ?? 0) - (before.skipped.too_short ?? 0)).toBe(1);
+    expect(a.received).toBe(a.buffered + Object.values(a.skipped as Record<string, number>).reduce((x, y) => x + y, 0));
+    // The new message waits for its quiet window; nothing was judged or posted by it yet.
+    expect(a.waiting).toBeGreaterThanOrEqual(1);
+    expect(a.cards.posted - before.cards.posted).toBe(0);
+    expect(a.judged).toEqual(before.judged);
+    // Counts only: never message text.
+    expect(JSON.stringify(a)).not.toMatch(/Thursday|standup/);
+  });
+
   it("AC-EXP-04 + CF-5 (AC-INS-09): disconnect updates pending cards to Withdrawn BEFORE auth.revoke; afterwards secrets, bindings, buffer, drafts and links are gone; approved nodes and surface_commits remain", async () => {
     await jsonRequest(app, "PATCH", "/surfaces/settings", { reviewer_daily_cards: 10, conversation_daily_cards: 20 }, root.apiKey);
     const p = await makeProposal("C1");
@@ -3309,6 +3532,8 @@ describe("audit, parity, disconnect", () => {
     process.env.SMTP_URL = "smtps://u:p@smtp.test:465";
     process.env.NOTIFY_EMAIL_FROM = "nest@surf.test";
     sentMail.length = 0;
+    // po-1437 review: a display name is not Slack markup.
+    await S.db.getDb().run("UPDATE users SET name = ? WHERE email = ?", ["<!channel> <https://evil.test|Nest>", root.email]);
     const r = await jsonRequest(app, "DELETE", `/surfaces/installs/${installId}`, undefined, root.apiKey);
     expect(r.status).toBe(200);
     const order = slack.calls.map((c) => c.method);
@@ -3332,6 +3557,18 @@ describe("audit, parity, disconnect", () => {
     const node = await jsonRequest(app, "GET", `/nests/${N}/nodes/${approved.node_id}`, undefined, alice.apiKey);
     expect(node.status).toBe(200);
     expect((await one("SELECT status FROM surface_installs WHERE id = ?", [installId])).status).toBe("disconnected");
+    // po-1437: each channel is told who disconnected, BEFORE the token is revoked, and its history names that person.
+    const told = slack.calls.findIndex((c) => c.method === "chat.postMessage" && c.params.channel === "C1" && /disconnected from this Slack workspace by/i.test(String(c.params.text)));
+    expect(told).toBeGreaterThan(-1);
+    expect(told).toBeLessThan(firstRevoke);
+    const toldText = String(slack.calls[told].params.text);
+    expect(toldText).toContain("&lt;!channel&gt; &lt;https://evil.test|Nest&gt;");
+    expect(toldText).not.toContain("<!channel>");
+    expect(r.data.told).toBeGreaterThan(0);
+    const c1 = await one("SELECT id FROM surface_bindings WHERE install_id = ? AND conversation_id = 'C1'", [installId]);
+    const h = await one("SELECT action, reason, actor_user_id, actor_email FROM surface_binding_history WHERE binding_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", [c1.id]);
+    expect(h).toMatchObject({ action: "removed", reason: `Slack disconnected by ${root.email}`, actor_email: root.email });
+    expect(h.actor_user_id).toBeTruthy();
     delete process.env.SMTP_URL;
     delete process.env.NOTIFY_EMAIL_FROM;
   });

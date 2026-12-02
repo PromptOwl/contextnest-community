@@ -13,6 +13,8 @@ export interface NestPageContext {
   isArchived?: boolean;
   /** Open a document of this nest. */
   openDocument: (nodeId: string) => void;
+  /** Open a document with one of its comment threads focused (a mention). */
+  openDocumentThread?: (nodeId: string, threadId: string) => void;
   /** Back to the nest page, optionally pre-scoped to tags. */
   openNest: (opts?: { tags?: string[] }) => void;
   /** Leave the nest entirely (the pages' back arrow). */
@@ -21,6 +23,15 @@ export interface NestPageContext {
   openFolder: (folder: string) => void;
   /** Structure: the folder whose rule to open (?folder=). */
   folder?: string;
+  /** Channels: the selected channel and the open thread (?channel=&thread=). */
+  channel?: string;
+  thread?: string;
+  /** Channels: select a channel and/or open a thread; App writes the URL.
+   *  `replace` keeps it off the Back stack (choosing the landing channel). */
+  setChannelLocation?: (
+    loc: { channel: string | null; thread?: string | null },
+    opts?: { replace?: boolean },
+  ) => void;
 }
 
 const Ctx = createContext<NestPageContext | null>(null);

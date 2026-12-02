@@ -6,10 +6,14 @@
  * - governanceNodeRoutes: mounted at /nests/:nestId/nodes BEFORE nodeRoutes catch-all
  */
 
+import { personaNames } from "../metacognition/managed.js";
+import { isChannelId, isChannelNode } from "../channels/channel-node.js";
 import { Hono } from "hono";
 import { recordNodeAccess } from "./access-log.js";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isPublicReader } from "../shared/access.js";
+import { config } from "../config.js";
+import { ANON_USER_ID } from "../shared/constants.js";
 import {
   orgContributorRequesters,
   ownsWorkingDraft,
@@ -52,11 +56,23 @@ import { trackEvent } from "../telemetry/tracker.js";
 import { deleteNest, archiveNest } from "../nests/service.js";
 import {
   canReadNode,
+  callerCanReadNode,
+  filterAccessible,
   resolveCallerEmail,
   canRequestDeletion,
+  versionHistoryScope,
+  versionVisible,
+  liveVersionOf,
+  canReadVersionNumber,
+  type VersionHistoryScope,
 } from "./access-guard.js";
 import { handleAnnotationReply } from "../annotations/routes.js";
 import { notifyComment } from "./mention-notify.js";
+import { isArchivedForCaller } from "../nodes/service.js";
+import { readableDeletionRequests } from "./access-guard.js";
+
+const CHANNEL_USES_THREADS =
+  "A channel takes messages as threads: POST …/nodes/<channel id>/annotations (reply: …/annotations/<thread>/comments), or MCP context_comment.";
 
 // ═════════════════════════════════════════════════════════════════════════
 // Nest-level routes (mounted at /:nestId)
@@ -233,6 +249,7 @@ governanceRoutes.get("/review-queue", async (c) => {
   // "Org contributor (not a collaborator)": the requester reaches this nest
   // only through the org-contributions setting — the reviewer should know the
   // author isn't someone they added.
+  const agentNames = await personaNames(result.requests.map((r) => r.requestedBy));
   const contributors = await orgContributorRequesters(
     nestId,
     result.requests.map((r) => r.requestedBy),
@@ -241,6 +258,7 @@ governanceRoutes.get("/review-queue", async (c) => {
     ...r,
     canReview: verdicts.get(r.nodeId)?.allowed ?? false,
     requestedByOrgContributor: contributors.has(r.requestedBy.toLowerCase()),
+    ...(agentNames.has(r.requestedBy) ? { requestedByName: agentNames.get(r.requestedBy) } : {}),
   }));
 
   return c.json({ ...result, requests });
@@ -303,6 +321,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
       nestId,
       nodeIds,
       approvedBy: userEmail,
+      deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
       baseUrl,
       client,
@@ -314,6 +333,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
           nestId,
           nodeId,
           rejectedBy: userEmail,
+          deciderKeyId: c.get("apiKeyId") ?? null,
           note: body.note!,
           baseUrl,
         });
@@ -469,7 +489,15 @@ governanceRoutes.get("/deletion-requests", async (c) => {
   const raw = c.req.query("status");
   const status =
     raw === "declined" || raw === "all" ? raw : "pending";
-  const requests = await reviews.listDeletionRequests({ nestId, status });
+  // Only requests about what the caller can read: each one names its target
+  // and carries who asked and why (PO-1192).
+  const userId = c.get("userId");
+  const requests = await readableDeletionRequests(
+    nestId,
+    userId,
+    await resolveCallerEmail(userId),
+    await reviews.listDeletionRequests({ nestId, status }),
+  );
   return c.json({ requests, total: requests.length });
 });
 
@@ -644,11 +672,21 @@ governanceRoutes.post("/agent-activity/undo", async (c) => {
 // for the entries (the list is ~40 kB on a busy nest).
 governanceRoutes.get("/external-edits", async (c) => {
   const nestId = c.req.param("nestId")!;
-  const refresh = c.req.query("refresh") === "true";
+  // A rescan stages what it finds, which is a write, so it takes the tier
+  // POST …/external-edits/scan takes. Below that the list is served as it
+  // stands (PO-1192).
+  const permission = c.get("nestPermission");
+  const refresh =
+    c.req.query("refresh") === "true" &&
+    (permission === "owner" || permission === "admin" || permission === "write");
   if (refresh) {
     await externalEdits.scanNestForDrift(nestId, "user:refresh");
   }
-  const entries = await externalEdits.listNestExternalEdits(nestId);
+  const entries = await readableExternalEdits(
+    c,
+    nestId,
+    await externalEdits.listNestExternalEdits(nestId),
+  );
   if (c.req.query("count") === "1") return c.json({ total: entries.length });
   return c.json({ entries, total: entries.length });
 });
@@ -667,8 +705,22 @@ governanceRoutes.post("/external-edits/scan", async (c) => {
 governanceRoutes.get("/activity", async (c) => {
   const nestId = c.req.param("nestId")!;
   const limit = parseLimit(c.req.query("limit"));
-  const activity = await comments.getActivity({ nestId, limit });
-  return c.json({ activity });
+  const all = await comments.getActivity({ nestId, limit });
+  // Only what the caller can read: an entry names a node, who touched it and
+  // an excerpt, so a visibility-only reader gets approved documents' entries
+  // and never a channel's, and a share grantee only their shared ones.
+  const userId = c.get("userId");
+  const readable = new Set(
+    (
+      await filterAccessible(
+        nestId,
+        userId,
+        await resolveCallerEmail(userId),
+        [...new Set(all.map((e) => e.nodeId))].map((id) => ({ id })),
+      )
+    ).map((n) => n.id),
+  );
+  return c.json({ activity: all.filter((e) => readable.has(e.nodeId)) });
 });
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -712,6 +764,29 @@ governanceNodeRoutes.get("/:nodeId{.+}/stewards", async (c) => {
   });
 });
 
+/** The version-history scope for this request's caller and credential. */
+async function callerVersionScope(
+  c: { get(key: "keyCapability"): unknown },
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  storage: Parameters<typeof liveVersionOf>[0],
+): Promise<VersionHistoryScope> {
+  return versionHistoryScope(nestId, nodeId, userId, userEmail, {
+    readOnlyKey: c.get("keyCapability") === "read",
+    liveVersion: () => liveVersionOf(storage, nodeId),
+  });
+}
+
+/** A version row without who wrote it (and through which agent). */
+function withoutEditor<T extends { editedBy?: string; editedBySystem?: string; client?: unknown }>(
+  v: T,
+): Omit<T, "editedBy" | "editedBySystem" | "client"> {
+  const { editedBy: _e, editedBySystem: _s, client: _c, ...rest } = v;
+  return rest;
+}
+
 // GET /nests/:nestId/nodes/:nodeId/versions
 governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
   const nestId = c.req.param("nestId")!;
@@ -729,9 +804,7 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
       403,
     );
   }
-
-  const allVersions = await versions.getVersions(nestId, nodeId);
-  const approved = await versions.getApprovedVersion(nestId, nodeId);
+  if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
 
   // getVersions returns content:"" (bodies live on disk, not the table). Attach
   // each version's stored change log — the unified diff from the version before
@@ -739,14 +812,23 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
   // instead would replay the chain once per row and ship N full copies of the
   // document just to open the history panel; the single body a caller actually
   // previews or restores is fetched by GET .../versions/:version.
-  const { versions: versionManager } = await engineCache.get(nestId);
+  const { storage, versions: versionManager } = await engineCache.get(nestId);
+
+  // Passing the node gate is not the same as reading every version (PO-1465):
+  // a visibility-only reader sees the approved versions only (plus their own
+  // draft), and identities stay with members on a full credential.
+  const scope = await callerVersionScope(c, nestId, nodeId, userId, userEmail, storage);
+  const allVersions = (await versions.getVersions(nestId, nodeId)).filter((v) =>
+    versionVisible(scope, v),
+  );
+  const approved = await versions.getApprovedVersion(nestId, nodeId);
 
   // Who approved/rejected each version, and why. node_versions carries the
   // status but not the resolver's email or note, so the latest resolution per
   // version comes from review_requests — that is what the row's "approved by X"
   // hint and the reviewer's reason render from.
   const resolutions = (await getDb().all(
-    `SELECT version, status, resolved_by, resolution_note
+    `SELECT version, status, resolved_by, resolution_note, resolution_kind
        FROM review_requests
       WHERE nest_id = ? AND node_id = ?
         AND status IN ('approved', 'rejected')
@@ -758,10 +840,11 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
     status: string;
     resolved_by: string;
     resolution_note: string | null;
+    resolution_kind: string | null;
   }>;
   const byVersion = new Map<
     number,
-    { status: string; resolvedBy: string; resolutionNote?: string }
+    { status: string; resolvedBy: string; resolutionNote?: string; resolutionKind?: string }
   >();
   for (const r of resolutions) {
     if (!byVersion.has(r.version)) {
@@ -769,22 +852,29 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
         status: r.status,
         resolvedBy: r.resolved_by,
         resolutionNote: r.resolution_note?.trim() || undefined,
+        resolutionKind: r.status === "rejected" ? (r.resolution_kind === "reject" ? "reject" : "changes") : undefined,
       });
     }
   }
 
   const enriched = await Promise.all(
-    allVersions.map(async (v) => {
-      const r = byVersion.get(v.version);
+    allVersions.map(async (version) => {
+      const r = byVersion.get(version.version);
+      const v = scope.identities ? version : withoutEditor(version);
       const resolution = r
         ? {
-            resolvedBy: r.resolvedBy,
+            ...(scope.identities ? { resolvedBy: r.resolvedBy } : {}),
             resolutionStatus: r.status,
-            resolutionNote: r.resolutionNote,
+            // Reviewer notes are the team's discussion, not approved content.
+            ...(scope.approvedOnly ? {} : { resolutionNote: r.resolutionNote }),
+            resolutionKind: r.resolutionKind,
           }
         : {};
+      // A change log is the diff from the version before, which may be one
+      // this caller cannot see; they compare bodies they can fetch instead.
+      if (scope.approvedOnly) return { ...v, ...resolution };
       try {
-        const diff = await versionManager.getDiff(nodeId, v.version);
+        const diff = await versionManager.getDiff(nodeId, version.version);
         return { ...v, ...resolution, diff: diff ?? undefined };
       } catch {
         return { ...v, ...resolution };
@@ -799,10 +889,13 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
     // Verdicts on out-of-band edits. A rejection commits no content, so it has
     // no version row to hang off — it lives in the engine's chain-event log and
     // rides alongside the version list rather than inside it.
-    externalEditVerdicts: await externalEdits.listExternalEditVerdicts(
-      nestId,
-      nodeId,
-    ),
+    externalEditVerdicts: scope.approvedOnly
+      ? []
+      : (await externalEdits.listExternalEditVerdicts(nestId, nodeId)).map((v) => {
+          if (scope.identities) return v;
+          const { actor: _actor, ...rest } = v;
+          return rest;
+        }),
   });
 });
 
@@ -824,8 +917,15 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions/:version{[0-9]+}", async (c) => 
       403,
     );
   }
+  if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
 
   const { storage, versions: versionManager } = await engineCache.get(nestId);
+  // The node gate clears the document, not every version of it (PO-1465): a
+  // visibility-only reader gets only what the version list shows them. Any
+  // other version answers like one that does not exist.
+  if (!(await canReadVersionNumber(nestId, nodeId, userId, userEmail, version, storage))) {
+    return c.json({ error: "Version not found" }, 404);
+  }
   // A historical version's full body is a read of that version: record it in
   // the activity log like any other read (fire-and-forget).
   const recordVersionRead = () =>
@@ -870,7 +970,7 @@ governanceNodeRoutes.get("/:nodeId{.+}/reviews", async (c) => {
   const nodeId = c.req.param("nodeId")!;
   // Review notes can carry draft-derived text (e.g. a hidden Surfaces draft).
   const userId = c.get("userId");
-  if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
+  if (!(await callerCanReadNode(nestId, nodeId, userId))) {
     return c.json({ error: "Access denied — no steward assignment for this node" }, 403);
   }
 
@@ -885,6 +985,13 @@ governanceNodeRoutes.get("/:nodeId{.+}/comments", async (c) => {
   const nestId = c.req.param("nestId")!;
   const nodeId = c.req.param("nodeId")!;
   const status = c.req.query("status") as "open" | "resolved" | undefined;
+  // A node the caller can't read answers like one with no comments (which is
+  // also what a node that doesn't exist answers).
+  const userId = c.get("userId");
+  if (!(await callerCanReadNode(nestId, nodeId, userId))) {
+    return c.json({ comments: [] });
+  }
+  if (await isArchivedForCaller(nestId, nodeId, await resolveCallerEmail(userId))) throw new NotFoundError("Node not found");
   const list = await comments.listComments(nestId, nodeId, {
     status: status === "open" || status === "resolved" ? status : undefined,
   });
@@ -904,14 +1011,28 @@ governanceNodeRoutes.post("/:nodeId{.+}/comments", async (c) => {
   if (annotationReply) {
     return handleAnnotationReply(c, annotationReply[1], annotationReply[2]);
   }
+  const author = await getUserEmail(c);
+  // A channel's messages are its threads, under the channel's own access
+  // rule; this older flat store takes nothing for a channel, from anyone
+  // (PO-1190). Someone who can't read under nodes/channels/ gets one answer
+  // whether or not a channel is there, so this is no way to list them.
+  if (isChannelId(nodeId)) {
+    if (!(await canReadNode(nestId, nodeId, c.get("userId"), author))) return c.json({ error: "Not found" }, 404);
+    if (await isChannelNode(nestId, nodeId)) return c.json({ error: CHANNEL_USES_THREADS }, 409);
+  }
   const body = await c.req.json<{
     body?: string;
     version?: number;
     anchor?: { start?: number; end?: number; text?: string };
     parentId?: string;
   }>();
-  const author = await getUserEmail(c);
   let comment;
+  // A comment lands only on a node its author can read: the same rule as
+  // reading the node's comments (PO-1192).
+  const userId = c.get("userId");
+  if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
+    return c.json({ error: "Not found" }, 404);
+  }
   try {
     comment = await comments.createComment({
       nestId,
@@ -951,7 +1072,16 @@ governanceNodeRoutes.post(
     const nestId = c.req.param("nestId")!;
     const nodeId = c.req.param("nodeId")!;
     const commentId = c.req.param("commentId")!;
+    // A node the caller can't read answers like a comment that isn't there.
+    const userId = c.get("userId");
+    if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
+      return c.json({ error: "Comment not found" }, 404);
+    }
     const resolvedBy = await getUserEmail(c);
+    if (isChannelId(nodeId)) {
+      if (!(await canReadNode(nestId, nodeId, c.get("userId"), resolvedBy))) return c.json({ error: "Not found" }, 404);
+      if (await isChannelNode(nestId, nodeId)) return c.json({ error: CHANNEL_USES_THREADS }, 409);
+    }
     try {
       const comment = await comments.resolveComment({
         nestId,
@@ -978,6 +1108,10 @@ governanceNodeRoutes.get("/:nodeId{.+}/activity", async (c) => {
   const nestId = c.req.param("nestId")!;
   const nodeId = c.req.param("nodeId")!;
   const limit = parseLimit(c.req.query("limit"));
+  const userId = c.get("userId");
+  if (!(await callerCanReadNode(nestId, nodeId, userId))) {
+    return c.json({ activity: [] });
+  }
   const activity = await comments.getActivity({ nestId, nodeId, limit });
   return c.json({ activity });
 });
@@ -1016,6 +1150,11 @@ governanceNodeRoutes.get("/:nodeId{.+}/task-log", async (c) => {
   const nestId = c.req.param("nestId")!;
   const nodeId = c.req.param("nodeId")!;
   const limit = parseLimit(c.req.query("limit"));
+  // A slice of the node's activity, so the same rule as …/activity above.
+  const userId = c.get("userId");
+  if (!(await callerCanReadNode(nestId, nodeId, userId))) {
+    return c.json({ entries: [] });
+  }
   return c.json({ entries: await listTaskActivity({ nestId, nodeId, limit }) });
 });
 
@@ -1131,6 +1270,34 @@ governanceNodeRoutes.post("/:nodeId{.+}/request-deletion", async (c) => {
   return c.json({ request }, 201);
 });
 
+/**
+ * Who may decide an external edit (PO-1193). The nest middleware admits these
+ * two routes at read tier, like every review action, so the handler is the
+ * gate. A document the caller can't open answers like one that isn't there;
+ * one they can open but may not decide is refused with the reason the
+ * version-review routes give (externalEdits.canDecideExternalEdit).
+ */
+async function externalEditDecisionRefusal(
+  c: any,
+  nestId: string,
+  nodeId: string,
+  actor: string,
+  decision: "approve" | "reject",
+) {
+  const notFound = () => c.json({ error: `Node not found: ${nodeId}` }, 404);
+  if (!(await canReadNode(nestId, nodeId, c.get("userId"), actor))) return notFound();
+  // An id that names no document gets the same answer BEFORE the caller's
+  // rights are judged, so "hidden from you" and "not there" can't be told apart.
+  try {
+    const { storage } = await engineCache.get(nestId);
+    await storage.readDocument(assertSafeNodeId(nodeId));
+  } catch {
+    return notFound();
+  }
+  const verdict = await externalEdits.canDecideExternalEdit(nestId, nodeId, actor, decision);
+  return verdict.allowed ? null : c.json({ error: verdict.reason }, 403);
+}
+
 // External-edit approve/reject MUST be registered before the generic
 // /:nodeId{.+}/approve and /reject review routes below: the greedy `{.+}`
 // nodeId otherwise swallows `.../external-edits/:suggestionId` and matches the
@@ -1148,6 +1315,8 @@ governanceNodeRoutes.post(
       .json<{ comment?: string }>()
       .catch(() => ({}) as { comment?: string });
     const actor = await getUserEmail(c);
+    const refused = await externalEditDecisionRefusal(c, nestId, nodeId, actor, "approve");
+    if (refused) return refused;
     // A seed's admin-only folders: nest admins only (S7-R3 R2-L3).
     const adminOnly = await adminFolderRefusal(nestId, nodeId, actor);
     if (adminOnly) return c.json({ error: adminOnly }, 403);
@@ -1189,10 +1358,12 @@ governanceNodeRoutes.post(
     const body = await c.req
       .json<{ reason?: string }>()
       .catch(() => ({}) as { reason?: string });
+    const actor = await getUserEmail(c);
+    const refused = await externalEditDecisionRefusal(c, nestId, nodeId, actor, "reject");
+    if (refused) return refused;
     if (!body.reason) {
       throw new ValidationError("Rejection reason is required");
     }
-    const actor = await getUserEmail(c);
     try {
       const result = await externalEdits.rejectExternalEdit({
         nestId,
@@ -1232,6 +1403,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve", async (c) => {
       nestId,
       nodeId,
       approvedBy: userEmail,
+      deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
       override: body.override && isAdmin,
       baseUrl: requestBaseUrl(c.req.url),
@@ -1341,6 +1513,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     nestId,
     nodeId,
     approvedBy: userEmail,
+    deciderKeyId: c.get("apiKeyId") ?? null,
     note: body.note || "Approved with reviewer edits",
     baseUrl: requestBaseUrl(c.req.url),
     client,
@@ -1353,10 +1526,13 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
 governanceNodeRoutes.post("/:nodeId{.+}/reject", async (c) => {
   const nestId = c.req.param("nestId")!;
   const nodeId = c.req.param("nodeId")!;
-  const body = await c.req.json<{ note?: string; client?: unknown }>();
+  const body = await c.req.json<{ note?: string; kind?: string; client?: unknown }>();
 
   if (!body.note) {
     throw new ValidationError("Rejection note is required");
+  }
+  if (body.kind !== undefined && body.kind !== "changes" && body.kind !== "reject") {
+    throw new ValidationError('kind must be "changes" or "reject"');
   }
 
   const userEmail = await getUserEmail(c);
@@ -1372,7 +1548,9 @@ governanceNodeRoutes.post("/:nodeId{.+}/reject", async (c) => {
       nestId,
       nodeId,
       rejectedBy: userEmail,
+      deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
+      kind: body.kind as "changes" | "reject" | undefined,
       baseUrl: requestBaseUrl(c.req.url),
     });
     return c.json({ review: request });
@@ -1449,6 +1627,11 @@ governanceNodeRoutes.get("/:nodeId{.+}/can-edit", async (c) => {
 governanceNodeRoutes.get("/:nodeId{.+}/external-edits", async (c) => {
   const nestId = c.req.param("nestId")!;
   const nodeId = c.req.param("nodeId")!;
+  // Answers like a node with no pending edit (which is also what a node that
+  // doesn't exist answers).
+  if (!(await readsExternalEdits(c, nestId, nodeId))) {
+    return c.json({ pending: null });
+  }
   const pending = await externalEdits.getPendingChange(nestId, nodeId);
   return c.json({ pending });
 });
@@ -1460,11 +1643,10 @@ governanceNodeRoutes.get(
     const nestId = c.req.param("nestId")!;
     const nodeId = c.req.param("nodeId")!;
     const suggestionId = c.req.param("suggestionId")!;
-    const detail = await externalEdits.getExternalEditDetail(
-      nestId,
-      nodeId,
-      suggestionId,
-    );
+    // The patch is the edit's text: same answer as an unknown suggestion.
+    const detail = (await readsExternalEdits(c, nestId, nodeId))
+      ? await externalEdits.getExternalEditDetail(nestId, nodeId, suggestionId)
+      : null;
     if (!detail) {
       return c.json({ error: "Suggestion not found" }, 404);
     }
@@ -1491,6 +1673,51 @@ governanceNodeRoutes.post("/:nodeId{.+}/cancel-review", async (c) => {
 });
 
 // ─── Helpers ────────────────────────────────────────────────────────────
+
+/**
+ * Open mode (sign-in off) with no credential: the one local user, who has
+ * owner-level access to every nest (the nest gate) — including one an account
+ * from before sign-in was turned off created — and decides external edits
+ * there (canDecideExternalEdit), so it must read the edit it decides
+ * (AC-EED-05). Only the anonymous local identity: an API key or session sent
+ * to an open-mode server authenticates as itself (flexAuthMiddleware) and
+ * keeps every access check.
+ */
+function isOpenModeLocalUser(userId: string | undefined): boolean {
+  return config.AUTH_MODE === "open" && userId === ANON_USER_ID;
+}
+
+/**
+ * May this caller see a document's pending external edits? Such an edit is
+ * text nobody approved, so it follows the document's working copy: never for
+ * someone who reaches the nest only through its visibility (they read approved
+ * versions), otherwise the document's own read rule (PO-1192).
+ */
+async function readsExternalEdits(c: any, nestId: string, nodeId: string): Promise<boolean> {
+  const userId = c.get("userId");
+  if (isOpenModeLocalUser(userId)) return true;
+  if (await isPublicReader(nestId, userId)) return false;
+  return canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId));
+}
+
+/** The nest-wide list under the same rule, resolved once for the whole list. */
+async function readableExternalEdits(
+  c: any,
+  nestId: string,
+  entries: externalEdits.ExternalEditEntry[],
+): Promise<externalEdits.ExternalEditEntry[]> {
+  if (entries.length === 0) return entries;
+  const userId = c.get("userId");
+  if (isOpenModeLocalUser(userId)) return entries;
+  if (await isPublicReader(nestId, userId)) return [];
+  const readable = await filterAccessible(
+    nestId,
+    userId,
+    await resolveCallerEmail(userId),
+    entries.map((entry) => ({ id: entry.document_id, entry })),
+  );
+  return readable.map((r) => r.entry);
+}
 
 async function getUserEmail(c: any): Promise<string> {
   const userId = c.get("userId");

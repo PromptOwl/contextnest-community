@@ -3,6 +3,7 @@
  * visibility control fetch for themselves (CollaboratorManager,
  * NestVisibilityControl); this is the tab's chrome around them.
  */
+import { useState } from "react";
 import { toast } from "sonner";
 import { CollaboratorManager } from "../CollaboratorManager";
 import { NestVisibilityControl } from "../NestVisibilityControl";
@@ -34,6 +35,9 @@ export function CollaboratorsTab({
   onOpenSettings,
   onChanged,
 }: Props) {
+  // Bumped by the visibility picker's "Share with a team…" to open the
+  // add control on Team.
+  const [teamRequest, setTeamRequest] = useState(0);
   return (
     <Card>
       <CardHeader className="pb-3">
@@ -51,8 +55,8 @@ export function CollaboratorsTab({
             does not make anyone a steward.
             {stewardshipEnabled ? (
               canManageGovernance
-                ? " Use the Reviewer switch to let someone approve documents across the nest; narrower stewards (a tag or one document) are on the Stewards tab."
-                : " Stewards are assigned on the Stewards tab."
+                ? " Use the Reviewer switch to let someone approve documents across the nest; narrower stewards (a tag or one document) are under Stewards, below."
+                : " Nest owners and admins assign stewards."
             ) : canManageGovernance ? (
               // Naming the setting without a way to reach it left the reader
               // hunting through a menu (CU-wdqcq01e75). Only owner/admin can
@@ -83,6 +87,7 @@ export function CollaboratorsTab({
             nestId={nestId}
             onChanged={onChanged}
             onError={(msg) => msg && toast.error(msg)}
+            onShareWithTeam={() => setTeamRequest((n) => n + 1)}
           />
         )}
         {/* API-only access keys (CU-wdqcq0314u) — another answer to "who can
@@ -97,6 +102,7 @@ export function CollaboratorsTab({
           currentUserEmail={currentUserEmail}
           callerPermission={callerPermission}
           showTeams
+          teamRequest={teamRequest}
           reviewers={stewardshipEnabled && canManageGovernance}
         />
       </CardContent>

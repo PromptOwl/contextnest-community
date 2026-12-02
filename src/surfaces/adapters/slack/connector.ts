@@ -21,8 +21,11 @@ import type {
   SurfaceUserProfile,
   VerifyResult,
 } from "../../contract.js";
+import { SurfaceRateLimited } from "../../contract.js";
 import { getSecret } from "../../services/secret-store.js";
 import { getInstall } from "../../services/install-store.js";
+import { getProfile } from "../../services/identity-service.js";
+import { mapBatched } from "../../../shared/batch.js";
 import { slackCall } from "./api.js";
 import { verifySlackSignature } from "./verify.js";
 import { renderCard, renderCardText } from "./card.js";
@@ -42,12 +45,18 @@ function blocksFor(view: ProposalView): { text: string; blocks: unknown[] } {
   return { text: escapeMrkdwn(renderCardText(view)), blocks: renderCard(view) };
 }
 import { REMEMBER_RE, SKIP_ME_RE } from "../../core/gate.js";
+import { logCaught } from "../../log.js";
 
 const MAX_MEMBER_PAGES = 50;
+/** users.info calls in flight per member read. Slack Tier 4 allows ~100/min, so a burst of 8 stays well under. */
+const PROFILE_CONCURRENCY = 8;
+
+/** The message token() throws when the install has no usable bot token. */
+export const NO_BOT_TOKEN = "no bot token";
 
 async function token(installId: string): Promise<string> {
   const t = await getSecret(installId, "bot_token");
-  if (!t) throw new Error("no bot token");
+  if (!t) throw new Error(NO_BOT_TOKEN);
   return t;
 }
 
@@ -73,7 +82,8 @@ async function userInfo(installId: string, userId: string): Promise<SurfaceUserP
   try {
     const r = await slackCall("users.info", { user: userId }, { token: await token(installId) });
     return r.user ? profileOf(r.user) : null;
-  } catch {
+  } catch (err) {
+    logCaught("identity", err, { install: installId, call: "users.info" }, "warn");
     return null;
   }
 }
@@ -231,9 +241,11 @@ export function createSlackConnector(): SurfaceConnector {
           if (!cursor) break;
         }
         const home = install.team_id ?? install.tenant_key;
+        // Profiles from surface_users_cache (≤ 24h, kept fresh by user_change); misses fetched a few at a time.
+        const profiles = await mapBatched(ids, (id) => getProfile(install.id, id, { noStale: true }), PROFILE_CONCURRENCY);
         const members: SurfaceMember[] = [];
-        for (const id of ids) {
-          const p = await userInfo(install.id, id);
+        for (const [i, id] of ids.entries()) {
+          const p = profiles[i];
           if (!p) return { known: false, reason: "profile_unreadable" };
           members.push({
             surface_user_id: id,
@@ -258,13 +270,21 @@ export function createSlackConnector(): SurfaceConnector {
             enumerable: true,
           },
         };
-      } catch {
-        return { known: false, reason: "error" };
+      } catch (err) {
+        logCaught("guard", err, { install: install.id, call: "members" }, "warn"); // unknown members: fails closed
+        return { known: false, reason: err instanceof SurfaceRateLimited ? "ratelimited" : "error" };
       }
     },
 
     userProfile(install: SurfaceInstallRef, surfaceUserId: string) {
       return userInfo(install.id, surfaceUserId);
+    },
+
+    /** users.list: up to 200 profiles per call (Tier 2). Throws SurfaceRateLimited on 429. */
+    async listProfiles(install: SurfaceInstallRef, cursor: string) {
+      const r = await slackCall("users.list", { limit: 200, ...(cursor ? { cursor } : {}) }, { token: await token(install.id) });
+      const users = Array.isArray(r.members) ? (r.members as Record<string, any>[]) : [];
+      return { profiles: users.filter((u) => u?.id).map(profileOf), next: String(r.response_metadata?.next_cursor ?? "") };
     },
 
     async postProposal(binding: BindingRef, view: ProposalView): Promise<CardRef> {
@@ -343,7 +363,8 @@ export function createSlackConnector(): SurfaceConnector {
       try {
         const r = await slackCall("chat.getPermalink", { channel: conversation, message_ts: messageId }, { token: await token(install.id) });
         return typeof r.permalink === "string" && /^https:\/\//.test(r.permalink) ? r.permalink : null;
-      } catch {
+      } catch (err) {
+        logCaught("card", err, { install: install.id, call: "chat.getPermalink" }, "warn");
         return null;
       }
     },

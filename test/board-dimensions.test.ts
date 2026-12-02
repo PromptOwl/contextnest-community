@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { columnKeysOf } from "../src/nests/board-items";
 import {
   folderOf,
   folderColumnLabel,
@@ -9,6 +10,9 @@ import {
   groupByColumn,
   migrateLayout,
   planMove,
+  newCardPlacement,
+  creatingCard,
+  isCreatingCard,
   optimisticMove,
   resolveConfig,
   STATUS_ORDER,
@@ -149,22 +153,22 @@ describe("buildColumns", () => {
       "weird",
     ]);
   });
-  it("labels a folder column with its full path, matching the title", () => {
+  it("labels a folder column with its full path, named like the Documents tree (PO-1188)", () => {
     const cfg: BoardConfig = { dimension: "folder" };
     const cols = buildColumns(
       [
         node({ id: "gtm/architecture/a" }),
-        node({ id: "gtm/deals/b" }),
+        node({ id: "gtm/deal-room/b" }),
       ],
       cfg,
     );
     expect(cols.map((c) => c.label)).toEqual([
-      "gtm/architecture",
-      "gtm/deals",
+      "Gtm/Architecture",
+      "Gtm/Deal Room",
     ]);
     expect(cols.map((c) => c.title)).toEqual([
       "gtm/architecture",
-      "gtm/deals",
+      "gtm/deal-room",
     ]);
   });
   it("shortens a long path from the front but keeps the full path as the title", () => {
@@ -179,8 +183,8 @@ describe("buildColumns", () => {
       cfg,
     );
     expect(cols.map((c) => c.label)).toEqual([
-      "…/nodes/architecture",
-      "…/nodes/gtm/deals",
+      "…/Nodes/Architecture",
+      "…/Nodes/Gtm/Deals",
     ]);
     expect(cols.map((c) => c.title)).toEqual([
       "b006e456-15de/nodes/architecture",
@@ -196,7 +200,7 @@ describe("buildColumns", () => {
       { dimension: "folder", columnOrder: ["gtm"] },
     );
     expect(cols.map((c) => c.key)).toEqual(["gtm", ""]);
-    expect(cols[0]!.label).toBe("gtm");
+    expect(cols[0]!.label).toBe("Gtm");
   });
 
   it("keeps nested folders with the same leaf name distinct", () => {
@@ -207,7 +211,7 @@ describe("buildColumns", () => {
       [node({ id: "a/notes/x" }), node({ id: "b/notes/y" })],
       cfg,
     );
-    expect(cols.map((c) => c.label).sort()).toEqual(["a/notes", "b/notes"]);
+    expect(cols.map((c) => c.label).sort()).toEqual(["A/Notes", "B/Notes"]);
   });
   it("labels a doc at the vault root '(root)'", () => {
     const cfg: BoardConfig = { dimension: "folder" };
@@ -215,7 +219,7 @@ describe("buildColumns", () => {
       [node({ id: "loose-doc" }), node({ id: "gtm/deals/b" })],
       cfg,
     );
-    expect(cols.map((c) => c.label)).toEqual(["(root)", "gtm/deals"]);
+    expect(cols.map((c) => c.label)).toEqual(["(root)", "Gtm/Deals"]);
   });
   it("shows the folder's full path even when it is the only column", () => {
     // A leaf-only label ("folder") loses the nesting entirely and can't be
@@ -223,7 +227,7 @@ describe("buildColumns", () => {
     // vault — the label always carries the full path instead.
     const cfg: BoardConfig = { dimension: "folder" };
     const cols = buildColumns([node({ id: "no/such/folder/a" })], cfg);
-    expect(cols.map((c) => c.label)).toEqual(["no/such/folder"]);
+    expect(cols.map((c) => c.label)).toEqual(["No/Such/Folder"]);
     expect(cols.map((c) => c.title)).toEqual(["no/such/folder"]);
   });
   it("shortens a deeply nested folder's column label but keeps its full path as the title", () => {
@@ -234,7 +238,7 @@ describe("buildColumns", () => {
     const cfg: BoardConfig = { dimension: "folder" };
     const deep = "no/such/very/deeply/nested/folder";
     const cols = buildColumns([node({ id: `${deep}/a` })], cfg);
-    expect(cols[0]!.label).toBe("…/very/deeply/nested/folder");
+    expect(cols[0]!.label).toBe("…/Very/Deeply/Nested/Folder");
     expect(cols[0]!.title).toBe(deep);
   });
 });
@@ -358,6 +362,16 @@ describe("groupByColumn", () => {
     expect(total).toBe(3);
     expect(byColumn["draft"].map((n) => n.id)).toEqual(["a", "b"]);
     expect(byColumn[UNCATEGORIZED].map((n) => n.id)).toEqual(["c"]);
+  });
+
+  it("keeps a column whose cards a filter removed (PO-1259)", () => {
+    const cfg: BoardConfig = { dimension: "folder" };
+    const task = node({ id: "nodes/a/t", type: "task" });
+    const all = [task, node({ id: "nodes/b/doc" })];
+    const { columns, byColumn } = groupByColumn([task], cfg, [], all);
+    expect(columns.map((c) => c.key)).toEqual(["a", "b"]);
+    expect(byColumn["b"]).toEqual([]);
+    expect(byColumn["a"].map((n) => n.id)).toEqual(["nodes/a/t"]);
   });
 });
 
@@ -716,5 +730,55 @@ describe("optimisticMove", () => {
     expect(out.fields).toEqual({ stage: "b" });
     expect(out.assignee).toBe("bob@acme.dev");
     expect(n.fields).toEqual({ stage: "a", size: "s" }); // input untouched
+  });
+});
+
+describe("po-1520: the card shown while a task is created", () => {
+  it("sits where the request puts it and is recognised as not created yet", () => {
+    const card = creatingCard({ title: "Fix login", type: "task", folder: "gtm/deals", tags: ["#stage:backlog"], assignee: "ada@acme.dev" });
+    expect(card).toMatchObject({ title: "Fix login", type: "task", tags: ["#stage:backlog"], assignee: "ada@acme.dev" });
+    expect(folderOf(card.id)).toBe("gtm/deals");
+    expect(isCreatingCard(card.id)).toBe(true);
+    expect(isCreatingCard("nodes/gtm/deals/fix-login")).toBe(false);
+  });
+  it("two at once keep separate ids", () => {
+    expect(creatingCard({ title: "A" }).id).not.toBe(creatingCard({ title: "A" }).id);
+  });
+});
+
+describe("po-1227: ticket numbers are not tag columns", () => {
+  const n = node({ id: "nodes/a", tags: ["#ticket:qa-1", "#backlog"] });
+  const only = node({ id: "nodes/b", tags: ["#ticket:qa-2"] });
+  it("groups by the other tags; a card with only a number is uncategorized", () => {
+    const config: BoardConfig = { dimension: "tag" };
+    expect(buildColumns([n, only], config).map((c) => c.key)).toEqual(["backlog", UNCATEGORIZED]);
+  });
+  it("drops ticket columns a saved board still lists, and patterns do not add them", () => {
+    const config: BoardConfig = { dimension: "tag", explicitColumns: true, columnOrder: ["ticket:qa-1", "backlog", "*"] };
+    expect(buildColumns([n, only], config).map((c) => c.key)).toEqual(["backlog"]);
+  });
+  it("the server's board items agree", () => {
+    const keys = (x: BoardNode) => columnKeysOf(x as any, { dimension: "tag" } as any);
+    expect([keys(n), keys(only)]).toEqual([["backlog"], [UNCATEGORIZED]]);
+  });
+  it("a retag keeps the ticket number", () => {
+    expect(planMove(only, "backlog", { dimension: "tag" }, UNCATEGORIZED)).toEqual({ kind: "retag", tags: ["#ticket:qa-2", "#backlog"] });
+  });
+});
+
+describe("po-1220: Created by columns", () => {
+  const config: BoardConfig = { dimension: "creator" };
+  const a = node({ id: "nodes/a", author: "Ada@acme.dev" });
+  const b = node({ id: "nodes/b" });
+  it("groups by the creator, on the board and in the server's board items", () => {
+    expect(buildColumns([a, b], config).map((c) => [c.key, c.label])).toEqual([
+      ["ada@acme.dev", "ada@acme.dev"],
+      [UNCATEGORIZED, "Unknown"],
+    ]);
+    expect(columnKeysOf(a as any, config as any)).toEqual(["ada@acme.dev"]);
+  });
+  it("a card cannot move to another creator, and a task cannot be added to one", () => {
+    expect(planMove(a, "bob@acme.dev", config, "ada@acme.dev").kind).toBe("unsupported");
+    expect(newCardPlacement("ada@acme.dev", config)).toBeNull();
   });
 });

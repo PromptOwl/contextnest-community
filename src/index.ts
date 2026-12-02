@@ -6,7 +6,7 @@ import { lowercaseHostServer } from "./shared/http-server.js";
 import { config } from "./config.js";
 import { createApp } from "./app.js";
 import { initDb } from "./db/client.js";
-import { loadServerSettings } from "./db/settings.js";
+import { loadServerSettings, seedNewInstallDefaults } from "./db/settings.js";
 import {
   backfillNodeVersionsFromHistory,
   backfillNotificationTitles,
@@ -63,6 +63,14 @@ async function main() {
   // Initialize the database backend (SQLite by default, or Postgres/Cloud SQL
   // when configured) and run migrations before anything touches the DB.
   const db = await initDb();
+
+  // A new installation (empty database) starts with the defaults in
+  // NEW_INSTALL_DEFAULTS — team chat on. Existing servers are untouched.
+  try {
+    if (await seedNewInstallDefaults()) console.log("  New installation: team chat on by default");
+  } catch (err) {
+    console.error("[settings] failed to seed new-install defaults:", err);
+  }
 
   // Overlay durable, DB-backed server settings (admin Settings + the installed
   // license key) onto process.env before anything reads config. This is what
@@ -335,6 +343,14 @@ ${config.AUTH_MODE === "key" ? `
       .then((n) => n && console.log(`[metacognition] closed ${n} run(s) left running by a previous process`))
       .catch((err) => console.error("[metacognition] orphan sweep failed", err));
   }
+
+  // Distill jobs (PO-1185) run in this process too: any still "running" from a
+  // previous process will never finish, and would block that person's next
+  // distill until it went stale. Close them.
+  void import("./onboarding/distill.js")
+    .then((m) => m.recoverOrphanedDistills())
+    .then((n) => n && console.log(`[distill] closed ${n} job(s) left running by a previous process`))
+    .catch((err) => console.error("[distill] orphan sweep failed", err));
 
   // Rate-limit bucket GC — bounded keys can still accumulate across a long
   // uptime; sweep expired buckets every 10 minutes.

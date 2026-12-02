@@ -22,6 +22,7 @@ import { AppError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { summarizeConfig } from "../metacognition/summary.js";
 import { listAgents } from "../metacognition/store.js";
+import { MANAGED_BY_SLACK, managedAgents } from "../metacognition/managed.js";
 import { resolveExportBody } from "../nodes/readable-body.js";
 import {
   NOT_ENABLED,
@@ -163,22 +164,6 @@ const NAMES = new Set(METACOGNITION_TOOL_DEFINITIONS.map((t) => t.name));
 export const METACOGNITION_TOOL_NAMES: ReadonlySet<string> = NAMES;
 export const isMetacognitionTool = (name: string): boolean => NAMES.has(name);
 
-/**
- * Can this JSON-RPC body (one message or a batch) use the metacognition tools?
- * Only a tools/list or a call to one of them — the server-level endpoint uses
- * this to skip working out whether to offer them on every other request.
- */
-export function requestMayUseMetacognition(body: unknown): boolean {
-  // Fail closed: anything unrecognised (junk, an odd encoding) is "no", which
-  // only means the tools aren't offered on that request.
-  const msgs = Array.isArray(body) ? body : [body];
-  return msgs.some((m) => {
-    if (!m || typeof m !== "object") return false;
-    const { method, params } = m as { method?: unknown; params?: { name?: unknown } };
-    return method === "tools/list" || (method === "tools/call" && isMetacognitionTool(String(params?.name ?? "")));
-  });
-}
-
 /** An operation's refusal → a tool error carrying its message unchanged.
  *  CONFLICT (409: already running, too many starts this hour) means "try
  *  again later", not "fix the input"; a 5xx is the server's fault, INTERNAL. */
@@ -240,10 +225,11 @@ export async function runMetacognitionTool(
             ),
           ),
         );
+        const managed = await managedAgents(ctx.nestId);
         const agents = (await listAgents(ctx.nestId)).map((a) => ({
-          ...agentView(a),
+          ...agentView(a, managed.get(a.node_id)),
           instructions_approved: approved.get(a.node_id) ?? false,
-          summary: summarizeConfig(a.config, { enabled: a.enabled }),
+          summary: managed.has(a.node_id) ? MANAGED_BY_SLACK : summarizeConfig(a.config, { enabled: a.enabled }),
         }));
         const configured = new Set(agents.map((a) => a.node_id));
         const unconfigured = agentDocs
@@ -262,7 +248,9 @@ export async function runMetacognitionTool(
           agents.length ? "## Metacognition agents" : "No metacognition agents yet.",
           ...agents.map(
             (a) =>
-              `- ${a.persona.name} (${a.node_id})${a.enabled ? "" : " — switched off"}${a.instructions_approved ? "" : notApproved}: ${a.summary}`,
+              a.managed_by
+                ? `- ${a.persona.name} (${a.node_id}): ${a.summary}`
+                : `- ${a.persona.name} (${a.node_id})${a.enabled ? "" : " — switched off"}${a.instructions_approved ? "" : notApproved}: ${a.summary}`,
           ),
         ];
         if (unconfigured.length) {

@@ -57,6 +57,14 @@ export function isEmailish(v: string): boolean {
   // header-injection shape a trailing "\n" could otherwise sneak past.
   return EMAIL_SCHEMA.safeParse(v.trim()).success && !/[\r\n]/.test(v);
 }
+/** An AGENT_WEBHOOK_INTERNAL_HOSTS entry: a bare DNS name, never an IP literal or localhost.
+ *  Shared by the getter and the /admin/settings validator. */
+export function isInternalRunnerHost(h: string): boolean {
+  return (
+    /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(h) &&
+    h !== "localhost" && !h.endsWith(".localhost") && !/^[0-9.]+$/.test(h)
+  );
+}
 /** Comma-separated recipient list where every entry is isEmailish(). */
 export function isEmailListish(v: string): boolean {
   return v.split(",").every((e) => isEmailish(e.trim()));
@@ -698,6 +706,10 @@ export const config = {
   get COMMUNITY_NAME(): string | null {
     return process.env.COMMUNITY_NAME?.trim() || null;
   },
+  /** Navigation rail color (Server settings → Basic), raw; navColor() validates it. */
+  get NAV_COLOR(): string | null {
+    return process.env.NAV_COLOR?.trim() || null;
+  },
   /**
    * Workflow plane ("turing" track): typed edges, edge-type registry, runs.
    * OFF by default — an optional feature an admin turns on (env or Settings).
@@ -783,6 +795,35 @@ export const config = {
   get HOOTIE_MODEL(): string {
     return process.env.HOOTIE_MODEL || "claude-sonnet-5"; // efficient default (pricing spec §6.6)
   },
+  /**
+   * First-run onboarding (PO-1185): the welcome screen a signed-in person with
+   * no nest of their own sees instead of an empty nest list. Default ON.
+   * Superadmin-editable at runtime via /admin/settings (onboarding_enabled).
+   */
+  get ONBOARDING_ENABLED(): boolean {
+    return process.env.ONBOARDING_ENABLED !== "false";
+  },
+  /**
+   * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
+   * https URL and writes nodes into the caller's nest with the default ontology
+   * prompt. Default ON: it only spends model credits when a model key is
+   * configured, and is rate limited per person. Off, or with no model key, the
+   * welcome screen hands the same prompt to the person's connected agent.
+   * Superadmin-editable at runtime via /admin/settings (distill_enabled).
+   */
+  get DISTILL_ENABLED(): boolean {
+    return process.env.DISTILL_ENABLED !== "false";
+  },
+  /**
+   * Self-serve Slack (PO-1185): any signed-in person may connect their own
+   * Slack workspace to a nest they own through the hosted Slack app. Needs
+   * Surfaces and the hosted Slack app on (and its credentials set by a server
+   * admin). Default OFF. Superadmin-editable via /admin/settings
+   * (surfaces_slack_self_serve).
+   */
+  get SURFACES_SLACK_SELF_SERVE(): boolean {
+    return process.env.SURFACES_SLACK_SELF_SERVE === "true";
+  },
   /** Testing aid: log Hootie's full model request and answer (nest content!).
    *  Off by default; summaries (model, key tail, tokens) are always logged. */
   get HOOTIE_DEBUG_LOG(): boolean {
@@ -797,6 +838,17 @@ export const config = {
    */
   get ANTHROPIC_BASE_URL(): string {
     return (process.env.ANTHROPIC_BASE_URL || "").trim().replace(/\/$/, "");
+  },
+  /**
+   * po-1419: a model call on an own key (a nest's, or the server's own
+   * gateway) that fails for billing, auth, rate limit, 5xx or no connection
+   * is retried once on PromptOwl's licence gateway. Default ON (it only acts
+   * when the licence has a gateway); "false" turns it off, for byok servers
+   * that must not send content to PromptOwl (air-gapped, data residency).
+   * Superadmin-editable (model_fallback_promptowl; MCP context_model_route_*).
+   */
+  get MODEL_FALLBACK_PROMPTOWL(): boolean {
+    return process.env.MODEL_FALLBACK_PROMPTOWL !== "false";
   },
   /**
    * Sub-agent runs: lets a run spawn nested runs (an external runner calling
@@ -840,10 +892,7 @@ export const config = {
   get SURFACES_ORG_NAME(): string | undefined {
     return process.env.SURFACES_ORG_NAME || undefined;
   },
-  /** Hosted one-click Slack install (behind Slack Marketplace approval) and its app credentials. */
-  get FEATURE_SURFACES_SLACK_HOSTED(): boolean {
-    return process.env.FEATURE_SURFACES_SLACK_HOSTED === "true";
-  },
+  /** The server's one Slack app: its credentials. */
   get SURFACES_SLACK_HOSTED_CLIENT_ID(): string | null {
     return process.env.SURFACES_SLACK_HOSTED_CLIENT_ID || null;
   },
@@ -875,6 +924,53 @@ export const config = {
    */
   get EXPERIMENTAL_DOC_PINS(): boolean {
     return process.env.EXPERIMENTAL_DOC_PINS === "true";
+  },
+
+  /**
+   * Internal agent runners (chat as orchestration): bare host names, comma
+   * separated, that an agent wake-up target may use even though they resolve
+   * to a private address — e.g. `runner` for a compose service on this
+   * server's own network (ai-os-reference). http or https, exact host match,
+   * no userinfo. IP literals and localhost are ignored: name the service.
+   * Unset (the default) → only public https targets, as before.
+   * Superadmin-editable at runtime via /admin/settings (agent_webhook_internal_hosts).
+   */
+  get AGENT_WEBHOOK_INTERNAL_HOSTS(): string[] {
+    return (process.env.AGENT_WEBHOOK_INTERNAL_HOSTS || "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(isInternalRunnerHost);
+  },
+  /**
+   * Experimental: the agent team stream, S1 channels (PO-1179). Slack-style
+   * channels inside a nest where agents and people post and reply; a channel
+   * is a node under `channels/`, its messages are that node's comment threads.
+   * Off by default; off → every /nests/:id/channels route 404s, the MCP
+   * channel tools are not offered and the UI hides Channels. Superadmin
+   * switchable live under Settings → Features
+   * (`experimental_agent_stream_enabled`). May change or disappear.
+   */
+  get EXPERIMENTAL_AGENT_STREAM(): boolean {
+    // An alias of TEAM_CHAT_ENABLED since the team chat harness (PO-1197):
+    // either name turns the same thing on. Kept so existing deploys and
+    // settings rows keep working; TEAM_CHAT_ENABLED supersedes it.
+    return this.TEAM_CHAT_ENABLED;
+  },
+  /**
+   * The team chat harness (PO-1197): channels, direct and group messages,
+   * private channels, presence, the live event stream and the chat MCP tools.
+   * Off unless set, but a NEW installation stores it on at first boot
+   * (db/settings.ts seedNewInstallDefaults); an existing server keeps what it
+   * has. On by `TEAM_CHAT_ENABLED=true` (or its older alias
+   * `EXPERIMENTAL_AGENT_STREAM=true`), or by a superadmin under Settings
+   * (`team_chat_enabled`), live, no restart. Off → every /nests/:id/channels,
+   * /conversations and /chat route and every /me/chat route answers 404, the
+   * chat MCP tools are not offered, `GET /nests/:id` says `chat: false`, and
+   * nothing else changes. A nest's owner or admin can also turn chat off for
+   * that one nest (`PATCH /nests/:id/chat/settings`).
+   */
+  get TEAM_CHAT_ENABLED(): boolean {
+    return process.env.TEAM_CHAT_ENABLED === "true" || process.env.EXPERIMENTAL_AGENT_STREAM === "true";
   },
   /**
    * Development only: let a metacognition agent's feeds and MCP servers be
@@ -935,6 +1031,17 @@ export const config = {
   get RUN_MAX_CONCURRENT_ROOTS(): number {
     const n = parseInt(process.env.RUN_MAX_CONCURRENT_ROOTS || "50", 10);
     return Number.isFinite(n) ? Math.min(1000, Math.max(1, n)) : 50;
+  },
+  /** Agent event API (po-1186): run steps a single credential may post per
+   *  minute (REST + MCP, every run). Excess → 429 + Retry-After. */
+  get AGENT_EVENTS_RATE_PER_MIN(): number {
+    const n = parseInt(process.env.AGENT_EVENTS_RATE_PER_MIN || "600", 10);
+    return Number.isFinite(n) ? Math.min(100000, Math.max(1, n)) : 600;
+  },
+  /** Agent event API (po-1186): runs a single credential may start per minute. */
+  get AGENT_RUNS_RATE_PER_MIN(): number {
+    const n = parseInt(process.env.AGENT_RUNS_RATE_PER_MIN || "60", 10);
+    return Number.isFinite(n) ? Math.min(10000, Math.max(1, n)) : 60;
   },
   get AUTH_MODE(): "open" | "key" {
     // Default is "key" — requires an explicit AUTH_MODE=open to run

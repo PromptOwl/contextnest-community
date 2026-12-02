@@ -16,8 +16,8 @@ describe("dashboard page registry", () => {
   it("finds every page folder and keeps them in sidebar order", () => {
     const ids = appPages.map((p) => p.id);
     expect(ids).toEqual([
-      "nests", "my-work", "my-drafts", "stream",
-      "teams", "api-keys", "connected-apps",
+      "nests", "my-work", "my-drafts", "chat", "stream",
+      "teams", "api-keys", "connected-apps", "control-room",
       "teammates", "settings", "trace", "messages",
       "guide", "account",
     ]);
@@ -55,14 +55,29 @@ describe("dashboard rail groups", () => {
     expect(appRail({ isAdmin: true }).top.map((p) => p.id)).toEqual(["nests"]);
   });
 
-  it("shows the Admin group to admins only and keeps Account out of the rail", () => {
+  it("keeps Work, Workspace settings and Help as the only groups, and Account out of the rail", () => {
     const admin = appRail({ isAdmin: true });
     const member = appRail({ isAdmin: false });
-    expect(admin.groups.map((g) => g.id)).toEqual(["work", "workspace", "admin", "help"]);
-    expect(member.groups.map((g) => g.id)).toEqual(["work", "workspace", "help"]);
+    expect(admin.groups.map((g) => g.id)).toEqual(["work", "settings", "help"]);
+    expect(member.groups.map((g) => g.id)).toEqual(["work", "settings", "help"]);
     const listed = [...admin.top, ...admin.groups.flatMap((g) => g.pages)].map((p) => p.id);
     expect(listed).not.toContain("account");
     expect(appPageIdFromPath("/account")).toBe("account");
+  });
+
+  it("lists the admin pages inside Workspace settings for admins only", () => {
+    const settingsIds = (caps: Parameters<typeof appRail>[0]) =>
+      appRail(caps).groups.find((g) => g.id === "settings")!.pages.map((p) => p.id);
+    expect(settingsIds({ isAdmin: true, isSuperadmin: true })).toEqual([
+      "teams",
+      "api-keys",
+      "teammates",
+      "settings",
+      "trace",
+      "messages",
+    ]);
+    // A member still gets their own pages (teams, API keys), never the admin ones.
+    expect(settingsIds({ isAdmin: false })).toEqual(["teams", "api-keys"]);
   });
 
   it("resolves a gated page to the default for a member, itself for an admin", () => {
@@ -92,12 +107,31 @@ describe("dashboard rail groups", () => {
     );
   });
 
-  it("lists the Stream only while the experimental doc stream is on", () => {
+  it("lists the Control room to superadmins only, and only while Surfaces is on (po-1406)", () => {
+    const ids = (caps: Parameters<typeof appRail>[0]) =>
+      appRail(caps).groups.flatMap((g) => g.pages).map((p) => p.id);
+    // Superadmins only (Misha, 2026-11-18), replacing the 2026-11-09 owners/admins rule.
+    expect(ids({ isAdmin: true, isSuperadmin: true })).not.toContain("control-room");
+    expect(ids({ isAdmin: true, isSuperadmin: true, surfacesEnabled: true })).toContain("control-room");
+    expect(appRail({ isAdmin: true, isSuperadmin: true, surfacesEnabled: true }).groups.find((g) => g.id === "work")?.pages.map((p) => p.id)).toContain("control-room");
+    // Anyone else, nest owners included (every user owns a nest since onboarding).
+    expect(ids({ isAdmin: false, surfacesEnabled: true })).not.toContain("control-room");
+    // Open mode: everyone is "admin" there, but nobody is a superadmin.
+    expect(ids({ isAdmin: true, isSuperadmin: false, surfacesEnabled: true })).not.toContain("control-room");
+    // A direct /control-room visit lands on the default page.
+    expect(appPageIdFromPath("/control-room")).toBe("control-room");
+    expect(visibleAppPage("control-room", { isAdmin: false, surfacesEnabled: true }).id).toBe(DEFAULT_PAGE_ID);
+    expect(visibleAppPage("control-room", { isAdmin: true, isSuperadmin: false, surfacesEnabled: true }).id).toBe(DEFAULT_PAGE_ID);
+    expect(visibleAppPage("control-room", { isAdmin: true, isSuperadmin: true }).id).toBe(DEFAULT_PAGE_ID);
+    expect(visibleAppPage("control-room", { isAdmin: true, isSuperadmin: true, surfacesEnabled: true }).id).toBe("control-room");
+  });
+
+  it("One chat 14: Stream is a row in Chat, never in the rail; its address still opens while the doc stream is on", () => {
     const ids = (caps: Parameters<typeof appRail>[0]) =>
       appRail(caps).groups.flatMap((g) => g.pages).map((p) => p.id);
     expect(ids({ isAdmin: false })).not.toContain("stream");
     expect(ids({ isAdmin: true, isSuperadmin: true })).not.toContain("stream");
-    expect(ids({ isAdmin: false, docStreamEnabled: true })).toContain("stream");
+    expect(ids({ isAdmin: false, docStreamEnabled: true })).not.toContain("stream");
     expect(visibleAppPage("stream", { isAdmin: false }).id).toBe(DEFAULT_PAGE_ID);
     expect(visibleAppPage("stream", { isAdmin: false, docStreamEnabled: true }).id).toBe("stream");
   });

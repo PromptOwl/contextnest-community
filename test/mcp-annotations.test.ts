@@ -16,7 +16,13 @@ type Tool = { name: string; annotations?: Record<string, unknown> };
 
 /** Only reads: nothing in the nest or the server changes. */
 const READ_ONLY = [
+  // Agent principal (PO-1425): a hired agent's own handle, nest and owner.
+  "context_agent_identity",
+  "context_public_links",
   "nest_index",
+  "context_onboarding",
+  "context_appearance",
+  "context_recipes",
   "context_init",
   "context_instructions_history",
   "context_overview",
@@ -28,6 +34,20 @@ const READ_ONLY = [
   "context_resolve",
   "context_export",
   "context_comments",
+  "context_channel_read",
+  // Channel messages (PO-1196): the permalink lookup and search.
+  "context_message_read",
+  "context_channel_search",
+  // Team chat C2 (PO-1197): reading a conversation.
+  "context_conversation_read",
+  // Memory snowball (team chat C6, PO-1199): the ledger and the knowledge view are reads.
+  "context_decisions",
+  "context_channel_knowledge",
+  // My Work (PO-1180): the caller's own queue.
+  "context_my_work",
+  // Hire (PO-1201): the catalog and the hired list are derived views.
+  "context_hire_catalog",
+  "context_hired_agents",
   "context_relations",
   "context_boards",
   "context_board_items",
@@ -37,7 +57,9 @@ const READ_ONLY = [
   "context_access_requests",
   "context_review_queue",
   "context_my_drafts",
+  "context_stream",
   "context_versions",
+  "context_pull_log",
   "context_unsynced_list",
   "context_metacognition_list",
   "context_metacognition_suggest",
@@ -51,6 +73,7 @@ const READ_ONLY = [
   "context_surfaces_links_list",
   "context_surfaces_link_reviews_list",
   "context_surfaces_settings_get",
+  "context_model_route_get",
   "context_surfaces_windows_list",
   "context_surfaces_proposals_list",
   "context_surfaces_my_pending",
@@ -58,10 +81,24 @@ const READ_ONLY = [
   "context_surfaces_budget_get",
   "context_surfaces_seed_list",
   "context_surfaces_seed_status",
+  "context_surfaces_slack_channels_list",
+  // Agent control room (po-1186): the ledger is a view; an export is logged, never sent.
+  "context_agent_ledger",
+  "context_agent_ledger_trace",
+  "context_agent_ledger_export",
+  "context_agent_rollups",
+  "context_agent_ledger_org",
+  "context_agent_rollups_org",
+  "context_surfaces_cold_start",
 ];
 
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
+  "context_appearance_update",
+  // po-1419: overwrites the server's fallback setting.
+  "context_model_route_update",
+  "context_public_link_update",
+  "context_public_link_revoke",
   "context_instructions_update",
   "context_table_rows",
   "context_remove_relation",
@@ -77,6 +114,7 @@ const DESTRUCTIVE = [
   "context_sync_folder",
   "context_headless",
   "context_set_visibility",
+  "context_nest_teams",
   "context_systems",
   "context_metacognition_configure",
   "context_metacognition_run",
@@ -94,11 +132,47 @@ const DESTRUCTIVE = [
   "context_surfaces_budget_update",
   "context_surfaces_disconnect",
   "context_surfaces_seed_apply",
+  "context_channels",
+  "context_agent_run_close",
+  // Agent webhooks (PO-1181): set replaces a target, delete removes one.
+  "context_agent_webhooks",
+  // Channel messages (PO-1196): edit replaces text, delete tombstones.
+  "context_message",
+  // Team chat C2 (PO-1197): leave removes a membership, set_private changes
+  // who reads a channel, set replaces a preference.
+  "context_conversations",
+  "context_channel_members",
+  "context_chat_preferences",
+  // Memory snowball (team chat C6): a correction drafts a new version of a node;
+  // the watch setting replaces which agent watches a channel and runs it.
+  "context_correct",
+  "context_channel_watch",
+  // Agent profiles (team chat C7): a description replaces the earlier one.
+  "context_agents",
+  // Hire (PO-1201): let_go deletes a webhook, a key or a metacognition config.
+  "context_hire_agent",
 ];
 
 /** Reaches outside the nest: arbitrary URLs and addresses, the public, or a third-party workspace. */
 const OPEN_WORLD = [
+  // Public links (PO-1365): a page on the open web, and its removal.
+  "context_public_link_create",
+  "context_public_link_update",
+  "context_public_link_revoke",
   "context_upload",
+  // Fetches a public URL (PO-1185).
+  "context_distill",
+  // Each can change what a nest's public docs site serves.
+  "context_create",
+  "context_update",
+  "context_bulk_update",
+  "context_delete",
+  "context_move",
+  "context_archive",
+  "context_unarchive",
+  "context_table_rows",
+  "context_approve",
+  "context_resolve_deletion",
   "context_share_nest",
   "context_grant",
   "context_assign_steward",
@@ -116,6 +190,21 @@ const OPEN_WORLD = [
   "context_surfaces_settings_update",
   "context_surfaces_disconnect",
   "context_surfaces_seed_apply",
+  "context_channels",
+  // Read-only, but it calls Slack (users.conversations).
+  "context_surfaces_slack_channels_list",
+  // Promote a thread (PO-1181): creates a node, which a docs site may serve.
+  "context_promote_thread",
+  // Points a nest's mention events at an outside URL.
+  "context_agent_webhooks",
+  // Memory snowball (team chat C6): each can create or change a node a docs site may serve.
+  "context_remember",
+  "context_correct",
+  "context_channel_watch",
+  // Ask the nest (team chat C7): the question and retrieved text go to the model provider.
+  "context_ask_nest",
+  // Hire (PO-1201): a webhook hire points events at an outside URL.
+  "context_hire_agent",
 ];
 
 let env: ReturnType<typeof setupTestEnv>;
@@ -168,10 +257,28 @@ async function allDefinedNames(): Promise<string[]> {
   const { WORKFLOW_TOOL_DEFINITIONS } = await import("../src/mcp/workflow-tools.js");
   const { METACOGNITION_TOOL_DEFINITIONS } = await import("../src/mcp/metacognition-tools.js");
   const { SURFACES_TOOL_DEFINITIONS } = await import("../src/mcp/surfaces-tools.js");
+  const { CHANNEL_TOOL_DEFINITIONS } = await import("../src/mcp/channel-tools.js");
+  const { AGENT_TOOL_DEFINITIONS } = await import("../src/mcp/agent-tools.js");
+  const { MY_WORK_TOOL_DEFINITIONS } = await import("../src/mcp/my-work-tools.js");
+  const { STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/stream-tools.js");
+  const { MESSAGE_TOOL_DEFINITIONS } = await import("../src/mcp/message-tools.js");
+  const { CHAT_TOOL_DEFINITIONS } = await import("../src/mcp/chat-tools.js");
+  const { MEMORY_TOOL_DEFINITIONS } = await import("../src/mcp/memory-tools.js");
+  const { NEST_AGENT_TOOL_DEFINITIONS } = await import("../src/mcp/nest-agent-tools.js");
+  const { HIRE_TOOL_DEFINITIONS } = await import("../src/mcp/hire-tools.js");
   const all = [
+    ...NEST_AGENT_TOOL_DEFINITIONS,
+    ...CHANNEL_TOOL_DEFINITIONS,
+    ...MESSAGE_TOOL_DEFINITIONS,
+    ...CHAT_TOOL_DEFINITIONS,
+    ...HIRE_TOOL_DEFINITIONS,
+    ...MY_WORK_TOOL_DEFINITIONS,
+    ...STREAM_TOOL_DEFINITIONS,
+    ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,
     ...WORKFLOW_TOOL_DEFINITIONS,
+    ...AGENT_TOOL_DEFINITIONS,
     ...METACOGNITION_TOOL_DEFINITIONS,
     ...SURFACES_TOOL_DEFINITIONS,
   ];
@@ -182,6 +289,8 @@ beforeAll(async () => {
   process.env.FEATURE_WORKFLOW_PLANE = "true";
   process.env.FEATURE_METACOGNITION = "true";
   process.env.FEATURE_SURFACES = "true";
+  process.env.EXPERIMENTAL_AGENT_STREAM = "true";
+  process.env.EXPERIMENTAL_DOC_STREAM = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@annotations.test", "Owner");
@@ -209,6 +318,8 @@ afterAll(async () => {
   delete process.env.FEATURE_WORKFLOW_PLANE;
   delete process.env.FEATURE_METACOGNITION;
   delete process.env.FEATURE_SURFACES;
+  delete process.env.EXPERIMENTAL_AGENT_STREAM;
+  delete process.env.EXPERIMENTAL_DOC_STREAM;
   await env.cleanup();
 });
 
@@ -218,7 +329,7 @@ describe("tools/list on every endpoint, for every key", () => {
   });
 
   it("keeps them with the feature flags off", async () => {
-    for (const flag of ["FEATURE_SURFACES", "FEATURE_METACOGNITION", "FEATURE_WORKFLOW_PLANE"]) {
+    for (const flag of ["FEATURE_SURFACES", "FEATURE_METACOGNITION", "FEATURE_WORKFLOW_PLANE", "EXPERIMENTAL_AGENT_STREAM", "EXPERIMENTAL_DOC_STREAM"]) {
       process.env[flag] = "false";
       try {
         for (const [label, path, key] of surfaces()) expectAnnotated(`${flag} off, ${label}`, await listTools(path, key));
@@ -239,7 +350,8 @@ describe("tools/list on every endpoint, for every key", () => {
     const tools = await listTools("/mcp", ownerKey);
     const hints = (n: string) => tools.find((t) => t.name === n)!.annotations;
     expect(hints("context_search")).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
-    expect(hints("context_delete")).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: false });
+    expect(hints("context_delete")).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+    expect(hints("context_update")).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
   });
 
   it("offers a headless key only read-only, closed-world tools", async () => {

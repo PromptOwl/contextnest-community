@@ -17,7 +17,7 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
-import { bareTag, defaultTaskRules, doneTagSet, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -760,8 +760,8 @@ export async function createNest(
   const visibility = userId === ANON_USER_ID ? "public" : "private";
 
   await db.run(
-    "INSERT INTO nests (id, user_id, name, slug, description, visibility) VALUES (?, ?, ?, ?, ?, ?)",
-    [id, userId, trimmed, slug, description || null, visibility],
+    "INSERT INTO nests (id, user_id, name, slug, description, visibility, task_rules) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [id, userId, trimmed, slug, description || null, visibility, serializeTaskRules(newNestTaskRules(trimmed))],
   );
 
   const path = resolveNestPath(id);
@@ -945,6 +945,9 @@ export async function archiveNest(nestId: string): Promise<void> {
       [nestId],
     );
   });
+  // An archived nest takes no new notes: pause its channels (an admin resumes them after a restore).
+  const { stopNestBindings } = await import("../surfaces/services/binding-service.js");
+  await stopNestBindings(nestId, "archived");
 }
 
 /** Bring it back exactly as it was — same documents, versions, stewards. */
@@ -1004,24 +1007,19 @@ async function nestsSharedViaTeams(userId: string): Promise<Nest[]> {
   });
 }
 
-export async function listSharedNests(userId: string): Promise<Nest[]> {
+/**
+ * Nests someone else owns that this person was let into: a collaborator grant,
+ * an active steward assignment, a share grant on one document or folder, a
+ * headless access key, or a team shared onto the nest. Live nests only.
+ *
+ * Every row here is a grant somebody made to this person. Reading a nest
+ * through its visibility (public, org) is not in it, and neither is the
+ * anonymous commons a server admin is shown: listSharedNests adds that. First
+ * run onboarding asks exactly this question (PO-1391), so it is its own
+ * function and the dashboard list is built on top of it.
+ */
+export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
   const db = getDb();
-  // A server admin is NOT auto-shown every nest here. Administering a nest
-  // (resolveNestPermission → 'admin') still grants ACCESS via a direct link,
-  // but it must not surface another user's private nest in the admin's
-  // dashboard — an admin only sees nests actually shared with them (below),
-  // plus their own and the public/anonymous commons (listNests/listPublicNests).
-  // Shared = collaborator grant OR active steward assignment (matched by
-  // email, since steward rows may predate the account) OR a share grant on one
-  // document/folder OR membership of a team shared onto the nest. Independent
-  // paths to a nest the user doesn't own.
-  //
-  // Share grants join in here so a person shared ONE document finds it by
-  // logging in instead of needing the direct link someone sent them — the nest
-  // is listed, and every read past the card stays scoped to their grants
-  // (middleware in app.ts + listNodesForCaller). Deliberately NOT added to
-  // listVisibleNests: that feeds the work inbox and stats, where a nest-wide
-  // review queue would surface documents the grantee cannot read.
   const direct = (await db.all(
     `SELECT DISTINCT n.* FROM nests n
        LEFT JOIN nest_collaborators nc
@@ -1052,6 +1050,29 @@ export async function listSharedNests(userId: string): Promise<Nest[]> {
       seen.add(n.id);
     }
   }
+  return direct;
+}
+
+export async function listSharedNests(userId: string): Promise<Nest[]> {
+  const db = getDb();
+  // A server admin is NOT auto-shown every nest here. Administering a nest
+  // (resolveNestPermission → 'admin') still grants ACCESS via a direct link,
+  // but it must not surface another user's private nest in the admin's
+  // dashboard — an admin only sees nests actually shared with them (below),
+  // plus their own and the public/anonymous commons (listNests/listPublicNests).
+  // Shared = collaborator grant OR active steward assignment (matched by
+  // email, since steward rows may predate the account) OR a share grant on one
+  // document/folder OR membership of a team shared onto the nest. Independent
+  // paths to a nest the user doesn't own.
+  //
+  // Share grants join in here so a person shared ONE document finds it by
+  // logging in instead of needing the direct link someone sent them — the nest
+  // is listed, and every read past the card stays scoped to their grants
+  // (middleware in app.ts + listNodesForCaller). Deliberately NOT added to
+  // listVisibleNests: that feeds the work inbox and stats, where a nest-wide
+  // review queue would surface documents the grantee cannot read.
+  const direct = await listNestsGrantedTo(userId);
+  const seen = new Set(direct.map((n) => n.id));
 
   // Server admins additionally see the anonymous commons — nests owned by the
   // ANON user (the ungoverned shared workspace), even if a commons nest was
@@ -1206,6 +1227,9 @@ export async function deleteNest(nestId: string): Promise<void> {
   // drop them, and let a seal already running finish first.
   const { dropSeals } = await import("../nodes/seal-queue.js");
   await dropSeals(nestId);
+  // Channels bound here stop first: their hooks withdraw cards while the nest still exists.
+  const { stopNestBindings } = await import("../surfaces/services/binding-service.js");
+  await stopNestBindings(nestId, "deleted");
 
   // Foreign-key CASCADE handles most of this (see migrations.ts) but the
   // explicit deletes inside a single transaction give us two guarantees:
@@ -1250,6 +1274,8 @@ export async function deleteNest(nestId: string): Promise<void> {
     // Surfaces private (sealed) nest marker (migration 081, no FK): left behind
     // it would keep the owner "sealed" forever (no admin reset, alerts on).
     await tx.run("DELETE FROM surface_personal_nests WHERE nest_id = ?", [id]);
+    // A half-finished Slack connect homed here would keep sending a dead nest id to OAuth.
+    await tx.run("DELETE FROM surface_installs WHERE home_nest_id = ? AND status = 'pending'", [id]);
     await tx.run("DELETE FROM nests WHERE id = ?", [id]);
   });
 

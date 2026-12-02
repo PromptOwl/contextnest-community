@@ -1339,6 +1339,16 @@ describe("S7-R2 L4: admin-only folders on every commit path", () => {
     expect((await one("SELECT status FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [N1, draftId])).status).toBe("pending");
   });
 
+  it("L4: a non-admin reviewer can reject there, though approve stays refused", async () => {
+    const { submitForReview } = await import("../src/governance/review-service.js");
+    const made = await NODES.createNode(N1, { title: "Helper to reject", content: "x", folder: ADMIN.replace(/\/$/, "") }, alice.email, { alwaysDraft: true, creatorReviews: false });
+    await submitForReview({ nestId: N1, nodeId: made.node.id, version: made.version, requestedBy: alice.email });
+    expect((await jsonRequest(app, "POST", `/nests/${N1}/nodes/${made.node.id}/approve`, {}, bob.apiKey)).status).toBe(403);
+    const r = await jsonRequest(app, "POST", `/nests/${N1}/nodes/${made.node.id}/reject`, { note: "Not this one" }, bob.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect((await one("SELECT status FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [N1, made.node.id])).status).toBe("rejected");
+  });
+
   it("L4: a non-admin writer can't create or edit documents there (REST and MCP); an admin can", async () => {
     // carol: a write collaborator of N1 (since L3), not an admin.
     expect((await jsonRequest(app, "POST", `/nests/${N1}/nodes`, { title: "Ordinary note by carol", content: "x" }, carol.apiKey)).status).toBeLessThan(300);
@@ -1538,6 +1548,39 @@ describe("S7-R3 R2-L2: the leak filter reads bodies only where the listener can,
     expect(read).not.toContain("nodes/root-level-note");
     for (const id of read) expect(id === "nodes/thesis" || PROPOSE.some((f) => id.startsWith(`nodes/${f}`))).toBe(true);
     delete S.judge.judgeTestHooks.bodiesRead;
+  });
+
+  it("po-1595: the judge reads the listener's bodies in parallel batches, the same set as before", async () => {
+    const { engineCache } = await import("../src/nodes/engine.js");
+    const { IO_CONCURRENCY } = await import("../src/shared/batch.js");
+    const { storage } = await engineCache.get(N1);
+    let inFlight = 0;
+    let peak = 0;
+    const original = storage.readDocument.bind(storage);
+    const spy = vi.spyOn(storage, "readDocument").mockImplementation((async (...args: Parameters<typeof original>) => {
+      peak = Math.max(peak, ++inFlight);
+      try {
+        await new Promise((r) => setTimeout(r, 5)); // a network round trip
+        return await original(...args);
+      } finally {
+        inFlight--;
+      }
+    }) as any);
+    S.judge.judgeTestHooks.bodiesRead = [];
+    try {
+      modelImpl = () => submit(noop());
+      await say("C1", "U_BOB", "a little more chatter about lunch plans for the whole team");
+      await tick(21);
+      const read = S.judge.judgeTestHooks.bodiesRead!;
+      expect(read.length).toBeGreaterThan(1);
+      expect(new Set(read).size).toBe(read.length); // each body read once
+      for (const id of read) expect(id === "nodes/thesis" || PROPOSE.some((f) => id.startsWith(`nodes/${f}`))).toBe(true);
+      expect(peak).toBeGreaterThan(1); // in parallel, not one at a time
+      expect(peak).toBeLessThanOrEqual(IO_CONCURRENCY);
+    } finally {
+      spy.mockRestore();
+      delete S.judge.judgeTestHooks.bodiesRead;
+    }
   });
 
   it("R2-L2: the node cap applies BEFORE any body is read", async () => {

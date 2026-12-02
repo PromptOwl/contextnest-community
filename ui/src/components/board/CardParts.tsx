@@ -20,6 +20,7 @@ import {
   Ban,
   CalendarDays,
   ListTree,
+  MessageSquare,
   UserRound,
   X,
 } from "lucide-react";
@@ -204,7 +205,7 @@ export function PriorityMenu({
 
 // ── Due date ────────────────────────────────────────────────────────────────
 
-const DUE_TONES = {
+export const DUE_TONES = {
   overdue: "bg-red-500/15 text-red-700 dark:text-red-300",
   today: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
   soon: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
@@ -301,6 +302,13 @@ export interface Person {
   member?: boolean;
 }
 
+/** The typed text, when it is a full email of someone not on the nest — the picker's "share and assign" row. */
+export function inviteEmail(typed: string, people: Person[]): string | null {
+  const e = typed.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return null;
+  return people.some((p) => p.email.toLowerCase() === e) ? null : e;
+}
+
 export function AssigneeMenu({
   assignee,
   people,
@@ -308,11 +316,14 @@ export function AssigneeMenu({
   editable,
   onChange,
   showName,
+  canInvite,
 }: {
   assignee?: string;
   people: Person[];
   me?: string;
   editable: boolean;
+  /** Owner/admin: a typed email not on the nest offers "share and assign" (PO-1210). */
+  canInvite?: boolean;
   onChange: (email: string | null, member?: boolean) => void;
   /** Name beside the avatar, always visible ("Unassigned" when empty) — the task view. */
   showName?: boolean;
@@ -353,6 +364,7 @@ export function AssigneeMenu({
       if (me && b.email.toLowerCase() === me) return 1;
       return (a.name ?? a.email).localeCompare(b.name ?? b.email);
     });
+  const invite = canInvite ? inviteEmail(needle, people) : null;
   return (
     <Isolate>
       <DropdownMenu onOpenChange={(o) => !o && setQ("")}>
@@ -395,7 +407,13 @@ export function AssigneeMenu({
                 )}
               </DropdownMenuItem>
             ))}
-            {list.length === 0 && (
+            {invite && (
+              <DropdownMenuItem onSelect={() => onChange(invite, false)} className="gap-2">
+                <Avatar email={invite} size="sm" />
+                <span className="min-w-0 truncate">Share nest with {invite}</span>
+              </DropdownMenuItem>
+            )}
+            {list.length === 0 && !invite && (
               <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
                 Nobody on this nest matches.
               </DropdownMenuLabel>
@@ -432,6 +450,28 @@ export function BlockedBadge({ count, className = "" }: { count: number; classNa
     >
       <Ban className="h-3 w-3" />
       Blocked{count > 1 ? ` · ${count}` : ""}
+    </span>
+  );
+}
+
+/** How many comments a card has; amber while a thread is unresolved. */
+export function CommentBadge({ counts }: { counts?: { open: number; comments: number } }) {
+  if (!counts || counts.comments <= 0) return null;
+  const label =
+    `${counts.comments} comment${counts.comments === 1 ? "" : "s"}` +
+    (counts.open > 0 ? `, ${counts.open} unresolved thread${counts.open === 1 ? "" : "s"}` : ", all resolved");
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium tabular-nums ${
+        counts.open > 0 ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "text-muted-foreground"
+      }`}
+      title={label}
+      aria-label={label}
+      role="img"
+      data-testid="comment-badge"
+    >
+      <MessageSquare className="h-3 w-3" aria-hidden />
+      {counts.comments}
     </span>
   );
 }

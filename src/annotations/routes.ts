@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
-import { ValidationError } from "../shared/errors.js";
+import { NotFoundError, ValidationError } from "../shared/errors.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
 import { injectArtifactBridge } from "../shared/artifact-bridge.js";
-import { resolveCallerEmail, canReadNode } from "../governance/access-guard.js";
+import { resolveCallerEmail, canReadNode, canReadVersionNumber } from "../governance/access-guard.js";
+import { engineCache } from "../nodes/engine.js";
 import {
   createThread,
   addComment,
@@ -13,9 +14,14 @@ import {
   readArtifact,
   resolveHostedNodeId,
 } from "./service.js";
+import { deleteComment, editComment } from "./comment-edits.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
-import { notifyComment } from "../governance/mention-notify.js";
+import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
+import { attributeRequest } from "../shared/client-metadata.js";
+import { channelPostRefusal } from "../channels/channel-service.js";
+import { messageClient } from "../channels/message-meta.js";
+import { fanOutPostedMessage } from "../channels/post-message.js";
 
 /**
  * Routes for hosted-artifact annotations + sandboxed serving.
@@ -25,6 +31,13 @@ import { requestBaseUrl } from "../shared/base-url.js";
  * app.ts (isAnnotationAction) deliberately admits these POSTs at read so a
  * read-only reviewer can comment. Each handler therefore enforces node
  * read-access itself, so you can't annotate a node you can't see.
+ *
+ * On a channel node (agent team stream) the same routes are how people post,
+ * and `channelPostRefusal` narrows them to people added to the nest; a
+ * visibility-only reader never passes `canReadNode` for a channel at all.
+ *
+ * Posting answers `{ thread, comment_id, mentions }`: the message's id, and
+ * what each @name in it reached (channels/post-message.ts).
  */
 export const annotationRoutes = new Hono<AuthEnv>();
 
@@ -46,6 +59,7 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
     return c.json({ error: "Access denied" }, 403);
   }
+  if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
   return c.json({ threads: await listThreads(nestId, nodeId) });
 });
 
@@ -63,10 +77,16 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     body?: string;
     anchor?: Partial<AnnotationAnchor> | null;
     snapshotVersion?: number | null;
+    client?: unknown;
   }>();
   if (!input.body || !input.body.trim()) {
     throw new ValidationError("body is required");
   }
+
+  // A channel takes posts from people added to the nest only (and refuses an
+  // @channel the nest is too big for, before anything is written).
+  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
+  if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
   const thread = await createThread(
     nestId,
@@ -77,16 +97,22 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
       snapshotVersion: input.snapshotVersion ?? null,
     },
     userEmail,
+    // Who wrote it on the person's behalf, when the caller says so — the
+    // channel timeline's "<agent>, on behalf of <human>". A bare key label is
+    // kept beside it, not shown as an agent (message-meta.ts).
+    messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
   );
-  await notifyComment({
+  const posted = await fanOutPostedMessage({
     nestId,
     nodeId,
+    thread,
+    isReply: false,
     body: input.body,
-    actorEmail: userEmail,
+    authorEmail: userEmail,
+    authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
   });
-  await syncAnnotationsNode(nestId, nodeId, userEmail);
-  return c.json({ thread }, 201);
+  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions }, 201);
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments — reply.
@@ -107,30 +133,70 @@ export async function handleAnnotationReply(
     return c.json({ error: "Access denied" }, 403);
   }
 
-  const input = (await c.req.json()) as { body?: string };
+  const input = (await c.req.json()) as { body?: string; client?: unknown };
   if (!input.body || !input.body.trim()) {
     throw new ValidationError("body is required");
   }
 
+  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
+  if (refusal) return c.json({ error: refusal.error }, refusal.status);
+
   // addComment also reopens the thread when it was resolved.
-  const thread = await addComment(nestId, nodeId, threadId, userEmail, input.body);
-  // @mentions in the reply, everyone already in the thread, then the
-  // document's watchers and reviewer stewards.
-  await notifyComment({
+  const thread = await addComment(
+    nestId,
+    nodeId,
+    threadId,
+    userEmail,
+    input.body,
+    messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+  );
+  // @mentions in the reply; on a document also everyone already in the
+  // thread, its watchers and reviewer stewards.
+  const posted = await fanOutPostedMessage({
     nestId,
     nodeId,
     thread,
+    isReply: true,
     body: input.body,
-    actorEmail: userEmail,
+    authorEmail: userEmail,
+    authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
   });
-  await syncAnnotationsNode(nestId, nodeId, userEmail);
-  return c.json({ thread });
+  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions });
 }
 
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments", async (c) =>
   handleAnnotationReply(c, getNodeId(c), c.req.param("threadId")!),
 );
+
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/{edit,delete}
+// The author's own comment (po-1229). POST, not PATCH/DELETE: those verbs on
+// /nodes/** are write-tier document changes, and commenting is read tier.
+for (const action of ["edit", "delete"] as const) {
+  annotationRoutes.post(`/:nodeId{.+}/annotations/:threadId/comments/:commentId/${action}`, async (c) => {
+    const nestId = c.req.param("nestId")!;
+    const nodeId = getNodeId(c);
+    const userId = c.get("userId");
+    const userEmail = await resolveCallerEmail(userId);
+    if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
+      return c.json({ error: "Access denied" }, 403);
+    }
+    const input = await c.req
+      .json<{ body?: unknown; client?: unknown }>()
+      .catch((): { body?: unknown; client?: unknown } => ({}));
+    const caller = {
+      nestId,
+      userId,
+      userEmail,
+      client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    };
+    const at = { nodeId, threadId: c.req.param("threadId")!, commentId: c.req.param("commentId")! };
+    if (action === "edit") await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
+    else await deleteComment(caller, at);
+    const thread = (await listThreads(nestId, nodeId)).find((t) => t.id === at.threadId) ?? null;
+    return c.json({ thread });
+  });
+}
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) => {
@@ -142,6 +208,8 @@ annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) =>
   if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
     return c.json({ error: "Access denied" }, 403);
   }
+  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail);
+  if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
   const thread = await setThreadStatus(nestId, nodeId, threadId, "resolved", userEmail);
   await syncAnnotationsNode(nestId, nodeId, userEmail);
@@ -158,6 +226,8 @@ annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/reopen", async (c) => 
   if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
     return c.json({ error: "Access denied" }, 403);
   }
+  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail);
+  if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
   const thread = await setThreadStatus(nestId, nodeId, threadId, "open", userEmail);
   await syncAnnotationsNode(nestId, nodeId, userEmail);
@@ -183,6 +253,14 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   const vNum = vRaw !== undefined ? Number(vRaw) : NaN;
   const version =
     Number.isFinite(vNum) && vNum > 0 ? Math.floor(vNum) : undefined;
+  // A pinned snapshot is a read of that version (PO-1465): a visibility-only
+  // reader may pin only a version the version list shows them.
+  if (
+    version !== undefined &&
+    !(await canReadVersionNumber(nestId, nodeId, userId, userEmail, version, (await engineCache.get(nestId)).storage))
+  ) {
+    return c.json({ error: "Version not found" }, 404);
+  }
 
   const { html, version: served, type } = await readArtifact(
     nestId,

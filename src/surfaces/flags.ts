@@ -11,6 +11,10 @@ export function surfacesEnabled(): boolean {
   return config.FEATURE_SURFACES && config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION;
 }
 
+/** The server's one Slack app (its keys in Server settings → Surfaces or Control room → Setup)
+ *  is live whenever Surfaces is. Lives here so core routes don't import an adapter's routes. */
+export const hostedEnabled = (): boolean => surfacesEnabled();
+
 /** Community is one organization per deployment; Surfaces rows carry this id
  *  so a multi-org host can partition later without a migration. */
 export const ORG_ID = "default";

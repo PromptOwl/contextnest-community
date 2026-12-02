@@ -7,6 +7,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { ModelCredential } from "../shared/model-credential.js";
+import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 
 export interface TurnRequest {
   model: string;
@@ -29,6 +30,8 @@ export interface TurnResult {
     cache_creation_input_tokens?: number | null;
   };
   stop_details?: { explanation?: string | null } | null;
+  /** Set when this call (or an earlier one on the same route) fell back to PromptOwl's gateway. */
+  model_route?: ModelRouteTrace;
 }
 
 /**
@@ -38,6 +41,9 @@ export interface TurnResult {
  * extra round trip — the same rule as Hootie's model call.
  */
 const plainModels = new Set<string>();
+
+/** Models (per endpoint) that refused a `temperature` and took the call without it. */
+const noTemperatureModels = new Set<string>();
 
 /**
  * Non-streaming on purpose: a turn is a bounded `max_tokens` (the loop caps
@@ -50,8 +56,23 @@ export async function createTurn(params: {
   credential: ModelCredential;
   request: TurnRequest;
   signal?: AbortSignal;
+  /**
+   * The run's route (po-1419): pass one route for every turn of a run so a
+   * fallback to PromptOwl's gateway sticks. Without one, this call alone may
+   * fall back. Either way the fallback is the route's, never the caller's.
+   */
+  route?: ModelRoute;
 }): Promise<TurnResult> {
-  const { credential, request, signal } = params;
+  const route = params.route ?? new ModelRoute(params.credential, params.request.model);
+  const res = await route.call(
+    (credential, model) => turnOn(credential, { ...params.request, model }, params.signal),
+    params.signal,
+  );
+  return route.fallback ? { ...res, model_route: route.fallback } : res;
+}
+
+/** One call on one credential: the tuned request, with its one-step retries. */
+async function turnOn(credential: ModelCredential, request: TurnRequest, signal?: AbortSignal): Promise<TurnResult> {
   const client = clientFor(credential.apiKey, credential.baseUrl);
   const key = `${credential.baseUrl ?? ""}|${request.model}`;
   const base = {
@@ -67,7 +88,22 @@ export async function createTurn(params: {
     tools: request.tools,
   };
   if (request.temperature !== undefined) {
-    return (await client.messages.create({ ...base, temperature: request.temperature }, { signal })) as TurnResult;
+    // Current Claude models 400 on a non-default temperature (po-1407): retry once
+    // at the default and remember the model. Any other 400 is thrown.
+    if (!noTemperatureModels.has(key)) {
+      try {
+        return (await client.messages.create({ ...base, temperature: request.temperature }, { signal })) as TurnResult;
+      } catch (err) {
+        const e = err as { status?: number; error?: { error?: { message?: string } }; message?: string };
+        const msg = `${e?.error?.error?.message ?? ""} ${e?.message ?? ""}`.toLowerCase();
+        // The API's invalid_request_error names the parameter; gateways keep the wording.
+        if (e?.status !== 400 || !/temperature|sampling/.test(msg)) throw err;
+        const res = (await client.messages.create(base, { signal })) as TurnResult;
+        if (noTemperatureModels.size < 100) noTemperatureModels.add(key); // hard bound; one entry per configured model
+        return res;
+      }
+    }
+    return (await client.messages.create(base, { signal })) as TurnResult;
   }
   if (!plainModels.has(key)) {
     try {

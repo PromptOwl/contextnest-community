@@ -177,6 +177,8 @@ export interface SurfaceConnector {
   members(install: SurfaceInstallRef, conversation: string): Promise<MembersResult>;
   /** Profile lookup for auto-match (Slack users.info, Teams member API). */
   userProfile(install: SurfaceInstallRef, surfaceUserId: string): Promise<SurfaceUserProfile | null>;
+  /** One page of the workspace's profiles (Slack users.list), to fill the profile cache in bulk. `next` "" = last page. */
+  listProfiles?(install: SurfaceInstallRef, cursor: string): Promise<{ profiles: SurfaceUserProfile[]; next: string }>;
   /** Idempotent per view.proposal_id. */
   postProposal(binding: BindingRef, view: ProposalView): Promise<CardRef>;
   updateProposal(ref: CardRef, view: ProposalView): Promise<void>;

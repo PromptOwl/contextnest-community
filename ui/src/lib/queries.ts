@@ -13,6 +13,16 @@
 
 import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import * as api from "./api";
+import { channelPollInterval } from "./channels";
+import { channelRedirectTarget } from "./view-history";
+import {
+  channelNameOfDoc,
+  isChannelDoc,
+  withoutChannelDocs,
+  withoutChannelsInCensus,
+  withoutChannelsInGraph,
+  withoutChannelsInOverview,
+} from "./channel-docs";
 
 /**
  * Query keys, shaped as a hierarchy so invalidation can name either one entry
@@ -56,6 +66,9 @@ export const keys = {
   // expanding a second folder reuses the first's copy. Under keys.nodes so
   // every write that drops the listing drops this with it.
   census: (nestId: string) => [...keys.nodes(nestId), "census"] as const,
+  // The nest's channel nodes (PO-1189): what the document surfaces leave out.
+  // Under keys.nodes so creating or archiving a channel re-reads it.
+  channelDocs: (nestId: string) => [...keys.nodes(nestId), "channel-docs"] as const,
   // Experimental document pins (CU-wdqcq02crw). Under keys.nodes so every
   // document write (rename, move, delete) drops the strip with the listing.
   docPins: (nestId: string) => [...keys.nodes(nestId), "pins"] as const,
@@ -67,6 +80,33 @@ export const keys = {
   // precisely for the callers who don't have it.
   mentionable: (nestId: string) =>
     [...keys.nest(nestId), "mentionable"] as const,
+  // Channels (PO-1189). The list is the polled "anything new?" read; each
+  // channel's timeline and each open thread are their own entries, which the
+  // page updates in place from the "what is new" read rather than refetching.
+  channels: (nestId: string) => [...keys.nest(nestId), "channels"] as const,
+  channelList: (nestId: string) => [...keys.channels(nestId), "list"] as const,
+  channelTimeline: (nestId: string, name: string) =>
+    [...keys.channels(nestId), "timeline", name] as const,
+  channelThread: (nestId: string, name: string, threadId: string) =>
+    [...keys.channels(nestId), "thread", name, threadId] as const,
+  // C2 (PO-1197): conversations, a container's members, presence, my
+  // preferences, the app-wide unread, the nest's chat switch.
+  conversations: (nestId: string) => [...keys.channels(nestId), "conversations"] as const,
+  conversationTimeline: (nestId: string, uuid: string) => [...keys.channels(nestId), "conv-timeline", uuid] as const,
+  conversationThread: (nestId: string, uuid: string, threadId: string) => [...keys.channels(nestId), "conv-thread", uuid, threadId] as const,
+  containerMembers: (nestId: string, key: string) => [...keys.channels(nestId), "members", key] as const,
+  presence: (nestId: string) => [...keys.nest(nestId), "presence"] as const,
+  chatPreferences: () => [...keys.me, "chat-preferences"] as const,
+  chatUnread: () => [...keys.me, "chat-unread"] as const,
+  myAgents: () => [...keys.me, "chat-agents"] as const,
+  chatSettings: (nestId: string) => [...keys.nest(nestId), "chat-settings"] as const,
+  // C1 message features (PO-1196): a channel's pins, my saved messages, a search.
+  channelPins: (nestId: string, name: string) => [...keys.channels(nestId), "pins", name] as const,
+  mySaved: () => [...keys.me, "saved"] as const,
+  chatSearch: (nestId: string | null, q: string, channel: string | null) => [...keys.me, "chat-search", nestId ?? "*", q, channel ?? "*"] as const,
+  // Agent handles the @ picker offers, and their wake-up targets (owner/admin).
+  agentHandles: (nestId: string) => [...keys.nest(nestId), "agent-handles"] as const,
+  agentWebhooks: (nestId: string) => [...keys.nest(nestId), "agent-webhooks"] as const,
   definitions: (nestId: string) => [...keys.nest(nestId), "definitions"] as const,
   structure: (nestId: string) => [...keys.nest(nestId), "structure"] as const,
   // Custom field definitions — what a document's `fields` values mean.
@@ -147,8 +187,12 @@ export const keys = {
 
   me: ["me"] as const,
   unreadNotifications: () => [...keys.me, "notifications", "unread"] as const,
-  myWork: (limit?: number, offset?: number) =>
-    [...keys.me, "work", limit ?? null, offset ?? null] as const,
+  myWorkAll: () => [...keys.me, "work"] as const,
+  /** My open mentions on their own (the chat sidebar, PO-1200); under
+   *  myWorkAll so a reply or Mark done refreshes it with the rest. */
+  myMentions: () => [...keys.myWorkAll(), "mentions"] as const,
+  myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
+    [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
     [...keys.me, "drafts", limit ?? null, offset ?? null, q ?? null, sort ?? null] as const,
 
@@ -167,6 +211,9 @@ export const keys = {
  * wrong in both directions — a reviewer must never act on a stale queue, while
  * the nest list barely changes between sessions.
  */
+/** How often an open approvals list re-reads on its own. */
+const LIVE_QUEUE_MS = 30_000;
+
 const STALE = {
   /** Structure and configuration the user rarely changes mid-session. */
   reference: 5 * 60_000,
@@ -226,6 +273,69 @@ const NEST_WRITE_SCOPES: Array<{
     m: RegExpMatchArray,
   ) => Array<readonly unknown[]>;
 }> = [
+  // A post, reply, resolve or reopen in a channel (PO-1189): an annotation
+  // write on the channel's node, so it sits ABOVE the discussion rule. It
+  // changes the list's unread/activity and can clear a My Work mention. The
+  // open timeline is deliberately not dropped: the page folds in what is new
+  // itself, and a refetch would throw away the pages "Load more" loaded.
+  {
+    match: /^\/nodes\/nodes\/channels\/[^/]+\/annotations(?:\/|$)/,
+    affects: (n) => [
+      keys.channelList(n),
+      keys.myWorkAll(),
+      keys.commentCounts(n),
+      [...keys.nest(n), "feed"],
+    ],
+  },
+  // Mark read is the caller's own mark; the page writes the returned row into
+  // the cached list, so nothing needs refetching.
+  { match: /^\/channels\/[^/]+\/read$/, affects: () => [] },
+  // C2: posting into a conversation is an annotation write on its node.
+  {
+    match: /^\/nodes\/nodes\/conversations\/[^/]+\/annotations(?:\/|$)/,
+    affects: (n) => [keys.conversations(n), keys.myWorkAll()],
+  },
+  { match: /^\/conversations\/[^/]+\/read$/, affects: () => [] },
+  { match: /^\/conversations(?:\/|$)/, affects: (n) => [keys.conversations(n), [...keys.channels(n), "members"]] },
+  { match: /^\/channels\/[^/]+\/(?:members|join|leave|private)$/, affects: (n) => [keys.channelList(n), [...keys.channels(n), "members"]] },
+  { match: /^\/chat\/settings$/, affects: (n) => [keys.nest(n), keys.chatSettings(n)] },
+  { match: /^\/chat\/(?:presence|typing)$/, affects: () => [] },
+  // A reaction, edit, delete, pin or save on one message (C1): the channel's
+  // timeline and threads are patched in place by the hook; pins and the
+  // saved list are re-read.
+  {
+    match: /^\/channels\/[^/]+\/messages\/[^/]+\/(?:pin)$/,
+    affects: (n) => [[...keys.channels(n), "pins"]],
+  },
+  {
+    match: /^\/channels\/[^/]+\/messages\/[^/]+\/(?:save)$/,
+    affects: () => [keys.mySaved(), keys.myWorkAll()],
+  },
+  {
+    match: /^\/channels\/[^/]+\/messages\/[^/]+(?:\/reactions(?:\/|$)|$)/,
+    affects: () => [],
+  },
+  // Create, archive, restore: a channel is a node, so the document listing
+  // (the sidebar's Channels folder) changes with the channel list.
+  {
+    match: /^\/channels(?:\/|$)/,
+    affects: (n) => [keys.channelList(n), keys.nodes(n), keys.nestListAll()],
+  },
+  // Promote creates a decision or task node from a thread.
+  {
+    match: /^\/threads\/[^/]+\/promote$/,
+    affects: (n) => [
+      keys.nodes(n),
+      keys.nestListAll(),
+      keys.search,
+      [...keys.nest(n), "feed"],
+    ],
+  },
+  // Wake-up targets; a handle with a target is offered by the @ picker.
+  {
+    match: /^\/agent-webhooks(?:\/|$)/,
+    affects: (n) => [keys.agentWebhooks(n), keys.agentHandles(n)],
+  },
   // Discussion. Comment counts drive the document list's sort, and both show
   // up in the activity feed.
   {
@@ -257,7 +367,7 @@ const NEST_WRITE_SCOPES: Array<{
   // already drops the body — naming one would only risk naming the wrong one.
   {
     match:
-      /^\/nodes\/(.+)\/(?:approve|reject|submit-review|revert|external-edits)(?:\/|$)/,
+      /^\/(?:nodes\/(.+)\/(?:approve(?:-with-edits)?|reject|submit-review|revert|external-edits)|review-queue\/bulk)(?:\/|$)/,
     affects: (n) => [
       keys.nodes(n),
       [...keys.nest(n), "review-queue"],
@@ -399,6 +509,64 @@ const NEST_WRITE_SCOPES: Array<{
 ];
 
 /**
+ * A reviewer clears a queue one decision at a time, and every decision drops
+ * the same five groups of reads: the document listings, the review queue,
+ * external edits, the feed and My Work. Five quick approvals refetched all of
+ * them five times inside a few seconds, which is a lot of requests for the
+ * server to answer and an easy way to trip a request-rate limit.
+ *
+ * Verdicts now share a refetch. The first one after a quiet spell drops its
+ * keys at once, exactly as before, so a single approval still updates the
+ * screen straight away. Any that follow inside the window are folded together
+ * and dropped once when it ends.
+ */
+export const VERDICT_REFETCH_WINDOW_MS = 2500;
+const VERDICT_PATH = /^\/(?:nodes\/.+\/(?:approve(?:-with-edits)?|reject)|review-queue\/bulk)(?:\/|$)/;
+const queuedVerdictDrops = new Map<
+  string,
+  { qc: QueryClient; queryKey: readonly unknown[] }
+>();
+let verdictTimer: ReturnType<typeof setTimeout> | null = null;
+let lastVerdictDropAt = 0;
+
+function runVerdictDrops(): void {
+  verdictTimer = null;
+  lastVerdictDropAt = Date.now();
+  const batch = [...queuedVerdictDrops.values()];
+  queuedVerdictDrops.clear();
+  for (const { qc, queryKey } of batch) void qc.invalidateQueries({ queryKey });
+}
+
+function dropForVerdict(
+  qc: QueryClient,
+  queryKeys: ReadonlyArray<readonly unknown[]>,
+): void {
+  const sinceLast = Date.now() - lastVerdictDropAt;
+  if (!verdictTimer && sinceLast >= VERDICT_REFETCH_WINDOW_MS) {
+    lastVerdictDropAt = Date.now();
+    for (const queryKey of queryKeys) void qc.invalidateQueries({ queryKey });
+    return;
+  }
+  for (const queryKey of queryKeys) {
+    queuedVerdictDrops.set(JSON.stringify(queryKey), { qc, queryKey });
+  }
+  if (!verdictTimer) {
+    verdictTimer = setTimeout(
+      runVerdictDrops,
+      Math.max(0, VERDICT_REFETCH_WINDOW_MS - sinceLast),
+    );
+  }
+}
+
+/** Test hook: forget any queued verdict drops and start a fresh window. */
+export function resetVerdictDrops(): void {
+  if (verdictTimer) clearTimeout(verdictTimer);
+  verdictTimer = null;
+  queuedVerdictDrops.clear();
+  lastVerdictDropAt = 0;
+}
+
+/**
  * Which cached reads a mutation to `path` could have changed.
  *
  * Derived from the request path rather than registered per endpoint, so a new
@@ -417,7 +585,9 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
     for (const scope of NEST_WRITE_SCOPES) {
       const m = rest.match(scope.match);
       if (!m) continue;
-      for (const key of scope.affects(nest, m)) drop(key);
+      const affected = scope.affects(nest, m);
+      if (VERDICT_PATH.test(rest)) dropForVerdict(qc, affected);
+      else for (const key of affected) drop(key);
       return;
     }
     // Unrecognised write (including PATCH/DELETE of the nest itself): assume
@@ -461,6 +631,132 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
   }
 }
 
+// ── Channel nodes and the document surfaces (PO-1189) ────────────────────
+// A channel is a node, so every document listing returns it. While channels
+// are on, a person on the nest meets a channel on the Channels page; the
+// listing reads below (one folder level, the nest's metadata, the census, the
+// overview, the graph, search) leave channel nodes out for them. `reads.nodes`
+// (the full listing with bodies) is deliberately untouched: wikilink
+// resolution reads it, and a link to a channel must still resolve.
+
+/** The client the app runs on (set by connectReadCache); null in bare tests. */
+let activeClient: QueryClient | null = null;
+/** /health experimental.agent_stream, as last told by the auth context. */
+let channelsOn = false;
+
+/** Channels were switched on or off. Listings cached under the other setting
+ *  are dropped, so documents and channels do not show in both places. */
+export function setChannelsOn(on: boolean): void {
+  if (on === channelsOn) return;
+  channelsOn = on;
+  void activeClient?.invalidateQueries({ queryKey: keys.nests });
+  // Cross-nest search sits outside keys.nests.
+  void activeClient?.invalidateQueries({ queryKey: keys.search });
+}
+
+/**
+ * Are this nest's channel nodes kept out of its document surfaces for the
+ * caller? Only while channels are on and the caller is a person added to the
+ * nest: someone who holds just a share on a channel node has no Channels page
+ * and reads the node as the document it is.
+ */
+/**
+ * Does the caller reach this nest only through a share or a document/tag
+ * steward row (GET /nests/:id `grant_only`)? Nest-wide reads (census, roster,
+ * external edits, pending pushes) 404 for them, so those reads skip the call.
+ * Never starts a request: it uses the cached nest meta, or joins a meta read
+ * already in flight (NestView starts one before these reads). No meta → false.
+ */
+export async function isGrantOnly(nestId: string): Promise<boolean> {
+  if (!activeClient) return false;
+  const opts = reads.nest(nestId);
+  const state = activeClient.getQueryState(opts.queryKey);
+  if (state?.data === undefined && state?.fetchStatus !== "fetching") return false;
+  try {
+    return ((await activeClient.ensureQueryData(opts)) as { grant_only?: boolean }).grant_only === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function hidesChannelDocs(nestId: string): Promise<boolean> {
+  if (!channelsOn || !activeClient) return false;
+  try {
+    return (await activeClient.fetchQuery(reads.nest(nestId))).member === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The nest's channel nodes when they are being hidden, else none. */
+async function hiddenChannelDocs(nestId: string): Promise<any[]> {
+  if (!(await hidesChannelDocs(nestId)) || !activeClient) return [];
+  try {
+    return (await activeClient.fetchQuery(reads.channelDocs(nestId))).nodes;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The channel to open when this node is addressed as a document (from search,
+ * a wikilink, a card), or null when it should open as the document it is.
+ */
+export async function channelForDocument(nestId: string, nodeId: string): Promise<string | null> {
+  if (!channelNameOfDoc(nodeId)) return null;
+  const member = await hidesChannelDocs(nestId);
+  if (!member) return null;
+  const isChannel = (await hiddenChannelDocs(nestId)).some((d) => d.id === nodeId);
+  return channelRedirectTarget(nodeId, { streamOn: channelsOn, member, isChannel });
+}
+
+/** A `{ count, nodes }` listing as the document surfaces should show it. */
+export async function asDocumentListing<T extends { nodes: any[]; count?: number }>(nestId: string, listing: T): Promise<T> {
+  if (!listing.nodes.some(isChannelDoc)) return listing;
+  return (await hidesChannelDocs(nestId)) ? withoutChannelDocs(listing) : listing;
+}
+
+/** GET /graph as the Graph view should show it. */
+export async function asDocumentGraph<G extends Parameters<typeof withoutChannelsInGraph>[0]>(nestId: string, graph: G): Promise<G> {
+  return (await hidesChannelDocs(nestId)) ? withoutChannelsInGraph(graph) : graph;
+}
+
+/**
+ * The census without the nest's channel nodes. "Recently edited" is a short
+ * list cut on the server, so when a channel is taken out of it the next most
+ * recent documents are read from the nest's metadata to fill the gap.
+ */
+async function asDocumentCensus(nestId: string, res: { census: api.NestCensus }): Promise<{ census: api.NestCensus }> {
+  const channels = await hiddenChannelDocs(nestId);
+  if (channels.length === 0) return res;
+  const census = withoutChannelsInCensus(res.census, channels);
+  const missing = res.census.recent.length - census.recent.length;
+  if (missing <= 0 || !activeClient) return { ...res, census };
+  try {
+    const have = new Set(census.recent.map((r) => r.id));
+    const { nodes } = await activeClient.fetchQuery(reads.nodesMeta(nestId));
+    const more = (nodes as any[])
+      .filter((n) => !have.has(n.id) && n.updated_at)
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
+      .slice(0, missing)
+      .map((n) => ({ id: n.id, title: n.title, type: n.type, updated_at: n.updated_at }));
+    const recent = [...census.recent, ...more].sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")));
+    return { ...res, census: { ...census, recent } };
+  } catch {
+    return { ...res, census };
+  }
+}
+
+/** Cross-nest search hits without the channel nodes of nests the caller is on. */
+async function asDocumentHits<R extends { nodes: api.GlobalSearchHit[]; count: number }>(res: R): Promise<R> {
+  const suspects = res.nodes.filter(isChannelDoc);
+  if (suspects.length === 0) return res;
+  const hidden = new Map<string, boolean>();
+  for (const nestId of new Set(suspects.map((n) => n.nest_id))) hidden.set(nestId, await hidesChannelDocs(nestId));
+  const nodes = res.nodes.filter((n) => !(isChannelDoc(n) && hidden.get(n.nest_id)));
+  return { ...res, nodes, count: Math.max(0, res.count - (res.nodes.length - nodes.length)) };
+}
+
 /**
  * Point the api module's invalidation hooks at this client, so every mutation
  * invalidates the reads it affects without any call site knowing this layer
@@ -468,6 +764,7 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
  * wiring without mounting React.
  */
 export function connectReadCache(qc: QueryClient): void {
+  activeClient = qc;
   api.registerReadCache({
     // Identity change: remove outright rather than mark stale. Permission
     // filtering means the previous user's response is not merely old, it is
@@ -540,7 +837,7 @@ export const reads = {
   folderNodes: (nestId: string, folder: string) =>
     queryOptions({
       queryKey: keys.folderNodes(nestId, folder),
-      queryFn: () => api.listFolderNodes(nestId, folder),
+      queryFn: async () => asDocumentListing(nestId, await api.listFolderNodes(nestId, folder)),
       staleTime: STALE.listing,
     }),
   // Nest-wide, body-free listing (DB index, no vault crawl) — for a dimension
@@ -548,7 +845,7 @@ export const reads = {
   nodesMeta: (nestId: string, approvedOnly = false) =>
     queryOptions({
       queryKey: keys.nodesMeta(nestId, approvedOnly),
-      queryFn: () => api.listNodesMeta(nestId, approvedOnly),
+      queryFn: async () => asDocumentListing(nestId, await api.listNodesMeta(nestId, approvedOnly)),
       staleTime: STALE.listing,
     }),
   // Just the View nodes, for the sidebar. Not reads.nodes: that is a whole-nest
@@ -559,10 +856,26 @@ export const reads = {
       queryFn: () => api.listViewNodes(nestId),
       staleTime: STALE.listing,
     }),
+  // The nest's channel nodes, read raw from their folder (see channel-docs.ts).
+  channelDocs: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.channelDocs(nestId),
+      // Conversation nodes (C2) too: a member's dms are not documents either.
+      queryFn: async () => {
+        const [channels, conversations] = await Promise.all([
+          api.listFolderNodes(nestId, "channels"),
+          api.listFolderNodes(nestId, "conversations").catch(() => ({ nodes: [] as any[] })),
+        ]);
+        return { nodes: [...channels.nodes, ...conversations.nodes].filter(isChannelDoc) };
+      },
+      staleTime: STALE.listing,
+    }),
   census: (nestId: string) =>
     queryOptions({
       queryKey: keys.census(nestId),
-      queryFn: () => api.getNestCensus(nestId),
+      // null for a grant-only caller: the census is the WHOLE nest's shape.
+      queryFn: async (): Promise<{ census: api.NestCensus | null }> =>
+        (await isGrantOnly(nestId)) ? { census: null } : asDocumentCensus(nestId, await api.getNestCensus(nestId)),
       staleTime: STALE.listing,
     }),
   stewards: (nestId: string) =>
@@ -580,8 +893,37 @@ export const reads = {
   mentionable: (nestId: string) =>
     queryOptions({
       queryKey: keys.mentionable(nestId),
-      queryFn: () => api.listMentionablePeople(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { people: [] } : api.listMentionablePeople(nestId),
       staleTime: STALE.reference,
+    }),
+  // The channel list, archived ones included (the page splits them). This is
+  // the refresh read (PO-1189): re-read on an interval while the tab is
+  // visible and at once when it comes back, never in a hidden tab. Everything
+  // else on the Channels page hangs off a change in this answer.
+  channelList: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.channelList(nestId),
+      queryFn: () => api.listChannels(nestId, { archived: true }),
+      staleTime: STALE.content,
+      // A 403/404 is an answer (removed from the nest, channels switched off):
+      // asking again every few seconds cannot change it. Retry asks once more.
+      refetchInterval: (query: { state: { error: unknown } }) =>
+        channelPollInterval((query.state.error as api.ApiError | null)?.status),
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
+    }),
+  agentHandles: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.agentHandles(nestId),
+      queryFn: () => api.listAgentHandles(nestId),
+      staleTime: STALE.reference,
+    }),
+  agentWebhooks: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.agentWebhooks(nestId),
+      queryFn: () => api.listAgentWebhooks(nestId),
+      staleTime: STALE.listing,
     }),
   peopleSuggest: (q: string) =>
     queryOptions({
@@ -622,7 +964,10 @@ export const reads = {
   overview: (nestId: string) =>
     queryOptions({
       queryKey: keys.overview(nestId),
-      queryFn: () => api.getOverview(nestId),
+      queryFn: async () => {
+        const overview = await api.getOverview(nestId);
+        return (await hidesChannelDocs(nestId)) ? withoutChannelsInOverview(overview) : overview;
+      },
       staleTime: STALE.listing,
     }),
   /**
@@ -636,7 +981,7 @@ export const reads = {
   globalSearch: (query: string, limit: number) =>
     queryOptions({
       queryKey: keys.globalSearch(query, limit),
-      queryFn: () => api.searchAllNests(query, limit),
+      queryFn: async () => asDocumentHits(await api.searchAllNests(query, limit)),
       staleTime: STALE.listing,
     }),
   // Tag vocabulary — reference data, and the steward picker reopens often.
@@ -649,7 +994,7 @@ export const reads = {
   graph: (nestId: string) =>
     queryOptions({
       queryKey: keys.graph(nestId),
-      queryFn: () => api.getNestGraph(nestId),
+      queryFn: async () => asDocumentGraph(nestId, await api.getNestGraph(nestId)),
       staleTime: STALE.listing,
     }),
   edgeTypes: (nestId: string) =>
@@ -703,7 +1048,8 @@ export const reads = {
   externalEditCount: (nestId: string) =>
     queryOptions({
       queryKey: keys.externalEditCount(nestId),
-      queryFn: () => api.countExternalEdits(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
       staleTime: STALE.governance,
     }),
   reviewQueue: (nestId: string, status = "pending") =>
@@ -711,6 +1057,12 @@ export const reads = {
       queryKey: keys.reviewQueue(nestId, status),
       queryFn: () => api.getReviewQueue(nestId, status),
       staleTime: STALE.governance,
+      // Someone else approving (or an agent filing) changes this list without
+      // any action here, so it re-reads on focus and every half minute while
+      // the tab is in view.
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
   deletionRequests: (nestId: string, status = "pending") =>
     queryOptions({
@@ -884,11 +1236,76 @@ export const reads = {
       queryFn: () => api.listPromptowlTeams(),
       staleTime: STALE.reference,
     }),
-  myWork: (opts?: { limit?: number; offset?: number }) =>
+  conversations: (nestId: string) =>
     queryOptions({
-      queryKey: keys.myWork(opts?.limit, opts?.offset),
+      queryKey: keys.conversations(nestId),
+      queryFn: () => api.listConversations(nestId),
+      staleTime: 0,
+    }),
+  containerMembers: (nestId: string, key: string, fetcher: () => Promise<api.ContainerMembers>) =>
+    queryOptions({
+      queryKey: keys.containerMembers(nestId, key),
+      queryFn: fetcher,
+      staleTime: 30_000,
+    }),
+  presence: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.presence(nestId),
+      queryFn: () => api.getPresence(nestId),
+      staleTime: 30_000,
+    }),
+  chatPreferences: () =>
+    queryOptions({
+      queryKey: keys.chatPreferences(),
+      queryFn: () => api.getChatPreferences(),
+      staleTime: 60_000,
+    }),
+  myAgents: () =>
+    queryOptions({ queryKey: keys.myAgents(), queryFn: () => api.getMyAgents(), staleTime: 15_000, retry: false }),
+  chatUnread: () =>
+    queryOptions({
+      queryKey: keys.chatUnread(),
+      queryFn: () => api.getChatUnread(),
+      staleTime: 10_000,
+    }),
+  chatSettings: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.chatSettings(nestId),
+      queryFn: () => api.getChatSettings(nestId),
+      staleTime: 0,
+    }),
+  channelPins: (nestId: string, name: string) =>
+    queryOptions({
+      queryKey: keys.channelPins(nestId, name),
+      queryFn: () => api.listChannelPins(nestId, name),
+      staleTime: 0,
+    }),
+  mySaved: () =>
+    queryOptions({
+      queryKey: keys.mySaved(),
+      queryFn: () => api.listSavedMessages({ limit: 50 }),
+      staleTime: 0,
+    }),
+  chatSearch: (nestId: string | null, q: string, channel: string | null) =>
+    queryOptions({
+      queryKey: keys.chatSearch(nestId, q, channel),
+      queryFn: () => api.searchChannelMessages(nestId, { q, channel: channel ?? undefined, limit: 20 }),
+      staleTime: 30_000,
+    }),
+  myMentions: () =>
+    queryOptions({
+      queryKey: keys.myMentions(),
+      queryFn: () => api.getMyMentions({ limit: 50 }),
+      staleTime: 0,
+    }),
+  myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
+    queryOptions({
+      queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
       queryFn: () => api.getMyWork(opts),
       staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {
     limit?: number;

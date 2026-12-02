@@ -8,13 +8,20 @@ import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { reads, useNests } from "../../../lib/queries";
 import { useAuth } from "../../../auth/AuthContext";
 import { useAppNav } from "../../../lib/app-nav";
+import { nestChat } from "../../../lib/chat-harness";
+import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
-  FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Bookmark, Building2, UserCheck,
+  FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
+  MessagesSquare,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
 import { CopyButton } from "@/components/ui/copy-button";
 import { toast } from "sonner";
 import { AllNestsBar } from "../../../components/AllNestsBar";
+import { ConnectModal } from "../../../components/ConnectModal";
+import { RecipePicker, useRecipes } from "../../../components/recipes/RecipePicker";
+import { HarnessStep } from "../../../components/recipes/HarnessStep";
+import { BLANK_RECIPE_ID, appliedSummary, recipeParam, type HarnessKind, type RecipeApplied } from "../../../lib/recipes";
 import { relTime, formatServerDate, SHORT_DATE_TIME } from "../../../lib/dates";
 import { nestNameProblem } from "../../../lib/nest-name";
 import {
@@ -30,10 +37,13 @@ import {
 import { canRequestNestRemoval } from "../../../lib/nest-caps";
 import { filterAndSortArchivedNests } from "../../../lib/archived-nests";
 import { pendingInviteNestIds } from "../../../lib/pending-invites";
+import { NestPinButton } from "../../../components/NestPinButton";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from "@/components/ui/card";
+import { InviteActions, type InviteBusy } from "../../../components/InviteActions";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { PageTitle } from "@/components/ui/page-title";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -64,6 +74,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { selectionState, toggleMany } from "../../../lib/bulk-select";
 import { RenameNestDialog } from "../../../components/RenameNestDialog";
 import { ImportFolderModal } from "../../../components/ImportFolderModal";
+import { WelcomeScreen, ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
+import { homeShowsWelcome } from "../../../lib/onboarding";
+import hootieIcon from "../../../assets/hootie.svg";
+import { Compass } from "lucide-react";
 
 /** How many nest cards render before "Show more" — a 50-nest account should
  *  not mount 50 cards on load. */
@@ -74,8 +88,31 @@ const NEST_SCOPE_KEY = "cn:dashboard:nestScope";
 // as UTC with no zone, which new Date() would read as local time.
 
 export default function NestsPage() {
-  const { openNest: onSelectNest, manageKeys: onManageKeys } = useAppNav();
-  const { adminStatus, authMode, isAdmin } = useAuth();
+  const { openNest: onSelectNest, manageKeys: onManageKeys, openChannel } = useAppNav();
+  // Team chat (PO-1200): which nests have chat for me, and what waits there.
+  const chatSummary = useChatSummary();
+  const { adminStatus, authMode, isAdmin, logoUrl } = useAuth();
+  const queryClient = useQueryClient();
+  // First-run onboarding (PO-1185): the server decides whether the welcome
+  // screen shows (no nest of your own, invited to none and not skipped, or
+  // reopened from here). An invited person gets the nest list (PO-1391).
+  const { data: onboarding } = useQuery({
+    queryKey: ONBOARDING_QUERY_KEY,
+    queryFn: () => api.getOnboarding(),
+    enabled: authMode !== "open",
+    staleTime: 60_000,
+  });
+  const [reopening, setReopening] = useState(false);
+  const reopenOnboarding = async () => {
+    setReopening(true);
+    try {
+      queryClient.setQueryData(ONBOARDING_QUERY_KEY, await api.reopenOnboarding());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not open Getting started.");
+    } finally {
+      setReopening(false);
+    }
+  };
   const currentUserEmail = adminStatus?.me?.email ?? null;
   // Served from the shared read cache: coming back to the dashboard paints the
   // previous list immediately and revalidates behind it. `isLoading` is true
@@ -236,8 +273,13 @@ export default function NestsPage() {
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
-  // Nest ids with a pin write in flight — one click at a time per card.
-  const [pinBusy, setPinBusy] = useState<Set<string>>(new Set());
+  // PO-1411: the recipe the new nest starts from, then the harness step.
+  const [newRecipe, setNewRecipe] = useState<string>(BLANK_RECIPE_ID);
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<{ id: string; name: string; anon: boolean; recipe: RecipeApplied | null; recipeName: string } | null>(null);
+  const [harness, setHarness] = useState<HarnessKind>("local");
+  const [connectFor, setConnectFor] = useState<{ id: string; name: string; anon: boolean } | null>(null);
+  const recipesQuery = useRecipes();
   // Pending target sits in state so the modal can render the nest name in
   // the confirmation copy without prop-drilling through a separate child.
   const [deleteTarget, setDeleteTarget] = useState<
@@ -342,59 +384,39 @@ export default function NestsPage() {
       return;
     }
     setCreateError(null);
+    setCreating(true);
     try {
-      const { nest } = await api.createNest(newName.trim(), newDesc.trim());
-      setNewName(""); setNewDesc(""); setShowCreate(false);
+      const { nest, recipe } = await api.createNest(newName.trim(), newDesc.trim(), recipeParam(newRecipe));
       fetchNests();
-      // Straight into the new nest — the next thing anyone does is add a
-      // document to it, and the grid would make them find it first.
-      onSelectNest(nest.id, nest.name, true, nest.user_id === ANON_USER_ID);
+      // Next: where its agents run (PO-1411). Opening the nest waits for that step.
+      const recipeName = recipesQuery.data?.recipes.find((r) => r.id === newRecipe)?.name ?? "The recipe";
+      setCreated({ id: nest.id, name: nest.name, anon: nest.user_id === ANON_USER_ID, recipe: recipe ?? null, recipeName });
+      setHarness("local");
     } catch (e) {
       console.error("[Dashboard] createNest failed", e);
       setCreateError(
         e instanceof Error ? e.message : "Failed to create nest",
       );
+    } finally {
+      setCreating(false);
     }
   };
 
-  /**
-   * Pin or unpin, optimistically. A pin is a one-click reordering of the grid
-   * the user is looking at, so waiting a round trip to see the card move reads
-   * as a dropped click. The cached row is patched first and the write's own
-   * invalidation reconciles it; on failure the patch is rolled back and the
-   * error surfaces, since a silently-unpinned nest is worse than a toast.
-   */
-  const togglePin = async (nestId: string, pinned: boolean) => {
-    // Ignore a second click while the first is in flight. Both would read the
-    // same `pinned` off the current render and send the SAME request rather
-    // than a pin/unpin pair — the server is idempotent about that now, but
-    // firing it at all is just a wasted round trip.
-    if (pinBusy.has(nestId)) return;
-    setPinBusy((prev) => new Set(prev).add(nestId));
-    const patch = (value: boolean) =>
-      qc.setQueryData(reads.nestList().queryKey, (prev: any) =>
-        prev
-          ? {
-            ...prev,
-            nests: prev.nests.map((n: any) =>
-              n.id === nestId ? { ...n, pinned: value } : n,
-            ),
-          }
-          : prev,
-      );
-    patch(pinned);
-    try {
-      await api.setNestPinned(nestId, pinned);
-    } catch (err: any) {
-      patch(!pinned);
-      toast.error(err?.message ?? `Failed to ${pinned ? "pin" : "unpin"} this nest`);
-    } finally {
-      setPinBusy((prev) => {
-        const next = new Set(prev);
-        next.delete(nestId);
-        return next;
-      });
-    }
+  /** Close the New nest dialog and forget its draft (PO-1202). */
+  const resetCreate = () => {
+    setShowCreate(false);
+    setCreateError(null);
+    setNewName("");
+    setNewDesc("");
+    setNewRecipe(BLANK_RECIPE_ID);
+    setCreated(null);
+  };
+
+  /** Leave the harness step: straight into the new nest, the next thing anyone does there. */
+  const openCreated = () => {
+    const n = created;
+    resetCreate();
+    if (n) onSelectNest(n.id, n.name, true, n.anon);
   };
 
   const runBulk = async (kind: "archive" | "delete") => {
@@ -422,6 +444,19 @@ export default function NestsPage() {
   const requestNestRemoval = (nestId: string, nestName: string) => {
     setNestRemovalTarget({ id: nestId, name: nestName });
   };
+
+  if (onboarding && homeShowsWelcome(onboarding)) {
+    return (
+      <WelcomeScreen
+        state={onboarding}
+        logoUrl={logoUrl ?? hootieIcon}
+        userName={adminStatus?.me?.name}
+        onOpenNest={(n) => onSelectNest(n.id, n.name, true, false)}
+        onManageKeys={onManageKeys}
+        onClosed={() => void refetchNests()}
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -486,7 +521,14 @@ export default function NestsPage() {
             description="Shared knowledge vaults for your team"
             className="mb-0"
             actions={
-              canCreate && (
+              <>
+                {onboarding?.enabled && (
+                  <Button variant="ghost" onClick={() => void reopenOnboarding()} disabled={reopening} data-testid="getting-started">
+                    <Compass className="h-4 w-4 mr-2" />
+                    Getting started
+                  </Button>
+                )}
+                {canCreate && (
                 <>
                   {/* Search lives in the header on every page — one entry point,
                       not a second one styled differently here (CU-wdqcq012uv). */}
@@ -499,7 +541,8 @@ export default function NestsPage() {
                     New Nest
                   </Button>
                 </>
-              )
+                )}
+              </>
             }
           />
 
@@ -524,67 +567,135 @@ export default function NestsPage() {
             open={showCreate}
             onOpenChange={(open) => {
               if (open) return;
-              setShowCreate(false);
-              setCreateError(null);
+              // Closing discards the draft, so the next New Nest starts empty
+              // (PO-1202). Closing after Create opens the nest that was made.
+              if (created) openCreated();
+              else resetCreate();
             }}
           >
-            <DialogContent className="sm:max-w-[480px]">
-              <DialogHeader>
-                <DialogTitle>New nest</DialogTitle>
-                <DialogDescription>
-                  A nest holds a set of documents and the governance around them.
-                </DialogDescription>
-              </DialogHeader>
-              <form onSubmit={handleCreate} className="space-y-3">
-                <div className="space-y-1">
-                  <Label>Name</Label>
-                  <Input
-                    placeholder="Team Knowledge"
-                    value={newName}
-                    onChange={(e) => {
-                      setNewName(e.target.value);
-                      if (createError) setCreateError(null);
-                    }}
-                    aria-invalid={!!createError}
-                    autoFocus
-                  />
-                  {/* Say why the button is dead as it happens — a name over the
-                      length cap only disabled Create, with nothing to read
-                      (CU-wdqcq018qx). The submit error still wins. */}
-                  {(createError ??
-                    (newName ? nestNameProblem(newName) : null)) && (
-                    <p className="text-xs text-destructive">
-                      {createError ?? nestNameProblem(newName)}
+            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[640px]" data-testid="new-nest-dialog">
+              {!created ? (
+                <>
+                  <DialogHeader>
+                    <DialogTitle>New nest</DialogTitle>
+                    <DialogDescription>
+                      A nest holds a set of documents and the governance around them. Start from a recipe, or from nothing.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handleCreate} className="space-y-4">
+                    <div className="space-y-1">
+                      <Label htmlFor="new-nest-name">Name</Label>
+                      <Input
+                        id="new-nest-name"
+                        placeholder="Team Knowledge"
+                        value={newName}
+                        onChange={(e) => {
+                          setNewName(e.target.value);
+                          if (createError) setCreateError(null);
+                        }}
+                        aria-invalid={!!createError}
+                        autoFocus
+                      />
+                      {/* Say why the button is dead as it happens — a name over the
+                          length cap only disabled Create, with nothing to read
+                          (CU-wdqcq018qx). The submit error still wins. */}
+                      {(createError ??
+                        (newName ? nestNameProblem(newName) : null)) && (
+                        <p className="text-xs text-destructive">
+                          {createError ?? nestNameProblem(newName)}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="new-nest-desc">Description (optional)</Label>
+                      <Textarea
+                        id="new-nest-desc"
+                        placeholder="Shared docs for the engineering team"
+                        value={newDesc}
+                        onChange={(e) => setNewDesc(e.target.value)}
+                        rows={2}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label id="new-nest-recipe">Recipe</Label>
+                      <RecipePicker value={newRecipe} onChange={setNewRecipe} disabled={creating} compact />
+                    </div>
+                    <DialogFooter>
+                      <Button type="button" variant="outline" onClick={resetCreate}>
+                        Cancel
+                      </Button>
+                      <Button type="submit" disabled={!!nestNameProblem(newName) || creating} data-testid="new-nest-create">
+                        {creating && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />}
+                        Create nest
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </>
+              ) : (
+                <>
+                  <DialogHeader>
+                    <DialogTitle>Connect a harness</DialogTitle>
+                    <DialogDescription>
+                      Choose where {created.name}'s agents run. You can change this later.
+                    </DialogDescription>
+                  </DialogHeader>
+                  {created.recipe && (
+                    <p
+                      className={cn(
+                        "rounded-md border px-3 py-2 text-xs",
+                        created.recipe.status === "failed" ? "border-destructive/40 text-destructive" : "text-muted-foreground",
+                      )}
+                      role="status"
+                      data-testid="recipe-applied"
+                    >
+                      {appliedSummary(created.recipe, created.recipeName)}
                     </p>
                   )}
-                </div>
-                <div className="space-y-1">
-                  <Label>Description (optional)</Label>
-                  <Textarea
-                    placeholder="Shared docs for the engineering team"
-                    value={newDesc}
-                    onChange={(e) => setNewDesc(e.target.value)}
-                    rows={3}
+                  <HarnessStep
+                    value={harness}
+                    onChange={setHarness}
+                    local={
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          const n = created;
+                          resetCreate();
+                          setConnectFor({ id: n.id, name: n.name, anon: n.anon });
+                        }}
+                        data-testid="harness-local-connect"
+                      >
+                        Connect an agent
+                      </Button>
+                    }
                   />
-                </div>
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setShowCreate(false);
-                      setCreateError(null);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button type="submit" disabled={!!nestNameProblem(newName)}>
-                    Create Nest
-                  </Button>
-                </DialogFooter>
-              </form>
+                  <DialogFooter>
+                    <Button type="button" variant={harness === "local" ? "outline" : "default"} onClick={openCreated} data-testid="harness-skip">
+                      {harness === "local" ? "Skip for now" : "Open the nest"}
+                    </Button>
+                  </DialogFooter>
+                </>
+              )}
             </DialogContent>
           </Dialog>
+
+          {/* Local harness: the existing Connect dialog for the nest just made;
+              closing it lands in that nest (PO-1411). */}
+          {connectFor && (
+            <ConnectModal
+              isOpen
+              onClose={() => {
+                const n = connectFor;
+                setConnectFor(null);
+                onSelectNest(n.id, n.name, true, n.anon);
+              }}
+              nestId={connectFor.id}
+              nestName={connectFor.name}
+              onManageKeys={() => {
+                setConnectFor(null);
+                onManageKeys();
+              }}
+            />
+          )}
 
           {/* Grid controls — filter/sort the cards in place, the way the
               in-nest Documents browser does. Always shown, however many
@@ -621,6 +732,7 @@ export default function NestsPage() {
                 <option value="shared">Shared with me</option>
                 <option value="org">Organization</option>
                 <option value="public">Public</option>
+                <option value="pinned">Pinned</option>
                 {/* Sync scopes are only meaningful while a folder is actually
                     waiting to sync — otherwise "Synced only" just restates
                     "All nests". Kept mounted when selected so the Select never
@@ -1174,35 +1286,7 @@ export default function NestsPage() {
                             angle and read as clutter beside the upright pencil
                             and bin. Not a star either — that already means
                             "prime document" elsewhere in the app. */}
-                        <button
-                          type="button"
-                          aria-label={
-                            nest.pinned
-                              ? `Unpin nest ${nest.name}`
-                              : `Pin nest ${nest.name}`
-                          }
-                          aria-pressed={!!nest.pinned}
-                          title={
-                            nest.pinned
-                              ? "Unpin — stop keeping this nest at the top"
-                              : "Pin — keep this nest at the top for you"
-                          }
-                          disabled={pinBusy.has(nest.id)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void togglePin(nest.id, !nest.pinned);
-                          }}
-                          className={`p-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 ${
-                            nest.pinned
-                              ? "text-amber-500 hover:text-amber-600 hover:bg-amber-50"
-                              : "text-muted-foreground hover:text-foreground hover:bg-secondary"
-                          }`}
-                          data-testid="pin-nest"
-                        >
-                          <Bookmark
-                            className={`h-3.5 w-3.5 ${nest.pinned ? "fill-current" : ""}`}
-                          />
-                        </button>
+                        <NestPinButton nestId={nest.id} nest={nest} variant="card" />
                       </div>
 
                       {/* Reserve room for up to four controls — a long nest name
@@ -1260,10 +1344,10 @@ export default function NestsPage() {
                               )}
                               <span className="truncate">
                                 {nest.visibility === "public" ? "Public" : "Org-visible"}
-                                {nest.owner_email ? (
+                                {nest.owner_name ? (
                                   <>
                                     {" · "}
-                                    <span className="font-medium">{nest.owner_email}</span>
+                                    <span className="font-medium">{nest.owner_name}</span>
                                   </>
                                 ) : null}
                               </span>
@@ -1273,18 +1357,21 @@ export default function NestsPage() {
                             <p
                               className="flex items-center gap-1 mt-1 text-xs text-blue-700 truncate"
                               title={
-                                nest.owner_email
-                                  ? `Shared by ${nest.owner_email}`
+                                nest.owner_name
+                                  ? `Shared by ${nest.owner_name}`
                                   : "Shared with you"
                               }
                               data-testid="nest-relation-shared"
                             >
                               <Users className="h-3 w-3 shrink-0" />
                               <span className="truncate">
-                                Shared by{" "}
-                                <span className="font-medium">
-                                  {nest.owner_email || "unknown user"}
-                                </span>
+                                {nest.owner_name ? (
+                                  <>
+                                    Shared by <span className="font-medium">{nest.owner_name}</span>
+                                  </>
+                                ) : (
+                                  "Shared with you"
+                                )}
                               </span>
                             </p>
                           )}
@@ -1300,7 +1387,7 @@ export default function NestsPage() {
                               <span className="truncate">
                                 Imported by{" "}
                                 <span className="font-medium">
-                                  {nest.is_owner ? "you" : nest.owner_email || "unknown user"}
+                                  {nest.is_owner ? "you" : nest.owner_name || "another member"}
                                 </span>{" "}
                                 · {formatServerDate(nest.created_at, SHORT_DATE_TIME)}
                               </span>
@@ -1314,6 +1401,25 @@ export default function NestsPage() {
                               <FileText className="h-3 w-3" />
                               {nest.document_count ?? 0}
                             </span>
+                            {/* One click into this nest's chat, with what waits there. */}
+                            {nestChat(chatSummary.data, nest.id) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openChannel(nest.id, nest.name);
+                                }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 rounded px-1 -mx-1 py-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                title={`Open chat in ${nest.name}`}
+                                aria-label={`Open chat in ${nest.name}`}
+                                data-testid="nest-card-chat"
+                              >
+                                <MessagesSquare className="h-3 w-3" aria-hidden />
+                                Chat
+                                <ChatCount counts={nestChat(chatSummary.data, nest.id)} className="min-w-4 px-1 text-[10px] leading-4" />
+                              </button>
+                            )}
                             {/* WHO, not just counts: shared-with (plain chips)
                             and stewards (shield-tinted chips), initials with
                             the email on hover. */}
@@ -1712,7 +1818,9 @@ function PendingInvites({
 }) {
   const qc = useQueryClient();
   const { data } = useQuery(reads.unreadNotifications());
-  const [busy, setBusy] = useState<string | null>(null);
+  // Per row: two invites can be answered at the same time.
+  const [busy, setBusy] = useState<Record<string, InviteBusy>>({});
+  const mark = (nestId: string, b: InviteBusy) => setBusy((prev) => ({ ...prev, [nestId]: b }));
   const invites = (data?.notifications ?? []).filter((n) => n.kind === "nest_invite");
   // One row per nest, even if it was shared more than once.
   const pendingIds = pendingInviteNestIds(data?.notifications);
@@ -1725,14 +1833,19 @@ function PendingInvites({
     qc.invalidateQueries({ queryKey: reads.unreadNotifications().queryKey });
 
   const accept = async (nest: any) => {
-    setBusy(nest.id);
-    await settle(nest.id).catch(() => {});
-    await refresh();
-    setBusy(null);
-    onOpen(nest);
+    mark(nest.id, "accept");
+    try {
+      await settle(nest.id);
+      await refresh();
+      onOpen(nest);
+    } catch (e: any) {
+      toast.error(e?.message || "Couldn't accept this invite");
+    } finally {
+      mark(nest.id, undefined);
+    }
   };
   const decline = async (nest: any) => {
-    setBusy(nest.id);
+    mark(nest.id, "decline");
     try {
       const { left } = await api.leaveNest(nest.id);
       if (left) {
@@ -1745,7 +1858,7 @@ function PendingInvites({
       toast.error(e?.message || "Couldn't decline this invite");
     } finally {
       await refresh();
-      setBusy(null);
+      mark(nest.id, undefined);
     }
   };
 
@@ -1762,17 +1875,7 @@ function PendingInvites({
                 {invites.find((i) => i.nest_id === nest.id)?.message}
               </div>
             </div>
-            <Button size="sm" disabled={busy === nest.id} onClick={() => accept(nest)}>
-              Accept
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy === nest.id}
-              onClick={() => decline(nest)}
-            >
-              Decline
-            </Button>
+            <InviteActions busy={busy[nest.id]} onAccept={() => accept(nest)} onDecline={() => decline(nest)} />
           </div>
         ))}
       </CardContent>

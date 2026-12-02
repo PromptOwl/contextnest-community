@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { agentPrincipalOf } from "../agents/principals.js";
 import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
 import { isSystemUser } from "../auth/systems.js";
 import { getDb } from "../db/client.js";
@@ -15,7 +16,7 @@ import {
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { addCollaborator } from "./sharing-service.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { canSeeRoster, listNestPeople, withDirectory } from "./people-service.js";
+import { canSeeRoster, listNestPeople } from "./people-service.js";
 import { setReaderMode } from "./service.js";
 import { setNestVisibility } from "./visibility-service.js";
 import {
@@ -64,7 +65,7 @@ sharingRoutes.get("/collaborators", async (c) => {
   // a collaborator row. Same read, same write-tier gate, one round trip.
   return c.json({
     collaborators: enriched,
-    people: await withDirectory(await listNestPeople(nestId)),
+    people: await listNestPeople(nestId),
   });
 });
 
@@ -115,6 +116,10 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   // A system stays a viewer or editor — never a nest admin (CU-wdqcq0538g).
   if (row && body.permission === "admin" && (await isSystemUser(row.user_id))) {
     throw new ValidationError("A system can be a viewer or an editor, never a nest admin.");
+  }
+  // A hired agent (agents/principals.ts) is never a nest admin either.
+  if (row && body.permission === "admin" && (await agentPrincipalOf(row.user_id))) {
+    throw new ValidationError("A hired agent can be a viewer or an editor, never a nest admin.");
   }
   if (row) await assertCanGrant([{ userId: row.user_id, next: permissionClass(body.permission) }]);
   // Scope to the nest in the URL — the guard authorised the caller against
@@ -178,15 +183,10 @@ sharingRoutes.get("/mentionable", async (c) => {
   }
   // Name + email only: the picker shows a person and inserts their address.
   // `source` (owner/collaborator/team/steward/grant) stays out — how someone
-  // got access is not the mention picker's business. Gate above is on the
-  // roster; the directory widening applies only after it.
+  // got access is not the mention picker's business. Nest people only, never
+  // the server directory (PO-1228): a typed email still invites via findDirectoryPerson.
   return c.json({
-    // `member`: on the nest, not a directory suggestion — only they can be assigned.
-    people: (await withDirectory(people)).map((p) => ({
-      email: p.email,
-      name: p.name,
-      member: p.source !== "directory",
-    })),
+    people: people.map((p) => ({ email: p.email, name: p.name, member: true })),
   });
 });
 
