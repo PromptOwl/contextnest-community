@@ -29,7 +29,7 @@ export const MAX_BUDGET_WAIT_MS = 8_000;
 const budgets = new Map<string, number[]>(); // token + method → call times in the last minute
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-/** Wait for a slot in this workspace's budget for `method`, or throw SurfaceRateLimited when the wait is too long. */
+/** Wait for a slot in this workspace's budget for the Slack method, or throw SurfaceRateLimited when the wait is too long. */
 async function takeSlot(key: string, limit: number): Promise<void> {
   let calls = budgets.get(key);
   if (!calls) budgets.set(key, (calls = []));
