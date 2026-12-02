@@ -489,7 +489,13 @@ export async function createBinding(input: BindInput) {
   if (!ev.guard.capture_ok) {
     const dm = ev.conversation?.kind === "dm";
     throw new GuardRefusedError(
-      dm ? DM_REFUSED : !ev.guard.members_known ? "The conversation's members couldn't be read, so it can't be bound." : "This nest is readable by people or systems outside this conversation.",
+      dm
+        ? DM_REFUSED
+        : !ev.members.known && ev.members.reason === "warming"
+          ? "Nest is reading this workspace's member profiles. Try again in a few minutes."
+          : !ev.guard.members_known
+            ? "The conversation's members couldn't be read, so it can't be bound."
+            : "This nest is readable by people or systems outside this conversation.",
       ev.guard,
     );
   }
@@ -718,9 +724,9 @@ export async function recheckBinding(id: string, opts: { periodic?: boolean } = 
     await failClosed(row);
     return rowOrThrow(id);
   }
-  // A periodic-only re-check (nothing changed) that Slack rate-limited keeps the last
-  // verdict and stays due, so the next round retries it. A real change still fails closed.
-  if (opts.periodic && !ev.members.known && ev.members.reason === "ratelimited") return row;
+  // A periodic-only re-check (nothing changed) that Slack rate-limited (or the profile fill
+  // delays) keeps the last verdict and stays due, so the next round retries it. A real change still fails closed.
+  if (opts.periodic && !ev.members.known && (ev.members.reason === "ratelimited" || ev.members.reason === "warming")) return row;
   const next = nextStatusAfterGuard(row.status, ev.guard.capture_ok);
   const conv = ev.conversation;
   const res = await getDb().run(

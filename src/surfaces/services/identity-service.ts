@@ -153,13 +153,14 @@ async function upsertProfile(installId: string, p: SurfaceUserProfile): Promise<
 export async function getProfile(
   installId: string,
   surfaceUserId: string,
-  opts: { refresh?: boolean; noStale?: boolean } = {},
+  opts: { refresh?: boolean; noStale?: boolean; cacheOnly?: boolean } = {},
 ): Promise<SurfaceUserProfile | null> {
   const row = (await getDb().get("SELECT * FROM surface_users_cache WHERE install_id = ? AND surface_user_id = ?", [
     installId,
     surfaceUserId,
   ])) as any;
   if (row && !opts.refresh && Date.now() - Date.parse(row.fetched_at) < USER_CACHE_TTL_MS) return rowToProfile(row);
+  if (opts.cacheOnly) return null;
   // A forced refresh is strict: if the surface can't answer now, there is no
   // profile — never a stale cached one (re-review M6).
   const fallback = opts.refresh || opts.noStale ? null : row ? rowToProfile(row) : null;
@@ -221,11 +222,19 @@ export async function warmProfiles(installId: string): Promise<number> {
 /** Start a background fill for every active install not filled in the last 12 h (rides the guard round). */
 export async function warmDueProfiles(now: number = Date.now()): Promise<void> {
   const installs = (await getDb().all("SELECT id FROM surface_installs WHERE status = 'active'")) as Array<{ id: string }>;
-  for (const { id } of installs) {
-    if (now - (lastWarm.get(id) ?? -Infinity) < PROFILE_WARM_EVERY_MS) continue;
-    lastWarm.set(id, now);
-    track(warmProfiles(id), "profile_warm");
-  }
+  for (const { id } of installs) warmNow(id, now);
+}
+
+const warming = new Set<string>();
+
+/** Start the fill if due (also a cold member read, not only the guard round). True while a fill runs. */
+export function warmNow(installId: string, now: number = Date.now()): boolean {
+  if (warming.has(installId)) return true;
+  if (now - (lastWarm.get(installId) ?? -Infinity) < PROFILE_WARM_EVERY_MS) return false;
+  lastWarm.set(installId, now);
+  warming.add(installId);
+  track(warmProfiles(installId).finally(() => warming.delete(installId)), "profile_warm");
+  return true;
 }
 
 /**
