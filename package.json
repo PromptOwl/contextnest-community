@@ -59,7 +59,6 @@
     "lint:mcp-schemas": "node scripts/check-mcp-schemas.mjs",
     "eval:surfaces": "tsx scripts/eval-surfaces.ts",
     "load:surfaces": "vitest run --config vitest.load.config.ts",
-    "load:cloudrun": "tsx scripts/load-cloudrun.ts",
     "site:export": "tsx scripts/site-export.ts",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -312,6 +312,8 @@ ${config.AUTH_MODE === "key" ? `
   // Surfaces guard re-check loop (no-op unless FEATURE_SURFACES is on).
   startSurfacesGuardLoop();
   startSurfacesIngestLoops();
+  // Slack load test: one run when SLACK_LOAD_TEST_ALLOWED and the SLACK_LOAD_TEST_NEST setting are set (dev only).
+  if (config.SLACK_LOAD_TEST_ALLOWED && config.SLACK_LOAD_TEST_NEST) void import("./surfaces/load/runner.js").then((m) => m.startSlackLoadTest());
 
   // Review SLA escalation (per-nest review_sla_hours). Independent of the
   // workflow plane — that loop above is a no-op unless its flag is on, and

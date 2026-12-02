@@ -1044,6 +1044,13 @@ export function createApp(): Hono<AuthEnv> {
   // superadmin) only.
   app.use("/admin/settings", flexAuthMiddleware);
   app.use("/admin/settings/*", flexAuthMiddleware);
+  // The last Slack load test report (dev only; the same line is in the server log as `[load] report`).
+  app.use("/admin/load-test/*", flexAuthMiddleware);
+  app.get("/admin/load-test/report", async (c) => {
+    if (!(await serverAdminAllowed(c))) return c.json({ error: "Only the server admin can see this." }, 403);
+    const { lastLoadReport, loadTestRunning } = await import("./surfaces/load/runner.js");
+    return c.json({ allowed: config.SLACK_LOAD_TEST_ALLOWED, running: loadTestRunning(), last: lastLoadReport() });
+  });
   const currentServerSettings = async () => ({
     promptowl_sign_in_gate: config.PROMPTOWL_SIGN_IN_GATE,
     manual_sign_in: config.MANUAL_SIGN_IN,
@@ -1398,6 +1405,16 @@ export function createApp(): Hono<AuthEnv> {
     }
     if ("telemetry_enabled" in body) {
       pending.push({ name: "TELEMETRY_ENABLED", value: body.telemetry_enabled ? "true" : "false" });
+    }
+    // Slack load test (dev only, SLACK_LOAD_TEST_ALLOWED): a nest id starts one run (src/surfaces/load/runner.ts).
+    for (const [field, name] of [
+      ["slack_load_test_nest", "SLACK_LOAD_TEST_NEST"],
+      ["slack_load_test_per_min", "SLACK_LOAD_TEST_PER_MIN"],
+      ["slack_load_test_minutes", "SLACK_LOAD_TEST_MINUTES"],
+    ] as const) {
+      if (!(field in body)) continue;
+      if (!config.SLACK_LOAD_TEST_ALLOWED) addError(field, "The Slack load test is not allowed on this server.");
+      else pending.push({ name, value: String(body[field] ?? "").trim() || null });
     }
     // PostHog: empty key clears the row and turns analytics off. Both fields
     // are checked here because a typo'd key or host fails silently in the
@@ -2237,6 +2254,7 @@ export function createApp(): Hono<AuthEnv> {
     // Round 9: queued once the save has committed (the outbox delivers and
     // retries in the background; the Slack DM doesn't depend on mail settings).
     if (authChanges.length) await alertSealedOwnersConfigChanged(authChanges.join(", "));
+    if ("slack_load_test_nest" in body) (await import("./surfaces/load/runner.js")).startSlackLoadTest();
 
     // Own-provider keys go to PromptOwl, which tests each with the provider —
     // after the settings above are saved, so a refused key never strands them.
