@@ -103,6 +103,8 @@ const slack = {
   usersGate: null as null | Promise<void>,
   /** users.list page size; 0 = users.list answers unknown_method. */
   listPage: 0,
+  /** While set, users.list waits on it (holds a profile fill open). */
+  listGate: null as null | Promise<void>,
   convs: new Map<string, { info: Record<string, unknown>; members: string[] }>(),
   history: new Map<string, Array<{ ts: string; user: string; text: string; thread_ts?: string }>>(),
   rateLimit: new Map<string, number>(),
@@ -165,6 +167,7 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
       return json(user ? { ok: true, user: slackUser(user) } : { ok: false, error: "user_not_found" });
     }
     case "users.list": {
+      if (slack.listGate) await slack.listGate;
       // Off unless a test turns it on, so the guard round's profile fill changes nothing elsewhere.
       if (!slack.listPage) return json({ ok: false, error: "unknown_method" });
       const all = [...slack.users.values()];
@@ -955,6 +958,46 @@ describe("binding and listener", () => {
       slack.rateLimit.delete("conversations.info");
     }
     expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+  });
+
+  it("po-1599: a cold read of a big channel starts the users.list fill: the bind is refused as warming, a periodic re-check keeps its verdict", async () => {
+    const cold = Array.from({ length: 51 }, (_, i) => `U_COLD${i}`);
+    const id = spreadIds[3];
+    let release!: () => void;
+    slack.listGate = new Promise<void>((r) => (release = r));
+    slack.listPage = 50;
+    try {
+      await S.runner.runGuardSweep(Date.now()); // settle
+      // A fill is due and starts; it waits on the gate, so it is still running below. One fill per install.
+      expect(S.identity.warmNow(installId, Date.now() + 3 * S.identity.PROFILE_WARM_EVERY_MS)).toBe(true);
+      expect(S.identity.warmNow(installId)).toBe(true);
+      const infoBefore = usersInfoCalls();
+
+      setChannel("C_COLD", ["U_ALICE", "UBOT", ...cold]);
+      expect(await readMembers("C_COLD")).toMatchObject({ known: false, reason: "warming" });
+      // A server admin is told to wait; anyone else gets the usual not-found, since members are unknown (privacy).
+      const bindCold = (nestId: string, key: string) => jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_COLD", nest_id: nestId }, key);
+      const rootNest = (await jsonRequest(app, "POST", "/nests", { name: "Cold nest" }, root.apiKey)).data.nest.id;
+      const r = await bindCold(rootNest, root.apiKey);
+      expect(r.status).toBe(409);
+      expect(r.data.error).toMatch(/reading this workspace's member profiles/);
+      expect((await bindCold(N, alice.apiKey)).status).toBe(404);
+
+      // A channel that grew meets the same fill on its periodic re-check: it stays active and stays due.
+      setChannel("C_SP3", ["U_ALICE", "UBOT", ...cold]);
+      await backdate([id]);
+      const old = await checkedAt(id);
+      await S.runner.runGuardSweep(Date.now());
+      expect(await checkedAt(id)).toBe(old);
+      expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+      expect(usersInfoCalls()).toBe(infoBefore); // no users.info per member
+    } finally {
+      release();
+      await S.work.waitForSurfacesWork();
+      slack.listGate = null;
+      slack.listPage = 0;
+      setChannel("C_SP3", ["U_ALICE", "UBOT"]);
+    }
   });
 
   // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.
