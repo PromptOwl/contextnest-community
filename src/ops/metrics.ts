@@ -46,6 +46,58 @@ for (const [key, help] of [
   });
 }
 
+// Slack surfaces (scaling approach §7): work waiting, judge wait and time, Slack rate limits, guard round time.
+const LONG_BUCKETS = [0.1, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300];
+const judgeWait = new client.Histogram({
+  name: "contextnest_surfaces_judge_wait_seconds",
+  help: "Time from a conversation window closing to its judge starting.",
+  buckets: LONG_BUCKETS,
+  registers: [registry],
+});
+const judgeDuration = new client.Histogram({
+  name: "contextnest_surfaces_judge_duration_seconds",
+  help: "Judge run time by result (judged, failed).",
+  labelNames: ["result"],
+  buckets: LONG_BUCKETS,
+  registers: [registry],
+});
+const guardRound = new client.Histogram({
+  name: "contextnest_surfaces_guard_round_seconds",
+  help: "One guard round: every due binding re-check.",
+  buckets: LONG_BUCKETS,
+  registers: [registry],
+});
+const slackRateLimited = new client.Counter({
+  name: "contextnest_slack_ratelimited_total",
+  help: "Slack Web API 429 answers by method.",
+  labelNames: ["method"],
+  registers: [registry],
+});
+const WINDOW_STATUSES = ["open", "closing", "judging"] as const;
+new client.Gauge({
+  name: "contextnest_surfaces_windows",
+  help: "Conversation windows by status: open, closing (waiting for a judge), judging.",
+  labelNames: ["status"],
+  registers: [registry],
+  async collect() {
+    try {
+      const rows = (await getDb().all(
+        "SELECT status, COUNT(*) AS n FROM surface_windows WHERE status IN ('open', 'closing', 'judging') GROUP BY status",
+      )) as Array<{ status: string; n: number | string }>;
+      for (const s of WINDOW_STATUSES) this.set({ status: s }, Number(rows.find((r) => r.status === s)?.n ?? 0));
+    } catch {
+      // No Surfaces tables: leave the gauge empty.
+    }
+  },
+});
+
+export function recordJudge(result: "judged" | "failed", ms: number, waitMs: number | null): void {
+  judgeDuration.observe({ result }, ms / 1000);
+  if (waitMs !== null && waitMs >= 0) judgeWait.observe(waitMs / 1000);
+}
+export const recordGuardRound = (ms: number): void => guardRound.observe(ms / 1000);
+export const recordSlackRateLimit = (method: string): void => slackRateLimited.inc({ method });
+
 export async function httpMetrics(c: Context, next: Next): Promise<void> {
   const start = performance.now();
   try {

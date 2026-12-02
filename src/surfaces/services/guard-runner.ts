@@ -17,6 +17,7 @@
  * cleared only against the dirty epoch the re-check started from.
  */
 import { getDb } from "../../db/client.js";
+import { config } from "../../config.js";
 import type { SurfaceSignal } from "../contract.js";
 import { invalidateConversationGuards, invalidateInstallGuards, invalidateUserGuards } from "../invalidate.js";
 import { surfacesEnabled } from "../flags.js";
@@ -138,10 +139,12 @@ let inFlight: Promise<string[]> | null = null;
 export async function guardTick(now: number = Date.now()): Promise<string[] | "skipped"> {
   if (inFlight) return "skipped";
   inFlight = runGuardSweep(now);
+  const started = Date.now();
   try {
     return await inFlight;
   } finally {
     inFlight = null;
+    if (config.METRICS_ENABLED) void import("../../ops/metrics.js").then((m) => m.recordGuardRound(Date.now() - started));
   }
 }
 

@@ -124,6 +124,22 @@ export const config = {
   get METRICS_TOKEN(): string {
     return process.env.METRICS_TOKEN?.trim() ?? "";
   },
+  /** Slack load test inside the server (dev only): deploy env, never a UI setting. */
+  get SLACK_LOAD_TEST_ALLOWED(): boolean {
+    return process.env.SLACK_LOAD_TEST_ALLOWED === "true";
+  },
+  /** One-shot: the nest whose bindings the next load run drives. The runner clears it as it starts. */
+  get SLACK_LOAD_TEST_NEST(): string {
+    return process.env.SLACK_LOAD_TEST_NEST?.trim() ?? "";
+  },
+  get SLACK_LOAD_TEST_PER_MIN(): number {
+    const n = Number(process.env.SLACK_LOAD_TEST_PER_MIN);
+    return Number.isFinite(n) && n >= 1 && n <= 1000 ? n : 100;
+  },
+  get SLACK_LOAD_TEST_MINUTES(): number {
+    const n = Number(process.env.SLACK_LOAD_TEST_MINUTES);
+    return Number.isFinite(n) && n > 0 && n <= 60 ? n : 10;
+  },
   /**
    * Interface to listen on, e.g. `127.0.0.1` to accept only local / reverse-
    * proxy traffic. Unset = every interface (Node's default, unchanged).

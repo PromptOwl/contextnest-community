@@ -4,6 +4,7 @@
  * Nothing here logs a request or response body.
  */
 import { SurfaceRateLimited } from "../../contract.js";
+import { config } from "../../../config.js";
 
 export const SLACK_API = "https://slack.com/api/";
 
@@ -31,6 +32,7 @@ export async function slackCall(
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   const res = await fetch(`${SLACK_API}${method}`, { method: "POST", headers, body: form.toString(), signal: AbortSignal.timeout(10_000) });
   if (res.status === 429) {
+    if (config.METRICS_ENABLED) void import("../../../ops/metrics.js").then((m) => m.recordSlackRateLimit(method));
     const ra = Number(res.headers.get("retry-after"));
     throw new SurfaceRateLimited(Number.isFinite(ra) && ra > 0 ? ra : 60);
   }
