@@ -137,6 +137,8 @@ Does the license include "byok" (Enterprise)?
 └── no  → use PromptOwl credits (any own key is kept but ignored)
 ```
 
+**Distill is different.** It never uses PromptOwl credits, on any plan. It uses the nest's own model key, then the server's model gateway (Settings → Hootie → Model gateway). With neither, it gives a prompt for your own agent, and a private repository cannot be distilled. On the PromptOwl-hosted server (`DISTILL_SERVER_KEY_ONLY=true`), it uses only the server's model gateway.
+
 ### PromptOwl credits (every plan)
 
 - With the license, PromptOwl gives your server its own **model gateway key**. The server stores it **encrypted** and never shows it in any API response. If the license stops being valid, the key is dropped.
@@ -149,7 +151,7 @@ Does the license include "byok" (Enterprise)?
 - Your own key is used for its provider. Calls with no own key still use PromptOwl credits.
 - Or run every call through **your own model gateway** (LiteLLM in front of Bedrock, Azure, Ollama or any provider): set its URL and key in **Settings → Hootie → Model gateway** (`ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY`). Hootie and agent runs then never use PromptOwl's gateway, so prompts and nest content stay on your network. The key is checked against your gateway when you save and stays on this server.
 - A nest's key and base URL always come **as a pair**. If a nest sets only a base URL, no key is sent there.
-- On other plans the Model keys and Model gateway cards are hidden, and the server refuses to save a key or gateway URL (`403`).
+- On other plans the Model keys card is hidden, and the server refuses to save a provider key (`403`). The Model gateway card shows on every plan, but only the distill uses it there. A nest can also hold its own Anthropic key on every plan; only the distill uses it there.
 
 ### Choosing the model
 

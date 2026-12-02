@@ -236,18 +236,33 @@ describe("own keys can't be stored without byok", () => {
     expect(clear.status).toBe(200);
   });
 
-  it("a nest env can't hold a model key without byok; other env keys are fine", async () => {
-    const { app, owner } = await boot({ gateway: GATEWAY });
+  it("without byok, a nest env holds a model key for the distill only; agent runs still get PromptOwl's key", async () => {
+    const { app, owner, envValues } = await boot({ gateway: GATEWAY });
     const nest = await jsonRequest(app, "POST", "/nests", { name: "Tools" }, owner.apiKey);
     const nestId = nest.data.nest.id;
     const key = await jsonRequest(
       app, "PUT", `/nests/${nestId}/env`, { key: "ANTHROPIC_API_KEY", value: "sk-ant-x" }, owner.apiKey,
     );
-    expect(key.status).toBe(403);
+    expect(key.status).toBe(201);
+    expect((await envValues(nestId)).ANTHROPIC_API_KEY).toBe(GATEWAY.key);
     const other = await jsonRequest(
       app, "PUT", `/nests/${nestId}/env`, { key: "SLACK_TOKEN", value: "xoxb-1" }, owner.apiKey,
     );
     expect(other.status).toBe(201);
+  });
+
+  it("on the PromptOwl-hosted server (DISTILL_SERVER_KEY_ONLY), a nest env can't hold a model key without byok", async () => {
+    const { app, owner } = await boot({ gateway: GATEWAY });
+    process.env.DISTILL_SERVER_KEY_ONLY = "true";
+    try {
+      const nest = await jsonRequest(app, "POST", "/nests", { name: "Tools" }, owner.apiKey);
+      const key = await jsonRequest(
+        app, "PUT", `/nests/${nest.data.nest.id}/env`, { key: "ANTHROPIC_API_KEY", value: "sk-ant-x" }, owner.apiKey,
+      );
+      expect(key.status).toBe(403);
+    } finally {
+      delete process.env.DISTILL_SERVER_KEY_ONLY;
+    }
   });
 });
 
@@ -613,13 +628,17 @@ describe("the server's own model gateway (byok)", () => {
     expect(big.data.fieldErrors.anthropic_api_key).toMatch(/512/);
   });
 
-  it("without byok, setting either half is refused (403); clearing is allowed", async () => {
-    const { app, owner } = await boot({ gateway: GATEWAY });
-    for (const body of [{ anthropic_base_url: LITELLM }, { anthropic_api_key: "sk-x" }]) {
-      const res = await jsonRequest(app, "PATCH", "/admin/settings", body, owner.apiKey);
-      expect(res.status).toBe(403);
-      expect(res.data.code).toBe("byok_required");
-    }
+  it("without byok, Settings saves URL + key for the distill, and Hootie still uses PromptOwl's key", async () => {
+    const { app, owner, resolveModelCredential } = await boot({ gateway: GATEWAY });
+    gatewayAnswers(200);
+    const res = await jsonRequest(
+      app, "PATCH", "/admin/settings", { anthropic_base_url: LITELLM, anthropic_api_key: "sk-litellm-virtual" }, owner.apiKey,
+    );
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(res.data.settings.model_source).toBe("promptowl");
+    expect(resolveModelCredential()?.source).toBe("promptowl");
+    const { distillCredential } = await import("../src/shared/model-credential.js");
+    expect(distillCredential()).toEqual({ apiKey: "sk-litellm-virtual", baseUrl: LITELLM, source: "own", defaultModel: null });
     const clear = await jsonRequest(app, "PATCH", "/admin/settings", { anthropic_base_url: "" }, owner.apiKey);
     expect(clear.status).toBe(200);
   });

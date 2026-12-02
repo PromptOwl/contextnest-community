@@ -797,13 +797,21 @@ export const config = {
   /**
    * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
    * https URL and writes nodes into the caller's nest with the default ontology
-   * prompt. Default ON: it only spends model credits when a model key is
-   * configured, and is rate limited per person. Off, or with no model key, the
-   * welcome screen hands the same prompt to the person's connected agent.
-   * Superadmin-editable at runtime via /admin/settings (distill_enabled).
+   * prompt. Default ON: it runs only with an own model key (distillCredential,
+   * never PromptOwl credits), and is rate limited per person. Off, or with no
+   * model key, the welcome screen hands the same prompt to the person's
+   * connected agent. Superadmin-editable at runtime via /admin/settings
+   * (distill_enabled).
    */
   get DISTILL_ENABLED(): boolean {
     return process.env.DISTILL_ENABLED !== "false";
+  },
+  /**
+   * The PromptOwl-hosted server (nest.promptowl.ai): the distill uses only
+   * the model gateway in Server settings and ignores a nest's own key.
+   */
+  get DISTILL_SERVER_KEY_ONLY(): boolean {
+    return process.env.DISTILL_SERVER_KEY_ONLY === "true";
   },
   /**
    * The GitHub App of this server, for the Distill page. A person connects a

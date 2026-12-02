@@ -2686,76 +2686,80 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
             </Card>
 
             {/* Model gateway — the server's own LiteLLM / Bedrock / Azure /
-                Ollama front (byok). URL + key are a pair; the key is
-                write-only (masked tail back), staged on the global Save. */}
-            {settings?.byok_available !== false && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Model gateway</CardTitle>
-                  <CardDescription>
-                    Route every model call (Hootie and agent runs) through your
-                    own gateway: LiteLLM in front of Bedrock, Azure, Ollama or
-                    any provider, speaking Anthropic's /v1/messages. Calls and
-                    nest content then stay on your network, under your budgets
-                    and spend logs. When set, it takes over from the model keys
-                    above and PromptOwl credits. The key is checked against the
-                    gateway when you save, and it stays on this server.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="anthropic-base-url">Gateway URL</Label>
-                    <TextField
-                      id="anthropic-base-url"
-                      error={fieldErrors.anthropic_base_url}
-                      value={draft.anthropic_base_url ?? ""}
-                      placeholder="http://litellm:4000 (empty turns the gateway off)"
-                      onChange={(v) => set({ anthropic_base_url: v })}
-                    />
+                Ollama front. URL + key are a pair; the key is write-only
+                (masked tail back), staged on the global Save. Every plan:
+                the distill needs it; Hootie and agent runs use it with byok. */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Model gateway</CardTitle>
+                <CardDescription>
+                  Route every model call (Hootie and agent runs) through your
+                  own gateway: LiteLLM in front of Bedrock, Azure, Ollama or
+                  any provider, speaking Anthropic's /v1/messages. Calls and
+                  nest content then stay on your network, under your budgets
+                  and spend logs. When set, it takes over from the model keys
+                  above and PromptOwl credits. The key is checked against the
+                  gateway when you save, and it stays on this server.
+                </CardDescription>
+                <CardDescription data-testid="settings-gateway-distill">
+                  {settings?.byok_available === false
+                    ? "On your plan, only Distill uses this gateway. Hootie and agent runs use PromptOwl credits. Distill does not use PromptOwl credits: without this gateway, it gives a prompt for your own agent."
+                    : "Distill uses only this gateway or a nest's own key, never PromptOwl credits."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="anthropic-base-url">Gateway URL</Label>
+                  <TextField
+                    id="anthropic-base-url"
+                    error={fieldErrors.anthropic_base_url}
+                    value={draft.anthropic_base_url ?? ""}
+                    placeholder="http://litellm:4000 (empty turns the gateway off)"
+                    onChange={(v) => set({ anthropic_base_url: v })}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="anthropic-api-key">Gateway key</Label>
+                  <div className="text-xs text-muted-foreground" data-testid="settings-gateway-status">
+                    {draft.anthropic_api_key === null
+                      ? "Will be cleared when you save."
+                      : settings?.anthropic_api_key_masked
+                        ? `Current: ${settings.anthropic_api_key_masked}${
+                            settings.model_source === "own" ? " (in use)" : ""
+                          }`
+                        : settings?.anthropic_base_url
+                          ? "No key yet: the gateway isn't used until it has one."
+                          : "Not set."}
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="anthropic-api-key">Gateway key</Label>
-                    <div className="text-xs text-muted-foreground" data-testid="settings-gateway-status">
-                      {draft.anthropic_api_key === null
-                        ? "Will be cleared when you save."
-                        : settings?.anthropic_api_key_masked
-                          ? `Current: ${settings.anthropic_api_key_masked}${
-                              settings.model_source === "own" ? " (in use)" : ""
-                            }`
-                          : settings?.anthropic_base_url
-                            ? "No key yet: the gateway isn't used until it has one."
-                            : "Not set."}
-                    </div>
-                    <TextField
-                      id="anthropic-api-key"
-                      error={fieldErrors.anthropic_api_key}
-                      type="password"
-                      value={typeof draft.anthropic_api_key === "string" ? draft.anthropic_api_key : ""}
-                      placeholder="sk-… (the gateway's virtual key; paste to set or replace)"
-                      onChange={(v) => set({ anthropic_api_key: v })}
-                    />
-                    {settings?.anthropic_api_key_masked && draft.anthropic_api_key !== null && (
-                      <button
-                        type="button"
-                        className="mt-2 text-xs text-destructive hover:underline"
-                        onClick={() => set({ anthropic_api_key: null })}
-                      >
-                        Clear key
-                      </button>
-                    )}
-                    {draft.anthropic_api_key === null && (
-                      <button
-                        type="button"
-                        className="mt-2 text-xs text-muted-foreground hover:underline"
-                        onClick={() => set({ anthropic_api_key: undefined })}
-                      >
-                        Keep current key
-                      </button>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+                  <TextField
+                    id="anthropic-api-key"
+                    error={fieldErrors.anthropic_api_key}
+                    type="password"
+                    value={typeof draft.anthropic_api_key === "string" ? draft.anthropic_api_key : ""}
+                    placeholder="sk-… (the gateway's virtual key; paste to set or replace)"
+                    onChange={(v) => set({ anthropic_api_key: v })}
+                  />
+                  {settings?.anthropic_api_key_masked && draft.anthropic_api_key !== null && (
+                    <button
+                      type="button"
+                      className="mt-2 text-xs text-destructive hover:underline"
+                      onClick={() => set({ anthropic_api_key: null })}
+                    >
+                      Clear key
+                    </button>
+                  )}
+                  {draft.anthropic_api_key === null && (
+                    <button
+                      type="button"
+                      className="mt-2 text-xs text-muted-foreground hover:underline"
+                      onClick={() => set({ anthropic_api_key: undefined })}
+                    >
+                      Keep current key
+                    </button>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
 
             {/* Hootie in the nest — the assistant on every page. Sits under
                 the key it depends on: switching it on without a key gives

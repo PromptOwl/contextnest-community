@@ -8,4 +8,6 @@ Connect GitHub to distill a private repository. A server admin registers one Git
 
 A GitHub distill now reads more: a scan of the repository and at most 30 ranked files, all at one commit, in at most 10 model chunks (it was 6). Secrets and email addresses are removed from repository text before a model call, and from every distilled draft, so a draft of a site shows `[email-redacted]` in place of an address.
 
+The distill no longer uses PromptOwl credits. It uses the nest's own model key, then the server's model gateway (Server settings → Hootie → Model gateway), on every plan. Without either, it gives a prompt for your own agent. The Model gateway card now shows on every plan; without `byok`, only the distill uses it. New setting `DISTILL_SERVER_KEY_ONLY` for the PromptOwl-hosted server: the distill uses only the server's model gateway. Set it to `true` on nest.promptowl.ai before this version goes there. Without it, the hosted server takes a nest's own key first.
+
 `POST /onboarding/distill` and `context_distill` take the same input as before. Jobs have two new fields, `source_kind` and `error_code`. Migrations 102 and 103 on SQLite and Postgres.

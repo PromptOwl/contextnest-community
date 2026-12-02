@@ -44,7 +44,7 @@ import { createNode, getNodeForCaller, storagePrefix } from "../nodes/service.js
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 import { createTurn } from "../metacognition/model.js";
 import { defang } from "../metacognition/tools.js";
-import { hootieModel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "../shared/model-credential.js";
+import { distillCredential, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { tryConsume, isLimited, retryAfterSeconds } from "../shared/rate-limit.js";
 import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
@@ -468,12 +468,12 @@ export async function startDistill(opts: {
   const perm = await resolveNestPermission(opts.nestId, opts.userId).catch(() => null);
   if (!perm || perm === "none") throw new AppError(404, "Nest not found.");
   if (perm === "read") throw new AppError(403, "You need edit access to this nest to distill into it.");
-  const credential = config.DISTILL_ENABLED ? resolveModelCredential(await storedEnvValues(opts.nestId)) : null;
+  const credential = config.DISTILL_ENABLED ? distillCredential(await storedEnvValues(opts.nestId)) : null;
   const pre = await parsed.source.preflight?.(parsed.ref, opts.userId);
   if (pre?.private && !credential) {
     throw new CodedError(
       409,
-      "This server has no model for the distill, and the prompt for your own agent cannot read a private repository. Ask a server admin to turn on the server model.",
+      "This server has no model key for the distill, and the prompt for your own agent cannot read a private repository. Ask a server admin to set the model gateway in Server settings.",
       "private_needs_server_model",
     );
   }
@@ -482,7 +482,7 @@ export async function startDistill(opts: {
     const ontology = await ensureOntology(opts.nestId, opts.userId, opts.userEmail);
     return {
       mode: "agent",
-      reason: config.DISTILL_ENABLED ? "This server has no model key, so your own agent runs the distill." : "Server-side distill is off on this server, so your own agent runs the distill.",
+      reason: config.DISTILL_ENABLED ? "This server has no model key for the distill, so your own agent runs the distill." : "Server-side distill is off on this server, so your own agent runs the distill.",
       prompt: agentDistillPrompt({ url: parsed.source.locator(parsed.ref), nestName: nest?.name ?? "my nest", nestId: opts.nestId, ontology: ontology.text, ontologyId: ontology.id }),
       ontology_id: ontology.id,
     };
@@ -588,7 +588,7 @@ async function runJob(
     const doc = await readSource(parsed, { userId: opts.userId, fetchImpl: opts.fetchImpl ?? defaultFetch() });
     const chunks = chunkSource(doc, parsed.source.limits?.maxChunks);
     if (!chunks.length || chunks.every((c) => c.trim().length < 50)) throw new ValidationError("The page has too little text to distill.");
-    const model = await resolveGatewayModel(credential, hootieModel(credential));
+    const model = hootieModel(credential);
     // Steps: each chunk, the organize pass, then each write (added once known).
     await update(id, { phase: "extracting", done_steps: 0, total_steps: chunks.length + 1 });
     const notes: unknown[] = [];

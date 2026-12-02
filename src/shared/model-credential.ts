@@ -25,10 +25,26 @@ export const DIRECT_DEFAULT_MODEL = "claude-sonnet-5";
  * null when either half is missing or the licence lacks byok.
  */
 export function serverGatewayCredential(): ModelCredential | null {
+  return hasEntitlement("byok") ? serverGateway() : null;
+}
+
+function serverGateway(): ModelCredential | null {
   const key = process.env.ANTHROPIC_API_KEY;
   const baseUrl = config.ANTHROPIC_BASE_URL;
-  if (!hasEntitlement("byok") || !key || !baseUrl) return null;
-  return { apiKey: key, baseUrl, source: "own", defaultModel: null };
+  return key && baseUrl ? { apiKey: key, baseUrl, source: "own", defaultModel: null } : null;
+}
+
+/**
+ * The distill's key: own keys only, on every plan, never PromptOwl's gateway.
+ * A self-hosted server takes the nest's own key, then the server's gateway.
+ * The PromptOwl-hosted server (DISTILL_SERVER_KEY_ONLY) takes only the
+ * server's gateway. null = no server distill (the agent prompt instead).
+ */
+export function distillCredential(nestEnv: Record<string, string> = {}): ModelCredential | null {
+  if (!config.DISTILL_SERVER_KEY_ONLY && nestEnv.ANTHROPIC_API_KEY) {
+    return { apiKey: nestEnv.ANTHROPIC_API_KEY, baseUrl: nestEnv.ANTHROPIC_BASE_URL || null, source: "own", defaultModel: null };
+  }
+  return serverGateway();
 }
 
 /**

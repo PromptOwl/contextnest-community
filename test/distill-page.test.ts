@@ -109,6 +109,8 @@ const github = {
 
 const model = {
   requests: [] as any[],
+  /** The key of each model call: the distill must never use PromptOwl's. */
+  keys: [] as Array<{ apiKey: string; baseUrl: string | null }>,
   /** Text that the model repeats in a title, in a tag and in a body. */
   echo: "",
   run: 0,
@@ -125,7 +127,10 @@ const SETTINGS: Record<string, string> = {
   GITHUB_APP_CLIENT_SECRET: "app-client-secret-0123456789",
   GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
 };
+/** PromptOwl's key: always present here, so each run shows that the distill does not use it. */
 const GATEWAY = { baseUrl: "https://gateway.promptowl.test", key: "po-key", defaultModel: "default-claude/claude-sonnet-5" };
+/** The server's own model gateway (Server settings), on a plan with no byok. */
+const OWN_GATEWAY = { ANTHROPIC_API_KEY: "sk-own-gateway", ANTHROPIC_BASE_URL: "https://llm.own.test" };
 const options: { gateway: typeof GATEWAY | null; licenseOverrides: Record<string, unknown> } = { gateway: GATEWAY, licenseOverrides: {} };
 /** A model key of the shell of the developer must not give the server a model. */
 const MODEL_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"];
@@ -145,6 +150,7 @@ beforeAll(async () => {
     ...(await vi.importActual<typeof import("../src/metacognition/model.js")>("../src/metacognition/model.js")),
     createTurn: async (params: any) => {
       model.requests.push(JSON.parse(JSON.stringify(params.request)));
+      model.keys.push({ apiKey: params.credential.apiKey, baseUrl: params.credential.baseUrl });
       const reply = /PASS 2 of 2/.test(params.request.system)
         ? {
             nodes: [
@@ -166,14 +172,14 @@ afterAll(async () => {
   await settleSeals();
   vi.doUnmock("../src/metacognition/net.js");
   vi.doUnmock("../src/metacognition/model.js");
-  for (const k of [...Object.keys(SETTINGS), "PUBLIC_BASE_URL", "MCP_OAUTH_ENABLED"]) delete process.env[k];
+  for (const k of [...Object.keys(SETTINGS), ...MODEL_KEYS, "PUBLIC_BASE_URL", "MCP_OAUTH_ENABLED"]) delete process.env[k];
   for (const [k, v] of Object.entries(shellKeys)) if (v !== undefined) process.env[k] = v;
   await env.cleanup();
 });
 beforeEach(() => {
   github.reset();
-  Object.assign(model, { requests: [], echo: "" });
-  Object.assign(process.env, SETTINGS, { PUBLIC_BASE_URL: BASE });
+  Object.assign(model, { requests: [], keys: [], echo: "" });
+  Object.assign(process.env, SETTINGS, OWN_GATEWAY, { PUBLIC_BASE_URL: BASE });
   options.gateway = GATEWAY;
   options.licenseOverrides = {};
 });
@@ -480,7 +486,7 @@ describe("the Distill page", () => {
     publicRepo();
     await connect(p, "c1");
     github.calls = [];
-    options.gateway = null;
+    for (const k of MODEL_KEYS) delete process.env[k]; // PromptOwl's key stays: it is not a distill key
     const refused = await distill(p, PRIVATE);
     expect(refused.status).toBe(409);
     expect(refused.data.code).toBe("private_needs_server_model");
@@ -733,5 +739,49 @@ describe("the cost of one run", () => {
     const site = await browser(p, "POST", "/distill/jobs", { nest_id: p.nestId, source: { kind: "site", url: "https://big.test/" } });
     expect((await finish(p, site)).status).toBe("done");
     expect(model.requests).toHaveLength(7);
+  });
+});
+
+describe("the model key of a distill (never PromptOwl's key)", () => {
+  const ownKeys = () => [...new Set(model.keys.map((k) => `${k.apiKey} ${k.baseUrl}`))];
+  const setNestKey = (p: Person, key: string, value: string) => jsonRequest(app, "PUT", `/nests/${p.nestId}/env`, { key, value }, p.apiKey);
+  beforeEach(() => {
+    process.env.FEATURE_WORKFLOW_PLANE = "true"; // the nest key store
+  });
+  afterEach(() => {
+    delete process.env.FEATURE_WORKFLOW_PLANE;
+    delete process.env.DISTILL_SERVER_KEY_ONLY;
+  });
+
+  it("uses the server's own gateway on a plan with no byok", async () => {
+    const p = await person();
+    publicRepo();
+    expect((await finish(p, await distill(p, "acme/widgets"))).status).toBe("done");
+    expect(ownKeys()).toEqual(["sk-own-gateway https://llm.own.test"]);
+  });
+
+  it("on a self-hosted server, takes the nest's own key before the server's gateway, on a plan with no byok", async () => {
+    const p = await person();
+    publicRepo();
+    expect((await setNestKey(p, "ANTHROPIC_API_KEY", "sk-nest")).status).toBe(201);
+    expect((await setNestKey(p, "ANTHROPIC_BASE_URL", "https://llm.nest.test")).status).toBe(201);
+    expect((await finish(p, await distill(p, "acme/widgets"))).status).toBe("done");
+    expect(ownKeys()).toEqual(["sk-nest https://llm.nest.test"]);
+  });
+
+  it("on the PromptOwl-hosted server, uses only the server's gateway: a nest key is ignored, and a new one is refused without byok", async () => {
+    const p = await person();
+    publicRepo();
+    expect((await setNestKey(p, "ANTHROPIC_API_KEY", "sk-nest")).status).toBe(201);
+    process.env.DISTILL_SERVER_KEY_ONLY = "true";
+    expect((await finish(p, await distill(p, "acme/widgets"))).status).toBe("done");
+    expect(ownKeys()).toEqual(["sk-own-gateway https://llm.own.test"]);
+    expect((await setNestKey(p, "ANTHROPIC_API_KEY", "sk-nest-2")).status).toBe(403);
+
+    // With no server gateway, the nest key does not take over.
+    for (const k of MODEL_KEYS) delete process.env[k];
+    const agent = await distill(p, "acme/widgets");
+    expect(agent.status).toBe(200);
+    expect(agent.data.mode).toBe("agent");
   });
 });

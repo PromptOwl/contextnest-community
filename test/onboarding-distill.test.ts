@@ -418,6 +418,9 @@ describe("AC8: distill with the defaults", () => {
 
   beforeAll(async () => {
     env = setupTestEnv();
+    // The distill's own key (Server settings → Model gateway). PromptOwl's key
+    // below is not a distill key.
+    Object.assign(process.env, { ANTHROPIC_API_KEY: "sk-own", ANTHROPIC_BASE_URL: "https://llm.own.test" });
     app = await createTestApp("key", {
       superAdmins: ["root@distill.test"],
       gateway: { baseUrl: "https://gateway.promptowl.test", key: "po-key", defaultModel: "default-claude/claude-sonnet-5" },
@@ -429,6 +432,8 @@ describe("AC8: distill with the defaults", () => {
     nestId = (await jsonRequest(app, "POST", "/onboarding/nest", {}, owner.apiKey)).data.nest.id;
   });
   afterAll(async () => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.ANTHROPIC_BASE_URL;
     await env.cleanup();
   });
 

@@ -1307,23 +1307,22 @@ export function createApp(): Hono<AuthEnv> {
       for (const k of Object.keys(HOOTIE_BRAND_FIELDS)) delete body[k];
     }
 
-    // Own model keys: Enterprise only (pricing spec §9.3, licence feature
-    // byok). Setting one is refused whole; clearing is always allowed.
+    // Own provider keys: Enterprise only (pricing spec §9.3, licence feature
+    // byok). Setting one is refused whole; clearing is always allowed. The
+    // model gateway (anthropic_*) is open on every plan: the distill uses it
+    // on every plan (distillCredential), Hootie and agent runs only with byok.
     const providerKeysIn =
       body.provider_keys && typeof body.provider_keys === "object" && !Array.isArray(body.provider_keys)
         ? (body.provider_keys as Record<string, unknown>)
         : null;
     if (
       !hasEntitlement("byok") &&
-      ((["anthropic_api_key", "anthropic_base_url"] as const).some(
-        (f) => f in body && String(body[f] ?? "").trim() !== "",
-      ) ||
-        Object.values(providerKeysIn ?? {}).some((v) => String(v ?? "").trim() !== ""))
+      Object.values(providerKeysIn ?? {}).some((v) => String(v ?? "").trim() !== "")
     ) {
       return c.json(
         {
           error:
-            "Models on this server are supplied by PromptOwl. Using your own model key or gateway is an Enterprise feature.",
+            "Models on this server are supplied by PromptOwl. Using your own provider key is an Enterprise feature.",
           code: "byok_required",
           settings: currentServerSettings(),
         },

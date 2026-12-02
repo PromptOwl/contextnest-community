@@ -22,6 +22,9 @@ describe("/distill/jobs", () => {
 
   beforeAll(async () => {
     env = setupTestEnv();
+    // The distill's own key (Server settings → Model gateway). PromptOwl's key
+    // below is not a distill key.
+    Object.assign(process.env, { ANTHROPIC_API_KEY: "sk-own", ANTHROPIC_BASE_URL: "https://llm.own.test" });
     app = await createTestApp("key", { gateway: { baseUrl: "https://gateway.promptowl.test", key: "po-key", defaultModel: "default-claude/claude-sonnet-5" } });
     owner = await registerUser(app, "olive@jobs.test", "Olive");
     other = await registerUser(app, "otto@jobs.test", "Otto");
@@ -31,6 +34,8 @@ describe("/distill/jobs", () => {
   afterAll(async () => {
     const { settleDistills } = await import("../src/distill/service.js");
     await settleDistills();
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.ANTHROPIC_BASE_URL;
     await env.cleanup();
   });
 
