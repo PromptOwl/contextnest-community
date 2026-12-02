@@ -31,7 +31,12 @@ export function startSlackLoadTest(): void {
   if (running || !config.SLACK_LOAD_TEST_ALLOWED || !nest) return;
   running = true;
   const opts = { perMin: config.SLACK_LOAD_TEST_PER_MIN, minutes: config.SLACK_LOAD_TEST_MINUTES };
-  void applySettings([{ name: "SLACK_LOAD_TEST_NEST", value: null }])
+  // One-shot: all three cleared, so the next run never reuses this run's rate or length.
+  void applySettings([
+    { name: "SLACK_LOAD_TEST_NEST", value: null },
+    { name: "SLACK_LOAD_TEST_PER_MIN", value: null },
+    { name: "SLACK_LOAD_TEST_MINUTES", value: null },
+  ])
     .then(() => runSlackLoadTest(nest, opts))
     .catch((err) => {
       last = { at: new Date().toISOString(), nest, report: { error: err instanceof Error ? err.message : "error" } };

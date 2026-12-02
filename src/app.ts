@@ -1413,8 +1413,12 @@ export function createApp(): Hono<AuthEnv> {
       ["slack_load_test_minutes", "SLACK_LOAD_TEST_MINUTES"],
     ] as const) {
       if (!(field in body)) continue;
+      const v = String(body[field] ?? "").trim();
+      const n = Number(v);
       if (!config.SLACK_LOAD_TEST_ALLOWED) addError(field, "The Slack load test is not allowed on this server.");
-      else pending.push({ name, value: String(body[field] ?? "").trim() || null });
+      else if (v && field === "slack_load_test_per_min" && !(Number.isInteger(n) && n >= 1 && n <= 1000)) addError(field, "Events per minute must be a whole number from 1 to 1000.");
+      else if (v && field === "slack_load_test_minutes" && !(Number.isFinite(n) && n > 0 && n <= 60)) addError(field, "Minutes must be more than 0 and at most 60.");
+      else pending.push({ name, value: v || null });
     }
     // PostHog: empty key clears the row and turns analytics off. Both fields
     // are checked here because a typo'd key or host fails silently in the

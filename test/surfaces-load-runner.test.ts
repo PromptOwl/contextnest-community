@@ -41,18 +41,30 @@ describe("Slack load test", () => {
     const { app, root, nest } = await setup();
     const lines: string[] = [];
     vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(" ")));
-    const r = await jsonRequest(app, "PATCH", "/admin/settings", { slack_load_test_nest: nest }, root.apiKey);
+    const r = await jsonRequest(app, "PATCH", "/admin/settings", { slack_load_test_nest: nest, slack_load_test_per_min: "200" }, root.apiKey);
     expect(r.status).toBe(200);
     const runner = await import("../src/surfaces/load/runner.js");
     for (let i = 0; i < 100 && (runner.loadTestRunning() || !runner.lastLoadReport()); i++) await new Promise((ok) => setTimeout(ok, 20));
-    // One-shot: cleared as the run starts, so a restart never repeats it.
+    // One-shot: all three cleared as the run starts, so a restart never repeats it and the next run never reuses the rate.
     expect(process.env.SLACK_LOAD_TEST_NEST).toBeUndefined();
+    expect(process.env.SLACK_LOAD_TEST_PER_MIN).toBeUndefined();
     // This nest has no Slack channel bound, so the run reports why and sends nothing.
     const rep = await jsonRequest(app, "GET", "/admin/load-test/report", undefined, root.apiKey);
     expect(rep.data.allowed).toBe(true);
     expect(rep.data.running).toBe(false);
     expect(rep.data.last).toMatchObject({ nest, report: { error: expect.stringMatching(/no active Slack channel/) } });
     expect(lines.some((l) => l.startsWith("[load] report ") && l.includes(nest))).toBe(true);
+  });
+
+  it("refuses an out-of-range rate or length instead of silently using the default", async () => {
+    process.env.SLACK_LOAD_TEST_ALLOWED = "true";
+    const { app, root } = await setup();
+    const a = await jsonRequest(app, "PATCH", "/admin/settings", { slack_load_test_per_min: "5000" }, root.apiKey);
+    expect(a.status).toBe(400);
+    expect(a.data.fieldErrors.slack_load_test_per_min).toMatch(/1 to 1000/);
+    const b = await jsonRequest(app, "PATCH", "/admin/settings", { slack_load_test_minutes: "90" }, root.apiKey);
+    expect(b.status).toBe(400);
+    expect(b.data.fieldErrors.slack_load_test_minutes).toMatch(/at most 60/);
   });
 
   it("the report route is for server admins only", async () => {

@@ -215,7 +215,8 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
   const progress: JudgeProgress = { stage: "setup", nestId: null, agentNode: null, model: null, cost: 0, startedAt: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, chat: [] };
   const observe = (result: "judged" | "failed") => {
     if (!config.METRICS_ENABLED) return;
-    const waitMs = w.closed_at ? progress.startedAt - Date.parse(w.closed_at) : null;
+    // A retry's closed_at is the first attempt's, so only a first attempt measures the wait.
+    const waitMs = !retry && w.closed_at ? progress.startedAt - Date.parse(w.closed_at) : null;
     void import("../../ops/metrics.js").then((m) => m.recordJudge(result, Date.now() - progress.startedAt, waitMs));
   };
   try {
