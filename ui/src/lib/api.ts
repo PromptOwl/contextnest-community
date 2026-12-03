@@ -1131,6 +1131,8 @@ export interface TaskRules {
   ticket_start_at?: number | null;
   /** Stage columns in workflow order (bare values). Empty: alphabetical. */
   stage_order?: string[];
+  /** Display name and colour per stage key. The key never changes on rename. */
+  stage_styles?: Record<string, { label?: string; color?: string }>;
   /** Priority levels, most urgent first. Empty: the built-in four. */
   priorities?: { key: string; label: string }[];
 }
@@ -4876,7 +4878,8 @@ export type RelationKind =
 export interface TaskRelation {
   id: string;
   type: RelationKind;
-  node: { id: string; title: string; type: string; done: boolean };
+  /** `stage`: value of the node's stage tag (`in-review`), or null. */
+  node: { id: string; title: string; type: string; done: boolean; stage?: string | null };
   created_by: string;
   created_at: string;
 }

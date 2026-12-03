@@ -14,6 +14,7 @@
  */
 import { ticketOf, visibleTags } from "../lib/ticket";
 import { stageDot, universalTags } from "../lib/tones";
+import { stageStyle } from "../lib/task-details";
 import { nestPath } from "../lib/nest-url";
 import { levelLabel, levelsOrDefault, PriorityLevelsContext, usePriorityLevels } from "../lib/priorities";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1513,9 +1514,16 @@ function MaturityBoardInner({
   const renderHeader = (col: { key: string; label: string; title: string }, count: number) => {
     const isDone =
       effectiveConfig.dimension === "tag" && doneTags.includes(col.key.toLowerCase());
+    // The nest's own name and colour for a stage column (Settings → Stages).
+    const rules = (nestSettings.data as any)?.task_rules as import("../lib/api").TaskRules | undefined;
+    const style =
+      effectiveConfig.dimension === "tag" &&
+      namespaceKey(effectiveConfig.tagNamespace) === namespaceKey(rules?.default_stage_tag ?? rules?.exclusive_namespaces?.[0])
+        ? stageStyle(rules, col.key)
+        : {};
     const dot =
       effectiveConfig.dimension === "tag" && !isDone
-        ? stageDot(col.key, namespaceKey(effectiveConfig.tagNamespace))
+        ? stageDot(col.key, namespaceKey(effectiveConfig.tagNamespace), style.color)
         : undefined;
     return (
       <div
@@ -1560,7 +1568,7 @@ function MaturityBoardInner({
               ? personLabel(col.key)
               : effectiveConfig.field?.type === "user" && col.key !== UNCATEGORIZED
                 ? personLabel(col.key)
-                : col.label}
+                : style.label || col.label}
           </span>
         </span>
         <div className="flex items-center gap-1 shrink-0">

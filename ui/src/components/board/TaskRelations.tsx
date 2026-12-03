@@ -10,10 +10,11 @@
  */
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, CheckCircle2, Circle, EyeOff, Plus, X } from "lucide-react";
+import { EyeOff, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../../lib/api";
-import { keys, reads } from "../../lib/queries";
+import { keys, reads, useStages } from "../../lib/queries";
+import { BlockedBadge, StageIcon } from "./CardParts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,6 +50,7 @@ export function TaskRelations({
 }) {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery(reads.nodeRelations(nestId, nodeId));
+  const stages = useStages(nestId);
   const [picking, setPicking] = useState<api.RelationKind | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -94,15 +96,7 @@ export function TaskRelations({
     <section className="space-y-2" data-testid="task-relations" aria-label="Relations">
       <div className="flex items-center gap-2">
         <h3 className="text-xs font-medium text-muted-foreground">Relations</h3>
-        {data?.blocked && (
-          <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium bg-red-500/10 text-red-700 dark:text-red-300"
-            title={`${data.open_blockers} open blocker${data.open_blockers === 1 ? "" : "s"}`}
-          >
-            <Ban className="h-3 w-3" />
-            Blocked
-          </span>
-        )}
+        {data?.blocked && <BlockedBadge count={data.open_blockers} />}
         {canEdit && (
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -137,18 +131,19 @@ export function TaskRelations({
               <ul className="min-w-0 flex-1 space-y-0.5">
                 {g.items.map((r) => (
                   <li key={r.id} className="group/rel flex items-center gap-2 text-sm">
-                    {r.node.done ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-label="Done" />
-                    ) : (
-                      <Circle
-                        className={`h-3.5 w-3.5 shrink-0 ${g.kind === "blocked_by" ? "text-red-600" : "text-muted-foreground"}`}
-                        aria-label="Open"
-                      />
-                    )}
+                    <StageIcon
+                      stage={r.node.stage}
+                      done={r.node.done}
+                      order={stages.order}
+                      doneTags={stages.doneTags}
+                      name={r.node.stage ? stages.label(r.node.stage) : undefined}
+                      color={stages.color(r.node.stage)}
+                    />
                     <button
                       type="button"
                       onClick={() => onOpen(r.node.id, r.node.title)}
-                      className={`min-w-0 truncate text-left hover:underline ${r.node.done ? "text-muted-foreground line-through decoration-muted-foreground/50" : "text-foreground"}`}
+                      // An open blocker's title stays red, so the blocker reads at a glance.
+                      className={`min-w-0 truncate text-left hover:underline ${r.node.done ? "text-muted-foreground line-through decoration-muted-foreground/50" : g.kind === "blocked_by" ? "text-red-700 dark:text-red-300" : "text-foreground"}`}
                       title={r.node.id}
                     >
                       {r.node.title}
