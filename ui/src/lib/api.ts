@@ -4636,6 +4636,8 @@ export interface StreamItem {
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a rejected version: who sent it back and why. */
+  rejection?: { by: string; note: string | null } | null;
 }
 
 export interface StreamFacet {

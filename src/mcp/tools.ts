@@ -5320,6 +5320,16 @@ async function runTool(
         versionVisible(scope, v),
       );
       const approved = await versions.getApprovedVersion(ctx.nestId, node.id);
+      // Who approved or rejected a version, and why (PO-1493). Prose only: the
+      // catalog's VersionEntry has no field for it. Same gates as REST.
+      const decisions = await reviews.versionResolutions(ctx.nestId, node.id);
+      const decisionProse = (n: number): string => {
+        const r = decisions.get(n);
+        if (!r || r.status !== "rejected") return "";
+        const by = scope.identities ? ` by ${r.resolvedBy}` : "";
+        const why = !scope.approvedOnly && r.resolutionNote ? `: "${r.resolutionNote.replace(/\s+/g, " ")}"` : "";
+        return ` — ${r.resolutionKind === "reject" ? "rejected" : "changes requested"}${by}${why}`;
+      };
 
       if (allVersions.length === 0) {
         return {
@@ -5335,7 +5345,7 @@ async function runTool(
               // §9.4: which agent wrote it. In the prose as well as the
               // structured payload — a chat client reads only this half.
               scope.identities && v.client?.agent ? ` [via ${v.client.agent}]` : ""
-            }`,
+            }${decisionProse(v.version)}`,
         )
         .join("\n");
 

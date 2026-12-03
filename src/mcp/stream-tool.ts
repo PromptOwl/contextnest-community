@@ -123,8 +123,11 @@ export async function streamToolResult(
       i.review ? (i.review.canReview ? "in review — you may approve or reject" : "in review") : null,
     ].filter(Boolean);
     const note = i.changeNote ? `\n  Change: ${i.changeNote.replace(/\s+/g, " ")}` : "";
+    const rejected = i.rejection
+      ? `\n  Rejected by ${i.rejection.by}${i.rejection.note ? `: ${i.rejection.note.replace(/\s+/g, " ")}` : ""}`
+      : "";
     const excerpt = i.summary ? `\n  > ${i.summary}` : "";
-    return `${head}\n  ${meta.join(" · ")}${note}${excerpt}`;
+    return `${head}\n  ${meta.join(" · ")}${note}${rejected}${excerpt}`;
   });
   const more = page.has_more ? `\n\n_${page.total} in all — pass offset ${page.offset + page.items.length} for more._` : "";
   return {

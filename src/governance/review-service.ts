@@ -801,6 +801,44 @@ export async function reject(params: {
   return (await getReviewRequest(pending.id))!;
 }
 
+export interface VersionResolution {
+  status: string;
+  resolvedBy: string;
+  resolutionNote?: string;
+  resolutionKind?: string;
+}
+
+/** The latest approve/reject decision per version, with its reason. node_versions
+ *  carries the status only; the reviewer and note live on review_requests. */
+export async function versionResolutions(nestId: string, nodeId: string): Promise<Map<number, VersionResolution>> {
+  const rows = (await getDb().all(
+    `SELECT version, status, resolved_by, resolution_note, resolution_kind
+       FROM review_requests
+      WHERE nest_id = ? AND node_id = ?
+        AND status IN ('approved', 'rejected')
+        AND resolved_by IS NOT NULL
+      ORDER BY resolved_at DESC`,
+    [nestId, nodeId],
+  )) as Array<{
+    version: number;
+    status: string;
+    resolved_by: string;
+    resolution_note: string | null;
+    resolution_kind: string | null;
+  }>;
+  const byVersion = new Map<number, VersionResolution>();
+  for (const r of rows) {
+    if (byVersion.has(r.version)) continue;
+    byVersion.set(r.version, {
+      status: r.status,
+      resolvedBy: r.resolved_by,
+      resolutionNote: r.resolution_note?.trim() || undefined,
+      resolutionKind: r.status === "rejected" ? (r.resolution_kind === "reject" ? "reject" : "changes") : undefined,
+    });
+  }
+  return byVersion;
+}
+
 // ─── Cancel ─────────────────────────────────────────────────────────────
 
 export async function cancelReview(params: {

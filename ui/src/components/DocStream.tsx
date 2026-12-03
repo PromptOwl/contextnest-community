@@ -520,6 +520,12 @@ export function StreamPost({
           {item.changeNote && <span className="text-muted-foreground"> — {item.changeNote}</span>}
           {showNest && <span className="text-muted-foreground sm:hidden"> · {item.nestName}</span>}
         </div>
+        {item.rejection && (
+          <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-rejection">
+            Rejected by {item.rejection.by}
+            {item.rejection.note && <>: “{item.rejection.note}”</>}
+          </p>
+        )}
         {item.summary && (
           <p className="line-clamp-2 text-[13px] leading-5 text-muted-foreground sm:line-clamp-1">{item.summary}</p>
         )}

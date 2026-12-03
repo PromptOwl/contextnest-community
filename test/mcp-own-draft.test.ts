@@ -245,6 +245,10 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     expect(byTitle.isError).toBeFalsy();
     expect(textOf(byTitle)).toContain("needs another pass");
     expect(textOf(byTitle)).toContain("rejected");
+
+    // PO-1493 EX-6: the reviewer and the reason show in the version history.
+    const history = await callTool(app, nestId, writer.apiKey, "context_versions", { id: "nodes/bounced-doc" });
+    expect(textOf(history)).toMatch(/changes requested by reviewer@acme\.com: "tighten the intro"/);
   });
 
   it("is refused on a nest without stewardship (context_get already serves the live text)", async () => {
