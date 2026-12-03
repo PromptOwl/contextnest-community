@@ -23,6 +23,7 @@ import {
   canRequestDeletion,
   filterAccessible,
   readableDeletionRequests,
+  seesOwnDraft,
   versionHistoryScope,
   versionVisible,
 } from "../governance/access-guard.js";
@@ -1972,6 +1973,23 @@ async function isOwnAgentMemory(ctx: McpToolContext, nodeId: string): Promise<bo
   return Number(v?.mine) === 1 && Number(v?.other) !== 1;
 }
 
+/** A never-approved node's live draft, for whoever the UI shows it to (PO-1493):
+ *  a member, or a visibility-only reader on their own draft. Never a headless
+ *  key or a hired agent; a pending Surfaces edit stays hidden below write. */
+async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promise<string | null> {
+  const { nestId, userId, userEmail } = ctx;
+  if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
+  if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
+  if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
+  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
+  if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
+    return null;
+  }
+  const live = Number(node.frontmatter?.version);
+  if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
+  return node.body || "";
+}
+
 async function resolveLlmBodyGated(
   ctx: McpToolContext,
   node: ContextNode,
@@ -3344,7 +3362,14 @@ async function runTool(
           "DOCUMENT_NOT_FOUND",
         );
       }
-      const body = await resolveLlmBody(ctx, node);
+      let body = await resolveLlmBody(ctx, node);
+      // Never approved: the caller's draft, by id only — search, query and
+      // resolve still skip it.
+      const draftBody = body === null ? await liveDraftForCaller(ctx, node) : null;
+      if (draftBody !== null) {
+        body = draftBody;
+        ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
+      }
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3400,7 +3425,7 @@ async function runTool(
       const fieldValues = nodeFieldValues(
         {
           type: node.frontmatter.type,
-          metadata: fieldGoverned ? { fields: fieldsOfRaw(node.id, body) } : node.frontmatter.metadata,
+          metadata: fieldGoverned && draftBody === null ? { fields: fieldsOfRaw(node.id, body) } : node.frontmatter.metadata,
           moved_at: (node.frontmatter.metadata as any)?.moved_at,
           created_at: node.frontmatter.created_at == null ? undefined : String(node.frontmatter.created_at),
         },
@@ -3410,6 +3435,7 @@ async function runTool(
       const meta = [
         `**Title:** ${node.frontmatter.title}`,
         `**Type:** ${node.frontmatter.type || "document"}`,
+        draftBody !== null ? "**Status:** draft — not approved yet; other agents and search do not see it" : null,
         node.frontmatter.tags?.length
           ? `**Tags:** ${node.frontmatter.tags.join(" ")}`
           : null,
