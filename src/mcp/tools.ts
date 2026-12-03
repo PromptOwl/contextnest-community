@@ -1313,7 +1313,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_bulk_update",
     description:
-      "Apply one change to up to 100 nodes: move them into a board column (a done column completes tasks), add or remove tags, set priority, assignee or due date. Each node is its own governed edit with its own version. A node whose change would need review (prime, or governed without a bypass) or that you can't edit is skipped and reported, never saved as a draft. Returns a result per node.",
+      "Apply one change to up to 100 nodes: move them into a board column (a done column completes tasks), add or remove tags, set priority, assignee or due date. Each node is its own governed edit with its own version. A node whose change would need review (prime, or governed without a bypass) or that you can't edit is skipped and reported, never saved as a draft. Returns a result per node. If your client times out, the batch still finishes on the server; re-running the same call is safe, since nodes it would not change are reported unchanged and not written again.",
     inputSchema: {
       type: "object" as const,
       properties: {
