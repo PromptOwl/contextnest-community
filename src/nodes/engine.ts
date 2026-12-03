@@ -4,7 +4,9 @@ import {
   VersionManager,
   DocumentNotFoundError,
   parseDocument,
+  withVaultLock,
 } from "@promptowl/contextnest-engine";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { config } from "../config.js";
 import { createEngineApi } from "@promptowl/contextnest-engine/api";
@@ -523,5 +525,38 @@ export async function opContext(
   };
   // deferSeal: the checkpoint and the index update run after the response,
   // batched per nest (seal-queue.ts).
-  return { storage, query, versions, actor, onProgress, limits, deferSeal: true };
+  return {
+    storage, query, versions, actor, onProgress, limits, deferSeal: true,
+    ...(vaultLockHeld(nestId) ? { vaultLockHeld: true } : {}),
+  };
+}
+
+/** Set while an async chain runs inside withNestLock; `held` goes false at release. */
+const lockScope = new AsyncLocalStorage<{ nestId: string; held: boolean }>();
+
+/** True when this call runs inside withNestLock for the nest. */
+export function vaultLockHeld(nestId: string): boolean {
+  const s = lockScope.getStore();
+  return !!s?.held && s.nestId === nestId;
+}
+
+/**
+ * Hold the nest's vault lock across `fn`. Engine writes inside it run with
+ * `vaultLockHeld`, so a batch takes the lock once instead of once per write
+ * and its writes to different documents can run in parallel.
+ */
+export async function withNestLock<T>(nestId: string, fn: () => Promise<T>): Promise<T> {
+  if (vaultLockHeld(nestId)) return fn();
+  const { storage } = await engineCache.get(nestId);
+  const scope = { nestId, held: true };
+  return withVaultLock(storage.root, () =>
+    lockScope.run(scope, async () => {
+      try {
+        return await fn();
+      } finally {
+        // Work started inside but still running after release locks for itself.
+        scope.held = false;
+      }
+    }),
+  );
 }
