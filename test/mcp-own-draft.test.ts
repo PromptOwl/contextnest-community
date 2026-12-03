@@ -18,6 +18,7 @@ import {
   jsonRequest,
   registerUser,
   authed,
+  resetAuthRateLimit,
 } from "./helpers";
 
 const MCP_HEADERS = {
@@ -62,6 +63,7 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
   let owner: { apiKey: string; userId: string };
   let writer: { apiKey: string; userId: string };
   let reviewer: { apiKey: string; userId: string };
+  let stranger: { apiKey: string; userId: string };
   let nestId: string;
 
   beforeAll(async () => {
@@ -70,6 +72,9 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     owner = await registerUser(app, "owner@acme.com", "Owner");
     writer = await registerUser(app, "writer@acme.com", "Writer");
     reviewer = await registerUser(app, "reviewer@acme.com", "Reviewer");
+    // /auth/register allows 3 per IP per hour; this is the 4th.
+    await resetAuthRateLimit();
+    stranger = await registerUser(app, "stranger@acme.com", "Stranger");
 
     const { data } = await jsonRequest(app, "POST", "/nests", { name: "Draft Vault" }, owner.apiKey);
     nestId = data.nest.id;
@@ -139,7 +144,6 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     expect(textOf(found)).not.toContain("owner-only words");
 
     // EX-5: a signed-in non-member gets a miss, no body.
-    const stranger = await registerUser(app, "stranger@acme.com", "Stranger");
     const denied = await callTool(app, nestId, stranger.apiKey, "context_get", { id: "nodes/owner-draft" });
     expect(textOf(denied)).not.toContain("owner-only words");
 
