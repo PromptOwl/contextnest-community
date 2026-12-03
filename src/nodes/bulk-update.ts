@@ -21,8 +21,9 @@
  * non-transactional batch defensible (same contract as bulk publish).
  */
 import { DocumentNotFoundError } from "@promptowl/contextnest-engine";
-import { engineCache, sealedFor } from "./engine.js";
+import { engineCache, sealedFor, withNestLock } from "./engine.js";
 import { withSealsHeld } from "./seal-queue.js";
+import { mapLimit } from "../shared/map-limit.js";
 import { updateNode } from "./service.js";
 import * as versions from "../governance/version-service.js";
 import { isDueDate, taskFieldsOf } from "./task-fields.js";
@@ -52,6 +53,9 @@ import {
 /** Most nodes one call may touch. Each is a full governed write (lock, engine
  *  write, version row), so this bounds a request to seconds, not minutes. */
 export const BULK_UPDATE_MAX = 100;
+/** Rows written at once. Each is ~15 storage round trips; on Cloud Storage
+ *  one at a time, 100 rows took 270 s (po-697). */
+const BULK_CONCURRENCY = 8;
 /** Most raw selector matches one call will permission-check. */
 const BULK_SELECTOR_SCAN_MAX = 2000;
 const MAX_TAGS = 50;
@@ -343,21 +347,21 @@ export async function bulkUpdateNodes(
   const remove = new Set([...(patch.remove_tags ?? []), ...(col?.drop ?? [])]);
 
   const { storage } = await engineCache.get(nestId);
-  // One seal for the whole batch, not one per row (seal-queue.ts).
-  const results = await withSealsHeld(nestId, async () => {
-    const results: BulkRowResult[] = [];
-    for (const rawId of ids) {
+  // One seal and one vault lock for the whole batch, not one per row
+  // (seal-queue.ts, withNestLock). Ids are distinct, so rows run in parallel.
+  // ponytail: vault lock before node lock, the reverse of a single write; a lone
+  // edit to a row's node mid-batch waits, then fails at the 60 s lock timeout.
+  const results = await withSealsHeld(nestId, () => withNestLock(nestId, () =>
+    mapLimit(ids, BULK_CONCURRENCY, async (rawId): Promise<BulkRowResult> => {
       let id = rawId;
       try {
         id = assertSafeNodeId(rawId);
       } catch (err) {
-        results.push({ id: rawId, ...reasonOf(err) });
-        continue;
+        return { id: rawId, ...reasonOf(err) };
       }
       // Unreadable reads exactly like missing — a bulk call is not an oracle.
       if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) {
-        results.push({ id, outcome: "skipped", code: "not_found", reason: "Node not found" });
-        continue;
+        return { id, outcome: "skipped", code: "not_found", reason: "Node not found" };
       }
       // The head we computed the change from. The write refuses (inside the
       // node lock) if anyone saved in between, instead of overwriting their
@@ -374,18 +378,14 @@ export async function bulkUpdateNodes(
           err instanceof DocumentNotFoundError ||
           err instanceof NotFoundError ||
           (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
-        results.push(
-          missing
-            ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" }
-            : { id, ...reasonOf(err) },
-        );
-        continue;
+        return missing
+          ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" }
+          : { id, ...reasonOf(err) };
       }
       const title = String(node.frontmatter.title ?? id);
       const edit = await canUserEdit(nestId, id, caller.userEmail);
       if (!edit.allowed) {
-        results.push({ id, title, outcome: "skipped", code: "forbidden", reason: `You can't edit this: ${edit.reason}` });
-        continue;
+        return { id, title, outcome: "skipped", code: "forbidden", reason: `You can't edit this: ${edit.reason}` };
       }
 
       // Only what actually changes goes into the write. Tags this patch doesn't
@@ -419,8 +419,7 @@ export async function bulkUpdateNodes(
         if (JSON.stringify(storedFields[k] ?? null) !== JSON.stringify(v ?? null)) changedCustom[k] = v;
       }
       if (!tagsChanged && Object.keys(changedFields).length === 0 && Object.keys(changedCustom).length === 0) {
-        results.push({ id, title, outcome: "unchanged", status: String(node.frontmatter.status ?? "") });
-        continue;
+        return { id, title, outcome: "unchanged", status: String(node.frontmatter.status ?? "") };
       }
       try {
         const { node: saved, version } = await updateNode(
@@ -436,21 +435,19 @@ export async function bulkUpdateNodes(
           caller.userEmail,
           { publishOnly: !opts.allowDraft, expectHead: head },
         );
-        results.push({
+        return {
           id,
           title,
           outcome: "updated",
           version,
           status: String(saved.frontmatter.status ?? ""),
           completed_at: taskFieldsOf(saved.frontmatter.metadata).completed_at ?? null,
-        });
+        };
       } catch (err) {
-        results.push({ id, title, ...reasonOf(err) });
+        return { id, title, ...reasonOf(err) };
       }
-    }
-
-    return results;
-  });
+    }),
+  ));
   const count = (o: BulkOutcome) => results.filter((r) => r.outcome === o).length;
   // Nothing editable at all is a refusal, not a report of N skips — it's what
   // a read-only caller gets, and it should read as one.
