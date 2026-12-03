@@ -102,6 +102,7 @@ export const BOOT_CAS_ATTEMPTS = 5;
 
 /** Uniform "not found" for conversations the caller may not inspect (M5). */
 const CONVERSATION_NOT_FOUND = "Conversation not found.";
+const SLACK_BUSY = "Nest is making too many Slack calls for this workspace right now. Try again in a minute.";
 
 const nowIso = () => new Date().toISOString();
 
@@ -331,6 +332,8 @@ export interface BindInput {
  */
 async function assertMayInspect(actorUserId: string, ev: Evaluation): Promise<void> {
   if (await isOrgAdmin(actorUserId)) return;
+  // po-1599: Nest's own per-workspace Slack budget is full. That says nothing about the conversation.
+  if (!ev.members.known && ev.members.reason === "ratelimited") throw new ConflictError(SLACK_BUSY);
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;
@@ -726,7 +729,20 @@ export async function recheckBinding(id: string, opts: { periodic?: boolean } = 
   }
   // A periodic-only re-check (nothing changed) that Slack rate-limited (or the profile fill
   // delays) keeps the last verdict and stays due, so the next round retries it. A real change still fails closed.
-  if (opts.periodic && !ev.members.known && (ev.members.reason === "ratelimited" || ev.members.reason === "warming")) return row;
+  const busy = !ev.members.known && (ev.members.reason === "ratelimited" || ev.members.reason === "warming");
+  if (opts.periodic && busy) return row;
+  // po-1599: any other busy re-check (a new binding is written dirty) holds instead of pausing: capture and
+  // cards stop, the status stays active, guard_dirty stays set, and the next round restores the flags.
+  if (busy && row.status === "active") {
+    const held = await getDb().run(
+      "UPDATE surface_bindings SET capture_ok = 0, surface_ok = 0, version = version + 1, updated_at = ? WHERE id = ? AND status = 'active' AND version = ?",
+      [now, id, row.version],
+    );
+    if (held.changes && row.surface_ok) {
+      await runSurfaceOkLostHooks({ id: row.id, install_id: row.install_id, nest_id: row.nest_id, conversation_id: row.conversation_id });
+    }
+    return rowOrThrow(id);
+  }
   const next = nextStatusAfterGuard(row.status, ev.guard.capture_ok);
   const conv = ev.conversation;
   const res = await getDb().run(

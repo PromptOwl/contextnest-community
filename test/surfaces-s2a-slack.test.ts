@@ -929,7 +929,8 @@ describe("binding and listener", () => {
     } finally {
       slack.rateLimit.delete("conversations.info");
     }
-    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+    // po-1599: closed is a hold (no capture, no cards), not a pause an admin must undo.
+    expect(await one("SELECT status, capture_ok, surface_ok FROM surface_bindings WHERE id = ?", [id])).toEqual({ status: "active", capture_ok: 0, surface_ok: 0 });
   });
 
   it("po-1596: a failed profile fill is retried after 5 minutes, not 12 hours", async () => {
@@ -957,7 +958,10 @@ describe("binding and listener", () => {
     } finally {
       slack.rateLimit.delete("conversations.info");
     }
-    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+    // po-1599: closed is a hold (no capture, no cards, still dirty); the next round re-checks it.
+    expect(await one("SELECT status, capture_ok, surface_ok, guard_dirty FROM surface_bindings WHERE id = ?", [id])).toEqual({ status: "active", capture_ok: 0, surface_ok: 0, guard_dirty: 1 });
+    await S.runner.runGuardSweep(Date.now()); // Slack answers again: the hold ends
+    expect(await one("SELECT status, capture_ok FROM surface_bindings WHERE id = ?", [id])).toEqual({ status: "active", capture_ok: 1 });
   });
 
   it("po-1599: a cold read of a big channel starts the users.list fill: the bind is refused as warming, a periodic re-check keeps its verdict", async () => {
