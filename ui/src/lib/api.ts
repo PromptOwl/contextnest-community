@@ -5653,6 +5653,8 @@ export interface SurfacesInstallRef {
   mode: "manifest" | "hosted" | "selfhosted";
   status: "pending" | "active" | "revoked" | "disconnected";
   home_nest_id: string | null;
+  /** po-1601: this workspace's load. Slack counts are since the server started. */
+  metrics?: { calls: number; rate_limited: number; paused_bindings: number; judge_queue: number; judge_median_ms: number | null };
 }
 
 export interface SurfacesStatus {
