@@ -611,6 +611,10 @@ const STEWARD_NODE_ACTIONS = new Set([
   "reject",
   "submit-review",
   "cancel-review",
+  // Archive is a steward's call like approving (PO-1527): the handler's
+  // canArchiveNode gates it, so a read-access reviewer must get that far.
+  "archive",
+  "unarchive",
 ]);
 
 export function createApp(): Hono<AuthEnv> {

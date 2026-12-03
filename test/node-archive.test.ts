@@ -108,6 +108,31 @@ describe("archive", () => {
     expect(await listed()).toContain(id);
   });
 
+  it("PO-1527: a reviewer steward with read access on the nest archives and restores over REST", async () => {
+    // Own nest: a reviewer steward turns off owner self-publish, which would
+    // leak into the other tests' documents in the shared nest.
+    await resetAuthRateLimit();
+    const rev = await registerUser(app, "rev@archive.test");
+    const nest = await jsonRequest(app, "POST", "/nests", { name: "Archive reviewer" }, owner.apiKey);
+    const ownNest = nest.data.nest?.id ?? nest.data.id;
+    for (const [user, permission] of [[rev, "read"], [reader, "read"]] as const) {
+      await jsonRequest(app, "POST", `/nests/${ownNest}/collaborators`, { email: user.email, permission }, owner.apiKey);
+    }
+    const doc = await jsonRequest(app, "POST", `/nests/${ownNest}/nodes`, { title: "Reviewed plan", content: "Body.", publish: true }, owner.apiKey);
+    const docId = doc.data.id ?? doc.data.node?.id;
+    const st = await jsonRequest(app, "POST", `/nests/${ownNest}/stewards`, { scope: "document", nodePattern: docId, email: rev.email, role: "reviewer" }, owner.apiKey);
+    expect(st.status).toBeLessThan(300);
+    const act = (action: string, key: string) =>
+      jsonRequest(app, "POST", `/nests/${ownNest}/nodes/${docId}/${action}`, {}, key);
+
+    expect((await act("archive", rev.apiKey)).status).toBe(200);
+    expect((await act("unarchive", rev.apiKey)).status).toBe(200);
+    // The handler's steward gate, not the write tier, refuses a reader.
+    const refused = await act("archive", reader.apiKey);
+    expect(refused.status).toBe(403);
+    expect(refused.data.error).toMatch(/Only a steward of this document/);
+  });
+
   it("PO-1493: context_update status archived archives for real; review refused; out of AI reads", async () => {
     // A writer can't archive through context_update either.
     expect((await mcp(writer.apiKey, "context_update", { id, status: "archived" })).text).toMatch(/permission/);

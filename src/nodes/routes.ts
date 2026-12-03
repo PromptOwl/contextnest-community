@@ -27,7 +27,7 @@ import {
   canReadNode,
   seesOwnDraft,
 } from "../governance/access-guard.js";
-import { isPublicReader, permissionLevel } from "../shared/access.js";
+import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { documentWebUrl } from "../shared/web-links.js";
 import { htmlWriteGuard, htmlWriteNotice } from "./html-artifact.js";
@@ -480,6 +480,10 @@ for (const action of ["archive", "unarchive"] as const) {
     const nestId = c.req.param("nestId")!;
     const nodeId = c.req.param("nodeId")!;
     const userEmail = await resolveCallerEmail(c.get("userId"));
+    // Admitted at read tier (app.ts), so the archived-nest cap is checked here.
+    if (await isNestArchived(nestId)) {
+      return c.json({ error: "This nest is archived, so it is read-only. Restore it to make changes.", archived: true }, 403);
+    }
     if (!(await canArchiveNode(nestId, nodeId, userEmail))) {
       return c.json({ error: `Only a steward of this document can ${action} it.` }, 403);
     }
