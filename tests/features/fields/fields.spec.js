@@ -1,8 +1,8 @@
 /**
  * Fields Test Suite — CN-FIELD-001 … CN-FIELD-018
  *
- * Page under test: the nest page's Fields tab
- * (ui/src/components/nest/FieldsTab.tsx and TaskNumberingCard.tsx) — custom
+ * Page under test: the "Fields and task rules" section of the nest's Settings
+ * tab (ui/src/components/nest/FieldsTab.tsx and TaskNumberingCard.tsx) — custom
  * field definitions (create, validate, edit, reorder, remove, presets), and
  * the task rules (ticket numbering, surfaces, tag groups and stages, priority
  * levels) — and where that setup shows up: a task's Fields panel, its ticket
