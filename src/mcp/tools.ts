@@ -1165,7 +1165,7 @@ export const TOOL_DEFINITIONS = [
         status: {
           type: "string",
           description:
-            "New lifecycle status: draft | pending_review | approved | published | rejected. Aliases are normalized.",
+            "New lifecycle status: draft | pending_review | approved | published | rejected. Aliases are normalized. \"archived\" archives the document (as context_archive; changeNote is the reason) and takes no other changes.",
         },
         type: {
           type: "string",
@@ -1988,6 +1988,49 @@ async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promi
   const live = Number(node.frontmatter?.version);
   if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
   return node.body || "";
+}
+
+/** context_update { status: "archived" }: the context_archive operation, same
+ *  gate and result. Other changes in the same call are refused, not dropped. */
+async function archiveOverUpdate(
+  ctx: McpToolContext,
+  node: ContextNode,
+  args: Record<string, any>,
+): Promise<ToolResult> {
+  const extra = Object.keys(args).filter(
+    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client"].includes(k),
+  );
+  if (extra.length) {
+    return toolError(
+      `Archiving takes no other changes (${extra.join(", ")}). Save them first, then archive.`,
+      "VALIDATION_FAILED",
+    );
+  }
+  if (!(await canArchiveNode(ctx.nestId, node.id, ctx.userEmail))) {
+    return writeRefusal(
+      ctx,
+      `You don't have permission to archive "${node.frontmatter.title}": only a steward of this document can.`,
+      { type: "node", id: node.id },
+    );
+  }
+  if (node.frontmatter.archived) {
+    return toolError(`"${node.frontmatter.title}" is already archived.`, "VALIDATION_FAILED");
+  }
+  let archived: Awaited<ReturnType<typeof archiveNode>>;
+  try {
+    archived = await archiveNode(ctx.nestId, node.id, ctx.userEmail, {
+      ...(typeof args.changeNote === "string" ? { reason: args.changeNote } : {}),
+      client: ctx.client,
+    });
+  } catch (err) {
+    if (err instanceof AppError && err.statusCode < 500) return toolError(err.message, "VALIDATION_FAILED");
+    throw err;
+  }
+  return {
+    text: `Archived **${node.frontmatter.title}** (${node.id}). It is out of lists, search and AI retrieval; nothing was deleted, and context_unarchive brings it back.`,
+    // context_archive's catalog shape: an archived node's engine status is rejected.
+    data: { id: node.id, status: "rejected", archived },
+  };
 }
 
 async function resolveLlmBodyGated(
@@ -4130,6 +4173,11 @@ async function runTool(
       // id wins, so a title sent alongside one was ignored and must not be
       // echoed back as if it named the document. Title-only echoes verbatim.
       const label = args.id ? node.frontmatter.title : args.title;
+      // The engine reads status "archived" as an alias of rejected, which left
+      // the document live to AI (PO-1493). Archive it for real instead.
+      if (typeof args.status === "string" && args.status.trim().toLowerCase() === "archived") {
+        return archiveOverUpdate(ctx, node, args);
+      }
       // Defense-in-depth: same per-node edit check REST resolves, so editing
       // stays gated regardless of the /mcp middleware. Unchanged by accepting
       // an id: resolution reaches the same nest-scoped documents either way,
