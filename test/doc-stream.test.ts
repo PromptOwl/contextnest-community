@@ -321,6 +321,19 @@ describe("doc stream: access-filtered, newest first, faceted", () => {
     expect(draft.status).toBe("draft");
   });
 
+  it("PO-1493: a rejected version carries the reviewer and the reason", async () => {
+    const d = await db();
+    await d.run(
+      `INSERT INTO review_requests (id, nest_id, node_id, version, requested_by, status, resolved_by, resolution_note)
+       VALUES ('rr-stream-rej', ?, ?, 1, 'alice@acme.com', 'rejected', 'alice@acme.com', 'cite a source')`,
+      [nestA, draftDoc],
+    );
+    const item = (await stream("")).data.items.find((i: any) => i.nodeId === draftDoc);
+    expect(item.rejection).toEqual({ by: "alice@acme.com", note: "cite a source" });
+    const gerd = (await stream("")).data.items.find((i: any) => i.nodeId === gerdDoc);
+    expect(gerd.rejection).toBeNull();
+  });
+
   it("a comment posted from the card lands on the document and bumps commentCount", async () => {
     const before = (await stream("")).data.items.find((i: any) => i.nodeId === gerdDoc);
     expect(before.commentCount).toBe(0);

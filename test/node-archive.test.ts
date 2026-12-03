@@ -108,6 +108,27 @@ describe("archive", () => {
     expect(await listed()).toContain(id);
   });
 
+  it("PO-1493: context_update status archived archives for real; review refused; out of AI reads", async () => {
+    // A writer can't archive through context_update either.
+    expect((await mcp(writer.apiKey, "context_update", { id, status: "archived" })).text).toMatch(/permission/);
+    // Other changes in the same call are refused, not dropped.
+    const mixed = await mcp(owner.apiKey, "context_update", { id, status: "archived", content: "x" });
+    expect(mixed.isError).toBe(true);
+    expect(await listed()).toContain(id);
+
+    const out = await mcp(owner.apiKey, "context_update", { id, status: "archived", changeNote: "Superseded" });
+    expect(out.text).toMatch(/Archived/);
+    expect(await listed()).not.toContain(id);
+    expect(await listed("?archived=1")).toContain(id);
+    // EX-8: review is refused on the archived doc.
+    expect((await mcp(owner.apiKey, "context_submit_review", { id })).isError).toBe(true);
+    // EX-9: another member's agent no longer reads or finds it.
+    expect((await mcp(writer.apiKey, "context_get", { id })).text).toMatch(/not found/i);
+    expect((await mcp(writer.apiKey, "context_search", { query: `zebra${n}` })).text).not.toContain(id);
+    // Restorable, back as it was.
+    expect((await mcp(owner.apiKey, "context_unarchive", { id })).text).toMatch(/back as published/);
+  });
+
   it("freezes the document: no edit, no discard, no review, until restored", async () => {
     await post(`${id}/archive`);
     const edit = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${id}`, { content: "x" }, owner.apiKey);

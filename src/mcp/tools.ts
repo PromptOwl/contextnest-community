@@ -23,6 +23,7 @@ import {
   canRequestDeletion,
   filterAccessible,
   readableDeletionRequests,
+  seesOwnDraft,
   versionHistoryScope,
   versionVisible,
 } from "../governance/access-guard.js";
@@ -1164,7 +1165,7 @@ export const TOOL_DEFINITIONS = [
         status: {
           type: "string",
           description:
-            "New lifecycle status: draft | pending_review | approved | published | rejected. Aliases are normalized.",
+            "New lifecycle status: draft | pending_review | approved | published | rejected. Aliases are normalized. \"archived\" archives the document (as context_archive; changeNote is the reason) and takes no other changes.",
         },
         type: {
           type: "string",
@@ -1970,6 +1971,66 @@ async function isOwnAgentMemory(ctx: McpToolContext, nodeId: string): Promise<bo
     [p.email, p.email, ctx.nestId, nodeId],
   )) as { mine: number | null; other: number | null } | undefined;
   return Number(v?.mine) === 1 && Number(v?.other) !== 1;
+}
+
+/** A never-approved node's live draft, for whoever the UI shows it to (PO-1493):
+ *  a member, or a visibility-only reader on their own draft. Never a headless
+ *  key or a hired agent; a pending Surfaces edit stays hidden below write. */
+async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promise<string | null> {
+  const { nestId, userId, userEmail } = ctx;
+  if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
+  if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
+  if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
+  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
+  if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
+    return null;
+  }
+  const live = Number(node.frontmatter?.version);
+  if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
+  return node.body || "";
+}
+
+/** context_update { status: "archived" }: the context_archive operation, same
+ *  gate and result. Other changes in the same call are refused, not dropped. */
+async function archiveOverUpdate(
+  ctx: McpToolContext,
+  node: ContextNode,
+  args: Record<string, any>,
+): Promise<ToolResult> {
+  const extra = Object.keys(args).filter(
+    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client"].includes(k),
+  );
+  if (extra.length) {
+    return toolError(
+      `Archiving takes no other changes (${extra.join(", ")}). Save them first, then archive.`,
+      "VALIDATION_FAILED",
+    );
+  }
+  if (!(await canArchiveNode(ctx.nestId, node.id, ctx.userEmail))) {
+    return writeRefusal(
+      ctx,
+      `You don't have permission to archive "${node.frontmatter.title}": only a steward of this document can.`,
+      { type: "node", id: node.id },
+    );
+  }
+  if (node.frontmatter.archived) {
+    return toolError(`"${node.frontmatter.title}" is already archived.`, "VALIDATION_FAILED");
+  }
+  let archived: Awaited<ReturnType<typeof archiveNode>>;
+  try {
+    archived = await archiveNode(ctx.nestId, node.id, ctx.userEmail, {
+      ...(typeof args.changeNote === "string" ? { reason: args.changeNote } : {}),
+      client: ctx.client,
+    });
+  } catch (err) {
+    if (err instanceof AppError && err.statusCode < 500) return toolError(err.message, "VALIDATION_FAILED");
+    throw err;
+  }
+  return {
+    text: `Archived **${node.frontmatter.title}** (${node.id}). It is out of lists, search and AI retrieval; nothing was deleted, and context_unarchive brings it back.`,
+    // context_archive's catalog shape: an archived node's engine status is rejected.
+    data: { id: node.id, status: "rejected", archived },
+  };
 }
 
 async function resolveLlmBodyGated(
@@ -3344,7 +3405,14 @@ async function runTool(
           "DOCUMENT_NOT_FOUND",
         );
       }
-      const body = await resolveLlmBody(ctx, node);
+      let body = await resolveLlmBody(ctx, node);
+      // Never approved: the caller's draft, by id only — search, query and
+      // resolve still skip it.
+      const draftBody = body === null ? await liveDraftForCaller(ctx, node) : null;
+      if (draftBody !== null) {
+        body = draftBody;
+        ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
+      }
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3400,7 +3468,7 @@ async function runTool(
       const fieldValues = nodeFieldValues(
         {
           type: node.frontmatter.type,
-          metadata: fieldGoverned ? { fields: fieldsOfRaw(node.id, body) } : node.frontmatter.metadata,
+          metadata: fieldGoverned && draftBody === null ? { fields: fieldsOfRaw(node.id, body) } : node.frontmatter.metadata,
           moved_at: (node.frontmatter.metadata as any)?.moved_at,
           created_at: node.frontmatter.created_at == null ? undefined : String(node.frontmatter.created_at),
         },
@@ -3410,6 +3478,7 @@ async function runTool(
       const meta = [
         `**Title:** ${node.frontmatter.title}`,
         `**Type:** ${node.frontmatter.type || "document"}`,
+        draftBody !== null ? "**Status:** draft — not approved yet; other agents and search do not see it" : null,
         node.frontmatter.tags?.length
           ? `**Tags:** ${node.frontmatter.tags.join(" ")}`
           : null,
@@ -4104,6 +4173,11 @@ async function runTool(
       // id wins, so a title sent alongside one was ignored and must not be
       // echoed back as if it named the document. Title-only echoes verbatim.
       const label = args.id ? node.frontmatter.title : args.title;
+      // The engine reads status "archived" as an alias of rejected, which left
+      // the document live to AI (PO-1493). Archive it for real instead.
+      if (typeof args.status === "string" && args.status.trim().toLowerCase() === "archived") {
+        return archiveOverUpdate(ctx, node, args);
+      }
       // Defense-in-depth: same per-node edit check REST resolves, so editing
       // stays gated regardless of the /mcp middleware. Unchanged by accepting
       // an id: resolution reaches the same nest-scoped documents either way,
@@ -5294,6 +5368,16 @@ async function runTool(
         versionVisible(scope, v),
       );
       const approved = await versions.getApprovedVersion(ctx.nestId, node.id);
+      // Who approved or rejected a version, and why (PO-1493). Prose only: the
+      // catalog's VersionEntry has no field for it. Same gates as REST.
+      const decisions = await reviews.versionResolutions(ctx.nestId, node.id);
+      const decisionProse = (n: number): string => {
+        const r = decisions.get(n);
+        if (!r || r.status !== "rejected") return "";
+        const by = scope.identities ? ` by ${r.resolvedBy}` : "";
+        const why = !scope.approvedOnly && r.resolutionNote ? `: "${r.resolutionNote.replace(/\s+/g, " ")}"` : "";
+        return ` — ${r.resolutionKind === "reject" ? "rejected" : "changes requested"}${by}${why}`;
+      };
 
       if (allVersions.length === 0) {
         return {
@@ -5309,7 +5393,7 @@ async function runTool(
               // §9.4: which agent wrote it. In the prose as well as the
               // structured payload — a chat client reads only this half.
               scope.identities && v.client?.agent ? ` [via ${v.client.agent}]` : ""
-            }`,
+            }${decisionProse(v.version)}`,
         )
         .join("\n");
 
