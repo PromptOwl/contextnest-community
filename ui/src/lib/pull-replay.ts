@@ -137,3 +137,9 @@ export function relativeTime(iso: string, now = Date.now()): string {
   if (s < 7 * 86400) return `${Math.round(s / 86400)}d ago`;
   return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+/** The nodes a refit frames: the pull's documents while one is replayed (po-1434), else all. */
+export function fitTargets<T extends { id: string }>(nodes: T[], focus: ReadonlySet<string> | null): T[] {
+  const hit = focus ? nodes.filter((n) => focus.has(n.id)) : [];
+  return hit.length ? hit : nodes;
+}

@@ -3676,6 +3676,7 @@ export function DocumentEditor({
                     people={roster?.people ?? []}
                     me={currentEmail}
                     canEdit={canEditContent && !isArchived}
+                    canInvite={(canShare || permission === "admin") && !isArchived}
                     onSaved={(n) => {
                       if (typeof n?.version === "number") setBaseVersion(n.version);
                       setAssignee(n?.assignee ?? undefined);

@@ -592,12 +592,13 @@ describe("guard re-checks (§4.17)", () => {
         [randomUUID(), id, n, randomUUID(), now, now, status, verdict, judgedAt],
       );
     await win("open", null, null);
-    await win("judged", "propose", now);
+    await win("judged", "proposed", now);
+    await win("judged", "forced", now); // po-1566: an explicit ask that posted a card
     await win("judged", "no_op", now);
     await win("judged", "filtered", now);
     await win("judged", "error", now);
     await win("judged", "budget_exhausted", now);
-    await win("judged", "propose", old); // outside the window
+    await win("judged", "proposed", old); // outside the window
     await win("discarded", "discarded", now); // never counted
     const card = (state: string, postedAt: string | null, createdAt: string) =>
       db.run(
@@ -617,7 +618,7 @@ describe("guard re-checks (§4.17)", () => {
       buffered: 4,
       skipped: { too_short: 2 },
       waiting: 1,
-      judged: { proposed: 1, nothing_kept: 2, failed: 2 },
+      judged: { proposed: 2, nothing_kept: 2, failed: 2 },
       cards: { posted: 1, queued: 1, held: 1 },
     });
   });
