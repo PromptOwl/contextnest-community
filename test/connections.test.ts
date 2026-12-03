@@ -267,15 +267,29 @@ describe("connections", () => {
 
     it.each([
       ["is not set", ""],
-      ["is localhost", "http://localhost:3838"],
       ["is a private address", "https://10.0.0.4"],
       ["is not https", "http://nest.connect.test"],
+      ["is a loopback address that is not http or https", "ftp://localhost:3838"],
     ])("refuses before the redirect when PUBLIC_BASE_URL %s", async (_name, url) => {
       const p = await person();
       process.env.PUBLIC_BASE_URL = url;
       expect(here(await start(p))).toBe("/distill?connect_error=base_url");
       expect(await statesOf(p)).toEqual([]);
     });
+
+    it.each(["http://localhost:3838", "http://127.0.0.1:3838", "http://[::1]:3838"])(
+      "goes to GitHub for a local server at %s, opened at the same address",
+      async (url) => {
+        const p = await person();
+        process.env.PUBLIC_BASE_URL = url;
+        const res = await get("/connections/github/start", { ...asBrowser(p), Host: new URL(url).host } as any);
+        expect(res.headers.get("location")).toMatch(/^https:\/\/github\.com\//);
+        expect(decodeURIComponent(res.headers.get("location")!)).toContain(`${url}/connections/github/callback`);
+        // Opened at another loopback name: GitHub would return to the wrong address.
+        const other = url.includes("localhost") ? "127.0.0.1:3838" : "localhost:3838";
+        expect(here(await get("/connections/github/start", { ...asBrowser(p), Host: other } as any))).toBe("/distill?connect_error=base_url");
+      },
+    );
 
     it("refuses when the browser opened a different host", async () => {
       const p = await person();

@@ -17,6 +17,20 @@ import { credentialMayContribute } from "../governance/org-contribution.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { originMismatch, publicUrlProblem } from "../surfaces/adapters/slack/manifest.js";
 import type { GithubSnapshot } from "./github/app.js";
+
+/**
+ * GitHub only sends the browser back to the callback and never calls this
+ * server, so a loopback base URL (http or https) works for a local server.
+ * Other addresses keep the public https rule of publicUrlProblem.
+ */
+function isLoopback(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
 import { browserSession, consumeOpenStep, consumeState, mintState, safeReturnPath } from "./oauth-state.js";
 import { PROVIDERS, providerById } from "./providers.js";
 import { deleteConnection, getConnection, isStale, saveConnection } from "./store.js";
@@ -125,7 +139,8 @@ connectionRoutes.get("/:provider/start", async (c) => {
   // Configuration first: a server with a bad setting must not use up the starts of a person.
   if (!provider.enabled()) return back(c, returnTo, { connect_error: "not_configured" });
   const host = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() || c.req.header("host") || null;
-  if (publicUrlProblem(config.PUBLIC_BASE_URL) ?? originMismatch(config.PUBLIC_BASE_URL, host)) return back(c, returnTo, { connect_error: "base_url" });
+  const base = config.PUBLIC_BASE_URL;
+  if ((isLoopback(base) ? null : publicUrlProblem(base)) ?? originMismatch(base, host)) return back(c, returnTo, { connect_error: "base_url" });
   if (!tryConsume(`connect:${provider.id}:${session.userId}`, START_LIMIT)) return back(c, returnTo, { connect_error: "rate_limited" });
   const step = c.req.query("step") === AFTER_INSTALL ? AFTER_INSTALL : null;
   return c.redirect(provider.authorizeUrl(await mintState(session, provider.id, returnTo, step)), 302);
