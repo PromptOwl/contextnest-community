@@ -40,7 +40,8 @@ import {
 } from "../shared/errors.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { canReadNode, filterAccessible } from "../governance/access-guard.js";
-import { nestDoneTagSet } from "../nests/service.js";
+import { nestDoneTagSet, nestTaskRules } from "../nests/service.js";
+import { bareTag, tagNamespace } from "./task-rules.js";
 import { canUserEdit } from "../governance/stewardship-service.js";
 import { ensureNodeIndex } from "./node-index.js";
 
@@ -170,13 +171,15 @@ interface IndexedMeta {
   title: string;
   type: string;
   done: boolean;
+  /** Value of the node's stage tag (`in-review`), or null. */
+  stage: string | null;
 }
 
 /**
- * Title, type and done-ness for a set of node ids, from the node_index mirror
- * (no vault reads). A node is done when it carries `completed_at` (stamped when
- * a task enters a done column) or one of the nest's done tags — the second
- * covers non-task documents, which the board never stamps.
+ * Title, type, done-ness and stage for a set of node ids, from the node_index
+ * mirror (no vault reads). A node is done when it carries `completed_at`
+ * (stamped when a task enters a done column) or one of the nest's done tags —
+ * the second covers non-task documents, which the board never stamps.
  */
 async function indexedMeta(
   nestId: string,
@@ -185,7 +188,9 @@ async function indexedMeta(
   const out = new Map<string, IndexedMeta>();
   if (ids.length === 0) return out;
   await ensureNodeIndex(nestId);
-  const done = await nestDoneTagSet(nestId);
+  const [done, rules] = await Promise.all([nestDoneTagSet(nestId), nestTaskRules(nestId)]);
+  // Same stage group as the board: the default stage's namespace, else the first exclusive one.
+  const stageNs = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0] ?? "stage";
   const unique = [...new Set(ids)];
   // Chunked: SQLite caps bound parameters per statement.
   for (let i = 0; i < unique.length; i += 500) {
@@ -205,10 +210,12 @@ async function indexedMeta(
       const tags: string[] = Array.isArray(fm.tags) ? fm.tags.map(String) : [];
       const completed = !!fm.metadata?.completed_at;
       const tagDone = tags.some((t) => done.has(t.toLowerCase().replace(/^#/, "")));
+      const stageTag = tags.map(bareTag).find((t) => tagNamespace(t) === stageNs);
       out.set(r.node_id, {
         title: fm.title != null ? String(fm.title) : r.node_id,
         type: fm.type || "document",
         done: completed || tagDone,
+        stage: stageTag ? stageTag.slice(stageNs.length + 1) : null,
       });
     }
   }
@@ -271,7 +278,7 @@ export async function openBlockerCounts(
 export interface RelationView {
   id: string;
   type: RelationKind;
-  node: { id: string; title: string; type: string; done: boolean };
+  node: { id: string; title: string; type: string; done: boolean; stage: string | null };
   created_by: string;
   created_at: string;
 }
@@ -389,7 +396,7 @@ export async function listRelations(
     relations.push({
       id: row.id,
       type: view.kind,
-      node: { id: view.other, title: m.title, type: m.type, done: m.done },
+      node: { id: view.other, title: m.title, type: m.type, done: m.done, stage: m.stage },
       created_by: row.created_by,
       created_at: row.created_at,
     });

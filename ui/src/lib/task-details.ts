@@ -5,6 +5,7 @@
  * decide, and a nest with none falls back to the `stage:` tags its tasks use.
  */
 import type { TaskRules } from "./api";
+import { DEFAULT_STAGE_ORDER } from "./tones";
 
 const bare = (t: string) => t.trim().replace(/^#+/, "").toLowerCase();
 const nsOf = (t: string): string | null => {
@@ -55,6 +56,37 @@ export function stageOptions(
 export function withStage(tags: readonly string[], ns: string, value: string | null): string[] {
   const rest = tags.filter((t) => nsOf(t) !== ns);
   return value ? [...rest, `${ns}:${value}`] : rest;
+}
+
+/**
+ * How full a stage icon is: `null` with no stage, `0` for the first stage, then
+ * the stage's share of the open stages, so a later stage is fuller. Done stages
+ * (in `doneTags`) are left out of the count. A stage missing from the nest's
+ * order is looked up in the standard order; still unknown, it is half full.
+ */
+export function stageFill(
+  stage: string | null | undefined,
+  order: readonly string[],
+  done: boolean,
+  doneTags: readonly string[] = ["done"],
+): number | "done" | "cancelled" | null {
+  if (stage === "cancelled" || stage === "canceled") return "cancelled";
+  if (done) return "done";
+  if (!stage) return null;
+  for (const o of [order, DEFAULT_STAGE_ORDER]) {
+    const open = o.filter((s) => !doneTags.includes(s) && s !== "cancelled");
+    const i = open.indexOf(stage);
+    if (i !== -1) return i / open.length;
+  }
+  return 0.5;
+}
+
+/** The nest's own name and colour for a stage key, when it set them. */
+export function stageStyle(
+  rules: Pick<TaskRules, "stage_styles"> | undefined,
+  key: string | null | undefined,
+): { label?: string; color?: string } {
+  return (key && rules?.stage_styles?.[key]) || {};
 }
 
 /** `in-review` → `In review`. */
