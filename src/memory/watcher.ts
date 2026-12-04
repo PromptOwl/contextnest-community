@@ -47,6 +47,7 @@ import { agentPrincipalOf } from "../agents/principals.js";
 import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf, NEST_AGENT_FOLDER } from "../channels/nest-agent.js";
 import { approvedBase, looksSensitive, postSuggestionCard, suggestionKey, wasDismissed } from "../channels/suggestion-card.js";
 import { maybeApproveAlways } from "../channels/approve-always.js";
+import { claimTurnCheck, restartTurnCount, runTurnCheck, turnCheckTestHooks, turnCheckView, type TurnCheckView } from "./turn-check.js";
 import { safeJson } from "../shared/json.js";
 import { resolveModelCredential, resolveGatewayModel, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
@@ -71,7 +72,7 @@ import { indexedTitles } from "./links.js";
 import { hiddenSurfaceDrafts, isHidden } from "../surfaces/draft-visibility.js";
 
 /** Tests only: a credential override (`null` = none configured) and a shorter quiet window. */
-export const watcherTestHooks: { credential?: ModelCredential | null; quietMs?: number } = {};
+export const watcherTestHooks: { credential?: ModelCredential | null; quietMs?: number; checkGapMs?: number } = {};
 
 export const MIN_MEANINGFUL = 80;
 export const MAX_BATCH = 50;
@@ -112,6 +113,8 @@ export interface WatchView {
   pays: "own" | "promptowl" | null;
   /** Is this the nest agent (channels/nest-agent.ts)? */
   nest_agent: boolean;
+  /** Story 5 (PO-1553): the cheap check every few messages, and its counts today. */
+  checks: TurnCheckView;
 }
 
 /** What a member may do with the channel's agent (story 2 access table). */
@@ -126,7 +129,7 @@ export interface WatchPermissions {
 
 export interface LastRun {
   at: string;
-  trigger: "quiet" | "ask" | "manual";
+  trigger: "quiet" | "ask" | "manual" | "turns";
   ran: boolean;
   verdict: string | null;
   reason: string | null;
@@ -233,6 +236,7 @@ async function toView(nestId: string, channelId: string, agent: MetacognitionAge
     on_since: entry.on_since ?? null,
     pays: credential ? credential.source : null,
     nest_agent: isNestAgentNode(agent.node_id),
+    checks: await turnCheckView(nestId, entry.channel, detailed),
   };
 }
 
@@ -446,6 +450,8 @@ export async function onPostedMessage(params: { nestId: string; nodeId: string; 
   if (!w || !w.entry.enabled || !w.agent.enabled) return;
   if (askIn(params.body, w.agent.persona.name, handlesOf(w.agent))) {
     clearQuietTimer(params.nestId, params.nodeId);
+    // Story 5 (EX-8): an ask skips the check and starts the count again.
+    await restartTurnCount(params.nestId, w.agent, params.nodeId);
     const p = runChannelWatch(params.nestId, name, { trigger: "ask", threadId: params.threadId }).catch((err) =>
       console.warn("[watch] ask run failed", params.nestId, name, (err as Error)?.message ?? err),
     );
@@ -453,6 +459,10 @@ export async function onPostedMessage(params: { nestId: string; nodeId: string; 
     void p.finally(() => inFlight.delete(p));
     return;
   }
+  // Story 5 (PO-1553): every few messages, a cheap check (server setting, off by default).
+  await turnCheckOn(params.nestId, params.nodeId, name, w.agent, w.entry).catch((err) =>
+    console.warn("[watch] check not started", params.nestId, name, (err as Error)?.message ?? err),
+  );
   if (w.entry.mode !== "quiet") return;
   clearQuietTimer(params.nestId, params.nodeId);
   const ms = watcherTestHooks.quietMs ?? w.entry.quiet_minutes * 60_000;
@@ -468,11 +478,30 @@ export async function onPostedMessage(params: { nestId: string; nodeId: string; 
   quietTimers.set(timerKey(params.nestId, params.nodeId), t);
 }
 
+/**
+ * Claim a check if one is due (in the request, from the database), then run
+ * it in the background; a yes starts the full run with trigger "turns".
+ * Only ever called for a posted message: no timer calls a model (EX-6).
+ */
+async function turnCheckOn(nestId: string, channelId: string, name: string, agent: MetacognitionAgent, entry: ChannelWatchConfig): Promise<void> {
+  if (!config.CHANNEL_TURN_CHECK) return;
+  turnCheckTestHooks.gapMs = watcherTestHooks.checkGapMs;
+  const credential = await credentialFor(nestId);
+  if (!credential || !(await ownerCanRun(nestId, agent.created_by))) return;
+  const claim = await claimTurnCheck({ nestId, channelId, agent, entry });
+  if (!claim) return;
+  const p = runTurnCheck({ nestId, channelId, channelName: name, agent, credential, since: claim.since })
+    .then((answer) => (answer === "yes" ? runChannelWatch(nestId, name, { trigger: "turns" }) : null))
+    .catch((err) => console.warn("[watch] check failed", nestId, name, (err as Error)?.message ?? err));
+  inFlight.add(p);
+  void p.finally(() => inFlight.delete(p));
+}
+
 // ─── The run ────────────────────────────────────────────────────────────
 
 export interface WatchRunResult {
   ran: boolean;
-  trigger: "quiet" | "ask" | "manual";
+  trigger: "quiet" | "ask" | "manual" | "turns";
   /** Why it stayed silent, when it did. */
   reason: string | null;
   verdict: "no_op" | "propose" | "error_schema" | null;
@@ -521,7 +550,7 @@ const silent = (trigger: WatchRunResult["trigger"], reason: string, messages = 0
 export async function runChannelWatch(
   nestId: string,
   rawName: string,
-  opts: { trigger: "quiet" | "ask" | "manual"; threadId?: string },
+  opts: { trigger: "quiet" | "ask" | "manual" | "turns"; threadId?: string },
 ): Promise<WatchRunResult> {
   const name = parseChannelName(rawName);
   const channelId = channelIdFor(name);
@@ -560,19 +589,24 @@ export async function runChannelWatch(
     )) as BatchMessage[];
     rows.reverse();
   } else {
+    // Story 5: a check said yes about what is being said NOW, so a "turns" run
+    // reads the newest batch since the cursor; the others read the oldest first.
+    const newest = opts.trigger === "turns";
     rows = (await db.all(
       `SELECT c.id, c.thread_id, c.author, c.body, c.created_at FROM annotation_comments c
          JOIN annotation_threads t ON t.id = c.thread_id
         WHERE t.nest_id = ? AND t.node_id = ? AND c.created_at > ? AND c.created_at > ? AND LOWER(c.author) <> LOWER(?) AND c.deleted_at IS NULL
-        ORDER BY c.created_at ASC, c.id ASC LIMIT ?`,
+        ORDER BY c.created_at ${newest ? "DESC" : "ASC"}, c.id ${newest ? "DESC" : "ASC"} LIMIT ?`,
       [nestId, channelId, cursor?.at ?? "", entry.on_since ? toStoredTime(entry.on_since) : "", agent.persona.email, MAX_BATCH],
     )) as BatchMessage[];
+    if (newest) rows.reverse();
   }
   if (rows.length === 0) return silent(opts.trigger, "no_new_messages");
 
   let trigger = opts.trigger;
   let askThread: string | null = opts.trigger === "ask" ? (opts.threadId ?? null) : null;
-  if (entry.mode === "asks" && trigger !== "ask") {
+  // A "turns" run was started by a check's yes (story 5), which stands in for the ask.
+  if (entry.mode === "asks" && trigger !== "ask" && trigger !== "turns") {
     const ask = rows.find((m) => askIn(m.body, agent.persona.name, handlesOf(agent)));
     if (!ask) return silent(trigger, "no_ask", rows.length);
     askThread = ask.thread_id;
@@ -588,7 +622,8 @@ export async function runChannelWatch(
   const hour = new Date(Date.now() - 3600_000).toISOString();
   // The agent's one hourly budget, every trigger counted together (a channel
   // ask must not be a second budget); silent runs don't count as starts.
-  const starts = (await db.get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = ? AND status <> 'cancelled' AND started_at > ?", [
+  // Story 5: the cheap checks (`check:` rows) have their own daily limit and are not run starts.
+  const starts = (await db.get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = ? AND status <> 'cancelled' AND started_at > ? AND triggered_by NOT LIKE 'check:%'", [
     nestId,
     agent.node_id,
     hour,
@@ -1009,7 +1044,15 @@ export function watchText(w: WatchView | null, channel: string, agentName?: stri
   const last = w.last_run
     ? ` Last run ${w.last_run.at} (${w.last_run.trigger}): ${w.last_run.ran ? `${w.last_run.verdict}, ${w.last_run.proposals} proposal(s)` : `silent (${w.last_run.reason})`}.`
     : " It has not run yet.";
-  return `${w.agent.name} watches #${w.channel} in ${w.mode} mode (${w.mode === "quiet" ? `${w.quiet_minutes} min quiet window` : "only on \"@nest remember this\""}), ${w.enabled ? "on" : "off"}, ${state}.${last} It only proposes drafts for review; it never posts.`;
+  return `${w.agent.name} watches #${w.channel} in ${w.mode} mode (${w.mode === "quiet" ? `${w.quiet_minutes} min quiet window` : "only on \"@nest remember this\""}), ${w.enabled ? "on" : "off"}, ${state}.${last} It only proposes drafts for review; it never posts.${checksText(w)}`;
+}
+
+function checksText(w: WatchView): string {
+  const c = w.checks;
+  if (!c?.on) return "";
+  const t = c.today;
+  const counts = ` Checks every ${c.every} messages: ${t.checks} today in #${w.channel} (${t.yes} yes, ${t.full_runs} full run(s), ${t.proposals} suggestion(s)${c.cost_usd_today !== null ? `, about $${c.cost_usd_today.toFixed(4)}` : ""}); ${c.used_today} of ${c.per_day} in the nest.`;
+  return c.limit_reached ? `${counts} Checks are paused: the nest reached its daily limit of ${c.per_day}. They start again at ${c.resets_at}. Asking it to remember still works.` : counts;
 }
 
 export function runText(r: WatchRunResult, channel: string): string {

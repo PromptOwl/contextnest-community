@@ -3392,6 +3392,20 @@ export interface ChannelWatchView {
   on_since: string | null;
   pays: "own" | "promptowl" | null;
   nest_agent: boolean;
+  /** Story 5 (PO-1553): the cheap check every few messages (server setting). */
+  checks?: ChannelTurnChecks;
+}
+
+export interface ChannelTurnChecks {
+  on: boolean;
+  every: number;
+  per_day: number;
+  used_today: number;
+  today: { checks: number; yes: number; failed: number; full_runs: number; proposals: number };
+  /** Owners and admins only. */
+  cost_usd_today: number | null;
+  limit_reached: boolean;
+  resets_at: string;
 }
 
 export interface ChannelWatchState {

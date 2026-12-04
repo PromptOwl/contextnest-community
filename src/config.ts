@@ -1013,6 +1013,30 @@ export const config = {
     return process.env.CHANNEL_AGENT_DEFAULT_ON === "true";
   },
   /**
+   * Cold start in channels, story 5 (PO-1553): a cheap check every few
+   * messages in a channel the agent watches decides whether the full run
+   * should look now. Off unless `CHANNEL_TURN_CHECK=true`; its accuracy is to
+   * be measured before it is on by default. Messages are the only trigger: no
+   * timer calls the check.
+   */
+  get CHANNEL_TURN_CHECK(): boolean {
+    return process.env.CHANNEL_TURN_CHECK === "true";
+  },
+  /** Messages between checks in one channel (2 to 10; default 3). */
+  get CHANNEL_TURN_CHECK_EVERY(): number {
+    const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_EVERY));
+    return Number.isFinite(n) && n >= 2 && n <= 10 ? n : 3;
+  },
+  /** Checks per nest per UTC day (1 to 10000; default 200). Past it: no checks until midnight UTC; asks still work. */
+  get CHANNEL_TURN_CHECK_PER_DAY(): number {
+    const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_PER_DAY));
+    return Number.isFinite(n) && n >= 1 && n <= 10_000 ? n : 200;
+  },
+  /** The small model the check uses (the gateway resolves the name). */
+  get CHANNEL_TURN_CHECK_MODEL(): string {
+    return process.env.CHANNEL_TURN_CHECK_MODEL || "claude-haiku-4-5";
+  },
+  /**
    * Development only: let a metacognition agent's feeds and MCP servers be
    * plain-http or private addresses (a local MCP server, a feed on the LAN).
    * Off, which is the only safe production setting: the server fetches these
