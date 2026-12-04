@@ -10,7 +10,7 @@
  */
 import { DocumentNotFoundError } from "@promptowl/contextnest-engine";
 import { config } from "../config.js";
-import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { permissionLevel, resolveNestPermission, type NestPermission } from "../shared/access.js";
 import { getDb } from "../db/client.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
@@ -196,6 +196,8 @@ export async function configureAgent(opts: {
 export async function removeAgent(nestId: string, rawNodeId: string): Promise<void> {
   const nodeId = assertSafeNodeId(rawNodeId);
   await assertNotManaged(nestId, nodeId);
+  // The nest agent (cold start, PO-1549/PO-1550) wrote messages in channels and is named by the nest: turn it off per channel instead.
+  if (nodeId === "nodes/agents/nest-agent") throw new ConflictError("The nest agent stays. Turn it off in a channel from the channel header instead.");
   if (!(await deleteAgent(nestId, nodeId))) throw new NotFoundError(`${nodeId} is not a metacognition agent`);
 }
 

@@ -154,6 +154,7 @@ async function inviteMentioned(
       [uuid(), nestId, r.userId, actor.id, nestId, r.userId],
     );
     await yieldAgentNameTo(nestId, r.userId);
+    await (await import("../channels/nest-agent-name.js")).noteNestAgentNameClash(nestId, r.userId);
   }
 }
 
