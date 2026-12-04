@@ -28,8 +28,10 @@
  *   the person may still approve (EX-8) · only into the decisions folder ·
  *   everyone the card was made from can edit the nest and is a person (the
  *   security review: talk is data) · not prime, always-included or in a
- *   governed folder (EX-6) · under the hourly limit (EX-16) · still on, read
- *   again just before the save (EX-15).
+ *   governed folder (EX-6) · the holder is one of the speakers in the batch
+ *   (EX-5, Misha 2026-12-04) · under the hourly limit (EX-16) · still on,
+ *   read again just before the save (EX-15) · the draft is still the version
+ *   the card showed.
  * It ends by itself after 90 days, when the person leaves the channel, when
  * they lose approve rights, and when two saves in a row are undone (EX-12).
  */
@@ -394,6 +396,13 @@ export async function maybeApproveAlways(opts: {
       if (!row || (await agentPrincipalOf(row.id)) || !access || !["write", "admin", "owner"].includes(access.permission)) {
         return await ask("Approve always saves only what people who can edit this nest said. A person decides this one.");
       }
+    }
+    // EX-5 (Misha 2026-12-04): it fires only when the holder is one of the
+    // speakers in the batch. If they did not speak, a person with approve
+    // rights decides the card, as usual. No speaker list means no save.
+    const holder = c.user_email.toLowerCase();
+    if (!(opts.sourceAuthors ?? []).some((a) => a.toLowerCase() === holder)) {
+      return await ask(`Approve always saves only talk ${c.user_name} took part in. ${c.user_name} did not speak here, so a person who can approve decides this one.`);
     }
     // EX-16: a limit per hour.
     const limit = approveAlwaysPerHour();

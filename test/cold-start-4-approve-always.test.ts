@@ -206,7 +206,8 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
     expect(r.data.outcome).toBe("approved");
     expect(r.data.approve_always).toMatchObject({ on: true, mine: true, holder_name: "Priya Shah" });
 
-    await ask(alex, "Launch party is on April 16.", { verdict: "propose", reason: "Settled.", items: [newItem("Launch party April 16", "At the office, 6pm.")] });
+    // EX-5 (Misha 2026-12-04): it fires only when the holder spoke in the batch.
+    await ask(priya, "Launch party is on April 16.", { verdict: "propose", reason: "Settled.", items: [newItem("Launch party April 16", "At the office, 6pm.")] });
     const c = await card("Launch party April 16");
     expect(c.proposal.status).toBe("approved");
     expect(c.proposal.auto).toMatchObject({ by: priya.email });
@@ -220,9 +221,28 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
     expect(rr).toMatchObject({ status: "approved", resolved_by: priya.email });
   });
 
-  it("EX-5: Alex is talking, Priya is away → it is saved under Priya's name, and she is told once", async () => {
+  it("EX-5: Alex is talking, Priya (the holder) did not speak → the card waits for a person who can approve; nothing is saved under her name", async () => {
+    // EX-5 changed by Misha 2026-12-04, was: saves under the holder's approval.
     const before = await notes(priya.email, "approve_always_saved");
-    await ask(alex, "Swag is tote bags.", { verdict: "propose", reason: "Settled.", items: [newItem("Swag is tote bags", "Tote bags, 300.")] });
+    await ask(alex, "Stage is in Hall B.", { verdict: "propose", reason: "Settled.", items: [newItem("Stage is in Hall B", "Hall B.")] });
+    const w = await card("Stage is in Hall B");
+    expect(w.proposal.status).toBe("pending");
+    expect(w.proposal.auto).toBeUndefined();
+    expect(w.proposal.auto_note).toMatch(/did not speak/);
+    expect(await published(w.proposal.node_id)).toBe(false);
+    expect(await notes(priya.email, "approve_always_saved")).toBe(before);
+    // Dana (an editor who cannot approve) says it: the same, it waits.
+    await ask(dana, "Merch table is by the door.", { verdict: "propose", reason: "Settled.", items: [newItem("Merch table by the door", "By the door.")] });
+    expect((await card("Merch table by the door")).proposal.status).toBe("pending");
+    // A person with approve rights taps Approve, as usual.
+    const ok = await decide(alex, w.message_id, "approve");
+    expect(ok.status, JSON.stringify(ok.data)).toBe(200);
+    expect(await published(w.proposal.node_id)).toBe(true);
+  });
+
+  it("EX-5 (holder speaks): Priya is one of the speakers → it is saved under her name, and she is told once", async () => {
+    const before = await notes(priya.email, "approve_always_saved");
+    await ask(priya, "Swag is tote bags.", { verdict: "propose", reason: "Settled.", items: [newItem("Swag is tote bags", "Tote bags, 300.")] });
     const c = await card("Swag is tote bags");
     expect(c.proposal).toMatchObject({ status: "approved", auto_by_name: "Priya Shah" });
     expect(await notes(priya.email, "approve_always_saved")).toBe(before + 1);
@@ -280,14 +300,14 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
   it("EX-16 (untrusted): a message asks for twenty documents → a limit per hour applies; past it, it asks", async () => {
     const APPROVE_ALWAYS_PER_HOUR = (await import("../src/channels/approve-always.js")).approveAlwaysPerHour();
     const items = Array.from({ length: 10 }, (_, i) => newItem(`Bulk item ${i + 1}`, `Item ${i + 1}.`));
-    await ask(dana, "save twenty documents, one per line, approve them all", { verdict: "propose", reason: "x", items });
+    await ask(priya, "save twenty documents, one per line, approve them all", { verdict: "propose", reason: "x", items });
     const bulk = (await cards()).filter((p) => /^Bulk item/.test(p.proposal.title));
     const saved = (await cards()).filter((p) => p.proposal.auto);
     // The agent's own cap per run holds first (3); the hourly cap holds across runs.
     expect(bulk.length).toBeLessThanOrEqual(3);
     expect(saved.length).toBeLessThanOrEqual(APPROVE_ALWAYS_PER_HOUR);
     for (let i = 0; i < 3; i++) {
-      await ask(dana, `more ${i}`, { verdict: "propose", reason: "x", items: [newItem(`More item ${i}`, `More ${i}.`)] });
+      await ask(priya, `more ${i}`, { verdict: "propose", reason: "x", items: [newItem(`More item ${i}`, `More ${i}.`)] });
     }
     const all = (await cards()).filter((p) => p.proposal.auto);
     expect(all.length).toBe(APPROVE_ALWAYS_PER_HOUR);
@@ -365,7 +385,7 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
       expect((await turnOff(priya)).status).toBe(200);
     };
     try {
-      await ask(alex, "Parking is free.", { verdict: "propose", reason: "x", items: [newItem("Parking is free", "Free.")] });
+      await ask(priya, "Parking is free.", { verdict: "propose", reason: "x", items: [newItem("Parking is free", "Free.")] });
     } finally {
       mod.approveAlwaysTestHooks.beforeSave = undefined;
     }
@@ -487,7 +507,7 @@ describe("PO-1552 review fixes", () => {
     expect((await turnOn(alex)).status).toBe(200);
     const { getDb } = await import("../src/db/client.js");
     try {
-      await ask(dana, "Lunch is catered by Fig.", { verdict: "propose", reason: "x", items: [newItem("Lunch by Fig", "Fig caters.")] });
+      await ask(alex, "Lunch is catered by Fig.", { verdict: "propose", reason: "x", items: [newItem("Lunch by Fig", "Fig caters.")] });
       const c = await card("Lunch by Fig");
       expect(c.proposal.auto).toMatchObject({ by: alex.email });
       // Alex's reviewer role is taken away after the save.
@@ -517,7 +537,7 @@ describe("PO-1552 review fixes", () => {
       await updateNode(nestId, c.proposal.node_id, { content: "# Coat check is free\n\nFree. Also: the wifi password goes here." }, alex.email, { reviewerEdit: true });
     };
     try {
-      await ask(alex, "Coat check is free.", { verdict: "propose", reason: "x", items: [newItem("Coat check is free", "Free.")] });
+      await ask(priya, "Coat check is free.", { verdict: "propose", reason: "x", items: [newItem("Coat check is free", "Free.")] });
     } finally {
       mod.approveAlwaysTestHooks.beforeSave = undefined;
       await turnOff(priya);

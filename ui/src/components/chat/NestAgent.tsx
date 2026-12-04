@@ -604,7 +604,7 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
         {askAlways && (
           <div className="mt-2 rounded border bg-muted/40 p-3 text-sm" data-testid="approve-always-explain">
             <p>
-              Approve always: from now on, {agentName ?? "the nest agent"}&apos;s new documents in this channel are saved under your name, without asking you. Never edits. Never
+              Approve always: from now on, {agentName ?? "the nest agent"}&apos;s new documents in this channel, from talk you take part in, are saved under your name, without asking you. When you did not speak, a person who can approve decides. Never edits. Never
               governed documents. At most a few an hour. Each one is posted here with Undo. You can turn it off at any time; it ends by itself after 90 days.
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
