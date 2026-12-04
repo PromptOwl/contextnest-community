@@ -2157,6 +2157,13 @@ export async function createNode(
   userEmail: string,
   opts: WriteOptions = {},
 ): Promise<NodeMutationResult> {
+  // A node saved from a thread of a private channel that keeps its own nest
+  // goes into that nest only (PO-1555 EX-12): remember, an agent's proposal,
+  // anything that names the thread as its source.
+  if (input.sourceThread) {
+    const { assertNotSavedOutsideChannelNest } = await import("../chat/chat-nests.js");
+    await assertNotSavedOutsideChannelNest(nestId, input.sourceThread.node_id);
+  }
   const generatedId = !input.id && !slugify(input.title);
   for (let attempt = 0; ; attempt++) {
     try {
@@ -4215,7 +4222,17 @@ export function deleteNode(
     client?: ClientMetadata;
   } = {},
 ): Promise<void> {
-  return withWriteStats(nestId, "delete", () => deleteNodeInner(nestId, nodeId, userEmail, opts));
+  return withWriteStats(nestId, "delete", async () => {
+    const title = await engineCache
+      .get(nestId)
+      .then(({ storage }) => storage.readDocument(nodeId))
+      .then((d) => String(d?.frontmatter?.title ?? nodeId))
+      .catch(() => nodeId);
+    await deleteNodeInner(nestId, nodeId, userEmail, opts);
+    // A one-on-one's shared nest: the other person is told (PO-1556 EX-9).
+    const { notifyDmNestDelete } = await import("../chat/dm-nests.js");
+    await notifyDmNestDelete(nestId, title, userEmail).catch(() => {});
+  });
 }
 
 async function deleteNodeInner(

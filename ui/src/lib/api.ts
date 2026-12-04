@@ -3201,6 +3201,8 @@ export interface ChannelSummary {
   private?: boolean;
   /** The caller is on its member list: creator, joined or invited (C2). */
   member?: boolean;
+  /** The channel's own nest (PO-1555): what its members save lands there, and only they read it. */
+  nest?: { id: string; name: string } | null;
   /** Set when this row is a conversation read as a channel (C2): its kind
    *  and members, for the header. */
   conversation?: ConversationView;
@@ -3421,7 +3423,7 @@ export async function listChannels(nestId: string, opts: { archived?: boolean } 
   return request<ChannelList>(`/nests/${nestId}/channels${opts.archived ? "?archived=1" : ""}`);
 }
 
-export async function createChannel(nestId: string, input: { name: string; purpose?: string }) {
+export async function createChannel(nestId: string, input: { name: string; purpose?: string; private?: boolean; own_nest?: boolean }) {
   return request<{ channel: ChannelSummary }>(`/nests/${nestId}/channels`, {
     method: "POST",
     body: JSON.stringify(input),
@@ -3653,8 +3655,13 @@ export async function listChannelMembers(nestId: string, name: string) {
   return request<ChannelMembers>(`${channelPath(nestId, name)}/members`);
 }
 
-export async function inviteChannelMember(nestId: string, name: string, member: string) {
-  return request<ChannelMembers>(`${channelPath(nestId, name)}/members`, { method: "POST", body: JSON.stringify({ member }) });
+/** `confirmNest`: the person was told the channel keeps its own nest (PO-1555). Without it, such a
+ *  channel answers 409 `nest_notice` with the text to show, and adds nobody. */
+export async function inviteChannelMember(nestId: string, name: string, member: string, confirmNest = false) {
+  return request<ChannelMembers>(`${channelPath(nestId, name)}/members`, {
+    method: "POST",
+    body: JSON.stringify({ member, ...(confirmNest ? { confirm_nest: true } : {}) }),
+  });
 }
 
 export async function joinChannel(nestId: string, name: string) {
@@ -6012,3 +6019,32 @@ export const startDistill = (nestId: string, url: string) =>
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** A browser navigation (OAuth redirect), not a fetch. */
 export const slackConnectUrl = (nestId: string) => `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`;
+
+// ─── A one-on-one's shared nest (PO-1556) ───────────────────────────────
+
+export interface DmNestState {
+  conversation: string;
+  status: "none" | "asked" | "on" | "declined" | "stopped";
+  asked_by: string | null;
+  asked_at: string | null;
+  agreed_by: string[];
+  agreed_at: string | null;
+  stopped_by: string | null;
+  can_ask_after: string | null;
+  waiting_on_you: boolean;
+  nest: { id: string; name: string } | null;
+  /** What both people are told before they agree. */
+  rule: string;
+}
+
+const dmNestPath = (nestId: string, conversationId: string) =>
+  `/nests/${nestId}/conversations/${encodeURIComponent(conversationId.split("/").pop() ?? conversationId)}/nest`;
+
+export async function getDmNest(nestId: string, conversationId: string) {
+  return request<DmNestState>(dmNestPath(nestId, conversationId));
+}
+
+/** Ask, answer or stop. The server takes these from a signed-in session only. */
+export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
+  return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
+}

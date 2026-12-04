@@ -2905,6 +2905,52 @@ export function runMigrations(db: Database.Database): void {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");
   }
+
+  // 107: a private channel's own nest (PO-1555). One row links the nest to
+  //   the channel node in its parent nest; who reads it is the channel's
+  //   member list (grants) and the core resolver (shared/access.ts). The
+  //   nest itself, its members and its documents live in the existing stores.
+  if (!hasMigration("107_container_nests")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nests (
+        nest_id TEXT PRIMARY KEY REFERENCES nests(id) ON DELETE CASCADE,
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        sync_pending INTEGER NOT NULL DEFAULT 0,
+        sync_error TEXT,
+        synced_at TEXT,
+        UNIQUE (parent_nest_id, container_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
+    `);
+    recordMigration("107_container_nests");
+  }
+
+  // 108 — a one-on-one's shared nest needs both people's yes (PO-1556). One
+  //   row per dm: asked → on (both agreed) | declined (30-day cooldown) →
+  //   stopped. The nest itself is a container_nests row of kind 'dm'.
+  if (!hasMigration("108_container_nest_consents")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+    `);
+    recordMigration("108_container_nest_consents");
+  }
 }
 
 /**

@@ -46,6 +46,7 @@ import { channelPostRefusal } from "../channels/channel-service.js";
 import { displayNames, namedActor } from "../channels/message-meta.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { config } from "../config.js";
+import { chatNestForContainer } from "../chat/chat-nests.js";
 
 export const PROMOTE_KINDS = ["decision", "task"] as const;
 export type PromoteKind = (typeof PROMOTE_KINDS)[number];
@@ -57,6 +58,9 @@ export const MAX_DERIVED_TITLE = 80;
 export const MAX_SUMMARY = 1000;
 
 export interface PromoteResult {
+  /** The nest the node was written to: this nest, or the channel's own nest
+   *  when the thread is in a private channel that keeps one (PO-1555). */
+  nest_id: string;
   node: { id: string; title: string; type: string; status: string; version: number; url: string };
   source_thread: SourceThread;
   /** The reply posted in the thread, linking the node (`comment_id` is null
@@ -244,6 +248,15 @@ export async function promoteThread(
   const refusal = await channelPostRefusal(nestId, row.node_id, userId, userEmail);
   if (refusal) throw refusal.status === 409 ? new ConflictError(refusal.error) : new ForbiddenError(refusal.error);
 
+  // A private channel that keeps its own nest (PO-1555 EX-12): the node goes
+  // there, never into this nest. Its own write rules apply.
+  const own = await chatNestForContainer(nestId, row.node_id);
+  if (own) {
+    // A one-on-one's nest: only while both agree, only threads after the yes (PO-1556 EX-8).
+    await (await import("../chat/dm-nests.js")).assertDmThreadSavable(own, row.id);
+    return promoteIntoChannelNest(caller, own.nest_id, row, kind, input, summary);
+  }
+
   // Already promoted to this kind: hand back that node, create nothing, post
   // nothing. The caller can read the thread, whose reply already names it.
   const sourceThread: SourceThread = { node_id: row.node_id, thread_id: threadId };
@@ -265,6 +278,7 @@ export async function promoteThread(
         version: Number(head?.v ?? earlier.version ?? 1),
         url: `/nest/${encodeURIComponent(nestId)}?doc=${encodeURIComponent(earlier.node_id)}`,
       },
+      nest_id: nestId,
       source_thread: sourceThread,
       reply: { thread_id: threadId, comment_id: null },
       existing: true,
@@ -351,8 +365,104 @@ export async function promoteThread(
       version: created.version,
       url: `/nest/${encodeURIComponent(nestId)}?doc=${encodeURIComponent(node.id)}`,
     },
+    nest_id: nestId,
     source_thread: sourceThread,
     reply: { thread_id: threadId, comment_id: justWritten(thread, userEmail) },
+    existing: false,
+  };
+}
+
+/**
+ * Promote into a channel's own nest (PO-1555). Same body and reply as a
+ * promote in place; the differences: the node is written to `target` under
+ * the caller's access there (a member who only reads the parent reads the
+ * channel nest too, and is refused), no graph edge is drawn across nests,
+ * and the reply links the node by URL (a [[wikilink]] would point into the
+ * parent nest). An earlier promote of the thread is found in `target`.
+ */
+async function promoteIntoChannelNest(
+  caller: PromoteCaller,
+  target: string,
+  row: { id: string; node_id: string; status: "open" | "resolved" },
+  kind: PromoteKind,
+  input: { title?: unknown; folder?: unknown },
+  summary: string,
+): Promise<PromoteResult> {
+  const { nestId, userId, userEmail } = caller;
+  const access = await resolveNestAccess(target, userId);
+  if (access.archived) throw new ForbiddenError("This channel is archived, so its nest is read-only.");
+  if (!(await canCreateInNest(target, userEmail)) || access.permission === "read" || access.permission === "none") {
+    throw new ForbiddenError("Promoting a thread creates a node in this channel's nest, which needs write access there.");
+  }
+  const sourceThread: SourceThread = { node_id: row.node_id, thread_id: row.id };
+  const url = (id: string) => `/nest/${encodeURIComponent(target)}?doc=${encodeURIComponent(id)}`;
+  const earlier = (await promotedRows(target, [row.id])).find((p) => p.kind === kind);
+  if (earlier) {
+    return {
+      nest_id: target,
+      node: { id: earlier.node_id, title: earlier.title, type: earlier.type, status: earlier.status, version: Number(earlier.version ?? 1), url: url(earlier.node_id) },
+      source_thread: sourceThread,
+      reply: { thread_id: row.id, comment_id: null },
+      existing: true,
+    };
+  }
+  const db = getDb();
+  const comments = (await db.all(
+    `SELECT id, author, body, created_at, client_json FROM annotation_comments
+      WHERE thread_id = ? ORDER BY created_at ASC, id ASC`,
+    [row.id],
+  )) as Array<{ id: string; author: string; body: string; created_at: string; client_json: string | null }>;
+  const title = (typeof input.title === "string" && input.title.trim() ? input.title.trim() : deriveTitle(comments[0]?.body ?? "", kind)).slice(0, MAX_TITLE);
+  const names = await displayNames(comments.map((c) => c.author));
+  const quoted: string[] = [];
+  for (const c of comments.slice(0, MAX_QUOTED_MESSAGES)) {
+    const who = (await namedActor(c.author, deserializeClient(c.client_json), names)).actor;
+    quoted.push(`> **${who.label}** · ${readableTime(c.created_at)}\n${quote(c.body)}`);
+  }
+  const more = comments.length > MAX_QUOTED_MESSAGES ? `\n\n…and ${comments.length - MAX_QUOTED_MESSAGES} more message(s) in the thread.` : "";
+  const label = kind === "decision" ? "Decision" : "Task";
+  const content =
+    `${label} promoted from a thread in ${row.node_id.startsWith("nodes/conversations/") ? "your one-on-one conversation" : `the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}`}.\n\n` +
+    (summary ? `${summary}\n\n` : "") +
+    `## Thread\n\n${quoted.join("\n\n") || "_The thread has no messages._"}${more}\n`;
+  const folder = typeof input.folder === "string" && input.folder.trim() ? input.folder.trim() : kind === "decision" ? "decisions" : "tasks";
+  const created = await createNode(
+    target,
+    {
+      title,
+      content,
+      type: kind === "task" ? "task" : "document",
+      tags: kind === "decision" ? ["#decision"] : [],
+      folder,
+      sourceThread,
+      ...(caller.client ? { client: caller.client } : {}),
+    },
+    userEmail,
+    { notifyMentions: false },
+  );
+  const node = created.node;
+  const thread = await addComment(
+    nestId,
+    row.node_id,
+    row.id,
+    userEmail,
+    `Promoted to a ${kind} in ${row.node_id.startsWith("nodes/conversations/") ? "your shared nest" : "this channel's nest"}: [${title}](${url(node.id)})`,
+    "replyClient" in caller ? caller.replyClient : caller.client,
+  );
+  if (row.status === "resolved") await setThreadStatus(nestId, row.node_id, row.id, "resolved", userEmail).catch(() => {});
+  await syncAnnotationsNode(nestId, row.node_id, userEmail);
+  return {
+    nest_id: target,
+    node: {
+      id: node.id,
+      title: String(node.frontmatter?.title ?? title),
+      type: String(node.frontmatter?.type ?? (kind === "task" ? "task" : "document")),
+      status: String(node.frontmatter?.status ?? "draft"),
+      version: created.version,
+      url: url(node.id),
+    },
+    source_thread: sourceThread,
+    reply: { thread_id: row.id, comment_id: justWritten(thread, userEmail) },
     existing: false,
   };
 }

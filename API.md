@@ -3369,6 +3369,34 @@ A conversation node is listed to its members by `GET /nodes`, `ctx` and `context
 - **POST** `/channels/:name/members` `{ "member": "rita" | "@grok" }` → the member list (a writer, or a member of the channel; `403` otherwise; `400` not on the nest).
 - **POST** `/channels/:name/join` → `{ "channel" }` (a public channel; a private one is `404` to a non-member).
 - **POST** `/channels/:name/leave` → `{ "left": true, "channel" }`. The last member of a private channel can't leave (`409`: invite someone, or archive it).
+- **POST** `/channels/:name/remove` `{ "member": "alex@fernhill.test" }` → the member list. The nest's owner or an admin takes someone off a private channel (`403` otherwise; `409` for yourself: use leave). MCP `context_channel_members { action: "remove", channel, member }`.
+
+#### A private channel with its own nest (PO-1555)
+
+`POST /nests/:nestId/channels` `{ "name": "leads", "private": true, "own_nest": true }` (MCP `context_channels { action: "create", private: true, own_nest: true }`) makes a private channel **and a new nest of its own**, named after the channel (a taken name gets a suffix). The creator owns it. `own_nest` with `private: false` is `400`. The nest counts against the plan and against `NEST_CREATION`: a member who may not create nests gets `403` and **no channel is made**. A channel nest cannot keep its own nest again (`403`). The channel's view carries `"nest": { "id", "name" }` (null otherwise) for its members.
+
+- **Who reads it is the channel's member list, and nothing else.** Access = a row in the nest AND, at the moment of the request, a member of the channel AND still added to the parent nest. A member who writes in the parent nest writes here; a read-only member reads. Removing someone from the channel (remove, leave) or from the parent nest takes the nest away on the very next request, by REST, MCP, an API key (nest-scoped or not) or a link. The visibility, team shares, stewards, document grants, headless keys, agents, and the server-admin override do not open it.
+- **Membership changes through the channel only.** `POST`/`PATCH`/`DELETE /nests/<channel nest>/collaborators`, `POST /grants`, `PATCH …/visibility` (anything but private), headless, publish links, leaving the nest from "My nests", and MCP `context_share_nest` answer `403`/`409` with "This nest belongs to the private channel #leads… add the person to the channel #leads instead." Making the channel public is `409`.
+- **Invite says so first.** `POST /channels/:name/members` on such a channel answers `409 { code: "nest_notice", error, nest }` and adds nobody, unless the body has `"confirm_nest": true` (MCP `confirm_nest: true`). The error is the sentence to show: the nest exists and everything saved before they join is readable. The person added gets an inbox note saying the same.
+- **What is saved from the channel goes into its nest.** Promote (`POST /nests/:parent/threads/:id/promote`, `context_promote`) writes the node in the channel nest and answers `nest_id`. Remember, correct, Hootie's proposals, and any node that names a thread of the channel as its source are refused in the parent nest (`409`).
+- **Archived channel → read-only nest**, same readers. Restored → writable.
+- **Empty or deleted channel.** The last member cannot leave (`409`). If the last member loses the parent nest, or the channel node is gone, the nest is sealed: nobody reads it, it stays private, its owner is kept, and a server admin can still delete it.
+- **Sync.** The nest's collaborator rows are brought in line after every change, and the gate above never waits for them. If a sync stops halfway, the rows hold the smaller set, `sync_pending` stays set, and the next read of the channel retries.
+- **Server admin view (D-N1, proposed).** `GET /admin/chat-nests` (server admin; `403` otherwise) → `{ "nests": [{ "nest_id", "name", "documents", "created_at", "sync_pending" }] }`: name and size only. No titles, no members, no content; the admin cannot open the nest. Not on MCP. Org-wide ledgers and the people roster leave the nest out for anyone who cannot read it.
+- **Delivery.** It is treated as a sealed nest: no Slack/Teams/webhook posts, no emails, no agent wake-ups; inbox rows only to people who can read it.
+
+#### A one-on-one's shared nest, only when both say yes (PO-1556)
+
+A direct message between two people (not a group, not with an agent) can keep a shared nest. Off by default.
+
+- **GET** `/nests/:nestId/conversations/:uuid/nest` → `{ conversation, status: "none"|"asked"|"on"|"declined"|"stopped", asked_by, asked_at, agreed_by, agreed_at, stopped_by, can_ask_after, waiting_on_you, nest: { id, name } | null, rule }`. Members only (`404` otherwise). MCP `context_conversations { action: "nest", conversation }`.
+- **POST** the same path `{ "action": "ask" }`, `{ "action": "answer", "yes": true|false }`, `{ "action": "stop" }`. **A signed-in browser session only**: an API key (any key, so every agent and MCP client) gets `403` ("Only a signed-in person…"). MCP `nest_ask`, `nest_answer`, `nest_stop` are refused the same way.
+- **Ask**: nothing is made. The other person gets an inbox note. `409` while an ask is open, while it is on, and for 30 days after the other said no (`can_ask_after`; the one who said no may ask).
+- **Yes**: a new nest named "<asker> and <answerer>", owned by the asker, readable by the two only. It starts empty: nothing said before the yes is copied, and a thread that started before the yes cannot be promoted into it (`409`). Promote of later threads and the nest agent's new-document proposals land there.
+- **Stop** (either): read-only for both; both keep reading. Ask and yes again: writable again, same nest.
+- **Someone leaves the parent nest**: they lose the shared nest at once; the other keeps read access and nothing new is saved.
+- **Delete** a document in it: the other person gets an inbox note.
+- Hidden from the parent nest's owner and admins, server admins (`GET /admin/chat-nests` lists channel nests only) and every other key. Direct sharing is refused (`403`).
 - **POST** `/channels/:name/private` `{ "private": true | false }` → `{ "channel" }` (the nest's owner or an admin who can read it — so, on a private one, a member; `403` otherwise). Making a public channel private puts the caller on its list beside whoever had joined; making it public keeps the list.
 
 #### Notification preferences — `/me/chat/preferences`
