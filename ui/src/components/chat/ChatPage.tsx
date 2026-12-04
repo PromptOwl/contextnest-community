@@ -148,13 +148,15 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           fail("Could not look again")(e);
         }
       },
-      decideCard: async (messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) => {
+      decideCard: async (messageId: string, decision: "approve" | "edit" | "dismiss" | "approve_always" | "undo", content?: string, confirm?: boolean) => {
         const name = openChannel.current;
         if (!name) return;
         try {
-          await decideChannelCard(nestId, name, messageId, decision, content);
+          await decideChannelCard(nestId, name, messageId, decision, content, confirm);
         } finally {
           await qcRef.current.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
+          // Approve always (PO-1552) shows in the agent's panel too.
+          if (decision === "approve_always") await qcRef.current.invalidateQueries({ queryKey: keys.approveAlways(nestId, name) });
         }
       },
     }),

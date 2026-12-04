@@ -3580,6 +3580,18 @@ Body `{ "decision": "approve" | "edit" | "dismiss", "content"?: "<full new body,
 
 MCP twin: `context_channel_watch` `action: "decide"` with `message_id`, `decision`, `content`.
 
+#### Approve always — `/nests/:nestId/channels/:name/approve-always` (cold start story 4, PO-1552)
+
+One person lets the nest agent's **new documents** in **one public channel** be approved under their name, without asking (decision D1). Never an edit, never a prime, always-included or `governed/` document, never a private channel.
+
+- `GET …/channels/:name/approve-always` → `{ "approve_always": { "on", "mine", "holder_name", "since", "expires_at", "can_turn_on", "can_turn_off", "refusal", "saved_last_hour", "limit_per_hour", "days" } }`. Any member who can read the channel; `404` otherwise.
+- `PUT …/channels/:name/approve-always { "enabled": true | false }`. **On:** a person signed in to the app (session cookie). An API key, an agent principal and MCP are `403` (*"Only a person signed in to the app can turn on Approve always…"*). The person must be able to approve the nest agent's new documents here (`403` otherwise); a private channel is `400`; someone else already holding it is `409`. Turning it on joins the person to the channel. **Off:** the holder, the nest's owner or an admin, or any key or agent principal; anyone else `403`. The holder gets one inbox note when someone else turns it off.
+- `GET /nests/:nestId/approve-always` → `{ "approve_always": [ { "user_name", "user_email", "channel", "since", "expires_at", … } ], "all" }`: every one in the nest for an owner or admin (`all: true`), the caller's own for anyone else.
+- On a suggestion card: `POST …/messages/:messageId/card { "decision": "approve_always" }` approves this card and turns it on (session only, same rules); `{ "decision": "undo", "confirm"?: true }` undoes a save Approve always made: the document is archived (history kept) and is not suggested again. Holder or owner/admin, within 24 hours. `409 { "code": "undo_needs_confirm", "needs_confirm": true, "lost": [...] }` when someone changed it since the save, until `confirm: true`.
+- Each save is checked by the server, never the model, just before it happens: new document, nest agent only, public channel, under 90 days, the person still in the channel, the person may approve it now (`canUserApprove`), not governed, under `CHANNEL_APPROVE_ALWAYS_PER_HOUR` saves in the last hour, and still on. A failed check leaves the card for a person with `proposal.auto_note` saying why. It ends by itself (inbox note) after 90 days, when the person leaves the channel or loses approve rights, and when their two most recent saves were both undone.
+- Cards carry `proposal.auto { by, at, version }`, `auto_by_name`, `undone { by, at }`, and per reader `can_undo` and `can_approve_always`. The person gets one inbox note per save (`approve_always_saved`, in My Work).
+- MCP: `context_channel_watch` actions `approve_always` (read) and `approve_always_off`; `decide` with `undo`. No way to turn it on over MCP.
+
 #### The nest agent's name — `/nests/:nestId/nest-agent` (team chat on)
 
 - **GET** → `{ "nest_agent": { "name", "default_name", "named", "handle", "previous_handles", "history": [{ "name", "previous", "by", "at" }], "can_rename" } }` (any person added to the nest; `404` otherwise). Unnamed it is "<nest name> agent".

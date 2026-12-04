@@ -46,6 +46,7 @@ import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors
 import { agentPrincipalOf } from "../agents/principals.js";
 import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf, NEST_AGENT_FOLDER } from "../channels/nest-agent.js";
 import { approvedBase, looksSensitive, postSuggestionCard, suggestionKey, wasDismissed } from "../channels/suggestion-card.js";
+import { maybeApproveAlways } from "../channels/approve-always.js";
 import { safeJson } from "../shared/json.js";
 import { resolveModelCredential, resolveGatewayModel, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
@@ -480,6 +481,8 @@ export interface WatchRunResult {
   refused: number;
   messages: number;
   run_id: string | null;
+  /** Story 4 (PO-1552): how many proposals Approve always saved in this run. */
+  auto_saved?: number;
 }
 
 interface BatchMessage {
@@ -701,6 +704,7 @@ export async function runChannelWatch(
       relations: result.relations,
       refused: result.refused,
       messages: result.messages,
+      auto_saved: result.auto_saved ?? 0,
       usage,
       est_cost_usd: model ? estimateCostUsd(route.model, usage) : null,
       billing: route.billing(),
@@ -951,7 +955,7 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
     }
     result.proposals.push({ kind: it.kind, node_id: outcome.nodeId, review_id: outcome.reviewId });
     if (nestAgent) {
-      await postSuggestionCard({
+      const messageId = await postSuggestionCard({
         nestId: ctx.nestId,
         agent: ctx.agent,
         channelId,
@@ -964,6 +968,12 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
         baseVersion: base?.version ?? null,
         sources: sources.map((m) => ({ id: m.id, author: m.author, created_at: m.created_at })),
       });
+      // Story 4 (PO-1552): someone's Approve always here may save it now, as them.
+      // The server decides that from the stored consent, never the model.
+      if (messageId) {
+        const saved = await maybeApproveAlways({ nestId: ctx.nestId, agentNode: ctx.agent.node_id, channelId, messageId, kind: it.kind, nodeId: outcome.nodeId, sourceAuthors: [...new Set((sources.length ? sources : [...ids.values()]).map((m) => m.author))], baseUrl: ctx.baseUrl }).catch(() => "asked" as const);
+        if (saved === "saved") result.auto_saved = (result.auto_saved ?? 0) + 1;
+      }
     }
     // The proposal's own thread → node edge (what the knowledge view reads);
     // `relations` counts only the relation items the model asked for.
