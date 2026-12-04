@@ -1277,7 +1277,7 @@ describe("windows and judge", () => {
     expect(modelCalls.length).toBe(calls + 1);
   });
 
-  // po-1594 / po-1600: at most MAX_AUTO_JUDGES automatic judges at once across servers; explicit asks are never held back.
+  // po-1594 / po-1600: at most max_auto_judges automatic judges at once across servers; explicit asks are never held back.
   async function closingWindow(i: number, forced = false): Promise<string> {
     const root = nextTs();
     await say("C1", "U_BOB", `a long enough message so the judge has to call the model, window ${i}`, { thread_ts: root });

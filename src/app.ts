@@ -1115,8 +1115,7 @@ export function createApp(): Hono<AuthEnv> {
     surfaces_judge_model: config.SURFACES_JUDGE_MODEL ?? "",
     surfaces_default_cap_usd: config.SURFACES_DEFAULT_CAP_MICROS ? config.SURFACES_DEFAULT_CAP_MICROS / 1_000_000 : null,
     surfaces_org_name: config.SURFACES_ORG_NAME ?? "",
-    surfaces_quiet_minutes: (await getSurfaceSettings()).quiet_minutes,
-    surfaces_max_auto_judges: (await getSurfaceSettings()).max_auto_judges,
+    ...(await getSurfaceSettings().then((s) => ({ surfaces_quiet_minutes: s.quiet_minutes, surfaces_max_auto_judges: s.max_auto_judges }))),
     // The server's one Slack app; secrets are presence only.
     surfaces_slack_hosted_client_id: config.SURFACES_SLACK_HOSTED_CLIENT_ID ?? "",
     surfaces_slack_hosted_client_secret_set: !!config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
@@ -1666,7 +1665,7 @@ export function createApp(): Hono<AuthEnv> {
       const raw = body.surfaces_max_auto_judges;
       const n = raw === null || String(raw).trim() === "" ? DEFAULT_SURFACE_SETTINGS.max_auto_judges : Number(raw);
       try {
-        applySettingsPatch(await getSurfaceSettings(), { max_auto_judges: n });
+        applySettingsPatch(DEFAULT_SURFACE_SETTINGS, { max_auto_judges: n }); // range only: no cross-field rule
         surfacePatch.max_auto_judges = n;
       } catch {
         addError("surfaces_max_auto_judges", `Judge runs at once must be a whole number from 1 to 20 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.max_auto_judges}).`);
@@ -2254,7 +2253,7 @@ export function createApp(): Hono<AuthEnv> {
         await updateSurfaceSettings(surfacePatch);
       } catch (e) {
         return c.json(
-          { error: `Nothing was saved. Could not save the Surfaces settings:${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
+          { error: `Nothing was saved. Could not save the Surfaces settings: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
           500,
         );
       }
