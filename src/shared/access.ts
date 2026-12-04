@@ -267,7 +267,8 @@ async function resolveNestAccessRaw(
                WHERE hr.nest_id = n.id AND hr.user_id = ?
                LIMIT 1) AS headless_hit,
             cn.parent_nest_id AS chat_parent,
-            cn.container_id AS chat_container
+            cn.container_id AS chat_container,
+            cn.kind AS chat_kind
        FROM nests n
        LEFT JOIN container_nests cn ON cn.nest_id = n.id
        LEFT JOIN users u ON u.id = ?
@@ -294,6 +295,7 @@ async function resolveNestAccessRaw(
         caller_email_verified_at: string | null;
         chat_parent: string | null;
         chat_container: string | null;
+        chat_kind: string | null;
       }
     | undefined;
 
@@ -498,6 +500,7 @@ async function resolveChatNestAccess(
     collab_permission: NestPermission | null;
     chat_parent: string | null;
     chat_container: string | null;
+    chat_kind?: string | null;
   },
   userId: string,
 ): Promise<Omit<NestAccess, "rawPermission">> {
@@ -526,8 +529,28 @@ async function resolveChatNestAccess(
   )) as { member: number | null; priv: number | null; archived: number | null } | undefined;
   if (!live?.member || !live.priv) return refuse();
 
-  const tier: NestPermission = PERMISSION_LEVELS[parent.rawPermission] >= PERMISSION_LEVELS.write ? "write" : "read";
-  const permission: NestPermission = stored === "owner" ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
+  let tier: NestPermission = PERMISSION_LEVELS[parent.rawPermission] >= PERMISSION_LEVELS.write ? "write" : "read";
+  // A one-on-one's nest (PO-1556): written only while both people agree and
+  // both are still here. Stopped (EX-4) or the other person gone (EX-7): the
+  // one who remains reads what was saved, and nothing new is saved.
+  if (row.chat_kind === "dm") {
+    const pair = (await getDb().get(
+      `SELECT (SELECT status FROM container_nest_consents c WHERE c.parent_nest_id = ? AND c.container_id = ?) AS status,
+              (SELECT COUNT(*) FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?) AS members`,
+      [row.chat_parent, row.chat_container, row.chat_parent, row.chat_container],
+    )) as { status: string | null; members: number } | undefined;
+    let bothHere = Number(pair?.members ?? 0) === 2;
+    if (bothHere) {
+      const other = (await getDb().get(
+        `SELECT g.user_id FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ? AND g.user_id <> ? LIMIT 1`,
+        [row.chat_parent, row.chat_container, userId],
+      )) as { user_id: string } | undefined;
+      bothHere = !!other && isChatMember(await resolveNestAccess(row.chat_parent!, other.user_id));
+    }
+    if (pair?.status !== "on" || !bothHere) tier = "read";
+  }
+  const permission: NestPermission =
+    stored === "owner" && (row.chat_kind !== "dm" || tier === "write") ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
   return {
     ...closed,
     permission,

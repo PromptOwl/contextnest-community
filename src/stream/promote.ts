@@ -251,7 +251,11 @@ export async function promoteThread(
   // A private channel that keeps its own nest (PO-1555 EX-12): the node goes
   // there, never into this nest. Its own write rules apply.
   const own = await chatNestForContainer(nestId, row.node_id);
-  if (own) return promoteIntoChannelNest(caller, own.nest_id, row, kind, input, summary);
+  if (own) {
+    // A one-on-one's nest: only while both agree, only threads after the yes (PO-1556 EX-8).
+    await (await import("../chat/dm-nests.js")).assertDmThreadSavable(own, row.id);
+    return promoteIntoChannelNest(caller, own.nest_id, row, kind, input, summary);
+  }
 
   // Already promoted to this kind: hand back that node, create nothing, post
   // nothing. The caller can read the thread, whose reply already names it.
@@ -418,7 +422,7 @@ async function promoteIntoChannelNest(
   const more = comments.length > MAX_QUOTED_MESSAGES ? `\n\n…and ${comments.length - MAX_QUOTED_MESSAGES} more message(s) in the thread.` : "";
   const label = kind === "decision" ? "Decision" : "Task";
   const content =
-    `${label} promoted from a thread in the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}.\n\n` +
+    `${label} promoted from a thread in ${row.node_id.startsWith("nodes/conversations/") ? "your one-on-one conversation" : `the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}`}.\n\n` +
     (summary ? `${summary}\n\n` : "") +
     `## Thread\n\n${quoted.join("\n\n") || "_The thread has no messages._"}${more}\n`;
   const folder = typeof input.folder === "string" && input.folder.trim() ? input.folder.trim() : kind === "decision" ? "decisions" : "tasks";
@@ -442,7 +446,7 @@ async function promoteIntoChannelNest(
     row.node_id,
     row.id,
     userEmail,
-    `Promoted to a ${kind} in this channel's nest: [${title}](${url(node.id)})`,
+    `Promoted to a ${kind} in ${row.node_id.startsWith("nodes/conversations/") ? "your shared nest" : "this channel's nest"}: [${title}](${url(node.id)})`,
     "replyClient" in caller ? caller.replyClient : caller.client,
   );
   if (row.status === "resolved") await setThreadStatus(nestId, row.node_id, row.id, "resolved", userEmail).catch(() => {});

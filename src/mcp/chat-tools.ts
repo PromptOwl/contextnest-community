@@ -37,6 +37,7 @@ import {
   readConversation,
   type ConversationView,
 } from "../chat/conversations.js";
+import { dmNestState } from "../chat/dm-nests.js";
 import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "../chat/members.js";
 import { getPreferences, setPreference } from "../chat/preferences.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS } from "../chat/presence.js";
@@ -51,14 +52,15 @@ export const CHAT_TOOL_DEFINITIONS = [
       "Direct and group messages in this nest (team chat). " +
       'action "list" (default) returns the conversations you are in, each with `unread` and `last_activity_at`; ' +
       '"create" (or "find") starts a conversation with exactly these `members` — people by name or email, agents by @handle — or returns the one that already has that member set (`created` says which); ' +
-      '"leave" leaves a group; "add" adds a `member` to a group. ' +
+      '"leave" leaves a group; "add" adds a `member` to a group; ' +
+      '"nest" shows whether a direct message keeps a shared nest (asked, on, declined, stopped). Asking for one, answering and stopping are for the two people, signed in to the app: an API key or agent is refused (PO-1556). ' +
       "Read one with context_conversation_read { conversation }; post with context_comment { id: \"<conversation id>\", body } (add thread to reply).",
     inputSchema: {
       type: "object" as const,
       properties: {
-        action: { type: "string", description: 'One of "list" (default), "create", "find", "leave", "add".' },
+        action: { type: "string", description: 'One of "list" (default), "create", "find", "leave", "add", "nest" (shared-nest status of a dm; "nest_ask", "nest_answer" and "nest_stop" are refused for keys).' },
         members: { type: "array", items: { type: "string" }, description: "create/find: the other members (you are always one). Names, emails or @handles." },
-        conversation: { type: "string", description: "leave/add: the conversation id (nodes/conversations/<uuid>)." },
+        conversation: { type: "string", description: "leave/add/nest: the conversation id (nodes/conversations/<uuid>)." },
         member: { type: "string", description: "add: who to add — a name, an email or an @handle." },
       },
     },
@@ -224,6 +226,18 @@ export async function runChatTool(toolName: string, args: Record<string, any>, c
     }
 
     if (toolName === "context_conversations") {
+      if (action === "nest") {
+        const data = await dmNestState(caller, args.conversation);
+        const text =
+          data.status === "on"
+            ? `This conversation keeps a shared nest, "${data.nest?.name}" (${data.nest?.id}), agreed by ${data.agreed_by.join(" and ")}. Only they can read it.`
+            : `Shared nest: ${data.status}.${data.waiting_on_you ? " You were asked: answer in the app." : ""} ${data.rule}`;
+        return { text, data };
+      }
+      if (action === "nest_ask" || action === "nest_answer" || action === "nest_stop") {
+        // EX-6: a signed-in person only. A key (and every agent) is refused.
+        return toolError("Only a signed-in person can ask for, answer or stop a shared nest, in the app. An API key or an agent cannot.", "UNAUTHORIZED_ACTION");
+      }
       if (!action || action === "list") {
         const data = await listConversations(caller);
         const text = data.conversations.length

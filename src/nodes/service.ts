@@ -4222,7 +4222,17 @@ export function deleteNode(
     client?: ClientMetadata;
   } = {},
 ): Promise<void> {
-  return withWriteStats(nestId, "delete", () => deleteNodeInner(nestId, nodeId, userEmail, opts));
+  return withWriteStats(nestId, "delete", async () => {
+    const title = await engineCache
+      .get(nestId)
+      .then(({ storage }) => storage.readDocument(nodeId))
+      .then((d) => String(d?.frontmatter?.title ?? nodeId))
+      .catch(() => nodeId);
+    await deleteNodeInner(nestId, nodeId, userEmail, opts);
+    // A one-on-one's shared nest: the other person is told (PO-1556 EX-9).
+    const { notifyDmNestDelete } = await import("../chat/dm-nests.js");
+    await notifyDmNestDelete(nestId, title, userEmail).catch(() => {});
+  });
 }
 
 async function deleteNodeInner(
