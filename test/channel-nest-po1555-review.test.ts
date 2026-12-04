@@ -78,4 +78,14 @@ describe("PO-1555 review: no way into a channel's nest but the channel", () => {
     const members = await get(alex, `/nests/${fern}/channels/comp/members`);
     expect(JSON.stringify(members.data)).not.toContain(priya.email);
   });
+
+  it("R2 (contract): a channel's own nest is sealed, so every copy-out path that skips sealed nests skips it", async () => {
+    // Template save (#682), connector posts, email and agent wake all ask
+    // sealedNest(); a container nest must answer yes, an ordinary nest no.
+    const r = await post(alex, `/nests/${fern}/channels`, { name: "snap", private: true, own_nest: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    const { sealedNest } = await import("../src/surfaces/sealed.js");
+    expect(await sealedNest(r.data.channel.nest.id)).toBeTruthy();
+    expect(await sealedNest(fern)).toBeNull();
+  });
 });
