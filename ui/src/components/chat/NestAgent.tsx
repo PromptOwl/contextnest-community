@@ -6,11 +6,31 @@
  * read), what is open about each, and up to two questions. A question goes
  * into the composer, unsent, so the person can change it (EX-2). It says it
  * will suggest things only while the channel's watch is active (EX-8).
+ *
+ * Story 2 (PO-1550): `AgentLine`, the header button that always says who is
+ * listening, by name, in words (EX-1, EX-6, EX-7, EX-11); `AgentPanel`, its
+ * name, what it does, who pays, turn off / on (EX-2, EX-3, EX-14, EX-15);
+ * `AgentOffNotice`, who turned it off and when (EX-2); `AgentReadsNotice`,
+ * told once before you write that an agent reads the channel (EX-8).
  */
 import { useState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import type { ChannelOpener, ChannelOpenerDoc } from "../../lib/api";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
+import {
+  getChannelWatch,
+  renameNestAgent,
+  setChannelWatchEnabled,
+  type ChannelOpener,
+  type ChannelOpenerDoc,
+  type ChannelSummary,
+  type ChannelWatchState,
+} from "../../lib/api";
+import { keys } from "../../lib/queries";
 import { useChannelNav } from "./channel-nav";
 
 const COUNT = ["No documents", "One document", "Two documents", "Three documents"];
@@ -107,4 +127,244 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
       )}
     </div>
   );
+}
+
+// ─── Story 2 (PO-1550): you can always see that an agent is listening ────
+
+export type AgentLineState = "listening" | "off" | "cannot_run";
+
+/** What the header says, in words (never only a color, EX-1, EX-11). */
+export function agentLineText(name: string, state: AgentLineState): string {
+  if (state === "listening") return `${name} is listening`;
+  if (state === "cannot_run") return `${name} cannot run`;
+  return `${name} is off`;
+}
+
+/** The header's state from the server's answer; null = no line (direct messages, EX-9). */
+export function agentLineState(s: ChannelWatchState): { name: string; state: AgentLineState } {
+  return { name: s.watch?.agent.name ?? s.agent_name, state: s.watch?.state ?? "off" };
+}
+
+/** "9:30", the reader's clock. */
+export function clockTime(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** The header line as a button: dot + words, read out by a screen reader (EX-11). */
+export function AgentLine({ name, state, onOpen }: { name: string; state: AgentLineState; onOpen: () => void }) {
+  const text = agentLineText(name, state);
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className="h-8 max-w-[14rem] shrink-0 gap-2 px-2.5 text-xs sm:text-sm"
+      onClick={onOpen}
+      aria-label={`${text}. Open the agent's settings for this channel.`}
+      data-testid="agent-line"
+      data-state={state}
+    >
+      <span
+        aria-hidden
+        className={cn("h-2 w-2 shrink-0 rounded-full", state === "listening" ? "bg-green-600" : state === "cannot_run" ? "bg-amber-500" : "bg-muted-foreground/60")}
+      />
+      <span className="truncate">{text}</span>
+    </Button>
+  );
+}
+
+/** Under the header while it is off: who turned it off and when (EX-2, mock 5). */
+export function AgentOffNotice({ name, channel, offBy, offAt }: { name: string; channel: string; offBy: string | null; offAt: string | null }) {
+  return (
+    <p className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground" role="status" data-testid="agent-off-notice">
+      {name} is off in #{channel}.{offBy ? ` ${offBy} turned it off${offAt ? ` at ${clockTime(offAt)}` : ""}.` : ""} It is not reading this channel.
+    </p>
+  );
+}
+
+/** Told once, before writing, that an agent reads this channel (EX-8). */
+export function AgentReadsNotice({ name, channel, onDismiss }: { name: string; channel: string; onDismiss: () => void }) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2 text-sm" role="note" data-testid="agent-reads-notice">
+      <span className="min-w-0 flex-1">
+        {name} reads messages in #{channel}. It suggests documents here and saves nothing without a person. Anyone here can turn it off from the header.
+      </span>
+      <Button size="sm" variant="outline" onClick={onDismiss}>
+        Got it
+      </Button>
+    </div>
+  );
+}
+
+const seenKey = (nestId: string, channel: string, me: string | null) => `cnst.agent-notice.${me ?? ""}.${nestId}.${channel}`;
+
+function seenNotice(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** The panel (mock "name"): name, what it does, last check, who pays, turn off / on. */
+export function AgentPanel({
+  channel,
+  state,
+  open,
+  onOpenChange,
+  onRename,
+  onSetEnabled,
+}: {
+  channel: string;
+  state: ChannelWatchState;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onRename: (name: string) => Promise<void>;
+  onSetEnabled: (enabled: boolean) => Promise<void>;
+}) {
+  const { name } = agentLineState(state);
+  const w = state.watch;
+  const [draft, setDraft] = useState(name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError((err as Error)?.message || "That did not work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const lastCheck = w?.last_run ? `Last check ${clockTime(w.last_run.at)}. ${w.last_run.proposals === 1 ? "1 suggestion" : `${w.last_run.proposals} suggestions`}.` : "It has not checked yet.";
+  const pays = w?.pays === "promptowl" ? "Runs on PromptOwl credits." : w?.pays === "own" ? "Runs on the nest's model." : "No model key is set up, so it cannot run.";
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (o) setDraft(name); setError(null); onOpenChange(o); }}>
+      <DialogContent className="max-w-md" data-testid="agent-panel">
+        <DialogHeader>
+          <DialogTitle>
+            {name} in #{channel}
+          </DialogTitle>
+          <DialogDescription>{agentLineText(name, agentLineState(state).state)}.</DialogDescription>
+        </DialogHeader>
+        {state.permissions.can_rename && (
+          <div className="space-y-1.5">
+            <Label htmlFor="agent-name">Name</Label>
+            <Input id="agent-name" value={draft} maxLength={40} onChange={(e) => setDraft(e.target.value)} data-testid="agent-name-input" />
+            <p className="text-xs text-muted-foreground">Everyone in this nest sees this name. It is always marked as an agent.</p>
+          </div>
+        )}
+        <p className="text-sm">Reads messages here. Suggests documents. Saves nothing without a person.</p>
+        {w?.state === "cannot_run" && w.inactive_reason && (
+          <p className="text-sm text-amber-700 dark:text-amber-400" data-testid="agent-cannot-run">
+            It cannot run: {w.inactive_reason}
+          </p>
+        )}
+        {w?.state === "off" && w.off_by && (
+          <p className="text-sm text-muted-foreground">
+            {w.off_by} turned it off{w.off_at ? ` at ${clockTime(w.off_at)}` : ""}.
+          </p>
+        )}
+        <p className="text-sm text-muted-foreground">
+          {lastCheck} {pays}
+        </p>
+        {!state.permissions.can_turn_off && !state.permissions.can_turn_on && !w?.enabled && (
+          <p className="text-xs text-muted-foreground">Only the nest's owner or an admin can turn it on.</p>
+        )}
+        {error && (
+          <p className="text-sm text-destructive" role="alert" data-testid="agent-panel-error">
+            {error}
+          </p>
+        )}
+        <DialogFooter className="flex-wrap gap-2 sm:justify-start">
+          {state.permissions.can_rename && (
+            <Button disabled={busy || !draft.trim() || draft.trim() === name} onClick={() => void run(() => onRename(draft.trim()))} data-testid="agent-save-name">
+              Save name
+            </Button>
+          )}
+          {state.permissions.can_turn_off && (
+            <Button variant="outline" disabled={busy} onClick={() => void run(() => onSetEnabled(false))} data-testid="agent-turn-off">
+              Turn off here
+            </Button>
+          )}
+          {state.permissions.can_turn_on && (
+            <Button variant="outline" disabled={busy} onClick={() => void run(() => onSetEnabled(true))} data-testid="agent-turn-on">
+              Turn on here
+            </Button>
+          )}
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The channel's agent, wired: the header line, the panel, the notices. No
+ * line in a direct or group message (EX-9), and none where the server has
+ * no channel agent (the read answers 404).
+ */
+export function useChannelAgent(nestId: string, channel: ChannelSummary | null, me: string | null) {
+  const qc = useQueryClient();
+  const name0 = channel?.name ?? "";
+  const dm = !channel || !!channel.conversation;
+  const q = useQuery({
+    queryKey: keys.channelWatch(nestId, name0),
+    queryFn: () => getChannelWatch(nestId, name0),
+    enabled: !dm,
+    retry: false,
+    staleTime: 15_000,
+  });
+  const [open, setOpen] = useState(false);
+  const key = seenKey(nestId, name0, me);
+  const [, setTick] = useState(0);
+  const seen = seenNotice(key);
+  const refresh = () => qc.invalidateQueries({ queryKey: keys.channelWatch(nestId, name0) });
+  const toggle = useMutation({ mutationFn: (on: boolean) => setChannelWatchEnabled(nestId, name0, on), onSuccess: refresh });
+  if (dm || !channel || !q.data) return { line: null, banner: null };
+  const s = q.data;
+  const { name, state } = agentLineState(s);
+  return {
+    line: (
+      <>
+        <AgentLine name={name} state={state} onOpen={() => setOpen(true)} />
+        <AgentPanel
+          channel={channel.name}
+          state={s}
+          open={open}
+          onOpenChange={setOpen}
+          onSetEnabled={async (on) => {
+            await toggle.mutateAsync(on);
+          }}
+          onRename={async (next) => {
+            await renameNestAgent(nestId, next);
+            await qc.invalidateQueries({ queryKey: keys.channels(nestId) });
+          }}
+        />
+      </>
+    ),
+    banner:
+      state === "off" && s.watch?.off_by ? (
+        <AgentOffNotice name={name} channel={channel.name} offBy={s.watch.off_by} offAt={s.watch.off_at} />
+      ) : state === "listening" && !seen ? (
+        <AgentReadsNotice
+          name={name}
+          channel={channel.name}
+          onDismiss={() => {
+            try {
+              localStorage.setItem(key, "1");
+            } catch {
+              /* private mode: shown again next time */
+            }
+            setTick((n) => n + 1);
+          }}
+        />
+      ) : null,
+  };
 }

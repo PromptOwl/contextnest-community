@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ChannelOpener } from "../../lib/api";
+import type { ChannelOpener, ChannelWatchState } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { ChannelNavProvider } from "./channel-nav";
-import { EMPTY_STARTS, OpenerCard } from "./NestAgent";
+import { AgentLine, AgentOffNotice, AgentReadsNotice, EMPTY_STARTS, OpenerCard, agentLineState, agentLineText } from "./NestAgent";
 
 // Cold start in channels, story 1 (PO-1549): the first message as a reader sees it.
 const base: ChannelOpener = {
@@ -80,5 +80,69 @@ describe("PO-1549 the channel's first message (UI)", () => {
   it("EX-11: the nest agent's message is marked as an agent, never as a person or on someone's behalf", () => {
     const who = authorOf({ author: "persona-1@agents.invalid", author_name: "Fernhill agent", actor: { human: "Fernhill agent", agent: "Fernhill agent", label: "Fernhill agent (agent)" }, nest_agent: true });
     expect(who).toEqual({ name: "Fernhill agent", onBehalfOf: null, agent: true });
+  });
+});
+
+// Story 2 (PO-1550): the header line, the off notice, the first-time notice, the panel.
+
+const watchState = (over: Partial<NonNullable<ChannelWatchState["watch"]>> | null, perms = { can_turn_off: true, can_turn_on: false, can_rename: false }): ChannelWatchState => ({
+  agent_name: "Fernhill agent",
+  permissions: perms,
+  watch:
+    over === null
+      ? null
+      : {
+          channel: "launch",
+          enabled: true,
+          mode: "asks",
+          agent: { node_id: "nodes/agents/nest-agent", name: "Fernhill agent" },
+          active: true,
+          inactive_reason: null,
+          last_run: null,
+          state: "listening",
+          off_by: null,
+          off_at: null,
+          on_since: "2026-12-04T10:00:00Z",
+          pays: "own",
+          nest_agent: true,
+          ...over,
+        },
+});
+
+describe("PO-1550 the channel's agent in the header (UI)", () => {
+  it("EX-1, EX-11: the header names who is listening in words, and the button is read out", () => {
+    const { name, state } = agentLineState(watchState({}));
+    const html = renderToStaticMarkup(<AgentLine name={name} state={state} onOpen={() => {}} />);
+    expect(html).toContain("Fernhill agent is listening");
+    expect(html).toContain('aria-label="Fernhill agent is listening. Open the agent&#x27;s settings for this channel."');
+    expect(html).toContain("<button");
+  });
+
+  it("EX-6: no model key → it says it cannot run, never listening", () => {
+    const s = agentLineState(watchState({ state: "cannot_run", active: false, inactive_reason: "No model key is set up for this nest, so it cannot read or suggest." }));
+    expect(agentLineText(s.name, s.state)).toBe("Fernhill agent cannot run");
+  });
+
+  it("EX-7: no watch at all → the header says it is off", () => {
+    const s = agentLineState(watchState(null));
+    expect(agentLineText(s.name, s.state)).toBe("Fernhill agent is off");
+  });
+
+  it("EX-2: off → the channel says who turned it off and that it is not reading", () => {
+    const html = renderToStaticMarkup(<AgentOffNotice name="Fernhill agent" channel="launch" offBy="Vic Viewer" offAt="2026-12-04T09:30:00Z" />);
+    expect(html).toContain("Fernhill agent is off in #launch. Vic Viewer turned it off at");
+    expect(html).toContain("It is not reading this channel.");
+  });
+
+  it("EX-8: before writing, a person is told an agent reads the channel", () => {
+    const html = renderToStaticMarkup(<AgentReadsNotice name="Fernhill agent" channel="launch" onDismiss={() => {}} />);
+    expect(html).toContain("Fernhill agent reads messages in #launch.");
+    expect(html).toContain("saves nothing without a person");
+  });
+
+  it("EX-19: a name with HTML renders as text", () => {
+    const html = renderToStaticMarkup(<AgentLine name="Ledger <b>" state="listening" onOpen={() => {}} />);
+    expect(html).not.toContain("<b>");
+    expect(html).toContain("Ledger &lt;b&gt; is listening");
   });
 });

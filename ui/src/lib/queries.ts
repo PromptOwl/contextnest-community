@@ -88,6 +88,7 @@ export const keys = {
   channelList: (nestId: string) => [...keys.channels(nestId), "list"] as const,
   channelTimeline: (nestId: string, name: string) =>
     [...keys.channels(nestId), "timeline", name] as const,
+  channelWatch: (nestId: string, name: string) => [...keys.channels(nestId), "watch", name] as const,
   channelThread: (nestId: string, name: string, threadId: string) =>
     [...keys.channels(nestId), "thread", name, threadId] as const,
   // C2 (PO-1197): conversations, a container's members, presence, my

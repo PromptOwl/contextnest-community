@@ -93,3 +93,71 @@ export async function isNestAgentEmail(nestId: string, email: string | null | un
   const agent = await getNestAgent(nestId);
   return !!agent && agent.persona.email.toLowerCase() === email.toLowerCase();
 }
+
+// ─── Naming (story 2, PO-1550, EX-13 to EX-23) ──────────────────────────
+
+/** One rename, kept so history says who it was (EX-14). */
+export interface NestAgentNameChange {
+  name: string;
+  previous: string;
+  by: string;
+  at: string;
+}
+
+/** Stored on the agent's config (`naming`). */
+export interface NestAgentNaming {
+  /** True once an owner or admin named it; false = still called after the nest. */
+  named: boolean;
+  history: NestAgentNameChange[];
+}
+
+export interface NestAgentView {
+  name: string;
+  /** "<nest name> agent": what it is called until it is named. */
+  default_name: string;
+  named: boolean;
+  /** The @handle a message uses: its name in lowercase words and dashes. */
+  handle: string;
+  /** Handles of names it had before: an old @mention still points to it (EX-20). */
+  previous_handles: string[];
+  history: NestAgentNameChange[];
+  /** May this caller rename it (owner or admin, never an agent). */
+  can_rename: boolean;
+}
+
+/** "Fernhill agent" → "fernhill-agent"; "Ledger <b>" → "ledger-b". */
+export function nestAgentHandle(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[-._]+|[-._]+$/g, "")
+      .slice(0, 63) || "nest-agent"
+  );
+}
+
+export function namingOf(agent: MetacognitionAgent | null): NestAgentNaming {
+  const n = (agent?.config as { naming?: Partial<NestAgentNaming> } | undefined)?.naming;
+  return { named: n?.named === true, history: Array.isArray(n?.history) ? n!.history : [] };
+}
+
+/** Every handle the nest agent answers to: its current one first, then old ones. */
+export function nestAgentHandles(agent: MetacognitionAgent): { handle: string; previous: string[] } {
+  const handle = nestAgentHandle(agent.persona.name);
+  const previous = [...new Set(namingOf(agent).history.map((h) => nestAgentHandle(h.previous)))].filter((h) => h !== handle);
+  return { handle, previous };
+}
+
+export function nestAgentView(agent: MetacognitionAgent, nestName: string, canRename: boolean): NestAgentView {
+  const { handle, previous } = nestAgentHandles(agent);
+  const naming = namingOf(agent);
+  return {
+    name: agent.persona.name,
+    default_name: defaultAgentName(nestName),
+    named: naming.named,
+    handle,
+    previous_handles: previous,
+    history: naming.history,
+    can_rename: canRename,
+  };
+}

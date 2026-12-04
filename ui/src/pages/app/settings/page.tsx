@@ -134,6 +134,7 @@ const TABS: {
       "experimental_doc_stream_enabled",
       "experimental_doc_pins",
       "team_chat_enabled",
+      "channel_agent_default_on",
       "agent_webhook_internal_hosts",
       "subagent_max_depth",
       "subagent_max_children",
@@ -1484,6 +1485,24 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     onCheckedChange={(v) => set({ team_chat_enabled: v })}
                     aria-label="Team chat"
                     data-testid="settings-team-chat-switch"
+                  />
+                </div>
+                {/* Cold start story 2 (PO-1550): decision D3, PROPOSED. */}
+                <div className="mt-4 flex items-start justify-between gap-4">
+                  <div>
+                    <Label htmlFor="channel-agent-default-on">Nest agent on in new channels</Label>
+                    <p className="text-xs text-muted-foreground">
+                      A new public channel starts with the nest's agent listening. It reads only what is said after it is on,
+                      runs only when someone asks it to remember, and saves nothing without a person. Never in private
+                      channels or direct messages. Any member can turn it off in a channel.
+                    </p>
+                  </div>
+                  <Switch
+                    id="channel-agent-default-on"
+                    checked={!!draft.channel_agent_default_on}
+                    onCheckedChange={(v) => set({ channel_agent_default_on: v })}
+                    aria-label="Nest agent on in new channels"
+                    data-testid="settings-channel-agent-default-switch"
                   />
                 </div>
                 <div className="space-y-1.5 mt-4">
