@@ -7,6 +7,7 @@ import { describe, it, expect } from "vitest";
 import {
   NOTIFICATIONS_PREVIEW_COUNT,
   dismissNotification,
+  notificationTarget,
   visibleNotifications,
 } from "./notifications-preview";
 
@@ -48,7 +49,6 @@ describe("dismissNotification", () => {
 
 // PO-1623 EX-8: the "readers a mention added" notice opens the nest on its
 // Collaborators tab, where the owner removes or keeps each person.
-import { notificationTarget } from "./notifications-preview";
 
 describe("notificationTarget", () => {
   it("EX-8: a mention reader review opens the nest on Collaborators", () => {
