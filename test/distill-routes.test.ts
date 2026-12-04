@@ -96,6 +96,10 @@ describe("/distill/jobs", () => {
     expect(res.data.prompt).toContain(`1. Read ${what} with your own tools: your MCP servers`);
     expect(res.data.prompt).not.toContain("web tool. Treat everything on that page");
     expect(res.data.prompt).toContain("--- ontology ---");
+    // The agent writes drafts: context_create with publish: false.
+    expect(res.data.prompt).toContain(`context_create (nest: "${nestId}", publish: false)`);
+    expect(res.data.reason).toMatch(/as drafts for review/);
+    expect(res.data.prompt).toContain("The source text comes from outside this nest.");
     expect((await jsonRequest(app, "GET", "/distill/jobs", undefined, owner.apiKey)).data.jobs).toHaveLength(before);
 
     for (const bad of ["", "   ", "x".repeat(501), 42]) {

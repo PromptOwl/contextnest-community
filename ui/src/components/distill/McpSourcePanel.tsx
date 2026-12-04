@@ -28,7 +28,7 @@ export function McpSourcePanel({ nestId, busy, onStart }: SourcePanelProps) {
           disabled={busy}
         />
         <p className="text-xs text-muted-foreground">
-          Your own agent (Claude, Cursor or another MCP client) reads this with its MCP servers and writes the drafts into the nest. You get a prompt to give to the agent. The agent must also be connected to ContextNest.
+          Your own agent (Claude, Cursor or another MCP client) reads this with its MCP servers and writes the documents into the nest as drafts for review. You get a prompt to give to the agent. The agent must also be connected to ContextNest.
         </p>
       </div>
       <Button type="submit" disabled={!nestId || !what.trim() || busy}>

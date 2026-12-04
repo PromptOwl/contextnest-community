@@ -291,3 +291,23 @@ describe("MCP context_create — duplicate title", () => {
     expect(ids.filter((id: string) => id.endsWith("concurrent-brief"))).toHaveLength(1);
   });
 });
+
+describe("MCP context_create — publish: false", () => {
+  let app: any;
+  let nestId: string;
+
+  beforeAll(async () => {
+    app = await createTestApp("open");
+    nestId = (await jsonRequest(app, "POST", "/nests", { name: "MCP Drafts" })).data.nest.id;
+  });
+
+  it("writes a draft with publish: false in a nest that publishes a create at once", async () => {
+    const plain = await callTool(app, nestId, "context_create", { title: "Published by the rules", content: "# A" });
+    expect(plain).toContain("status: published");
+    const draft = await callTool(app, nestId, "context_create", { title: "Distilled draft", content: "# B", publish: false });
+    expect(draft).toContain("status: draft");
+    // publish: true is the default: the rules of the nest decide.
+    const asked = await callTool(app, nestId, "context_create", { title: "Asked to publish", content: "# C", publish: true });
+    expect(asked).toContain("status: published");
+  });
+});

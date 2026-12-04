@@ -1049,6 +1049,11 @@ export const TOOL_DEFINITIONS = [
           description:
             'Folder path under nodes/ (e.g. "gtm/deals"); segments are slugified. A leading "nodes/" is accepted and not doubled, so "nodes/gtm/deals" and "gtm/deals" mean the same folder.',
         },
+        publish: {
+          type: "boolean",
+          description:
+            "false: write a draft that a person reviews, whatever the review rules of the nest. Use it for text from outside the nest (a distill, an import). Omitted or true: the review rules of the nest decide.",
+        },
         ...TASK_FIELD_PROPERTIES,
         fields: {
           type: "object",
@@ -4018,6 +4023,8 @@ async function runTool(
             ...(args.view !== undefined ? { view: args.view } : {}),
           },
           userEmail,
+          // publish: false only makes the write stricter (a draft), never looser.
+          args.publish === false ? { alwaysDraft: true } : {},
         );
         } catch (err) {
           if (err instanceof ValidationError) {

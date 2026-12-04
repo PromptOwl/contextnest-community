@@ -56,6 +56,11 @@ describe("the nest picker", () => {
     expect(newNestName({ kind: "site", url: "https://www.example.com/docs" }, [])).toBe("example.com");
     expect(newNestName({ kind: "mcp", what: 'the Notion page "Roadmap"' }, [])).toBe('the Notion page "Roadmap"');
     expect(newNestName({ kind: "mcp", what: "x".repeat(80) }, [])).toHaveLength(60);
+    expect(newNestName({ kind: "mcp", what: "the private GitHub repository https://github.com/lelouch-make/test" }, [])).toBe("test");
+    expect(newNestName({ kind: "mcp", what: "the page https://www.notion.so/" }, [])).toBe("notion.so");
+    expect(newNestName({ kind: "mcp", what: "all the notes of the support team about the refund process for annual plans" }, [])).toBe(
+      "all the notes of the support team about the refund process",
+    );
     expect(newNestName({ kind: "site", url: "" }, [])).toBe("Distill");
   });
 });

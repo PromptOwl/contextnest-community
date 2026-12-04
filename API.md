@@ -323,7 +323,9 @@ The API of the Distill page (`/distill`). `POST /onboarding/distill` and the MCP
 ### POST `/distill/jobs`
 Body `{ nest_id, source }`. `source` is `{ kind: "github", repo, ref? }`, `{ kind: "site", url }` or `{ kind: "mcp", what }`. `repo` is `owner/repo`, `github.com/owner/repo`, a full GitHub URL or `git@github.com:owner/repo.git`; `ref` is a branch, a tag or a commit. The answers and the limits are those of `POST /onboarding/distill`.
 
-`{ kind: "mcp", what }` is content outside ContextNest that the caller's own agent reads with its MCP servers, for example `the Notion page "Roadmap"` (`what`: 1 to 500 characters, one line). The server never connects to those servers and never runs this distill: the answer is always `200 { mode: "agent", reason, prompt, ontology_id }`, with or without a model key, and no job is made. The agent reads the content, follows the nest's ontology and writes the documents with `context_create`.
+`{ kind: "mcp", what }` is content outside ContextNest that the caller's own agent reads with its MCP servers, for example `the Notion page "Roadmap"` (`what`: 1 to 500 characters, one line). The server never connects to those servers and never runs this distill: the answer is always `200 { mode: "agent", reason, prompt, ontology_id }`, with or without a model key, and no job is made. The agent reads the content, follows the nest's ontology and writes the documents with `context_create` and `publish: false`, so each one is a draft for review. Every agent prompt asks for `publish: false`.
+
+MCP `context_create` takes `publish` (boolean). `false` writes a draft, whatever the review rules of the nest; omitted or `true`, the review rules decide.
 
 A GitHub read takes the description, the README, the file tree (400 paths), a scan of the repository and at most 30 source code and document files (`.md`, `.mdx`, `.txt`, `.rst`, `.adoc`), all at one commit, in at most 10 model chunks. Secrets and email addresses are removed from the source text before a model call, and from titles, tags and bodies before the write.
 

@@ -96,9 +96,20 @@ export function pickNest(chosen: string | null, nests: WritableNest[], canCreate
 /** Nest names are unique for each owner, compared as slugs (src/nests/service.ts). */
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
+/** The last part of a URL path ("acme/widgets.git" → "widgets"), else the host. */
+function lastUrlPart(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.pathname.split("/").filter(Boolean).pop()?.replace(/\.git$/, "") || u.hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
 /**
  * The name of the nest that a distill creates: the repository, the site or
- * the MCP text, with " 2", " 3"… when a nest in `taken` has that name.
+ * the MCP text (the last part of a URL in it), cut at a whole word, with
+ * " 2", " 3"… when a nest in `taken` has that name.
  */
 export function newNestName(source: { kind: string } & Record<string, unknown>, taken: string[]): string {
   const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -110,8 +121,15 @@ export function newNestName(source: { kind: string } & Record<string, unknown>, 
     } catch {
       raw = text(source.url);
     }
-  } else raw = text(source.what);
-  const base = raw.replace(/\s+/g, " ").slice(0, 60).trim() || "Distill";
+  } else {
+    const what = text(source.what);
+    const url = /https?:\/\/[^\s"'<>)]+/.exec(what)?.[0];
+    raw = url ? lastUrlPart(url) : what;
+  }
+  const flat = raw.replace(/\s+/g, " ").trim();
+  // At most 60 characters, cut after a whole word when there is one.
+  const head = flat.slice(0, 61);
+  const base = (flat.length <= 60 ? flat : /\s/.test(head) ? head.replace(/\s+\S*$/, "") : flat.slice(0, 60)).trim() || "Distill";
   const used = new Set(taken.map(slug));
   for (let i = 1; ; i++) {
     const name = i === 1 ? base : `${base} ${i}`;
