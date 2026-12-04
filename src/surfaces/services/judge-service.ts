@@ -195,6 +195,9 @@ async function finalize(w: WindowRow, token: string, f: Finalize, nowMs: number)
   }
 }
 
+/** A judge may call the model for 5 min: an older `judging` claim no longer holds a slot. */
+export const JUDGE_SLOT_MS = 5 * 60_000;
+
 /**
  * Claim and judge one closing window. Returns true when this worker judged
  * it. A failure releases the claim once (the next tick retries); a second
@@ -205,10 +208,15 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
   if (!before || before.status !== "closing") return false;
   const retry = !!before.claim_token;
   const token = `${retry ? "r:" : ""}${uuid()}`;
+  const claimedAt = Date.now();
+  // Automatic runs share the max_auto_judges setting across every server; an explicit ask always starts.
+  // ponytail: two servers claiming in the same instant can overshoot by servers − 1; lock the claim if that matters.
+  const maxAuto = before.forced ? 0 : (await getSettings()).max_auto_judges;
   const claimed = await getDb().run(
-    "UPDATE surface_windows SET status = 'judging', claim_token = ?, updated_at = ? WHERE id = ? AND status = 'closing' AND COALESCE(claim_token, '') = ?",
+    `UPDATE surface_windows SET status = 'judging', claim_token = ?, updated_at = ? WHERE id = ? AND status = 'closing' AND COALESCE(claim_token, '') = ?
+       AND (forced = 1 OR (SELECT COUNT(*) FROM surface_windows j WHERE j.status = 'judging' AND j.forced = 0 AND j.updated_at > ?) < ?)`,
     // The real time, not the tick's start: recoverStuckWindows ages the claim by it.
-    [token, iso(Date.now()), windowId, before.claim_token ?? ""],
+    [token, iso(claimedAt), windowId, before.claim_token ?? "", iso(claimedAt - JUDGE_SLOT_MS), maxAuto],
   );
   if (claimed.changes === 0) return false;
   const w = (await getWindow(windowId))!;

@@ -2997,6 +2997,7 @@ The workspace installs a customer-owned Slack app made from our manifest (`docs/
   | `buffer_ttl_hours` | 24 | — |
   | `min_meaningful_chars` | 6 | 1–50 |
   | `propose_threshold` | 0.7 | 0.5–0.95 |
+  | `max_auto_judges` | 3 | 1–20. Automatic judge runs at once across all servers. More windows wait in `closing` for the next 1-minute round. A claim older than 5 minutes no longer counts. Explicit asks are never held back. |
 
   An out-of-range value gives `422`.
 - `GET /surfaces/windows?binding_id=&verdict=&from=&to=`: the verdict log. Lists windows with their verdicts and counts, never message text, scoped to what the caller can see.

@@ -2899,6 +2899,12 @@ export function runMigrations(db: Database.Database): void {
     db.exec(`ALTER TABLE hired_agents ADD COLUMN hired_by_user_id TEXT; ${HIRED_AGENT_OWNER_BACKFILL}`);
     recordMigration("105_hired_agent_owner_id");
   }
+
+  // 106: how many automatic judge runs may work at once across all servers (PO-1600).
+  if (!hasMigration("106_surface_max_auto_judges")) {
+    db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+    recordMigration("106_surface_max_auto_judges");
+  }
 }
 
 /**

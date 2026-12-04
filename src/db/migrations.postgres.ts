@@ -133,6 +133,7 @@ export const HISTORICAL_MIGRATIONS = [
   "103_seed_item_kinds",
   "104_surface_link_token_nest",
   "105_hired_agent_owner_id",
+  "106_surface_max_auto_judges",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1613,6 +1614,9 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
   // backfill runs once: a later boot must not hand an orphan to a new account on the old address.
   await db.exec("ALTER TABLE hired_agents ADD COLUMN IF NOT EXISTS hired_by_user_id TEXT;");
   if (pendingOnce.has("105_hired_agent_owner_id")) await db.exec(HIRED_AGENT_OWNER_BACKFILL);
+
+  // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
+  await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(
