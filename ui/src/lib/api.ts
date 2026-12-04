@@ -1444,6 +1444,8 @@ export interface DocPin {
   position: number;
   pinned_by: string | null;
   pinned_at: string;
+  /** A view that is an app (PO-1613): shown as a tile, opens as the app. */
+  app?: boolean;
 }
 export interface DocPins {
   /** Pinned for everyone, in the steward's order. */
@@ -1465,6 +1467,17 @@ export async function pinDoc(nestId: string, nodeId: string, scope: DocPinScope)
 export async function unpinDoc(nestId: string, nodeId: string, scope: DocPinScope) {
   const q = new URLSearchParams({ node_id: nodeId, scope });
   return request<{ unpinned: boolean }>(`/nests/${nestId}/pins?${q}`, { method: "DELETE" });
+}
+/** One app pinned to my Home (PO-1613). */
+export interface HomeApp {
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  pinned_at: string;
+}
+export async function getHomeApps() {
+  return request<{ apps: HomeApp[] }>("/me/apps");
 }
 export async function reorderDocPins(nestId: string, nodeIds: string[]) {
   return request<DocPins>(`/nests/${nestId}/pins/order`, {

@@ -2803,7 +2803,7 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} />}
+          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
           {/* A view with an app: Page | App, and Full screen. */}
           <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing

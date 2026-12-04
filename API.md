@@ -444,6 +444,14 @@ The document id travels in the body/query rather than the path because node ids 
 
 Pins live in `node_pins` (migration 071). A deleted document takes its pins with it and a moved one carries them; a deleted user takes their personal pins (editorial pins they made stay — they belong to the nest); leaving a nest (`POST /me/nests/:id/leave`) or being removed as a collaborator drops that person's personal pins there, unless they still reach the nest another way (a team, a share grant); a deleted nest takes all of them. Not part of `/me/stream` yet.
 
+**App pins (PO-1613).** Every pin carries `"app": true|false`: `true` when the pinned node is a §1.12 view whose layout has an html block (the same test as `view_app.available` on the node read). The web app shows app pins as icon tiles that open the view as the app, full screen (`?doc=<id>&app=1`): pins for everyone (`scope: "nest"`) on the nest's front, and your own pins (`scope: "user"`) on your Home. There is no separate store: pin and unpin with the routes above.
+
+**GET** `/me/apps` (experimental, same switch; `404` while it is off) → your Home apps: your own pins on views that are apps, across every nest you can still read, oldest pin first.
+```json
+{ "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/pipeline-board", "title": "Pipeline board", "pinned_at": "…" }] }
+```
+A view you can no longer read (a revoked grant, a removed share) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home apps; `nest`: that nest's app tiles you can see; offered to read-only keys) and `context_app_pin` `{ nest, node, target: "home" | "nest", pinned? }` (a view that is not an app is refused; `target: "nest"` needs the same curators as `scope: "nest"`).
+
 ### GET `/nests/:nestId/settings`
 ```json
 {
