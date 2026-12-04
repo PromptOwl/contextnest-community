@@ -17,7 +17,7 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
-import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -585,6 +585,43 @@ export async function nestTaskRules(nestId: string): Promise<TaskRules> {
     return defaultTaskRules(row.name);
   }
   return parseTaskRules(row?.task_rules);
+}
+
+/** Write a minimal `.context/config.yaml` (version 1, the nest's name) into a
+ *  nest that has none — imports and older nests lack it. Never touches an
+ *  existing file. True when it wrote one. */
+export async function ensureNestConfig(nestId: string, storage: NestStorage): Promise<boolean> {
+  if (await storage.readConfig()) return false;
+  const row = (await getDb().get("SELECT name FROM nests WHERE id = ?", [nestId])) as { name: string } | undefined;
+  await storage.writeConfig({ version: 1, name: row?.name ?? "Nest" } as Parameters<NestStorage["writeConfig"]>[0]);
+  return true;
+}
+
+/** Give a nest whose task rules have no stage flow one built from the stage
+ *  tags it already uses (`withStageFlowFrom`). Writes only if the rules did not
+ *  change meanwhile, so an owner's save is never overwritten. True when stored. */
+export async function fillStageFlow(nestId: string, opts: { orDefault?: boolean } = {}): Promise<boolean> {
+  const db = getDb();
+  const row = (await db.get("SELECT task_rules FROM nests WHERE id = ?", [nestId])) as
+    | { task_rules: string | null }
+    | undefined;
+  if (!row) return false;
+  const used = (await db.all(
+    "SELECT DISTINCT tag_name FROM node_tag_index WHERE nest_id = ? AND tag_name LIKE 'stage:%'",
+    [nestId],
+  )) as Array<{ tag_name: string }>;
+  const next = withStageFlowFrom(
+    await nestTaskRules(nestId),
+    used.map((r) => r.tag_name.slice("stage:".length)),
+    opts,
+  );
+  if (!next) return false;
+  const res = await db.run("UPDATE nests SET task_rules = ? WHERE id = ? AND COALESCE(task_rules, '') = ?", [
+    serializeTaskRules(next),
+    nestId,
+    row.task_rules ?? "",
+  ]);
+  return (res?.changes ?? 0) > 0;
 }
 
 /** Write the default rules into a nest that has none, so its prefix stays put
