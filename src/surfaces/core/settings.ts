@@ -12,6 +12,8 @@ export interface SurfaceSettings {
   propose_threshold: number;
   reviewer_daily_cards: number;
   conversation_daily_cards: number;
+  /** Automatic judge runs at once across all servers; explicit asks are never held back. */
+  max_auto_judges: number;
   timezone: string;
   /** §12 R2: DM capture, default OFF. */
   dm_capture: boolean;
@@ -31,6 +33,7 @@ export const DEFAULT_SETTINGS: SurfaceSettings = {
   propose_threshold: 0.7,
   reviewer_daily_cards: 2,
   conversation_daily_cards: 3,
+  max_auto_judges: 3,
   timezone: "UTC",
   dm_capture: false,
   signin_alerts: true,
@@ -53,6 +56,7 @@ const RANGES: Record<Exclude<keyof SurfaceSettings, "timezone" | "dm_capture" | 
   propose_threshold: { min: 0.5, max: 0.95, integer: false },
   reviewer_daily_cards: { min: 1, max: 10, integer: true },
   conversation_daily_cards: { min: 1, max: 20, integer: true },
+  max_auto_judges: { min: 1, max: 20, integer: true },
 };
 
 /** Validate a partial update against the current settings. Unknown keys and

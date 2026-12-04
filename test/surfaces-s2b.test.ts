@@ -1187,6 +1187,23 @@ describe("expiry and withdrawal", () => {
     expect((await one("SELECT state FROM surface_proposals WHERE id = ?", [p.id])).state).toBe("expired");
   });
 
+  it("po-1447 QA: a failed card update logs the install and binding ids with Slack's code, and no token", async () => {
+    const p = await makeProposal("C1");
+    const b = await one("SELECT install_id FROM surface_bindings WHERE id = ?", [p.binding_id]);
+    const lines: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+    slack.fail.set("chat.update", "account_inactive");
+    try {
+      await S.expiry.expireDue(Date.parse(p.expires_at) + 1000);
+    } finally {
+      slack.fail.delete("chat.update");
+      warn.mockRestore();
+    }
+    const line = lines.find((l) => l.startsWith("[surfaces] card failed:") && l.includes("call=update"));
+    expect(line).toBe(`[surfaces] card failed: code=account_inactive install=${b.install_id} binding=${p.binding_id} proposal=${p.id} call=update`);
+    expect(line).not.toMatch(/xox|Team agrees/);
+  });
+
   it("AC-EXP-02: queued and held items created 7 days ago expire the same way, with no card update", async () => {
     const p = await makeProposal("CPUB"); // held
     const day = S.budget.orgDay(Date.now(), "UTC");

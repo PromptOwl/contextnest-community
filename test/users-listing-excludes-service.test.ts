@@ -25,6 +25,8 @@ const ALLOWED = [
   "src/db/migrations.postgres.ts",
   // Members of the caller's own nests — a service identity is never a member.
   "src/nests/people-service.ts:'nest' AS source",
+  // New-install probe: any row, service identity included, means not new.
+  "src/db/settings.ts:seedNewInstallDefaults",
 ];
 
 describe("user list queries exclude access-key identities", () => {

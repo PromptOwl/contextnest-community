@@ -369,8 +369,10 @@ test.describe('Nest archive', () => {
     await editorApi.requestNestDeletion(owner.nest.id, 'nest_archive', reason);
 
     await owner.page.openReviewQueue();
-    await expect(owner.page.requestRow(reason)).toBeVisible(WRITE);
-    await owner.page.requestRow(reason).getByRole('button', { name: 'Approve', exact: true }).click();
+    // Rows carry no reason: open the nest's Archive row, its pane shows the reason.
+    await owner.page.requestRow(owner.nest.id).locator('button.text-left').click();
+    await expect(owner.page.requestPane).toContainText(reason, WRITE);
+    await owner.page.requestApprove.click();
 
     // Approving is confirmed as an archive, not a deletion.
     const confirm = owner.page.approveDialog(owner.nest.name);

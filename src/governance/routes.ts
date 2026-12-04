@@ -823,39 +823,9 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
   );
   const approved = await versions.getApprovedVersion(nestId, nodeId);
 
-  // Who approved/rejected each version, and why. node_versions carries the
-  // status but not the resolver's email or note, so the latest resolution per
-  // version comes from review_requests — that is what the row's "approved by X"
-  // hint and the reviewer's reason render from.
-  const resolutions = (await getDb().all(
-    `SELECT version, status, resolved_by, resolution_note, resolution_kind
-       FROM review_requests
-      WHERE nest_id = ? AND node_id = ?
-        AND status IN ('approved', 'rejected')
-        AND resolved_by IS NOT NULL
-      ORDER BY resolved_at DESC`,
-    [nestId, nodeId],
-  )) as Array<{
-    version: number;
-    status: string;
-    resolved_by: string;
-    resolution_note: string | null;
-    resolution_kind: string | null;
-  }>;
-  const byVersion = new Map<
-    number,
-    { status: string; resolvedBy: string; resolutionNote?: string; resolutionKind?: string }
-  >();
-  for (const r of resolutions) {
-    if (!byVersion.has(r.version)) {
-      byVersion.set(r.version, {
-        status: r.status,
-        resolvedBy: r.resolved_by,
-        resolutionNote: r.resolution_note?.trim() || undefined,
-        resolutionKind: r.status === "rejected" ? (r.resolution_kind === "reject" ? "reject" : "changes") : undefined,
-      });
-    }
-  }
+  // Who approved/rejected each version, and why — the row's "approved by X"
+  // hint and the reviewer's reason render from this.
+  const byVersion = await reviews.versionResolutions(nestId, nodeId);
 
   const enriched = await Promise.all(
     allVersions.map(async (version) => {

@@ -1,8 +1,9 @@
 /**
  * Fields Page Object Model
  *
- * Page under test: the nest page's Fields tab at /nest/<id>?tab=fields
- * (ui/src/components/nest/FieldsTab.tsx). It holds two cards:
+ * Page under test: the "Fields and task rules" section of the nest's Settings
+ * tab at /nest/<id>?tab=settings (ui/src/components/nest/FieldsTab.tsx). It
+ * holds two cards:
  *   - Task numbering (TaskNumberingCard.tsx): ticket prefix and start number,
  *     surfaces, one-per-task tag groups, the start stage, the stage column
  *     order, priority levels, Save and "Number existing tasks".
@@ -15,7 +16,7 @@
  * and the Board (MaturityBoard.tsx) with its New task dialog, Columns control,
  * field filters and cards.
  *
- * Admins, owners and nest-wide reviewers manage the tab; everyone else sees it
+ * Admins, owners and nest-wide reviewers manage the section; everyone else sees it
  * read-only. An archived nest is read-only for everyone.
  */
 
@@ -31,8 +32,7 @@ class FieldsPage {
     this.roleAlias = roleAlias;
     this.main = page.locator('main');
 
-    // ── Fields tab ─────────────────────────────────────────────────────────
-    this.fieldsTab = page.getByRole('tab', { name: 'Fields', exact: true });
+    // ── Fields section of Settings ─────────────────────────────────────────
     this.customFieldsTitle = page.getByText('Custom fields', { exact: true });
     this.emptyFields = page.getByText('No custom fields yet', { exact: true });
     this.fieldList = page.getByTestId('field-list');
@@ -48,9 +48,8 @@ class FieldsPage {
     this.timeInStatusItem = page.getByRole('menuitem', { name: /Time in status/ });
 
     // New field / Edit dialog
-    // Once Fields opens as a dialog from the nest's ⋯ menu (po-1213), that
-    // dialog stays open under this one; leave it out. A no-op where Fields is
-    // still a tab.
+    // The nest's ⋯ menu also opens Fields as a dialog (po-1213); when open it
+    // stays under this one, so leave it out.
     this.fieldDialog = page.locator('[role="dialog"]:not([data-testid="nest-fields-dialog"])');
     this.labelInput = page.locator('#field-label');
     this.keyInput = page.locator('#field-key');
@@ -86,7 +85,8 @@ class FieldsPage {
     // Tag groups and stages
     this.tagGroupsInput = this.numberingCard.getByPlaceholder('stage', { exact: true });
     this.startStageInput = this.numberingCard.getByPlaceholder('stage:backlog', { exact: true });
-    this.stageOrderInput = this.numberingCard.getByPlaceholder('backlog, in-progress, in-review, done', { exact: true });
+    // One row per stage (PO-1608): the name inputs are "Stage 1 name", "Stage 2 name" …
+    this.stageNameInputs = this.numberingCard.getByTestId('stage-editor').locator('input[aria-label^="Stage "]');
     // Priority levels
     this.customizeLevels = this.numberingCard.getByRole('button', { name: 'Customize levels' });
     this.addLevel = this.numberingCard.getByRole('button', { name: 'Add level' });
@@ -126,15 +126,16 @@ class FieldsPage {
   // ── Navigation ─────────────────────────────────────────────────────────────
 
   /**
-   * Open a nest's Fields tab and wait until both cards have their saved
+   * Open a nest's Settings tab (Fields live there; ?tab=fields is a retired
+   * alias for it) and wait until both cards have their saved
    * state. The task numbering form starts blank (numbering off, no prefix)
    * and fills itself from the nest settings a moment after they arrive; a
    * click before then edits the blank form, and the saved values never load
    * over it. So wait until the form shows what the server sent.
    */
   async goto(nestId) {
-    this._log(`Opening the Fields tab of nest ${nestId}`);
-    await this.page.goto(`/nest/${nestId}?tab=fields`);
+    this._log(`Opening the Fields section in Settings of nest ${nestId}`);
+    await this.page.goto(`/nest/${nestId}?tab=settings`);
     await this.customFieldsTitle.waitFor({ state: 'visible' });
     await this.fieldList.or(this.emptyFields).first().waitFor({ state: 'visible' });
 
@@ -150,13 +151,13 @@ class FieldsPage {
       numbering: String(Boolean(rules.ticket_numbering)),
       prefix: rules.ticket_prefix ?? '',
       startAt: rules.ticket_start_at ? String(rules.ticket_start_at) : '',
-      stageOrder: (rules.stage_order ?? []).join(', '),
+      stageCount: (rules.stage_order ?? []).length,
     };
     const shown = async () => ({
       numbering: await this.numberingSwitch.getAttribute('aria-checked'),
       prefix: await this.prefixInput.inputValue(),
       startAt: await this.startAtInput.inputValue(),
-      stageOrder: await this.stageOrderInput.inputValue(),
+      stageCount: await this.stageNameInputs.count(),
     });
     const deadline = Date.now() + 30_000;
     while (JSON.stringify(await shown()) !== JSON.stringify(want)) {

@@ -124,6 +124,26 @@ export const config = {
   get METRICS_TOKEN(): string {
     return process.env.METRICS_TOKEN?.trim() ?? "";
   },
+  /** Per-workspace Slack read budget (api.ts). On by default; the unit-test helper turns it off. */
+  get SLACK_CALL_BUDGET(): boolean {
+    return process.env.SLACK_CALL_BUDGET !== "false";
+  },
+  /** Slack load test inside the server (dev only): deploy env, never a UI setting. */
+  get SLACK_LOAD_TEST_ALLOWED(): boolean {
+    return process.env.SLACK_LOAD_TEST_ALLOWED === "true";
+  },
+  /** One-shot: the nest whose bindings the next load run drives. The runner clears it as it starts. */
+  get SLACK_LOAD_TEST_NEST(): string {
+    return process.env.SLACK_LOAD_TEST_NEST?.trim() ?? "";
+  },
+  get SLACK_LOAD_TEST_PER_MIN(): number {
+    const n = Number(process.env.SLACK_LOAD_TEST_PER_MIN);
+    return Number.isFinite(n) && n >= 1 && n <= 1000 ? n : 100;
+  },
+  get SLACK_LOAD_TEST_MINUTES(): number {
+    const n = Number(process.env.SLACK_LOAD_TEST_MINUTES);
+    return Number.isFinite(n) && n > 0 && n <= 60 ? n : 10;
+  },
   /**
    * Interface to listen on, e.g. `127.0.0.1` to accept only local / reverse-
    * proxy traffic. Unset = every interface (Node's default, unchanged).
@@ -959,7 +979,9 @@ export const config = {
   /**
    * The team chat harness (PO-1197): channels, direct and group messages,
    * private channels, presence, the live event stream and the chat MCP tools.
-   * Default OFF. On by `TEAM_CHAT_ENABLED=true` (or its older alias
+   * Off unless set, but a NEW installation stores it on at first boot
+   * (db/settings.ts seedNewInstallDefaults); an existing server keeps what it
+   * has. On by `TEAM_CHAT_ENABLED=true` (or its older alias
    * `EXPERIMENTAL_AGENT_STREAM=true`), or by a superadmin under Settings
    * (`team_chat_enabled`), live, no restart. Off → every /nests/:id/channels,
    * /conversations and /chat route and every /me/chat route answers 404, the

@@ -345,6 +345,7 @@ describe("/admin/settings — validation", () => {
       surfaces_judge_model: "claude-haiku-5-5",
       surfaces_default_cap_usd: "25",
       surfaces_quiet_minutes: "5",
+      surfaces_max_auto_judges: "6",
       surfaces_org_name: "Acme",
       surfaces_slack_hosted_client_id: "123.456",
       surfaces_slack_hosted_client_secret: "cs-secret-value",
@@ -358,6 +359,7 @@ describe("/admin/settings — validation", () => {
       surfaces_judge_model: "claude-haiku-5-5",
       surfaces_default_cap_usd: 25,
       surfaces_quiet_minutes: 5,
+      surfaces_max_auto_judges: 6,
       surfaces_org_name: "Acme",
       surfaces_slack_hosted_client_id: "123.456",
       surfaces_slack_hosted_client_secret_set: true,
@@ -376,11 +378,12 @@ describe("/admin/settings — validation", () => {
       surfaces_judge_model: "two words",
       surfaces_default_cap_usd: "-1",
       surfaces_quiet_minutes: "4",
+      surfaces_max_auto_judges: "21",
       surfaces_slack_hosted_client_id: "has space",
     }, admin.apiKey);
     expect(bad.status).toBe(400);
     expect(Object.keys(bad.data.fieldErrors).sort()).toEqual(
-      ["surfaces_buffer_key", "surfaces_default_cap_usd", "surfaces_judge_model", "surfaces_quiet_minutes", "surfaces_slack_hosted_client_id"],
+      ["surfaces_buffer_key", "surfaces_default_cap_usd", "surfaces_judge_model", "surfaces_max_auto_judges", "surfaces_quiet_minutes", "surfaces_slack_hosted_client_id"],
     );
     for (const v of ["241", "5.5", "five"]) {
       const r = await jsonRequest(app, "PATCH", "/admin/settings", { surfaces_quiet_minutes: v }, admin.apiKey);
@@ -394,9 +397,10 @@ describe("/admin/settings — validation", () => {
       surfaces_buffer_key: null,
       surfaces_default_cap_usd: "",
       surfaces_quiet_minutes: "",
+      surfaces_max_auto_judges: "",
       surfaces_org_name: "",
     }, admin.apiKey);
-    expect(cleared.data.settings).toMatchObject({ surfaces_buffer_key_set: false, surfaces_default_cap_usd: null, surfaces_org_name: "", surfaces_quiet_minutes: 20 });
+    expect(cleared.data.settings).toMatchObject({ surfaces_buffer_key_set: false, surfaces_default_cap_usd: null, surfaces_org_name: "", surfaces_quiet_minutes: 20, surfaces_max_auto_judges: 3 });
 
     // A Client secret Slack refuses is a field error, and the saved one stays.
     slackAnswer = "bad_client_secret";

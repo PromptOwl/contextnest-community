@@ -4,6 +4,7 @@ import {
   DEFAULT_TASK_FILTERS,
   isDefaultTaskFilters,
   isUrgentTask,
+  markDoneTags,
   matchesTaskFilters,
   openTasks,
   sortTasks,
@@ -23,6 +24,25 @@ const task = (over: Partial<AssignedItem> & { node_id: string }): AssignedItem =
   assigned_at: null,
   tags: [],
   ...over,
+});
+
+describe("markDoneTags", () => {
+  it("swaps the stage for the done value", () => {
+    expect(markDoneTags(["#team", "#stage:doing"], "stage", ["done"])).toEqual(["#team", "stage:done"]);
+  });
+  it("uses a namespaced done tag as is", () => {
+    expect(markDoneTags(["stage:doing"], "stage", ["#Stage:Shipped"])).toEqual(["stage:shipped"]);
+  });
+  it("adds the bare done tag to a task with no stage", () => {
+    expect(markDoneTags(["team"], "stage", [])).toEqual(["team", "done"]);
+  });
+  it("with several done columns: done first, else stage order, else the first saved", () => {
+    expect(markDoneTags(["stage:doing"], "stage", ["cancelled", "shipped", "done"])).toEqual(["stage:done"]);
+    expect(markDoneTags(["stage:doing"], "stage", ["cancelled", "shipped"], ["backlog", "shipped", "cancelled"])).toEqual([
+      "stage:shipped",
+    ]);
+    expect(markDoneTags(["stage:doing"], "stage", ["cancelled", "shipped"])).toEqual(["stage:cancelled"]);
+  });
 });
 
 describe("taskStage", () => {

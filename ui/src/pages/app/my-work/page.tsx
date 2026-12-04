@@ -10,7 +10,7 @@ import {
   visibleNotifications,
 } from "../../../lib/notifications-preview";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { reads } from "../../../lib/queries";
+import { keys, reads } from "../../../lib/queries";
 import { useAuth } from "../../../auth/AuthContext";
 import { useAppNav } from "../../../lib/app-nav";
 import {
@@ -32,7 +32,8 @@ import { QueueRow } from "../../../components/my-work/QueueRow";
 import { reviewQueueTotal, splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
-import { openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
+import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
+import { stageNamespace } from "../../../lib/task-details";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
 
@@ -254,6 +255,35 @@ export default function MyWorkPage() {
       toast.error(e?.message || "Could not load finished tasks");
     } finally {
       setLoadingDone(false);
+    }
+  };
+
+  // "Mark done" on a task: the same stage write the board makes, so edit
+  // rights and done-column stamps apply. The row then reads as done.
+  const [markingDone, setMarkingDone] = useState<string | null>(null);
+  const markTaskDone = async (a: api.AssignedItem) => {
+    setMarkingDone(`${a.nest_id}:${a.node_id}`);
+    try {
+      const [settings, { node }] = await Promise.all([
+        qc.fetchQuery(reads.settings(a.nest_id)) as Promise<any>,
+        api.getNode(a.nest_id, a.node_id),
+      ]);
+      const rules = settings?.task_rules;
+      const tags = markDoneTags(node?.tags ?? [], stageNamespace(rules), settings?.done_tags ?? ["done"], rules?.stage_order);
+      await api.updateNode(a.nest_id, a.node_id, { tags });
+      setWork((prev) => ({
+        ...prev,
+        assigned: (prev.assigned ?? []).map((x) =>
+          x.nest_id === a.nest_id && x.node_id === a.node_id
+            ? { ...x, done: true as const, completed_at: new Date().toISOString() }
+            : x,
+        ),
+      }));
+      void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
+    } catch (e: any) {
+      toast.error(e?.message || "Could not mark the task done");
+    } finally {
+      setMarkingDone(null);
     }
   };
 
@@ -1057,6 +1087,8 @@ export default function MyWorkPage() {
                 loadingDone={loadingDone}
                 onStatusChange={(st) => void onTaskStatusChange(st)}
                 onOpen={(a) => onOpenReview(a.nest_id, a.nest_name, a.node_id)}
+                onMarkDone={(a) => void markTaskDone(a)}
+                markingDone={markingDone}
               />
           )}
           {tab === "mentions" && (mentionCount > 0 ? (

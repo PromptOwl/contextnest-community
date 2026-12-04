@@ -403,6 +403,8 @@ export interface AdminSettings {
   surfaces_judge_model?: string;
   /** Minutes a conversation must be quiet before it is judged; empty = built-in default. */
   surfaces_quiet_minutes?: number | string | null;
+  /** Automatic judge runs at once across all servers; empty = built-in default. */
+  surfaces_max_auto_judges?: number | string | null;
   /** Default monthly Surfaces spend cap per nest, in dollars; null = built-in default. */
   surfaces_default_cap_usd?: number | string | null;
   surfaces_org_name?: string;
@@ -1131,6 +1133,8 @@ export interface TaskRules {
   ticket_start_at?: number | null;
   /** Stage columns in workflow order (bare values). Empty: alphabetical. */
   stage_order?: string[];
+  /** Display name and colour per stage key. The key never changes on rename. */
+  stage_styles?: Record<string, { label?: string; color?: string }>;
   /** Priority levels, most urgent first. Empty: the built-in four. */
   priorities?: { key: string; label: string }[];
 }
@@ -3714,6 +3718,21 @@ export interface ChatUnread {
   nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number }>; conversations: Array<{ id: string; unread: number }> }>;
 }
 
+export interface MyAgentThread {
+  nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  kind: "channel" | "conversation" | "document"; thread_id: string; agents: string[];
+  excerpt: string; at: string; answered: boolean;
+}
+export interface MyAgents {
+  agents: Array<{ handle: string; nests: string[]; last_at: string; threads: number; answered: number }>;
+  threads: MyAgentThread[];
+}
+
+/** What the agents that write under my login have said (One chat 8). */
+export async function getMyAgents() {
+  return request<MyAgents>(`/me/chat/agents`);
+}
+
 export async function getChatUnread() {
   return request<ChatUnread>(`/me/chat/unread`);
 }
@@ -4625,6 +4644,8 @@ export interface StreamItem {
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a rejected version: who sent it back and why. */
+  rejection?: { by: string; note: string | null } | null;
 }
 
 export interface StreamFacet {
@@ -4863,7 +4884,8 @@ export type RelationKind =
 export interface TaskRelation {
   id: string;
   type: RelationKind;
-  node: { id: string; title: string; type: string; done: boolean };
+  /** `stage`: value of the node's stage tag (`in-review`), or null. */
+  node: { id: string; title: string; type: string; done: boolean; stage?: string | null };
   created_by: string;
   created_at: string;
 }
@@ -5637,6 +5659,8 @@ export interface SurfacesInstallRef {
   mode: "manifest" | "hosted" | "selfhosted";
   status: "pending" | "active" | "revoked" | "disconnected";
   home_nest_id: string | null;
+  /** po-1601: this workspace's load. Slack counts are since the server started. */
+  metrics?: { calls: number; rate_limited: number; paused_bindings: number; judge_queue: number; judge_median_ms: number | null };
 }
 
 export interface SurfacesStatus {

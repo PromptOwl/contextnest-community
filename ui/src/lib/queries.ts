@@ -14,6 +14,7 @@
 import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import * as api from "./api";
 import { channelPollInterval } from "./channels";
+import { stageLabel, stageStyle } from "./task-details";
 import { channelRedirectTarget } from "./view-history";
 import {
   channelNameOfDoc,
@@ -98,6 +99,7 @@ export const keys = {
   presence: (nestId: string) => [...keys.nest(nestId), "presence"] as const,
   chatPreferences: () => [...keys.me, "chat-preferences"] as const,
   chatUnread: () => [...keys.me, "chat-unread"] as const,
+  myAgents: () => [...keys.me, "chat-agents"] as const,
   chatSettings: (nestId: string) => [...keys.nest(nestId), "chat-settings"] as const,
   // C1 message features (PO-1196): a channel's pins, my saved messages, a search.
   channelPins: (nestId: string, name: string) => [...keys.channels(nestId), "pins", name] as const,
@@ -1259,6 +1261,8 @@ export const reads = {
       queryFn: () => api.getChatPreferences(),
       staleTime: 60_000,
     }),
+  myAgents: () =>
+    queryOptions({ queryKey: keys.myAgents(), queryFn: () => api.getMyAgents(), staleTime: 15_000, retry: false }),
   chatUnread: () =>
     queryOptions({
       queryKey: keys.chatUnread(),
@@ -1334,6 +1338,20 @@ export const useNestMeta = (nestId: string | undefined) =>
   useQuery({ ...reads.nest(nestId ?? ""), enabled: !!nestId });
 export const useNestSettings = (nestId: string | undefined) =>
   useQuery({ ...reads.settings(nestId ?? ""), enabled: !!nestId });
+/** A nest's stages as the UI draws them: order, done tags, and each stage's
+ *  name and colour (the nest's own first, the defaults after). */
+export function useStages(nestId: string | undefined) {
+  const s = useNestSettings(nestId).data as api.NestSettings | undefined;
+  const rules = s?.task_rules;
+  return {
+    order: rules?.stage_order ?? [],
+    doneTags: ((s as any)?.done_tags as string[] | undefined) ?? ["done"],
+    label: (key: string) => stageStyle(rules, key).label || stageLabel(key),
+    color: (key: string | null | undefined) => stageStyle(rules, key).color,
+    /** Only the name the nest typed, for places that otherwise show the raw key. */
+    customLabel: (key: string) => stageStyle(rules, key).label,
+  };
+}
 export const useNodeStewards = (
   nestId: string | undefined,
   nodeId: string | undefined,

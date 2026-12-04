@@ -611,6 +611,10 @@ const STEWARD_NODE_ACTIONS = new Set([
   "reject",
   "submit-review",
   "cancel-review",
+  // Archive is a steward's call like approving (PO-1527): the handler's
+  // canArchiveNode gates it, so a read-access reviewer must get that far.
+  "archive",
+  "unarchive",
 ]);
 
 export function createApp(): Hono<AuthEnv> {
@@ -1044,6 +1048,13 @@ export function createApp(): Hono<AuthEnv> {
   // superadmin) only.
   app.use("/admin/settings", flexAuthMiddleware);
   app.use("/admin/settings/*", flexAuthMiddleware);
+  // The last Slack load test report (dev only; the same line is in the server log as `[load] report`).
+  app.use("/admin/load-test/*", flexAuthMiddleware);
+  app.get("/admin/load-test/report", async (c) => {
+    if (!(await serverAdminAllowed(c))) return c.json({ error: "Only the server admin can see this." }, 403);
+    const { lastLoadReport, loadTestRunning } = await import("./surfaces/load/runner.js");
+    return c.json({ allowed: config.SLACK_LOAD_TEST_ALLOWED, running: loadTestRunning(), last: lastLoadReport() });
+  });
   const currentServerSettings = async () => ({
     promptowl_sign_in_gate: config.PROMPTOWL_SIGN_IN_GATE,
     manual_sign_in: config.MANUAL_SIGN_IN,
@@ -1104,7 +1115,7 @@ export function createApp(): Hono<AuthEnv> {
     surfaces_judge_model: config.SURFACES_JUDGE_MODEL ?? "",
     surfaces_default_cap_usd: config.SURFACES_DEFAULT_CAP_MICROS ? config.SURFACES_DEFAULT_CAP_MICROS / 1_000_000 : null,
     surfaces_org_name: config.SURFACES_ORG_NAME ?? "",
-    surfaces_quiet_minutes: (await getSurfaceSettings()).quiet_minutes,
+    ...(await getSurfaceSettings().then((s) => ({ surfaces_quiet_minutes: s.quiet_minutes, surfaces_max_auto_judges: s.max_auto_judges }))),
     // The server's one Slack app; secrets are presence only.
     surfaces_slack_hosted_client_id: config.SURFACES_SLACK_HOSTED_CLIENT_ID ?? "",
     surfaces_slack_hosted_client_secret_set: !!config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
@@ -1294,7 +1305,7 @@ export function createApp(): Hono<AuthEnv> {
     };
     const pending: Array<{ name: string; value: string | null }> = [];
     // Kept with the Surfaces settings, not as a server setting; saved with the rest.
-    let quietMinutes: number | null = null;
+    const surfacePatch: Record<string, number> = {};
 
     // Custom assistant identity is an enterprise entitlement. A request that
     // would CHANGE it is refused whole — nothing written, not even its other
@@ -1398,6 +1409,20 @@ export function createApp(): Hono<AuthEnv> {
     }
     if ("telemetry_enabled" in body) {
       pending.push({ name: "TELEMETRY_ENABLED", value: body.telemetry_enabled ? "true" : "false" });
+    }
+    // Slack load test (dev only, SLACK_LOAD_TEST_ALLOWED): a nest id starts one run (src/surfaces/load/runner.ts).
+    for (const [field, name] of [
+      ["slack_load_test_nest", "SLACK_LOAD_TEST_NEST"],
+      ["slack_load_test_per_min", "SLACK_LOAD_TEST_PER_MIN"],
+      ["slack_load_test_minutes", "SLACK_LOAD_TEST_MINUTES"],
+    ] as const) {
+      if (!(field in body)) continue;
+      const v = String(body[field] ?? "").trim();
+      const n = Number(v);
+      if (!config.SLACK_LOAD_TEST_ALLOWED) addError(field, "The Slack load test is not allowed on this server.");
+      else if (v && field === "slack_load_test_per_min" && !(Number.isInteger(n) && n >= 1 && n <= 1000)) addError(field, "Events per minute must be a whole number from 1 to 1000.");
+      else if (v && field === "slack_load_test_minutes" && !(Number.isFinite(n) && n > 0 && n <= 60)) addError(field, "Minutes must be more than 0 and at most 60.");
+      else pending.push({ name, value: v || null });
     }
     // PostHog: empty key clears the row and turns analytics off. Both fields
     // are checked here because a typo'd key or host fails silently in the
@@ -1631,9 +1656,19 @@ export function createApp(): Hono<AuthEnv> {
       const now = await getSurfaceSettings();
       try {
         applySettingsPatch(now, { quiet_minutes: n });
-        quietMinutes = n;
+        surfacePatch.quiet_minutes = n;
       } catch {
         addError("surfaces_quiet_minutes", `Quiet window must be a whole number of minutes from 5 to 240 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.quiet_minutes}).`);
+      }
+    }
+    if ("surfaces_max_auto_judges" in body) {
+      const raw = body.surfaces_max_auto_judges;
+      const n = raw === null || String(raw).trim() === "" ? DEFAULT_SURFACE_SETTINGS.max_auto_judges : Number(raw);
+      try {
+        applySettingsPatch(DEFAULT_SURFACE_SETTINGS, { max_auto_judges: n }); // range only: no cross-field rule
+        surfacePatch.max_auto_judges = n;
+      } catch {
+        addError("surfaces_max_auto_judges", `Judge runs at once must be a whole number from 1 to 20 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.max_auto_judges}).`);
       }
     }
     // The server's Slack app id and secrets: single tokens; the secrets are write-only.
@@ -2213,12 +2248,12 @@ export function createApp(): Hono<AuthEnv> {
       ),
     ];
     // First, so when it fails nothing else has been saved.
-    if (quietMinutes !== null) {
+    if (Object.keys(surfacePatch).length) {
       try {
-        await updateSurfaceSettings({ quiet_minutes: quietMinutes });
+        await updateSurfaceSettings(surfacePatch);
       } catch (e) {
         return c.json(
-          { error: `Nothing was saved. Could not save the quiet window: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
+          { error: `Nothing was saved. Could not save the Surfaces settings: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
           500,
         );
       }
@@ -2237,6 +2272,7 @@ export function createApp(): Hono<AuthEnv> {
     // Round 9: queued once the save has committed (the outbox delivers and
     // retries in the background; the Slack DM doesn't depend on mail settings).
     if (authChanges.length) await alertSealedOwnersConfigChanged(authChanges.join(", "));
+    if ("slack_load_test_nest" in body) (await import("./surfaces/load/runner.js")).startSlackLoadTest();
 
     // Own-provider keys go to PromptOwl, which tests each with the provider —
     // after the settings above are saved, so a refused key never strands them.
@@ -3013,6 +3049,9 @@ export function createApp(): Hono<AuthEnv> {
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
     if (parts.length < 2) return next();
+    // One access read per request: the chat checks below and the gate share it.
+    let accessP: ReturnType<typeof resolveNestAccess> | undefined;
+    const nestAccess = () => (accessP ??= resolveNestAccess(parts[0], c.get("userId")));
 
     // Experimental document pins (CU-wdqcq02crw): while the switch is off the
     // routes do not exist — 404 before the license gate, the permission merge
@@ -3060,6 +3099,18 @@ export function createApp(): Hono<AuthEnv> {
           return c.json({ error: "Not found" }, 404);
         }
       }
+      // Server admins do not see everyone's chat (Misha 2026-11-28): one who
+      // was never added to the nest gets the non-member answer on every chat
+      // route and chat node — except the chat switch itself, a management
+      // action with no content. Their document access is unchanged.
+      if (
+        (chatSegment || containerInPath) &&
+        parts[0] !== "unsynced" &&
+        !(parts[1] === "chat" && parts[2] === "settings" && parts.length === 3) &&
+        (await nestAccess().catch(() => null))?.serverAdmin
+      ) {
+        return c.json({ error: "Not found" }, 404);
+      }
       // A conversation node, or a private channel node, exists for its
       // members only — whatever the switch says for a private channel (its
       // shares are a property of the node, not of the harness).
@@ -3081,6 +3132,10 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "handoffs" ||
       (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
     if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    // Agent profiles are management, not chat content: a server admin keeps them.
+    if (isConversationRoute && parts[1] !== "agent-profiles" && (await nestAccess().catch(() => null))?.serverAdmin) {
       return c.json({ error: "Not found" }, 404);
     }
     // Hire and recommendations (PO-1201) are part of the same harness: off
@@ -3286,7 +3341,7 @@ export function createApp(): Hono<AuthEnv> {
     // One fetch: the permission merge AND whether the caller holds any share
     // grant here, which the grant branches below read off this row instead of
     // re-querying once per branch.
-    const access = await resolveNestAccess(nestId, userId);
+    const access = await nestAccess();
     const permission = access.permission;
 
     // An archived nest does not exist as far as agents are concerned. It is

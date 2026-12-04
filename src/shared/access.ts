@@ -119,6 +119,21 @@ export interface NestAccess {
   sealedAdmin?: boolean;
   /** The caller is a hired agent's own identity (agents/principals.ts): its handle. */
   agentHandle?: string;
+  /** The caller's access here comes ONLY from being a server admin (license
+   *  owner or superadmin): not the owner, not a collaborator, steward or team
+   *  member. Document and admin access are unchanged, but such a caller is
+   *  not a chat member and gets no chat content (Misha 2026-11-28: "server
+   *  admins should not see everyone's chat") — see isChatMember. */
+  serverAdmin?: boolean;
+}
+
+/**
+ * Is this caller a person ADDED to the nest, for chat? Owner, collaborator,
+ * steward or team member — never a visibility-only reader, and never a server
+ * admin through the admin override alone.
+ */
+export function isChatMember(access: { permission: string; isPublicReader: boolean; serverAdmin?: boolean }): boolean {
+  return access.permission !== "none" && !access.isPublicReader && !access.serverAdmin;
 }
 
 const higher = (
@@ -370,7 +385,14 @@ async function resolveNestAccessRaw(
       void auditSealedRefusal(nestId, userId);
       return { ...base, permission: "none", isPublicReader: false, sealedAdmin: true };
     }
-    return { ...base, permission: "admin", isPublicReader: false };
+    // Admin through the override alone, or also added to the nest? Only the
+    // first is flagged: an admin who is a collaborator, steward or team member
+    // is a chat member like anyone else added. Only a NEST steward counts.
+    const added =
+      !!row.collab_permission ||
+      Number(row.steward_hit) === 2 ||
+      (await resolveTeamRolesFromShared(parseSharedTeams(row.shared_teams), userId)).length > 0;
+    return { ...base, permission: "admin", isPublicReader: false, ...(added ? {} : { serverAdmin: true }) };
   }
 
   // 4. Below owner/admin several sources can grant access at once (direct

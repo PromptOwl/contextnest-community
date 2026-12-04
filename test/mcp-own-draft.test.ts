@@ -5,9 +5,9 @@
  * author fixing their draft through an agent editing blind: context_get
  * refuses a never-approved draft, and serves the older approved text once one
  * exists. The author can now ask for the working copy explicitly; everyone
- * else (owner and stewards included) is refused, and context_get itself stays
- * approved-only even for the author — an agent on the author's key must keep
- * answering from approved text unless it asks for the draft.
+ * else (owner and stewards included) is refused. Once a version is approved,
+ * context_get stays approved-only even for the author. A never-approved draft
+ * is served by context_get to members, as the UI does (PO-1493).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -18,6 +18,7 @@ import {
   jsonRequest,
   registerUser,
   authed,
+  resetAuthRateLimit,
 } from "./helpers";
 
 const MCP_HEADERS = {
@@ -62,6 +63,7 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
   let owner: { apiKey: string; userId: string };
   let writer: { apiKey: string; userId: string };
   let reviewer: { apiKey: string; userId: string };
+  let stranger: { apiKey: string; userId: string };
   let nestId: string;
 
   beforeAll(async () => {
@@ -70,6 +72,9 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     owner = await registerUser(app, "owner@acme.com", "Owner");
     writer = await registerUser(app, "writer@acme.com", "Writer");
     reviewer = await registerUser(app, "reviewer@acme.com", "Reviewer");
+    // /auth/register allows 3 per IP per hour; this is the 4th.
+    await resetAuthRateLimit();
+    stranger = await registerUser(app, "stranger@acme.com", "Stranger");
 
     const { data } = await jsonRequest(app, "POST", "/nests", { name: "Draft Vault" }, owner.apiKey);
     nestId = data.nest.id;
@@ -95,7 +100,7 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
 
   afterAll(() => env.cleanup());
 
-  it("author reads a never-approved draft; even the nest owner is refused", async () => {
+  it("author reads a never-approved draft; my_drafts refuses even the nest owner", async () => {
     const created = await jsonRequest(
       app,
       "POST",
@@ -110,14 +115,42 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     expect(textOf(mine)).toContain("unapproved words");
     expect(textOf(mine)).toContain("your unapproved draft");
 
-    // context_get is unchanged: still refused, even for the author.
+    // Never approved: context_get serves the draft to a member (PO-1493).
     const plainGet = await callTool(app, nestId, writer.apiKey, "context_get", { id: "nodes/fresh-draft" });
-    expect(plainGet.isError).toBe(true);
-    expect(textOf(plainGet)).not.toContain("unapproved words");
+    expect(plainGet.isError).toBeFalsy();
+    expect(textOf(plainGet)).toContain("unapproved words");
 
     const theirs = await callTool(app, nestId, owner.apiKey, "context_my_drafts", { id: "nodes/fresh-draft" });
     expect(theirs.isError).toBe(true);
     expect(textOf(theirs)).not.toContain("unapproved words");
+  });
+
+  it("PO-1493: owner gets and submits a never-approved draft; search and non-members don't see it", async () => {
+    await jsonRequest(
+      app,
+      "POST",
+      `/nests/${nestId}/nodes`,
+      { title: "Owner Draft", content: "owner-only words" },
+      writer.apiKey,
+    );
+    // EX-1: the owner reads the draft by id, marked as a draft.
+    const got = await callTool(app, nestId, owner.apiKey, "context_get", { id: "nodes/owner-draft" });
+    expect(got.isError).toBeFalsy();
+    expect(textOf(got)).toContain("owner-only words");
+    expect(textOf(got)).toMatch(/Status:\*\* draft/);
+
+    // EX-4: search never serves the draft body.
+    const found = await callTool(app, nestId, owner.apiKey, "context_search", { query: "owner-only" });
+    expect(textOf(found)).not.toContain("owner-only words");
+
+    // EX-5: a signed-in non-member gets a miss, no body.
+    const denied = await callTool(app, nestId, stranger.apiKey, "context_get", { id: "nodes/owner-draft" });
+    expect(textOf(denied)).not.toContain("owner-only words");
+
+    // EX-3: the owner sends it to review.
+    const sub = await callTool(app, nestId, owner.apiKey, "context_submit_review", { id: "nodes/owner-draft" });
+    expect(sub.isError).toBeFalsy();
+    expect(textOf(sub)).toMatch(/Submitted/);
   });
 
   it("author reads their edit past the approved version; context_get and others stay approved", async () => {
@@ -216,6 +249,10 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     expect(byTitle.isError).toBeFalsy();
     expect(textOf(byTitle)).toContain("needs another pass");
     expect(textOf(byTitle)).toContain("rejected");
+
+    // PO-1493 EX-6: the reviewer and the reason show in the version history.
+    const history = await callTool(app, nestId, writer.apiKey, "context_versions", { id: "nodes/bounced-doc" });
+    expect(textOf(history)).toMatch(/changes requested by reviewer@acme\.com: "tighten the intro"/);
   });
 
   it("is refused on a nest without stewardship (context_get already serves the live text)", async () => {

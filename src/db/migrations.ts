@@ -8,6 +8,12 @@ import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 
+/** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
+export const HIRED_AGENT_OWNER_BACKFILL = `
+  UPDATE hired_agents SET hired_by_user_id = (
+    SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
+  ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
+
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -2885,6 +2891,19 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("104_surface_link_token_nest")) {
     db.exec("ALTER TABLE surface_link_tokens ADD COLUMN nest_id TEXT;");
     recordMigration("104_surface_link_token_nest");
+  }
+
+  // 105: a hired key agent's owner by user id (PO-1580), so an email change
+  //   neither orphans it nor hands it to the next holder of the address.
+  if (!hasMigration("105_hired_agent_owner_id")) {
+    db.exec(`ALTER TABLE hired_agents ADD COLUMN hired_by_user_id TEXT; ${HIRED_AGENT_OWNER_BACKFILL}`);
+    recordMigration("105_hired_agent_owner_id");
+  }
+
+  // 106: how many automatic judge runs may work at once across all servers (PO-1600).
+  if (!hasMigration("106_surface_max_auto_judges")) {
+    db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+    recordMigration("106_surface_max_auto_judges");
   }
 }
 

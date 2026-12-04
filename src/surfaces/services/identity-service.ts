@@ -22,10 +22,11 @@ import { addCollaborator } from "../../nests/sharing-service.js";
 import { surfacesPersonalOwner } from "../draft-visibility.js";
 
 import { AppError, ConflictError, NotFoundError, ValidationError } from "../../shared/errors.js";
-import type { SurfaceUserProfile } from "../contract.js";
+import { SurfaceRateLimited, type SurfaceUserProfile } from "../contract.js";
+import { track } from "./work.js";
 import { autoMatchVerdict, firstUsePrompt, COMMIT_VERBS, type AutoMatchCandidate, type AutoMatchVerdict, type CommitVerb } from "../core/identity-rules.js";
 import { getConnector } from "../registry.js";
-import { invalidateInstallGuards } from "../invalidate.js";
+import { invalidateInstallGuards, invalidateUserGuards } from "../invalidate.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { recordNotice } from "./notices.js";
 import { ORG_ID } from "../flags.js";
@@ -145,16 +146,24 @@ async function upsertProfile(installId: string, p: SurfaceUserProfile): Promise<
   }
 }
 
-/** Cached profile (≤ 24h), else fetched through the connector and cached. */
-export async function getProfile(installId: string, surfaceUserId: string, opts: { refresh?: boolean } = {}): Promise<SurfaceUserProfile | null> {
+/**
+ * Cached profile (≤ 24h), else fetched through the connector and cached.
+ * `noStale`: a failed fetch gives null, never the expired row (the guard's member read).
+ */
+export async function getProfile(
+  installId: string,
+  surfaceUserId: string,
+  opts: { refresh?: boolean; noStale?: boolean; cacheOnly?: boolean } = {},
+): Promise<SurfaceUserProfile | null> {
   const row = (await getDb().get("SELECT * FROM surface_users_cache WHERE install_id = ? AND surface_user_id = ?", [
     installId,
     surfaceUserId,
   ])) as any;
   if (row && !opts.refresh && Date.now() - Date.parse(row.fetched_at) < USER_CACHE_TTL_MS) return rowToProfile(row);
+  if (opts.cacheOnly) return null;
   // A forced refresh is strict: if the surface can't answer now, there is no
   // profile — never a stale cached one (re-review M6).
-  const fallback = opts.refresh ? null : row ? rowToProfile(row) : null;
+  const fallback = opts.refresh || opts.noStale ? null : row ? rowToProfile(row) : null;
   const install = await getInstall(installId);
   const connector = install ? getConnector(install.surface) : null;
   if (!install || !connector) return fallback;
@@ -170,14 +179,72 @@ export async function getProfile(installId: string, surfaceUserId: string, opts:
   return fetched;
 }
 
+/** Bulk fill keeps every cached profile inside the 24 h TTL, so member reads stay off users.info. */
+export const PROFILE_WARM_EVERY_MS = 12 * 60 * 60_000;
+const MAX_WARM_PAGES = 500; // 100k profiles
+const MAX_WARM_WAITS = 10; // Retry-After waits per fill
+const MAX_WARM_WAIT_SEC = 120; // cap on one Retry-After wait
+export const WARM_RETRY_MS = 5 * 60_000; // a failed fill is retried this soon
+// ponytail: per-server memory; each server fills once per 12 h. A DB timestamp when that is too many calls.
+const lastWarm = new Map<string, number>();
+
+/** Fill `surface_users_cache` from the connector's bulk list (Slack users.list). Returns profiles written. */
+export async function warmProfiles(installId: string): Promise<number> {
+  const install = await getInstall(installId);
+  const connector = install ? getConnector(install.surface) : null;
+  if (!install || install.status !== "active" || !connector?.listProfiles) return 0;
+  let cursor = "";
+  let written = 0;
+  let waits = 0;
+  for (let page = 0; page < MAX_WARM_PAGES; ) {
+    let r: { profiles: SurfaceUserProfile[]; next: string };
+    try {
+      r = await connector.listProfiles(installRef(install), cursor);
+    } catch (err) {
+      if (err instanceof SurfaceRateLimited && waits++ < MAX_WARM_WAITS) {
+        await new Promise((ok) => setTimeout(ok, Math.min(err.retryAfterSec, MAX_WARM_WAIT_SEC) * 1000));
+        continue; // same page again
+      }
+      logCaught("identity", err, { install: installId, call: "users_list" }, "warn");
+      // Failed fill: the guard round tries again in 5 min, not 12 h.
+      lastWarm.set(installId, Date.now() - PROFILE_WARM_EVERY_MS + WARM_RETRY_MS);
+      return written;
+    }
+    for (const p of r.profiles) await upsertProfile(installId, p);
+    written += r.profiles.length;
+    page++;
+    if (!r.next) break;
+    cursor = r.next;
+  }
+  return written;
+}
+
+/** Start a background fill for every active install not filled in the last 12 h (rides the guard round). */
+export async function warmDueProfiles(now: number = Date.now()): Promise<void> {
+  const installs = (await getDb().all("SELECT id FROM surface_installs WHERE status = 'active'")) as Array<{ id: string }>;
+  for (const { id } of installs) warmNow(id, now);
+}
+
+const warming = new Set<string>();
+
+/** Start the fill if due (also a cold member read, not only the guard round). True while a fill runs. */
+export function warmNow(installId: string, now: number = Date.now()): boolean {
+  if (warming.has(installId)) return true;
+  if (now - (lastWarm.get(installId) ?? -Infinity) < PROFILE_WARM_EVERY_MS) return false;
+  lastWarm.set(installId, now);
+  warming.add(installId);
+  track(warmProfiles(installId).finally(() => warming.delete(installId)), "profile_warm");
+  return true;
+}
+
 /**
  * `user_change` (AC-IDN-08): refresh the cache only. A changed email never
  * re-points or revokes an existing link. Guest/restricted changes can move
- * the guard, so this install's bindings are re-checked.
+ * the guard, so the bindings this person is a member of are re-checked.
  */
 export async function recordUserChange(installId: string, p: SurfaceUserProfile): Promise<void> {
   await upsertProfile(installId, p);
-  await invalidateInstallGuards(installId);
+  await invalidateUserGuards(installId, p.surface_user_id);
 }
 
 // ─── auto-match ────────────────────────────────────────────────────────────

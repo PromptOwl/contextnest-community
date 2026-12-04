@@ -15,7 +15,7 @@ import { toast } from "sonner";
 import * as api from "../../lib/api";
 import { reads, useNestSettings } from "../../lib/queries";
 import { usePriorityLevels } from "../../lib/priorities";
-import { currentStage, stageLabel, stageNamespace, stageOptions, withStage } from "../../lib/task-details";
+import { currentStage, stageLabel, stageNamespace, stageOptions, stageStyle, withStage } from "../../lib/task-details";
 import { Input } from "@/components/ui/input";
 import { DUE_TONES, TicketChip } from "./CardParts";
 import { ticketOf } from "../../lib/ticket";
@@ -103,7 +103,7 @@ export function TaskDetails({
         <label className="flex items-center gap-2">
           <span className="text-xs font-medium text-muted-foreground">Stage</span>
           <select
-            className={selectClass(stageTone(stage))}
+            className={selectClass(stageTone(stage, stageStyle(rules, stage).color))}
             aria-label="Stage"
             disabled={!canEdit}
             value={stage ?? ""}
@@ -115,7 +115,7 @@ export function TaskDetails({
             <option value="">No stage</option>
             {options.map((o) => (
               <option key={o} value={o}>
-                {stageLabel(o)}
+                {stageStyle(rules, o).label || stageLabel(o)}
               </option>
             ))}
           </select>

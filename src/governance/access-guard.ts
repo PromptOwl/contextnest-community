@@ -26,7 +26,7 @@ import { ownsWorkingDraft, ownWorkingDraftIds } from "./org-contribution.js";
 // Team chat harness C2 (PO-1197): conversations and private channels have a
 // member list that decides reads; everything else keeps its usual rule.
 import { containerReadVerdict, hiddenContainersFor, isConversationId } from "../chat/containers.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { isHeadlessIdentity } from "../auth/headless.js";
 
 /**
@@ -84,10 +84,13 @@ export async function canReadNode(
   if (chat === false) return false;
   if (chat === true) {
     const access = await resolveNestAccess(nestId, userId);
-    const member = access.permission !== "none" && !access.isPublicReader;
-    if (!member) return false;
+    if (!isChatMember(access)) return false;
     if (isConversationId(nodeId)) return true;
   }
+  // Any chat container (a public channel too): a server admin who was never
+  // added to the nest reads none of it (Misha 2026-11-28). Their document
+  // access elsewhere in the nest is unchanged.
+  if ((isChannelId(nodeId) || isConversationId(nodeId)) && (await resolveNestAccess(nestId, userId)).serverAdmin) return false;
   return canReadNodeBase(nestId, nodeId, userId, userEmail);
 }
 
@@ -339,7 +342,11 @@ export async function filterAccessible<T extends { id: string }>(
   // Private channels and conversations this caller is not a member of are
   // not listed (C2): the node's shares are its member list.
   const hiddenChat = await hiddenContainersFor(nestId, userId, visible.map((n) => n.id));
-  const shown = hiddenChat.size ? visible.filter((n) => !hiddenChat.has(n.id)) : visible;
+  let shown = hiddenChat.size ? visible.filter((n) => !hiddenChat.has(n.id)) : visible;
+  // A server admin never added to the nest is listed no chat container at all.
+  if (shown.some((n) => isChannelId(n.id) || isConversationId(n.id)) && (await resolveNestAccess(nestId, userId)).serverAdmin) {
+    shown = shown.filter((n) => !isChannelId(n.id) && !isConversationId(n.id));
+  }
   return filterAccessibleBase(nestId, userId, userEmail, shown, approvedVersions);
 }
 

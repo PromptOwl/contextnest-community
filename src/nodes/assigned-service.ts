@@ -10,9 +10,9 @@
  */
 import { getDb } from "../db/client.js";
 import { canReadNode } from "../governance/access-guard.js";
+import { nestDoneTagSet } from "../nests/service.js";
 import { taskFieldsOf } from "./task-fields.js";
 import { openBlockerCounts } from "./relations.js";
-import { nestDoneTags } from "../nests/service.js";
 
 export interface AssignedItem {
   nest_id: string;
@@ -36,6 +36,8 @@ export interface AssignedItem {
 }
 
 const MAX_ITEMS = 100;
+/** The Done filter shows the most recently finished tasks only. */
+const MAX_DONE = 50;
 
 const normTag = (t: unknown) => String(t).toLowerCase().replace(/^#/, "");
 
@@ -65,7 +67,7 @@ export async function listAssignedTo(
   const doneTagsOf = async (nestId: string) => {
     let set = doneTagsByNest.get(nestId);
     if (!set) {
-      set = new Set((await nestDoneTags(nestId).catch(() => [])).map(normTag));
+      set = await nestDoneTagSet(nestId).catch(() => new Set<string>());
       doneTagsByNest.set(nestId, set);
     }
     return set;
@@ -110,11 +112,16 @@ export async function listAssignedTo(
         : (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
           (b.assigned_at ?? "").localeCompare(a.assigned_at ?? "")),
   );
+  // Separate caps: finished tasks never push open ones off the list.
   const out: AssignedItem[] = [];
+  let open = 0;
+  let done = 0;
   for (const c of candidates) {
+    if (c.done ? done >= MAX_DONE : open >= MAX_ITEMS) continue;
     if (!(await canReadNode(c.nest_id, c.node_id, userId, me))) continue;
     out.push(c);
-    if (out.length >= MAX_ITEMS) break;
+    if (c.done) done++;
+    else open++;
   }
   // "Blocked" for the My Work rows — one edges query per nest that has rows.
   const byNest = new Map<string, AssignedItem[]>();
