@@ -7,7 +7,7 @@ import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from ".
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -134,10 +134,11 @@ export const HISTORICAL_MIGRATIONS = [
   "104_surface_link_token_nest",
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
+  "109_nest_slack_link_access",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
-const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id"];
+const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id", "109_nest_slack_link_access"];
 
 export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> {
   await db.exec(`
@@ -1617,6 +1618,12 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
   await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+
+  // Migration 109 parity: what a Slack account link does to nest access
+  // (PO-1624). The backfill runs once: a nest an owner later sets to
+  // ask_owner must not flip back to automatic on the next boot.
+  await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS slack_link_access TEXT NOT NULL DEFAULT 'ask_owner';");
+  if (pendingOnce.has("109_nest_slack_link_access")) await db.exec(SLACK_LINK_ACCESS_BACKFILL);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(
