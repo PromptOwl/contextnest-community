@@ -384,7 +384,7 @@ nodeRoutes.post("/", async (c) => {
     if (pending) return c.json(heldWriteResponse(nestId, pending), 202);
   }
 
-  const { node } = await createNode(
+  const { node, inviteOffer } = await createNode(
     nestId,
     {
       title: body.title,
@@ -417,6 +417,8 @@ nodeRoutes.post("/", async (c) => {
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),
+    // PO-1625: people the document named who are not in the nest.
+    ...(inviteOffer ?? {}),
     stewards: resolved.length > 0
       ? resolved.map((r) => ({
         email: r.steward.userEmail,
@@ -988,7 +990,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     }
   }
 
-  const { node, version: responseVersion } = await updateNode(
+  const { node, version: responseVersion, inviteOffer } = await updateNode(
     nestId,
     nodeId,
     {
@@ -1019,6 +1021,8 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),
+    // PO-1625: people the save newly named who are not in the nest.
+    ...(inviteOffer ?? {}),
   });
 });
 

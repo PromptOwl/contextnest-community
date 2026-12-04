@@ -213,8 +213,8 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
 
     const saved = await jsonRequest(
       app,
-      "PUT",
-      `/nests/${nestId}/nodes/${enc(docId)}`,
+      "PATCH",
+      `/nests/${nestId}/nodes/${docId}`,
       { content: `# Service Line\n\nOwner of the next step: @${sal.email}` },
       alex.apiKey,
     );
@@ -225,6 +225,23 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     const made = await post(alex, `/nests/${nestId}/nodes`, { title: "Handover", content: `Hand over to @${sal.email}` });
     expect(made.status, JSON.stringify(made.data)).toBe(201);
     expect(emails(made.data.not_in_nest)).toEqual([sal.email]);
+    expect(await collaborators()).not.toContain(sal.email);
+  });
+
+  it("EX-6: an edit that adds a mention of Sal to a channel message reports Sal", async () => {
+    const r = await post(alex, `/nests/${nestId}/nodes/${enc(BUILDS)}/annotations`, { body: "Build is green" });
+    expect(r.status).toBe(201);
+    const id = r.data.comment_id as string;
+    const edited = await jsonRequest(
+      app,
+      "PATCH",
+      `/nests/${nestId}/channels/builds/messages/${enc(id)}`,
+      { body: `Build is green, @${sal.email}` },
+      alex.apiKey,
+    );
+    expect(edited.status, JSON.stringify(edited.data)).toBe(200);
+    expect(emails(edited.data.not_in_nest)).toEqual([sal.email]);
+    expect(edited.data.invite_action).toBe("share");
     expect(await collaborators()).not.toContain(sal.email);
   });
 
