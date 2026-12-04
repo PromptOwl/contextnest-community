@@ -75,6 +75,7 @@ import { selectionState, toggleMany } from "../../../lib/bulk-select";
 import { RenameNestDialog } from "../../../components/RenameNestDialog";
 import { ImportFolderModal } from "../../../components/ImportFolderModal";
 import { WelcomeScreen, ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
+import { HomeApps } from "../../../components/HomeApps";
 import { homeShowsWelcome } from "../../../lib/onboarding";
 import hootieIcon from "../../../assets/hootie.svg";
 import { Compass } from "lucide-react";
@@ -513,6 +514,9 @@ export default function NestsPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Apps pinned to my Home (PO-1613); with none, how to build one (PO-1615). */}
+      <HomeApps nests={allNests} />
 
       <div className="space-y-6">
           <PageTitle

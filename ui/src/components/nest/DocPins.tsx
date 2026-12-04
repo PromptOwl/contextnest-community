@@ -6,6 +6,13 @@
  *                    the caller's own; unpin inline; hidden when empty.
  *   <DocPinControl>  the pin button on a document's header: "Pin for everyone"
  *                    (stewards only) and "Pin for me" (anyone who reads it).
+ *                    For a view that is an app (PO-1613) the same two pins
+ *                    read "Pin to nest front" and "Pin to my Home".
+ *   <AppTile>        a pinned app (PO-1613): icon + title, opens the view as
+ *                    the app, full screen. The nest front's Apps row and
+ *                    Home's Your apps row both use it.
+ *   <AppsEmptyLine>  an Apps row with no apps (PO-1615): "Build your first
+ *                    app: ask Hootie, or New → App".
  *
  * Both render nothing unless /health says experimental.doc_pins is on, so the
  * switch hides every trace of the feature — the routes 404 at the same moment.
@@ -13,11 +20,13 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Pin, PinOff, GripVertical, X, Users, User } from "lucide-react";
+import { Pin, PinOff, GripVertical, X, Users, User, AppWindow } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext";
 import * as api from "../../lib/api";
 import { keys, reads } from "../../lib/queries";
 import { movePin, pinStateFor } from "../../lib/doc-pins";
+import { appHref, appsEmptyActions, hootieAvailable, appsEmptyText, HOOTIE_APP_QUESTION, pinMenuLabels, splitAppPins } from "../../lib/app-pins";
+import { hootieOpenEvent } from "../../lib/hootie-panel";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,11 +45,15 @@ function errorText(e: unknown, fallback: string) {
 export function PinnedStrip({
   nestId,
   onOpenDocument,
+  onNewApp,
 }: {
   nestId: string;
   onOpenDocument: (nodeId: string) => void;
+  /** Opens the nest's New dialog; given only to someone who can write here
+   *  (PO-1615: the empty Apps row's "New → App"). */
+  onNewApp?: () => void;
 }) {
-  const { docPinsEnabled } = useAuth();
+  const { docPinsEnabled, hootieEnabled, runnerKeyConfigured, isAdmin } = useAuth();
   const { data } = useQuery({ ...reads.docPins(nestId), enabled: docPinsEnabled });
   const qc = useQueryClient();
   const [dragging, setDragging] = useState<string | null>(null);
@@ -49,13 +62,17 @@ export function PinnedStrip({
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
 
   if (!docPinsEnabled || !data) return null;
-  const { personal, can_pin_editorial: canCurate } = data;
+  // Apps get tiles of their own (PO-1613); the rest stay chips.
+  const { apps, rest } = splitAppPins(data);
+  const { personal, can_pin_editorial: canCurate } = rest;
   const editorial = pendingOrder
     ? pendingOrder
-        .map((id) => data.editorial.find((p) => p.node_id === id))
+        .map((id) => rest.editorial.find((p) => p.node_id === id))
         .filter((p): p is api.DocPin => !!p)
-    : data.editorial;
-  if (editorial.length === 0 && personal.length === 0) return null;
+    : rest.editorial;
+  // No apps yet: the Apps row says how to build one (PO-1615).
+  const empty = appsEmptyActions({ docPinsEnabled, appCount: apps.length, canWrite: !!onNewApp, hootieEnabled: hootieAvailable({ hootieEnabled, runnerKeyConfigured, isAdmin }) });
+  if (editorial.length === 0 && personal.length === 0 && apps.length === 0 && !empty) return null;
 
   const unpin = async (nodeId: string, scope: api.DocPinScope) => {
     try {
@@ -74,8 +91,11 @@ export function PinnedStrip({
     if (next === ids) return;
     setPendingOrder(next);
     try {
+      // The server wants every pin for everyone, app tiles too: they keep
+      // their place after the chips.
+      const appIds = data.editorial.filter((p) => p.app === true).map((p) => p.node_id);
       // Seed the cache with the saved order so clearing pendingOrder can't flash the old one.
-      qc.setQueryData(keys.docPins(nestId), await api.reorderDocPins(nestId, next));
+      qc.setQueryData(keys.docPins(nestId), await api.reorderDocPins(nestId, [...next, ...appIds]));
     } catch (e) {
       toast.error(errorText(e, "Couldn't reorder the pins"));
     } finally {
@@ -129,7 +149,37 @@ export function PinnedStrip({
     </div>
   );
 
+  const canUnpin = (p: api.DocPin) => p.scope === "user" || canCurate;
+
   return (
+    <div className="space-y-3">
+    {apps.length > 0 && (
+      <div className="space-y-2" data-testid="nest-apps">
+        <div className="text-xs font-medium text-muted-foreground">Apps</div>
+        <div className="flex flex-wrap gap-2">
+          {apps.map((p) => (
+            <AppTile
+              key={p.node_id}
+              nestId={nestId}
+              nodeId={p.node_id}
+              title={p.title}
+              onUnpin={canUnpin(p) ? () => void unpin(p.node_id, p.scope) : undefined}
+              unpinLabel={p.scope === "nest" ? `Unpin ${p.title} from the nest front` : `Unpin ${p.title} from my Home`}
+            />
+          ))}
+        </div>
+      </div>
+    )}
+    {empty && (
+      <div className="space-y-1" data-testid="nest-apps-empty">
+        <div className="text-xs font-medium text-muted-foreground">Apps</div>
+        <AppsEmptyLine
+          onAskHootie={empty.askHootie ? () => window.dispatchEvent(hootieOpenEvent(HOOTIE_APP_QUESTION)) : undefined}
+          onNewApp={empty.newApp ? onNewApp : undefined}
+        />
+      </div>
+    )}
+    {(editorial.length > 0 || personal.length > 0) && (
     <div className="rounded-lg border bg-muted/30 p-3 space-y-2" data-testid="pinned-strip">
       <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         <Pin className="h-3.5 w-3.5" /> Pinned
@@ -151,14 +201,93 @@ export function PinnedStrip({
         </div>
       )}
     </div>
+    )}
+    </div>
   );
 }
 
-export function DocPinControl({ nestId, nodeId }: { nestId: string; nodeId: string }) {
+/**
+ * The empty Apps row (PO-1615): one quiet line with its two actions as
+ * text links. A missing callback leaves that action out of the sentence.
+ */
+export function AppsEmptyLine({ onAskHootie, onNewApp }: { onAskHootie?: () => void; onNewApp?: () => void }) {
+  const { hootieBrand } = useAuth();
+  const words = appsEmptyText(hootieBrand.name);
+  const link = "font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm";
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="apps-empty-line">
+      {words.lead}{" "}
+      {onAskHootie && (
+        <button type="button" className={link} onClick={onAskHootie} data-testid="apps-empty-ask-hootie">
+          {words.askHootie}
+        </button>
+      )}
+      {onAskHootie && onNewApp && ", or "}
+      {onNewApp && (
+        <button type="button" className={link} onClick={onNewApp} data-testid="apps-empty-new-app">
+          {words.newApp}
+        </button>
+      )}
+    </p>
+  );
+}
+
+/**
+ * A pinned app (PO-1613): a lucide icon and the view's title, with the nest's
+ * name under it on Home. A real link, so it opens in a new tab too; it lands
+ * on the view as the app, full screen.
+ */
+export function AppTile({
+  nestId,
+  nodeId,
+  title,
+  subtitle,
+  onUnpin,
+  unpinLabel,
+}: {
+  nestId: string;
+  nodeId: string;
+  title: string;
+  subtitle?: string;
+  onUnpin?: () => void;
+  unpinLabel?: string;
+}) {
+  return (
+    <div className="group relative w-36" data-testid={`app-tile-${nodeId}`}>
+      <a
+        href={appHref(nestId, nodeId)}
+        className="flex h-full flex-col items-start gap-2 rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        title={`Open ${title} as an app`}
+      >
+        <span className="flex h-9 w-9 items-center justify-center rounded-md bg-muted text-foreground">
+          <AppWindow className="h-5 w-5" aria-hidden />
+        </span>
+        <span className="w-full min-w-0">
+          <span className="block truncate text-sm font-medium">{title}</span>
+          {subtitle && <span className="block truncate text-xs text-muted-foreground">{subtitle}</span>}
+        </span>
+      </a>
+      {onUnpin && (
+        <button
+          type="button"
+          className="absolute right-1.5 top-1.5 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+          onClick={onUnpin}
+          aria-label={unpinLabel ?? `Unpin ${title}`}
+          title={unpinLabel ?? "Unpin"}
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function DocPinControl({ nestId, nodeId, isApp = false }: { nestId: string; nodeId: string; isApp?: boolean }) {
   const { docPinsEnabled } = useAuth();
   const { data } = useQuery({ ...reads.docPins(nestId), enabled: docPinsEnabled });
   if (!docPinsEnabled || !data) return null;
   const state = pinStateFor(data, nodeId);
+  const words = pinMenuLabels(isApp);
 
   const toggle = async (scope: api.DocPinScope, pinned: boolean) => {
     try {
@@ -176,8 +305,8 @@ export function DocPinControl({ nestId, nodeId }: { nestId: string; nodeId: stri
           variant={state.any ? "secondary" : "ghost"}
           size="sm"
           className="h-8"
-          title={state.any ? "Pinned — change" : "Pin this document"}
-          aria-label="Pin this document"
+          title={state.any ? "Pinned — change" : isApp ? "Pin this app" : "Pin this document"}
+          aria-label={isApp ? "Pin this app" : "Pin this document"}
           data-testid="document-pin-control"
         >
           {state.any ? <Pin className="h-4 w-4 fill-current" /> : <Pin className="h-4 w-4" />}
@@ -191,12 +320,12 @@ export function DocPinControl({ nestId, nodeId }: { nestId: string; nodeId: stri
         {data.can_pin_editorial && (
           <DropdownMenuItem onClick={() => void toggle("nest", state.editorial)}>
             {state.editorial ? <PinOff className="h-4 w-4 mr-2" /> : <Users className="h-4 w-4 mr-2" />}
-            {state.editorial ? "Unpin for everyone" : "Pin for everyone"}
+            {state.editorial ? (isApp ? "Unpin from nest front" : "Unpin for everyone") : words.everyone}
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={() => void toggle("user", state.personal)}>
           {state.personal ? <PinOff className="h-4 w-4 mr-2" /> : <User className="h-4 w-4 mr-2" />}
-          {state.personal ? "Unpin for me" : "Pin for me"}
+          {state.personal ? (isApp ? "Unpin from my Home" : "Unpin for me") : words.me}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

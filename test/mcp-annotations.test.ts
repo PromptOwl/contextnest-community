@@ -20,6 +20,8 @@ const READ_ONLY = [
   "context_agent_identity",
   "context_public_links",
   "nest_index",
+  // App pins (PO-1613): listing the app tiles on Home or a nest's front.
+  "context_app_pins",
   "context_onboarding",
   "context_appearance",
   "context_recipes",
