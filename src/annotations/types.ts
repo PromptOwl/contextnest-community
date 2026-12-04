@@ -6,6 +6,7 @@
  * source of truth; a derived markdown node is projected from it so the existing
  * MCP/context path pulls the feedback into the next iteration.
  */
+import type { ReactionView } from "../channels/message-extras.js";
 
 /**
  * The node kind that carries a rich HTML artifact (slide deck / dashboard /
@@ -42,6 +43,8 @@ export interface AnnotationComment {
   editedAt?: string;
   /** A channel message that was deleted (migration 097): the body is "". */
   deleted?: true;
+  /** Reactions as the reader sees them (PO-1223); set on document reads. */
+  reactions?: ReactionView[];
 }
 
 export type ThreadStatus = "open" | "resolved";

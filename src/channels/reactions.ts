@@ -87,20 +87,24 @@ async function after(caller: ActingCaller, messageId: string): Promise<ReactionR
   return { message_id: messageId, reactions: (await reactionsFor(caller.userId, [messageId])).get(messageId) ?? [] };
 }
 
-/** Add the caller's reaction (idempotent). */
-export async function addReaction(caller: ActingCaller, channel: unknown | null, rawId: unknown, rawEmoji: unknown): Promise<ReactionResult> {
-  const emoji = parseEmoji(rawEmoji);
-  await memberOrRefuse(caller, `chat-react:${caller.userId}`, REACTION_LIMIT, "reactions");
-  const located = await locateMessage(caller, channel, rawId);
-  await assertMayAct(caller, located);
-  assertNotDeleted(located);
+/** Where a reaction goes: one comment of one thread of one node. */
+export interface ReactionTarget {
+  nestId: string;
+  nodeId: string;
+  threadId: string;
+  commentId: string;
+}
+
+/** Store the reaction (idempotent) within the per-person and per-message
+ *  caps. Shared by channel messages and document comments (PO-1223). */
+export async function storeReaction(caller: ActingCaller, at: ReactionTarget, emoji: string): Promise<void> {
   const db = getDb();
   const counts = (await db.get(
     `SELECT CAST(COUNT(*) AS INTEGER) AS total,
             CAST(SUM(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS INTEGER) AS mine,
             CAST(SUM(CASE WHEN user_id = ? AND emoji = ? THEN 1 ELSE 0 END) AS INTEGER) AS same
        FROM message_reactions WHERE comment_id = ?`,
-    [caller.userId, caller.userId, emoji, located.row.id],
+    [caller.userId, caller.userId, emoji, at.commentId],
   )) as { total: number | string; mine: number | string | null; same: number | string | null };
   if (!Number(counts.same)) {
     if (Number(counts.mine) >= MAX_REACTIONS_PER_PERSON) {
@@ -114,8 +118,22 @@ export async function addReaction(caller: ActingCaller, channel: unknown | null,
     `INSERT INTO message_reactions (nest_id, node_id, thread_id, comment_id, emoji, user_id, author, client_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${nowMsExpr(db)})
      ON CONFLICT (comment_id, emoji, user_id) DO NOTHING`,
-    [caller.nestId, located.node.id, located.row.thread_id, located.row.id, emoji, caller.userId, caller.userEmail, serializeClient(caller.client)],
+    [at.nestId, at.nodeId, at.threadId, at.commentId, emoji, caller.userId, caller.userEmail, serializeClient(caller.client)],
   );
+}
+
+export async function dropReaction(caller: ActingCaller, commentId: string, emoji: string): Promise<void> {
+  await getDb().run("DELETE FROM message_reactions WHERE comment_id = ? AND emoji = ? AND user_id = ?", [commentId, emoji, caller.userId]);
+}
+
+/** Add the caller's reaction (idempotent). */
+export async function addReaction(caller: ActingCaller, channel: unknown | null, rawId: unknown, rawEmoji: unknown): Promise<ReactionResult> {
+  const emoji = parseEmoji(rawEmoji);
+  await memberOrRefuse(caller, `chat-react:${caller.userId}`, REACTION_LIMIT, "reactions");
+  const located = await locateMessage(caller, channel, rawId);
+  await assertMayAct(caller, located);
+  assertNotDeleted(located);
+  await storeReaction(caller, { nestId: caller.nestId, nodeId: located.node.id, threadId: located.row.thread_id, commentId: located.row.id }, emoji);
   return after(caller, located.row.id);
 }
 
@@ -125,6 +143,6 @@ export async function removeReaction(caller: ActingCaller, channel: unknown | nu
   await memberOrRefuse(caller, `chat-react:${caller.userId}`, REACTION_LIMIT, "reactions");
   const located = await locateMessage(caller, channel, rawId);
   await assertMayAct(caller, located);
-  await getDb().run("DELETE FROM message_reactions WHERE comment_id = ? AND emoji = ? AND user_id = ?", [located.row.id, emoji, caller.userId]);
+  await dropReaction(caller, located.row.id, emoji);
   return after(caller, located.row.id);
 }

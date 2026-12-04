@@ -120,6 +120,7 @@ export async function streamToolResult(
     const meta = [
       `id: ${i.nodeId} v${i.version}`,
       i.commentCount !== null ? `${i.commentCount} open comment${i.commentCount === 1 ? "" : "s"}` : null,
+      i.reactionCount ? `${i.reactionCount} reaction${i.reactionCount === 1 ? "" : "s"}` : null,
       i.review ? (i.review.canReview ? "in review — you may approve or reject" : "in review") : null,
     ].filter(Boolean);
     const note = i.changeNote ? `\n  Change: ${i.changeNote.replace(/\s+/g, " ")}` : "";

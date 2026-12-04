@@ -3575,7 +3575,7 @@ export function createApp(): Hono<AuthEnv> {
       isPost &&
       (/\/annotations$/.test(path) ||
         /\/annotations\/[^/]+\/(comments|resolve|reopen)$/.test(path) ||
-        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete)$/.test(path));
+        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete|react|unreact)$/.test(path));
     // Marking a channel read (PO-1189) is the caller's own bookmark, like a
     // pin: anyone who can read the channel may, a read-only member most of
     // all. The handler checks channel access. Exact segments.

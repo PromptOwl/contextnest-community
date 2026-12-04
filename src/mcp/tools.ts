@@ -130,6 +130,12 @@ import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listThreads } from "../annotations/service.js";
+import { findDocumentComment, reactToComment, withReactions } from "../annotations/comment-reactions.js";
+
+/** " — 👍 2, 🎉 1" after a comment line; nothing when it has none (PO-1223). */
+function reactionsSuffix(reactions: Array<{ emoji: string; count: number }> | undefined): string {
+  return reactions?.length ? ` — ${reactions.map((r) => `${r.emoji} ${r.count}`).join(", ")}` : "";
+}
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -942,7 +948,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_comment",
     description:
-      "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
+      "Leave a comment on a document, or post in a channel — the same threads the web UI shows. To react to a comment on a document instead, pass `comment` (its id from context_comments) and `react` (or `unreact`): one emoji or a shortcode such as :+1:; no `body` then. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -955,8 +961,10 @@ export const TOOL_DEFINITIONS = [
           description:
             "Thread id to reply to (from context_comments or context_channel_read). Omit to open a new thread.",
         },
+        comment: { type: "string", description: "With react / unreact: the comment id (from context_comments) on a document." },
+        react: { type: "string", description: "Add your reaction to `comment`: one emoji (👍) or a shortcode (:+1:, tada, eyes, …)." },
+        unreact: { type: "string", description: "Remove your reaction (that emoji) from `comment`." },
       },
-      required: ["body"],
     },
   },
   {
@@ -3808,14 +3816,15 @@ async function runTool(
       if (oneThread) {
         const t = (await listThreads(nestId, node.id)).find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
-        const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
+        const [withR] = await withReactions([t], ctx.userId);
+        const lines = withR.comments.map((c) => `- **${c.author}** (${c.createdAt}) [comment ${c.id}]: ${c.body}${reactionsSuffix(c.reactions)}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
         return {
           text: `# Thread ${t.id} on "${node.frontmatter.title}" [${t.status}]\n\n${quote}${lines}\n\nReply with context_comment { thread: "${t.id}", body }.`,
-          data: { node_id: node.id, title: node.frontmatter.title, thread: t },
+          data: { node_id: node.id, title: node.frontmatter.title, thread: withR },
         };
       }
-      const threads = await listThreads(nestId, node.id);
+      const threads = await withReactions(await listThreads(nestId, node.id), ctx.userId);
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;
@@ -3827,7 +3836,7 @@ async function runTool(
           const head = `### ${i + 1}. [${t.status}]${t.anchor?.quote ? "" : " (whole-document)"
             }`;
           const comments = t.comments
-            .map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`)
+            .map((c) => `- **${c.author}** (${c.createdAt}) [comment ${c.id}]: ${c.body}${reactionsSuffix(c.reactions)}`)
             .join("\n");
           return `${head}\n${quote}${comments}`;
         })
@@ -3851,8 +3860,30 @@ async function runTool(
     // nothing (the caller supplies the text).
     case "context_comment":
     case "context_resolve_comment": {
-      const body = String(args.body ?? "");
       const isResolve = toolName === "context_resolve_comment";
+      // React / unreact on a document comment (PO-1223): read tier, like
+      // commenting — whoever can read the document. A channel message is
+      // not found here; context_message reacts to those.
+      if (!isResolve && (args.react !== undefined || args.unreact !== undefined)) {
+        const on = args.react !== undefined;
+        const at = await findDocumentComment(nestId, args.comment);
+        if (
+          !at ||
+          !(await canReadNode(nestId, at.nodeId, ctx.userId, userEmail)) ||
+          (await isArchivedForCaller(nestId, at.nodeId, userEmail))
+        ) {
+          return toolError("Comment not found. Pass `comment`: a comment id from context_comments.", "DOCUMENT_NOT_FOUND");
+        }
+        try {
+          const caller = { nestId, userId: ctx.userId, userEmail, client: messageClient(ctx.client, args.client, ctx.apiKeyLabel) };
+          const data = await reactToComment(caller, at, on ? args.react : args.unreact, on);
+          const now = reactionsSuffix(data.reactions).replace(/^ — /, "") || "none";
+          return { text: `${on ? "Reacted" : "Removed your reaction"}. Reactions on comment ${data.message_id}: ${now}`, data };
+        } catch (err) {
+          return contributorError(err);
+        }
+      }
+      const body = String(args.body ?? "");
       // Plain strings, like every other missing-argument answer in this file
       // (`folder is required — …`, `reason is required — …`): a toolError
       // envelope carries a machine-readable `code`, and every code in that

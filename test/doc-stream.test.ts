@@ -434,6 +434,7 @@ describe("doc stream: public nest, read without membership", () => {
       expect(i.tags).not.toContain("secret-tag");
       expect(i.summary).not.toContain("secret");
       expect(i.commentCount).toBeNull();
+      expect(i.reactionCount).toBeNull();
     }
     expect(data.counts.tag.map((t: any) => t.value)).not.toContain("secret-tag");
     const probe = await jsonRequest(app, "GET", "/me/stream?tag=secret-tag", undefined, reader.apiKey);

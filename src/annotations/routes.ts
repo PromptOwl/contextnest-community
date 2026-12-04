@@ -15,6 +15,7 @@ import {
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
+import { reactToComment, withReactions } from "./comment-reactions.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -60,7 +61,7 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
     return c.json({ error: "Access denied" }, 403);
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
-  return c.json({ threads: await listThreads(nestId, nodeId) });
+  return c.json({ threads: await withReactions(await listThreads(nestId, nodeId), userId) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)
@@ -169,10 +170,12 @@ annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments", async (c) =
   handleAnnotationReply(c, getNodeId(c), c.req.param("threadId")!),
 );
 
-// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/{edit,delete}
-// The author's own comment (po-1229). POST, not PATCH/DELETE: those verbs on
-// /nodes/** are write-tier document changes, and commenting is read tier.
-for (const action of ["edit", "delete"] as const) {
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/{edit,delete,react,unreact}
+// Edit or delete the author's own comment (po-1229); react or unreact with
+// `{ emoji }`, for anyone who can read the document (PO-1223). POST, not
+// PATCH/DELETE: those verbs on /nodes/** are write-tier document changes, and
+// commenting is read tier.
+for (const action of ["edit", "delete", "react", "unreact"] as const) {
   annotationRoutes.post(`/:nodeId{.+}/annotations/:threadId/comments/:commentId/${action}`, async (c) => {
     const nestId = c.req.param("nestId")!;
     const nodeId = getNodeId(c);
@@ -181,9 +184,13 @@ for (const action of ["edit", "delete"] as const) {
     if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
       return c.json({ error: "Access denied" }, 403);
     }
+    // Same bar as reading the threads: an archived document is not found.
+    if ((action === "react" || action === "unreact") && (await isArchivedForCaller(nestId, nodeId, userEmail))) {
+      throw new NotFoundError("Node not found");
+    }
     const input = await c.req
-      .json<{ body?: unknown; client?: unknown }>()
-      .catch((): { body?: unknown; client?: unknown } => ({}));
+      .json<{ body?: unknown; emoji?: unknown; client?: unknown }>()
+      .catch((): { body?: unknown; emoji?: unknown; client?: unknown } => ({}));
     const caller = {
       nestId,
       userId,
@@ -192,9 +199,10 @@ for (const action of ["edit", "delete"] as const) {
     };
     const at = { nodeId, threadId: c.req.param("threadId")!, commentId: c.req.param("commentId")! };
     if (action === "edit") await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
-    else await deleteComment(caller, at);
-    const thread = (await listThreads(nestId, nodeId)).find((t) => t.id === at.threadId) ?? null;
-    return c.json({ thread });
+    else if (action === "delete") await deleteComment(caller, at);
+    else await reactToComment(caller, at, input.emoji, action === "react");
+    const threads = await withReactions(await listThreads(nestId, nodeId), userId);
+    return c.json({ thread: threads.find((t) => t.id === at.threadId) ?? null });
   });
 }
 

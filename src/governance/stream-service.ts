@@ -79,6 +79,8 @@ export interface StreamItem {
   /** Comments on the document's open annotation threads; null where the
    *  caller reads the nest only publicly. */
   commentCount: number | null;
+  /** Reactions on those comments (PO-1223); null for public readers. */
+  reactionCount: number | null;
   kind: StreamKind;
   /** On a rejected version: who sent it back and why (PO-1493). null
    *  otherwise, and for public readers. */
@@ -446,6 +448,7 @@ export async function getDocStream(params: {
   const pageDocs = [...new Map(rows.map((r) => [`${r.nest_id}\u0000${r.node_id}`, r])).values()];
   const tagMap = new Map<string, string[]>();
   const commentMap = new Map<string, number>();
+  const reactionMap = new Map<string, number>();
   const approved = new Set<string>();
   if (pageDocs.length) {
     const pairSql = pageDocs.map(() => "(nest_id = ? AND node_id = ?)").join(" OR ");
@@ -456,15 +459,16 @@ export async function getDocStream(params: {
         pairParams,
       ) as Promise<Array<{ nest_id: string; node_id: string; tag_name: string }>>,
       db.all(
-        `SELECT t.nest_id, t.node_id, COUNT(c.id) AS n
+        `SELECT t.nest_id, t.node_id, COUNT(DISTINCT c.id) AS n, COUNT(r.comment_id) AS reactions
            FROM annotation_threads t
            JOIN annotation_comments c ON c.thread_id = t.id
+           LEFT JOIN message_reactions r ON r.comment_id = c.id
           WHERE t.status = 'open' AND c.deleted_at IS NULL AND (${pageDocs
             .map(() => "(t.nest_id = ? AND t.node_id = ?)")
             .join(" OR ")})
           GROUP BY t.nest_id, t.node_id`,
         pairParams,
-      ) as Promise<Array<{ nest_id: string; node_id: string; n: number | string }>>,
+      ) as Promise<Array<{ nest_id: string; node_id: string; n: number | string; reactions: number | string }>>,
       db.all(
         `SELECT nest_id, node_id, version FROM review_requests
           WHERE status = 'approved' AND (${pairSql})`,
@@ -476,7 +480,10 @@ export async function getDocStream(params: {
       const k = `${t.nest_id}\u0000${t.node_id}`;
       tagMap.set(k, [...(tagMap.get(k) ?? []), t.tag_name]);
     }
-    for (const c of commentRows) commentMap.set(`${c.nest_id}\u0000${c.node_id}`, Number(c.n));
+    for (const c of commentRows) {
+      commentMap.set(`${c.nest_id}\u0000${c.node_id}`, Number(c.n));
+      reactionMap.set(`${c.nest_id}\u0000${c.node_id}`, Number(c.reactions));
+    }
   }
 
   const publicNests = new Set(scopes.filter((s) => s.publicOnly).map((s) => s.nestId));
@@ -542,6 +549,7 @@ export async function getDocStream(params: {
       at: r.created_at,
       summary: summarize(read?.body ?? "", title),
       commentCount: isPublic ? null : commentMap.get(k) ?? 0,
+      reactionCount: isPublic ? null : reactionMap.get(k) ?? 0,
       kind: kindOf(version, r.status, approved.has(`${k}@${version}`)),
       rejection:
         isPublic || !r.rejected_by ? null : { by: r.rejected_by, note: r.rejection_note?.trim() || null },
