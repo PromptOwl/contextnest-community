@@ -348,6 +348,34 @@ describe("PO-1555: a private channel gets a nest that matches its people", () =>
       const fernSearch = await get(who, `/nests/${fern}/search?q=180k`);
       expect(JSON.stringify(fernSearch.data.nodes ?? [])).not.toContain(id);
     }
+
+    // The nest agent's suggestion, approved by a member: filed as a draft in
+    // the leads nest for review there; an append to a Fernhill document is refused.
+    const { fileProposal } = await import("../src/agents/proposals.js");
+    const card = await fileProposal({
+      nestId: fern,
+      nodeId: "nodes/channels/leads",
+      threadId,
+      channel: "leads",
+      askedBy: priya.email,
+      baseUrl: "http://localhost",
+      pending: { kind: "create_node", target: { title: "Lead hiring plan", content: "Hire two leads in Q1." }, preview: "Hire two leads" } as any,
+    });
+    expect(card.status, card.reason ?? "").toBe("pending");
+    expect(card.nest_id).toBe(leads);
+    expect((await get(priya, `/nests/${leads}/nodes/${card.node_id}`)).status).toBe(200);
+    expect((await get(priya, `/nests/${fern}/nodes/${card.node_id}`)).status).toBe(404);
+    const edit = await fileProposal({
+      nestId: fern,
+      nodeId: "nodes/channels/leads",
+      threadId,
+      channel: "leads",
+      askedBy: priya.email,
+      baseUrl: "http://localhost",
+      pending: { kind: "append", target: { node_id: "nodes/fern-handbook", append: "L5 is 180k" }, preview: "append" } as any,
+    });
+    expect(edit.status).toBe("failed");
+    expect(edit.reason).toMatch(/own nest/);
   });
 
   it("EX-7: the last member leaves → the nest is sealed: nobody reads it, it is not public, an admin still sees it", async () => {

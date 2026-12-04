@@ -43,6 +43,8 @@ export interface ProposalView {
   message_id: string | null;
   decided_by?: string | null;
   decided_at?: string | null;
+  /** Set when the draft was filed in a private channel's own nest (PO-1555), not the card's nest. */
+  nest_id?: string;
 }
 
 /** A node id as the server mints them (hootie/routes.ts isNodeIdShaped). */
@@ -66,10 +68,27 @@ export async function fileProposal(params: {
   const base = { kind: pending.kind, title: String(pending.target.title ?? ""), preview: pending.preview, message_id: null, reason: null } as const;
   const failed = (reason: string, node_id: string | null = null): ProposalView => ({ ...base, node_id, version: null, review_id: null, status: "failed", reason });
   try {
-    // A private channel that keeps its own nest (PO-1555 EX-12): nothing said
-    // there is written into this nest, as a new document or an append.
+    // A private channel that keeps its own nest (PO-1555 EX-12): a new
+    // document goes into that nest, under the asker's standing there, and
+    // waits for review there. An append to a document of this nest would
+    // carry the channel's words out of it, so it is refused.
     const { chatNestForContainer } = await import("../chat/chat-nests.js");
-    if (await chatNestForContainer(nestId, nodeId)) return failed("this channel keeps its own nest, so nothing from it is saved in this nest. Promote the thread to save it there.");
+    const own = await chatNestForContainer(nestId, nodeId);
+    if (own) {
+      if (pending.kind !== "create_node") return failed("this channel keeps its own nest, so nothing from it is added to documents outside it.");
+      const target = own.nest_id;
+      if (!(await canCreateInNest(target, askedBy))) return failed("you can read this channel's nest but not create in it; ask a writer to propose this.");
+      const type = pending.target.type === "task" ? "task" : "document";
+      const folder = typeof pending.target.folder === "string" && pending.target.folder ? pending.target.folder : undefined;
+      const created = await createNode(
+        target,
+        { title: base.title, content: `${note}\n\n${String(pending.target.content ?? "")}`, type, ...(folder ? { folder } : {}), sourceThread },
+        HOOTIE_HANDLE,
+        { alwaysDraft: true, creatorReviews: false, notifyMentions: false },
+      );
+      const review = await submitForReview({ nestId: target, nodeId: created.node.id, version: created.version, requestedBy: HOOTIE_HANDLE, note, baseUrl });
+      return { ...base, node_id: created.node.id, version: created.version, review_id: review.id, status: "pending", nest_id: target };
+    }
     // A proposal is filed on the ASKER's standing: a draft under review locks
     // the document and pages every reviewer, so someone who could not write
     // the target themselves cannot have Hootie do it for them (security
