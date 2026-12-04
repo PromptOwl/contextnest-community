@@ -66,6 +66,10 @@ export async function fileProposal(params: {
   const base = { kind: pending.kind, title: String(pending.target.title ?? ""), preview: pending.preview, message_id: null, reason: null } as const;
   const failed = (reason: string, node_id: string | null = null): ProposalView => ({ ...base, node_id, version: null, review_id: null, status: "failed", reason });
   try {
+    // A private channel that keeps its own nest (PO-1555 EX-12): nothing said
+    // there is written into this nest, as a new document or an append.
+    const { chatNestForContainer } = await import("../chat/chat-nests.js");
+    if (await chatNestForContainer(nestId, nodeId)) return failed("this channel keeps its own nest, so nothing from it is saved in this nest. Promote the thread to save it there.");
     // A proposal is filed on the ASKER's standing: a draft under review locks
     // the document and pages every reviewer, so someone who could not write
     // the target themselves cannot have Hootie do it for them (security

@@ -1,4 +1,5 @@
-/** "New channel": a small form in a dialog, on every width. */
+/** "New channel": a small form in a dialog, on every width. Who can read it is
+ *  one of three choices, each saying what it means (PO-1555). */
 import { useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -6,6 +7,24 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+
+export type ChannelAccess = "nest" | "private" | "own_nest";
+
+/** The three ways a channel can be read, and what each means. */
+export const CHANNEL_ACCESS: Array<{ value: ChannelAccess; label: string; detail: string }> = [
+  { value: "nest", label: "Everyone in this nest", detail: "Everyone added to this nest can read and post. What you save goes into this nest." },
+  {
+    value: "private",
+    label: "Private",
+    detail: "Only the people you add can read the channel. What you save goes into this nest, where everyone in it can read it.",
+  },
+  {
+    value: "own_nest",
+    label: "Private, with its own nest",
+    detail:
+      "Only the people you add can read the channel, and what you save goes into a new nest of its own. Its readers are always the channel's members: someone you remove loses it at once.",
+  },
+];
 
 /** What the server accepts: 1-63 lowercase letters, digits and dashes. */
 const asChannelName = (typed: string) =>
@@ -18,11 +37,12 @@ export function NewChannelDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Rejects with the server's message (name taken, reserved name). */
-  onCreate: (name: string, purpose: string) => Promise<void>;
+  /** Rejects with the server's message (name taken, reserved name, no nest allowed). */
+  onCreate: (name: string, purpose: string, access: ChannelAccess) => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
+  const [access, setAccess] = useState<ChannelAccess>("nest");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,6 +51,7 @@ export function NewChannelDialog({
     if (!next) {
       setName("");
       setPurpose("");
+      setAccess("nest");
       setError(null);
     }
     onOpenChange(next);
@@ -41,9 +62,10 @@ export function NewChannelDialog({
     setBusy(true);
     setError(null);
     try {
-      await onCreate(name, purpose.trim());
+      await onCreate(name, purpose.trim(), access);
       setName("");
       setPurpose("");
+      setAccess("nest");
       onOpenChange(false);
     } catch (e: any) {
       setError(e?.message || "Could not create the channel");
@@ -64,7 +86,7 @@ export function NewChannelDialog({
         >
           <DialogHeader>
             <DialogTitle>New channel</DialogTitle>
-            <DialogDescription>A place for one topic. Everyone added to this nest can read and post in it.</DialogDescription>
+            <DialogDescription>A place for one topic.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-1.5">
@@ -91,6 +113,29 @@ export function NewChannelDialog({
                 data-testid="new-channel-purpose"
               />
             </div>
+            <fieldset className="space-y-1.5" data-testid="new-channel-access">
+              <legend className="mb-1.5 text-sm font-medium">Who can read it</legend>
+              {CHANNEL_ACCESS.map((o) => (
+                <label
+                  key={o.value}
+                  className="flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 has-[:checked]:border-foreground/40 has-[:checked]:bg-muted/50"
+                >
+                  <input
+                    type="radio"
+                    name="new-channel-access"
+                    value={o.value}
+                    checked={access === o.value}
+                    onChange={() => setAccess(o.value)}
+                    className="mt-0.5"
+                    data-testid={`new-channel-access-${o.value}`}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium leading-5">{o.label}</span>
+                    <span className="block text-xs leading-4 text-muted-foreground">{o.detail}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
             {error && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />

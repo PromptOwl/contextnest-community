@@ -153,6 +153,8 @@ export async function createGrant(params: {
   baseUrl?: string;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
+  // A channel's own nest (PO-1555): no share grants into it.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   if (!["document", "folder"].includes(targetType)) {
     throw new ValidationError("target_type must be document | folder");
   }
