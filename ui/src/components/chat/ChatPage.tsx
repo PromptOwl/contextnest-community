@@ -491,8 +491,8 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       <NewChannelDialog
         open={creating}
         onOpenChange={setCreating}
-        onCreate={async (name, purpose) => {
-          const created = await actions.create(name, purpose);
+        onCreate={async (name, purpose, access) => {
+          const created = await actions.create(name, purpose, access);
           select(created.name);
         }}
       />
@@ -514,8 +514,8 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           online={data.live.online}
           people={data.roster.people}
           agents={data.roster.agents}
-          onAdd={async (member) => {
-            await actions.addMember(member);
+          onAdd={async (member, confirmNest) => {
+            await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });
           }}
         />
