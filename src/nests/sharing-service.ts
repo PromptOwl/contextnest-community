@@ -163,6 +163,8 @@ export async function addCollaborator(params: {
     [collabId, nestId, userId, params.permission, granterId],
   );
   await yieldAgentNameTo(nestId, userId);
+  // Cold start story 2 (PO-1550, EX-21): both keep the name; the owner is told.
+  await (await import("../channels/nest-agent-name.js")).noteNestAgentNameClash(nestId, userId);
 
   const shareNestName = await nestName(nestId);
   void notifyNestEvent(

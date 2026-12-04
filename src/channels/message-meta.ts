@@ -69,6 +69,12 @@ export async function namedActor(
       name: brand,
     };
   }
+  // The nest agent (PO-1549): its persona's CURRENT name, always marked as an
+  // agent. Only the server sets `nest_agent` (SERVER_CLIENT_KEYS).
+  if ((client as Record<string, unknown> | undefined)?.nest_agent === true) {
+    const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
+    return { actor: { human: agentName, agent: agentName, label: `${agentName} (agent)` }, name: agentName };
+  }
   const actor = await resolveActorLabel({ email, client });
   const name = names.get(String(email ?? "").toLowerCase()) ?? email;
   // Only when the seam answered with the email: an identity layer that already
@@ -152,6 +158,11 @@ export interface KnownAgent {
   /** An @mention of it sends a wake-up POST. False: it finds the mention in
    *  its own `context_my_work`. */
   wakeable: boolean;
+  /** The nest agent (cold start, PO-1550): its display name, and the handles
+   *  of names it had before, which still point to it (EX-20). */
+  name?: string;
+  aliases?: string[];
+  nest_agent?: true;
 }
 
 /**
@@ -187,8 +198,17 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   // A reserved handle is never an agent (C7): Hootie answers through ask-nest.
   for (const h of [...handles]) if (isReservedHandle(h)) handles.delete(h);
   const { agentWakeTarget } = await import("../stream/agent-wake.js");
+  // The nest agent (PO-1550): its current handle, with its old ones as aliases.
+  const { getNestAgent, nestAgentHandles } = await import("./nest-agent.js");
+  const nestAgent = await getNestAgent(nestId).catch(() => null);
+  const own = nestAgent ? nestAgentHandles(nestAgent) : null;
+  if (own) for (const h of [own.handle, ...own.previous]) handles.delete(h);
   const list = [...handles].filter((h) => h && (!only || only.has(h))).slice(0, MAX_KNOWN_AGENTS).sort();
-  return Promise.all(list.map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })));
+  const out: KnownAgent[] = await Promise.all(list.map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })));
+  if (own && nestAgent && (!only || [own.handle, ...own.previous].some((h) => only.has(h)))) {
+    out.unshift({ handle: own.handle, wakeable: false, name: nestAgent.persona.name, aliases: own.previous, nest_agent: true });
+  }
+  return out;
 }
 
 // ─── Mentions in a body ─────────────────────────────────────────────────
@@ -245,8 +265,8 @@ export async function resolveBodyMentions(
         continue;
       }
       agents ??= new Map(
-        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)))).map(
-          (a) => [a.handle, a],
+        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)))).flatMap(
+          (a) => [[a.handle, a] as const, ...(a.aliases ?? []).map((h) => [h, a] as const)],
         ),
       );
       const agent = agents.get(normHandle(name));

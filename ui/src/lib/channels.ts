@@ -134,11 +134,13 @@ export function appendPage(posts: ChannelPost[], page: ChannelPost[]): ChannelPo
 
 /** Who wrote a message: the agent when one was declared (with the person it
  *  acts for), otherwise the person, by display name. */
-export function authorOf(m: Pick<ChannelMessage, "actor" | "author" | "author_name">): {
+export function authorOf(m: Pick<ChannelMessage, "actor" | "author" | "author_name"> & { nest_agent?: true }): {
   name: string;
   onBehalfOf: string | null;
   agent: boolean;
 } {
+  // The nest agent (PO-1549) writes for nobody: its own name, marked as an agent.
+  if (m.nest_agent) return { name: m.actor?.agent || m.author_name || "Nest agent", onBehalfOf: null, agent: true };
   const human = m.actor?.human || m.author_name || m.author;
   return m.actor?.agent
     ? { name: m.actor.agent, onBehalfOf: human, agent: true }

@@ -54,6 +54,9 @@ export function setupTestEnv() {
   process.env.TELEMETRY_ENABLED = "false";
   // One fake bot token serves a whole suite; the Slack read budget has its own test and the load test.
   process.env.SLACK_CALL_BUDGET = "false";
+  // A new channel's first message (PO-1549) would add a post to every channel
+  // older suites create; the cold-start suites turn it on themselves.
+  process.env.CHANNEL_OPENER = "false";
   // Suites create nests as ordinary users; the admins-only gate has its own test.
   process.env.NEST_CREATION = "everyone";
   // Default tests to SQLite regardless of any DB_DRIVER/DATABASE_URL set in
