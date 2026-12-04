@@ -1453,7 +1453,7 @@ A minimal page script:
 
 ```html
 <ul id="rows"></ul>
-<form id="add"><input name="title" required><button>Add</button></form>
+<input id="title"><button id="add">Add</button>   <!-- not a <form>: the frame has no allow-forms, so a form never submits -->
 <script>
   var data = JSON.parse(document.getElementById("nest-data").textContent);
   var d = data.d || {};
@@ -1461,9 +1461,8 @@ A minimal page script:
   var token = tokenEl ? JSON.parse(tokenEl.textContent) : null;
   function show(r) { var li = document.createElement("li"); li.textContent = r.title; document.getElementById("rows").appendChild(li); }
   (d.ok ? d.rows : []).forEach(show);                            // d.error === "withheld" until view and page are approved
-  document.getElementById("add").onsubmit = function (e) {
-    e.preventDefault();
-    var row = { id: "r" + Date.now(), title: e.target.title.value };
+  document.getElementById("add").onclick = function () {
+    var row = { id: "r" + Date.now(), title: document.getElementById("title").value };
     window.parent.postMessage({ type: "nest-write", block: "d", token: token, id: row.id,
       ops: [{ op: "append", row: row }] }, "*");
   };
@@ -1478,7 +1477,7 @@ A minimal page script:
 - **Table rows: read and write.** A `data` block bound to a table gives `{ ok, kind: "data", columns, rows: [{ <column>: "<cell>" }] }` (at most 500 rows). `write_to` naming that block lets the page send `append`, `update` and `delete` ops ([`POST …/rows`](#post-nestsnestidnodesnodeidrows)) through the view page's bridge, as the viewer, with the viewer's permission. On a nest with review on, the write is a draft submitted for review (`state: "pending_review"`).
 - **`list` and `md` blocks: read only.** A `list` block gives each matching node's `id, title, version, status, tags` only (no body, assignee, due, priority or custom fields; a task's stage shows as its `#stage:` tag). An `md` block gives one node's published body. There is no write path to any node other than table rows.
 - **Approval.** Data and the write token reach the page only when the served view version and the artifact are approved and every author of both is a current member with write access (see the trust rule and *Write-back* in [View nodes](#view-nodes)). A draft view shows `withheld` entries and no token.
-- **No network.** The frame has `connect-src 'none'` and no outside resources: inline the script and the styles.
+- **No network, no forms.** The frame has `connect-src 'none'` and no outside resources: inline the script and the styles. Its sandbox has no `allow-forms`, so a `<form>` never submits: use a button (and the Enter key) instead.
 
 ### POST `/nests/:nestId/nodes/office`
 Upload a PowerPoint (`.pptx`), Word (`.docx`) or Excel (`.xlsx`) file as a governed markdown `document`. Multipart: `file` (required), optional `title` (default: the file name without its extension), `folder`, `tags` (repeat the field or comma-separate). Or the JSON body from [Uploading files](#uploading-files) with the same fields. Write permission (nest-scope steward editors too, as for `POST /nodes`).

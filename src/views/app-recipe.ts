@@ -15,11 +15,11 @@ export const APP_RECIPE =
   'Build an app (a live page over a table) from three nodes: ' +
   '(1) type "table", content a CSV header whose first column is `:key`, e.g. "id:key,title,done". ' +
   '(2) type "artifact", the app\'s HTML. It reads JSON.parse(document.getElementById("nest-data").textContent).d.rows and adds a row with ' +
-  'window.parent.postMessage({type:"nest-write",block:"d",ops:[{op:"append",row:{id:"r1",title:"x"}}],token},"*"), ' +
+  'window.parent.postMessage({type:"nest-write",block:"d",ops:[{op:"append",row:{...}}],token},"*"), ' +
   'token = JSON.parse(document.getElementById("nest-write-token").textContent); the reply is a "nest-write-result" message. ' +
   '(3) type "view" with view {blocks:[{id:"d",data:{binding:"<table id>"}},{id:"h",html:{ref:"<artifact id>",data_from:["d"],write_to:["d"]}}]}. ' +
   'Tag the view "view:app" to open it as the app. An app reads and writes table rows; list and md blocks are read only. ' +
-  'Data and writes reach the app only once the view and the artifact are approved.';
+  'Use a button, not a <form> (the frame cannot submit forms). Data and writes need the view and the artifact approved.';
 
 /** The context_update hint: the same blocks, on an existing view. */
 export const APP_RECIPE_UPDATE_HINT =

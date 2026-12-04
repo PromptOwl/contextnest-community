@@ -30,6 +30,8 @@ describe("the recipe text", () => {
   it("is one exported text that names every step", async () => {
     const { APP_RECIPE } = await import("../src/views/app-recipe.js");
     for (const re of STEPS) expect(APP_RECIPE).toMatch(re);
+    // The frame's sandbox has no allow-forms: a <form> never submits.
+    expect(APP_RECIPE).toMatch(/not a <form>/);
     // Compact: it rides on every tools/list.
     expect(APP_RECIPE.length).toBeLessThanOrEqual(900);
   });
@@ -87,6 +89,8 @@ describe("EX-5: API.md has a Build an app section with the contract as built", (
     expect(section).toMatch(/id, title, version, status, tags/);
     expect(section).toMatch(/nest-write-token/);
     expect(section).toMatch(/nest-write-result/);
+    expect(section).toMatch(/allow-forms/);
+    expect(section).not.toMatch(/onsubmit/);
   });
 });
 
@@ -96,6 +100,7 @@ describe("EX-6: every recipe seed brings a Build an app document", () => {
     const first = readSeedNode(SEEDS_WITH_HOWTO[0]);
     expect(first).toMatch(/^---\ntitle: Build an app\n---/);
     for (const re of STEPS) expect(first).toMatch(re);
+    expect(first).toMatch(/not a `<form>`/);
     for (const seed of SEEDS_WITH_HOWTO) {
       const m = parseManifest(readFileSync(join(ROOT, "seeds", seed, "seed.md"), "utf8"));
       expect(m.nodes, seed).toContainEqual({ id: `seeds/${seed}/build-an-app`, target: "build-an-app" });

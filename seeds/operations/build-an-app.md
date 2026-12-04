@@ -10,7 +10,7 @@ You can ask an agent connected over MCP to build it for you. Give it this page.
 ## The three parts
 
 1. **A table** (type "table"). Its first line is the header. The first column is the row key and ends in `:key`. Example: `id:key,title,done`.
-2. **The page** (type "artifact"). This is the app's HTML. It runs in a sandbox with no network. It gets the rows from the view and asks the view to write.
+2. **The page** (type "artifact"). This is the app's HTML. It runs in a sandbox with no network and no form submit: use a button, not a `<form>`. It gets the rows from the view and asks the view to write.
 3. **The view** (type "view"). Its blocks connect the two:
 
 ```json
