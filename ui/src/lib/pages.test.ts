@@ -18,7 +18,7 @@ describe("dashboard page registry", () => {
     expect(ids).toEqual([
       "nests", "my-work", "my-drafts", "chat", "stream",
       "teams", "api-keys", "connected-apps", "control-room",
-      "teammates", "settings", "trace", "messages",
+      "teammates", "settings", "templates", "trace", "messages",
       "guide", "account",
     ]);
     const orders = appPages.map((p) => p.order);
@@ -73,6 +73,7 @@ describe("dashboard rail groups", () => {
       "api-keys",
       "teammates",
       "settings",
+      "templates",
       "trace",
       "messages",
     ]);
