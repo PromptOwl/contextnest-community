@@ -341,6 +341,14 @@ export async function createAccessRequest(params: {
   note?: unknown;
   /** Request origin, for the notification links. */
   baseUrl?: string;
+  /**
+   * Server-side callers only, never from a request body: the person has a
+   * reason to ask for this NEST that does not come from seeing it — a Slack
+   * account link from a card in a conversation bound to it (PO-1624). Skips
+   * the "can see the target" 404 for a nest target only; every other rule
+   * (dedupe, the pending cap, the denial cooldown) still applies.
+   */
+  viaSurfaceLink?: boolean;
 }): Promise<{ request: AccessRequest; created: boolean }> {
   const { nestId, requesterId, requesterEmail } = params;
   const target = normalizeAccessTarget(nestId, params.targetType, params.targetId);
@@ -364,7 +372,8 @@ export async function createAccessRequest(params: {
   const visible =
     kind === "persona"
       ? await personaSeesTarget(nestId, target)
-      : await canSeeTarget(nestId, requesterId, requesterEmail, target);
+      : (params.viaSurfaceLink === true && target.type === "nest") ||
+        (await canSeeTarget(nestId, requesterId, requesterEmail, target));
   if (!visible) {
     throw new NotFoundError(
       target.type === "nest" ? "Nest not found" : `${target.type === "node" ? "Node" : "Folder"} not found`,

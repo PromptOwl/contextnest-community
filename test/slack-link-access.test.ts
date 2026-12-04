@@ -142,7 +142,7 @@ describe("PO-1624 slack_link_access: what a Slack link does to nest access", () 
     expect(reqs[0]).toMatchObject({ target_type: "nest", target_id: fernhill, level: "read", status: "pending" });
     const inbox = (await DB.getDb().all(
       "SELECT user_email FROM notifications WHERE kind = 'access_requested' AND subject_id = ?",
-      [fernhill],
+      [reqs[0].id],
     )) as Array<{ user_email: string }>;
     const to = inbox.map((n) => n.user_email.toLowerCase());
     expect(to).toContain(priya.email);
