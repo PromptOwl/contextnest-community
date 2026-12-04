@@ -40,7 +40,9 @@ import { fileURLToPath } from "url";
 import { getDb } from "../../db/client.js";
 import { ConflictError, ForbiddenError, NotFoundError, AppError } from "../../shared/errors.js";
 import { resolveNestPermission, permissionLevel } from "../../shared/access.js";
-import { createNode, updateNode, createEmptyFolder, vaultFolderExists, listNodesForCaller, bodyOnly } from "../../nodes/service.js";
+import { createNode, updateNode, createEmptyFolder, vaultFolderExists, listNodesForCaller, bodyOnly, assertViewBlock } from "../../nodes/service.js";
+import { parseTable } from "../../tables/service.js";
+import { config } from "../../config.js";
 import { engineCache } from "../../nodes/engine.js";
 import { isStewardshipEnabled, nestRequiresPushConfirmation } from "../../nests/service.js";
 import { isPushAllowlisted } from "../../nests/push-confirmation-service.js";
@@ -52,6 +54,7 @@ import { cleanConfig } from "../../nests/board-service.js";
 import { nestTaskRules } from "../../nests/service.js";
 import { NEW_NEST_STAGE_ORDER, newNestTaskRules, parseTaskRules, serializeTaskRules } from "../../nodes/task-rules.js";
 import {
+  CARRIED_TYPE,
   CONTEXT_TARGET,
   ROLE,
   STAGE_NAMESPACE,
@@ -62,6 +65,11 @@ import {
   definitionHash,
   normBody,
   parseManifest,
+  parseFrontmatter,
+  allSeedNodes,
+  rewireView,
+  seedTargets,
+  viewText,
   seedHash,
   seedOrigin,
   type ItemAction,
@@ -118,7 +126,7 @@ export interface SeedRef {
 
 export interface ApplyItem {
   /** board / channel / task_rules: a recipe's boards, team chat channels and the nest's task stages (PO-1411). */
-  kind: "folder" | "node" | "context" | "definition" | "board" | "channel" | "task_rules";
+  kind: "folder" | "node" | "context" | "definition" | "board" | "channel" | "task_rules" | CarriedItemKind;
   target: string;
   action: ItemAction;
   /** Why an item was skipped (a channel where team chat is off). */
@@ -149,6 +157,16 @@ export interface ApplyResult {
   /** Agents the seed suggests hiring (never hired by apply): they show as agent recommendations. */
   suggested_agents: SeedAgent[];
 }
+
+/** Tables, views (dashboards and apps) and artifacts (PO-1618): nodes of their own type. */
+export type CarriedItemKind = "table" | "view" | "artifact";
+const CARRIED_ITEM: Record<"tables" | "views" | "artifacts", CarriedItemKind> = { tables: "table", views: "view", artifacts: "artifact" };
+export const TYPE_OFF_NOTE: Record<CarriedItemKind, string | null> = {
+  table: "Tables are off on this server (TYPE_TABLE_ENABLED), so this table was not created. A server admin can turn tables on; apply the seed again then.",
+  artifact: "HTML artifacts are off on this server (TYPE_ARTIFACT_ENABLED), so this page was not created. A server admin can turn artifacts on; apply the seed again then.",
+  view: null,
+};
+const typeOff = (k: CarriedItemKind) => (k === "table" ? !config.TYPE_TABLE_ENABLED : k === "artifact" ? !config.TYPE_ARTIFACT_ENABLED : false);
 
 /** The task-rules item's target: the one stage set a seed may give the nest. */
 export const TASK_STAGES_TARGET = "stages";
@@ -189,12 +207,38 @@ function readRegular(p: string): string | null {
   return readFileSync(p, "utf8");
 }
 
-/** A seed node file: optional frontmatter `title:`, then the body. */
+/** A seed node file: optional frontmatter `title:` (and a view's `view:` block), then the body. */
 function splitFile(text: string, fallbackTitle: string): SeedNodeContent {
   const t = text.replace(/\r\n/g, "\n");
   const fm = /^---\n([\s\S]*?)\n---\n?/.exec(t);
   const title = fm ? (/^title:\s*(.+)$/m.exec(fm[1])?.[1] ?? "").trim().replace(/^["']|["']$/g, "") : "";
-  return { title: title || fallbackTitle, body: normBody(fm ? t.slice(fm[0].length) : t) };
+  const view = fm ? parseFrontmatter(fm[1]).view : undefined;
+  return { title: title || fallbackTitle, body: normBody(fm ? t.slice(fm[0].length) : t), ...(view !== undefined ? { view } : {}) };
+}
+
+/**
+ * The carried items' own rules (PO-1618), checked with the size caps before
+ * any write: a table's CSV header parses, a view's block list — rewired to
+ * the new nest's ids — passes the engine's view schema, an artifact is not
+ * empty. Throws SeedInvalidError (→ 422) on the first violation.
+ */
+function assertCarried(m: SeedManifest, contents: Map<string, SeedNodeContent>): void {
+  for (const n of m.tables) {
+    try {
+      parseTable(contents.get(n.id)!.body);
+    } catch (err) {
+      throw new SeedInvalidError(`table "${n.id}": ${err instanceof Error ? err.message : "the CSV doesn't parse"}`);
+    }
+  }
+  const targets = seedTargets(m);
+  for (const n of m.views) {
+    const rewired = rewireView(contents.get(n.id)!.view, m.id, targets, n.id);
+    try {
+      assertViewBlock(rewired, "view");
+    } catch (err) {
+      throw new SeedInvalidError(`view "${n.id}": ${err instanceof Error ? err.message : "the view block is invalid"}`);
+    }
+  }
 }
 
 function loadBundled(id: string): LoadedSeed | null {
@@ -205,13 +249,14 @@ function loadBundled(id: string): LoadedSeed | null {
   const manifest = parseManifest(manifestText);
   if (manifest.id !== id) throw new SeedInvalidError(`the manifest's id "${manifest.id}" doesn't match its folder "${id}"`);
   const contents = new Map<string, SeedNodeContent>();
-  for (const n of manifest.nodes) {
+  for (const n of allSeedNodes(manifest)) {
     // parseManifest has already proven the id is slug segments under seeds/<id>/.
     const rel = n.id.slice(`seeds/${id}/`.length);
     const text = readRegular(join(dir, id, `${rel}.md`));
     if (text !== null) contents.set(n.id, splitFile(text, rel.split("/").pop()!));
   }
   assertSeedSize(manifestText, manifest, contents);
+  assertCarried(manifest, contents);
   return { manifest, manifestText, contents, source: "bundled", libraryNestId: null };
 }
 
@@ -241,7 +286,9 @@ async function approvedNode(libraryNestId: string, nodeId: string): Promise<Seed
     const { raw } = await reconstructApproved(versions, libraryNestId, nodeId, approved);
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
     const title = fm ? (/^title:\s*(.+)$/m.exec(fm[1])?.[1] ?? "").trim().replace(/^["']|["']$/g, "") : "";
-    return { title, body: normBody(bodyOnly(nodeId, raw)) };
+    // A view's layout is its frontmatter `view:` block (PO-1618).
+    const view = fm ? parseFrontmatter(fm[1].replace(/\r\n/g, "\n")).view : undefined;
+    return { title, body: normBody(bodyOnly(nodeId, raw)), ...(view !== undefined ? { view } : {}) };
   } catch (err) {
     logCaught("seed", err, { nest: libraryNestId, call: "approved_node" }, "warn");
     return null;
@@ -306,12 +353,13 @@ async function loadLibrary(libraryNestId: string, seedId: string, userId: string
     const manifest = parseManifest(m.body);
     if (manifest.id !== seedId) throw new SeedInvalidError(`the manifest's id "${manifest.id}" doesn't match its folder "${seedId}"`);
     const contents = new Map<string, SeedNodeContent>();
-    for (const n of manifest.nodes) {
+    for (const n of allSeedNodes(manifest)) {
       if (!readable.has(`nodes/${n.id}`)) continue;
       const c = await approvedNode(libraryNestId, `nodes/${n.id}`);
       if (c) contents.set(n.id, c);
     }
     assertSeedSize(m.body, manifest, contents);
+    assertCarried(manifest, contents);
     const seed: LoadedSeed = { manifest, manifestText: m.body, contents, source: "library", libraryNestId };
     idx.seeds.set(seedId, seed);
     return seed;
@@ -541,6 +589,23 @@ async function record(nestId: string, kind: ApplyItem["kind"], target: string, s
   );
 }
 
+const isNodeKind = (k: ApplyItem["kind"]) => k === "node" || k === "table" || k === "view" || k === "artifact";
+
+/** The hash of what the nest holds at `id` now, as this kind of item hashes it; null when absent. */
+async function currentHash(nestId: string, id: string, kind: "node" | CarriedItemKind): Promise<string | null> {
+  if (kind !== "view") {
+    const body = await currentBody(nestId, id);
+    return body === null ? null : seedHash(body);
+  }
+  try {
+    const { storage } = await engineCache.get(nestId);
+    const doc = await storage.readDocument(id);
+    return seedHash(viewText(String(doc.body ?? ""), (doc.frontmatter as { view?: unknown }).view ?? null));
+  } catch {
+    return null;
+  }
+}
+
 async function currentBody(nestId: string, id: string): Promise<string | null> {
   try {
     const { storage } = await engineCache.get(nestId);
@@ -613,6 +678,11 @@ interface Plan {
   stages?: string[];
   /** channel: team chat is off, so it is reported and not written. */
   skipped?: true;
+  /** Why it is skipped (team chat off, a node type turned off on this server). */
+  note?: string;
+  /** table / view / artifact: the node type to write, and a view's rewired block. */
+  nodeType?: string;
+  view?: unknown;
 }
 
 async function plan(nestId: string, seed: LoadedSeed, upgrade: boolean): Promise<Plan[]> {
@@ -668,6 +738,28 @@ async function plan(nestId: string, seed: LoadedSeed, upgrade: boolean): Promise
     const body = await currentBody(nestId, id);
     const decision = decideItem({ present: body !== null, recordedHash: rec?.seed_hash ?? null, currentHash: body === null ? null : seedHash(body), seedHash: want, ...common(rec) });
     out.push({ kind: "node", target: id, decision, rec, want, head, title: c.title, body: c.body });
+  }
+  // Tables, artifacts, then views (PO-1618): nodes of their own type; a view's
+  // hash covers its body and its rewired block, so a person's layout edit is kept.
+  const targets = seedTargets(m);
+  for (const list of ["tables", "artifacts", "views"] as const) {
+    const kind = CARRIED_ITEM[list];
+    for (const n of m[list]) {
+      const c = seed.contents.get(n.id)!;
+      const id = `nodes/${n.target}`;
+      const view = kind === "view" ? rewireView(c.view, m.id, targets, n.id) : undefined;
+      const want = kind === "view" ? seedHash(viewText(c.body, view)) : seedHash(c.body);
+      const rec = await recorded(nestId, kind, id);
+      const base = { kind, target: id, rec, want, title: c.title, body: c.body, nodeType: CARRIED_TYPE[list]!, ...(view !== undefined ? { view } : {}) } as const;
+      if (typeOff(kind)) {
+        out.push({ ...base, decision: "unchanged", skipped: true, note: TYPE_OFF_NOTE[kind]! });
+        continue;
+      }
+      const head = await getCurrentVersion(nestId, id).catch(() => 0);
+      const current = await currentHash(nestId, id, kind);
+      const decision = decideItem({ present: current !== null, recordedHash: rec?.seed_hash ?? null, currentHash: current, seedHash: want, ...common(rec) });
+      out.push({ ...base, decision, head });
+    }
   }
   for (const b of m.boards) out.push(await planBoard(nestId, b, common));
   const stages = m.boards.find((b) => b.task_stages);
@@ -768,7 +860,7 @@ async function planOnly(input: ApplyInput, seed: LoadedSeed): Promise<ApplyResul
       kind: p.kind,
       target: p.target,
       action: p.skipped ? ("skipped" as const) : plannedAction(p.decision),
-      ...(p.skipped ? { note: CHAT_OFF_NOTE } : {}),
+      ...(p.skipped ? { note: p.note ?? CHAT_OFF_NOTE } : {}),
       ...(p.title !== undefined ? { title: p.title } : {}),
       ...(p.body !== undefined ? { excerpt: excerpt(p.body) } : {}),
     })),
@@ -796,11 +888,11 @@ async function applyClaimed(input: ApplyInput, seed: LoadedSeed, email: string, 
   const client = (hash: string) => ({ agent: "surfaces-seed", seed_origin: origin, seed_hash: hash });
   const items: ApplyItem[] = [];
   const plans = await plan(nestId, seed, upgrade);
-  const contentOf = new Map(m.nodes.map((n) => [n.target === CONTEXT_TARGET ? CONTEXT_LABEL : `nodes/${n.target}`, seed.contents.get(n.id)!]));
+  const contentOf = new Map(allSeedNodes(m).map((n) => [n.target === CONTEXT_TARGET ? CONTEXT_LABEL : `nodes/${n.target}`, seed.contents.get(n.id)!]));
 
   for (const p of plans) {
     if (p.skipped) {
-      items.push({ kind: p.kind, target: p.target, action: "skipped", note: CHAT_OFF_NOTE });
+      items.push({ kind: p.kind, target: p.target, action: "skipped", note: p.note ?? CHAT_OFF_NOTE });
       continue;
     }
     let action: ItemAction = p.decision;
@@ -820,7 +912,7 @@ async function applyClaimed(input: ApplyInput, seed: LoadedSeed, email: string, 
     }
     // On a governed nest the nest's rules may turn the write into a draft for
     // review: say so, per item and in total (nothing is published around review).
-    const draft = p.kind === "node" && (action === "created" || action === "updated") && (await getApprovedVersion(nestId, p.target)) === null;
+    const draft = isNodeKind(p.kind) && (action === "created" || action === "updated") && (await getApprovedVersion(nestId, p.target)) === null;
     items.push({ kind: p.kind, target: p.target, action, ...(draft ? { draft: true as const } : {}) });
   }
   await renew(nestId, token);
@@ -937,14 +1029,18 @@ async function writeItem(
     return p.decision === "create" ? "created" : "updated";
   }
   if (seedTestHooks.failNode === p.target) throw new Error("injected seed failure");
+  // A table, view or artifact is a node of that type; a view also carries its rewired block (PO-1618).
+  const typed = p.nodeType ? { type: p.nodeType } : {};
+  const view = p.view !== undefined ? { view: p.view } : {};
   try {
-    if (p.decision === "create") await createNode(nestId, { id: p.target, title: c.title, content: c.body, client: client(p.want) }, email);
-    else await updateNode(nestId, p.target, { content: c.body, title: c.title, client: client(p.want) }, email, { expectHead: p.head });
+    if (p.decision === "create") await createNode(nestId, { id: p.target, title: c.title, content: c.body, ...typed, ...view, client: client(p.want) }, email);
+    else await updateNode(nestId, p.target, { content: c.body, title: c.title, ...view, client: client(p.want) }, email, { expectHead: p.head });
   } catch (err) {
     if (err instanceof ConflictError) return "kept_human_edit"; // made or changed by a person meanwhile
     throw err;
   }
-  await record(nestId, "node", p.target, m.id, origin, seedHash((await currentBody(nestId, p.target)) ?? c.body), null);
+  const kind = p.kind as "node" | CarriedItemKind;
+  await record(nestId, kind, p.target, m.id, origin, (await currentHash(nestId, p.target, kind)) ?? p.want, null);
   return p.decision === "create" ? "created" : "updated";
 }
 

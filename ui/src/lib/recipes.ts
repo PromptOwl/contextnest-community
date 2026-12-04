@@ -30,6 +30,10 @@ export interface Recipe {
     channels: Array<{ name: string; purpose: string }>;
     agents: RecipeAgent[];
     distill: boolean;
+    /** PO-1618: table titles; views (a view with an html block is an app); HTML page titles. Absent from an older server. */
+    tables?: string[];
+    views?: Array<{ title: string; app: boolean }>;
+    artifacts?: string[];
   };
 }
 
@@ -77,6 +81,12 @@ export function recipeSummary(r: Recipe): string[] {
   if (docs) out.push(plural(docs, "starter document"));
   if (g.channels.length) out.push(plural(g.channels.length, "channel"));
   if (g.agents.length) out.push(`${plural(g.agents.length, "agent")} to hire`);
+  const tables = g.tables?.length ?? 0;
+  const apps = (g.views ?? []).filter((v) => v.app).length;
+  const dashboards = (g.views?.length ?? 0) - apps;
+  if (tables) out.push(plural(tables, "table"));
+  if (dashboards) out.push(plural(dashboards, "dashboard"));
+  if (apps) out.push(plural(apps, "app"));
   return out;
 }
 
@@ -103,6 +113,9 @@ export function appliedSummary(r: RecipeApplied | null | undefined, recipeName: 
     count("node") + count("context") ? plural(count("node") + count("context"), "document") : "",
     count("board") ? plural(count("board"), "board") : "",
     count("channel") ? plural(count("channel"), "channel") : "",
+    count("table") ? plural(count("table"), "table") : "",
+    count("view") ? plural(count("view"), "view") : "",
+    count("artifact") ? plural(count("artifact"), "HTML page") : "",
   ].filter(Boolean);
   const skipped = r.items.some((i) => i.kind === "channel" && i.action === "skipped");
   const failed = r.items.filter((i) => i.action === "failed").length;
