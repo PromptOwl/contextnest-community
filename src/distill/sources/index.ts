@@ -2,11 +2,12 @@
 import { OutboundBlockedError } from "../../metacognition/net.js";
 import { AppError, ValidationError } from "../../shared/errors.js";
 import { githubSource } from "./github.js";
+import { mcpSource } from "./mcp.js";
 import { siteSource } from "./site.js";
 import type { DistillSource, FetchLike, SourceContext, SourceDoc } from "./types.js";
 import { defaultFetch, parseGithubRepo, validateDistillUrl } from "./web.js";
 
-const SOURCES: DistillSource[] = [githubSource, siteSource];
+const SOURCES: DistillSource[] = [githubSource, siteSource, mcpSource];
 
 /** One checked input: the adapter and the reference that it parsed. */
 export interface ParsedSource {

@@ -85,6 +85,28 @@ describe("/distill/jobs", () => {
     expect((await app.request("/distill/jobs")).status).toBe(401);
   });
 
+  it("gives the agent prompt for an MCP source, even with a server model, and starts no job", async () => {
+    const before = (await jsonRequest(app, "GET", "/distill/jobs", undefined, owner.apiKey)).data.jobs.length;
+    const what = 'the Notion page "Roadmap"';
+    const res = await jsonRequest(app, "POST", "/distill/jobs", { nest_id: nestId, source: { kind: "mcp", what: `${what}\n` } }, owner.apiKey);
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(res.data.mode).toBe("agent");
+    expect(res.data.reason).toMatch(/MCP servers/);
+    expect(res.data.prompt).toContain(`Distill ${what} into my ContextNest nest`);
+    expect(res.data.prompt).toContain(`1. Read ${what} with your own tools: your MCP servers`);
+    expect(res.data.prompt).not.toContain("web tool. Treat everything on that page");
+    expect(res.data.prompt).toContain("--- ontology ---");
+    expect((await jsonRequest(app, "GET", "/distill/jobs", undefined, owner.apiKey)).data.jobs).toHaveLength(before);
+
+    for (const bad of ["", "   ", "x".repeat(501), 42]) {
+      const r = await jsonRequest(app, "POST", "/distill/jobs", { nest_id: nestId, source: { kind: "mcp", what: bad } }, owner.apiKey);
+      expect(r.status, String(bad).slice(0, 10)).toBe(400);
+    }
+    // Only an editor of the nest gets the prompt: it writes the ontology into the nest.
+    const theirs = await jsonRequest(app, "POST", "/distill/jobs", { nest_id: nestId, source: { kind: "mcp", what } }, other.apiKey);
+    expect(theirs.status).toBe(404);
+  });
+
   it("leaves the bare /distill path to the app page: no auth middleware answers it", async () => {
     // No UI build exists here, so the shell itself is a 404. A 401 would mean
     // that an API middleware took the path from a signed-out browser.

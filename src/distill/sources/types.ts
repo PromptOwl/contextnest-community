@@ -36,8 +36,12 @@ export interface SourceContext {
 }
 
 export interface DistillSource<Ref = any> {
-  /** "site" | "github". */
+  /** "site" | "github" | "mcp". */
   kind: string;
+  /** Only the person's own agent can read this source: always the agent prompt, never a server run. */
+  agentOnly?: boolean;
+  /** Step 1 of the agent prompt. Default: fetch the locator with a web tool. */
+  agentReadStep?(ref: Ref): string;
   /** Checks the input. Uses no network. Throws ValidationError. */
   parse(input: Record<string, unknown>): Ref;
   /** The text for the job row and for the source line of each draft. */

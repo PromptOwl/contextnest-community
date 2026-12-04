@@ -80,8 +80,41 @@ export function writableNests(nests: Array<{ id: string; name: string; permissio
     .map((n) => ({ id: n.id, name: n.name }));
 }
 
-/** The chosen nest, when the person may still write to it. Else the only one there is. */
-export function pickNest(chosen: string | null, nests: WritableNest[]): string | null {
+/** The nest picker value for "Create a new nest". A nest id is a UUID, so it never equals this. */
+export const NEW_NEST = "new";
+
+/**
+ * The chosen nest, when the person may still write to it. Else a new nest,
+ * when the person may create one. Else the only nest there is.
+ */
+export function pickNest(chosen: string | null, nests: WritableNest[], canCreate = false): string | null {
   if (chosen && nests.some((n) => n.id === chosen)) return chosen;
+  if (canCreate) return NEW_NEST;
   return nests.length === 1 ? nests[0]!.id : null;
+}
+
+/** Nest names are unique for each owner, compared as slugs (src/nests/service.ts). */
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+/**
+ * The name of the nest that a distill creates: the repository, the site or
+ * the MCP text, with " 2", " 3"… when a nest in `taken` has that name.
+ */
+export function newNestName(source: { kind: string } & Record<string, unknown>, taken: string[]): string {
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  let raw = "";
+  if (source.kind === "github") raw = repoName(text(source.repo)).split("/").filter(Boolean).pop() ?? "";
+  else if (source.kind === "site") {
+    try {
+      raw = new URL(text(source.url)).hostname.replace(/^www\./, "");
+    } catch {
+      raw = text(source.url);
+    }
+  } else raw = text(source.what);
+  const base = raw.replace(/\s+/g, " ").slice(0, 60).trim() || "Distill";
+  const used = new Set(taken.map(slug));
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? base : `${base} ${i}`;
+    if (!used.has(slug(name))) return name;
+  }
 }

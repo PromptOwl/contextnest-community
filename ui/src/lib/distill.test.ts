@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { distillPath, pickNest, readDistillReturn, repoName, writableNests } from "./distill";
+import { NEW_NEST, distillPath, newNestName, pickNest, readDistillReturn, repoName, writableNests } from "./distill";
 import { nestIdFromLocation } from "./nest-url";
 
 describe("the Distill page address", () => {
@@ -41,5 +41,21 @@ describe("the nest picker", () => {
     expect(pickNest("read", nests)).toBeNull();
     expect(pickNest(null, nests)).toBeNull();
     expect(pickNest(null, nests.slice(0, 1))).toBe("own");
+  });
+  it("defaults to a new nest when the person may create one, and keeps a valid choice", () => {
+    expect(pickNest(null, nests, true)).toBe(NEW_NEST);
+    expect(pickNest(null, nests.slice(0, 1), true)).toBe(NEW_NEST);
+    expect(pickNest(NEW_NEST, nests, true)).toBe(NEW_NEST);
+    expect(pickNest("read", nests, true)).toBe(NEW_NEST);
+    expect(pickNest("edit", nests, true)).toBe("edit");
+    expect(pickNest(NEW_NEST, nests.slice(0, 1), false)).toBe("own");
+  });
+  it("names a new nest after the source, and does not reuse a name", () => {
+    expect(newNestName({ kind: "github", repo: "https://github.com/acme/widgets.git" }, [])).toBe("widgets");
+    expect(newNestName({ kind: "github", repo: "acme/widgets" }, ["Widgets", "widgets 2"])).toBe("widgets 3");
+    expect(newNestName({ kind: "site", url: "https://www.example.com/docs" }, [])).toBe("example.com");
+    expect(newNestName({ kind: "mcp", what: 'the Notion page "Roadmap"' }, [])).toBe('the Notion page "Roadmap"');
+    expect(newNestName({ kind: "mcp", what: "x".repeat(80) }, [])).toHaveLength(60);
+    expect(newNestName({ kind: "site", url: "" }, [])).toBe("Distill");
   });
 });

@@ -3,8 +3,9 @@
  * add one entry here. The page shell does not change.
  */
 import type { ComponentType } from "react";
-import { Github, Globe, type LucideIcon } from "lucide-react";
+import { Github, Globe, Plug, type LucideIcon } from "lucide-react";
 import { GithubSourcePanel } from "../components/distill/GithubSourcePanel";
+import { McpSourcePanel } from "../components/distill/McpSourcePanel";
 import { SiteSourcePanel } from "../components/distill/SiteSourcePanel";
 
 /** The `source` of POST /distill/jobs. */
@@ -31,4 +32,5 @@ export interface DistillSourceEntry {
 export const distillSources: DistillSourceEntry[] = [
   { kind: "github", label: "GitHub", icon: Github, Panel: GithubSourcePanel },
   { kind: "site", label: "Site", icon: Globe, Panel: SiteSourcePanel },
+  { kind: "mcp", label: "MCP", icon: Plug, Panel: McpSourcePanel },
 ];

@@ -118,7 +118,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 |---|---|
 | `distill-page` | The Distill page |
 | `distill-nest-select` | Nest picker |
-| `distill-tab-{kind}` | Source tab (`github`, `site`) |
+| `distill-tab-{kind}` | Source tab (`github`, `site`, `mcp`) |
 | `connection-card-{provider}` | Connection card; not shown without the GitHub App |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
 | `distill-github-repos` | List of the connected repositories |
@@ -128,4 +128,5 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-progress` | Progress of the job (also on the welcome screen) |
 | `distill-result` | Links to the drafts |
 | `distill-agent-prompt` | Prompt for the person's own agent |
+| `distill-agent-connect` | MCP URL of the nest and the Connect dialog, next to the agent prompt |
 | `distill-recent-runs` | The last 10 runs |
