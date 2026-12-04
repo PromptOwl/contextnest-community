@@ -326,13 +326,14 @@ test.describe('Fields', () => {
   test('CN-FIELD-006: Verify that new tasks start in the default stage, adding another stage tag replaces the old one, and the Board shows the stage columns in the saved order', async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'fields-stages');
     const { page, api, nest } = owner;
-    const STAGES = ['backlog', 'in-progress', 'in-review', 'done'];
+    // The Engineering tickets preset fills one row per stage, in this order.
+    const STAGES = ['backlog', 'in-progress', 'in-review', 'qa-staging', 'ready-for-deployment', 'qa-production', 'done'];
 
     await page.goto(nest.id);
     await page.engineeringPreset.click();
     await expect(page.tagGroupsInput).toHaveValue('stage');
     await expect(page.startStageInput).toHaveValue('stage:backlog');
-    await page.stageOrderInput.fill(STAGES.join(', '));
+    await expect(page.stageNameInputs).toHaveCount(STAGES.length);
     await page.saveNumbering();
     await expectToast(page, 'Task numbering saved');
     await expect.poll(async () => (await api.taskRules(nest.id))?.stage_order, WRITE).toEqual(STAGES);
@@ -403,7 +404,8 @@ test.describe('Fields', () => {
       vp.preselectSurface,
       vp.tagGroupsInput,
       vp.startStageInput,
-      vp.stageOrderInput,
+      vp.stageNameInputs.first(),
+      vp.stageNameInputs.last(),
       vp.priorityInputs.first(),
       vp.priorityInputs.last(),
     ]) {
