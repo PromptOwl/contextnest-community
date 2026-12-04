@@ -3249,6 +3249,40 @@ export interface ChannelMessage {
   deleted?: boolean;
   deleted_at?: string | null;
   deleted_by?: "author" | "moderator" | null;
+  // ── Cold start in channels (PO-1549) ──
+  /** Written by the nest agent: shown under its current name, marked as an agent. */
+  nest_agent?: true;
+  /** The channel's first message, as this reader may see it. */
+  opener?: ChannelOpener;
+}
+
+/** One document the first message names (only ones every member can read). */
+export interface ChannelOpenerDoc {
+  id: string;
+  title: string;
+  status: "approved" | "in_review";
+  owner: string | null;
+}
+
+/** A channel's first message from the nest agent (PO-1549). */
+export interface ChannelOpener {
+  state: "found" | "empty" | "error";
+  channel: string;
+  nest: string;
+  docs: ChannelOpenerDoc[];
+  /** Tapped into the composer, never sent for the person. */
+  questions: Array<{ text: string; doc_id: string | null }>;
+  /** The watch is active now: only then does it say it will suggest. */
+  listening: boolean;
+  agent_name: string;
+}
+
+/** "Try again" on a first message that could not look (PO-1549, EX-9). */
+export async function retryChannelOpener(nestId: string, channel: string, messageId: string) {
+  return request<{ opener: unknown }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/opener`, {
+    method: "POST",
+    body: "{}",
+  });
 }
 
 /** A message from the "what is new" read: which thread it belongs to. */
