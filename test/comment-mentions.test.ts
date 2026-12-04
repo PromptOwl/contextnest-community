@@ -393,8 +393,6 @@ describe("comment mentions with the directory toggle on", () => {
     expect(data.collaborators.find((c: { email: string }) => c.email === outsider.email)).toBeUndefined();
   });
 
-  // The sequential case; the concurrent one (two mentions racing before either
-  // insert lands) is what the NOT EXISTS in inviteMentioned is for.
   // PO-1597: neither a local part nor a display name lets a mention add someone.
   it("an outsider named by local part or display name is not added", async () => {
     await registerUser(app, "zed@acme.com", "Zed Zero");

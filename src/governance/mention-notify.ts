@@ -94,7 +94,7 @@ async function resolveRecipients(params: {
     // PO-1597: a mention never changes who can read the nest. Someone off
     // the nest (a directory match, a removed member, a server admin never
     // added) is still a candidate here, and canOpenNode below drops them.
-    // Sharing is the collaborators screen or context_share, nothing else.
+    // Sharing is the collaborators screen or context_share_nest, nothing else.
     candidates.set(key, { email: person.email, userId: person.userId });
     // Capped here rather than after the loop: everything past this point —
     // one access check, one row, one email per candidate — is work this write

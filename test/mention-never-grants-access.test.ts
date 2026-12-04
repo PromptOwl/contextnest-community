@@ -5,7 +5,7 @@
  * write+ author who @mentioned someone off the nest added that person as a
  * `read` collaborator, with no sharing step. A removed member came back the
  * same way, and so did a server admin who was never added. Sharing is the one
- * way in: the collaborators screen or MCP `context_share`.
+ * way in: the collaborators screen or MCP `context_share_nest`.
  *
  * Example ids are the ones on the ticket (EX-1 … EX-6).
  */
@@ -121,5 +121,17 @@ describe("PO-1597: an @mention never grants nest access", () => {
     const r = await post(priya, `/nests/${nestId}/collaborators`, { email: sal.email, permission: "read" });
     expect(r.status, JSON.stringify(r.data)).toBe(201);
     expect((await get(sal, `/nests/${nestId}`)).status).toBe(200);
+  });
+
+  // Review fix: the mentions in EX-1 and EX-2 reached nobody when they were
+  // written, so they must not turn up later. Before, they were indexed for Sal
+  // and appeared in his My Work and chat badge as soon as EX-6 shared the nest.
+  it("EX-6: a mention written while they were off the nest does not appear once they are shared in", async () => {
+    const work = await get(sal, "/me/work");
+    expect(work.status, JSON.stringify(work.data)).toBe(200);
+    const mine = ((work.data.mentions ?? []) as Array<{ nest_id: string }>).filter((m) => m.nest_id === nestId);
+    expect(mine, JSON.stringify(mine)).toHaveLength(0);
+    const unread = await get(sal, "/me/chat/unread");
+    expect(unread.data.mentions ?? 0).toBe(0);
   });
 });
