@@ -193,6 +193,17 @@ describe("PO-1556: a one-on-one keeps a nest only when both say yes", () => {
     expect(share.data.error).toMatch(/one-on-one/);
   });
 
+  it("EX-5 (review R1): the parent owner cannot share the conversation with themselves over MCP and so read the shared nest", async () => {
+    const g = await tool(priya, fern, "context_grant", { target_type: "document", target: dm, email: priya.email, role: "read" });
+    expect(g.text).not.toMatch(/^Shared /);
+    // Any change to Fernhill's people runs the container nests' sync.
+    const ref = await get(priya, `/nests/${fern}/collaborators`);
+    const vicRow = (ref.data.collaborators as Array<{ id: string; email: string }>).find((c) => c.email === vic.email)!;
+    expect((await jsonRequest(app, "PATCH", `/nests/${fern}/collaborators/${vicRow.id}`, { permission: "read" }, priya.apiKey)).status).toBeLessThan(300);
+    expect(await canRead(priya, shared)).toBe(false);
+    expect((await get(priya, `/nests/${fern}/conversations/${cid(dm)}/nest`)).status).toBe(404);
+  });
+
   it("EX-9: one deletes a saved note → the other is told", async () => {
     const del = await jsonRequest(app, "DELETE", `/nests/${shared}/nodes/nodes/one-on-one-notes`, undefined, dana.apiKey);
     expect(del.status, JSON.stringify(del.data)).toBeLessThan(300);
