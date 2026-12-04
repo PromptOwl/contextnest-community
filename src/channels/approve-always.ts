@@ -36,7 +36,7 @@
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { engineCache } from "../nodes/engine.js";
-import { archiveNode } from "../nodes/service.js";
+import { archiveNode, canArchiveNode } from "../nodes/service.js";
 import { approve } from "../governance/review-service.js";
 import { canUserApprove } from "../governance/stewardship-service.js";
 import { getCurrentVersion } from "../governance/version-service.js";
@@ -285,6 +285,15 @@ export async function setApproveAlways(caller: Caller & Signed, rawName: unknown
        ON CONFLICT (user_id, nest_id, kind, ref, subject) DO NOTHING`,
       [caller.userId, caller.nestId, node.id, NEST_AGENT_NODE, new Date().toISOString()],
     );
+    // One person per channel, also when two turn it on at the same moment
+    // (PO-1552 review): insert, then look. If anyone else holds a row here,
+    // ours goes and this one is told 409. Both may lose; two never win, on
+    // SQLite and Postgres alike (no unique index on the channel needed).
+    const others = (await consentRows(caller.nestId, node.id)).filter((r) => r.agent_node === NEST_AGENT_NODE && r.user_id !== caller.userId);
+    if (others.length) {
+      await endConsent(caller.nestId, { user_id: caller.userId, channel_id: node.id, agent_node: NEST_AGENT_NODE } as Consent);
+      throw new ConflictError(`${others[0].user_name} has Approve always here. One person per channel.`);
+    }
   }
   return { approve_always: await viewFor(caller, node.id, view.name, false) };
 }
@@ -422,8 +431,10 @@ export async function mayUndo(caller: Caller, mark: SuggestionMark): Promise<boo
   if (!mark.auto || mark.undone) return false;
   if (Date.now() - Date.parse(mark.auto.at) > UNDO_HOURS * 3600_000) return false;
   if (await agentPrincipalOf(caller.userId)) return false;
-  if (mark.auto.by === caller.userEmail.toLowerCase()) return true;
-  return isOwnerOrAdmin(caller.nestId, caller.userId);
+  if (await isOwnerOrAdmin(caller.nestId, caller.userId)) return true;
+  // The holder, only while they may still archive it (a steward's call, as for
+  // any archive): a holder who lost their rights after the save cannot (PO-1552 review).
+  return mark.auto.by === caller.userEmail.toLowerCase() && (await canArchiveNode(caller.nestId, mark.node_id, caller.userEmail).catch(() => false));
 }
 
 /**
@@ -438,7 +449,7 @@ export async function undoSaved(caller: Caller, loc: CardLocation, confirm: unkn
   if (mark.undone) throw new ConflictError("This save was already undone.");
   if (!(await mayUndo(caller, mark))) {
     if (Date.now() - Date.parse(mark.auto.at) > UNDO_HOURS * 3600_000) throw new ConflictError("Undo is offered for one day. Archive the document from the document instead.");
-    throw new ForbiddenError("Only the person whose Approve always saved it, or the nest's owner or an admin, can undo it.");
+    throw new ForbiddenError("Only the person whose Approve always saved it (while they may still approve here), or the nest's owner or an admin, can undo it.");
   }
   const current = await getCurrentVersion(caller.nestId, mark.node_id).catch(() => null);
   const savedAt = mark.auto.version ?? mark.version;

@@ -1005,8 +1005,11 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
       });
       // Story 4 (PO-1552): someone's Approve always here may save it now, as them.
       // The server decides that from the stored consent, never the model.
+      // Every author in the batch counts, not the sources the model cites:
+      // the model picks source_message_ids, so a viewer's message could ask it
+      // to cite an editor's instead (PO-1552 review).
       if (messageId) {
-        const saved = await maybeApproveAlways({ nestId: ctx.nestId, agentNode: ctx.agent.node_id, channelId, messageId, kind: it.kind, nodeId: outcome.nodeId, sourceAuthors: [...new Set((sources.length ? sources : [...ids.values()]).map((m) => m.author))], baseUrl: ctx.baseUrl }).catch(() => "asked" as const);
+        const saved = await maybeApproveAlways({ nestId: ctx.nestId, agentNode: ctx.agent.node_id, channelId, messageId, kind: it.kind, nodeId: outcome.nodeId, sourceAuthors: [...new Set([...ids.values()].map((m) => m.author))], baseUrl: ctx.baseUrl }).catch(() => "asked" as const);
         if (saved === "saved") result.auto_saved = (result.auto_saved ?? 0) + 1;
       }
     }
