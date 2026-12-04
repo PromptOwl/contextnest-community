@@ -3421,7 +3421,7 @@ export async function listChannels(nestId: string, opts: { archived?: boolean } 
   return request<ChannelList>(`/nests/${nestId}/channels${opts.archived ? "?archived=1" : ""}`);
 }
 
-export async function createChannel(nestId: string, input: { name: string; purpose?: string }) {
+export async function createChannel(nestId: string, input: { name: string; purpose?: string; private?: boolean }) {
   return request<{ channel: ChannelSummary }>(`/nests/${nestId}/channels`, {
     method: "POST",
     body: JSON.stringify(input),
