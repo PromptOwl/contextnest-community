@@ -3,7 +3,7 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl.js";
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
-import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite } from "../surfaces/schema-ddl-s3.js";
+import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -2901,6 +2901,16 @@ export function runMigrations(db: Database.Database): void {
   }
 
   // 106: how many automatic judge runs may work at once across all servers (PO-1600).
+  // 107: templates carry tables, views and artifacts (PO-1618), so
+  //   surface_seed_items.kind takes three more values. Same rebuild as 103.
+  if (!hasMigration("107_seed_item_carried_kinds")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_seed_items'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes(`'${SEED_ITEM_NEWEST_KIND}'`)) db.exec(seedItemKindsRebuildSqlite("(datetime('now'))"));
+    })();
+    recordMigration("107_seed_item_carried_kinds");
+  }
+
   if (!hasMigration("106_surface_max_auto_judges")) {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");

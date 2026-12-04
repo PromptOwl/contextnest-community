@@ -135,6 +135,18 @@ function RecipeDetail({ recipe, compact }: { recipe: Recipe; compact?: boolean }
             <dd className="min-w-0">{g.documents.join(", ")}</dd>
           </>
         )}
+        {(g.tables?.length ?? 0) > 0 && (
+          <>
+            <dt className="font-medium text-foreground">Tables</dt>
+            <dd className="min-w-0">{g.tables!.join(", ")}</dd>
+          </>
+        )}
+        {(g.views?.length ?? 0) > 0 && (
+          <>
+            <dt className="font-medium text-foreground">Dashboards and apps</dt>
+            <dd className="min-w-0">{g.views!.map((v) => (v.app ? `${v.title} (app)` : v.title)).join(", ")}</dd>
+          </>
+        )}
         {g.channels.length > 0 && (
           <>
             <dt className="font-medium text-foreground">Channels</dt>
