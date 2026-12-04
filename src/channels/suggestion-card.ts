@@ -168,6 +168,17 @@ async function bodyAt(nestId: string, nodeId: string): Promise<{ title: string; 
   return { title: String(doc.frontmatter.title ?? nodeId), body: doc.body ?? "", tags: ((doc.frontmatter.tags ?? []) as string[]).map((t) => String(t).replace(/^#/, "")) };
 }
 
+/**
+ * The draft moved on since its card was made: the card shows the draft as
+ * it is now (version, title, preview, tags), so whoever decides it sees what
+ * would be published.
+ */
+export async function refreshCard(nestId: string, loc: CardLocation, patch: Partial<SuggestionMark> = {}): Promise<SuggestionMark> {
+  const doc = await bodyAt(nestId, loc.mark.node_id);
+  const version = await getCurrentVersion(nestId, loc.mark.node_id);
+  return saveMark(loc, { ...patch, version, title: doc.title, preview: previewOf(doc.body), tags: doc.tags });
+}
+
 /** The approved text an edit is made against, read before the edit is filed. */
 export async function approvedBase(nestId: string, nodeId: string): Promise<{ version: number | null; body: string }> {
   const version = await getApprovedVersion(nestId, nodeId).catch(() => null);
@@ -320,6 +331,12 @@ export async function decideCard(
     if (!input.signedIn) throw new ForbiddenError(ONLY_SIGNED_IN);
     if (loc.mark.kind !== "new") throw new ValidationError("Approve always covers new documents only. Approve this edit on its own.");
     const channel = channelNameOf(loc.channelId) ?? "";
+    // A private channel is never watched with Approve always (EX-3): refuse
+    // before approving, not after (PO-1552 review).
+    const { isPrivateContainer } = await import("../chat/containers.js");
+    if (await isPrivateContainer(nestId, loc.channelId)) {
+      throw new ValidationError("Approve always is for public channels only. Approve this one on its own.");
+    }
     const pre = await viewFor({ ...caller, signedIn: true }, loc.channelId, channel, false);
     if (!pre.mine && !pre.can_turn_on) throw new ForbiddenError(pre.refusal ?? "Approve always is not offered to you here.");
     const res = await decideCard(caller, loc, "approve", input);
