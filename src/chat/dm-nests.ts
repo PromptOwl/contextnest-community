@@ -35,6 +35,11 @@ import { chatNestForContainer, syncChatNest, type ChatNestLink } from "./chat-ne
 
 export const DM_NEST_COOLDOWN_DAYS = 30;
 
+/** Tests only: runs between reading the consent row and writing the answer (review R3). */
+export const dmNestTestHooks: { beforeAnswerWrite?: () => Promise<void> } = {};
+
+const ALREADY_ANSWERED = "This was already answered: open the conversation again to see where it stands.";
+
 /** What both people are told before they agree (EX-4, EX-9). */
 export const DM_NEST_RULE =
   "A shared nest keeps what the two of you save from this conversation. Only you two can read it. " +
@@ -145,6 +150,17 @@ export async function askDmNest(caller: Caller, raw: unknown): Promise<DmNestSta
   if (row?.status === "declined" && row.asked_by === me && row.declined_until && new Date(row.declined_until) > now) {
     throw new ConflictError(`${p.other.name} said no. You can ask again after ${row.declined_until.slice(0, 10)}.`);
   }
+  // The shared nest is made in the asker's name at the yes. Someone who
+  // cannot make nests is told now, not the other person at the yes (review R4).
+  if (!(await chatNestForContainer(caller.nestId, p.id))) {
+    const { assertCanCreateNest } = await import("../nests/service.js");
+    try {
+      await assertCanCreateNest(caller.userId);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new ForbiddenError(`A shared nest is a new nest of yours, and you cannot make one: ${why} Nothing was asked.`);
+    }
+  }
   const at = now.toISOString();
   await getDb().run(
     `INSERT INTO container_nest_consents (parent_nest_id, container_id, status, asked_by, asked_at)
@@ -169,16 +185,20 @@ export async function answerDmNest(caller: Caller, raw: unknown, yes: unknown): 
   const p = await pair(caller, raw);
   const me = p.me.email.toLowerCase();
   const row = await consentOf(caller.nestId, p.id);
+  if (row && row.status !== "asked" && row.answered_at) throw new ConflictError(ALREADY_ANSWERED);
   if (!row || row.status !== "asked") throw new ConflictError("Nobody has asked for a shared nest here.");
   if (row.asked_by === me) throw new ForbiddenError("The other person answers. You asked.");
   const at = new Date().toISOString();
   if (!yes) {
     const until = new Date(Date.now() + DM_NEST_COOLDOWN_DAYS * 86_400_000).toISOString();
-    await getDb().run(
+    await dmNestTestHooks.beforeAnswerWrite?.();
+    // Only the answer that finds the ask still open counts (review R3).
+    const res = await getDb().run(
       `UPDATE container_nest_consents SET status = 'declined', answered_by = ?, answered_at = ?, declined_until = ?
-        WHERE parent_nest_id = ? AND container_id = ?`,
-      [me, at, until, caller.nestId, p.id],
+        WHERE parent_nest_id = ? AND container_id = ? AND status = 'asked' AND asked_at = ?`,
+      [me, at, until, caller.nestId, p.id, row.asked_at],
     );
+    if (!res.changes) throw new ConflictError(ALREADY_ANSWERED);
     await insertNotification({
       nestId: caller.nestId,
       userEmail: row.asked_by,
@@ -189,6 +209,7 @@ export async function answerDmNest(caller: Caller, raw: unknown, yes: unknown): 
     return dmNestState(caller, raw);
   }
   let link = await chatNestForContainer(caller.nestId, p.id);
+  let madeHere: string | null = null;
   if (!link) {
     const asker = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [row.asked_by])) as { id: string } | undefined;
     if (!asker) throw new NotFoundError("Conversation not found");
@@ -207,13 +228,24 @@ export async function answerDmNest(caller: Caller, raw: unknown, yes: unknown): 
       await deleteNest(nest.id).catch(() => {});
       throw err;
     }
+    madeHere = nest.id;
     link = await chatNestForContainer(caller.nestId, p.id);
   }
-  await getDb().run(
+  await dmNestTestHooks.beforeAnswerWrite?.();
+  // Only the answer that finds the ask still open counts (review R3). A yes
+  // that loses leaves no nest behind.
+  const res = await getDb().run(
     `UPDATE container_nest_consents SET status = 'on', answered_by = ?, answered_at = ?, agreed_at = ?, stopped_by = NULL, stopped_at = NULL
-      WHERE parent_nest_id = ? AND container_id = ?`,
-    [me, at, at, caller.nestId, p.id],
+      WHERE parent_nest_id = ? AND container_id = ? AND status = 'asked' AND asked_at = ?`,
+    [me, at, at, caller.nestId, p.id, row.asked_at],
   );
+  if (!res.changes) {
+    if (madeHere) {
+      const { deleteNest } = await import("../nests/service.js");
+      await deleteNest(madeHere).catch(() => {});
+    }
+    throw new ConflictError(ALREADY_ANSWERED);
+  }
   if (link) await syncChatNest(link);
   await insertNotification({
     nestId: caller.nestId,
@@ -261,7 +293,13 @@ export async function assertDmThreadSavable(link: ChatNestLink, threadId: string
   // annotation_comments.created_at is the database's UTC clock without a zone
   // ("2026-12-04 14:52:05.123"); agreed_at is ISO. Compare instants, not strings.
   const instant = (t: string) => Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t.replace(" ", "T")}Z`);
-  if (first?.at && instant(first.at) < instant(row.agreed_at)) {
+  const agreed = instant(row.agreed_at);
+  const started = first?.at ? instant(first.at) : null;
+  // A time that does not parse proves nothing: refuse (fail closed).
+  if (Number.isNaN(agreed) || (started !== null && Number.isNaN(started))) {
+    throw new ConflictError("We cannot tell when this thread started, so it is not saved. Only what is said after the yes can be.");
+  }
+  if (started !== null && started < agreed) {
     throw new ConflictError("This thread started before you both agreed, so it is not saved. Only what is said after the yes can be.");
   }
 }
