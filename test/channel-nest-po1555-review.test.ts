@@ -1,0 +1,81 @@
+/**
+ * PO-1555 review fixes: ways into a private channel's own nest that went
+ * around the channel's member list.
+ *
+ * R1. A share grant on the channel node made through anything but the chat
+ *     routes (MCP context_grant, an approved access request) is a member
+ *     grant in all but name: the live half of the channel-nest gate reads
+ *     grants on the node, and the sync turns it into a collaborator row. The
+ *     parent nest's owner, who is not in the channel, must not be able to
+ *     grant themselves in.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
+
+const SUPER = "sully.super@fernhill.test";
+const MCP_HEADERS = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+type User = { apiKey: string; userId: string; email: string };
+
+let env: ReturnType<typeof setupTestEnv>;
+let app: any;
+let priya: User, alex: User, sal: User;
+let fern: string;
+
+const get = (u: User, path: string) => jsonRequest(app, "GET", path, undefined, u.apiKey);
+const post = (u: User, path: string, body: unknown = {}) => jsonRequest(app, "POST", path, body, u.apiKey);
+
+async function tool(u: User, nest: string, name: string, args: Record<string, unknown>) {
+  const res = await app.request(`/nests/${nest}/mcp`, {
+    method: "POST",
+    headers: { ...MCP_HEADERS, Authorization: `Bearer ${u.apiKey}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  const ct = res.headers.get("content-type") || "";
+  let body: any;
+  if (ct.includes("application/json")) body = await res.json();
+  else {
+    const line = (await res.text()).split("\n").find((l: string) => l.startsWith("data: "));
+    body = line ? JSON.parse(line.slice("data: ".length)) : {};
+  }
+  return { status: res.status, text: String(body?.result?.content?.[0]?.text ?? body?.error?.message ?? "") };
+}
+
+beforeAll(async () => {
+  process.env.TEAM_CHAT_ENABLED = "true";
+  env = setupTestEnv();
+  app = await createTestApp("key", { superAdmins: [SUPER] });
+  priya = await registerUser(app, "priya@fernhill.test", "Priya Owner");
+  alex = await registerUser(app, "alex@fernhill.test", "Alex Editor");
+  await resetAuthRateLimit();
+  sal = await registerUser(app, "sal@fernhill.test", "Sal Outsider");
+  await resetAuthRateLimit();
+  fern = (await post(priya, "/nests", { name: "Fernhill" })).data.nest.id;
+  expect((await post(priya, `/nests/${fern}/collaborators`, { email: alex.email, permission: "write" })).status).toBeLessThan(300);
+});
+
+afterAll(() => {
+  delete process.env.TEAM_CHAT_ENABLED;
+  env.cleanup();
+});
+
+describe("PO-1555 review: no way into a channel's nest but the channel", () => {
+  it("R1: the parent owner cannot grant themselves the channel node over MCP and so read the channel's nest", async () => {
+    const r = await post(alex, `/nests/${fern}/channels`, { name: "comp", private: true, own_nest: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    const comp = r.data.channel.nest.id as string;
+    expect((await post(alex, `/nests/${comp}/nodes`, { title: "Salary Bands", content: "# Salary Bands\n\nSecret." })).status).toBe(201);
+    expect((await get(priya, `/nests/${comp}`)).status).toBe(404);
+
+    // Priya owns Fernhill but is not in #comp: she shares the channel node with herself over MCP.
+    const g = await tool(priya, fern, "context_grant", { target_type: "document", target: "nodes/channels/comp", email: priya.email, role: "read" });
+    expect(g.text).not.toMatch(/^Shared /);
+    // Any change to Fernhill's people runs the channel nests' sync.
+    expect((await post(priya, `/nests/${fern}/collaborators`, { email: sal.email, permission: "read" })).status).toBeLessThan(300);
+
+    expect((await get(priya, `/nests/${comp}`)).status).toBe(404);
+    expect((await get(priya, `/nests/${comp}/nodes/nodes/salary-bands`)).status).toBe(404);
+    // Nor did she become a member of the channel itself.
+    const members = await get(alex, `/nests/${fern}/channels/comp/members`);
+    expect(JSON.stringify(members.data)).not.toContain(priya.email);
+  });
+});
