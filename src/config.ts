@@ -993,6 +993,50 @@ export const config = {
     return process.env.TEAM_CHAT_ENABLED === "true" || process.env.EXPERIMENTAL_AGENT_STREAM === "true";
   },
   /**
+   * Cold start in channels, story 1 (PO-1549): a new channel's first message,
+   * from the nest agent, names up to three documents that match its name and
+   * purpose. On unless `CHANNEL_OPENER=false`. No model is called.
+   */
+  get CHANNEL_OPENER(): boolean {
+    return process.env.CHANNEL_OPENER !== "false";
+  },
+  /**
+   * Cold start in channels, story 2 (PO-1550; decision D3, PROPOSED): a new
+   * public channel starts with the nest agent ON, in asks mode (it reads only
+   * what is said after it is on and runs only when someone asks it to
+   * remember: no timer calls a model). Never in a private channel or a
+   * direct message. Off unless the server admin allows it: Settings →
+   * Features → Team chat (`channel_agent_default_on`) or
+   * `CHANNEL_AGENT_DEFAULT_ON=true`. Needs metacognition on.
+   */
+  get CHANNEL_AGENT_DEFAULT_ON(): boolean {
+    return process.env.CHANNEL_AGENT_DEFAULT_ON === "true";
+  },
+  /**
+   * Cold start in channels, story 5 (PO-1553): a cheap check every few
+   * messages in a channel the agent watches decides whether the full run
+   * should look now. Off unless `CHANNEL_TURN_CHECK=true`; its accuracy is to
+   * be measured before it is on by default. Messages are the only trigger: no
+   * timer calls the check.
+   */
+  get CHANNEL_TURN_CHECK(): boolean {
+    return process.env.CHANNEL_TURN_CHECK === "true";
+  },
+  /** Messages between checks in one channel (2 to 10; default 3). */
+  get CHANNEL_TURN_CHECK_EVERY(): number {
+    const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_EVERY));
+    return Number.isFinite(n) && n >= 2 && n <= 10 ? n : 3;
+  },
+  /** Checks per nest per UTC day (1 to 10000; default 200). Past it: no checks until midnight UTC; asks still work. */
+  get CHANNEL_TURN_CHECK_PER_DAY(): number {
+    const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_PER_DAY));
+    return Number.isFinite(n) && n >= 1 && n <= 10_000 ? n : 200;
+  },
+  /** The small model the check uses (the gateway resolves the name). */
+  get CHANNEL_TURN_CHECK_MODEL(): string {
+    return process.env.CHANNEL_TURN_CHECK_MODEL || "claude-haiku-4-5";
+  },
+  /**
    * Development only: let a metacognition agent's feeds and MCP servers be
    * plain-http or private addresses (a local MCP server, a feed on the LAN).
    * Off, which is the only safe production setting: the server fetches these
