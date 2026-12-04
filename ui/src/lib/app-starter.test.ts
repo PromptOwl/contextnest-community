@@ -164,7 +164,7 @@ function runStarter(nestData: unknown, token: string | null) {
   const submit = (title: string, notes = "") => {
     ids.title.value = title;
     ids.notes.value = notes;
-    ids.add.listeners.submit({ preventDefault: () => undefined });
+    ids.save.listeners.click({});
   };
   const reply = (m: any) => winListeners.message({ source: parent, data: { type: "nest-write-result", ...m } });
   return { ids, posted, submit, reply, rows: () => ids.rows.children.map((c) => c.textContent) };
@@ -173,8 +173,9 @@ function runStarter(nestData: unknown, token: string | null) {
 const DATA = { d: { ok: true, kind: "data", columns: ["id", "title", "notes"], rows: [{ id: "r1", title: "Acme", notes: "" }] } };
 
 describe("the starter app (EX-2, EX-4)", () => {
-  it("loads nothing from the network and reads nest-data and the write token", () => {
+  it("loads nothing from the network, has no <form> (the frame has no allow-forms), and reads nest-data and the write token", () => {
     const html = starterAppHtml("Leads <b>");
+    expect(html).not.toMatch(/<form/i);
     expect(html).not.toMatch(/\s(src|href)=/i);
     expect(html).toContain('getElementById("nest-data")');
     expect(html).toContain("nest-write-token");

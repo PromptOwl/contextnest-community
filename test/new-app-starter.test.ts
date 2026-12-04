@@ -122,18 +122,14 @@ describe("New → App on a nest with review on (Oakfield)", () => {
       expect(n.data.node.status, id).not.toBe("published");
     }
     const res = await page(oakfield, made.viewId, dana);
-    // A draft view still renders for its writer, without the bridge.
-    if (res.status === 200) {
-      const body = await res.text();
-      expect(body).not.toContain('id="cn-write-config"');
-      const src = frameSrc(body);
-      if (src) {
-        const html = await (await frame(src, dana)).text();
-        expect(jsonIn(html, "nest-write-token")).toBeNull();
-        expect(jsonIn(html, "nest-data")?.d?.error ?? "withheld").toMatch(/withheld|not_published|not_found/);
-      }
-    } else {
-      expect([404]).toContain(res.status);
-    }
+    // A draft view is still served to its writer, without the bridge.
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain('id="cn-write-config"');
+    const src = frameSrc(body);
+    expect(src).toBeTruthy();
+    const html = await (await frame(src!, dana)).text();
+    expect(jsonIn(html, "nest-write-token")).toBeNull();
+    expect(jsonIn(html, "nest-data")).toEqual({ d: { ok: false, kind: "data", error: "withheld" } });
   });
 });
