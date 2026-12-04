@@ -49,7 +49,7 @@ import { isContainerMember, isPrivateContainer, addPersonMember } from "../chat/
 import { channelNameOf } from "./channel-node.js";
 import { displayNames } from "./message-meta.js";
 import { getNestAgent, NEST_AGENT_FOLDER, NEST_AGENT_NODE } from "./nest-agent.js";
-import { lineDiff, locateCard, rememberDismissal, saveMark, suggestionKey, type CardLocation, type SuggestionMark } from "./suggestion-card.js";
+import { lineDiff, locateCard, refreshCard, rememberDismissal, saveMark, suggestionKey, type CardLocation, type SuggestionMark } from "./suggestion-card.js";
 
 const KIND = "approve_always";
 /** It ends by itself after this many days (PROPOSED in the ticket). */
@@ -404,6 +404,16 @@ export async function maybeApproveAlways(opts: {
     // EX-15: read again just before the save. Off wins.
     const still = await consentFor(nestId, channelId);
     if (!still || still.user_id !== c.user_id) return await ask("Approve always was turned off. A person decides this one.");
+    // Publish exactly the version the card showed (PO-1552 review). If the
+    // draft moved on, nothing is saved: the card is refreshed to the draft as
+    // it is now, and a person decides.
+    const now = await getCurrentVersion(nestId, opts.nodeId);
+    if (now !== loc.mark.version) {
+      await refreshCard(nestId, loc, {
+        auto_note: "The draft changed after this card was made, so Approve always did not save it. The card shows it as it is now: a person decides.",
+      }).catch(() => ask("The draft changed after this card was made, so Approve always did not save it. A person decides this one."));
+      return "asked";
+    }
     await approve({ nestId, nodeId: opts.nodeId, approvedBy: c.user_email, note: `Approved by Approve always for ${c.user_name} in #${c.channel}`, baseUrl: opts.baseUrl ?? config.PUBLIC_BASE_URL });
     const at = new Date().toISOString();
     // The version it saved: Undo compares against it (EX-10).

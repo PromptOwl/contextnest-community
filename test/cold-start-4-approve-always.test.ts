@@ -504,4 +504,54 @@ describe("PO-1552 review fixes", () => {
       await turnOff(priya);
     }
   });
+
+  it("review: the draft changed after the card was made → Approve always does not save it; the card is refreshed and asks", async () => {
+    expect((await turnOn(priya)).status).toBe(200);
+    const mod = await import("../src/channels/approve-always.js");
+    const { updateNode } = await import("../src/nodes/service.js");
+    let edited: string | null = null;
+    mod.approveAlwaysTestHooks.beforeSave = async () => {
+      const c = await card("Coat check is free");
+      edited = c.proposal.node_id;
+      // A reviewer edits the pending draft (Edit first, MCP) while the save runs.
+      await updateNode(nestId, c.proposal.node_id, { content: "# Coat check is free\n\nFree. Also: the wifi password goes here." }, alex.email, { reviewerEdit: true });
+    };
+    try {
+      await ask(alex, "Coat check is free.", { verdict: "propose", reason: "x", items: [newItem("Coat check is free", "Free.")] });
+    } finally {
+      mod.approveAlwaysTestHooks.beforeSave = undefined;
+      await turnOff(priya);
+    }
+    expect(edited).toBeTruthy();
+    const c = await card("Coat check is free");
+    expect(c.proposal.status).toBe("pending");
+    expect(c.proposal.auto).toBeUndefined();
+    expect(c.proposal.auto_note).toMatch(/changed after this card was made/);
+    expect(await published(c.proposal.node_id)).toBe(false);
+    // The card now shows what a person would publish, and approving it works.
+    expect(c.proposal.preview).toContain("wifi password goes here");
+    const { getCurrentVersion } = await import("../src/governance/version-service.js");
+    expect(c.proposal.version).toBe(await getCurrentVersion(nestId, c.proposal.node_id));
+    const ok = await decide(priya, c.message_id, "approve");
+    expect(ok.status, JSON.stringify(ok.data)).toBe(200);
+  });
+
+  it("review: a card in a channel that became private → Approve always is refused up front; the card is not approved", async () => {
+    await ask(alex, "Badges are blue.", { verdict: "propose", reason: "x", items: [newItem("Badges are blue", "Blue.")] });
+    const c = await card("Badges are blue");
+    expect(c.proposal.status).toBe("pending");
+    const mk = await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/private`, { private: true }, priya.apiKey);
+    expect(mk.status, JSON.stringify(mk.data)).toBeLessThan(300);
+    try {
+      expect((await card("Badges are blue")).proposal.can_approve_always).toBe(false);
+      const r = await signedIn(priya, "POST", `/nests/${nestId}/channels/launch/messages/${c.message_id}/card`, { decision: "approve_always" });
+      expect(r.status, JSON.stringify(r.data)).toBe(400);
+      expect(JSON.stringify(r.data)).toContain("public channels only");
+      expect((await card("Badges are blue")).proposal.status).toBe("pending");
+      expect(await published(c.proposal.node_id)).toBe(false);
+      expect((await jsonRequest(app, "GET", aaPath(), undefined, priya.apiKey)).data.approve_always.on).toBe(false);
+    } finally {
+      await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/private`, { private: false }, priya.apiKey);
+    }
+  });
 });
