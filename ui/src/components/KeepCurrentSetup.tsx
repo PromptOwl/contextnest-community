@@ -1,0 +1,427 @@
+/**
+ * One screen to set up an agent that keeps a nest current (PO-1558).
+ *
+ * New: name, what to keep current (plain words), what it reads, whether it
+ * may suggest edits, how often, and how much per run. Saving makes the agent
+ * document and submits it for review, saves the metacognition settings and
+ * adds the schedule (lib/keep-current.ts). Existing: the same screen says
+ * where it stands (approval, next run, last skip, cost), and lets the owner
+ * change the instructions, how often it runs, pause it, or run it now.
+ * Every other setting stays in the full form ("More settings").
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Loader2, Play, Save, Settings2 } from "lucide-react";
+import {
+  createNode,
+  createSchedule,
+  deleteSchedule,
+  getMetacognitionStats,
+  getNode,
+  getNodeApprovers,
+  listNestFolderPaths,
+  listRuns,
+  listSchedules,
+  runMetacognitionAgent,
+  saveMetacognitionAgent,
+  submitForReview,
+  updateNode,
+  updateSchedule,
+  type AgentStats,
+  type MetacognitionTrace,
+  type Schedule,
+} from "../lib/api";
+import {
+  CADENCE_LABEL,
+  CADENCE_MINUTES,
+  cadenceOf,
+  changeInstructions,
+  setUpKeepCurrent,
+  statusLines,
+  type Cadence,
+  type InstructionsState,
+  type KeepCurrentInput,
+  type KeepCurrentOps,
+} from "../lib/keep-current";
+import { EFFORT_LABEL, PRESETS, effortText, type Effort } from "../lib/metacognition-form";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Switch } from "./ui/switch";
+import { Textarea } from "./ui/textarea";
+
+const CADENCES: Cadence[] = ["off", "hourly", "daily", "weekly"];
+const EFFORTS: Effort[] = ["light", "standard", "thorough"];
+
+/** The REST calls behind the screen, as lib/keep-current wants them. */
+export function keepCurrentOps(nestId: string): KeepCurrentOps {
+  return {
+    createAgentDoc: async (title, content) => {
+      const r = (await createNode(nestId, { title, content, type: "agent", folder: "agents" })) as any;
+      const node = r?.node ?? r;
+      return { id: node.id, status: node.status };
+    },
+    updateAgentDoc: async (id, content) => {
+      const r = (await updateNode(nestId, id, { content, changeNote: "New instructions" })) as any;
+      return { status: (r?.node ?? r)?.status ?? "draft" };
+    },
+    submitForReview: async (id) => {
+      await submitForReview(nestId, id, "Instructions for an agent that keeps this nest current");
+    },
+    saveConfig: async (id, config) => {
+      await saveMetacognitionAgent(nestId, id, config);
+    },
+    createSchedule: async (id, minutes) => {
+      await createSchedule(nestId, { agent_node: id, every_minutes: minutes });
+    },
+  };
+}
+
+function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <fieldset className="space-y-1.5">
+      <legend className="text-sm font-medium">{title}</legend>
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {children}
+    </fieldset>
+  );
+}
+
+function Radio({ name, checked, onChange, testId, children }: { name: string; checked: boolean; onChange: () => void; testId: string; children: React.ReactNode }) {
+  return (
+    <label className="flex items-start gap-2 text-sm cursor-pointer">
+      <input type="radio" name={name} checked={checked} onChange={onChange} className="mt-1 accent-primary" data-testid={testId} />
+      <span>{children}</span>
+    </label>
+  );
+}
+
+function CadencePicker({ value, onChange, name }: { value: Cadence | "custom"; onChange: (c: Cadence) => void; name: string }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+      {CADENCES.map((c) => (
+        <Radio key={c} name={name} checked={value === c} onChange={() => onChange(c)} testId={`keep-current-cadence-${c}`}>
+          {CADENCE_LABEL[c]}
+        </Radio>
+      ))}
+      {value === "custom" && <span className="text-xs text-muted-foreground">A custom interval is set. Pick one to replace it.</span>}
+    </div>
+  );
+}
+
+/** Where the agent stands, in sentences, plus what it cost. Pure: tested on its own. */
+export function KeepCurrentStatus({ lines, stats }: { lines: string[]; stats: Pick<AgentStats, "window_days" | "est_cost_usd" | "tokens"> & { runs: { total: number } } | null }) {
+  return (
+    <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm space-y-1" data-testid="keep-current-status">
+      {lines.map((l) => (
+        <p key={l}>{l}</p>
+      ))}
+      {stats && (
+        <p className="text-muted-foreground" data-testid="keep-current-cost">
+          Last {stats.window_days} days: {stats.runs.total} run{stats.runs.total === 1 ? "" : "s"}, about ${stats.est_cost_usd.toFixed(2)}.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The new-agent form. Exported for its render test. */
+export function KeepCurrentFields({
+  input,
+  onChange,
+  folders,
+}: {
+  input: KeepCurrentInput;
+  onChange: (next: KeepCurrentInput) => void;
+  folders: string[];
+}) {
+  const set = (patch: Partial<KeepCurrentInput>) => onChange({ ...input, ...patch });
+  return (
+    <div className="space-y-5">
+      <div className="space-y-1.5">
+        <Label htmlFor="keep-current-name">Name</Label>
+        <Input id="keep-current-name" value={input.name} onChange={(e) => set({ name: e.target.value })} placeholder="Competitor watch" maxLength={60} data-testid="keep-current-name" />
+      </div>
+      <Section title="What should it keep current?" hint="Plain words. This becomes the agent's instructions, and it goes to review like any document.">
+        <Textarea
+          value={input.instructions}
+          onChange={(e) => set({ instructions: e.target.value })}
+          placeholder="Check our competitors' pricing pages and suggest edits to our comparison pages."
+          rows={4}
+          data-testid="keep-current-instructions"
+        />
+      </Section>
+      <Section title="What should it read?">
+        <Radio name="kc-read" checked={input.readAll} onChange={() => set({ readAll: true })} testId="keep-current-read-all">
+          The whole nest
+        </Radio>
+        <Radio name="kc-read" checked={!input.readAll} onChange={() => set({ readAll: false })} testId="keep-current-read-folders">
+          Only these folders
+        </Radio>
+        {!input.readAll &&
+          (folders.length ? (
+            <div className="ml-6 max-h-40 overflow-y-auto rounded-md border px-2 py-1.5 space-y-0.5">
+              {folders.map((f) => (
+                <label key={f} className="flex items-center gap-2 text-sm cursor-pointer" style={{ paddingLeft: `${(f.split("/").length - 1) * 1}rem` }}>
+                  <input
+                    type="checkbox"
+                    className="accent-primary"
+                    checked={input.read.includes(f)}
+                    onChange={(e) => set({ read: e.target.checked ? [...input.read, f] : input.read.filter((x) => x !== f) })}
+                    data-testid={`keep-current-folder-${f}`}
+                  />
+                  {f.split("/").pop()}
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p className="ml-6 text-xs text-muted-foreground">This nest has no folders yet.</p>
+          ))}
+      </Section>
+      <Section title="What may it do?" hint="It never publishes. Everything it suggests goes to a reviewer.">
+        <Radio name="kc-propose" checked={input.suggestEdits} onChange={() => set({ suggestEdits: true })} testId="keep-current-suggest">
+          Suggest edits to what it reads
+        </Radio>
+        <Radio name="kc-propose" checked={!input.suggestEdits} onChange={() => set({ suggestEdits: false })} testId="keep-current-comment-only">
+          Only leave comments
+        </Radio>
+      </Section>
+      <Section title="How often?" hint="The first run starts when the instructions are approved and the schedule is due; then it repeats.">
+        <CadencePicker name="kc-cadence" value={input.cadence} onChange={(cadence) => set({ cadence })} />
+      </Section>
+      <Section title="How much per run?">
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {EFFORTS.map((e) => (
+            <Radio key={e} name="kc-effort" checked={input.effort === e} onChange={() => set({ effort: e })} testId={`keep-current-effort-${e}`}>
+              {EFFORT_LABEL[e]}
+            </Radio>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">At most {effortText(PRESETS[input.effort])}.</p>
+      </Section>
+    </div>
+  );
+}
+
+export const EMPTY_INPUT: KeepCurrentInput = {
+  name: "",
+  instructions: "",
+  readAll: true,
+  read: [],
+  suggestEdits: true,
+  cadence: "weekly",
+  effort: "standard",
+};
+
+export function KeepCurrentSetup({
+  nestId,
+  agentId,
+  onSaved,
+  onClose,
+  onMoreSettings,
+}: {
+  nestId: string;
+  /** An existing agent: show where it stands. Leave out for a new one. */
+  agentId?: string | null;
+  onSaved: (nodeId: string) => void;
+  onClose: () => void;
+  /** Open the full settings form for this agent. */
+  onMoreSettings: (nodeId: string) => void;
+}) {
+  const [id, setId] = useState<string | null>(agentId ?? null);
+  const [input, setInput] = useState<KeepCurrentInput>(EMPTY_INPUT);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Existing agent state.
+  const [name, setName] = useState("");
+  const [text, setText] = useState("");
+  const [savedText, setSavedText] = useState("");
+  const [instructions, setInstructions] = useState<InstructionsState>("approved");
+  const [hasApproved, setHasApproved] = useState(true);
+  const [reviewers, setReviewers] = useState<string[]>([]);
+  const [schedule, setSchedule] = useState<Schedule | null>(null);
+  const [lastRun, setLastRun] = useState<{ status: string; skipped?: string | null } | null>(null);
+  const [stats, setStats] = useState<AgentStats | null>(null);
+  const [loading, setLoading] = useState(!!agentId);
+
+  useEffect(() => {
+    listNestFolderPaths(nestId).then(setFolders).catch(() => setFolders([]));
+  }, [nestId]);
+
+  const load = useCallback(
+    async (nodeId: string) => {
+      const [node, approved, approvers, schedules, runs, st] = await Promise.all([
+        getNode(nestId, nodeId).then((r) => r.node),
+        getNode(nestId, nodeId, true).then(() => true).catch(() => false),
+        getNodeApprovers(nestId, nodeId).then((r) => r.approvers.map((a) => a.name || a.email)).catch(() => [] as string[]),
+        listSchedules(nestId).catch(() => [] as Schedule[]),
+        listRuns(nestId, nodeId, 1).catch(() => []),
+        getMetacognitionStats(nestId, nodeId, 30, 1).catch(() => null),
+      ]);
+      setName(node?.title ?? nodeId);
+      setText(String(node?.content ?? ""));
+      setSavedText(String(node?.content ?? ""));
+      const live = node?.status === "approved" || node?.status === "published";
+      setInstructions(live ? "approved" : "in_review");
+      setHasApproved(approved);
+      setReviewers(approvers);
+      setSchedule(schedules.find((s) => s.agent_node === nodeId) ?? null);
+      const r = runs[0];
+      setLastRun(r ? { status: r.status, skipped: (r.trace as MetacognitionTrace | null)?.skipped ?? null } : null);
+      setStats(st);
+    },
+    [nestId],
+  );
+
+  useEffect(() => {
+    if (!id) return;
+    setLoading(true);
+    load(id)
+      .catch((e) => setError(e instanceof Error ? e.message : "Could not load the agent"))
+      .finally(() => setLoading(false));
+  }, [id, load]);
+
+  const act = async (what: string, fn: () => Promise<void>) => {
+    setBusy(what);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const lines = useMemo(
+    () => statusLines({ instructions, hasApproved, reviewers, schedule, lastRun }),
+    [instructions, hasApproved, reviewers, schedule, lastRun],
+  );
+
+  if (!id) {
+    return (
+      <div className="rounded-lg border p-4 space-y-5" data-testid="keep-current-setup">
+        <div>
+          <h3 className="text-base font-semibold">Set up an agent that keeps this nest current</h3>
+          <p className="text-sm text-muted-foreground">Say what to keep current, what it reads and how often. It suggests changes; a reviewer decides.</p>
+        </div>
+        <KeepCurrentFields input={input} onChange={setInput} folders={folders} />
+        {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose} disabled={!!busy}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() =>
+              act("save", async () => {
+                const r = await setUpKeepCurrent(keepCurrentOps(nestId), input);
+                setId(r.nodeId);
+                onSaved(r.nodeId);
+              })
+            }
+            disabled={!!busy || !input.name.trim() || !input.instructions.trim() || (!input.readAll && input.read.length === 0)}
+            data-testid="keep-current-save"
+          >
+            {busy === "save" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Save className="mr-1.5 h-4 w-4" />}
+            Save
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const cadence = schedule ? cadenceOf(schedule.every_minutes) : "off";
+  const setCadence = (next: Cadence) =>
+    act("cadence", async () => {
+      if (next === "off") {
+        if (schedule) await deleteSchedule(nestId, schedule.id);
+      } else if (schedule) {
+        await updateSchedule(nestId, schedule.id, { every_minutes: CADENCE_MINUTES[next] });
+      } else {
+        await createSchedule(nestId, { agent_node: id, every_minutes: CADENCE_MINUTES[next] });
+      }
+      await load(id);
+    });
+
+  return (
+    <div className="rounded-lg border p-4 space-y-5" data-testid="keep-current-setup">
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-base font-semibold [overflow-wrap:anywhere]">{name || "Agent"}</h3>
+          <p className="text-sm text-muted-foreground">Keeps this nest current. It suggests changes; a reviewer decides.</p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => onMoreSettings(id)} data-testid="keep-current-more">
+          <Settings2 className="mr-1.5 h-3.5 w-3.5" /> More settings
+        </Button>
+      </div>
+      {loading ? (
+        <div className="py-6 text-center text-muted-foreground">
+          <Loader2 className="inline h-4 w-4 animate-spin" />
+        </div>
+      ) : (
+        <>
+          <KeepCurrentStatus lines={lines} stats={stats} />
+          <Section title="What should it keep current?" hint="A change goes to review. The approved instructions run until it is approved.">
+            <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} data-testid="keep-current-instructions" />
+            <div className="flex justify-end">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!!busy || text.trim() === savedText.trim() || !text.trim()}
+                onClick={() =>
+                  act("text", async () => {
+                    setInstructions(await changeInstructions(keepCurrentOps(nestId), id, text));
+                    await load(id);
+                  })
+                }
+                data-testid="keep-current-save-instructions"
+              >
+                {busy === "text" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                Save new instructions
+              </Button>
+            </div>
+          </Section>
+          <Section title="How often?">
+            <CadencePicker name={`kc-cadence-${id}`} value={cadence} onChange={setCadence} />
+            {schedule && (
+              <label className="flex items-center gap-2 pt-1 text-sm">
+                <Switch
+                  checked={!schedule.enabled}
+                  onCheckedChange={(paused) =>
+                    act("pause", async () => {
+                      await updateSchedule(nestId, schedule.id, { enabled: !paused });
+                      await load(id);
+                    })
+                  }
+                  data-testid="keep-current-pause"
+                />
+                Paused
+              </label>
+            )}
+          </Section>
+          {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <p className="mr-auto text-xs text-muted-foreground">Run now uses the approved instructions. What it suggests goes to review.</p>
+            <Button variant="outline" onClick={onClose} disabled={!!busy}>
+              Done
+            </Button>
+            <Button
+              onClick={() =>
+                act("run", async () => {
+                  await runMetacognitionAgent(nestId, id);
+                  await load(id);
+                })
+              }
+              disabled={!!busy || !hasApproved}
+              title={hasApproved ? undefined : "The instructions have no approved version yet"}
+              data-testid="keep-current-run"
+            >
+              {busy === "run" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Play className="mr-1.5 h-4 w-4" />}
+              Run now
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

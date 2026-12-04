@@ -1,0 +1,133 @@
+/**
+ * "Keep this nest current" (PO-1558): one screen that sets up a
+ * metacognition agent from plain answers — what to keep current, what to
+ * read, how often. It reuses three backends in order: an agent document
+ * (its approved text is the instructions, submitted for review as the
+ * nest's rules require), the metacognition settings, and a schedule.
+ * The logic lives here, apart from the component, so it can be tested.
+ */
+import type { MetacognitionAgentConfig } from "./api";
+import { PRESETS, type Effort } from "./metacognition-form";
+import { EMPTY_NOTIFY, toNotifyConfig } from "../components/MetacognitionNotifySection";
+
+export type Cadence = "off" | "hourly" | "daily" | "weekly";
+
+/** The schedule backend repeats every N minutes from the first run. */
+export const CADENCE_MINUTES: Record<Exclude<Cadence, "off">, number> = { hourly: 60, daily: 1440, weekly: 10080 };
+
+export const CADENCE_LABEL: Record<Cadence, string> = {
+  off: "Only when I run it",
+  hourly: "Every hour",
+  daily: "Every day",
+  weekly: "Every week",
+};
+
+export function cadenceOf(everyMinutes: number | null | undefined): Cadence | "custom" {
+  if (everyMinutes == null) return "off";
+  const hit = (Object.keys(CADENCE_MINUTES) as Array<Exclude<Cadence, "off">>).find((c) => CADENCE_MINUTES[c] === everyMinutes);
+  return hit ?? "custom";
+}
+
+export interface KeepCurrentInput {
+  name: string;
+  /** Plain words; they become the agent document's text. */
+  instructions: string;
+  readAll: boolean;
+  read: string[];
+  /** Propose edits where it reads; off = comments only. */
+  suggestEdits: boolean;
+  cadence: Cadence;
+  effort: Effort;
+}
+
+export interface KeepCurrentOps {
+  createAgentDoc: (title: string, content: string) => Promise<{ id: string; status: string }>;
+  updateAgentDoc: (id: string, content: string) => Promise<{ status: string }>;
+  submitForReview: (id: string) => Promise<void>;
+  saveConfig: (id: string, config: MetacognitionAgentConfig & { enabled: boolean }) => Promise<void>;
+  createSchedule: (id: string, everyMinutes: number) => Promise<void>;
+}
+
+export type InstructionsState = "approved" | "in_review";
+
+/** A new version that is not live yet: the server leaves it a draft when review is on. */
+const needsReview = (status: string) => status === "draft" || status === "rejected";
+
+export function keepCurrentConfig(input: KeepCurrentInput): MetacognitionAgentConfig & { enabled: boolean } {
+  return {
+    enabled: true,
+    persona: { name: input.name.trim().slice(0, 60), avatar: null },
+    scope: { read: input.readAll ? [] : [...input.read], propose: input.suggestEdits ? ["*"] : [] },
+    caps: { ...PRESETS[input.effort] },
+    feeds: [],
+    mcp_servers: [],
+    model: null,
+    notify: toNotifyConfig(EMPTY_NOTIFY),
+  };
+}
+
+export async function setUpKeepCurrent(ops: KeepCurrentOps, input: KeepCurrentInput): Promise<{ nodeId: string; instructions: InstructionsState }> {
+  const name = input.name.trim();
+  const text = input.instructions.trim();
+  if (!name) throw new Error("Give the agent a name.");
+  if (!text) throw new Error("Say what it should keep current: the instructions are empty.");
+  const doc = await ops.createAgentDoc(name, text);
+  let instructions: InstructionsState = "approved";
+  if (needsReview(doc.status)) {
+    await ops.submitForReview(doc.id);
+    instructions = "in_review";
+  } else if (doc.status === "pending_review") {
+    instructions = "in_review";
+  }
+  await ops.saveConfig(doc.id, keepCurrentConfig({ ...input, name }));
+  if (input.cadence !== "off") await ops.createSchedule(doc.id, CADENCE_MINUTES[input.cadence]);
+  return { nodeId: doc.id, instructions };
+}
+
+/** New instructions: saved, then submitted. The approved text runs until they are approved. */
+export async function changeInstructions(ops: KeepCurrentOps, nodeId: string, content: string): Promise<InstructionsState> {
+  const text = content.trim();
+  if (!text) throw new Error("The instructions are empty.");
+  const r = await ops.updateAgentDoc(nodeId, text);
+  if (needsReview(r.status)) {
+    await ops.submitForReview(nodeId);
+    return "in_review";
+  }
+  return r.status === "pending_review" ? "in_review" : "approved";
+}
+
+export interface StatusInput {
+  instructions: InstructionsState;
+  /** An earlier version was approved, so that one runs meanwhile. */
+  hasApproved: boolean;
+  reviewers: string[];
+  schedule: { every_minutes: number; enabled: boolean; next_due_at: string | null } | null;
+  lastRun: { status: string; skipped?: string | null } | null;
+  /** The viewer's IANA time zone; the browser's when left out. */
+  timeZone?: string;
+  locale?: string;
+}
+
+export function nextRunText(iso: string, timeZone?: string, locale = "en-US"): string {
+  const tz = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const when = new Intl.DateTimeFormat(locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(iso));
+  return `${when} (your time, ${tz})`;
+}
+
+/** What the screen says about the agent, one sentence a line. */
+export function statusLines(s: StatusInput): string[] {
+  const out: string[] = [];
+  const by = s.reviewers.length ? s.reviewers.join(", ") : "the nest owner";
+  if (s.instructions === "in_review") {
+    out.push(
+      s.hasApproved
+        ? `The new instructions wait for approval by ${by}. The approved instructions run until then.`
+        : `Waiting for approval by ${by}. Scheduled runs are skipped until then.`,
+    );
+  }
+  if (!s.schedule) out.push("Not scheduled. It runs only when you select Run now.");
+  else if (!s.schedule.enabled) out.push("Paused. It does not run and costs nothing until you resume it.");
+  else if (s.schedule.next_due_at) out.push(`Next run: ${nextRunText(s.schedule.next_due_at, s.timeZone, s.locale)}`);
+  if (s.lastRun?.skipped) out.push(`Last run skipped: ${s.lastRun.skipped}`);
+  return out;
+}
