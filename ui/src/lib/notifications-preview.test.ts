@@ -45,3 +45,19 @@ describe("dismissNotification", () => {
     expect(dismissNotification(short, "missing")).toEqual(short);
   });
 });
+
+// PO-1623 EX-8: the "readers a mention added" notice opens the nest on its
+// Collaborators tab, where the owner removes or keeps each person.
+import { notificationTarget } from "./notifications-preview";
+
+describe("notificationTarget", () => {
+  it("EX-8: a mention reader review opens the nest on Collaborators", () => {
+    expect(notificationTarget({ kind: "mention_reader_review", node_id: null })).toEqual({ to: "nest", tab: "collaborators" });
+  });
+  it("a row naming a document opens the document", () => {
+    expect(notificationTarget({ kind: "mention", node_id: "nodes/a" })).toEqual({ to: "doc", nodeId: "nodes/a" });
+  });
+  it("any other row opens the nest on its default tab", () => {
+    expect(notificationTarget({ kind: "nest_invite", node_id: null })).toEqual({ to: "nest" });
+  });
+});
