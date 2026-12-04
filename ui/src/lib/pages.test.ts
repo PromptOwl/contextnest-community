@@ -65,7 +65,7 @@ describe("dashboard rail groups", () => {
     expect(appPageIdFromPath("/account")).toBe("account");
   });
 
-  it("lists the admin pages inside Workspace settings for admins only", () => {
+  it("lists the admin pages inside Workspace settings for admins only (PO-1620 EX-10: Templates too)", () => {
     const settingsIds = (caps: Parameters<typeof appRail>[0]) =>
       appRail(caps).groups.find((g) => g.id === "settings")!.pages.map((p) => p.id);
     expect(settingsIds({ isAdmin: true, isSuperadmin: true })).toEqual([

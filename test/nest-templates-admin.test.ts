@@ -80,7 +80,7 @@ describe("libraries", () => {
     expect(ok.data.seed_library_nests).toEqual([L]);
   });
 
-  it("EX-1: the admin list shows Built-in, then the library with each template's title, version, status and what it gives", async () => {
+  it("EX-1, EX-2: the admin list shows Built-in, then the library with each template's title, version, status and what it gives (tables, dashboards and apps counted)", async () => {
     const r = await admin(root);
     expect(r.status, JSON.stringify(r.data)).toBe(200);
     expect(r.data.built_in.map((t: any) => t.id)).toEqual(expect.arrayContaining(["product-factory"]));
@@ -95,14 +95,24 @@ describe("libraries", () => {
     expect(tracker.gets.artifacts).toHaveLength(1);
   });
 
-  it("EX-2: a template saved but never approved is listed as a draft, with its open reviews", async () => {
+  it("EX-1: a template saved but never approved is listed as a draft, with its open reviews; one whose approved manifest does not load is invalid, with the reason", async () => {
     const lib = (await admin(root)).data.libraries.find((l: any) => l.nest_id === L);
     const d = lib.templates.find((t: any) => t.id === "tracker-draft");
     expect(d).toMatchObject({ status: "draft", version: null, gets: null });
     expect(await recipeIds(olivia)).not.toContain(`${L}:tracker-draft`);
+    // An approved manifest that names a document the library doesn't have.
+    const f = withId(base, "tracker-broken");
+    f.items = f.items.filter((i) => i.rel !== "work/requests-app");
+    await publishFixture(L, f, root.email);
+    await settleSeals();
+    const lib2 = (await admin(root)).data.libraries.find((l: any) => l.nest_id === L);
+    const broken = lib2.templates.find((t: any) => t.id === "tracker-broken");
+    expect(broken.status).toBe("invalid");
+    expect(broken.error).toBeTruthy();
+    expect(await recipeIds(olivia)).not.toContain(`${L}:tracker-broken`);
   });
 
-  it("EX-9: a person who is not a server admin is refused the list and every change (403)", async () => {
+  it("EX-10, EX-11: a person who is not a server admin is refused the list and every change (403)", async () => {
     expect((await admin(olivia)).status).toBe(403);
     expect((await jsonRequest(app, "POST", "/templates/libraries", { nest_id: L }, olivia.apiKey)).status).toBe(403);
     expect((await jsonRequest(app, "DELETE", `/templates/libraries/${L}`, undefined, olivia.apiKey)).status).toBe(403);
@@ -134,7 +144,7 @@ describe("retire through review", () => {
     expect(lib.templates.find((t: any) => t.id === "team-tracker")).toMatchObject({ status: "retired", retired: true });
   });
 
-  it("EX-7: a nest made from it keeps everything, and may still re-apply it", async () => {
+  it("EX-6: a nest made from it keeps everything, and may still re-apply it; a fresh apply is refused", async () => {
     const { engineCache } = await import("../src/nodes/engine.js");
     const { storage } = await engineCache.get(made);
     expect((await storage.readDocument("nodes/work/requests")).frontmatter.type).toBe("table");
@@ -147,7 +157,7 @@ describe("retire through review", () => {
     expect(no.data.error).toMatch(/retired/);
   });
 
-  it("EX-8: bringing it back (retired: false) is a draft too; approved, it is offered again", async () => {
+  it("EX-7: bringing it back (retired: false) is a draft too; approved, it is offered again", async () => {
     const r = await jsonRequest(app, "POST", "/templates/retire", { library_nest_id: L, template_id: "team-tracker", retired: false }, root.apiKey);
     expect(r.data).toMatchObject({ status: "draft", retired: false });
     await approveAll(L);
@@ -156,7 +166,7 @@ describe("retire through review", () => {
 });
 
 describe("scope", () => {
-  it("EX-10: scope: marketplace is listed for the admin as marketplace and never offered", async () => {
+  it("EX-8, EX-1: scope: marketplace is listed for the admin as marketplace and never offered", async () => {
     const f = withId(base, "tracker-market");
     f.yaml = f.yaml.replace(/^version: 1$/m, "version: 1\nscope: marketplace");
     await publishFixture(L, f, root.email);
@@ -167,7 +177,7 @@ describe("scope", () => {
     expect((await newNest(olivia, "M", `${L}:tracker-market`)).status).toBe(404);
   });
 
-  it("EX-11: the manifest refuses an unknown scope and a non-boolean retired; withRetired keeps the rest of the manifest", () => {
+  it("manifest rules: the manifest refuses an unknown scope and a non-boolean retired; withRetired keeps the rest of the manifest", () => {
     const head = "---\nid: t\nversion: 1\ntitle: T\n";
     expect(() => parseManifest(`${head}scope: public\n---\n`)).toThrow(/scope must be one of org, marketplace/);
     expect(() => parseManifest(`${head}retired: "yes"\n---\n`)).toThrow(/retired must be true or false/);

@@ -9,7 +9,7 @@ describe("templates admin (PO-1620)", () => {
     expect(statusLabel({ status: "marketplace" }).text).toBe("Marketplace (not served)");
     expect(statusLabel({ status: "invalid" }).tone).toBe("warn");
   });
-  it("links a library template's manifest and the library's review queue; a built-in one has no document link", () => {
+  it("EX-13: links a library template's manifest and the library's review queue; a built-in one has no document link", () => {
     expect(templateDocLink({ library_nest_id: "L1", id: "acme" })).toBe("/nest/L1?doc=nodes%2Fseeds%2Facme%2Fseed");
     expect(templateDocLink({ library_nest_id: null, id: "ideation" })).toBeNull();
     expect(reviewQueueLink("L1")).toBe("/nest/L1?tab=review");

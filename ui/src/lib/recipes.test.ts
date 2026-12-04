@@ -141,7 +141,7 @@ describe("HARNESS_CHOICES (AC8, AC9: the three harness options)", () => {
 
 describe("recipeGroups (PO-1620)", () => {
   const r = (id: string, source: Recipe["source"]): Recipe => ({ id, name: id, purpose: "", description: null, version: 2, source, gets: { folders: [], documents: [], instructions: false, definitions: 0, boards: [], channels: [], agents: [], distill: false } });
-  it("groups Built-in, then Your organization, then a disabled Marketplace; Blank is in no group and walks last", () => {
+  it("EX-9: groups Built-in, then Your organization, then a disabled Marketplace; Blank is in no group and walks last", () => {
     const list = [r("lib:acme", "library"), r("product-factory", "bundled"), r("blank", "none")];
     const g = recipeGroups(list);
     expect(g.map((x) => [x.label, x.recipes.map((y) => y.id), x.disabled])).toEqual([
