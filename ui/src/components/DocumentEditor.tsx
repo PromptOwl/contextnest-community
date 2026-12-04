@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,6 +34,8 @@ import { useRovingFocus } from "../lib/use-roving-focus";
 import { resolveEditorAccess } from "../lib/editor-access";
 import { isNestArchived } from "../lib/nest-caps";
 import {
+  COMMENTS_RAIL_DEFAULT,
+  clampCommentsWidth,
   nextCommentsOpen,
   readDocPagePrefs,
   writeDocPagePrefs,
@@ -623,6 +625,34 @@ export function DocumentEditor({
   const setCommentsOpen = (open: boolean) => {
     setCommentsOpenState(open);
     writeDocPagePrefs(localStorage, { commentsOpen: open });
+  };
+  // Rail width: drag its left edge (or arrow keys); remembered per browser.
+  const [commentsWidth, setCommentsWidth] = useState(() =>
+    clampCommentsWidth(readDocPagePrefs(localStorage).commentsWidth, window.innerWidth),
+  );
+  const saveCommentsWidth = (w: number) => {
+    setCommentsWidth(w);
+    writeDocPagePrefs(localStorage, { commentsWidth: w });
+  };
+  const startCommentsResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = commentsWidth;
+    let w = startW;
+    const move = (ev: PointerEvent) => {
+      w = clampCommentsWidth(startW + startX - ev.clientX, window.innerWidth);
+      setCommentsWidth(w);
+    };
+    const up = (ev: PointerEvent) => {
+      el.releasePointerCapture(ev.pointerId);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      saveCommentsWidth(w);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
   };
   // Outline for the right rail: view mode, markdown body, real structure.
   const outlineHeadings = useMemo(
@@ -4690,10 +4720,30 @@ export function DocumentEditor({
             keep the in-text highlights alive. */}
         {!isNew && (
           <aside
-            className={`w-full shrink-0 border-t lg:w-80 lg:border-t-0 lg:border-l lg:sticky lg:top-28 lg:self-start lg:max-h-[calc(100vh-7rem)] flex flex-col min-h-0 max-h-[70vh] px-4 py-4${commentsOpen || showOutline ? "" : " hidden"}`}
+            className={`w-full shrink-0 border-t lg:w-[var(--comments-w)] lg:border-t-0 lg:border-l lg:sticky lg:top-28 lg:self-start lg:max-h-[calc(100vh-7rem)] flex flex-col min-h-0 max-h-[70vh] px-4 py-4${commentsOpen || showOutline ? "" : " hidden"}`}
+            style={{ "--comments-w": `${commentsOpen ? commentsWidth : COMMENTS_RAIL_DEFAULT}px` } as CSSProperties}
             data-testid="document-comments-rail"
             aria-hidden={!commentsOpen && !showOutline}
           >
+            {commentsOpen && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize comments"
+                aria-valuenow={commentsWidth}
+                tabIndex={0}
+                data-testid="document-comments-resize"
+                onPointerDown={startCommentsResize}
+                onKeyDown={(e) => {
+                  const delta = e.key === "ArrowLeft" ? 24 : e.key === "ArrowRight" ? -24 : 0;
+                  if (!delta) return;
+                  e.preventDefault();
+                  saveCommentsWidth(clampCommentsWidth(commentsWidth + delta, window.innerWidth));
+                }}
+                onDoubleClick={() => saveCommentsWidth(COMMENTS_RAIL_DEFAULT)}
+                className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize hover:bg-primary/20 focus:bg-primary/30 focus:outline-none lg:block"
+              />
+            )}
             {!commentsOpen && showOutline && (
               <nav className="flex flex-col min-h-0 rounded-lg border border-border bg-card p-5" aria-label="Outline">
                 <div className="mb-4 border-b pb-3 text-sm font-semibold">Outline</div>

@@ -74,15 +74,30 @@ export interface DocPagePrefs {
   viewsOpen: boolean;
   /** Dashboard rail groups the user folded (Work, Admin, …). Open by default. */
   closedGroups: string[];
+  /** Width of the comments rail in px, set by dragging its left edge. */
+  commentsWidth: number;
 }
 
 export const DOC_PAGE_PREFS_KEY = "contextnest:doc-page";
+
+export const COMMENTS_RAIL_DEFAULT = 320;
+const COMMENTS_RAIL_MIN = 280;
+const COMMENTS_RAIL_MAX = 720;
+
+/** Keep the comments rail between its min and max, and leave at least 640px
+ *  of the window for the sidebar and the document. */
+export function clampCommentsWidth(w: number, viewport: number): number {
+  if (!Number.isFinite(w)) return COMMENTS_RAIL_DEFAULT;
+  const max = Math.max(COMMENTS_RAIL_MIN, Math.min(COMMENTS_RAIL_MAX, viewport - 640));
+  return Math.round(Math.min(max, Math.max(COMMENTS_RAIL_MIN, w)));
+}
 
 const DEFAULT_PREFS: DocPagePrefs = {
   sidebarCollapsed: false,
   commentsOpen: false,
   viewsOpen: false,
   closedGroups: [],
+  commentsWidth: COMMENTS_RAIL_DEFAULT,
 };
 
 type StorageLike = {
@@ -113,6 +128,10 @@ export function readDocPagePrefs(storage: StorageLike): DocPagePrefs {
       closedGroups: Array.isArray(parsed?.closedGroups)
         ? parsed.closedGroups.filter((g: unknown) => typeof g === "string")
         : [...DEFAULT_PREFS.closedGroups],
+      commentsWidth:
+        typeof parsed?.commentsWidth === "number" && Number.isFinite(parsed.commentsWidth)
+          ? parsed.commentsWidth
+          : DEFAULT_PREFS.commentsWidth,
     };
   } catch {
     return { ...DEFAULT_PREFS };

@@ -11,6 +11,7 @@ import { describe, it, expect } from "vitest";
 import {
   groupNodesByFolder,
   folderAncestors,
+  clampCommentsWidth,
   nextCommentsOpen,
   readDocPagePrefs,
   writeDocPagePrefs,
@@ -119,6 +120,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      commentsWidth: 320,
     });
   });
 
@@ -130,6 +132,7 @@ describe("doc page prefs", () => {
       commentsOpen: true,
       viewsOpen: false,
       closedGroups: [],
+      commentsWidth: 320,
     });
     writeDocPagePrefs(s, { sidebarCollapsed: true });
     expect(readDocPagePrefs(s)).toEqual({
@@ -137,6 +140,7 @@ describe("doc page prefs", () => {
       commentsOpen: true,
       viewsOpen: false,
       closedGroups: [],
+      commentsWidth: 320,
     });
     writeDocPagePrefs(s, { closedGroups: ["admin"] });
     expect(readDocPagePrefs(s).closedGroups).toEqual(["admin"]);
@@ -153,6 +157,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      commentsWidth: 320,
     });
     const throwing = {
       getItem: () => {
@@ -167,8 +172,34 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      commentsWidth: 320,
     });
     expect(() => writeDocPagePrefs(throwing, { commentsOpen: true })).not.toThrow();
+  });
+
+  it("remembers the comments rail width and drops a non-number", () => {
+    const s = memory();
+    writeDocPagePrefs(s, { commentsWidth: 540 });
+    expect(readDocPagePrefs(s).commentsWidth).toBe(540);
+    s.setItem(DOC_PAGE_PREFS_KEY, JSON.stringify({ commentsWidth: "wide" }));
+    expect(readDocPagePrefs(s).commentsWidth).toBe(320);
+  });
+});
+
+describe("clampCommentsWidth — the comments rail can widen but never squeezes the document", () => {
+  it("keeps a width inside 280–720 on a wide window", () => {
+    expect(clampCommentsWidth(500, 1920)).toBe(500);
+    expect(clampCommentsWidth(100, 1920)).toBe(280);
+    expect(clampCommentsWidth(2000, 1920)).toBe(720);
+  });
+  it("leaves at least 640px for the sidebar and document", () => {
+    expect(clampCommentsWidth(720, 1100)).toBe(460);
+  });
+  it("never goes under the minimum on a narrow window", () => {
+    expect(clampCommentsWidth(500, 800)).toBe(280);
+  });
+  it("falls back to the default for a non-finite width", () => {
+    expect(clampCommentsWidth(NaN, 1920)).toBe(320);
   });
 });
 
