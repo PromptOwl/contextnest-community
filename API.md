@@ -1434,6 +1434,51 @@ A `type: "view"` node (§1.12) is a governed layout over other nodes: its body i
   - **When the page offers it.** Only when the served view version is approved (never on a `?v=` draft), the artifact has an approved version (the one its frame serves), the viewer is a member (not a public/org reader), and every person who wrote a version of the view or the artifact is a current member with write access and not a system/service account — the same author chain as the data trust rule, raised to write. A block that fails gets no write targets; a page with none is served exactly as without write-back.
   - **Page headers with write-back.** The page then carries one script — the bridge — and its CSP changes only in `script-src '<sha256 of the bridge>'` and an added `connect-src 'self'`; each frame gets `data-cn-block="<blockId>"`, and a write frame's URL gets `wt`/`av`. A frame served without a valid `wt`/`av` pair is unchanged. `/p` and the public docs site never render frames or the bridge, so they have no write path. `CN_VIEW_WRITES=off` (or `CN_VIEW_DATA=off`) removes the bridge everywhere.
 
+### Build an app (view apps)
+
+An **app** is a view whose `html` block shows a page that reads a table's rows and writes them back. Nothing new is stored: it is three ordinary nodes. The same recipe is in the MCP `context_create` / `context_update` descriptions, in Hootie's instructions, and in the "Build an app" document every recipe nest starts with.
+
+1. **Table.** `POST /nodes` with `type: "table"` and a CSV body whose first column is the row key, marked `:key` — for example `"id:key,title,done"` (a header with no rows is fine).
+2. **Page.** `POST /nodes` with `type: "artifact"` and the app's HTML as `content`.
+3. **View.** `POST /nodes` with `type: "view"`, an intro as `content`, and
+   ```json
+   { "view": { "blocks": [
+     { "id": "d", "data": { "binding": "<table id>" } },
+     { "id": "h", "html": { "ref": "<artifact id>", "data_from": ["d"], "write_to": ["d"] } }
+   ] } }
+   ```
+   Optionally tag it `view:app` so it opens as the app.
+
+A minimal page script:
+
+```html
+<ul id="rows"></ul>
+<input id="title"><button id="add">Add</button>   <!-- not a <form>: the frame has no allow-forms, so a form never submits -->
+<script>
+  var data = JSON.parse(document.getElementById("nest-data").textContent);
+  var d = data.d || {};
+  var tokenEl = document.getElementById("nest-write-token");   // absent → this viewer cannot write here
+  var token = tokenEl ? JSON.parse(tokenEl.textContent) : null;
+  function show(r) { var li = document.createElement("li"); li.textContent = r.title; document.getElementById("rows").appendChild(li); }
+  (d.ok ? d.rows : []).forEach(show);                            // d.error === "withheld" until view and page are approved
+  document.getElementById("add").onclick = function () {
+    var row = { id: "r" + Date.now(), title: document.getElementById("title").value };
+    window.parent.postMessage({ type: "nest-write", block: "d", token: token, id: row.id,
+      ops: [{ op: "append", row: row }] }, "*");
+  };
+  window.addEventListener("message", function (e) {
+    var m = e.data;
+    if (m && m.type === "nest-write-result" && m.ok) show({ title: m.state === "pending_review" ? "Sent for review" : "Saved" });
+  });
+</script>
+```
+
+**Contract as built.**
+- **Table rows: read and write.** A `data` block bound to a table gives `{ ok, kind: "data", columns, rows: [{ <column>: "<cell>" }] }` (at most 500 rows). `write_to` naming that block lets the page send `append`, `update` and `delete` ops ([`POST …/rows`](#post-nestsnestidnodesnodeidrows)) through the view page's bridge, as the viewer, with the viewer's permission. On a nest with review on, the write is a draft submitted for review (`state: "pending_review"`).
+- **`list` and `md` blocks: read only.** A `list` block gives each matching node's `id, title, version, status, tags` only (no body, assignee, due, priority or custom fields; a task's stage shows as its `#stage:` tag). An `md` block gives one node's published body. There is no write path to any node other than table rows.
+- **Approval.** Data and the write token reach the page only when the served view version and the artifact are approved and every author of both is a current member with write access (see the trust rule and *Write-back* in [View nodes](#view-nodes)). A draft view shows `withheld` entries and no token.
+- **No network, no forms.** The frame has `connect-src 'none'` and no outside resources: inline the script and the styles. Its sandbox has no `allow-forms`, so a `<form>` never submits: use a button (and the Enter key) instead.
+
 ### POST `/nests/:nestId/nodes/office`
 Upload a PowerPoint (`.pptx`), Word (`.docx`) or Excel (`.xlsx`) file as a governed markdown `document`. Multipart: `file` (required), optional `title` (default: the file name without its extension), `folder`, `tags` (repeat the field or comma-separate). Or the JSON body from [Uploading files](#uploading-files) with the same fields. Write permission (nest-scope steward editors too, as for `POST /nodes`).
 
