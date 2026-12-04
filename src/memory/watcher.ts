@@ -42,7 +42,10 @@ import { v4 as uuid } from "uuid";
 import type Anthropic from "@anthropic-ai/sdk";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
-import { NotFoundError, ValidationError } from "../shared/errors.js";
+import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { agentPrincipalOf } from "../agents/principals.js";
+import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf, NEST_AGENT_FOLDER } from "../channels/nest-agent.js";
+import { approvedBase, looksSensitive, postSuggestionCard, suggestionKey, wasDismissed } from "../channels/suggestion-card.js";
 import { safeJson } from "../shared/json.js";
 import { resolveModelCredential, resolveGatewayModel, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
@@ -96,6 +99,28 @@ export interface WatchView {
   active: boolean;
   inactive_reason: string | null;
   last_run: LastRun | null;
+  // ── Cold start story 2 (PO-1550) ──
+  /** What the header says: listening (on and able to run), off, or cannot_run. */
+  state: "listening" | "off" | "cannot_run";
+  /** Who turned it off here (display name) and when, while it is off. */
+  off_by: string | null;
+  off_at: string | null;
+  /** When it was last turned on: nothing said before this is read (EX-4). */
+  on_since: string | null;
+  /** Whose model it runs on: "own" (the nest's or server's own key), "promptowl" (PromptOwl credits), or null (no key). */
+  pays: "own" | "promptowl" | null;
+  /** Is this the nest agent (channels/nest-agent.ts)? */
+  nest_agent: boolean;
+}
+
+/** What a member may do with the channel's agent (story 2 access table). */
+export interface WatchPermissions {
+  /** Any member while it is on (PROPOSED, decision D4). */
+  can_turn_off: boolean;
+  /** Owner or admin only. */
+  can_turn_on: boolean;
+  /** Owner or admin, never an agent (EX-15, EX-23). */
+  can_rename: boolean;
 }
 
 export interface LastRun {
@@ -121,6 +146,14 @@ export async function watcherFor(nestId: string, channelName: string): Promise<{
   return null;
 }
 
+/** Is a watch on this channel enabled AND able to run now? (The first message's listening line, PO-1549.) */
+export async function watchActive(nestId: string, channelName: string): Promise<boolean> {
+  if (!config.EXPERIMENTAL_AGENT_STREAM || !metacognitionEnabled()) return false;
+  const w = await watcherFor(nestId, channelName);
+  if (!w) return false;
+  return (await inactiveReason(nestId, w.agent, w.entry)) === null;
+}
+
 /** The channel names with an enabled watch, in one agents read (the channel list). */
 export async function watchedChannels(nestId: string): Promise<Set<string>> {
   if (!config.EXPERIMENTAL_AGENT_STREAM || !metacognitionEnabled()) return new Set();
@@ -136,13 +169,17 @@ async function credentialFor(nestId: string): Promise<ModelCredential | null> {
   return resolveModelCredential(await storedEnvValues(nestId));
 }
 
+const NO_KEY_REASON = "No model key: this server has no PromptOwl model gateway and no own Anthropic key. Add one under Settings, or the nest's runner key.";
+/** What a member is told when there is no key (EX-6): why, without the server's setup. */
+const NO_KEY_MEMBER = "No model key is set up for this nest, so it cannot read or suggest.";
+
 async function inactiveReason(nestId: string, agent: MetacognitionAgent, entry: ChannelWatchConfig): Promise<string | null> {
   if (!entry.enabled) return "The watch is off.";
   if (!agent.enabled) return `${agent.persona.name} is switched off (its metacognition settings).`;
   if (!(await ownerCanRun(nestId, agent.created_by))) {
     return `The person who configured ${agent.persona.name} (${agent.created_by}) no longer has write access. An owner or admin needs to save its settings again.`;
   }
-  if (!(await credentialFor(nestId))) return "No model key: this server has no PromptOwl model gateway and no own Anthropic key. Add one under Settings, or the nest's runner key.";
+  if (!(await credentialFor(nestId))) return NO_KEY_REASON;
   return null;
 }
 
@@ -166,10 +203,19 @@ async function lastRunOf(nestId: string, agentNode: string, channelName: string)
   };
 }
 
-/** `detailed`: owner/admin see why it can't run (the key state, the owner's standing); members only that it can't. */
+/** `detailed`: owner/admin see why it can't run (the key state, the owner's standing); members only that it can't, and why when that is the key (EX-6). */
 async function toView(nestId: string, channelId: string, agent: MetacognitionAgent, entry: ChannelWatchConfig, detailed: boolean): Promise<WatchView> {
   const full = await inactiveReason(nestId, agent, entry);
-  const reason = full === null ? null : detailed || full === "The watch is off." ? full : "The watcher can't run right now; the nest's owner or an admin can see why.";
+  const reason =
+    full === null
+      ? null
+      : detailed || full === "The watch is off."
+        ? full
+        : full === NO_KEY_REASON
+          ? NO_KEY_MEMBER
+          : "The watcher can't run right now; the nest's owner or an admin can see why.";
+  const credential = await credentialFor(nestId).catch(() => null);
+  const offBy = !entry.enabled && entry.off_by ? ((await displayNames([entry.off_by])).get(entry.off_by.toLowerCase()) ?? entry.off_by) : null;
   return {
     channel: entry.channel,
     channel_id: channelId,
@@ -180,23 +226,57 @@ async function toView(nestId: string, channelId: string, agent: MetacognitionAge
     active: reason === null,
     inactive_reason: reason,
     last_run: await lastRunOf(nestId, agent.node_id, entry.channel),
+    state: !entry.enabled ? "off" : reason === null ? "listening" : "cannot_run",
+    off_by: offBy,
+    off_at: !entry.enabled ? (entry.off_at ?? null) : null,
+    on_since: entry.on_since ?? null,
+    pays: credential ? credential.source : null,
+    nest_agent: isNestAgentNode(agent.node_id),
   };
 }
 
-/** The watch on a channel, for a member; `watch: null` when none is set. */
-export async function getChannelWatch(caller: Caller, rawName: unknown): Promise<{ watch: WatchView | null }> {
+async function permissionsFor(caller: Caller, view: WatchView | null): Promise<WatchPermissions> {
+  const admin = await assertCanManageMetacognition(caller.nestId, caller.userId).then(() => true, () => false);
+  const agentCaller = !!(await agentPrincipalOf(caller.userId));
+  return {
+    can_turn_off: !!view?.enabled,
+    can_turn_on: admin && !view?.enabled,
+    can_rename: admin && !agentCaller,
+  };
+}
+
+/**
+ * The watch on a channel, for a member; `watch: null` when none is set.
+ * Also the name the header shows when there is none (the nest agent's), and
+ * what this caller may do (story 2's access table).
+ */
+export async function getChannelWatch(
+  caller: Caller,
+  rawName: unknown,
+): Promise<{ watch: WatchView | null; agent_name: string; permissions: WatchPermissions }> {
   if (!metacognitionEnabled()) throw new NotFoundError(NOT_ENABLED);
   const { node, view } = await getReadableChannel(caller, rawName);
   const w = await watcherFor(caller.nestId, view.name);
   const admin = await assertCanManageMetacognition(caller.nestId, caller.userId).then(() => true, () => false);
-  return { watch: w ? await toView(caller.nestId, node.id, w.agent, w.entry, admin) : null };
+  const watch = w ? await toView(caller.nestId, node.id, w.agent, w.entry, admin) : null;
+  const agentName = watch?.agent.name ?? (await getNestAgent(caller.nestId))?.persona.name ?? defaultAgentName(await nestNameOf(caller.nestId));
+  return { watch, agent_name: agentName, permissions: await permissionsFor(caller, watch) };
+}
+
+const TURN_ON_REFUSAL = "Only the nest's owner or an admin can turn the agent on in a channel. Ask one of them.";
+
+/** Is this body only "turn it off"? Any member may do that (decision D4, PROPOSED). */
+function onlyTurnsOff(body: Record<string, unknown>): boolean {
+  return body.enabled === false && body.mode === undefined && body.quiet_minutes === undefined && (body.agent === undefined || body.agent === null);
 }
 
 /**
  * Add the agent to a channel, change the mode, or switch the watch off
- * (the setting stays). Nest owner or admin, like every metacognition
- * action; a named system key is refused. The setting saves whether or not
- * a model key is configured: `active` and `inactive_reason` say so.
+ * (the setting stays). Turning it OFF: any member who can read the channel
+ * (cold start story 2, PO-1550; decision D4, PROPOSED). Everything else:
+ * nest owner or admin, like every metacognition action; a named system key
+ * is refused. The setting saves whether or not a model key is configured:
+ * `active` and `inactive_reason` say so.
  */
 export async function setChannelWatch(
   caller: Caller,
@@ -205,11 +285,25 @@ export async function setChannelWatch(
 ): Promise<{ watch: WatchView }> {
   if (!metacognitionEnabled()) throw new NotFoundError(NOT_ENABLED);
   const { node, view } = await getReadableChannel(caller, rawName);
-  await assertCanManageMetacognition(caller.nestId, caller.userId);
+  const memberOff = onlyTurnsOff(body as Record<string, unknown>);
+  if (memberOff) {
+    await assertMember(caller);
+  } else {
+    try {
+      await assertCanManageMetacognition(caller.nestId, caller.userId);
+    } catch (err) {
+      throw body.enabled === true || body.enabled === undefined ? new ForbiddenError(TURN_ON_REFUSAL) : err;
+    }
+  }
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new ValidationError("enabled must be true or false");
   if (body.agent !== undefined && body.agent !== null && typeof body.agent !== "string") throw new ValidationError("agent must be a node id");
 
   const current = await watcherFor(caller.nestId, view.name);
+  if (memberOff && !current) {
+    // Nothing reads this channel: nothing to turn off. Answer with the nest agent, off.
+    const agent = await ensureNestAgent(caller.nestId);
+    return { watch: await toView(caller.nestId, node.id, agent, parseChannelWatch({ channel: view.name, enabled: false }, "watch"), false) };
+  }
   let agent: MetacognitionAgent | null = null;
   if (typeof body.agent === "string" && body.agent.trim()) {
     agent = await getAgent(caller.nestId, assertSafeNodeId(body.agent.trim()));
@@ -218,19 +312,25 @@ export async function setChannelWatch(
     agent = current.agent;
   } else {
     // A Slack listener never watches a channel, so it is not a candidate.
+    // The nest agent (PO-1549) is the default when no other agent is set up.
     const managed = await managedAgents(caller.nestId);
-    const all = (await listAgents(caller.nestId)).filter((a) => !managed.has(a.node_id));
+    const all = (await listAgents(caller.nestId)).filter((a) => !managed.has(a.node_id) && !isNestAgentNode(a.node_id));
     if (all.length === 1) agent = all[0];
-    else if (all.length === 0) throw new ValidationError("This nest has no metacognition agent yet. Set one up first (PUT /metacognition/:node), then add it to the channel.");
+    else if (all.length === 0) agent = await ensureNestAgent(caller.nestId);
     else throw new ValidationError(`This nest has ${all.length} metacognition agents; pass \`agent\` to say which one watches #${view.name}.`);
   }
 
+  const wasOn = !!current?.entry.enabled;
+  const now = new Date().toISOString();
+  const enabled = (body.enabled ?? current?.entry.enabled ?? true) as boolean;
   const entry = parseChannelWatch(
     {
       channel: view.name,
-      enabled: body.enabled ?? current?.entry.enabled ?? true,
+      enabled,
       mode: body.mode ?? current?.entry.mode ?? "quiet",
       quiet_minutes: body.quiet_minutes ?? current?.entry.quiet_minutes,
+      // Who turned it off and when (EX-2); when it came on (EX-4).
+      ...(enabled ? { on_since: wasOn ? (current?.entry.on_since ?? now) : now } : { off_by: wasOn ? caller.userEmail : current?.entry.off_by, off_at: wasOn ? now : current?.entry.off_at, on_since: current?.entry.on_since }),
     },
     "watch",
   );
@@ -259,7 +359,44 @@ export async function setChannelWatch(
     savedBy: caller.userEmail,
   });
   clearQuietTimer(caller.nestId, node.id);
-  return { watch: await toView(caller.nestId, node.id, saved, entry, true) };
+  // Turned on now: nothing said while it was off is ever read (EX-4). The cursor starts here.
+  if (entry.enabled && !wasOn) await markCursor(caller.nestId, saved, node.id, now);
+  const admin = !memberOff || (await assertCanManageMetacognition(caller.nestId, caller.userId).then(() => true, () => false));
+  return { watch: await toView(caller.nestId, node.id, saved, entry, admin) };
+}
+
+/** Move the watch cursor forward to `at` (never back). */
+async function markCursor(nestId: string, agent: MetacognitionAgent, channelId: string, at: string): Promise<void> {
+  await getDb().run(
+    `INSERT INTO stream_marks (user_id, nest_id, kind, ref, subject, at) VALUES (?, ?, 'watch', ?, '', ?)
+     ON CONFLICT (user_id, nest_id, kind, ref, subject) DO UPDATE SET at = CASE WHEN excluded.at > stream_marks.at THEN excluded.at ELSE stream_marks.at END`,
+    [agent.persona.user_id, nestId, channelId, toStoredTime(at)],
+  );
+}
+
+/** ISO → the stored "YYYY-MM-DD HH:MM:SS.mmm" form messages carry, so comparisons hold. */
+function toStoredTime(iso: string): string {
+  return iso.replace("T", " ").replace("Z", "");
+}
+
+/**
+ * A new public channel starts with the nest agent on, when the server admin
+ * allows it (decision D3, PROPOSED; CHANNEL_AGENT_DEFAULT_ON). Asks mode: it
+ * runs only when someone asks it to remember, so no timer ever calls a model
+ * (epic rule 5). Never in a private channel or a direct message.
+ */
+export async function applyDefaultWatch(nestId: string, channelId: string, channelName: string, isPrivate: boolean): Promise<void> {
+  if (!config.CHANNEL_AGENT_DEFAULT_ON || isPrivate || !config.EXPERIMENTAL_AGENT_STREAM || !metacognitionEnabled()) return;
+  try {
+    const agent = await ensureNestAgent(nestId);
+    if (agent.config.channels?.some((c) => c.channel === channelName)) return;
+    const now = new Date().toISOString();
+    const entry = parseChannelWatch({ channel: channelName, enabled: true, mode: "asks", on_since: now }, "watch");
+    const saved = await upsertAgent({ nestId, nodeId: agent.node_id, config: { ...agent.config, channels: [...(agent.config.channels ?? []), entry] }, enabled: agent.enabled, savedBy: agent.created_by });
+    await markCursor(nestId, saved, channelId, now);
+  } catch (err) {
+    console.warn("[watch] default watch not applied", nestId, channelName, (err as Error)?.message ?? err);
+  }
 }
 
 // ─── The trigger ────────────────────────────────────────────────────────
@@ -281,11 +418,18 @@ export async function waitForChannelWatchRuns(): Promise<void> {
 }
 
 /** The ask a message carries, if any: "@nest remember this", "@hootie remember", "@<persona> remember". */
-export function askIn(body: string, personaName: string): boolean {
+export function askIn(body: string, personaName: string, handles: string[] = []): boolean {
   const m = ASK_RE.exec(String(body ?? ""));
   if (!m) return false;
   const handle = m[2].toLowerCase();
-  return handle === "nest" || handle === "hootie" || handle === personaName.toLowerCase().replace(/\s+/g, "");
+  return handle === "nest" || handle === "hootie" || handle === personaName.toLowerCase().replace(/\s+/g, "") || handles.includes(handle);
+}
+
+/** The @handles an agent answers to: the nest agent's current and old ones (PO-1550, EX-20). */
+function handlesOf(agent: MetacognitionAgent): string[] {
+  if (!isNestAgentNode(agent.node_id)) return [];
+  const h = nestAgentHandles(agent);
+  return [h.handle, ...h.previous];
 }
 
 /**
@@ -299,7 +443,7 @@ export async function onPostedMessage(params: { nestId: string; nodeId: string; 
   if (!name) return;
   const w = await watcherFor(params.nestId, name).catch(() => null);
   if (!w || !w.entry.enabled || !w.agent.enabled) return;
-  if (askIn(params.body, w.agent.persona.name)) {
+  if (askIn(params.body, w.agent.persona.name, handlesOf(w.agent))) {
     clearQuietTimer(params.nestId, params.nodeId);
     const p = runChannelWatch(params.nestId, name, { trigger: "ask", threadId: params.threadId }).catch((err) =>
       console.warn("[watch] ask run failed", params.nestId, name, (err as Error)?.message ?? err),
@@ -406,18 +550,19 @@ export async function runChannelWatch(
     rows = (await db.all(
       `SELECT c.id, c.thread_id, c.author, c.body, c.created_at FROM annotation_comments c
          JOIN annotation_threads t ON t.id = c.thread_id
-        WHERE t.nest_id = ? AND t.node_id = ? AND t.id = ?
+        WHERE t.nest_id = ? AND t.node_id = ? AND t.id = ? AND LOWER(c.author) <> LOWER(?) AND c.deleted_at IS NULL AND c.created_at > ?
         ORDER BY c.created_at DESC, c.id DESC LIMIT ?`,
-      [nestId, channelId, opts.threadId, MAX_BATCH],
+      // Only what was said while it is on (PO-1550, EX-4): an ask reads its thread from on_since.
+      [nestId, channelId, opts.threadId, agent.persona.email, entry.on_since ? toStoredTime(entry.on_since) : "", MAX_BATCH],
     )) as BatchMessage[];
     rows.reverse();
   } else {
     rows = (await db.all(
       `SELECT c.id, c.thread_id, c.author, c.body, c.created_at FROM annotation_comments c
          JOIN annotation_threads t ON t.id = c.thread_id
-        WHERE t.nest_id = ? AND t.node_id = ? AND c.created_at > ?
+        WHERE t.nest_id = ? AND t.node_id = ? AND c.created_at > ? AND c.created_at > ? AND LOWER(c.author) <> LOWER(?) AND c.deleted_at IS NULL
         ORDER BY c.created_at ASC, c.id ASC LIMIT ?`,
-      [nestId, channelId, cursor?.at ?? "", MAX_BATCH],
+      [nestId, channelId, cursor?.at ?? "", entry.on_since ? toStoredTime(entry.on_since) : "", agent.persona.email, MAX_BATCH],
     )) as BatchMessage[];
   }
   if (rows.length === 0) return silent(opts.trigger, "no_new_messages");
@@ -425,7 +570,7 @@ export async function runChannelWatch(
   let trigger = opts.trigger;
   let askThread: string | null = opts.trigger === "ask" ? (opts.threadId ?? null) : null;
   if (entry.mode === "asks" && trigger !== "ask") {
-    const ask = rows.find((m) => askIn(m.body, agent.persona.name));
+    const ask = rows.find((m) => askIn(m.body, agent.persona.name, handlesOf(agent)));
     if (!ask) return silent(trigger, "no_ask", rows.length);
     askThread = ask.thread_id;
     rows = rows.filter((m) => m.thread_id === askThread);
@@ -516,7 +661,10 @@ export async function runChannelWatch(
       result.verdict = "error_schema";
     } else {
       result.verdict = verdict.verdict;
-      if (verdict.verdict === "propose") await apply(ctx, verdict.items, ids, channelId, name, result);
+      // Turned off while the model ran (PO-1550, EX-5): nothing from this run is filed or posted.
+      const still = verdict.verdict === "propose" ? await watcherFor(nestId, name) : null;
+      if (verdict.verdict === "propose" && (!still || !still.entry.enabled || still.agent.node_id !== agent.node_id)) result.reason = "turned_off";
+      else if (verdict.verdict === "propose") await apply(ctx, verdict.items, ids, channelId, name, result);
     }
   } catch (err) {
     result.verdict = result.verdict ?? "error_schema";
@@ -710,6 +858,7 @@ function validateVerdict(raw: unknown, ids: Set<string>): { verdict: "no_op" | "
 
 async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMessage>, channelId: string, channel: string, result: WatchRunResult): Promise<void> {
   const persona = ctx.agent.persona;
+  const nestAgent = isNestAgentNode(ctx.agent.node_id);
   const threadOf = (it: Item): string | null => {
     for (const id of it.source_message_ids) {
       const m = ids.get(id);
@@ -752,26 +901,70 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
       result.relations++;
       continue;
     }
+    // Cold start story 3 (PO-1551): the nest agent suggests IN the channel.
+    const sources = it.source_message_ids.map((id) => ids.get(id)).filter((m): m is BatchMessage => !!m);
+    if (nestAgent) {
+      // EX-16: a password, an ID or card number, or a health detail: no card, nothing filed.
+      if (looksSensitive(it.title, it.content, ...sources.map((m) => m.body))) {
+        result.refused++;
+        continue;
+      }
+      // EX-12: a person said it was not worth saving.
+      const key = suggestionKey(it.kind, it.kind === "new" ? (it.title ?? "") : (it.node_id ?? ""));
+      if (await wasDismissed(ctx.nestId, key)) {
+        result.refused++;
+        continue;
+      }
+    }
     let outcome;
+    let base: { version: number | null; body: string } | null = null;
+    const folder = it.folder || (nestAgent ? NEST_AGENT_FOLDER : "");
     if (it.kind === "edit") {
       const nodeId = it.node_id ? safeId(it.node_id) : null;
       if (!nodeId || it.content === undefined || !mayProposeIn(nodeId, ctx.agent.config.scope)) {
         result.refused++;
         continue;
       }
+      if (nestAgent) base = await approvedBase(ctx.nestId, nodeId);
       outcome = await proposeEditDraft(ctx, { id: nodeId, content: it.content, note: note(it) });
     } else {
-      if (!it.title || it.content === undefined || !it.folder) {
+      if (!it.title || it.content === undefined || !folder) {
         result.refused++;
         continue;
       }
-      outcome = await proposeNewDraft(ctx, { folder: it.folder, title: it.title, content: `${it.content.replace(/\s+$/, "")}${source}`, note: note(it) });
+      // EX-8: the same decision is already saved → no card.
+      if (nestAgent && (await titleTaken(ctx.nestId, it.title))) {
+        result.refused++;
+        continue;
+      }
+      outcome = await proposeNewDraft(ctx, {
+        folder,
+        title: it.title,
+        content: `${it.content.replace(/\s+$/, "")}${source}`,
+        note: note(it),
+        ...(nestAgent ? { tags: ["#decision", `#${channel}`] } : {}),
+      });
     }
     if (!outcome.ok) {
       result.refused++;
       continue;
     }
     result.proposals.push({ kind: it.kind, node_id: outcome.nodeId, review_id: outcome.reviewId });
+    if (nestAgent) {
+      await postSuggestionCard({
+        nestId: ctx.nestId,
+        agent: ctx.agent,
+        channelId,
+        kind: it.kind,
+        nodeId: outcome.nodeId,
+        reviewId: outcome.reviewId,
+        version: outcome.version,
+        folder,
+        baseBody: base?.body ?? null,
+        baseVersion: base?.version ?? null,
+        sources: sources.map((m) => ({ id: m.id, author: m.author, created_at: m.created_at })),
+      });
+    }
     // The proposal's own thread → node edge (what the knowledge view reads);
     // `relations` counts only the relation items the model asked for.
     await recordThreadRelation({
@@ -784,6 +977,12 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
   }
 }
 
+/** An approved document with this title already exists (EX-8). */
+async function titleTaken(nestId: string, title: string): Promise<boolean> {
+  const row = await getDb().get("SELECT 1 FROM node_index WHERE nest_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) LIMIT 1", [nestId, title]);
+  return !!row;
+}
+
 function safeId(raw: string): string | null {
   try {
     const id = assertSafeNodeId(raw.trim());
@@ -793,9 +992,10 @@ function safeId(raw: string): string | null {
   }
 }
 
-export function watchText(w: WatchView | null, channel: string): string {
-  if (!w) return `#${channel} has no watcher. Add the nest's metacognition agent with action "set" (mode "quiet" or "asks").`;
+export function watchText(w: WatchView | null, channel: string, agentName?: string): string {
+  if (!w) return `#${channel} has no watcher${agentName ? `: ${agentName} is off here` : ""}. Add the nest's metacognition agent with action "set" (mode "quiet" or "asks").`;
   const state = w.active ? "active" : `inactive: ${w.inactive_reason}`;
+  if (!w.enabled && w.off_by) return `${w.agent.name} is off in #${w.channel}. ${w.off_by} turned it off at ${w.off_at}. It is not reading this channel.`;
   const last = w.last_run
     ? ` Last run ${w.last_run.at} (${w.last_run.trigger}): ${w.last_run.ran ? `${w.last_run.verdict}, ${w.last_run.proposals} proposal(s)` : `silent (${w.last_run.reason})`}.`
     : " It has not run yet.";
