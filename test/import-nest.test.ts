@@ -662,6 +662,35 @@ describe("imported vault: discovery + registration", () => {
     expect(status).toBe(201);
     expect(data.documents).toBe(1);
     expect(data.rejected).toEqual([]);
+    // The dropped settings are replaced by this nest's own minimal config.
+    const cfg = await new NestStorage(join(env.dataDir, "nests", data.nest.id)).readConfig();
+    expect(cfg).toMatchObject({ version: 1, name: "Exported Settings" });
+  });
+
+  it("an imported nest gets a settings file named after it, so Structure can save", async () => {
+    const files = [mdFile("notes/a.md", "title: A\ntype: document", "a")];
+    const { data } = await jsonRequest(app, "POST", "/nests/import", { name: "Old Folder", files }, alice.apiKey);
+    const cfg = await new NestStorage(join(env.dataDir, "nests", data.nest.id)).readConfig();
+    expect(cfg).toMatchObject({ version: 1, name: "Old Folder" });
+    const saved = await jsonRequest(
+      app,
+      "PUT",
+      `/nests/${data.nest.id}/structure`,
+      { folders: { notes: { description: "Notes" } } },
+      alice.apiKey,
+    );
+    expect(saved.status).toBe(200);
+  });
+
+  it("ensureNestConfig leaves an existing settings file byte-for-byte unchanged", async () => {
+    const files = [mdFile("notes/b.md", "title: B\ntype: document", "b")];
+    const { data } = await jsonRequest(app, "POST", "/nests/import", { name: "Has Config", files }, alice.apiKey);
+    const path = join(env.dataDir, "nests", data.nest.id, ".context", "config.yaml");
+    const custom = "# hand-edited\nversion: 1\nname: Custom Name\n";
+    writeFileSync(path, custom);
+    const { ensureNestConfig } = await import("../src/nests/service.js");
+    expect(await ensureNestConfig(data.nest.id, new NestStorage(join(env.dataDir, "nests", data.nest.id)))).toBe(false);
+    expect(readFileSync(path, "utf-8")).toBe(custom);
   });
 
   it("does not import a vault's _suggestions store (no phantom external edits)", async () => {

@@ -587,6 +587,16 @@ export async function nestTaskRules(nestId: string): Promise<TaskRules> {
   return parseTaskRules(row?.task_rules);
 }
 
+/** Write a minimal `.context/config.yaml` (version 1, the nest's name) into a
+ *  nest that has none — imports and older nests lack it. Never touches an
+ *  existing file. True when it wrote one. */
+export async function ensureNestConfig(nestId: string, storage: NestStorage): Promise<boolean> {
+  if (await storage.readConfig()) return false;
+  const row = (await getDb().get("SELECT name FROM nests WHERE id = ?", [nestId])) as { name: string } | undefined;
+  await storage.writeConfig({ version: 1, name: row?.name ?? "Nest" } as Parameters<NestStorage["writeConfig"]>[0]);
+  return true;
+}
+
 /** Write the default rules into a nest that has none, so its prefix stays put
  *  if the nest is renamed. A no-op once rules are stored; safe to race. */
 export async function storeDefaultTaskRules(nestId: string): Promise<void> {

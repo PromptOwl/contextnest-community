@@ -61,6 +61,7 @@ import {
   nestAllowsSelfApprove,
   nestReviewsPrimeOnly,
   nestCreatorIsReviewer,
+  ensureNestConfig,
 } from "../nests/service.js";
 import {
   isPrimeDocument,
@@ -2858,7 +2859,13 @@ async function registerImportedDocumentsInner(
   // Registration reconciles the governance DB against what is on disk, and the
   // files it is registering usually landed there without going through this
   // process (a folder sync, the CLI, another instance). Read past the cache.
-  (await engineCache.get(nestId)).invalidateDiscovery();
+  const engine = await engineCache.get(nestId);
+  engine.invalidateDiscovery();
+  // An import drops uploaded `.context/` settings, so the nest has no config
+  // yet. A config that fails to parse is left alone; registration goes on.
+  await ensureNestConfig(nestId, engine.storage).catch((err) =>
+    console.warn(`[import] could not write settings file for ${nestId}:`, err),
+  );
 
   let result: ImportOpResult & { documents?: ImportedDocRecord[] };
   try {
