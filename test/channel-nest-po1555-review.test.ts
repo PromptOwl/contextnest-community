@@ -8,6 +8,12 @@
  *     grants on the node, and the sync turns it into a collaborator row. The
  *     parent nest's owner, who is not in the channel, must not be able to
  *     grant themselves in.
+ * R3. A channel name whose old channel is gone but whose own nest is still
+ *     linked cannot be made again: the new channel would inherit the old
+ *     nest (its live gate reads the channel node), and its creator would
+ *     read everything the old members saved.
+ * R4. A steward row is one more way to add a reader. On a channel's own nest
+ *     it is refused with the same line as every other direct add.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
@@ -87,5 +93,34 @@ describe("PO-1555 review: no way into a channel's nest but the channel", () => {
     const { sealedNest } = await import("../src/surfaces/sealed.js");
     expect(await sealedNest(r.data.channel.nest.id)).toBeTruthy();
     expect(await sealedNest(fern)).toBeNull();
+  });
+
+  it("R3: a channel cannot be made again under a name whose old nest is still linked", async () => {
+    // #ghost's file is gone (removed outside the server) but its nest and link remain.
+    const { getDb } = await import("../src/db/client.js");
+    const old = (await post(alex, "/nests", { name: "Ghost Old Nest" })).data.nest.id as string;
+    await getDb().run(
+      `INSERT INTO container_nests (nest_id, parent_nest_id, container_id, kind, created_by, created_at, sync_pending)
+       VALUES (?, ?, 'nodes/channels/ghost', 'channel', ?, ?, 0)`,
+      [old, fern, alex.userId, new Date().toISOString()],
+    );
+    for (const body of [{ name: "ghost", private: true }, { name: "ghost", private: true, own_nest: true }, { name: "ghost" }]) {
+      const r = await post(priya, `/nests/${fern}/channels`, body);
+      expect(r.status, JSON.stringify(r.data)).toBe(409);
+      expect(String(r.data.error)).toMatch(/#ghost.*nest/);
+    }
+    expect((await get(priya, `/nests/${old}`)).status).toBe(404);
+  });
+
+  it("R4: a steward cannot be added to a channel's own nest (REST and MCP)", async () => {
+    const r = await post(alex, `/nests/${fern}/channels`, { name: "stew", private: true, own_nest: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    const stew = r.data.channel.nest.id as string;
+    const rest = await post(alex, `/nests/${stew}/stewards`, { scope: "nest", users: [{ email: sal.email, role: "reviewer" }] });
+    expect(rest.status, JSON.stringify(rest.data)).toBe(403);
+    expect(String(rest.data.error)).toMatch(/add the person to the channel #stew/);
+    const m = await tool(alex, stew, "context_assign_steward", { scope: "nest", email: sal.email, role: "reviewer" });
+    expect(m.text).not.toMatch(/^Assigned/);
+    expect((await get(sal, `/nests/${stew}`)).status).toBe(404);
   });
 });

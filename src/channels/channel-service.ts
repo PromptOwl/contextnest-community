@@ -485,6 +485,14 @@ export async function createChannel(
   if (await readChannelDoc(caller.nestId, id)) {
     throw new ConflictError(`A channel or document already exists at ${id}.`);
   }
+  // A channel that is gone can leave its own nest behind, still linked to
+  // this id. A new channel under the same name would inherit that nest and
+  // its creator would read what the old members saved (PO-1555 review R3).
+  if (await chatNestForContainer(caller.nestId, id)) {
+    throw new ConflictError(
+      `#${name} was a private channel and its nest still exists. Pick another name, or ask a server admin to delete that nest first.`,
+    );
+  }
   // Every refusal the nest could meet comes before the channel exists (EX-11).
   if (ownNest) await assertMayCreateChannelNest(caller.nestId, caller.userId);
   const isPrivate = input.private === true || ownNest;
