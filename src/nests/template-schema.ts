@@ -21,3 +21,16 @@ export const TemplateSaveInput = z.object({
   dry_run: z.boolean().optional().describe("Return the manifest, the items and what is left out, and write nothing."),
 });
 export type TemplateSaveBody = z.infer<typeof TemplateSaveInput>;
+
+/** PO-1620: the admin list takes no input. */
+export const TemplateLibrariesInput = z.object({});
+
+export const TemplateLibraryInput = z.object({
+  nest_id: id("The library nest (it must have review turned on)."),
+});
+
+export const TemplateRetireInput = z.object({
+  library_nest_id: id("The template library nest that holds the template."),
+  template_id: z.string().min(1).max(63).describe("The template's id (its folder under seeds/)."),
+  retired: z.boolean().optional().describe("true (default) retires it: no longer offered for new nests. false brings it back."),
+});

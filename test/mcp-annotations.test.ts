@@ -23,6 +23,8 @@ const READ_ONLY = [
   "context_onboarding",
   "context_appearance",
   "context_recipes",
+  // Templates admin (PO-1620).
+  "context_template_libraries",
   "context_init",
   "context_instructions_history",
   "context_overview",
@@ -95,6 +97,9 @@ const READ_ONLY = [
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
   "context_appearance_update",
+  // Templates admin (PO-1620): the server-wide library list.
+  "context_template_library_add",
+  "context_template_library_remove",
   // po-1419: overwrites the server's fallback setting.
   "context_model_route_update",
   "context_public_link_update",
