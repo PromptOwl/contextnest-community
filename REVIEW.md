@@ -22,6 +22,14 @@ Start the review comment with this block, then the code findings:
 - ✅/🔴 Steps to test: <ok, or what is missing>
 ```
 
+## Red claude-review: review skipped
+
+The Claude review action runs only when `.github/workflows/claude-code-review.yml` on the PR branch is identical to the copy on the default branch (`main`). When the two differ, the action skips itself. The "Fail if the review did not run" step then turns `claude-review` red with "Claude review skipped".
+
+- This is not a finding about the PR. No review ran.
+- Fix: copy `.github/workflows/claude-code-review.yml` from `development` to `main`, then re-run `claude-review` on the PR.
+- Any PR that changes this workflow file shows this red until `main` has the same file.
+
 ## Code review focus
 
 - Correctness bugs, security, performance, and missing or weak tests for new behaviour.
