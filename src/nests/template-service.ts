@@ -37,6 +37,7 @@ import { getInstructions } from "./instructions-service.js";
 import { submitForReview } from "../governance/review-service.js";
 import { redact } from "../notify/outbound-log.js";
 import { sealedNest } from "../surfaces/sealed.js";
+import { hiddenSurfaceDrafts, hiddenSurfaceEdits, isHidden, type HiddenSet } from "../surfaces/draft-visibility.js";
 import { canAdministerNest, UnprocessableError } from "../surfaces/services/binding-service.js";
 import { getSettings } from "../surfaces/services/settings-service.js";
 import {
@@ -163,10 +164,22 @@ async function assertMaySave(input: SaveTemplateInput): Promise<void> {
   if (typeof input.title !== "string" || !input.title.trim() || input.title.length > 120) throw new UnprocessableError("title must be text of 1–120 characters.");
 }
 
-/** A node's text as the template takes it: the approved version on a governed nest, else the current one. */
-async function textOf(nestId: string, id: string, governed: boolean, approvedVersion: number | null | undefined): Promise<(SeedNodeContent & { approved: boolean }) | null> {
-  if (governed) {
-    if (approvedVersion == null) return null;
+/**
+ * A node's text as the template takes it: the approved version on a governed
+ * nest, else the current one. A chat-derived (Surfaces) draft that no person
+ * has approved yet is hidden from the nest's own readers, so it is never
+ * taken: a new one is left out, a pending edit gives the approved text.
+ */
+async function textOf(
+  nestId: string,
+  id: string,
+  governed: boolean,
+  approvedVersion: number | null | undefined,
+  hidden: { drafts: HiddenSet; edits: HiddenSet },
+): Promise<(SeedNodeContent & { approved: boolean }) | null> {
+  if (isHidden(hidden.drafts, id)) return null;
+  if (governed || isHidden(hidden.edits, id)) {
+    if (governed && approvedVersion == null) return null;
     const c = await approvedNode(nestId, id);
     return c ? { ...c, approved: true } : null;
   }
@@ -210,6 +223,7 @@ export async function saveNestAsTemplate(input: SaveTemplateInput): Promise<Save
   const picked: Picked[] = [];
   const views: Array<Picked & { approved: boolean }> = [];
   const all = await listNodesForCaller(nestId, input.actorUserId, {});
+  const hidden = { drafts: await hiddenSurfaceDrafts(nestId), edits: await hiddenSurfaceEdits(nestId) };
   const inNest = new Set(all.filter((n) => n.id.startsWith("nodes/")).map((n) => n.id.slice("nodes/".length)));
 
   for (const n of all) {
@@ -229,9 +243,10 @@ export async function saveNestAsTemplate(input: SaveTemplateInput): Promise<Save
     if (!kind) { out("unsupported_type"); continue; }
     if ((n.tags ?? []).some(isPrivateTag)) { out("private"); continue; }
     if (!slugSafe(rel, 4) || rel.split("/").pop() === "seed") { out("bad_path"); continue; }
-    const text = await textOf(nestId, n.id, governed, n.approvedVersion);
+    const text = await textOf(nestId, n.id, governed, n.approvedVersion, hidden);
     if (!text) { out("not_approved"); continue; }
-    if (hasSecret(`${text.title}\n${text.body}`)) { out("secret"); continue; }
+    // A view's block (callout text, options) is carried too, so it is scanned with the body.
+    if (hasSecret(`${text.title}\n${text.body}${text.view !== undefined ? `\n${JSON.stringify(text.view)}` : ""}`)) { out("secret"); continue; }
     if (kind !== "view" && !text.body.trim()) { out("empty"); continue; }
     const body = kind === "table" && !input.includeRows ? headerOnly(text.body) : text.body;
     const p: Picked = { kind, source: n.id, rel, title: text.title || title, body, ...(text.view !== undefined ? { view: text.view } : {}) };
@@ -259,7 +274,8 @@ export async function saveNestAsTemplate(input: SaveTemplateInput): Promise<Save
     for (let i = 1; i <= parts.length; i++) folderSet.add(parts.slice(0, i).join("/"));
   }
   const folders = [...folderSet]
-    .filter((f) => f && !CHAT_FOLDERS.includes(f.split("/")[0]) && f.split("/")[0] !== LIBRARY_FOLDER && !excluded(f) && validFolderPath(`${f}/`))
+    // A folder inside the people folder is one person's (its name is theirs): never carried.
+    .filter((f) => f && !CHAT_FOLDERS.includes(f.split("/")[0]) && f.split("/")[0] !== LIBRARY_FOLDER && !excluded(f) && !under(f, people) && validFolderPath(`${f}/`))
     .sort()
     .map((f) => ({ path: `${f}/`, purpose: people.has(f) ? "people" : purposeOf(f), ...(adminFolders.has(f) ? { admin_only: true } : {}) }));
   if (folders.length > SEED_MAX_FOLDERS) throw new UnprocessableError(`This nest has ${folders.length} folders; a template holds at most ${SEED_MAX_FOLDERS}. Leave some out with exclude.`);
