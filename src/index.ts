@@ -10,6 +10,7 @@ import { loadServerSettings, seedNewInstallDefaults } from "./db/settings.js";
 import {
   backfillNodeVersionsFromHistory,
   backfillNotificationTitles,
+  backfillNestConfigFiles,
 } from "./db/backfill.js";
 import { repairGraftedVersionChains } from "./db/repair-version-chains.js";
 import {
@@ -110,6 +111,14 @@ async function main() {
     await backfillNotificationTitles(db);
   } catch (err) {
     console.error("[backfill] notification title backfill failed:", err);
+  }
+
+  // One-shot: nests made before config.yaml existed, and imports, have no
+  // settings file, so Structure rules cannot be saved. Gated by schema_migrations.
+  try {
+    await backfillNestConfigFiles(db);
+  } catch (err) {
+    console.error("[backfill] nest config backfill failed:", err);
   }
 
   // Load access control config (if present)

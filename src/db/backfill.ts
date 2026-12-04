@@ -12,11 +12,44 @@
  * Gated via schema_migrations so it doesn't repeat on restart.
  */
 
+import { existsSync } from "fs";
 import { NestStorage } from "@promptowl/contextnest-engine";
 import { resolveNestPath } from "../shared/paths.js";
 import { buildTitleMap, folderForNode } from "../governance/title-resolver.js";
+import { ensureNestConfig } from "../nests/service.js";
 import type { DatabaseAdapter } from "./adapter.js";
 import { insertOrIgnore, nowExpr } from "./sql.js";
+
+const NEST_CONFIG_MIGRATION_ID = "007_backfill_nest_config_files";
+
+/**
+ * One-shot: give every nest without `.context/config.yaml` (older and
+ * imported nests) a minimal one, so Structure rules can be saved there.
+ * A nest that fails is logged and skipped; the run is then not marked done,
+ * so the next start retries. Nests whose folder is gone are skipped.
+ */
+export async function backfillNestConfigFiles(db: DatabaseAdapter): Promise<void> {
+  const already = await db.get("SELECT id FROM schema_migrations WHERE id = ?", [NEST_CONFIG_MIGRATION_ID]);
+  if (already) return;
+
+  const nests = (await db.all("SELECT id FROM nests")) as NestRow[];
+  let written = 0;
+  let failed = 0;
+  for (const { id } of nests) {
+    const root = resolveNestPath(id);
+    if (!existsSync(root)) continue;
+    try {
+      if (await ensureNestConfig(id, new NestStorage(root))) written++;
+    } catch (err) {
+      failed++;
+      console.error(`[backfill] nest config: nest=${id} failed:`, err);
+    }
+  }
+  if (failed === 0) {
+    await db.run(insertOrIgnore(db, "INSERT INTO schema_migrations (id) VALUES (?)"), [NEST_CONFIG_MIGRATION_ID]);
+  }
+  console.log(`[backfill] nest config: wrote ${written} settings file(s) across ${nests.length} nests, ${failed} failed`);
+}
 
 const MIGRATION_ID = "005_backfill_node_versions_from_history";
 
