@@ -1,0 +1,151 @@
+/** PO-1558: one screen to set up an agent that keeps a nest current. The
+ *  examples (EX-n) are the ticket's rows; Priya is the owner, Alex reviews. */
+import { describe, expect, it } from "vitest";
+import {
+  CADENCE_MINUTES,
+  cadenceOf,
+  changeInstructions,
+  keepCurrentConfig,
+  setUpKeepCurrent,
+  statusLines,
+  type KeepCurrentInput,
+  type KeepCurrentOps,
+} from "./keep-current";
+
+const INPUT: KeepCurrentInput = {
+  name: "Competitor watch",
+  instructions: "Check our competitors' pricing pages and suggest edits.",
+  readAll: false,
+  read: ["competitors"],
+  suggestEdits: true,
+  cadence: "weekly",
+  effort: "standard",
+};
+
+function fakeOps(status = "draft") {
+  const calls: string[] = [];
+  const ops: KeepCurrentOps = {
+    createAgentDoc: async (title, content) => {
+      calls.push(`create ${title} :: ${content}`);
+      return { id: "nodes/agents/competitor-watch", status };
+    },
+    updateAgentDoc: async (id, content) => {
+      calls.push(`update ${id} :: ${content}`);
+      return { status };
+    },
+    submitForReview: async (id) => {
+      calls.push(`submit ${id}`);
+    },
+    saveConfig: async (id, config) => {
+      calls.push(`config ${id} ${config.persona.name} read=${config.scope.read.join(",")} propose=${config.scope.propose.join(",")} enabled=${config.enabled}`);
+    },
+    createSchedule: async (id, minutes) => {
+      calls.push(`schedule ${id} every ${minutes}`);
+    },
+  };
+  return { ops, calls };
+}
+
+describe("po-1558 setUpKeepCurrent", () => {
+  it("EX-1: makes the agent document, submits it for review, saves the agent and its schedule, in that order", async () => {
+    const f = fakeOps("draft");
+    const r = await setUpKeepCurrent(f.ops, INPUT);
+    expect(f.calls).toEqual([
+      "create Competitor watch :: Check our competitors' pricing pages and suggest edits.",
+      "submit nodes/agents/competitor-watch",
+      "config nodes/agents/competitor-watch Competitor watch read=competitors propose=* enabled=true",
+      `schedule nodes/agents/competitor-watch every ${CADENCE_MINUTES.weekly}`,
+    ]);
+    expect(r).toEqual({ nodeId: "nodes/agents/competitor-watch", instructions: "in_review" });
+  });
+
+  it("EX-1: on a nest with no review, the document is approved at once and nothing is submitted", async () => {
+    const f = fakeOps("approved");
+    const r = await setUpKeepCurrent(f.ops, INPUT);
+    expect(f.calls.some((c) => c.startsWith("submit"))).toBe(false);
+    expect(r.instructions).toBe("approved");
+  });
+
+  it("no schedule when the cadence is Off", async () => {
+    const f = fakeOps("approved");
+    await setUpKeepCurrent(f.ops, { ...INPUT, cadence: "off" });
+    expect(f.calls.some((c) => c.startsWith("schedule"))).toBe(false);
+  });
+
+  it("refuses empty instructions before anything is made", async () => {
+    const f = fakeOps();
+    await expect(setUpKeepCurrent(f.ops, { ...INPUT, instructions: "  " })).rejects.toThrow(/instructions/i);
+    expect(f.calls).toEqual([]);
+  });
+
+  it("EX-11: comments-only when suggesting edits is off; it never gets a wider scope than it reads", () => {
+    expect(keepCurrentConfig({ ...INPUT, suggestEdits: false }).scope).toEqual({ read: ["competitors"], propose: [] });
+    expect(keepCurrentConfig(INPUT).scope).toEqual({ read: ["competitors"], propose: ["*"] });
+    expect(keepCurrentConfig({ ...INPUT, readAll: true }).scope.read).toEqual([]);
+  });
+});
+
+describe("po-1558 changeInstructions", () => {
+  it("EX-6: new text is saved and submitted; it waits for approval", async () => {
+    const f = fakeOps("draft");
+    expect(await changeInstructions(f.ops, "nodes/agents/competitor-watch", "Also check the feature pages.")).toBe("in_review");
+    expect(f.calls).toEqual(["update nodes/agents/competitor-watch :: Also check the feature pages.", "submit nodes/agents/competitor-watch"]);
+  });
+});
+
+describe("po-1558 cadence", () => {
+  it("maps plain words to the schedule's minutes and back", () => {
+    expect(CADENCE_MINUTES).toEqual({ hourly: 60, daily: 1440, weekly: 10080 });
+    expect(cadenceOf(null)).toBe("off");
+    expect(cadenceOf(10080)).toBe("weekly");
+    expect(cadenceOf(90)).toBe("custom");
+  });
+});
+
+describe("po-1558 statusLines", () => {
+  const base = {
+    instructions: "approved" as const,
+    hasApproved: true,
+    reviewers: ["alex@fernhill.test"],
+    schedule: { every_minutes: 10080, enabled: true, next_due_at: "2026-12-07T13:00:00.000Z" },
+    lastRun: null,
+    timeZone: "America/New_York",
+  };
+
+  it("EX-1: the next run is shown in her time zone", () => {
+    const l = statusLines(base).join("\n");
+    expect(l).toContain("Next run: Mon, Dec 7, 8:00 AM");
+    expect(l).toContain("America/New_York");
+  });
+
+  it("EX-2: instructions not approved yet: runs are skipped, and it says who approves", () => {
+    const l = statusLines({ ...base, instructions: "in_review", hasApproved: false }).join("\n");
+    expect(l).toMatch(/Waiting for approval by alex@fernhill\.test/);
+    expect(l).toMatch(/runs are skipped until then/i);
+  });
+
+  it("EX-6: new instructions in review: the approved text runs until then", () => {
+    const l = statusLines({ ...base, instructions: "in_review", hasApproved: true }).join("\n");
+    expect(l).toMatch(/new instructions wait for approval by alex@fernhill\.test/i);
+    expect(l).toMatch(/approved instructions run until then/i);
+  });
+
+  it("EX-2: with no reviewer named, the nest owner approves", () => {
+    expect(statusLines({ ...base, instructions: "in_review", hasApproved: false, reviewers: [] }).join("\n")).toMatch(/approval by the nest owner/);
+  });
+
+  it("EX-5: the last run was skipped, with the reason", () => {
+    const l = statusLines({ ...base, lastRun: { status: "cancelled", skipped: "Nothing changed in its folders since the last run." } }).join("\n");
+    expect(l).toContain("Last run skipped: Nothing changed in its folders since the last run.");
+  });
+
+  it("EX-10: paused: no run and no cost", () => {
+    const l = statusLines({ ...base, schedule: { ...base.schedule, enabled: false, next_due_at: null } }).join("\n");
+    expect(l).toMatch(/Paused/);
+    expect(l).not.toMatch(/Next run/);
+  });
+
+  it("not scheduled", () => {
+    expect(statusLines({ ...base, schedule: null }).join("\n")).toMatch(/Not scheduled/);
+  });
+});
