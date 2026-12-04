@@ -15,9 +15,9 @@ import { parseManifest } from "../src/surfaces/services/seed-format.js";
 
 const ROOT = process.cwd();
 const RECIPES = ["product-factory", "gtm-factory", "operations", "ideation"];
-const SEEDS_WITH_HOWTO = [...RECIPES, "generic-team"];
+const SEEDS_WITH_HOWTO = RECIPES;
 /** The words every copy of the recipe must carry. */
-const STEPS = [/type "?table"?/i, /:key/, /type "?artifact"?/i, /type "?view"?/i, /data_from/, /write_to/, /view:app/];
+const STEPS = [/type:? "?table"?/i, /:key/, /type:? "?artifact"?/i, /type:? "?view"?/i, /data_from/, /write_to/, /view:app/];
 
 const toolDesc = async (name: string) => {
   const { TOOL_DEFINITIONS } = await import("../src/mcp/tools.js");

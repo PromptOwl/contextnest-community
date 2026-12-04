@@ -67,6 +67,7 @@ nodes:
   - { id: seeds/gtm-factory/playbooks/experiment-rules, target: playbooks/experiment-rules }
   - { id: seeds/gtm-factory/playbooks/hypothesis-template, target: playbooks/hypothesis-template }
   - { id: seeds/gtm-factory/playbooks/defects-we-count, target: playbooks/defects-we-count }
+  - { id: seeds/gtm-factory/build-an-app, target: build-an-app }
 ---
 The `gtm-factory` recipe. A nest made from it has folders for evidence,
 hypotheses, experiments, learnings and playbooks, the experiment rules, an
