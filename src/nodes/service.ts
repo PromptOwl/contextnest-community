@@ -62,6 +62,7 @@ import {
   nestReviewsPrimeOnly,
   nestCreatorIsReviewer,
   ensureNestConfig,
+  fillStageFlow,
 } from "../nests/service.js";
 import {
   isPrimeDocument,
@@ -2968,6 +2969,10 @@ async function registerImportedDocumentsInner(
   for (const f of result.failed) {
     if (f.id && recordedIds.has(f.id)) problems.push(`${f.id}: kept as a draft — ${f.error}`);
   }
+  // Task stages like a created nest: the stages the import uses, else the default five.
+  await fillStageFlow(nestId, { orDefault: true }).catch((err) =>
+    console.warn(`[import] could not set task stages for ${nestId}:`, err),
+  );
   return { documents: kept.length, problems, warnings: result.warnings ?? [] };
 }
 

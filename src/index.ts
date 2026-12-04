@@ -11,6 +11,7 @@ import {
   backfillNodeVersionsFromHistory,
   backfillNotificationTitles,
   backfillNestConfigFiles,
+  backfillTaskStageFlow,
 } from "./db/backfill.js";
 import { repairGraftedVersionChains } from "./db/repair-version-chains.js";
 import {
@@ -119,6 +120,14 @@ async function main() {
     await backfillNestConfigFiles(db);
   } catch (err) {
     console.error("[backfill] nest config backfill failed:", err);
+  }
+
+  // One-shot: older nests saved task rules with no stage flow, so new tasks get
+  // no stage. Build one from the stage tags they use. Gated by schema_migrations.
+  try {
+    await backfillTaskStageFlow(db);
+  } catch (err) {
+    console.error("[backfill] task stage backfill failed:", err);
   }
 
   // Load access control config (if present)

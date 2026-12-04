@@ -68,6 +68,55 @@ describe("backfill: nest config files", () => {
     rmSync(cfgPath(bad), { recursive: true });
   });
 
+  describe("task stage flow (po-1427)", () => {
+    const STAGE_ID = "008_backfill_task_stage_flow";
+    let stageBackfill: (db: any) => Promise<void>;
+    const rulesOf = async (id: string) =>
+      JSON.parse(((await db.get("SELECT task_rules FROM nests WHERE id = ?", [id])) as any).task_rules);
+    // An older nest: tasks carry stage tags, rules were saved with no stage flow.
+    const olderNest = async (name: string, stages: string[]) => {
+      const id = await makeNest(name);
+      for (const s of stages) {
+        await jsonRequest(app, "POST", `/nests/${id}/nodes`, { title: `T ${s}`, content: "x", type: "task", tags: [`#stage:${s}`] }, user.apiKey);
+      }
+      const { defaultTaskRules } = await import("../src/nodes/task-rules.js");
+      await db.run("UPDATE nests SET task_rules = ? WHERE id = ?", [JSON.stringify(defaultTaskRules(name)), id]);
+      return id;
+    };
+
+    beforeAll(async () => {
+      ({ backfillTaskStageFlow: stageBackfill } = await import("../src/db/backfill.js"));
+    });
+
+    it("builds a flow from the stage tags an older nest uses, starting in backlog", async () => {
+      const id = await olderNest("Ops Like", ["backlog", "in-progress", "done"]);
+      await db.run("DELETE FROM schema_migrations WHERE id = ?", [STAGE_ID]);
+      await stageBackfill(db);
+      const r = await rulesOf(id);
+      expect(r.stage_order).toEqual(["backlog", "in-progress", "done"]);
+      expect(r.default_stage_tag).toBe("stage:backlog");
+      expect(r.ticket_numbering).toBe(true);
+      // A new task now gets the default stage.
+      const { data } = await jsonRequest(app, "POST", `/nests/${id}/nodes`, { title: "New", content: "x", type: "task" }, user.apiKey);
+      expect(data.node.tags.map((t: string) => t.replace(/^#/, ""))).toContain("stage:backlog");
+    });
+
+    it("leaves a nest that has its own stage flow unchanged", async () => {
+      const id = await makeNest("Own Flow");
+      const before = ((await db.get("SELECT task_rules FROM nests WHERE id = ?", [id])) as any).task_rules;
+      await db.run("DELETE FROM schema_migrations WHERE id = ?", [STAGE_ID]);
+      await stageBackfill(db);
+      expect(((await db.get("SELECT task_rules FROM nests WHERE id = ?", [id])) as any).task_rules).toBe(before);
+    });
+
+    it("leaves a nest with no stage tags alone", async () => {
+      const id = await olderNest("No Stages", []);
+      await db.run("DELETE FROM schema_migrations WHERE id = ?", [STAGE_ID]);
+      await stageBackfill(db);
+      expect((await rulesOf(id)).default_stage_tag).toBeNull();
+    });
+  });
+
   it("runs once: a second start does nothing", async () => {
     await reset();
     await backfill(db);

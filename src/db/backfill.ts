@@ -16,39 +16,53 @@ import { existsSync } from "fs";
 import { NestStorage } from "@promptowl/contextnest-engine";
 import { resolveNestPath } from "../shared/paths.js";
 import { buildTitleMap, folderForNode } from "../governance/title-resolver.js";
-import { ensureNestConfig } from "../nests/service.js";
+import { ensureNestConfig, fillStageFlow } from "../nests/service.js";
 import type { DatabaseAdapter } from "./adapter.js";
 import { insertOrIgnore, nowExpr } from "./sql.js";
 
-const NEST_CONFIG_MIGRATION_ID = "007_backfill_nest_config_files";
-
 /**
- * One-shot: give every nest without `.context/config.yaml` (older and
- * imported nests) a minimal one, so Structure rules can be saved there.
- * A nest that fails is logged and skipped; the run is then not marked done,
- * so the next start retries. Nests whose folder is gone are skipped.
+ * Run `fix` once per nest, once per deployment (gated by `migrationId`). A nest
+ * that fails is logged and skipped; the run is then not marked done, so the
+ * next start retries. `fix` answers whether it changed the nest.
  */
-export async function backfillNestConfigFiles(db: DatabaseAdapter): Promise<void> {
-  const already = await db.get("SELECT id FROM schema_migrations WHERE id = ?", [NEST_CONFIG_MIGRATION_ID]);
-  if (already) return;
-
+async function eachNestOnce(
+  db: DatabaseAdapter,
+  migrationId: string,
+  label: string,
+  fix: (nestId: string) => Promise<boolean>,
+): Promise<void> {
+  if (await db.get("SELECT id FROM schema_migrations WHERE id = ?", [migrationId])) return;
   const nests = (await db.all("SELECT id FROM nests")) as NestRow[];
-  let written = 0;
+  let changed = 0;
   let failed = 0;
   for (const { id } of nests) {
-    const root = resolveNestPath(id);
-    if (!existsSync(root)) continue;
     try {
-      if (await ensureNestConfig(id, new NestStorage(root))) written++;
+      if (await fix(id)) changed++;
     } catch (err) {
       failed++;
-      console.error(`[backfill] nest config: nest=${id} failed:`, err);
+      console.error(`[backfill] ${label}: nest=${id} failed:`, err);
     }
   }
   if (failed === 0) {
-    await db.run(insertOrIgnore(db, "INSERT INTO schema_migrations (id) VALUES (?)"), [NEST_CONFIG_MIGRATION_ID]);
+    await db.run(insertOrIgnore(db, "INSERT INTO schema_migrations (id) VALUES (?)"), [migrationId]);
   }
-  console.log(`[backfill] nest config: wrote ${written} settings file(s) across ${nests.length} nests, ${failed} failed`);
+  console.log(`[backfill] ${label}: changed ${changed} of ${nests.length} nests, ${failed} failed`);
+}
+
+/** One-shot: give every nest without `.context/config.yaml` (older and imported
+ *  nests) a minimal one, so Structure rules can be saved there. Nests whose
+ *  folder is gone are skipped, not recreated. */
+export function backfillNestConfigFiles(db: DatabaseAdapter): Promise<void> {
+  return eachNestOnce(db, "007_backfill_nest_config_files", "nest config", async (id) => {
+    const root = resolveNestPath(id);
+    return existsSync(root) && ensureNestConfig(id, new NestStorage(root));
+  });
+}
+
+/** One-shot: give every nest whose task rules have no stage flow one built from
+ *  the stage tags its tasks use. Nests that use no stage tags are left alone. */
+export function backfillTaskStageFlow(db: DatabaseAdapter): Promise<void> {
+  return eachNestOnce(db, "008_backfill_task_stage_flow", "task stages", (id) => fillStageFlow(id));
 }
 
 const MIGRATION_ID = "005_backfill_node_versions_from_history";

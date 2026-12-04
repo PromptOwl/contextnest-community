@@ -682,6 +682,27 @@ describe("imported vault: discovery + registration", () => {
     expect(saved.status).toBe(200);
   });
 
+  it("an imported nest gets a task stage flow: its own stages, else the default five (po-1427)", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const rulesOf = async (id: string) =>
+      JSON.parse(((await getDb().get("SELECT task_rules FROM nests WHERE id = ?", [id])) as any).task_rules);
+
+    const withStages = [
+      mdFile("tasks/a.md", "title: A\ntype: task\ntags: ['#stage:backlog']", "a"),
+      mdFile("tasks/b.md", "title: B\ntype: task\ntags: ['#stage:done']", "b"),
+    ];
+    const one = await jsonRequest(app, "POST", "/nests/import", { name: "Staged Import", files: withStages }, alice.apiKey);
+    const r1 = await rulesOf(one.data.nest.id);
+    expect(r1.stage_order).toEqual(["backlog", "done"]);
+    expect(r1.default_stage_tag).toBe("stage:backlog");
+
+    const plain = [mdFile("notes/c.md", "title: C\ntype: document", "c")];
+    const two = await jsonRequest(app, "POST", "/nests/import", { name: "Plain Import", files: plain }, alice.apiKey);
+    const r2 = await rulesOf(two.data.nest.id);
+    expect(r2.stage_order).toEqual(["icebox", "prioritized", "in-process", "in-review", "done"]);
+    expect(r2.default_stage_tag).toBe("stage:icebox");
+  });
+
   it("ensureNestConfig leaves an existing settings file byte-for-byte unchanged", async () => {
     const files = [mdFile("notes/b.md", "title: B\ntype: document", "b")];
     const { data } = await jsonRequest(app, "POST", "/nests/import", { name: "Has Config", files }, alice.apiKey);
