@@ -3256,6 +3256,40 @@ export interface ChannelMessage {
   nest_agent?: true;
   /** The channel's first message, as this reader may see it. */
   opener?: ChannelOpener;
+  /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
+  proposal?: ChannelSuggestion;
+}
+
+/** The nest agent's suggestion card (cold start story 3, PO-1551). */
+export interface ChannelSuggestion {
+  kind: "new" | "edit" | string;
+  node_id: string;
+  title: string;
+  preview?: string;
+  folder?: string;
+  tags?: string[];
+  diff?: Array<{ op: "-" | "+"; text: string }>;
+  base_version?: number | null;
+  sources?: { message_ids: string[]; authors: string[]; from: string | null; to: string | null };
+  /** Live, from the review request: pending | approved | rejected | cancelled. */
+  status: string;
+  decided_by?: string | null;
+  decided_by_name?: string | null;
+  decided_at?: string | null;
+  asked_by?: string;
+  asked_by_name?: string | null;
+  withdrawn?: "dismissed" | "source_deleted";
+  error?: string;
+  /** May THIS reader decide it (a person who can edit; never a viewer or an agent). */
+  can_decide?: boolean;
+}
+
+/** Decide a suggestion card: approve, edit first (with the full text), or not worth saving. */
+export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) {
+  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed"; node_id: string }>(
+    `/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/card`,
+    { method: "POST", body: JSON.stringify(content === undefined ? { decision } : { decision, content }) },
+  );
 }
 
 /** One document the first message names (only ones every member can read). */

@@ -717,6 +717,14 @@ async function openingsFor(
  * Rows → messages, in one pass per concern: display names, the actor seam,
  * which @names resolved, and the reader's artifact cards. Same order out as in.
  */
+/** May this reader decide a suggestion card: a person with write access, never an agent (PO-1551). */
+async function readerMayDecide(caller: Caller): Promise<boolean> {
+  const { agentPrincipalOf } = await import("../agents/principals.js");
+  if (await agentPrincipalOf(caller.userId)) return false;
+  const access = await resolveNestAccess(caller.nestId, caller.userId).catch(() => null);
+  return !!access && isChatMember(access) && ["write", "admin", "owner"].includes(access.permission);
+}
+
 async function toMessages(caller: Caller, channelName: string, rows: CommentRow[]): Promise<ChannelMessage[]> {
   if (rows.length === 0) return [];
   // A tombstone has no text to resolve names or cards from.
@@ -736,6 +744,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   // The first message (PO-1549) is rebuilt for this reader: only documents
   // they can open, and the listening line only while the watch is active.
   let listening: Promise<boolean> | null = null;
+  let canDecide: Promise<boolean> | null = null;
   const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
     openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
@@ -746,6 +755,16 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
+      // The nest agent's suggestion card (PO-1551): who decided, by name, and
+      // whether THIS reader may decide it (a person who can write; EX-4, EX-20).
+      if (marks.proposal && marks.nest_agent) {
+        marks.proposal = {
+          ...marks.proposal,
+          decided_by_name: marks.proposal.decided_by ? ((await displayNames([String(marks.proposal.decided_by)])).get(String(marks.proposal.decided_by).toLowerCase()) ?? null) : null,
+          asked_by_name: marks.proposal.asked_by ? ((await displayNames([String(marks.proposal.asked_by)])).get(String(marks.proposal.asked_by).toLowerCase()) ?? null) : null,
+          can_decide: await (canDecide ??= readerMayDecide(caller)),
+        };
+      }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
       return {

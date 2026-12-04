@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ChannelOpener, ChannelWatchState } from "../../lib/api";
+import type { ChannelOpener, ChannelSuggestion, ChannelWatchState } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { ChannelNavProvider } from "./channel-nav";
-import { AgentLine, AgentOffNotice, AgentReadsNotice, EMPTY_STARTS, OpenerCard, agentLineState, agentLineText } from "./NestAgent";
+import { AgentLine, AgentOffNotice, AgentReadsNotice, EMPTY_STARTS, OpenerCard, SuggestionCard, agentLineState, agentLineText } from "./NestAgent";
 
 // Cold start in channels, story 1 (PO-1549): the first message as a reader sees it.
 const base: ChannelOpener = {
@@ -144,5 +144,96 @@ describe("PO-1550 the channel's agent in the header (UI)", () => {
     const html = renderToStaticMarkup(<AgentLine name="Ledger <b>" state="listening" onOpen={() => {}} />);
     expect(html).not.toContain("<b>");
     expect(html).toContain("Ledger &lt;b&gt; is listening");
+  });
+});
+
+// Story 3 (PO-1551): the suggestion card.
+const card = (over: Partial<ChannelSuggestion> = {}): ChannelSuggestion => ({
+  kind: "new",
+  node_id: "nodes/decisions/spring-launch",
+  title: "Spring launch is April 14",
+  preview: "Launch moves from April 7 to April 14 so Legal has another week.",
+  folder: "decisions",
+  tags: ["decision", "launch"],
+  diff: [],
+  sources: { message_ids: ["a", "b"], authors: ["Priya Shah", "Alex Rivera"], from: "2026-12-04T09:41:00Z", to: "2026-12-04T09:42:00Z" },
+  status: "pending",
+  can_decide: true,
+  ...over,
+});
+const nav = { nestId: "n1", openNode: () => {}, decideCard: async () => {} };
+const renderCard = (c: ChannelSuggestion) =>
+  renderToStaticMarkup(
+    <ChannelNavProvider value={nav}>
+      <SuggestionCard card={c} messageId="m1" agentName="Fernhill agent" />
+    </ChannelNavProvider>,
+  );
+
+describe("PO-1551 the suggestion card (UI)", () => {
+  it("EX-1: a new document in Decisions, the text, tags, both names and times, suggested by the nest agent", () => {
+    const html = renderCard(card());
+    expect(html).toContain("This sounds settled. Save it?");
+    expect(html).toContain("New document in Decisions");
+    expect(html).toContain("so Legal has another week");
+    expect(html).toContain(">decision<");
+    expect(html).toContain("From what Priya Shah and Alex Rivera said");
+    expect(html).toContain("Suggested by Fernhill agent.");
+    expect(html).toContain('data-testid="suggestion-approve"');
+    expect(html).toContain("Not worth saving");
+    expect(html).not.toContain("Approve always");
+  });
+
+  it("EX-2: approved → who approved, and a way to open it; no buttons", () => {
+    const html = renderCard(card({ status: "approved", decided_by_name: "Alex Rivera", decided_at: "2026-12-04T09:44:00Z" }));
+    expect(html).toContain("Approved by Alex Rivera");
+    expect(html).toContain("Open document");
+    expect(html).not.toContain('data-testid="suggestion-approve"');
+  });
+
+  it("EX-3: an editor sent it to review → it says it is waiting; never approved", () => {
+    const html = renderCard(card({ asked_by_name: "Dana Kim" }));
+    expect(html).toContain("Waiting for a reviewer. Dana Kim sent it to the review queue.");
+    expect(html).not.toContain("Approved by");
+  });
+
+  it("EX-4, EX-20: a viewer or an agent sees the card and no buttons", () => {
+    const html = renderCard(card({ can_decide: false }));
+    expect(html).toContain("Spring launch is April 14");
+    expect(html).not.toContain('data-testid="suggestion-approve"');
+  });
+
+  it("EX-5: an edit shows minus and plus lines", () => {
+    const html = renderCard(card({ kind: "edit", base_version: 1, diff: [{ op: "-", text: "Launch is April 14." }, { op: "+", text: "Launch is April 21." }] }));
+    expect(html).toContain("Update it?");
+    expect(html).toContain("Edit to version 1");
+    expect(html).toContain("- Launch is April 14.");
+    expect(html).toContain("+ Launch is April 21.");
+    expect(html).toContain("Approve edit");
+    expect(html).toContain("An edit always needs a person.");
+  });
+
+  it("EX-12, EX-17: dismissed or withdrawn → says so; no buttons", () => {
+    expect(renderCard(card({ withdrawn: "dismissed", status: "cancelled" }))).toContain("Not worth saving. It will not be suggested again.");
+    const w = renderCard(card({ withdrawn: "source_deleted", status: "cancelled" }));
+    expect(w).toContain("Withdrawn: a message it came from was deleted.");
+    expect(w).not.toContain('data-testid="suggestion-approve"');
+  });
+
+  it("EX-14: a script, an image and @everyone are plain text", () => {
+    const html = renderCard(card({ preview: "<script>alert(1)</script> ![x](https://evil.test/p.png) @everyone" }));
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("EX-18: the save failed → it says so, with Retry; never approved", () => {
+    const html = renderCard(card({ error: "It did not save. Try again." }));
+    expect(html).toContain("It did not save. Try again.");
+    expect(html).toContain(">Retry<");
+    expect(html).not.toContain("Approved by");
+  });
+
+  it("EX-21: the buttons wrap on a phone (no sideways scroll)", () => {
+    expect(renderCard(card())).toMatch(/flex flex-wrap items-center gap-2/);
   });
 });

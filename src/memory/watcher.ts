@@ -44,7 +44,8 @@ import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { agentPrincipalOf } from "../agents/principals.js";
-import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf } from "../channels/nest-agent.js";
+import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf, NEST_AGENT_FOLDER } from "../channels/nest-agent.js";
+import { approvedBase, looksSensitive, postSuggestionCard, suggestionKey, wasDismissed } from "../channels/suggestion-card.js";
 import { safeJson } from "../shared/json.js";
 import { resolveModelCredential, resolveGatewayModel, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
@@ -857,6 +858,7 @@ function validateVerdict(raw: unknown, ids: Set<string>): { verdict: "no_op" | "
 
 async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMessage>, channelId: string, channel: string, result: WatchRunResult): Promise<void> {
   const persona = ctx.agent.persona;
+  const nestAgent = isNestAgentNode(ctx.agent.node_id);
   const threadOf = (it: Item): string | null => {
     for (const id of it.source_message_ids) {
       const m = ids.get(id);
@@ -899,26 +901,70 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
       result.relations++;
       continue;
     }
+    // Cold start story 3 (PO-1551): the nest agent suggests IN the channel.
+    const sources = it.source_message_ids.map((id) => ids.get(id)).filter((m): m is BatchMessage => !!m);
+    if (nestAgent) {
+      // EX-16: a password, an ID or card number, or a health detail: no card, nothing filed.
+      if (looksSensitive(it.title, it.content, ...sources.map((m) => m.body))) {
+        result.refused++;
+        continue;
+      }
+      // EX-12: a person said it was not worth saving.
+      const key = suggestionKey(it.kind, it.kind === "new" ? (it.title ?? "") : (it.node_id ?? ""));
+      if (await wasDismissed(ctx.nestId, key)) {
+        result.refused++;
+        continue;
+      }
+    }
     let outcome;
+    let base: { version: number | null; body: string } | null = null;
+    const folder = it.folder || (nestAgent ? NEST_AGENT_FOLDER : "");
     if (it.kind === "edit") {
       const nodeId = it.node_id ? safeId(it.node_id) : null;
       if (!nodeId || it.content === undefined || !mayProposeIn(nodeId, ctx.agent.config.scope)) {
         result.refused++;
         continue;
       }
+      if (nestAgent) base = await approvedBase(ctx.nestId, nodeId);
       outcome = await proposeEditDraft(ctx, { id: nodeId, content: it.content, note: note(it) });
     } else {
-      if (!it.title || it.content === undefined || !it.folder) {
+      if (!it.title || it.content === undefined || !folder) {
         result.refused++;
         continue;
       }
-      outcome = await proposeNewDraft(ctx, { folder: it.folder, title: it.title, content: `${it.content.replace(/\s+$/, "")}${source}`, note: note(it) });
+      // EX-8: the same decision is already saved → no card.
+      if (nestAgent && (await titleTaken(ctx.nestId, it.title))) {
+        result.refused++;
+        continue;
+      }
+      outcome = await proposeNewDraft(ctx, {
+        folder,
+        title: it.title,
+        content: `${it.content.replace(/\s+$/, "")}${source}`,
+        note: note(it),
+        ...(nestAgent ? { tags: ["#decision", `#${channel}`] } : {}),
+      });
     }
     if (!outcome.ok) {
       result.refused++;
       continue;
     }
     result.proposals.push({ kind: it.kind, node_id: outcome.nodeId, review_id: outcome.reviewId });
+    if (nestAgent) {
+      await postSuggestionCard({
+        nestId: ctx.nestId,
+        agent: ctx.agent,
+        channelId,
+        kind: it.kind,
+        nodeId: outcome.nodeId,
+        reviewId: outcome.reviewId,
+        version: outcome.version,
+        folder,
+        baseBody: base?.body ?? null,
+        baseVersion: base?.version ?? null,
+        sources: sources.map((m) => ({ id: m.id, author: m.author, created_at: m.created_at })),
+      });
+    }
     // The proposal's own thread → node edge (what the knowledge view reads);
     // `relations` counts only the relation items the model asked for.
     await recordThreadRelation({
@@ -929,6 +975,12 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
       meta: { thread_id: threadId, message_id: null, kind: "proposed", memory_kind: null, proposer: persona.name },
     }).catch(() => undefined);
   }
+}
+
+/** An approved document with this title already exists (EX-8). */
+async function titleTaken(nestId: string, title: string): Promise<boolean> {
+  const row = await getDb().get("SELECT 1 FROM node_index WHERE nest_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) LIMIT 1", [nestId, title]);
+  return !!row;
 }
 
 function safeId(raw: string): string | null {

@@ -12,6 +12,8 @@ export interface ChannelNav {
   ask?: (text: string) => void;
   /** Cold start (PO-1549, EX-9): compose the first message again. */
   retryOpener?: (messageId: string) => Promise<void>;
+  /** Decide the nest agent's suggestion card (PO-1551). Throws with the server's reason. */
+  decideCard?: (messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) => Promise<void>;
 }
 
 const Ctx = createContext<ChannelNav | null>(null);

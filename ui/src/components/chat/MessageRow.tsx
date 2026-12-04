@@ -19,7 +19,7 @@ import { tombstoneLine } from "../../lib/chat-messages";
 import { formatServerDate, relTime } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
 import { Avatar, MessageBody } from "./MessageBody";
-import { OpenerCard } from "./NestAgent";
+import { OpenerCard, SuggestionCard } from "./NestAgent";
 
 export interface MessageAction {
   id: string;
@@ -124,6 +124,8 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
           <InlineEdit initial={message.body} onSave={onSaveEdit} onCancel={onCancelEdit} />
         ) : message.opener ? (
           <OpenerCard opener={message.opener} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
+        ) : message.nest_agent && message.proposal ? (
+          <SuggestionCard card={message.proposal} agentName={who.name} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
         ) : (
           <>
             <MessageBody body={message.body} mentions={message.mentions} cards={message.cards} />
