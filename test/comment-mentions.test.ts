@@ -302,7 +302,7 @@ describe("comment mentions", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// PEOPLE_SUGGEST_ALL_USERS — a mention of someone off the nest is an invite
+// PEOPLE_SUGGEST_ALL_USERS — a mention of someone off the nest reaches nobody (PO-1597)
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe("comment mentions with the directory toggle on", () => {
@@ -370,7 +370,9 @@ describe("comment mentions with the directory toggle on", () => {
     expect(status).toBe(404);
   });
 
-  it("a write+ author's mention adds the person as a reader and notifies them", async () => {
+  // PO-1597: a mention used to double as a read invite. It no longer does:
+  // only sharing changes who can read a nest.
+  it("a write+ author's mention does not grant access either (PO-1597)", async () => {
     await jsonRequest(
       app,
       "POST",
@@ -378,9 +380,9 @@ describe("comment mentions with the directory toggle on", () => {
       { body: `welcome @${outsider.email}` },
       owner.apiKey,
     );
-    expect(await mentions(outsider)).toHaveLength(1);
+    expect(await mentions(outsider)).toHaveLength(0);
     const { status } = await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, outsider.apiKey);
-    expect(status).toBe(200);
+    expect(status).toBe(404);
     const { data } = await jsonRequest(
       app,
       "GET",
@@ -388,53 +390,13 @@ describe("comment mentions with the directory toggle on", () => {
       undefined,
       owner.apiKey,
     );
-    const row = data.collaborators.find((c: { email: string }) => c.email === outsider.email);
-    expect(row?.permission).toBe("read");
+    expect(data.collaborators.find((c: { email: string }) => c.email === outsider.email)).toBeUndefined();
   });
 
   // The sequential case; the concurrent one (two mentions racing before either
   // insert lands) is what the NOT EXISTS in inviteMentioned is for.
-  it("mentioning them again leaves one collaborator row, not two", async () => {
-    await jsonRequest(
-      app,
-      "POST",
-      `/nests/${nestId}/nodes/nodes/kickoff/annotations`,
-      { body: `again @${outsider.email}` },
-      owner.apiKey,
-    );
-    const { data } = await jsonRequest(
-      app,
-      "GET",
-      `/nests/${nestId}/collaborators`,
-      undefined,
-      owner.apiKey,
-    );
-    const rows = data.collaborators.filter((c: { email: string }) => c.email === outsider.email);
-    expect(rows).toHaveLength(1);
-  });
-
-  // The sequential case; the concurrent one (two mentions racing before either
-  // insert lands) is what the NOT EXISTS in inviteMentioned is for.
-  it("mentioning them again leaves one collaborator row, not two", async () => {
-    await jsonRequest(
-      app,
-      "POST",
-      `/nests/${nestId}/nodes/nodes/kickoff/annotations`,
-      { body: `again @${outsider.email}` },
-      owner.apiKey,
-    );
-    const { data } = await jsonRequest(
-      app,
-      "GET",
-      `/nests/${nestId}/collaborators`,
-      undefined,
-      owner.apiKey,
-    );
-    const rows = data.collaborators.filter((c: { email: string }) => c.email === outsider.email);
-    expect(rows).toHaveLength(1);
-  });
-
-  it("resolves an outsider by local part or display name, and neither when two share it", async () => {
+  // PO-1597: neither a local part nor a display name lets a mention add someone.
+  it("an outsider named by local part or display name is not added", async () => {
     await registerUser(app, "zed@acme.com", "Zed Zero");
     await resetAuthRateLimit();
     const amy1 = await registerUser(app, "amy@acme.com", "Amy");
@@ -456,7 +418,7 @@ describe("comment mentions with the directory toggle on", () => {
       owner.apiKey,
     );
     const emails = data.collaborators.map((c: { email: string }) => c.email);
-    expect(emails).toContain("zed@acme.com");
+    expect(emails).not.toContain("zed@acme.com");
     expect(emails).not.toContain(amy1.email);
   });
 });
