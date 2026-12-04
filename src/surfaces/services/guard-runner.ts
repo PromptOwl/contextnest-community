@@ -39,6 +39,14 @@ export async function handleSurfaceSignal(installId: string, signal: SurfaceSign
   switch (signal.kind) {
     case "member_joined":
     case "member_left":
+      if (signal.conversation && signal.user) {
+        // Best-effort: the re-check marked below rewrites the cache anyway.
+        await followMember(installId, signal.conversation, signal.user, signal.kind === "member_joined").catch((err) =>
+          logCaught("guard", err, { install: installId, call: "members_cache" }, "warn"),
+        );
+      }
+      if (signal.conversation) await invalidateConversationGuards(installId, signal.conversation);
+      return;
     case "conversation_shared":
     case "conversation_unshared":
       if (signal.conversation) await invalidateConversationGuards(installId, signal.conversation);
@@ -70,6 +78,33 @@ export async function handleSurfaceSignal(installId: string, signal: SurfaceSign
       return;
     }
   }
+}
+
+/**
+ * Keep surface_members_cache in step with a join or leave until the re-check rewrites it.
+ * Flags come from the cached profile; an unknown profile is written as a guest (fail closed).
+ */
+async function followMember(installId: string, conversationId: string, userId: string, joined: boolean): Promise<void> {
+  const db = getDb();
+  if (!joined) {
+    await db.run(
+      "DELETE FROM surface_members_cache WHERE surface_user_id = ? AND binding_id IN (SELECT id FROM surface_bindings WHERE install_id = ? AND conversation_id = ?)",
+      [userId, installId, conversationId],
+    );
+    return;
+  }
+  await db.run(
+    `INSERT INTO surface_members_cache (binding_id, surface_user_id, is_guest, is_external, is_bot, home_tenant, fetched_at)
+     SELECT b.id, ?,
+       CASE WHEN u.surface_user_id IS NULL OR u.is_restricted = 1 OR u.is_ultra_restricted = 1 THEN 1 ELSE 0 END,
+       CASE WHEN u.is_stranger = 1 OR (u.home_team_id IS NOT NULL AND u.home_team_id <> i.team_id) THEN 1 ELSE 0 END,
+       COALESCE(u.is_bot, 0), u.home_team_id, ?
+     FROM surface_bindings b JOIN surface_installs i ON i.id = b.install_id
+     LEFT JOIN surface_users_cache u ON u.install_id = b.install_id AND u.surface_user_id = ?
+     WHERE b.install_id = ? AND b.conversation_id = ?
+     ON CONFLICT (binding_id, surface_user_id) DO NOTHING`,
+    [userId, new Date().toISOString(), userId, installId, conversationId],
+  );
 }
 
 /**

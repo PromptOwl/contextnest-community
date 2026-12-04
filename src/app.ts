@@ -1115,7 +1115,7 @@ export function createApp(): Hono<AuthEnv> {
     surfaces_judge_model: config.SURFACES_JUDGE_MODEL ?? "",
     surfaces_default_cap_usd: config.SURFACES_DEFAULT_CAP_MICROS ? config.SURFACES_DEFAULT_CAP_MICROS / 1_000_000 : null,
     surfaces_org_name: config.SURFACES_ORG_NAME ?? "",
-    surfaces_quiet_minutes: (await getSurfaceSettings()).quiet_minutes,
+    ...(await getSurfaceSettings().then((s) => ({ surfaces_quiet_minutes: s.quiet_minutes, surfaces_max_auto_judges: s.max_auto_judges }))),
     // The server's one Slack app; secrets are presence only.
     surfaces_slack_hosted_client_id: config.SURFACES_SLACK_HOSTED_CLIENT_ID ?? "",
     surfaces_slack_hosted_client_secret_set: !!config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
@@ -1305,7 +1305,7 @@ export function createApp(): Hono<AuthEnv> {
     };
     const pending: Array<{ name: string; value: string | null }> = [];
     // Kept with the Surfaces settings, not as a server setting; saved with the rest.
-    let quietMinutes: number | null = null;
+    const surfacePatch: Record<string, number> = {};
 
     // Custom assistant identity is an enterprise entitlement. A request that
     // would CHANGE it is refused whole — nothing written, not even its other
@@ -1656,9 +1656,19 @@ export function createApp(): Hono<AuthEnv> {
       const now = await getSurfaceSettings();
       try {
         applySettingsPatch(now, { quiet_minutes: n });
-        quietMinutes = n;
+        surfacePatch.quiet_minutes = n;
       } catch {
         addError("surfaces_quiet_minutes", `Quiet window must be a whole number of minutes from 5 to 240 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.quiet_minutes}).`);
+      }
+    }
+    if ("surfaces_max_auto_judges" in body) {
+      const raw = body.surfaces_max_auto_judges;
+      const n = raw === null || String(raw).trim() === "" ? DEFAULT_SURFACE_SETTINGS.max_auto_judges : Number(raw);
+      try {
+        applySettingsPatch(DEFAULT_SURFACE_SETTINGS, { max_auto_judges: n }); // range only: no cross-field rule
+        surfacePatch.max_auto_judges = n;
+      } catch {
+        addError("surfaces_max_auto_judges", `Judge runs at once must be a whole number from 1 to 20 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.max_auto_judges}).`);
       }
     }
     // The server's Slack app id and secrets: single tokens; the secrets are write-only.
@@ -2238,12 +2248,12 @@ export function createApp(): Hono<AuthEnv> {
       ),
     ];
     // First, so when it fails nothing else has been saved.
-    if (quietMinutes !== null) {
+    if (Object.keys(surfacePatch).length) {
       try {
-        await updateSurfaceSettings({ quiet_minutes: quietMinutes });
+        await updateSurfaceSettings(surfacePatch);
       } catch (e) {
         return c.json(
-          { error: `Nothing was saved. Could not save the quiet window: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
+          { error: `Nothing was saved. Could not save the Surfaces settings: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
           500,
         );
       }

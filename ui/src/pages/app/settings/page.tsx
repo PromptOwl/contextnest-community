@@ -181,6 +181,7 @@ const TABS: {
       "surfaces_buffer_key",
       "surfaces_judge_model",
       "surfaces_quiet_minutes",
+      "surfaces_max_auto_judges",
       "surfaces_default_cap_usd",
       "surfaces_org_name",
       "surfaces_slack_self_serve",
@@ -2500,6 +2501,13 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                   <TextField id="surfaces-quiet" error={fieldErrors.surfaces_quiet_minutes} value={draft.surfaces_quiet_minutes == null ? "" : String(draft.surfaces_quiet_minutes)} placeholder="Default: 20" onChange={(v) => set({ surfaces_quiet_minutes: v })} />
                   <p className="text-xs text-muted-foreground">
                     A conversation is judged this long after its last message, so it is read as a whole. 5 to 240, for every channel on this server. 🧠 skips the wait.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="surfaces-max-judges">Judge runs at once</Label>
+                  <TextField id="surfaces-max-judges" error={fieldErrors.surfaces_max_auto_judges} value={draft.surfaces_max_auto_judges == null ? "" : String(draft.surfaces_max_auto_judges)} placeholder="Default: 3" onChange={(v) => set({ surfaces_max_auto_judges: v })} />
+                  <p className="text-xs text-muted-foreground">
+                    Most automatic judge runs at the same time, across all servers. 1 to 20. More conversations wait for the next 1-minute round. 🧠 asks are never held back.
                   </p>
                 </div>
                 <div className="space-y-1.5">

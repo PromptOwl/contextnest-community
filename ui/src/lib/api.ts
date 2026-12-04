@@ -403,6 +403,8 @@ export interface AdminSettings {
   surfaces_judge_model?: string;
   /** Minutes a conversation must be quiet before it is judged; empty = built-in default. */
   surfaces_quiet_minutes?: number | string | null;
+  /** Automatic judge runs at once across all servers; empty = built-in default. */
+  surfaces_max_auto_judges?: number | string | null;
   /** Default monthly Surfaces spend cap per nest, in dollars; null = built-in default. */
   surfaces_default_cap_usd?: number | string | null;
   surfaces_org_name?: string;

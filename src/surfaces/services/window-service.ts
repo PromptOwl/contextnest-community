@@ -173,21 +173,13 @@ export async function claimClose(windowId: string, reason: CloseReason, nowMs = 
   return r.changes > 0;
 }
 
-/** Automatic judge runs at once on this server; more wait in `closing` for the 1-minute tick. */
-export const MAX_BACKGROUND_JUDGES = 3;
-let backgroundJudges = 0;
-
 /**
  * Judge in the background (lazy import: the judge imports this module).
- * An explicit ask (forced window) always starts: a person waits for it.
+ * judgeWindow's claim applies the cross-server cap; a capped window waits in `closing`.
  */
 export async function judgeInBackground(windowId: string): Promise<void> {
-  const w = (await getDb().get("SELECT forced FROM surface_windows WHERE id = ?", [windowId])) as { forced: number } | undefined;
   const { judgeWindow } = await import("./judge-service.js");
-  if (w?.forced) return void track(judgeWindow(windowId), "judge");
-  if (backgroundJudges >= MAX_BACKGROUND_JUDGES) return; // ponytail: per-server count; a shared DB budget when there are several servers
-  backgroundJudges++;
-  track(judgeWindow(windowId).finally(() => backgroundJudges--), "judge");
+  track(judgeWindow(windowId), "judge");
 }
 
 export async function decryptWindow(windowId: string): Promise<Array<BufferedRow & { text: string }>> {
