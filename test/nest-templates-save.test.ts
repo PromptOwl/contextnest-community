@@ -279,3 +279,65 @@ describe("MCP", () => {
     expect(mcp.text).toMatch(/Dry run: template mcp-dry v1/);
   });
 });
+
+describe("review fixes: what a snapshot must not carry", () => {
+  /** Mark a node as a listener (chat-derived) proposal still waiting for a person. */
+  async function pendingChatProposal(nestId: string, nodeId: string, op: "new" | "edit") {
+    const { getDb } = await import("../src/db/client.js");
+    const now = new Date().toISOString();
+    const proposal = randomUUID();
+    await getDb().run(
+      "INSERT INTO surface_proposals (id, window_id, binding_id, nest_id, card_kind, state, forced, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'single', 'posted', 0, ?, ?, ?)",
+      [proposal, randomUUID(), randomUUID(), nestId, new Date(Date.now() + 86_400_000).toISOString(), now, now],
+    );
+    await getDb().run(
+      `INSERT INTO surface_proposal_items (id, proposal_id, nest_id, node_id, target_node_id, item_kind, op, target_folder, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'decision', ?, '', 'From chat', 'pending', ?, ?)`,
+      [randomUUID(), proposal, nestId, nodeId, op === "edit" ? nodeId : null, op, now, now],
+    );
+  }
+
+  it("a chat-derived draft nobody approved yet (hidden from the nest's readers) is left out", async () => {
+    const { id: C } = await newNest(olivia, "Chatty Ops");
+    await make(C, { title: "Runbook", content: "How we run requests." }, olivia);
+    await make(C, { title: "From chat", content: "CHAT-ONLY: the Q3 layoffs list is being drafted." }, olivia);
+    await pendingChatProposal(C, "nodes/from-chat", "new");
+    const r = await save({ nest_id: C, template_id: "chatty-ops", title: "Chatty", dry_run: true }, olivia);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.items.some((i: any) => i.library_id.endsWith("/from-chat"))).toBe(false);
+    expect(r.data.manifest).not.toContain("from-chat");
+    expect(r.data.left_out).toEqual(expect.arrayContaining([expect.objectContaining({ id: "nodes/from-chat", reason: "not_approved" })]));
+  });
+
+  it("a pending chat-derived EDIT is never carried: the document's last text a reader sees is", async () => {
+    const { id: C } = await newNest(olivia, "Chatty Edits");
+    await make(C, { title: "Policy", content: "Reviewed policy text." }, olivia);
+    const NODES = await import("../src/nodes/service.js");
+    await NODES.updateNode(C, "nodes/policy", { content: "CHAT-EDIT: the vendor contract ends in March." }, olivia.email, { alwaysDraft: true, notifyMentions: false });
+    await pendingChatProposal(C, "nodes/policy", "edit");
+    await save({ nest_id: C, template_id: "chatty-edits", title: "Chatty edits" }, olivia);
+    const doc = await readDoc(L, "nodes/seeds/chatty-edits/policy");
+    expect(doc?.body ?? "").not.toContain("CHAT-EDIT");
+  });
+
+  it("a view whose block holds a secret is left out (the view block is scanned, not only its body)", async () => {
+    const { id: V } = await newNest(olivia, "View secrets");
+    await make(V, { title: "Ops board", type: "view", content: "Ops.", view: { blocks: [{ id: "c", callout: { text: "Deploy with ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab" } }] } }, olivia);
+    const r = await save({ nest_id: V, template_id: "view-secrets", title: "View secrets", dry_run: true }, olivia);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.left_out).toEqual(expect.arrayContaining([expect.objectContaining({ id: "nodes/ops-board", reason: "secret" })]));
+    expect(r.data.items.some((i: any) => i.library_id.endsWith("/ops-board"))).toBe(false);
+  });
+
+  it("a person's own folder inside the people folder is not carried, not even as a folder name", async () => {
+    const { id: T } = await newNest(olivia, "Team with people");
+    const a = await jsonRequest(app, "POST", "/surfaces/seeds/apply", { nest_id: T, seed_id: "generic-team" }, olivia.apiKey);
+    expect(a.status, JSON.stringify(a.data)).toBe(200);
+    await make(T, { title: "Alice Jones", folder: "people/alice-jones", content: "Alice runs the vendor desk." }, olivia);
+    await make(T, { title: "How we decide", folder: "how-we-work", content: "We decide in the open." }, olivia);
+    const r = await save({ nest_id: T, template_id: "team-people", title: "Team", dry_run: true }, olivia);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.manifest).not.toContain("alice-jones");
+    expect(r.data.manifest).toContain("people/");
+    expect(r.data.left_out).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Alice Jones", reason: "people" })]));
+  });
+});
