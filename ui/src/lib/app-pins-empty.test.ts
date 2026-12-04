@@ -5,7 +5,7 @@
  * row says how to build your first app".
  */
 import { describe, it, expect } from "vitest";
-import { appsEmptyActions, appsEmptyText, canWriteNest, homeAppsTarget, HOOTIE_APP_QUESTION } from "./app-pins";
+import { appsEmptyActions, appsEmptyText, canWriteNest, homeAppsTarget, hootieAvailable, HOOTIE_APP_QUESTION } from "./app-pins";
 
 const on = { docPinsEnabled: true, appCount: 0, canWrite: true, hootieEnabled: true };
 
@@ -66,5 +66,14 @@ describe("homeAppsTarget (EX-9, EX-10)", () => {
     expect(homeAppsTarget([{ ...write, archived_at: "2026-12-01" }, read])).toEqual(
       expect.objectContaining({ nestId: "r" }),
     );
+  });
+});
+
+describe("hootieAvailable (EX-5: Hootie counts as on only where its panel opens)", () => {
+  it("needs the server switch and a model key; an admin without a key still gets the panel", () => {
+    expect(hootieAvailable({ hootieEnabled: true, runnerKeyConfigured: true, isAdmin: false })).toBe(true);
+    expect(hootieAvailable({ hootieEnabled: true, runnerKeyConfigured: false, isAdmin: false })).toBe(false);
+    expect(hootieAvailable({ hootieEnabled: true, runnerKeyConfigured: false, isAdmin: true })).toBe(true);
+    expect(hootieAvailable({ hootieEnabled: false, runnerKeyConfigured: true, isAdmin: true })).toBe(false);
   });
 });

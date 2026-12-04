@@ -515,8 +515,8 @@ export default function NestsPage() {
         </CardContent>
       </Card>
 
-      {/* Apps pinned to my Home (PO-1613). Nothing when there are none. */}
-      <HomeApps />
+      {/* Apps pinned to my Home (PO-1613); with none, how to build one (PO-1615). */}
+      <HomeApps nests={allNests} />
 
       <div className="space-y-6">
           <PageTitle
