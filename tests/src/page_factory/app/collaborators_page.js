@@ -75,7 +75,7 @@ class CollaboratorsPage {
     this.removeDialog = page.getByRole('alertdialog');
     this.removeConfirm = page.getByTestId('remove-collaborator-confirm');
     // Asked first when a change moves someone to a paid role (BillingConfirmDialog).
-    this.billingDialog = page.getByRole('dialog').or(page.getByRole('alertdialog')).filter({ hasText: 'This raises what someone is billed' });
+    this.billingDialog = page.getByRole('dialog').or(page.getByRole('alertdialog')).filter({ hasText: 'This gives someone a billed role' });
     this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save' });
     this.errorAlert = this.main.locator('[role="alert"]');
 

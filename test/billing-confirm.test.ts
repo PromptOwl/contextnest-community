@@ -96,7 +96,8 @@ describe("billing confirmation on a raise", () => {
   it("collaborator invite: write bills as an editor", async () => {
     const res = await req("POST", `/nests/${nestId}/collaborators`, { email: erin.email, permission: "write" }, alice);
     expect(res.status).toBe(409);
-    expect(res.data.changes).toEqual([{ userId: erin.userId, email: erin.email, from: "viewer", to: "subscriber" }]);
+    // No user id: the answer is the same whether or not the address has an account (PO-1637).
+    expect(res.data.changes).toEqual([{ email: erin.email, from: "viewer", to: "subscriber" }]);
     expect((await req("POST", `/nests/${nestId}/collaborators`, { email: erin.email, permission: "write" }, alice, true)).status).toBe(201);
   });
 
@@ -243,9 +244,11 @@ describe("billing confirmation on a raise", () => {
     expect(saved.content[0].text).toMatch(/Assigned \*\*rev@co\.com\*\* as reviewer/);
   });
 
-  it("a plan that has no room refuses (402) before asking", async () => {
+  it("a plan that has no room asks first, then refuses (402) once confirmed", async () => {
     Object.assign(entitlement, { plan: "free", maxUsers: 100, maxAccountOwners: 1, maxSubscribers: 0 });
-    const res = await req("POST", `/nests/${nestId}/collaborators`, { email: "kim@co.com", permission: "write" }, alice);
+    // The unconfirmed answer is the same for everyone (PO-1637), so the confirm comes first.
+    expect((await req("POST", `/nests/${nestId}/collaborators`, { email: "kim@co.com", permission: "write" }, alice)).status).toBe(409);
+    const res = await req("POST", `/nests/${nestId}/collaborators`, { email: "kim@co.com", permission: "write" }, alice, true);
     expect(res.status).toBe(402);
     expect(res.data.code).toBe("plan_limit");
   });

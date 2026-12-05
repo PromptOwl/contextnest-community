@@ -29,6 +29,16 @@ async function assertTeamRolesFit(
   members: Array<{ userId?: string | null; email?: string | null; role: string }>,
   force = false,
 ): Promise<void> {
+  // A member's role already on this team is where their change starts — never
+  // their seat elsewhere on the server (PO-1637). A share (force) is new to the
+  // nest, so everyone starts as a viewer there.
+  const current = new Map<string, string>();
+  if (!force) {
+    const row = (await getDb().get("SELECT members FROM teams WHERE id = ?", [teamId])) as
+      | { members?: string }
+      | undefined;
+    for (const m of parseMembers(row?.members)) current.set(m.userId, m.role);
+  }
   if (!force) {
     const shared = await getDb().get(
       "SELECT 1 AS x FROM nests WHERE shared_teams LIKE ? LIMIT 1",
@@ -45,7 +55,13 @@ async function assertTeamRolesFit(
       ])) as { id: string } | undefined;
       userId = u?.id ?? null;
     }
-    changes.push({ userId, next: permissionClass(teamRoleToPermission(m.role)) });
+    const was = userId ? current.get(userId) : undefined;
+    changes.push({
+      userId,
+      next: permissionClass(teamRoleToPermission(m.role)),
+      email: m.email ?? undefined,
+      from: was ? permissionClass(teamRoleToPermission(was)) : undefined,
+    });
   }
   await assertCanGrant(changes);
 }
