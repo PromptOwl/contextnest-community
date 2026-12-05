@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { displayNameFor } from "./person-name";
+import { displayNameFor, requesterName } from "./person-name";
 
 const people = [
   { email: "alan11345@swagpapa.com", name: "Alan11345" },
@@ -24,5 +24,15 @@ describe("displayNameFor: agents", () => {
   it("never shows an agent's internal address", () => {
     expect(displayNameFor("persona-73ecb465@agents.invalid")).toBe("Agent");
     expect(displayNameFor("persona-1@agents.invalid", [{ email: "persona-1@agents.invalid", name: "General ears" }])).toBe("General ears");
+  });
+});
+
+describe("PO-1640 requesterName", () => {
+  it("EX-N4 the server's display name wins", () => {
+    expect(requesterName({ requested_by: "dana@fernhill.test", requested_by_name: "Dana Ortiz" })).toBe("Dana Ortiz");
+  });
+  it("EX-N2 no display name: the roster's, else the email", () => {
+    expect(requesterName({ requested_by: "quinn@fernhill.test", requested_by_name: null })).toBe("quinn@fernhill.test");
+    expect(requesterName({ requested_by: "dana@fernhill.test" }, [{ email: "Dana@fernhill.test", name: "Dana Ortiz" }])).toBe("Dana Ortiz");
   });
 });
