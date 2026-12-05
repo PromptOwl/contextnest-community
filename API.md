@@ -532,7 +532,7 @@ What it is **not**: a permission. The caller's nest permission stays `read`, and
 
 MCP `context_create`, `context_update` and `context_submit_review` behave the same way for an org contributor: a draft sent to review, with `org_contribution: true` and the `review` in the structured result. `context_update` names the document by `id` or `title`, so a contributor's `context_update` carrying an `id` and a different `title` is refused rather than silently dropping the rename.
 
-Someone still has to approve: on a nest with no reviewer steward, that is the owner or an admin with self-approve on, exactly as for any other draft.
+Someone still has to approve: on a nest with no reviewer steward, that is the owner or a nest admin, exactly as for any other draft.
 
 ### GET `/nests/:nestId/contributions/mine`
 The caller's own unpublished documents in this nest — every document whose newest version is an unreviewed one they wrote — with the draft text:
@@ -1603,7 +1603,7 @@ Same shape. Allowed iff the caller has a matched steward row with `role: reviewe
 Same shape. Reflects nest collaborator permission OR steward `editor` role.
 
 ### GET `/nests/:nestId/nodes/:nodeId/approvers`
-Who besides the caller could approve the caller's submission of this document — each person on the nest run through the same check as `can-approve`, with the caller as the submitter. So the caller never appears, and a bare owner appears only while `allow_self_approve` is on. An empty list means nobody else can approve. Same roster gate as `/mentionable`: callers who reach the nest only through its visibility get `403`; a document the caller can't read is `404`. At most 200 people are checked; `truncated: true` says the roster was larger, so an empty list then doesn't mean nobody can approve.
+Who besides the caller could approve the caller's submission of this document — each person on the nest run through the same check as `can-approve`, with the caller as the submitter. So the caller never appears, and the owner appears whenever the caller is not the owner (`allow_self_approve` only governs the owner approving their own submission). An empty list means nobody else can approve. Same roster gate as `/mentionable`: callers who reach the nest only through its visibility get `403`; a document the caller can't read is `404`. At most 200 people are checked; `truncated: true` says the roster was larger, so an empty list then doesn't mean nobody can approve.
 
 ```json
 { "approvers": [{ "email": "rex@acme.com", "name": "Rex" }], "truncated": false }

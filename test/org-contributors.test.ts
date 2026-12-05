@@ -667,10 +667,7 @@ describe("org contributors — drafts without being added", () => {
     expect(await approvedVersion(open, id)).toBeNull();
     expect((await pendingReview(open, id))?.requested_by).toBe(bob.email);
     // Someone has to be able to approve it: with no reviewer steward the
-    // owner approves under self-approve, exactly as for any other draft.
-    const refused = await jsonRequest(app, "POST", `/nests/${open}/nodes/${id}/approve`, {}, owner.apiKey);
-    expect(refused.status).toBe(403);
-    expect((await settings({ allow_self_approve: true }, open)).status).toBe(200);
+    // owner does, self-approve or not, exactly as for any other draft (PO-1630).
     const ok = await jsonRequest(app, "POST", `/nests/${open}/nodes/${id}/approve`, {}, owner.apiKey);
     expect(ok.status, JSON.stringify(ok.data)).toBe(200);
     expect(await approvedVersion(open, id)).not.toBeNull();
