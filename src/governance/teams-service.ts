@@ -99,32 +99,43 @@ function rowToTeam(row: TeamRow): Team {
 }
 
 /**
- * Enrich a team for the client: resolve the owner's email and flag each member
- * as `registered` (real account) vs an invited placeholder. One batched user
- * lookup for the members plus one for the owner.
+ * Enrich a team for the client: resolve the owner's email. Members carry no
+ * `registered` flag here: whether an address has an account is not a team
+ * owner's to learn (a shared server holds several organizations, PO-1638).
+ * Only a server admin's view adds it, through withRegistered.
  */
 async function enrichTeam(team: Team): Promise<Team> {
-  const db = getDb();
+  const owner = (await getDb().get("SELECT email FROM users WHERE id = ?", [
+    team.owner_id,
+  ])) as { email?: string } | undefined;
+  return { ...team, owner_email: owner?.email };
+}
+
+/**
+ * A server admin's view of a roster: each member flagged `registered` (a real
+ * account) vs an invited placeholder. Server admins administer the accounts
+ * and see the whole directory anyway; nobody else gets the flag, so adding an
+ * address to a team answers the same whether or not it has an account
+ * (PO-1638). One batched user lookup.
+ */
+export async function withRegistered<T extends { members: TeamMember[] }>(
+  team: T,
+  isServerAdmin: boolean,
+): Promise<T> {
+  if (!isServerAdmin) return team;
   const ids = team.members.map((m) => m.userId);
   const invited = new Map<string, number>();
   if (ids.length) {
-    const rows = (await db.all(
+    const rows = (await getDb().all(
       `SELECT id, is_invited FROM users WHERE id IN (${ids.map(() => "?").join(",")})`,
       ids,
     )) as Array<{ id: string; is_invited: number }>;
-    for (const r of rows) invited.set(r.id, r.is_invited);
+    for (const r of rows) invited.set(r.id, Number(r.is_invited));
   }
-  const owner = (await db.get("SELECT email FROM users WHERE id = ?", [
-    team.owner_id,
-  ])) as { email?: string } | undefined;
   return {
     ...team,
-    owner_email: owner?.email,
     // Unknown id (deleted user) → treat as not registered.
-    members: team.members.map((m) => ({
-      ...m,
-      registered: (invited.get(m.userId) ?? 1) === 0,
-    })),
+    members: team.members.map((m) => ({ ...m, registered: (invited.get(m.userId) ?? 1) === 0 })),
   };
 }
 

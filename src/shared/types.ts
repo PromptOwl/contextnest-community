@@ -81,7 +81,8 @@ export interface TeamMember {
   /**
    * True when the member has a real registered account; false when they are an
    * invited placeholder (is_invited = 1) who hasn't claimed the email yet.
-   * Populated on read (enrichment), absent in the stored JSON.
+   * Sent to server admins only (withRegistered, PO-1638): whether an address
+   * has an account is not a team owner's to learn. Absent in the stored JSON.
    */
   registered?: boolean;
 }
