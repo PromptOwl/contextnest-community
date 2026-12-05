@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Bot, Hash, MessageSquare, Plus, Rss } from "lucide-react";
+import { AtSign, Bot, Hash, Lock, MessageSquare, Plus, Rss } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -168,7 +168,7 @@ export default function ChatHome() {
         {rows.nests.map((n) => (
           <Section key={n.nestId} title={n.nestName} action={tools?.newChannel && current?.kind === "channel" && current.nestId === n.nestId ? { label: `New channel in ${n.nestName}`, run: tools.newChannel } : null}>
             {n.channels.map((r) => (
-              <Row key={r.key} testId="one-chat-channel" icon={<Hash className={ICON} />} label={r.label} count={r.unread} active={current?.kind === "channel" && current.nestId === r.nestId && current.channel === r.channel} onClick={() => openRow(r)} />
+              <Row key={r.key} testId="one-chat-channel" icon={r.private ? <Lock className={ICON} aria-label="Private" /> : <Hash className={ICON} />} label={r.label} count={r.unread} active={current?.kind === "channel" && current.nestId === r.nestId && current.channel === r.channel} onClick={() => openRow(r)} />
             ))}
             {n.channels.length === 0 && !query && <p className="px-2 py-1 text-xs text-muted-foreground">No channels yet.</p>}
           </Section>
