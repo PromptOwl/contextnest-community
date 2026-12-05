@@ -153,6 +153,9 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect(ask.data.request.target_type).toBe("nest");
     expect(ask.data.request.requested_by).toBe(sal.email);
     expect(ask.data.request.invited_by).toBe(vic.email);
+    // The receipt names nobody's account: no request id, no user id (PO-1625 follow-up).
+    expect(ask.data.request).not.toHaveProperty("id");
+    expect(ask.data.request).not.toHaveProperty("requester_id");
     const owner = (await inbox(priya)).find((n) => n.kind === "access_requested" && n.nest_id === nestId);
     expect(owner?.message).toContain(vic.email);
     expect(owner?.message).toContain(sal.email);
@@ -162,13 +165,19 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect((await inbox(sal)).length).toBe(before);
     // The asker sees it among their own requests.
     const mine = await get(vic, `/nests/${nestId}/access-requests`);
-    expect((mine.data.requests as Array<{ id: string }>).map((x) => x.id)).toContain(ask.data.request.id);
+    expect(
+      (mine.data.requests as Array<{ requested_by: string; invited_by?: string }>).some(
+        (x) => x.requested_by === sal.email && x.invited_by === vic.email,
+      ),
+    ).toBe(true);
   });
 
-  it("EX-8: asking again returns the same pending request", async () => {
+  it("EX-8: asking again files nothing new and answers like the first ask", async () => {
     const again = await post(vic, `/nests/${nestId}/access-requests`, { invite_email: sal.email });
-    expect(again.status, JSON.stringify(again.data)).toBe(200);
-    expect(again.data.created).toBe(false);
+    expect(again.status, JSON.stringify(again.data)).toBe(201);
+    expect(again.data).not.toHaveProperty("created");
+    const pending = (await get(priya, `/nests/${nestId}/access-requests`)).data.requests as Array<{ requested_by: string }>;
+    expect(pending.filter((p) => p.requested_by === sal.email)).toHaveLength(1);
   });
 
   it("EX-10: an editor cannot approve; Sal cannot ask to be invited into a nest they cannot see", async () => {
@@ -198,12 +207,22 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     const ask = await post(vic, `/nests/${nestId}/access-requests`, { invite_email: sam.email });
     expect(ask.status, JSON.stringify(ask.data)).toBe(201);
     const before = (await inbox(sam)).length;
-    const no = await post(priya, `/nests/${nestId}/access-requests/${ask.data.request.id}/deny`, { note: "not this one" });
+    const samAsk = ((await get(priya, `/nests/${nestId}/access-requests`)).data.requests as Array<{ id: string; requested_by: string }>).find(
+      (p) => p.requested_by === sam.email,
+    )!;
+    const no = await post(priya, `/nests/${nestId}/access-requests/${samAsk.id}/deny`, { note: "not this one" });
     expect(no.status).toBe(200);
     expect(await collaborators()).not.toContain(sam.email);
     expect((await inbox(sam)).length).toBe(before);
     expect((await inbox(vic)).some((n) => n.kind === "access_denied" && (n.message ?? "").includes(sam.email))).toBe(true);
-    expect((await post(vic, `/nests/${nestId}/access-requests`, { invite_email: sam.email })).status).toBe(429);
+    // Asking again within the hold files nothing and tells the owners nothing,
+    // but answers like any ask: a 429 here would say Sam has an account.
+    const ownerInbox = (await inbox(priya)).length;
+    const soon = await post(vic, `/nests/${nestId}/access-requests`, { invite_email: sam.email });
+    expect(soon.status).toBe(201);
+    const pending = (await get(priya, `/nests/${nestId}/access-requests`)).data.requests as Array<{ requested_by: string }>;
+    expect(pending.some((p) => p.requested_by === sam.email)).toBe(false);
+    expect((await inbox(priya)).length).toBe(ownerInbox);
   });
 
   it("EX-6: a document comment and a document body mention report Sal too", async () => {
@@ -327,10 +346,99 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     }
     expect(statuses.at(-1)).toBe(429);
     expect(await pendingOf()).toBe(10);
+    // The cap is about the asker, so it answers the same for an address with no account.
+    expect((await post(vic, `/nests/${nestId}/access-requests`, { invite_email: "nobody-at-cap@nowhere.test" })).status).toBe(429);
     await resetAuthRateLimit();
   });
 
   it("PO-1597 still holds: no mention, by anyone, added Sal", async () => {
     expect(await collaborators()).not.toContain(sal.email);
+  });
+});
+
+/**
+ * PO-1625 follow-up (tenancy audit 2026-12-05): on a server that hosts several
+ * organizations, asking an owner to invite someone must not tell the asker
+ * whether that address has an account. Carol owns Globex; Gil is a viewer
+ * there. alice@acme.test has an account (Acme); nobody@nowhere.test has none.
+ */
+describe("PO-1625 follow-up: an invite ask reveals nothing about another organization's people", () => {
+  let carol: User, gil: User, alice: User;
+  let globex: string;
+  const NOBODY = "nobody@nowhere.test";
+  const blank = (text: string, email: string) => text.split(email).join("<email>");
+  const raw = async (u: User, path: string, body: unknown) => {
+    const res = await app.request(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${u.apiKey}` },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, text: await res.text() };
+  };
+  const toolIn = async (u: User, nest: string, name: string, args: Record<string, unknown>) => {
+    const res = await app.request(`/nests/${nest}/mcp`, {
+      method: "POST",
+      headers: { ...MCP_HEADERS, Authorization: `Bearer ${u.apiKey}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const ct = res.headers.get("content-type") || "";
+    const body = ct.includes("application/json")
+      ? await res.json()
+      : JSON.parse(((await res.text()).split("\n").find((l: string) => l.startsWith("data: ")) ?? "data: {}").slice(6));
+    return body.result ?? body;
+  };
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    carol = await registerUser(app, "carol@globex.test", "Carol Globex");
+    gil = await registerUser(app, "gil@globex.test", "Gil Globex");
+    alice = await registerUser(app, "alice@acme.test", "Alice Acme");
+    await resetAuthRateLimit();
+    globex = (await post(carol, "/nests", { name: "Globex" })).data.nest.id;
+    expect((await post(carol, `/nests/${globex}/collaborators`, { email: gil.email, permission: "read" })).status).toBe(201);
+  });
+
+  it("EX-13: REST answers byte for byte the same for an account and an address with none, first ask and again", async () => {
+    for (let round = 0; round < 2; round++) {
+      const existing = await raw(gil, `/nests/${globex}/access-requests`, { invite_email: alice.email });
+      const missing = await raw(gil, `/nests/${globex}/access-requests`, { invite_email: NOBODY });
+      expect(existing.status, existing.text).toBe(201);
+      expect(missing.status, missing.text).toBe(201);
+      expect(blank(existing.text, alice.email)).toBe(blank(missing.text, NOBODY));
+      expect(existing.text).not.toContain(alice.userId);
+    }
+    // The legitimate ask still reaches the owner; the one for no account files nothing.
+    const pending = (await get(carol, `/nests/${globex}/access-requests`)).data.requests as Array<{ requested_by: string }>;
+    expect(pending.map((p) => p.requested_by).sort()).toEqual([alice.email]);
+  });
+
+  it("EX-13: the owner asking answers the same too, and a malformed address is refused the same way for all", async () => {
+    const a = await raw(carol, `/nests/${globex}/access-requests`, { invite_email: "someone@acme.test" });
+    const b = await raw(carol, `/nests/${globex}/access-requests`, { invite_email: "noone@nowhere.test" });
+    expect(a.status).toBe(201);
+    expect(blank(a.text, "someone@acme.test")).toBe(blank(b.text, "noone@nowhere.test"));
+    expect((await raw(gil, `/nests/${globex}/access-requests`, { invite_email: "not-an-address" })).status).toBe(400);
+  });
+
+  it("EX-13: MCP context_request_access answers the same for both", async () => {
+    const existing = await toolIn(gil, globex, "context_request_access", { invite: alice.email });
+    const missing = await toolIn(gil, globex, "context_request_access", { invite: NOBODY });
+    expect(existing.isError ?? false).toBe(false);
+    expect(blank(JSON.stringify(existing), alice.email)).toBe(blank(JSON.stringify(missing), NOBODY));
+    expect(JSON.stringify(existing)).not.toContain(alice.userId);
+  });
+
+  it("EX-13: an account that can already open a public nest answers like an unknown address", async () => {
+    const pub = (await post(carol, "/nests", { name: "Globex Public" })).data.nest.id as string;
+    expect(
+      (await jsonRequest(app, "PATCH", `/nests/${pub}/visibility`, { visibility: "public", acknowledge_public: true }, carol.apiKey)).status,
+    ).toBe(200);
+    expect((await post(carol, `/nests/${pub}/collaborators`, { email: gil.email, permission: "read" })).status).toBe(201);
+    const existing = await raw(gil, `/nests/${pub}/access-requests`, { invite_email: alice.email });
+    const missing = await raw(gil, `/nests/${pub}/access-requests`, { invite_email: NOBODY });
+    expect(existing.status).toBe(201);
+    expect(blank(existing.text, alice.email)).toBe(blank(missing.text, NOBODY));
+    // Someone on the roster is a different answer, but the asker can see the roster anyway.
+    expect((await raw(gil, `/nests/${pub}/access-requests`, { invite_email: carol.email })).status).toBe(400);
   });
 });
