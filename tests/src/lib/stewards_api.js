@@ -85,7 +85,12 @@ class StewardsApi extends FieldsApi {
    */
   async freeTestPerson(nestId, exclude = []) {
     for (const email of await this.testPeople(exclude)) {
-      const res = await this.request('POST', `/nests/${nestId}/stewards`, { email, role: 'reviewer', scope: 'nest' });
+      const res = await this.request(
+        'POST',
+        `/nests/${nestId}/stewards`,
+        { email, role: 'reviewer', scope: 'nest' },
+        { confirmBilling: false },
+      );
       if (res.status === 409 && /billed/i.test(res.data?.error ?? '')) return email;
       if (res.ok && res.data?.steward?.id) await this.removeSteward(nestId, res.data.steward.id);
     }
