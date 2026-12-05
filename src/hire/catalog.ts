@@ -16,6 +16,8 @@ import { config } from "../config.js";
 import { resolveModelCredential } from "../shared/model-credential.js";
 import { metacognitionEnabled } from "../metacognition/manage.js";
 import type { HireKind } from "./rules.js";
+import { noModelKeyReason } from "../shared/model-key-copy.js";
+import { hasEntitlement } from "../auth/entitlements.js";
 
 export type { HireKind } from "./rules.js";
 
@@ -114,12 +116,12 @@ export function serverUnavailableReason(kind: HireKind): string | null {
   switch (kind) {
     case "hootie":
       if (!config.HOOTIE_ENABLED) return "Hootie is off on this server. A server admin turns it on under Settings → Hootie.";
-      if (!resolveModelCredential()) return "Hootie has no model key. A server admin adds one, or a model gateway, under Settings → Hootie.";
+      if (!resolveModelCredential()) return noModelKeyReason(hasEntitlement("byok"));
       return null;
     case "watcher":
       if (!metacognitionEnabled())
         return "Metacognition agents are not enabled on this server (FEATURE_METACOGNITION and FEATURE_WORKFLOW_PLANE).";
-      if (!resolveModelCredential()) return "A watcher needs a model key or gateway on the server.";
+      if (!resolveModelCredential()) return noModelKeyReason(hasEntitlement("byok"));
       return null;
     default:
       return null;
