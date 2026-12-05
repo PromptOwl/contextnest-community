@@ -32,7 +32,7 @@ beforeAll(async () => {
   await resetAuthRateLimit();
   expect((await jsonRequest(app, "PATCH", "/auth/profile", { name: "" }, quinn.apiKey)).status).toBe(200);
   nestId = (await jsonRequest(app, "POST", "/nests", { name: "Fernhill Operations" }, priya.apiKey)).data.nest.id;
-  expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, priya.apiKey)).status).toBe(200);
+  expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true, allow_self_approve: true }, priya.apiKey)).status).toBe(200);
   for (const u of [dana, quinn]) {
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission: "write" }, priya.apiKey)).status).toBeLessThan(300);
   }
