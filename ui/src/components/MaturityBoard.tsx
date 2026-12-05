@@ -12,6 +12,8 @@
  * All bucketing / drag-plan rules live in lib/board-dimensions (pure, tested);
  * this file owns React state, localStorage, and running the plan against the API.
  */
+import { DocPinControl } from "./nest/DocPins";
+import { boardPinId } from "../lib/app-pins";
 import { ticketOf, visibleTags } from "../lib/ticket";
 import { stageDot, universalTags } from "../lib/tones";
 import { stageStyle } from "../lib/task-details";
@@ -508,6 +510,13 @@ function MaturityBoardInner({
   // a writer's first visit turns it into the nest's first saved board.
   const [boards, setBoards] = useState<api.SavedBoard[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(() => {
+    // A pinned board tile opens `…/board?board=<id>` (PO-1634).
+    try {
+      const fromLink = new URLSearchParams(window.location.search).get("board");
+      if (fromLink) return fromLink;
+    } catch {
+      // no window (static render)
+    }
     try {
       return localStorage.getItem(ACTIVE_PREFIX + nestId);
     } catch {
@@ -2125,6 +2134,16 @@ function MaturityBoardInner({
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>
+          )}
+          {/* Pin this board (PO-1634): a tile on my Home, or on the nest for everyone (shared boards only). */}
+          {activeBoard && (
+            <DocPinControl
+              nestId={nestId}
+              nodeId={boardPinId(activeBoard.id)}
+              isApp
+              forEveryone={!activeBoard.private}
+              label="this board"
+            />
           )}
           <Button variant="outline" size="sm" className="h-8" onClick={() => void load()} disabled={loading}>
             <RefreshCw

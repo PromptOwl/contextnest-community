@@ -101,3 +101,25 @@ describe("EX-23: a pinned nest shows its new and to-decide counts", () => {
     expect(html.match(/ new</g)?.length).toBe(1);
   });
 });
+
+describe("PO-1634 EX-28: documents pinned to Home show under Pinned as list rows", () => {
+  it("draws Pinned between Apps and Pinned nests, one row per document with its nest", () => {
+    const html = renderToStaticMarkup(
+      <HomeRailView
+        {...base}
+        apps={<div>APP TILES</div>}
+        pinnedDocs={[{ nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/icp", title: "ICP", type: "document", pinned_at: "x" }]}
+      />,
+    );
+    const at = (s: string) => html.indexOf(s);
+    expect(at("APP TILES")).toBeLessThan(at('data-testid="home-rail-pinned-docs"'));
+    expect(at('data-testid="home-rail-pinned-docs"')).toBeLessThan(at("Pinned nests"));
+    expect(html).toContain("ICP");
+    expect(html).toContain("Fernhill");
+  });
+
+  it("EX-29: with no pinned documents (or none the viewer may still read) there is no Pinned section and no count", () => {
+    const html = renderToStaticMarkup(<HomeRailView {...base} pinnedDocs={[]} />);
+    expect(html).not.toContain("home-rail-pinned-docs");
+  });
+});

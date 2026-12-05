@@ -446,11 +446,14 @@ Pins live in `node_pins` (migration 071). A deleted document takes its pins with
 
 **App pins (PO-1613).** Every pin carries `"app": true|false`: `true` when the pinned node is a §1.12 view whose layout has an html block (the same test as `view_app.available` on the node read). The web app shows app pins as icon tiles that open the view as the app, full screen (`?doc=<id>&app=1`): pins for everyone (`scope: "nest"`) on the nest's front, and your own pins (`scope: "user"`) on your Home. There is no separate store: pin and unpin with the routes above.
 
-**GET** `/me/apps` (experimental, same switch; `404` while it is off) → your Home apps: your own pins on views that are apps, across every nest you can still read, oldest pin first.
+**Pin anything you open (PO-1634).** Every pin also carries `"kind"` — `app`, `view` (a view without an html block), `table`, `artifact` (the product's hosted dashboards and decks), `board` or `document` — and `"tile": true|false`. Everything but a document is a tile; a document is a list row under Pinned. A **saved board** pins with `node_id: "board:<board id>"` on the same routes (`POST /nests/:nestId/pins { "node_id": "board:…", "scope" }`, `DELETE …?node_id=board:…`); it comes back with `"type": "board"` and the board's name as `title`. A board pin is shown only to someone who reaches the nest's boards (a member, a team, the nest's visibility — not a document or folder grantee) and, for a private board, only to its creator; a private board can't be pinned for everyone (`403`), and someone else's private board answers `404`, the same as a missing one. A deleted board takes its pins with it. Board tiles keep their place when a curator reorders the pins (they are not part of `PUT /pins/order`).
+
+**GET** `/me/apps` (experimental, same switch; `404` while it is off) → your Home pins: your own pins across every nest you can still read, oldest pin first. `apps` are the tiles (every kind but `document`); `documents` are the rows under Home's Pinned.
 ```json
-{ "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/pipeline-board", "title": "Pipeline board", "pinned_at": "…" }] }
+{ "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "board:3f2…", "title": "Pipeline board", "kind": "board", "pinned_at": "…" }],
+  "documents": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/icp", "title": "ICP", "type": "document", "pinned_at": "…" }] }
 ```
-A view you can no longer read (a revoked grant, a removed share) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home apps; `nest`: that nest's app tiles you can see; offered to read-only keys) and `context_app_pin` `{ nest, node, target: "home" | "nest", pinned? }` (a view that is not an app is refused; `target: "nest"` needs the same curators as `scope: "nest"`).
+An item you can no longer read (a revoked grant, a removed share, a board made private by someone else) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home pins, tiles in `home` and rows in `documents`; `nest`: that nest's tiles (`apps`) and pinned documents (`documents`) you can see, each with `kind`; offered to read-only keys) and `context_app_pin` `{ nest, node | board, target: "home" | "nest", pinned? }` (any kind; `board` is a saved board's id, or pass `node: "board:<id>"`; `target: "nest"` needs the same curators as `scope: "nest"`).
 
 ### GET `/nests/:nestId/settings`
 ```json

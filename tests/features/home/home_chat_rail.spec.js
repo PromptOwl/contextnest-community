@@ -30,7 +30,8 @@ test.describe('Home — Chat plus a rail', () => {
     const rail = page.getByTestId('home-rail');
     await expect(rail).toBeVisible();
     const titles = await rail.locator('section > div > h2').allTextContents();
-    expect(titles).toEqual(['My tasks', 'Needs your decision', 'Apps', 'Pinned nests']);
+    // Pinned (documents pinned to Home, PO-1634) shows only when there is one.
+    expect(titles.filter((t) => t !== 'Pinned')).toEqual(['My tasks', 'Needs your decision', 'Apps', 'Pinned nests']);
   });
 
   test('CN-HOME-002 (EX-24): All nests opens the nest list on its own page', async ({ primary_user }) => {
