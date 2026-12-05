@@ -2007,6 +2007,7 @@ One item per **node version** across every nest the caller can read (owned, shar
 - a nest the caller can't read never appears — not in `items`, `total` or `counts`;
 - a caller who reads only some documents (steward rows, share grants) sees only those documents' versions;
 - drafts follow the read rules: a member who can read the document sees its drafts (`status: "draft"`); a **public reader** (reads the nest through its visibility, not membership) sees approved/published versions only, and nothing of the document's current state (which may be an unreviewed draft): `title`, `type` and `tags` are that version's own, `author` and `commentCount` are `null`, and their nests are left out of the `tag`, `type` and `author` facets and filters;
+- a direct message, a group conversation or a private channel shows only to its members, as in the document listing — reading the whole nest is not reading its chats;
 - versions of deleted documents are dropped.
 
 ```json
