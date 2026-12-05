@@ -75,6 +75,13 @@ describe("PO-1555 follow-up: a channel's own nest in lists", () => {
     }
   });
 
+  it("follow-up 2026-12-05: the channel nest's description names its private channel without #", async () => {
+    const nests = (await get(priya, "/nests")).data.nests as Array<{ id: string; description: string | null }>;
+    const d = nests.find((n) => n.id === leads)!.description ?? "";
+    expect(d).toContain("the leads channel");
+    expect(d).not.toContain("#leads");
+  });
+
   it("Chat lists Fernhill's channels and no group for the channel nest", async () => {
     const { status, data } = await get(alex, "/me/chat/unread");
     expect(status).toBe(200);
