@@ -6,7 +6,8 @@
  *     few changed lines and whether this viewer may decide it;
  *   - decided: the latest verdicts on both, with who decided;
  *   - activity: the nest's document stream (the same read GET /me/stream
- *     serves, scoped to this nest), so Stream shows everything that changed.
+ *     serves, scoped to this nest, documents only: no DM, conversation or
+ *     channel), so Stream shows everything that changed.
  *
  * Nothing new is decided here: Publish / Reject and Accept / Reject go to the
  * existing endpoints. This is a read over existing services:
@@ -396,6 +397,9 @@ export async function nestDecisions(opts: {
         onlyNest: nestId,
         limit: ACTIVITY_LIMIT,
         facets: false,
+        // A DM, a group conversation or a channel is a node, but not a
+        // document: creating one is not something that changed in the nest.
+        filters: { documentsOnly: true },
       }).catch((err) => {
         console.error(
           `[decisions] stream read failed for nest ${nestId}:`,

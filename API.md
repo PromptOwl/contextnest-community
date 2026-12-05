@@ -1681,7 +1681,7 @@ Query: `?filter=` one of `needs` (only what the caller may decide), `everything`
 - `can_decide` — the verdict the decide routes enforce: `POST …/approve` / `…/reject` for a review, `POST …/external-edits/:suggestionId/approve` / `…/reject` for an outside edit. Decide through those; this route changes nothing.
 - `needs_decision` counts pending items with `can_decide`, nothing else.
 - Every item names a document, and only documents the caller can read are listed, so nothing about an unreadable document reaches a list or a count. A caller who reads the nest only through its visibility gets their own review requests and no outside edits, as on `GET /review-queue` and `GET /external-edits`.
-- `activity` is the nest's document stream (what `GET /me/stream` serves, for this nest), on whether or not `EXPERIMENTAL_DOC_STREAM` is set; versions already shown as a review are not repeated.
+- `activity` is the nest's document stream (what `GET /me/stream` serves, for this nest), on whether or not `EXPERIMENTAL_DOC_STREAM` is set; versions already shown as a review are not repeated. Documents only: a direct message, a group conversation or a channel is a node but never an activity item, for anyone.
 
 MCP twins: `context_nest_stream` (`filter`), and `context_external_edit_decide` (`id`, `suggestion_id`, `decision`: `accept` | `reject`, `reason` required to reject) for the outside edits; drafts are decided with `context_approve` / `context_reject`.
 
@@ -2040,6 +2040,7 @@ One item per **node version** across every nest the caller can read (owned, shar
 - a nest the caller can't read never appears — not in `items`, `total` or `counts`;
 - a caller who reads only some documents (steward rows, share grants) sees only those documents' versions;
 - drafts follow the read rules: a member who can read the document sees its drafts (`status: "draft"`); a **public reader** (reads the nest through its visibility, not membership) sees approved/published versions only, and nothing of the document's current state (which may be an unreviewed draft): `title`, `type` and `tags` are that version's own, `author` and `commentCount` are `null`, and their nests are left out of the `tag`, `type` and `author` facets and filters;
+- a direct message, a group conversation or a private channel shows only to its members, as in the document listing — reading the whole nest is not reading its chats;
 - versions of deleted documents are dropped.
 
 ```json
