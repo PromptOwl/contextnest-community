@@ -759,6 +759,9 @@ export function createApp(): Hono<AuthEnv> {
       // Lets a client know this server can run the OAuth flow before it tries.
       mcp_oauth_enabled: config.MCP_OAUTH_ENABLED,
       logo_url: config.LOGO_URL,
+      // The server's display name (Settings → Community name), or null. Public
+      // like the logo: the All nests page is headed with it (PO-1642).
+      community_name: config.COMMUNITY_NAME,
       // Presence only, never the value: lets the UI stop prompting for a
       // runner key once runs have a credential (own key or PromptOwl's).
       runner_key_configured: !!resolveModelCredential(),
