@@ -16,13 +16,23 @@ describe("dashboard page registry", () => {
   it("finds every page folder and keeps them in sidebar order", () => {
     const ids = appPages.map((p) => p.id);
     expect(ids).toEqual([
-      "nests", "my-work", "my-drafts", "chat", "stream",
+      "home", "nests", "my-work", "my-drafts", "chat", "stream",
       "teams", "api-keys", "connected-apps", "control-room",
       "teammates", "settings", "trace", "messages",
       "guide", "account",
     ]);
     const orders = appPages.map((p) => p.order);
     expect(orders).toEqual([...orders].sort((a, b) => a - b));
+  });
+
+  it("PO-1628 EX-20/EX-24: Home is the root; the nest list is its own page, All nests", () => {
+    expect(DEFAULT_PAGE_ID).toBe("home");
+    expect(appPageIdFromPath("/")).toBe("home");
+    expect(appPage("home").label).toBe("Home");
+    expect(appPath("nests")).toBe("/all-nests");
+    expect(appPage("nests").label).toBe("All nests");
+    // Never /nests: that path is the API (GET /nests answers JSON).
+    expect(appPages.map((p) => p.path)).not.toContain("/nests");
   });
 
   it("gives every page a unique path and exactly one page the root", () => {
@@ -49,10 +59,10 @@ describe("dashboard page registry", () => {
 });
 
 describe("dashboard rail groups", () => {
-  it("puts every grouped page in a known group, Nests alone on top", () => {
+  it("puts every grouped page in a known group, Home and All nests on top", () => {
     const groupIds = PAGE_GROUPS.map((g) => g.id) as string[];
     for (const p of appPages) if (p.group) expect(groupIds).toContain(p.group);
-    expect(appRail({ isAdmin: true }).top.map((p) => p.id)).toEqual(["nests"]);
+    expect(appRail({ isAdmin: true }).top.map((p) => p.id)).toEqual(["home", "nests"]);
   });
 
   it("keeps Work, Workspace settings and Help as the only groups, and Account out of the rail", () => {
