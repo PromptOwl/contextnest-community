@@ -40,6 +40,19 @@ function Avatar({ avatar, name }: { avatar: string | null; name: string }) {
   );
 }
 
+/**
+ * The agent document a row runs, by title — never its node path (a row read
+ * "runs agents/nest-agent" beside one that read "runs Pricing watch"). A
+ * document the list does not carry reads as its last path segment in words.
+ * Null when it is named like the agent, so the row says the name once.
+ */
+export function agentDocLabel(nodeId: string, personaName: string, docs: Array<{ id: string; title: string }>): string | null {
+  const slug = nodeId.split("/").pop() ?? nodeId;
+  const words = slug.replace(/\.md$/i, "").replace(/[-_]+/g, " ").trim();
+  const title = docs.find((d) => d.id === nodeId)?.title?.trim() || (words ? words.charAt(0).toUpperCase() + words.slice(1) : nodeId);
+  return title.toLowerCase() === personaName.trim().toLowerCase() ? null : title;
+}
+
 const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
 /** One line of what a run did and cost. */
@@ -100,6 +113,8 @@ export function MetacognitionPanel({
   const { isAdmin, authMode } = useAuth();
   const [agents, setAgents] = useState<MetacognitionAgent[]>([]);
   const [agentDocs, setAgentDocs] = useState<Array<{ id: string; title: string }>>([]);
+  // Every document's title, so a row names the document it runs whatever its type.
+  const [docTitles, setDocTitles] = useState<Array<{ id: string; title: string }>>([]);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -126,6 +141,7 @@ export function MetacognitionPanel({
       ]);
       setAgents(a);
       setAgentDocs(n.filter((d: any) => d.type === "agent").map((d: any) => ({ id: d.id, title: d.title })));
+      setDocTitles(n.map((d: any) => ({ id: d.id, title: d.title })));
       setRuns(r);
       setError(null);
     } catch (err) {
@@ -151,7 +167,6 @@ export function MetacognitionPanel({
     () => agentDocs.filter((d) => !agents.some((a) => a.node_id === d.id)),
     [agentDocs, agents],
   );
-  const titleOf = (id: string) => agentDocs.find((d) => d.id === id)?.title || id.replace(/^nodes\//, "");
 
   return (
     <div className="space-y-4" data-testid="metacognition-panel">
@@ -189,95 +204,104 @@ export function MetacognitionPanel({
             const last = found && unusableVerdict(found) ? { ...found, status: "failed" as const } : found;
             return (
               <div key={a.node_id} className="px-3 py-2.5 space-y-1" data-testid="metacognition-agent-row">
-                <div className="flex flex-wrap items-center gap-2 text-sm">
+                {/* Name and what it does on the left, wrapping inside its own
+                    column; the actions stay together on the right (mock frame
+                    5), and only a phone puts them, as one group, below. */}
+                <div className="flex flex-wrap items-start gap-2 text-sm sm:flex-nowrap">
                   <Avatar avatar={a.persona.avatar} name={a.persona.name} />
-                  <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{a.persona.name}</span>
-                  {a.managed_by ? (
-                    <Badge variant="secondary" className="text-[10px] shrink-0">
-                      Managed by Slack
-                    </Badge>
-                  ) : (
-                    <>
-                      <span className="text-xs text-muted-foreground truncate" title={a.node_id}>
-                        runs {titleOf(a.node_id)}
-                      </span>
-                      {!a.enabled && (
-                        <Badge variant="outline" className="text-[10px]">
-                          off
+                  <div className="min-w-[10rem] flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="min-w-0 font-medium [overflow-wrap:anywhere]" data-testid="metacognition-agent-name">{a.persona.name}</span>
+                      {a.managed_by ? (
+                        <Badge variant="secondary" className="text-[10px] shrink-0">
+                          Managed by Slack
                         </Badge>
+                      ) : (
+                        !a.enabled && (
+                          <Badge variant="outline" className="text-[10px]">
+                            off
+                          </Badge>
+                        )
                       )}
-                      <Badge variant="secondary" className="text-[10px] shrink-0" title={summarize(a)}>
+                    </div>
+                    {!a.managed_by && (
+                      <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]" title={summarize(a)}>
+                        {(() => {
+                          const doc = agentDocLabel(a.node_id, a.persona.name, docTitles);
+                          return doc ? <span title={a.node_id}>Runs {doc} · </span> : null;
+                        })()}
                         reads {a.scope.read.length ? a.scope.read.join(", ") : "everything"} · proposes in{" "}
                         {a.scope.propose[0] === "*" ? "what it reads" : a.scope.propose.length ? a.scope.propose.join(", ") : "nothing (proposals off)"}
-                      </Badge>
-                    </>
-                  )}
-                  <div className="flex-1" />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 text-xs shrink-0"
-                    onClick={() => toggle(a.node_id)}
-                    aria-expanded={open.has(a.node_id)}
-                    data-testid="metacognition-activity-toggle"
-                  >
-                    {open.has(a.node_id) ? (
-                      <ChevronDown className="h-3.5 w-3.5 mr-1" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 mr-1" />
+                      </div>
                     )}
-                    Activity
-                  </Button>
-                  {!a.managed_by && (
-                    <>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7 text-xs shrink-0"
-                        disabled={!a.enabled || busy === a.node_id || last?.status === "running"}
-                        onClick={async () => {
-                          setBusy(a.node_id);
-                          try {
-                            await runMetacognitionAgent(nestId, a.node_id);
+                  </div>
+                  <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="metacognition-agent-actions">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 text-xs shrink-0"
+                      onClick={() => toggle(a.node_id)}
+                      aria-expanded={open.has(a.node_id)}
+                      data-testid="metacognition-activity-toggle"
+                    >
+                      {open.has(a.node_id) ? (
+                        <ChevronDown className="h-3.5 w-3.5 mr-1" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 mr-1" />
+                      )}
+                      Activity
+                    </Button>
+                    {!a.managed_by && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-xs shrink-0"
+                          disabled={!a.enabled || busy === a.node_id || last?.status === "running"}
+                          onClick={async () => {
+                            setBusy(a.node_id);
+                            try {
+                              await runMetacognitionAgent(nestId, a.node_id);
+                              await load();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Could not start the run");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                          data-testid="metacognition-run-now"
+                        >
+                          {busy === a.node_id || last?.status === "running" ? (
+                            <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5 mr-1" />
+                          )}
+                          {last?.status === "running" ? "Running" : "Run now"}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 shrink-0"
+                          title="Edit"
+                          onClick={() => setDraft({ form: formFromConfig(a.node_id, a.enabled, a), isNew: false })}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-muted-foreground hover:text-destructive shrink-0"
+                          title="Stop it being a metacognition agent (the document stays)"
+                          onClick={async () => {
+                            await deleteMetacognitionAgent(nestId, a.node_id);
                             await load();
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : "Could not start the run");
-                          } finally {
-                            setBusy(null);
-                          }
-                        }}
-                        data-testid="metacognition-run-now"
-                      >
-                        {busy === a.node_id || last?.status === "running" ? (
-                          <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
-                        ) : (
-                          <Play className="h-3.5 w-3.5 mr-1" />
-                        )}
-                        {last?.status === "running" ? "Running" : "Run now"}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 shrink-0"
-                        title="Edit"
-                        onClick={() => setDraft({ form: formFromConfig(a.node_id, a.enabled, a), isNew: false })}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 text-muted-foreground hover:text-destructive shrink-0"
-                        title="Stop it being a metacognition agent (the document stays)"
-                        onClick={async () => {
-                          await deleteMetacognitionAgent(nestId, a.node_id);
-                          await load();
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </>
-                  )}
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 {a.managed_by && <ManagedBySlack managed={a.managed_by} canOpenSetup={isAdmin && authMode !== "open"} />}
                 {last && (
