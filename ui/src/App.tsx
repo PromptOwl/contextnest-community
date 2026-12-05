@@ -814,12 +814,11 @@ export default function App() {
       // Documents, so a copied link opens what they were looking at.
       if (view.tab) params.set("tab", view.tab);
       else params.delete("tab");
-      if (view.tab === "setup" && view.section) params.set("section", view.section);
+      // Setup's section, or Stream's filter (PO-1629).
+      if ((view.tab === "setup" || view.tab === "stream") && view.section) params.set("section", view.section);
       else params.delete("section");
-      // ?review= (the change open in the review pane) only means something
-      // where the review queue is: Stream (PO-1627); NestView writes it, App
-      // drops it everywhere else.
-      if (view.tab !== "review" && view.tab !== "stream") params.delete("review");
+      // ?review=<node> opens that document (NestView); it is not kept.
+      params.delete("review");
     } else if (
       // Nest views ride in the path (/nest/<id>/<segment>) — the registry
       // page owns its segment; trace is the one non-registry sub-page.
@@ -1828,9 +1827,7 @@ export default function App() {
                 isOwner={"isOwner" in view ? !!view.isOwner : false}
                 activeView={
                   view.page === "nest"
-                    ? view.tab === "review" || view.tab === "external-edits"
-                      ? view.tab
-                      : DEFAULT_NEST_TAB
+                    ? DEFAULT_NEST_TAB
                     : view.page === "document"
                       ? null
                       : nestPageForView(view.page)?.id ?? null

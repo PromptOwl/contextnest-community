@@ -132,6 +132,11 @@ export const keys = {
     [...keys.externalEdits(nestId), "count"] as const,
   hooks: (nestId: string, agent?: string) =>
     [...keys.nest(nestId), "hooks", agent ?? "all"] as const,
+  // The nest's Stream (PO-1629); the badge count sits under it, so a decision
+  // that drops the list drops the count.
+  nestStream: (nestId: string) => [...keys.nest(nestId), "stream"] as const,
+  nestStreamPage: (nestId: string, filter: string) => [...keys.nestStream(nestId), filter] as const,
+  nestDecisionCount: (nestId: string) => [...keys.nestStream(nestId), "count"] as const,
   reviewQueue: (nestId: string, status: string) =>
     [...keys.nest(nestId), "review-queue", status] as const,
   deletionRequests: (nestId: string, status: string) =>
@@ -1039,6 +1044,24 @@ export const reads = {
       queryKey: keys.hooks(nestId, agent),
       queryFn: () => api.listHooks(nestId, agent),
       staleTime: STALE.reference,
+    }),
+  nestStream: (nestId: string, filter: string) =>
+    queryOptions({
+      queryKey: keys.nestStreamPage(nestId, filter),
+      queryFn: () => api.getNestStream(nestId, filter),
+      staleTime: STALE.governance,
+      // Someone else deciding, or an agent filing, changes it with no action here.
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
+    }),
+  nestDecisionCount: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.nestDecisionCount(nestId),
+      queryFn: async () => ((await isGrantOnly(nestId)) ? { needs_decision: 0 } : api.countNestDecisions(nestId)),
+      staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
     }),
   externalEdits: (nestId: string) =>
     queryOptions({

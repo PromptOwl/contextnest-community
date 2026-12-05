@@ -31,6 +31,8 @@ function NestChatHeader() {
   // Setup is for people who can change the nest; a read-only member gets the
   // three views and no Setup (EX-6).
   const canSeeSetup = !!caps && nestSetupAllowed({ isReadOnly: caps.isReadOnly, grantOnly: !!(meta as any)?.grant_only });
+  // What waits on this viewer's decision (PO-1629): the same count the nest page shows.
+  const decisions = useQuery({ ...reads.nestDecisionCount(nest.nestId), enabled: !!meta && !(meta as any)?.grant_only });
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2" data-testid="nest-chat-header">
       <h1 className="min-w-0 truncate text-base font-semibold" title={nest.nestName}>
@@ -39,8 +41,7 @@ function NestChatHeader() {
       <NestViewSwitch
         value="chat"
         chatAvailable
-        // What waits on this viewer's decision: Stream's count, story 2 (PO-1629).
-        streamCount={0}
+        streamCount={decisions.data?.needs_decision ?? 0}
         onSelect={(v) => nest.openNest({ tab: v })}
         className="max-sm:order-last max-sm:w-full"
       />

@@ -519,33 +519,56 @@ export async function listExternalEditVerdicts(
     const { storage } = await engineCache.get(nestId);
     const events = await new ChainEventLog(storage).readByDocument(documentId);
     return events.flatMap((e) => {
-      const meta = (e.action_metadata || {}) as Record<string, unknown>;
-      if (typeof meta.suggestion_id !== "string") return [];
-      const reason = meta.rejection_reason;
-      const comment = meta.approval_comment;
-      return [
-        {
-          suggestion_id: meta.suggestion_id,
-          status: (typeof reason === "string" ? "rejected" : "approved") as
-            | "approved"
-            | "rejected",
-          actor: e.actor,
-          at: e.timestamp,
-          note:
-            typeof reason === "string"
-              ? reason
-              : typeof comment === "string"
-                ? comment
-                : undefined,
-          source: typeof meta.source === "string" ? meta.source : undefined,
-        },
-      ];
+      const v = verdictOf(e);
+      return v ? [v] : [];
     });
   } catch (err) {
     console.error(
       `[external-edit] failed to read verdicts for ${nestId}/${documentId}:`,
       err,
     );
+    return [];
+  }
+}
+
+/** One chain event as a verdict on a staged edit, or null when it is not one. */
+function verdictOf(e: HashChainEvent): ExternalEditVerdict | null {
+  const meta = (e.action_metadata || {}) as Record<string, unknown>;
+  if (typeof meta.suggestion_id !== "string") return null;
+  const reason = meta.rejection_reason;
+  const comment = meta.approval_comment;
+  return {
+    suggestion_id: meta.suggestion_id,
+    status: typeof reason === "string" ? "rejected" : "approved",
+    actor: e.actor,
+    at: e.timestamp,
+    note: typeof reason === "string" ? reason : typeof comment === "string" ? comment : undefined,
+    source: typeof meta.source === "string" ? meta.source : undefined,
+  };
+}
+
+/**
+ * The nest's most recent verdicts on external edits, newest first, each with
+ * the document it was on (PO-1629: Stream's "Earlier, already decided"). One
+ * read of the chain-event log; the caller filters by what the viewer may read.
+ */
+export async function listNestExternalEditVerdicts(
+  nestId: string,
+  limit: number,
+): Promise<Array<ExternalEditVerdict & { document_id: string }>> {
+  try {
+    const { storage } = await engineCache.get(nestId);
+    const events = await new ChainEventLog(storage).readAll();
+    const out: Array<ExternalEditVerdict & { document_id: string }> = [];
+    for (let i = events.length - 1; i >= 0 && out.length < limit; i--) {
+      const e = events[i];
+      const v = verdictOf(e);
+      const doc = e.document_id;
+      if (v && typeof doc === "string") out.push({ ...v, document_id: doc });
+    }
+    return out;
+  } catch (err) {
+    console.error(`[external-edit] failed to read verdicts for ${nestId}:`, err);
     return [];
   }
 }

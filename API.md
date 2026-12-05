@@ -1655,6 +1655,36 @@ Cancels the pending review. Returns node to `draft`.
 
 Allowed for the person who submitted it (withdrawing your own submission) and for anyone with approve rights on the node. Anyone else gets 403 — read access to the nest alone is not enough.
 
+### GET `/nests/:nestId/stream`
+The nest's Stream (One nest shape): drafts in review and edits made outside the app, with whether the caller may decide each, the latest decisions on both, and the nest's recent document changes. One list for what the nest's Activity, Review queue and External edits tabs used to show.
+
+Query: `?filter=` one of `needs` (only what the caller may decide), `everything` (default), `documents`, `apps` (apps and tables: types `artifact`, `app`, `table`, `board`, `view`, `dashboard`, `workflow`), `agents`, `outside` (edits made outside the app, decided or not, and no activity) or `people`; anything else is `400`. `?count=1` answers `{ "needs_decision": n }` alone (the Stream badge).
+
+```json
+{
+  "filter": "needs",
+  "needs_decision": 2,
+  "pending": [
+    { "id": "review:<request id>", "kind": "review", "document_id": "nodes/deals/juniper-health-account-notes", "title": "Juniper Health account notes",
+      "type": "document", "at": "…", "by": "dana@fernhill.test", "by_name": "Dana", "by_agent": false, "note": "From #deals", "source": null,
+      "version": 1, "suggestion_id": null, "changes": [{ "op": "+", "text": "CFO needs pricing by Thursday." }], "more_changes": 0,
+      "can_decide": true, "decided": null },
+    { "id": "edit:<suggestion id>", "kind": "external_edit", "document_id": "nodes/sops/customer-onboarding", "source": "out-of-band-edit",
+      "suggestion_id": "<suggestion id>", "changes": [{ "op": "-", "text": "…" }, { "op": "+", "text": "…" }], "can_decide": true, "decided": null, "…": "…" }
+  ],
+  "decided": [ { "kind": "review", "…": "…", "decided": { "status": "approved", "by": "priya@fernhill.test", "by_name": "Priya", "at": "…", "note": null } } ],
+  "activity": [ { "id": "…", "document_id": "…", "title": "…", "type": "document", "kind": "updated", "status": "published", "version": 3, "at": "…", "by": "…", "by_name": "…", "by_agent": false, "summary": "…" } ]
+}
+```
+
+- `changes` — the first 6 changed lines of a pending item (a review against the approved version, an outside edit from its patch); `more_changes` counts the rest. Blank lines are left out.
+- `can_decide` — the verdict the decide routes enforce: `POST …/approve` / `…/reject` for a review, `POST …/external-edits/:suggestionId/approve` / `…/reject` for an outside edit. Decide through those; this route changes nothing.
+- `needs_decision` counts pending items with `can_decide`, nothing else.
+- Every item names a document, and only documents the caller can read are listed, so nothing about an unreadable document reaches a list or a count. A caller who reads the nest only through its visibility gets their own review requests and no outside edits, as on `GET /review-queue` and `GET /external-edits`.
+- `activity` is the nest's document stream (what `GET /me/stream` serves, for this nest), on whether or not `EXPERIMENTAL_DOC_STREAM` is set; versions already shown as a review are not repeated.
+
+MCP twins: `context_nest_stream` (`filter`), and `context_external_edit_decide` (`id`, `suggestion_id`, `decision`: `accept` | `reject`, `reason` required to reject) for the outside edits; drafts are decided with `context_approve` / `context_reject`.
+
 ### GET `/nests/:nestId/external-edits`
 Query: `?refresh=true` to rescan the disk first; `?count=1` to get the total only. The rescan stages what it finds, so it runs only for a caller with write access (the tier `POST /nests/:nestId/external-edits/scan` takes); for anyone else the flag is ignored and the list is served as it stands.
 

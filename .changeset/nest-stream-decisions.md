@@ -1,0 +1,5 @@
+---
+"@promptowl/contextnest-community": minor
+---
+
+One nest shape, story 2 (PO-1629): the nest's Stream holds what the Activity, Review queue and External edits tabs used to. Filters: Needs your decision (with a count of what you may decide), Everything, Documents, Apps and tables, Agents, Made outside the app, People. A draft in review shows its changed lines with Publish / Edit / Reject; an edit made outside the app is labelled so, with Accept / Reject; both use the existing endpoints, and what was decided moves under "Earlier, already decided" with who decided. The count on the Stream switch is what waits on you. New: `GET /nests/:id/stream` (`?filter=`, `?count=1`), MCP `context_nest_stream` and `context_external_edit_decide`. Only documents the caller can read are listed or counted. Old `?tab=review` links open Needs your decision, `?tab=external-edits` Made outside the app; `?review=<node>` opens that document. The nest Stream works whether or not `EXPERIMENTAL_DOC_STREAM` is set (the cross-nest `/me/stream` still follows it). The Views menu no longer lists Review queue and External edits.

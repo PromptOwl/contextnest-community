@@ -67,20 +67,21 @@ import {
   visibleSetupSections,
   type NestViewKey,
   type SetupSection,
+  type StreamFilter,
+  streamFilterFromParam,
+  defaultStreamFilter,
 } from "../lib/nest-tabs";
 import { NestViewSwitch } from "./nest/NestViewSwitch";
 import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
 // Each tab is its own chunk, loaded when first opened.
-const ExternalEditsTab = lazyChunk(() => import("./nest/ExternalEditsTab").then((m) => ({ default: m.ExternalEditsTab })));
 const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
 const FieldsTab = lazyChunk(() => import("./nest/FieldsTab").then((m) => ({ default: m.FieldsTab })));
-const DocStream = lazyChunk(() => import("./DocStream").then((m) => ({ default: m.DocStream })));
 const InstructionsTab = lazyChunk(() =>
   import("./nest/InstructionsTab").then((m) => ({ default: m.InstructionsTab })),
 );
 const StewardsTab = lazyChunk(() => import("./nest/StewardsTab").then((m) => ({ default: m.StewardsTab })));
 const CollaboratorsTab = lazyChunk(() => import("./nest/CollaboratorsTab").then((m) => ({ default: m.CollaboratorsTab })));
-const ReviewTab = lazyChunk(() => import("./nest/ReviewTab").then((m) => ({ default: m.ReviewTab })));
+const NestStream = lazyChunk(() => import("./nest/NestStream").then((m) => ({ default: m.NestStream })));
 const DocumentsTab = lazyChunk(() => import("./nest/DocumentsTab").then((m) => ({ default: m.DocumentsTab })));
 import { useFeedComments } from "./nest/feed-query";
 import { Button } from "@/components/ui/button";
@@ -154,7 +155,7 @@ interface NestViewProps {
   newDocRequest?: number;
   /** Reports tab changes up so App can mirror them into ?tab= (and, for
    *  Setup, ?section=). */
-  onTabChange?: (tab: string, section?: SetupSection) => void;
+  onTabChange?: (tab: string, section?: string) => void;
   /** Setup's section to open on, from ?section= (PO-1627). */
   initialSection?: string;
   /** Open the nest's Chat view (its own page). `replace`: the nest opened on
@@ -506,8 +507,15 @@ export function NestView({
   const [activeTab, setActiveTabState] = useState(() => nestTabOpening(initialTab).tab);
   const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(initialTab).fieldsOpen);
   const [setupSection, setSetupSectionState] = useState<SetupSection>(
-    () => nestTabOpening(initialTab).section ?? setupSectionFromParam(initialSection) ?? DEFAULT_SETUP_SECTION,
+    () => setupSectionFromParam(nestTabOpening(initialTab).section) ?? setupSectionFromParam(initialSection) ?? DEFAULT_SETUP_SECTION,
   );
+  // Stream's filter (PO-1629), mirrored to ?section= on the stream tab. Null
+  // until one is chosen: Stream then opens on Needs your decision when
+  // anything waits on this viewer, else on Everything.
+  const [streamFilter, setStreamFilterState] = useState<StreamFilter | null>(() => {
+    const opening = nestTabOpening(initialTab);
+    return opening.tab === "stream" ? (streamFilterFromParam(opening.section) ?? streamFilterFromParam(initialSection) ?? null) : null;
+  });
   // The view Setup's Done goes back to.
   const viewBeforeSetup = useRef<string>(DEFAULT_NEST_TAB);
   // Opened with no view named: it lands on the view its owner picked, once
@@ -515,16 +523,19 @@ export function NestView({
   // Documents never flashes before Chat or Stream.
   const [landed, setLanded] = useState(() => !!initialTab);
   // Wrapper so every tab change mirrors into ?tab= via App.
-  const setActiveTab = (raw: string, section?: SetupSection) => {
+  const setActiveTab = (raw: string, section?: string) => {
     const opening = nestTabOpening(raw);
     if (opening.fieldsOpen) {
       setFieldsOpen(true);
       return;
     }
     const tab = opening.tab;
-    const nextSection = tab === "setup" ? (section ?? opening.section ?? setupSection) : undefined;
+    const nextSetup = tab === "setup" ? (setupSectionFromParam(section) ?? setupSectionFromParam(opening.section) ?? setupSection) : undefined;
+    const nextFilter = tab === "stream" ? (streamFilterFromParam(section) ?? streamFilterFromParam(opening.section)) : undefined;
+    const nextSection = nextSetup ?? nextFilter;
     if (tab === "setup" && activeTab !== "setup") viewBeforeSetup.current = activeTab;
-    if (nextSection) setSetupSectionState(nextSection);
+    if (nextSetup) setSetupSectionState(nextSetup);
+    if (nextFilter) setStreamFilterState(nextFilter);
     setActiveTabState(tab);
     setLanded(true);
     // The review pane lives in Stream now (its review queue).
@@ -538,8 +549,10 @@ export function NestView({
     const opening = nestTabOpening(initialTab);
     setActiveTabState(opening.tab);
     setLanded(true);
-    const section = opening.section ?? setupSectionFromParam(initialSection);
+    const section = setupSectionFromParam(opening.section) ?? setupSectionFromParam(initialSection);
     if (section) setSetupSectionState(section);
+    const filter = opening.tab === "stream" ? (streamFilterFromParam(opening.section) ?? streamFilterFromParam(initialSection)) : undefined;
+    if (filter) setStreamFilterState(filter);
     if (opening.fieldsOpen) {
       // Open the dialog over Documents, and put the URL and breadcrumb back
       // on Documents so closing it leaves no stale ?tab=fields.
@@ -547,7 +560,7 @@ export function NestView({
       onTabChange?.(opening.tab);
     } else if (opening.tab !== initialTab) {
       // A retired slug (?tab=settings): write what it opened instead.
-      onTabChange?.(opening.tab, opening.tab === "setup" ? section ?? setupSection : undefined);
+      onTabChange?.(opening.tab, opening.tab === "setup" ? section ?? setupSection : filter);
     }
   }, [initialTab, initialSection]);
   // List or grid for Documents, persisted per browser (a reading preference,
@@ -961,6 +974,19 @@ export function NestView({
   // false client-side).
   // External Edits badge: the count endpoint (?count=1) — same server work as
   // the list, a few bytes on the wire; the tab reads the entries itself.
+  // What waits on this viewer's decision: Stream's badge and its first filter
+  // (PO-1629). Only what they may decide, on documents they can read.
+  const decisionCount =
+    useQuery({ ...reads.nestDecisionCount(nestId), enabled: !grantOnly && !isArchived }).data?.needs_decision ?? 0;
+  // A ?review=<node> link (a notification, an old bookmark) opens that
+  // document, where the draft is reviewed: the review pane left with the
+  // Review queue tab.
+  useEffect(() => {
+    if (!openReviewId) return;
+    const id = openReviewId;
+    setOpenReviewId(null);
+    onOpenDocument(id);
+  }, [openReviewId]);
   const externalEditCount =
     useQuery({ ...reads.externalEditCount(nestId), enabled: !grantOnly }).data?.total ?? 0;
   // Review-tab gate: comment activity keeps the tab reachable with stewardship
@@ -1562,7 +1588,7 @@ export function NestView({
             value={activeTab === "documents" || activeTab === "stream" ? activeTab : null}
             chatAvailable={chatAvailable}
             // What waits on this viewer's decision: Stream's count, story 2 (PO-1629).
-            streamCount={0}
+            streamCount={decisionCount}
             onSelect={(v) => (v === "chat" ? onOpenChat?.() : setActiveTab(v))}
           />
         }
@@ -1900,7 +1926,7 @@ export function NestView({
               folderCount={folderCount}
               editedThisWeek={recentlyEditedCount}
               governance={stewardshipEnabled ? stats : undefined}
-              onOpenReview={showReviewTab && !isReadOnly ? () => setActiveTab("review") : undefined}
+              onOpenReview={!isReadOnly ? () => setActiveTab("stream", "needs") : undefined}
               recent={recentlyEdited}
               people={roster?.people}
               onOpenDocument={(id) => onOpenDocument(id)}
@@ -1955,13 +1981,9 @@ export function NestView({
               deletionRequests={deletionRequests}
               stats={stats}
               onOpenDocument={onOpenDocument}
-              onReview={(node) => {
-                // Review happens in the Review tab's pane, with the diff and
-                // the author's note — not a second, thinner surface here.
-                if (!showReviewTab) return onOpenDocument(node.id);
-                setActiveTab("review");
-                setOpenReviewId(node.id);
-              }}
+              // Reviewing happens on the document (its diff, note and
+              // Publish / Reject), or inline in Stream (PO-1629).
+              onReview={(node) => onOpenDocument(node.id)}
               onRefresh={fetchData}
               onWithdrawDeletion={(r) => void handleWithdrawDeletion(r)}
               importInputRef={importInputRef}
@@ -1970,70 +1992,21 @@ export function NestView({
           )}
         </TabsContent>
 
-        {/* Stream (PO-1627): one of the three views — what changed, and what
-            waits on a decision. Until story 2 (PO-1629) puts each item inline,
-            it holds the review queue and the external edits as they were,
-            above the nest's document stream. */}
+        {/* Stream (PO-1627, PO-1629): what changed, and what waits on a
+            decision, in one list. The review queue and the external edits
+            are items in it, decided where they stand. */}
         {!isReaderView && (
           <TabsContent value="stream" className="space-y-6">
-            {showReviewTab && !isReadOnly && (
-              <section aria-label="Review queue" className="space-y-3" data-testid="nest-stream-review">
-
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <ReviewTab
-                key={nestId}
+              <NestStream
                 nestId={nestId}
-                enabled={!grantOnly}
-                reviewQueue={reviewQueue}
-                reviewableQueue={reviewableQueue}
-                myPendingSubmissions={myPendingSubmissions}
-                pendingDeletions={pendingDeletions}
-                canManage={canManage}
-                loading={loading}
-                onRefresh={fetchData}
-                onOpenDocument={onOpenDocument}
-                openReviewId={openReviewId}
-                onOpenReview={setOpenReviewId}
-                onApproveReview={handleApprove}
-                onRequestChanges={handleRequestChanges}
-                onReject={handleReject}
-                currentUser={currentEmail}
-                canEditDocs={canEditDocs}
-                primeTags={primeTags}
-                alwaysIncludeTags={alwaysIncludeTags}
+                filter={streamFilter ?? defaultStreamFilter(decisionCount)}
+                onFilterChange={(f) => setActiveTab("stream", f)}
+                onOpenDocument={(id) => onOpenDocument(id)}
+                pendingDeletions={canManage ? pendingDeletions : []}
                 onResolveDeletion={(request, action) => setResolveTarget({ request, action })}
-                onWithdrawSubmission={(id) => void withdrawSubmission(id)}
-                titleOf={(id) => nodes.find((n) => n.id === id)?.title}
               />
             </Suspense>
-              </section>
-            )}
-            {!isReadOnly && !grantOnly && externalEditCount > 0 && (
-              <section aria-label="Made outside the app" className="space-y-3" data-testid="nest-stream-external-edits">
-
-          <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-            <ExternalEditsTab
-              nestId={nestId}
-              enabled={!grantOnly}
-              onOpenDocument={onOpenDocument}
-              titleOf={(id) => nodes.find((n) => n.id === id)?.title}
-            />
-          </Suspense>
-              </section>
-            )}
-            {docStreamEnabled && (
-            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <DocStream
-                pinnedNestId={nestId}
-                onOpen={(item, threadId) => onOpenDocument(item.nodeId, threadId ? { thread: threadId } : undefined)}
-              />
-            </Suspense>
-            )}
-            {!docStreamEnabled && !(showReviewTab && !isReadOnly) && !(externalEditCount > 0 && !isReadOnly) && (
-              <p className="py-12 text-center text-sm text-muted-foreground" data-testid="nest-stream-empty">
-                Nothing waits on you here.
-              </p>
-            )}
           </TabsContent>
         )}
 

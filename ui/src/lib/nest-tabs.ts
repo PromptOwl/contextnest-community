@@ -89,10 +89,36 @@ export const NEST_TABS: string[] = Object.keys(NEST_TAB_LABELS);
 /** NestView's Documents tab, the default when nothing else is asked for. */
 export const DEFAULT_NEST_TAB = "documents";
 
-/** Where a ?tab= value opens: a NestView tab, and for Setup the section. */
+/**
+ * Stream's filters (PO-1629, One nest shape story 2), carried as ?section= on
+ * the stream tab. "needs" is Needs your decision, with its own count.
+ */
+export type StreamFilter = "needs" | "everything" | "documents" | "apps" | "agents" | "outside" | "people";
+export const STREAM_FILTERS: StreamFilter[] = ["needs", "everything", "documents", "apps", "agents", "outside", "people"];
+export const STREAM_FILTER_LABELS: Record<StreamFilter, string> = {
+  needs: "Needs your decision",
+  everything: "Everything",
+  documents: "Documents",
+  apps: "Apps and tables",
+  agents: "Agents",
+  outside: "Made outside the app",
+  people: "People",
+};
+
+export function streamFilterFromParam(raw: string | null | undefined): StreamFilter | undefined {
+  return raw && (STREAM_FILTERS as string[]).includes(raw) ? (raw as StreamFilter) : undefined;
+}
+
+/** Stream opens on what waits on you when anything does, else on everything. */
+export function defaultStreamFilter(needsDecision: number): StreamFilter {
+  return needsDecision > 0 ? "needs" : "everything";
+}
+
+/** Where a ?tab= value opens: a NestView tab, and for Setup the section
+ *  (for Stream, the filter). */
 export interface NestTabTarget {
   tab: string;
-  section?: SetupSection;
+  section?: SetupSection | StreamFilter;
 }
 
 /** Retired slugs that old links still carry → what replaced them.
@@ -104,9 +130,9 @@ const RETIRED_TABS: Record<string, NestTabTarget> = {
   overview: { tab: DEFAULT_NEST_TAB },
   stewards: { tab: "setup", section: "collaborators" },
   fields: { tab: "setup", section: "settings" },
-  activity: { tab: "stream" },
-  review: { tab: "stream" },
-  "external-edits": { tab: "stream" },
+  activity: { tab: "stream", section: "everything" },
+  review: { tab: "stream", section: "needs" },
+  "external-edits": { tab: "stream", section: "outside" },
   instructions: { tab: "setup", section: "instructions" },
   collaborators: { tab: "setup", section: "collaborators" },
   settings: { tab: "setup", section: "settings" },
@@ -121,6 +147,10 @@ export function nestTabTarget(raw: string | null | undefined, section?: string |
     const s = setupSectionFromParam(section);
     return s ? { tab: raw, section: s } : { tab: raw };
   }
+  if (raw === "stream") {
+    const f = streamFilterFromParam(section);
+    return f ? { tab: raw, section: f } : { tab: raw };
+  }
   return { tab: raw };
 }
 
@@ -133,7 +163,7 @@ export function nestTabFromParam(raw: string | null | undefined): string | undef
  * What a tab value opens. A tab change to `fields` opens the Fields dialog over
  * Documents (po-1213); a retired slug opens what replaced it.
  */
-export function nestTabOpening(tab: string | null | undefined): { tab: string; fieldsOpen: boolean; section?: SetupSection } {
+export function nestTabOpening(tab: string | null | undefined): { tab: string; fieldsOpen: boolean; section?: SetupSection | StreamFilter } {
   if (tab === "fields") return { tab: DEFAULT_NEST_TAB, fieldsOpen: true };
   const target = nestTabTarget(tab);
   if (!target) return { tab: DEFAULT_NEST_TAB, fieldsOpen: false };

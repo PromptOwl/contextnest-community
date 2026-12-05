@@ -175,11 +175,8 @@ export function nestSidebarViews(
     { id: "documents", label: "Documents", page: "nest", tab: "documents" },
   ];
   if (caps.isReaderView) return views;
-  // Mirrors NestView's showReviewTab && !isReadOnly: an editor on an
-  // ungoverned nest with nothing pending would otherwise get a row that
-  // lands on Documents.
-  if (!caps.isReadOnly && (opts.stewardshipEnabled || opts.hasPending))
-    views.push({ id: "review", label: "Review queue", page: "nest", tab: "review" });
+  // The Review queue and External edits are in the nest's Stream now
+  // (PO-1629, One nest shape): no row of their own.
   // The registry pages, each gated by its own meta.visible (workflows: the
   // workflow-plane flag and write access).
   for (const p of visibleNestPages({ ...caps, workflowPlaneEnabled: opts.workflowPlaneEnabled, agentStreamEnabled: !!opts.agentStreamEnabled, isMember: opts.isMember === true, chatOn: opts.chatOn }))

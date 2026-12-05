@@ -7,6 +7,7 @@
  */
 
 import { personaNames } from "../metacognition/managed.js";
+import { DECISION_FILTERS, nestDecisions, parseDecisionFilter } from "./decision-service.js";
 import { isChannelId, isChannelNode } from "../channels/channel-node.js";
 import { Hono } from "hono";
 import { recordNodeAccess } from "./access-log.js";
@@ -625,6 +626,28 @@ governanceRoutes.get("/feed", async (c) => {
     includeResolved: c.req.query("resolved") === "include",
   });
   return c.json({ ...result, filter, limit, offset });
+});
+
+// GET /nests/:nestId/stream?filter=needs|everything|documents|apps|agents|outside|people
+// The nest's Stream (PO-1629): drafts in review and edits made outside the
+// app with whether the caller may decide each, the latest verdicts, and the
+// nest's document stream, filtered to documents the caller can read.
+// `needs_decision` counts only what the caller may decide. ?count=1 answers
+// with that count alone, for the Stream badge.
+governanceRoutes.get("/stream", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const raw = c.req.query("filter");
+  const filter = raw === undefined ? "everything" : parseDecisionFilter(raw);
+  if (!filter) throw new ValidationError(`filter must be one of ${DECISION_FILTERS.join(", ")}`);
+  const result = await nestDecisions({
+    nestId,
+    userId: c.get("userId"),
+    userEmail: await getUserEmail(c),
+    filter,
+    countOnly: c.req.query("count") === "1",
+  });
+  if (c.req.query("count") === "1") return c.json({ needs_decision: result.needs_decision });
+  return c.json(result);
 });
 
 // GET /nests/:nestId/agent-activity?scope=agents|all&agent=&limit=&offset=
