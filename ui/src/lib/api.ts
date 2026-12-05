@@ -4455,6 +4455,8 @@ export interface WorkItem {
   node_id: string;
   title: string;
   requested_by: string;
+  /** The requester's display name; null when they set none (PO-1640). */
+  requested_by_name?: string | null;
   requested_at: string;
   priority?: string;
   /** Review items: the version under review. */
