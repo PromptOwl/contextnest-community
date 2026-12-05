@@ -1,9 +1,10 @@
 /**
  * TeamsPage — manage the caller's teams. Teams render as a compact card grid
  * (scales past dozens of teams); creating and editing happen in modals, so the
- * cards stay read-mostly. Each member shows a status tick — green = registered
- * account, red = invited placeholder — and long rosters collapse to the first
- * five with the rest revealed on hover.
+ * cards stay read-mostly. For a server admin each member shows a status tick —
+ * green = registered account, red = invited placeholder; nobody else is told
+ * who has an account (PO-1638), so the tick is absent. Long rosters collapse
+ * to the first five with the rest revealed on hover.
  *
  * A team is a reusable group; a member's role applies on every nest the team is
  * shared to (sharing happens from a nest's Share dialog, in CollaboratorManager).
@@ -227,8 +228,10 @@ export default function TeamsPage() {
   );
 }
 
-/** Green tick = registered account, red = invited placeholder. */
-function MemberStatus({ registered }: { registered?: boolean }) {
+/** Green tick = registered account, red = invited placeholder. Nothing when
+ *  the server did not say (it tells server admins only, PO-1638). */
+export function MemberStatus({ registered }: { registered?: boolean }) {
+  if (registered === undefined) return null;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -338,7 +341,7 @@ function TeamCard({
                   <div className="space-y-1">
                     {overflow.map((m) => (
                       <div key={m.userId} className="flex items-center gap-2 text-xs">
-                        {m.registered ? (
+                        {m.registered === undefined ? null : m.registered ? (
                           <CheckCircle2 className="h-3 w-3 text-green-600 shrink-0" />
                         ) : (
                           <XCircle className="h-3 w-3 text-red-500 shrink-0" />
