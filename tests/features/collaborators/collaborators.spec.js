@@ -441,6 +441,9 @@ test.describe('Collaborators', () => {
 
     await owner.page.goto(owner.nest.id);
     await owner.page.rowReviewer(person.email).click();
+    // A reviewer is a billed role: the owner confirms, whatever seat the person
+    // already holds elsewhere (PO-1637). Turning it off never asks.
+    await owner.page.billingConfirm.click();
     await expect(owner.page.toasts.filter({ hasText: 'can now approve documents in this nest' })).toBeVisible(WRITE);
     await expect.poll(() => owner.api.isNestReviewer(owner.nest.id, person.email), WRITE).toBe(true);
     // The switch follows the steward list, which reloads after the toast;
