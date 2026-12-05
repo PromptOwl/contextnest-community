@@ -1007,7 +1007,12 @@ export function NestView({
     setup: canSeeSetup,
   };
   useEffect(() => {
-    if (!initialLoad && !tabVisible[activeTab]) setActiveTab(DEFAULT_NEST_TAB);
+    if (initialLoad || tabVisible[activeTab]) return;
+    // Someone without Setup (a viewer, a reviewer who only reads, an archived
+    // nest) following an old ?tab=settings link still gets the nest's fields,
+    // read-only where they can't change them: the Fields dialog over Documents.
+    if (activeTab === "setup" && setupSection === "settings") setFieldsOpen(true);
+    setActiveTab(DEFAULT_NEST_TAB);
   }, [initialLoad, activeTab, tabVisible[activeTab]]);
   // A Setup section this viewer doesn't get (an editor's ?section=activity)
   // falls back to the first one.
