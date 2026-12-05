@@ -124,7 +124,7 @@ export function ChannelMenu({
           </DropdownMenuItem>
         )}
         {has("make-private") && (
-          <DropdownMenuItem onSelect={() => void onSetPrivate(true).then(() => toast.success(`#${channel.name} is private now`)).catch(fail("Could not make it private"))} className="gap-2" data-testid="channel-make-private">
+          <DropdownMenuItem onSelect={() => void onSetPrivate(true).then(() => toast.success(`${channel.name} is private now`)).catch(fail("Could not make it private"))} className="gap-2" data-testid="channel-make-private">
             <Lock className="h-4 w-4 text-muted-foreground" aria-hidden /> Make private
           </DropdownMenuItem>
         )}

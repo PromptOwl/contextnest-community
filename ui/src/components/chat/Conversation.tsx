@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { AgentHandle, ChannelPost, ChannelSummary } from "../../lib/api";
-import type { TimelineState } from "../../lib/channels";
+import { channelLabel, type TimelineState } from "../../lib/channels";
 import { buildConversation, newLineAnchor, sortChronological } from "../../lib/chat-grouping";
 import { messageFeatures } from "../../lib/chat-harness";
 import { jumpPill } from "../../lib/chat-layout";
@@ -295,8 +295,8 @@ export function Conversation(p: ConversationProps) {
             agents={p.agents}
             extras={features.broadcast ? MENTION_EXTRAS : undefined}
             status={p.typingLine}
-            placeholder={`Message ${conv ? channel.title : `#${channel.name}`}`}
-            ariaLabel={`Message ${conv ? channel.title : `#${channel.name}`}`}
+            placeholder={`Message ${conv ? channel.title : channelLabel(channel)}`}
+            ariaLabel={`Message ${conv ? channel.title : channelLabel(channel)}`}
           />
         ) : (
           <PostRefusal channel={channel} />

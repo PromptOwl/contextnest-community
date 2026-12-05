@@ -3711,7 +3711,7 @@ export async function sendTyping(nestId: string, conversation: string) {
 export interface ChatUnread {
   total: number;
   mentions: number;
-  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number }>; conversations: Array<{ id: string; unread: number }> }>;
+  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number; /** PO-1639 */ private?: boolean }>; conversations: Array<{ id: string; unread: number }> }>;
 }
 
 export interface MyAgentThread {
@@ -4513,6 +4513,8 @@ export interface MentionItem {
   node_id: string;
   title: string;
   channel: string | null;
+  /** A post in a private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   comment_id: string;
   excerpt: string;

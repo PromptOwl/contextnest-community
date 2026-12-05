@@ -233,3 +233,10 @@ export class PullGuard {
     return this.runs.has(key);
   }
 }
+
+/** How a channel is named in text: "#general" for an open channel, the bare
+ *  name for a private one, which the product marks with its lock icon instead
+ *  (PO-1639). */
+export function channelLabel(c: { name: string; private?: boolean | null }): string {
+  return c.private ? c.name : `#${c.name}`;
+}
