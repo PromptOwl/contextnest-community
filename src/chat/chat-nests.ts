@@ -85,6 +85,42 @@ export async function chatNestsOfParent(parentNestId: string): Promise<Map<strin
   return new Map(rows.map((r) => [r.container_id, { id: r.id, name: r.name }]));
 }
 
+/** Where a channel's own nest belongs, as nest lists show it. */
+export interface ChannelOf {
+  nest_id: string;
+  nest_name: string;
+  /** The channel's name without "#"; null for a one-on-one conversation. */
+  channel: string | null;
+}
+
+/**
+ * Nest id → the channel (and parent nest) it belongs to, for the linked ones
+ * among `nestIds`. Lists use it to show a channel's nest under its channel's
+ * nest rather than as a nest of its own. Only call it with nests the caller
+ * can already read: a reader of a channel nest is in the parent nest too.
+ */
+export async function channelOfNests(nestIds: string[]): Promise<Map<string, ChannelOf>> {
+  if (nestIds.length === 0) return new Map();
+  const rows = (await getDb()
+    .all(
+      `SELECT cn.nest_id, cn.parent_nest_id, cn.container_id, cn.kind, p.name AS parent_name
+         FROM container_nests cn JOIN nests p ON p.id = cn.parent_nest_id
+        WHERE cn.nest_id IN (${nestIds.map(() => "?").join(", ")})`,
+      nestIds,
+    )
+    .catch(() => [])) as Array<{ nest_id: string; parent_nest_id: string; container_id: string; kind: string; parent_name: string }>;
+  return new Map(
+    rows.map((r) => [
+      r.nest_id,
+      {
+        nest_id: r.parent_nest_id,
+        nest_name: r.parent_name,
+        channel: r.kind === "channel" ? (/^nodes\/channels\/(.+)$/.exec(r.container_id)?.[1] ?? null) : null,
+      },
+    ]),
+  );
+}
+
 /** "#leads" for a channel container, "this conversation" for a dm. */
 export function containerLabel(link: Pick<ChatNestLink, "container_id" | "kind">): string {
   if (link.kind === "dm") return "this conversation";
@@ -247,7 +283,7 @@ export async function createChannelNest(
 ): Promise<{ id: string; name: string }> {
   const { createNest, uniqueNestName, deleteNest } = await import("../nests/service.js");
   const name = await uniqueNestName(creator.userId, channelName);
-  const nest = await createNest(creator.userId, name, `The private nest of #${channelName}. Its readers are the channel's members.`);
+  const nest = await createNest(creator.userId, name, `The private nest of the ${channelName} channel. Its readers are the channel's members.`);
   try {
     await getDb().run(
       `INSERT INTO container_nests (nest_id, parent_nest_id, container_id, kind, created_by, created_at, sync_pending)

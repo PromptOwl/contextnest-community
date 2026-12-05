@@ -82,6 +82,7 @@ import { attributeRequest } from "../shared/client-metadata.js";
 import { parseStoredBranding } from "../shared/branding.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { nestChatEnabled } from "../chat/settings.js";
+import { channelOfNests } from "../chat/chat-nests.js";
 
 /**
  * Effective permission for a nest, honoring open-mode + anon-owned nests.
@@ -269,9 +270,14 @@ nestRoutes.get("/", async (c) => {
   // than inferred from an empty roles list (a public nest you're also an
   // editor of is yours).
   const memberIds = new Set([...owned, ...shared].map((n) => n.id));
+  // A private channel's own nest (PO-1555) names its channel and parent nest,
+  // so lists show it under that nest, not as one more nest. Every row here is
+  // readable by the caller, and a reader of a channel nest is in its parent.
+  const channelOf = await channelOfNests(deduped.map((n) => n.id));
   const out = (await Promise.all(deduped.map(annotate))).map((row) => ({
     ...row,
     discovered: !memberIds.has(row.id),
+    channel_of: channelOf.get(row.id) ?? null,
   }));
 
   // Tile metadata: per-nest document count + people (collaborators + active

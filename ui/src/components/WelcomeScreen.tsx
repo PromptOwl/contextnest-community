@@ -30,6 +30,7 @@ import {
   slackTile,
   type HarnessTile,
   type OnboardingState,
+  WELCOME_REOPEN_HINT,
 } from "../lib/onboarding";
 import { HOOTIE_OPEN_EVENT } from "../lib/hootie-panel";
 import { Button } from "@/components/ui/button";
@@ -498,7 +499,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onManageKe
 
       <footer className="flex items-center justify-between border-t pt-6">
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CircleDashed className="h-3.5 w-3.5" aria-hidden /> Open this again any time from Getting started on Home.
+          <CircleDashed className="h-3.5 w-3.5" aria-hidden /> {WELCOME_REOPEN_HINT}
         </p>
         <Button onClick={() => void close(true)} disabled={closing || !nest} data-testid="welcome-done">
           Done <ArrowRight className="ml-1.5 h-4 w-4" />
