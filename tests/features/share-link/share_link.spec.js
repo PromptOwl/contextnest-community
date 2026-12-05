@@ -1,5 +1,5 @@
 /**
- * Share a document (PO-1365) — CN-SHARE-001 … CN-SHARE-007
+ * Share a document (PO-1365) — CN-SHARE-001 … CN-SHARE-008
  *
  * Under test: the "Share public link" action in a document's ⋮ menu
  * (ui/src/lib/share-link.ts) and the public page it leads to (`/p/<slug>`,
@@ -92,6 +92,18 @@ test.describe('Share a document', () => {
     return menu.getByTestId('document-editor-share-link');
   }
 
+  /**
+   * Pick Share public link and answer its question (PO-1631): a document with
+   * no link asks before it becomes public.
+   */
+  async function shareAndConfirm(page, share) {
+    await share.click();
+    const dialog = page.getByTestId('share-link-confirm-dialog');
+    await expect(dialog).toBeVisible(WRITE);
+    await expect(dialog.getByText(`Make “${DOC_TITLE}” public?`)).toBeVisible();
+    await dialog.getByTestId('share-link-confirm').click();
+  }
+
   /** Open a URL the way a stranger does: no session, no cookies. */
   async function asStranger(browser, viewport = { width: 1280, height: 800 }) {
     const context = await browser.newContext({ viewport });
@@ -107,7 +119,7 @@ test.describe('Share a document', () => {
     const { api, nest, page, share } = await ownerDocument(primary_user, commonFunction, 'share-publish');
     expect(await links(api, nest.id)).toHaveLength(0);
 
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
     await expect(page.getByText(/Anyone with the link can read the approved version/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
@@ -125,12 +137,28 @@ test.describe('Share a document', () => {
     await expect(stranger.getByText('Shared words for the preview excerpt.')).toBeVisible();
   });
 
+  test('CN-SHARE-008: Verify that Share public link asks first, and Cancel makes no link (PO-1631)', async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const { api, nest, page, share } = await ownerDocument(primary_user, commonFunction, 'share-cancel');
+    await share.click();
+    const dialog = page.getByTestId('share-link-confirm-dialog');
+    await expect(dialog).toBeVisible(WRITE);
+    await expect(dialog.getByText(/Anyone with the link will be able to read the approved version/)).toBeVisible();
+    expect(await links(api, nest.id)).toHaveLength(0);
+    await dialog.getByTestId('share-link-cancel').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toHaveCount(0);
+    expect(await links(api, nest.id)).toHaveLength(0);
+  });
+
   test('CN-SHARE-002: Verify that Share public link on a document that already has a link copies it and makes no second link', async ({
     primary_user,
     commonFunction,
   }) => {
     const { api, nest, page, share } = await ownerDocument(primary_user, commonFunction, 'share-again');
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
     const first = await links(api, nest.id);
     expect(first).toHaveLength(1);
@@ -151,7 +179,7 @@ test.describe('Share a document', () => {
     browser,
   }) => {
     const { api, nest, page, share } = await ownerDocument(primary_user, commonFunction, 'share-undo');
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
     const [made] = await links(api, nest.id);
 
@@ -170,7 +198,7 @@ test.describe('Share a document', () => {
     commonFunction,
   }) => {
     const { page, share } = await ownerDocument(primary_user, commonFunction, 'share-manage');
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
 
     await page.getByRole('button', { name: 'Manage', exact: true }).click();
@@ -185,7 +213,7 @@ test.describe('Share a document', () => {
     browser,
   }) => {
     const { api, nest, page, share } = await ownerDocument(primary_user, commonFunction, 'share-invite');
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
     const [made] = await links(api, nest.id);
     expect(made.show_invite).toBe(true);
@@ -214,7 +242,7 @@ test.describe('Share a document', () => {
     browser,
   }) => {
     const { api, nest, page, share } = await ownerDocument(primary_user, commonFunction, 'share-page');
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
     const [made] = await links(api, nest.id);
     const origin = new URL(made.link).origin;
@@ -250,7 +278,7 @@ test.describe('Share a document', () => {
     browser,
   }) => {
     const { api, nest, doc, page, share } = await ownerDocument(primary_user, commonFunction, 'share-gate');
-    await share.click();
+    await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
     const [open] = await links(api, nest.id);
     const gated = await api.expectOk('POST', `/nests/${nest.id}/publications`, {
