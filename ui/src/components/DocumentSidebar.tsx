@@ -9,6 +9,7 @@
  * ancestors) over the body-free node listing, so it costs no extra shape and
  * stays consistent with the Documents tab.
  */
+import { channelNestLine } from "../lib/channel-nest";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -208,7 +209,7 @@ export function DocumentSidebar({
           // A private channel's own nest (PO-1555) sits under its nest.
           const channelNest = railNestDepth(n, nests.data?.nests ?? []) === 1;
           const channelLine = n.channel_of
-            ? `Private nest of ${n.channel_of.channel ? `#${n.channel_of.channel}` : "a conversation"} in ${n.channel_of.nest_name}`
+            ? channelNestLine(n.channel_of)
             : null;
           return (
             <div

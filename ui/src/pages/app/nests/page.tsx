@@ -2,6 +2,7 @@
  * NestsPage — the dashboard's landing page (/): server info, the whole-brain
  * banner and the nest grid, with archived nests behind a switch.
  */
+import { channelNestPlace } from "../../../lib/channel-nest";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import * as api from "../../../lib/api";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
@@ -12,7 +13,7 @@ import { nestChat } from "../../../lib/chat-harness";
 import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
   FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
-  MessagesSquare, Hash,
+  MessagesSquare, Lock,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -1382,12 +1383,10 @@ export default function NestsPage() {
                               title="Its readers are the channel's members"
                               data-testid="nest-relation-channel"
                             >
-                              <Hash className="h-3 w-3 shrink-0" />
+                              <Lock className="h-3 w-3 shrink-0" aria-hidden />
                               <span className="truncate">
                                 Private nest of{" "}
-                                <span className="font-medium">
-                                  {nest.channel_of.channel ? `#${nest.channel_of.channel}` : "a conversation"}
-                                </span>{" "}
+                                <span className="font-medium">{channelNestPlace(nest.channel_of)}</span>{" "}
                                 in {nest.channel_of.nest_name}
                               </span>
                             </p>
