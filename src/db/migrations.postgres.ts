@@ -134,6 +134,7 @@ export const HISTORICAL_MIGRATIONS = [
   "104_surface_link_token_nest",
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
+  "107_nest_opens_on",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1617,6 +1618,9 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
   await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+
+  // Migration 107 parity: the view a nest opens on (PO-1627).
+  await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS opens_on TEXT;");
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

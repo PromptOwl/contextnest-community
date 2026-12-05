@@ -1,50 +1,173 @@
 /**
+ * One nest shape (PO-1627): a nest has three views, Chat, Documents and
+ * Stream, behind one switch in its header, and opens on the one its owner
+ * picks (`opens_on`, GET /nests/:id). Chat is its own page (the channels
+ * page); Documents and Stream are NestView tabs. Instructions, Collaborators,
+ * Settings and the activity log are no longer tabs: the header's Setup button
+ * opens them as sections of NestView's `setup` tab (the interim Setup, until
+ * the Setup page of story 3).
+ */
+export type NestViewKey = "chat" | "documents" | "stream";
+export const NEST_VIEW_KEYS: NestViewKey[] = ["chat", "documents", "stream"];
+export const NEST_VIEW_LABELS: Record<NestViewKey, string> = {
+  chat: "Chat",
+  documents: "Documents",
+  stream: "Stream",
+};
+
+/** The view a nest opens on when its owner has not picked one. */
+export const DEFAULT_NEST_VIEW: NestViewKey = "documents";
+
+/** A stored or sent `opens_on` as one of the three views (anything else is the default). */
+export function nestOpensOn(raw: unknown): NestViewKey {
+  return typeof raw === "string" && (NEST_VIEW_KEYS as string[]).includes(raw) ? (raw as NestViewKey) : DEFAULT_NEST_VIEW;
+}
+
+/**
+ * Where a nest lands when it is opened with no view named: its `opens_on`, but
+ * Chat only for someone who has the nest's chat (members, with chat on);
+ * anyone else gets Documents.
+ */
+export function nestLandingView(opensOn: unknown, chatAvailable: boolean): NestViewKey {
+  const view = nestOpensOn(opensOn);
+  return view === "chat" && !chatAvailable ? DEFAULT_NEST_VIEW : view;
+}
+
+/**
+ * Who gets Setup (PO-1627): people who can change the nest. A read-only member
+ * gets the three views and no Setup (EX-6); so does someone who reads the nest
+ * only through a share grant.
+ */
+export function nestSetupAllowed(o: { isReadOnly: boolean; grantOnly: boolean }): boolean {
+  return !o.isReadOnly && !o.grantOnly;
+}
+
+/** The sections of the interim Setup, in order, with their labels. */
+export const SETUP_SECTIONS = ["opens-on", "collaborators", "instructions", "settings", "activity"] as const;
+export type SetupSection = (typeof SETUP_SECTIONS)[number];
+export const SETUP_SECTION_LABELS: Record<SetupSection, string> = {
+  "opens-on": "Where it opens",
+  collaborators: "Collaborators",
+  instructions: "Instructions",
+  settings: "Settings",
+  activity: "Activity log",
+};
+export const DEFAULT_SETUP_SECTION: SetupSection = "opens-on";
+
+export function setupSectionFromParam(raw: string | null | undefined): SetupSection | undefined {
+  return raw && (SETUP_SECTIONS as readonly string[]).includes(raw) ? (raw as SetupSection) : undefined;
+}
+
+/**
+ * Which Setup sections a viewer gets. Setup itself is for people who can
+ * change the nest (not read-only, not a share-grant-only reader); inside it,
+ * each section keeps the gate its old tab had.
+ */
+export function visibleSetupSections(o: {
+  canManageGovernance: boolean;
+  showCollaborators: boolean;
+}): SetupSection[] {
+  return SETUP_SECTIONS.filter((s) => {
+    if (s === "collaborators") return o.showCollaborators;
+    if (s === "activity") return o.canManageGovernance;
+    return true;
+  });
+}
+
+/**
  * NestView's own tab slugs — the whitelist for ?tab= — and their breadcrumb
- * labels. Some are permission or feature gated inside NestView, which falls
- * back to Documents when one isn't shown (e.g. `stream` while the experimental
- * document stream is off). Fields live in Settings; the header's ⋯ menu also
- * opens them as a dialog over Documents (po-1213).
+ * labels. Chat is not here: it is its own page (/nest/<id>/chat).
  */
 export const NEST_TAB_LABELS: Record<string, string> = {
   documents: "Documents",
-  instructions: "Instructions",
-  review: "Review queue",
-  "external-edits": "External edits",
-  collaborators: "Collaborators",
-  settings: "Settings",
-  activity: "Activity",
   stream: "Stream",
+  setup: "Setup",
 };
 
 export const NEST_TABS: string[] = Object.keys(NEST_TAB_LABELS);
 
-/** Where a nest opens. Overview merged into Documents (po-1213). */
+/** NestView's Documents tab, the default when nothing else is asked for. */
 export const DEFAULT_NEST_TAB = "documents";
 
-/** Retired slugs that old links still carry → the tab that replaced them.
- *  Overview merged into Documents (po-1213), Stewards into Collaborators
- *  (po-1428); Fields moved into Settings. */
-const RETIRED_TABS: Record<string, string> = {
-  overview: DEFAULT_NEST_TAB,
-  stewards: "collaborators",
-  fields: "settings",
+/**
+ * Stream's filters (PO-1629, One nest shape story 2), carried as ?section= on
+ * the stream tab. "needs" is Needs your decision, with its own count.
+ */
+export type StreamFilter = "needs" | "everything" | "documents" | "apps" | "agents" | "outside" | "people";
+export const STREAM_FILTERS: StreamFilter[] = ["needs", "everything", "documents", "apps", "agents", "outside", "people"];
+export const STREAM_FILTER_LABELS: Record<StreamFilter, string> = {
+  needs: "Needs your decision",
+  everything: "Everything",
+  documents: "Documents",
+  apps: "Apps and tables",
+  agents: "Agents",
+  outside: "Made outside the app",
+  people: "People",
 };
+
+export function streamFilterFromParam(raw: string | null | undefined): StreamFilter | undefined {
+  return raw && (STREAM_FILTERS as string[]).includes(raw) ? (raw as StreamFilter) : undefined;
+}
+
+/** Stream opens on what waits on you when anything does, else on everything. */
+export function defaultStreamFilter(needsDecision: number): StreamFilter {
+  return needsDecision > 0 ? "needs" : "everything";
+}
+
+/** Where a ?tab= value opens: a NestView tab, and for Setup the section
+ *  (for Stream, the filter). */
+export interface NestTabTarget {
+  tab: string;
+  section?: SetupSection | StreamFilter;
+}
+
+/** Retired slugs that old links still carry → what replaced them.
+ *  Overview merged into Documents (po-1213), Stewards into Collaborators
+ *  (po-1428), Fields into Settings; then One nest shape (PO-1627) folded
+ *  Activity, the Review queue and External edits into Stream, and
+ *  Instructions, Collaborators and Settings into Setup. */
+const RETIRED_TABS: Record<string, NestTabTarget> = {
+  overview: { tab: DEFAULT_NEST_TAB },
+  stewards: { tab: "setup", section: "collaborators" },
+  fields: { tab: "setup", section: "settings" },
+  activity: { tab: "stream", section: "everything" },
+  review: { tab: "stream", section: "needs" },
+  "external-edits": { tab: "stream", section: "outside" },
+  instructions: { tab: "setup", section: "instructions" },
+  collaborators: { tab: "setup", section: "collaborators" },
+  settings: { tab: "setup", section: "settings" },
+};
+
+/** What a ?tab= (and ?section=) pair opens, or undefined for an unknown slug. */
+export function nestTabTarget(raw: string | null | undefined, section?: string | null): NestTabTarget | undefined {
+  if (!raw) return undefined;
+  if (RETIRED_TABS[raw]) return RETIRED_TABS[raw];
+  if (!NEST_TABS.includes(raw)) return undefined;
+  if (raw === "setup") {
+    const s = setupSectionFromParam(section);
+    return s ? { tab: raw, section: s } : { tab: raw };
+  }
+  if (raw === "stream") {
+    const f = streamFilterFromParam(section);
+    return f ? { tab: raw, section: f } : { tab: raw };
+  }
+  return { tab: raw };
+}
 
 /** The tab a ?tab= value opens, or undefined for an unknown slug. */
 export function nestTabFromParam(raw: string | null | undefined): string | undefined {
-  if (!raw) return undefined;
-  if (RETIRED_TABS[raw]) return RETIRED_TABS[raw];
-  return NEST_TABS.includes(raw) ? raw : undefined;
+  return nestTabTarget(raw)?.tab;
 }
 
 /**
- * What a tab value opens. A ?tab=fields link resolves to Settings first
- * (nestTabFromParam); a tab change to `fields` opens the Fields dialog over
- * Documents (po-1213).
+ * What a tab value opens. A tab change to `fields` opens the Fields dialog over
+ * Documents (po-1213); a retired slug opens what replaced it.
  */
-export function nestTabOpening(tab: string | null | undefined): { tab: string; fieldsOpen: boolean } {
+export function nestTabOpening(tab: string | null | undefined): { tab: string; fieldsOpen: boolean; section?: SetupSection | StreamFilter } {
   if (tab === "fields") return { tab: DEFAULT_NEST_TAB, fieldsOpen: true };
-  return { tab: tab || DEFAULT_NEST_TAB, fieldsOpen: false };
+  const target = nestTabTarget(tab);
+  if (!target) return { tab: DEFAULT_NEST_TAB, fieldsOpen: false };
+  return { tab: target.tab, fieldsOpen: false, ...(target.section ? { section: target.section } : {}) };
 }
 
 export type NestViewMenuKey = "grid" | "list" | "fields" | "reader";

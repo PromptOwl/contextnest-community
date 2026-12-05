@@ -3,8 +3,8 @@
  * nest. They sit beside My Work and My Drafts and are on every screen, so the
  * top bar never changes shape from one page to the next.
  *
- * Inside a nest, Views lists that nest's views and the two review surfaces
- * (Review queue, External edits). On the dashboard there is no nest yet, so
+ * Inside a nest, Views lists that nest's views (the Review queue and External
+ * edits live in the nest's Stream since PO-1629). On the dashboard there is no nest yet, so
  * the same menu stays live and starts with a nest picker instead of going dead.
  * Connect is one quiet labelled item here and nowhere else. An open document's
  * edit actions (Publish, Save draft, Submit) follow New document.
@@ -13,7 +13,7 @@
  */
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, FileDiff, Home, LayoutGrid, Plug, Plus } from "lucide-react";
+import { ChevronDown, Home, LayoutGrid, Plug, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -72,11 +72,6 @@ export function TopBarTools({
       isArchived: isNestArchived(m.nest),
     });
   }, [nestId, meta.data, isOwner, isAdmin]);
-  const queue = useQuery({
-    ...reads.reviewQueue(nestId ?? ""),
-    enabled: !!nestId && !!caps && !caps.isReadOnly && !caps.isReaderView,
-  });
-  const pending = queue.data?.total ?? queue.data?.requests?.length ?? 0;
   const viewNodes = useQuery({
     ...reads.viewNodes(nestId ?? ""),
     enabled: !!nestId && !!caps && !caps.isReaderView && typeViewEnabled,
@@ -102,25 +97,21 @@ export function TopBarTools({
           isMember,
           chatOn,
           stewardshipEnabled,
-          hasPending: pending > 0,
         })
         : [],
-    [caps, workflowPlaneEnabled, agentStreamEnabled, isMember, chatOn, stewardshipEnabled, pending],
+    [caps, workflowPlaneEnabled, agentStreamEnabled, isMember, chatOn, stewardshipEnabled],
   );
   // Dashboard: the nests to pick from.
   const nestList = useQuery({ ...reads.nestList(), enabled: !nestId });
 
   if (nestId && caps?.isReaderView) return null;
 
-  const review = views.find((v) => v.id === "review");
   const grouped = views.filter((v) => v.group === "views" && v.id !== "channels");
   const viewActive =
     grouped.some((v) => v.id === activeView) ||
-    activeView === "external-edits" ||
     userViews.some((v) => v.id === currentNodeId);
   const activeLabel =
-    grouped.find((v) => v.id === activeView)?.label ??
-    (activeView === "external-edits" ? "External edits" : undefined);
+    grouped.find((v) => v.id === activeView)?.label;
   const picker = (nestList.data?.nests ?? []).slice(0, MAX_PICKER);
 
   return (
@@ -207,19 +198,6 @@ export function TopBarTools({
                   {v.title}
                 </DropdownMenuItem>
               ))}
-              {review && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onSelect={() => onOpen({ ...review, id: "external-edits" as any, label: "External edits", tab: "external-edits" as any })}
-                    className={cn("cursor-pointer", activeView === "external-edits" && "bg-muted font-medium")}
-                    data-testid="top-bar-view-external-edits"
-                  >
-                    <FileDiff className="mr-2 h-3.5 w-3.5" />
-                    External edits
-                  </DropdownMenuItem>
-                </>
-              )}
             </>
           )}
         </DropdownMenuContent>

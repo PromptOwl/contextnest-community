@@ -470,7 +470,8 @@ Pins live in `node_pins` (migration 071). A deleted document takes its pins with
   "review_sla_hours": null,
   "access_log_enabled": true,
   "org_contributions": "off",
-  "org_domains": []
+  "org_domains": [],
+  "opens_on": "documents"
 }
 ```
 
@@ -504,6 +505,8 @@ Every field is optional; only the ones present are changed.
 
 - `org_contributions` — `"off"` (default) or `"drafts"`: anyone in the organization may suggest documents and edits on this nest without being added, always as drafts that go to review. See *Org contributors* below. Turning it on needs the nest's visibility to be `org` (`400` otherwise); if the nest later leaves `org` the stored value stays but admits nobody. On a shared deployment (`SHARED_DEPLOYMENT=true`) it also needs a non-empty `org_domains` — enabling without one, or emptying the list while it is on, is `400`. Any other value is `400`. Like every field here, a refused body writes nothing.
 - `org_domains` — the email domains that count as the organization, e.g. `["acme.com"]`. Required on a shared deployment, optional (a further restriction) on a self-hosted one. Each entry is trimmed, lowercased and stripped of a leading `@`; wildcards, schemes, ports and paths are `400`. Matched **exactly**: `acme.com` does not admit `eng.acme.com` or `evil-acme.com`. Only an email an identity provider vouched for counts (see below).
+
+- `opens_on` — which of the nest's three views it opens on: `"chat"`, `"documents"` (the default) or `"stream"`. Anyone who can read the nest reads it here and as `nest.opens_on` on `GET /nests/:nestId`; owners, nest admins and the server license-admin set it. Any other value is `400` and nothing in the body is applied. Chat applies only to someone who has the nest's chat (`chat: true` on `GET /nests/:nestId`); anyone else lands on Documents. MCP twin: `context_opens_on` (omit `opens_on` to read, give it to set).
 
 Turning stewardship **off** wipes stewards and pending reviews and is owner-only; the other fields are non-destructive and never change the state of anything already published.
 
@@ -1652,6 +1655,36 @@ Cancels the pending review. Returns node to `draft`.
 
 Allowed for the person who submitted it (withdrawing your own submission) and for anyone with approve rights on the node. Anyone else gets 403 — read access to the nest alone is not enough.
 
+### GET `/nests/:nestId/stream`
+The nest's Stream (One nest shape): drafts in review and edits made outside the app, with whether the caller may decide each, the latest decisions on both, and the nest's recent document changes. One list for what the nest's Activity, Review queue and External edits tabs used to show.
+
+Query: `?filter=` one of `needs` (only what the caller may decide), `everything` (default), `documents`, `apps` (apps and tables: types `artifact`, `app`, `table`, `board`, `view`, `dashboard`, `workflow`), `agents`, `outside` (edits made outside the app, decided or not, and no activity) or `people`; anything else is `400`. `?count=1` answers `{ "needs_decision": n }` alone (the Stream badge).
+
+```json
+{
+  "filter": "needs",
+  "needs_decision": 2,
+  "pending": [
+    { "id": "review:<request id>", "kind": "review", "document_id": "nodes/deals/juniper-health-account-notes", "title": "Juniper Health account notes",
+      "type": "document", "at": "…", "by": "dana@fernhill.test", "by_name": "Dana", "by_agent": false, "note": "From #deals", "source": null,
+      "version": 1, "suggestion_id": null, "changes": [{ "op": "+", "text": "CFO needs pricing by Thursday." }], "more_changes": 0,
+      "can_decide": true, "decided": null },
+    { "id": "edit:<suggestion id>", "kind": "external_edit", "document_id": "nodes/sops/customer-onboarding", "source": "out-of-band-edit",
+      "suggestion_id": "<suggestion id>", "changes": [{ "op": "-", "text": "…" }, { "op": "+", "text": "…" }], "can_decide": true, "decided": null, "…": "…" }
+  ],
+  "decided": [ { "kind": "review", "…": "…", "decided": { "status": "approved", "by": "priya@fernhill.test", "by_name": "Priya", "at": "…", "note": null } } ],
+  "activity": [ { "id": "…", "document_id": "…", "title": "…", "type": "document", "kind": "updated", "status": "published", "version": 3, "at": "…", "by": "…", "by_name": "…", "by_agent": false, "summary": "…" } ]
+}
+```
+
+- `changes` — the first 6 changed lines of a pending item (a review against the approved version, an outside edit from its patch); `more_changes` counts the rest. Blank lines are left out.
+- `can_decide` — the verdict the decide routes enforce: `POST …/approve` / `…/reject` for a review, `POST …/external-edits/:suggestionId/approve` / `…/reject` for an outside edit. Decide through those; this route changes nothing.
+- `needs_decision` counts pending items with `can_decide`, nothing else.
+- Every item names a document, and only documents the caller can read are listed, so nothing about an unreadable document reaches a list or a count. A caller who reads the nest only through its visibility gets their own review requests and no outside edits, as on `GET /review-queue` and `GET /external-edits`.
+- `activity` is the nest's document stream (what `GET /me/stream` serves, for this nest), on whether or not `EXPERIMENTAL_DOC_STREAM` is set; versions already shown as a review are not repeated. Documents only: a direct message, a group conversation or a channel is a node but never an activity item, for anyone.
+
+MCP twins: `context_nest_stream` (`filter`), and `context_external_edit_decide` (`id`, `suggestion_id`, `decision`: `accept` | `reject`, `reason` required to reject) for the outside edits; drafts are decided with `context_approve` / `context_reject`.
+
 ### GET `/nests/:nestId/external-edits`
 Query: `?refresh=true` to rescan the disk first; `?count=1` to get the total only. The rescan stages what it finds, so it runs only for a caller with write access (the tier `POST /nests/:nestId/external-edits/scan` takes); for anyone else the flag is ignored and the list is served as it stands.
 
@@ -2007,6 +2040,7 @@ One item per **node version** across every nest the caller can read (owned, shar
 - a nest the caller can't read never appears — not in `items`, `total` or `counts`;
 - a caller who reads only some documents (steward rows, share grants) sees only those documents' versions;
 - drafts follow the read rules: a member who can read the document sees its drafts (`status: "draft"`); a **public reader** (reads the nest through its visibility, not membership) sees approved/published versions only, and nothing of the document's current state (which may be an unreviewed draft): `title`, `type` and `tags` are that version's own, `author` and `commentCount` are `null`, and their nests are left out of the `tag`, `type` and `author` facets and filters;
+- a direct message, a group conversation or a private channel shows only to its members, as in the document listing — reading the whole nest is not reading its chats;
 - versions of deleted documents are dropped.
 
 ```json

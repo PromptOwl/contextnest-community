@@ -28,13 +28,17 @@ export function nestIdFromLocation(
   return new URLSearchParams(loc.search).get("nest");
 }
 
-/** The view segment after the nest id, or the legacy ?view= value. */
+/** The view segment after the nest id, or the legacy ?view= value. An old
+ *  `?tab=chat` link names Chat (PO-1627): Chat is its own page, not a
+ *  NestView tab, so it resolves here like `/nest/<id>/chat` and keeps that
+ *  page's gate (no chat for this caller → the nest page, on Documents). */
 export function nestViewFromLocation(
   loc: { pathname: string; search: string } = window.location,
 ): string | null {
   const m = loc.pathname.match(NEST_PATH);
   if (m?.[2]) return m[2];
-  return new URLSearchParams(loc.search).get("view");
+  const params = new URLSearchParams(loc.search);
+  return params.get("view") ?? (params.get("tab") === "chat" ? "chat" : null);
 }
 
 /**

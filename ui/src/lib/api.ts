@@ -1165,6 +1165,8 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** Which of the nest's three views it opens on (PO-1627). Default documents. */
+  opens_on?: "chat" | "documents" | "stream";
 }
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
@@ -1245,6 +1247,8 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    /** Owner / nest admin: the view the nest opens on (PO-1627). */
+    opens_on?: "chat" | "documents" | "stream";
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {
@@ -3899,6 +3903,66 @@ export async function listExternalEdits(nestId: string, refresh = false) {
 }
 
 /** Pending external edits, as a number — the badge read. */
+// ─── The nest's Stream (PO-1629) ─────────────────────────────────────────
+
+export interface NestStreamChange {
+  op: "+" | "-";
+  text: string;
+}
+
+/** A draft in review or an edit made outside the app (GET /nests/:id/stream). */
+export interface NestStreamDecision {
+  id: string;
+  kind: "review" | "external_edit";
+  document_id: string;
+  title: string;
+  type: string;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  note: string | null;
+  source: string | null;
+  version: number | null;
+  suggestion_id: string | null;
+  changes: NestStreamChange[];
+  more_changes: number;
+  can_decide: boolean;
+  decided: null | { status: "approved" | "rejected"; by: string | null; by_name: string | null; at: string; note: string | null };
+}
+
+export interface NestStreamActivity {
+  id: string;
+  document_id: string;
+  title: string;
+  type: string;
+  kind: "created" | "updated" | "published" | "approved" | "rejected";
+  status: string;
+  version: number;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  summary: string;
+}
+
+export interface NestStreamPage {
+  filter: string;
+  needs_decision: number;
+  pending: NestStreamDecision[];
+  decided: NestStreamDecision[];
+  activity: NestStreamActivity[];
+}
+
+export async function getNestStream(nestId: string, filter: string) {
+  return request<NestStreamPage>(`/nests/${nestId}/stream?filter=${encodeURIComponent(filter)}`);
+}
+
+/** What waits on the caller's decision in this nest: the Stream badge. */
+export async function countNestDecisions(nestId: string) {
+  return request<{ needs_decision: number }>(`/nests/${nestId}/stream?count=1`);
+}
+
 export async function countExternalEdits(nestId: string) {
   return request<{ total: number }>(`/nests/${nestId}/external-edits?count=1`);
 }

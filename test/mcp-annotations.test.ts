@@ -58,6 +58,8 @@ const READ_ONLY = [
   "context_review_queue",
   "context_my_drafts",
   "context_stream",
+  // The nest's Stream (PO-1629).
+  "context_nest_stream",
   "context_versions",
   "context_pull_log",
   "context_unsynced_list",
@@ -114,6 +116,10 @@ const DESTRUCTIVE = [
   "context_sync_folder",
   "context_headless",
   "context_set_visibility",
+  // Where the nest opens (PO-1627): set replaces the nest's choice.
+  "context_opens_on",
+  // Accepting an outside edit replaces the document's content (PO-1629).
+  "context_external_edit_decide",
   "context_nest_teams",
   "context_systems",
   "context_metacognition_configure",
@@ -266,6 +272,8 @@ async function allDefinedNames(): Promise<string[]> {
   const { MEMORY_TOOL_DEFINITIONS } = await import("../src/mcp/memory-tools.js");
   const { NEST_AGENT_TOOL_DEFINITIONS } = await import("../src/mcp/nest-agent-tools.js");
   const { HIRE_TOOL_DEFINITIONS } = await import("../src/mcp/hire-tools.js");
+  const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
+  const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -274,6 +282,8 @@ async function allDefinedNames(): Promise<string[]> {
     ...HIRE_TOOL_DEFINITIONS,
     ...MY_WORK_TOOL_DEFINITIONS,
     ...STREAM_TOOL_DEFINITIONS,
+    OPENS_ON_TOOL_DEFINITION,
+    ...NEST_STREAM_TOOL_DEFINITIONS,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,

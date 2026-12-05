@@ -1,11 +1,23 @@
 import { describe, it, expect } from "vitest";
 import {
+  STREAM_FILTERS,
+  STREAM_FILTER_LABELS,
+  defaultStreamFilter,
+  streamFilterFromParam,
   DEFAULT_NEST_TAB,
+  DEFAULT_NEST_VIEW,
   NEST_TABS,
   NEST_TAB_LABELS,
+  NEST_VIEW_KEYS,
+  NEST_VIEW_LABELS,
+  nestLandingView,
+  nestOpensOn,
+  nestSetupAllowed,
   nestTabFromParam,
   nestTabOpening,
+  nestTabTarget,
   nestViewMenuItems,
+  visibleSetupSections,
 } from "./nest-tabs";
 
 describe("NestView tab slugs", () => {
@@ -13,19 +25,8 @@ describe("NestView tab slugs", () => {
     for (const t of NEST_TABS) expect(NEST_TAB_LABELS[t]).toBeTruthy();
   });
 
-  it("accepts ?tab=stream and labels it Stream (the experimental doc stream tab)", () => {
-    expect(nestTabFromParam("stream")).toBe("stream");
-    expect(NEST_TAB_LABELS.stream).toBe("Stream");
-  });
-
-  it("keeps ?tab=instructions (the nest Instructions tab)", () => {
-    expect(nestTabFromParam("instructions")).toBe("instructions");
-    expect(NEST_TAB_LABELS.instructions).toBe("Instructions");
-  });
-
-  it("sends old ?tab=fields links to Settings, and keeps ?tab=activity", () => {
-    expect(nestTabFromParam("fields")).toBe("settings");
-    expect(nestTabFromParam("activity")).toBe("activity");
+  it("is Documents, Stream and Setup: nothing else is a tab any more (PO-1627)", () => {
+    expect(NEST_TABS).toEqual(["documents", "stream", "setup"]);
   });
 
   it("drops an unknown ?tab=", () => {
@@ -33,40 +34,146 @@ describe("NestView tab slugs", () => {
     expect(nestTabFromParam(null)).toBeUndefined();
   });
 
-  it("folds Overview into Documents and Stewards into Collaborators, keeping the old links", () => {
-    expect(NEST_TABS).not.toContain("overview");
-    expect(NEST_TABS).not.toContain("stewards");
+  it("keeps the older retired links: Overview to Documents, Stewards to Setup's Collaborators", () => {
     expect(nestTabFromParam("overview")).toBe("documents");
-    expect(nestTabFromParam("stewards")).toBe("collaborators");
+    expect(nestTabTarget("stewards")).toEqual({ tab: "setup", section: "collaborators" });
     expect(nestTabFromParam("documents")).toBe("documents");
-    expect(nestTabFromParam("collaborators")).toBe("collaborators");
+  });
+
+  it("opens Setup on a named section, and ignores an unknown one", () => {
+    expect(nestTabTarget("setup", "instructions")).toEqual({ tab: "setup", section: "instructions" });
+    expect(nestTabTarget("setup", "nope")).toEqual({ tab: "setup" });
   });
 });
 
-// po-1213: Documents is the nest's one home.
-describe("AC-NH-01: no Overview tab", () => {
-  it("Given an old ?tab=overview link, then it opens Documents", () => {
-    expect(nestTabFromParam("overview")).toBe("documents");
+// PO-1627, One nest shape story 1.
+describe("the three views", () => {
+  it("are Chat, Documents and Stream, in that order", () => {
+    expect(NEST_VIEW_KEYS).toEqual(["chat", "documents", "stream"]);
+    expect(NEST_VIEW_KEYS.map((k) => NEST_VIEW_LABELS[k])).toEqual(["Chat", "Documents", "Stream"]);
   });
+});
 
-  it("Given the tab whitelist, then Overview is not a tab and Documents is the default", () => {
-    expect(NEST_TABS).not.toContain("overview");
-    expect(DEFAULT_NEST_TAB).toBe("documents");
+describe("EX-1: an owner set Opens on: Chat", () => {
+  it("Given opens_on chat and a member with chat, then it lands on Chat", () => {
+    expect(nestLandingView("chat", true)).toBe("chat");
   });
+  it("Given opens_on stream, then it lands on Stream", () => {
+    expect(nestLandingView("stream", false)).toBe("stream");
+  });
+  it("Given opens_on chat for someone who has no chat here (not a member, or chat off), then Documents", () => {
+    expect(nestLandingView("chat", false)).toBe("documents");
+  });
+});
 
-  it("Given ?tab=fields, then it opens Settings, where Fields live (the ⋯ menu also opens them)", () => {
-    expect(nestTabFromParam("fields")).toBe("settings");
+describe("EX-2: a nest with no choice made opens on Documents", () => {
+  it("Given no opens_on, or an unknown one, then Documents", () => {
+    expect(DEFAULT_NEST_VIEW).toBe("documents");
+    expect(nestOpensOn(undefined)).toBe("documents");
+    expect(nestOpensOn(null)).toBe("documents");
+    expect(nestOpensOn("board")).toBe("documents");
+    expect(nestLandingView(undefined, true)).toBe("documents");
+  });
+});
+
+describe("EX-3: an old ?tab=activity link lands on Stream", () => {
+  it("Given ?tab=activity, then Stream", () => {
+    expect(nestTabTarget("activity")).toEqual({ tab: "stream", section: "everything" });
+  });
+});
+
+describe("EX-4: old ?tab=external-edits and ?tab=review links land on Stream", () => {
+  it("Given either, then Stream", () => {
+    expect(nestTabTarget("external-edits")?.tab).toBe("stream");
+    expect(nestTabTarget("review")?.tab).toBe("stream");
+  });
+  it("Given ?tab=review, then the Needs your decision filter (PO-1629)", () => {
+    expect(nestTabTarget("review")).toEqual({ tab: "stream", section: "needs" });
+  });
+  it("Given ?tab=external-edits, then the Made outside the app filter (PO-1629)", () => {
+    expect(nestTabTarget("external-edits")).toEqual({ tab: "stream", section: "outside" });
+  });
+});
+
+describe("Stream filters (PO-1629) ride in ?section= on the stream tab", () => {
+  it("Given ?tab=stream&section=agents, then Stream on Agents", () => {
+    expect(nestTabTarget("stream", "agents")).toEqual({ tab: "stream", section: "agents" });
+  });
+  it("Given an unknown filter, then Stream with none named", () => {
+    expect(nestTabTarget("stream", "bogus")).toEqual({ tab: "stream" });
+    expect(streamFilterFromParam("collaborators")).toBeUndefined();
+  });
+  it("lists the seven filters in the mock's order, with their labels", () => {
+    expect(STREAM_FILTERS.map((f) => STREAM_FILTER_LABELS[f])).toEqual([
+      "Needs your decision",
+      "Everything",
+      "Documents",
+      "Apps and tables",
+      "Agents",
+      "Made outside the app",
+      "People",
+    ]);
+  });
+  it("opens on Needs your decision when anything waits, else on Everything", () => {
+    expect(defaultStreamFilter(2)).toBe("needs");
+    expect(defaultStreamFilter(0)).toBe("everything");
+  });
+});
+
+describe("EX-5: old ?tab=settings, collaborators and instructions links open the matching Setup section", () => {
+  it("Given each, then Setup on that section", () => {
+    expect(nestTabTarget("settings")).toEqual({ tab: "setup", section: "settings" });
+    expect(nestTabTarget("collaborators")).toEqual({ tab: "setup", section: "collaborators" });
+    expect(nestTabTarget("instructions")).toEqual({ tab: "setup", section: "instructions" });
+  });
+  it("Given ?tab=fields (Fields live in Settings), then Setup's Settings", () => {
+    expect(nestTabTarget("fields")).toEqual({ tab: "setup", section: "settings" });
+  });
+  it("Given a tab change to a retired slug inside the app, then it opens what replaced it", () => {
+    expect(nestTabOpening("collaborators")).toEqual({ tab: "setup", section: "collaborators", fieldsOpen: false });
+    expect(nestTabOpening("activity")).toEqual({ tab: "stream", section: "everything", fieldsOpen: false });
+  });
+});
+
+describe("EX-6 (denied): a read-only member gets the three views and no Setup", () => {
+  it("Given a read-only member, then no Setup", () => {
+    expect(nestSetupAllowed({ isReadOnly: true, grantOnly: false })).toBe(false);
+  });
+  it("Given someone who reads the nest only through a share grant, then no Setup", () => {
+    expect(nestSetupAllowed({ isReadOnly: false, grantOnly: true })).toBe(false);
+  });
+  it("Given an editor or an owner, then Setup", () => {
+    expect(nestSetupAllowed({ isReadOnly: false, grantOnly: false })).toBe(true);
+  });
+});
+
+describe("Setup's sections keep the gates their tabs had", () => {
+  it("Given an owner, then all five, Where it opens first", () => {
+    expect(visibleSetupSections({ canManageGovernance: true, showCollaborators: true })).toEqual([
+      "opens-on",
+      "collaborators",
+      "instructions",
+      "settings",
+      "activity",
+    ]);
+  });
+  it("Given an editor who cannot invite, then no Collaborators and no Activity log", () => {
+    expect(visibleSetupSections({ canManageGovernance: false, showCollaborators: false })).toEqual([
+      "opens-on",
+      "instructions",
+      "settings",
+    ]);
   });
 });
 
 describe("AC-NH-01/06: a change to the fields tab opens the Fields dialog over Documents", () => {
-  it("Given ?tab=fields, then Documents is the tab and the Fields dialog is open", () => {
+  it("Given a change to fields, then Documents is the tab and the Fields dialog is open", () => {
     expect(nestTabOpening("fields")).toEqual({ tab: "documents", fieldsOpen: true });
   });
 
   it("Given any other tab, or none, then it opens as itself and Fields stays closed", () => {
-    expect(nestTabOpening("review")).toEqual({ tab: "review", fieldsOpen: false });
-    expect(nestTabOpening(undefined)).toEqual({ tab: "documents", fieldsOpen: false });
+    expect(nestTabOpening("stream")).toEqual({ tab: "stream", fieldsOpen: false });
+    expect(nestTabOpening(undefined)).toEqual({ tab: DEFAULT_NEST_TAB, fieldsOpen: false });
   });
 });
 
@@ -96,7 +203,7 @@ describe("AC-NH-06: the view items in the nest header's ⋯ menu", () => {
   });
 
   it("Given another tab, then there is no grid/list switch (it only lays out Documents)", () => {
-    expect(ids({ activeTab: "review" })).toEqual(["nest-open-fields", "nest-reader-mode"]);
+    expect(ids({ activeTab: "stream" })).toEqual(["nest-open-fields", "nest-reader-mode"]);
   });
 
   it("Given a share-grant-only viewer, then no Fields", () => {

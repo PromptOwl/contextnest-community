@@ -103,12 +103,13 @@ class NestArchivePage {
     return this.main.getByText(value, { exact: true });
   }
 
-  // ── Settings tab ────────────────────────────────────────────────────────
+  // ── Setup → Settings ────────────────────────────────────────────────────────
 
-  /** Open the nest's Settings tab. */
+  /** Open the nest's Settings: a section of Setup since One nest shape (PO-1627). */
   async openSettings() {
-    this._log('Opening the Settings tab');
-    await this.tab('Settings').click();
+    this._log('Opening Setup → Settings');
+    await this.page.getByTestId('nest-setup').click();
+    await this.page.getByTestId('nest-setup-section-settings').click();
   }
 
   /**
@@ -116,7 +117,7 @@ class NestArchivePage {
    * the nest has none (an archived nest, or an editor with a request pending).
    */
   async settingsActions() {
-    if ((await this.tab('Settings').count()) === 0) return [];
+    if ((await this.page.getByTestId('nest-setup').count()) === 0) return [];
     await this.openSettings();
     const found = [];
     if (await this.settingsGovernance.count()) found.push('Edit review settings');

@@ -121,6 +121,10 @@ export interface StreamFilters {
   author?: string[];
   /** Lower bound on the version's timestamp, "YYYY-MM-DD HH:MM:SS" (UTC). */
   since?: string;
+  /** Documents only: no chat container (a conversation under
+   *  nodes/conversations/, a #channel under nodes/channels/). A nest's Stream
+   *  asks for this (PO-1629): a DM is not a document. */
+  documentsOnly?: boolean;
   /** "agent": versions whose write named an agent (`client.agent`);
    *  "human": versions that named none (po-1214). */
   source?: "agent" | "human";
@@ -152,6 +156,10 @@ interface NestScope {
   nestId: string;
   /** null = every document in the nest. */
   nodeIds: string[] | null;
+  /** Left out of a whole-nest scope: the private channels and conversations
+   *  this caller is not in (C2), or every chat container for a server admin
+   *  never added to the nest — what filterAccessible drops. */
+  excludeIds?: string[];
   /** Public reader: approved/published versions only, no authors. */
   publicOnly: boolean;
 }
@@ -198,6 +206,13 @@ export function summarize(body: string, title?: string): string {
  * unindexed scan over the filtered rows, bounded by the since-window and the
  * nest scope; revisit with a stored flag if node_versions grows large.
  */
+/** Not a chat container: a conversation, or a #channel-tagged direct child of
+ *  nodes/channels/ (a plain document filed under channels/ stays). */
+const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
+  AND NOT (v.node_id LIKE 'nodes/channels/%' AND v.node_id NOT LIKE 'nodes/channels/%/%'
+    AND EXISTS (SELECT 1 FROM node_tag_index ct
+                 WHERE ct.nest_id = v.nest_id AND ct.node_id = v.node_id AND ct.tag_name = 'channel')))`;
+
 export const AGENT_SQL = `(v.client_json LIKE '%"agent":"%' AND v.client_json NOT LIKE '%"agent":""%')`;
 
 /** A stored client block as a post shows it: `agent` is a name, so a
@@ -239,7 +254,19 @@ async function scopeFor(
   // list at all: the version rows' join to node_index already limits the
   // stream to documents that exist.
   if (await readsWholeNest(nestId, userId, userEmail)) {
-    return { nestId, nodeIds: null, publicOnly: false };
+    // Reading every document is not reading every chat: a DM or a private
+    // channel belongs to its members (PO-1629 follow-up). Only the chat
+    // containers are run past the guard, so a member still costs one small
+    // query.
+    const chat = (await getDb().all(
+      `SELECT node_id AS id FROM node_index
+        WHERE nest_id = ? AND (node_id LIKE 'nodes/conversations/%' OR node_id LIKE 'nodes/channels/%')`,
+      [nestId],
+    )) as Array<{ id: string }>;
+    if (chat.length === 0) return { nestId, nodeIds: null, publicOnly: false };
+    const readable = new Set((await filterAccessible(nestId, userId, userEmail, chat)).map((n) => n.id));
+    const excludeIds = chat.map((n) => n.id).filter((id) => !readable.has(id));
+    return { nestId, nodeIds: null, publicOnly: false, ...(excludeIds.length ? { excludeIds } : {}) };
   }
   const rows = (await getDb().all(
     "SELECT node_id AS id FROM node_index WHERE nest_id = ?",
@@ -274,6 +301,10 @@ function scopeClause(scopes: NestScope[]): { sql: string; params: SqlParam[] } {
     if (s.nodeIds) {
       p += ` AND v.node_id IN (${jsonTextValues(db)})`;
       params.push(JSON.stringify(s.nodeIds));
+    }
+    if (s.excludeIds?.length) {
+      p += ` AND v.node_id NOT IN (${jsonTextValues(db)})`;
+      params.push(JSON.stringify(s.excludeIds));
     }
     if (s.publicOnly) p += " AND v.status IN ('approved', 'published')";
     parts.push(`(${p})`);
@@ -348,6 +379,7 @@ export async function getDocStream(params: {
       where.push("v.created_at >= ?");
       params.push(f.since);
     }
+    if (f.documentsOnly) where.push(DOCUMENTS_ONLY_SQL);
     return { where, params };
   };
   // Facet counts run over exactly this; the page and total add the filters.
