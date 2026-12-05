@@ -831,13 +831,12 @@ nest:
 });
 
 // ─── Per-nest allow_self_approve flag (owner-approval switch) ──────────
-// allow_self_approve gates the OWNER's approval power, not a generic
-// self-approve bypass:
-//   flag OFF -> approvals go to assigned reviewers; the owner can't approve
-//              via ownership alone (own OR others'). Reviewers approve
-//              teammates' work but never their own.
-//   flag ON  -> the owner may approve anything, including their own
-//              submissions (seeding). Reviewers are unchanged; editors never.
+// allow_self_approve gates only the OWNER approving their OWN submission
+// (PO-1630; before, it gated every owner approval):
+//   flag OFF -> the owner approves teammates' work but not their own.
+//              Reviewers approve teammates' work but never their own.
+//   flag ON  -> the owner may also approve their own submissions (seeding).
+//              Reviewers are unchanged; editors never.
 // An owner who is ALSO a reviewer/admin steward approves teammates' work via
 // that role regardless of the flag (covered by the owner-self-approve block).
 describe("governance: per-nest allow_self_approve flag", () => {
@@ -928,6 +927,7 @@ nest:
       [editor, "Ed Doc"],
       [owner, "Owner Doc"],
       [reviewer, "Rev2 Doc"],
+      [reviewer, "Rev3 Doc"],
     ] as const) {
       const slug = title.toLowerCase().replace(/ /g, "-");
       await jsonRequest(
@@ -984,15 +984,16 @@ nest:
     expect(data.review.status).toBe("approved");
   });
 
-  it("bare owner cannot approve a teammate's submission while flag off", async () => {
-    const { status } = await jsonRequest(
+  it("bare owner approves a teammate's submission while flag off (PO-1630)", async () => {
+    const { status, data } = await jsonRequest(
       app,
       "POST",
       `/nests/${nestId}/nodes/nodes/rev-doc/approve`,
       { note: "owner approving" },
       owner.apiKey,
     );
-    expect(status).toBe(403);
+    expect(status).toBe(200);
+    expect(data.review.status).toBe("approved");
   });
 
   it("bare owner cannot approve their own submission while flag off", async () => {
@@ -1031,7 +1032,7 @@ nest:
     const { status, data } = await jsonRequest(
       app,
       "POST",
-      `/nests/${nestId}/nodes/nodes/rev-doc/approve`,
+      `/nests/${nestId}/nodes/nodes/rev3-doc/approve`,
       { note: "owner approving" },
       owner.apiKey,
     );

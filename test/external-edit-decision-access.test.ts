@@ -223,7 +223,6 @@ describe("AC-EED-01: on a governed nest, only someone who may approve the docume
     ["a read-only collaborator", () => teamNest, PRICING, () => viewer, /only reviewers/i],
     ["a write collaborator who is not a reviewer", () => teamNest, PRICING, () => writer, /only reviewers/i],
     ["someone holding only a read share on the document", () => teamNest, SHARED, () => guest, /only reviewers|not a steward/i],
-    ["the owner, while approvals go to assigned reviewers (self-approve off)", () => teamNest, PRICING, () => owner, /self-approve is off/i],
   ];
   for (const [caller, nest, node, who, message] of WITHOUT_AUTHORITY) {
     it(`AC-EED-01 ${caller}: approve and reject are refused (403) and the edit stays pending`, async () => {
@@ -290,6 +289,13 @@ describe("AC-EED-03: whoever may approve a version of the document still decides
 
   it("AC-EED-03 the server admin approves and rejects", async () => {
     await expectDecides(teamNest, "nodes/glossary", root);
+  });
+
+  // PO-1630: the owner holds approval authority over work they did not
+  // submit, and an external edit has no submitter, so self-approve is not needed.
+  it("AC-EED-03 the owner approves and rejects with self-approve off", async () => {
+    const nest = await nestWith("Owner decides", ["Pricing Page"], true);
+    await expectDecides(nest, PRICING, owner);
   });
 
   it("AC-EED-03 the owner approves and rejects once the nest allows self-approve", async () => {
@@ -511,18 +517,14 @@ describe("AC-EED-05: with sign-in turned off (open mode), the one user still dec
     expect((await decideLocal(nest, PRICING, await stageLocal(nest, PRICING), "approve")).status).toBe(200);
   });
 
-  it("AC-EED-01 on a governed nest they decide as they approve a version: once the nest allows self-approve", async () => {
+  it("AC-EED-01 on a governed nest they decide as they approve a version: as the owner, self-approve or not (PO-1630)", async () => {
     const nest = (await must(call("POST", "/nests", { name: "Local Governed" }))).nest.id as string;
     await must(call("POST", `/nests/${nest}/nodes`, { title: "Pricing Page", content: "# Pricing Page" }), 201);
     await must(call("PATCH", `/nests/${nest}/settings`, { stewardship_enabled: true }));
     const id = await stageLocal(nest, PRICING);
-    for (const decision of ["approve", "reject"] as const) {
-      const res = await decideLocal(nest, PRICING, id, decision);
-      expect(res.status, decision).toBe(403);
-      expect(res.data.error, decision).toMatch(/self-approve is off/i);
-    }
+    expect((await decideLocal(nest, PRICING, id, "reject")).status).toBe(200);
     await must(call("PATCH", `/nests/${nest}/settings`, { allow_self_approve: true }));
-    expect((await decideLocal(nest, PRICING, id, "approve")).status).toBe(200);
+    expect((await decideLocal(nest, PRICING, await stageLocal(nest, PRICING), "approve")).status).toBe(200);
   });
 
   // PO-1388: the read rule for external edits (PO-1192) took the one user for

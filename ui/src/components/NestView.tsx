@@ -862,13 +862,14 @@ export function NestView({
   // the call sites). Mirrors server canUserApprove:
   //   admin (collaborator/steward) -> approve anything
   //   reviewer steward (scoped)    -> approve covered nodes
-  //   bare owner                   -> ONLY when the nest allows self-approve
-  //                                   (else approvals go to reviewers)
+  //   bare owner                   -> approve others' work; their OWN only
+  //                                   when the nest allows self-approve
+  //                                   (PO-1630, handled at the call sites)
   const canReviewNode = (node: { id: string; tags?: string[] }) => {
     if (!node) return false;
     if (isReadOnly) return false;
     if (isAdmin || roles.includes("admin")) return true;
-    if (isOwner) return allowSelfApprove;
+    if (isOwner) return true;
     if (hasRoleOnNode(node, "reviewer")) return true;
     return false;
   };

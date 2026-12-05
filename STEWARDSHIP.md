@@ -28,7 +28,9 @@ A **steward** is a person (identified by email) who governs a subset of the nest
 
 A reviewer approves or rejects; editing needs the editor role or write access too. Someone who holds both can **Edit & approve** a pending submission (below).
 
-> **Authors can't approve their own work.** Even a reviewer-level steward can't approve a version they themselves authored. Separation of duties, enforced server-side.
+> **Authors can't approve their own work.** Even a reviewer-level steward can't approve a version they themselves authored. Separation of duties, enforced server-side. The one exception is the nest owner while `allow_self_approve` is on (below).
+
+> **The nest owner always approves other people's work.** With no delegated stewards the owner is the implicit reviewer, so a governed nest works the day review is turned on. `allow_self_approve` only decides whether the owner may also approve their **own** submissions.
 
 ## Scope — who governs what
 
@@ -206,7 +208,7 @@ An `org` nest can let **anyone in the organization** suggest documents and edits
 - **Can.** Create a document and propose an edit to one they can read, always as a draft submitted for review. The nest's self-publish postures don't apply to them: creator-reviews (they are never made the document's reviewer), prime-only review, self-approve and board-task skipping. They can also see and revise their own drafts and comment where readers can.
 - **Can't.** Approve or reject, publish, delete, move, discard, change settings or visibility, see other people's drafts (including other people's rows in the review queue), or use admin and agent tools. Prime documents and folder-scoped reviewer rules apply to their drafts like anyone else's.
 - **Not a role.** It's not a permission level: the person's nest permission stays `read`, and the server admits them on exactly two routes, create and propose. Every other check that needs edit rights still refuses them. Only their own sign-in or personal key works. Nest-scoped keys, system keys, headless keys and service tickets get nothing new.
-- **Reviewing.** Their requests show in the review queue labelled **org contributor (not a collaborator)**. Someone has to be able to approve them: a reviewer steward, or the owner/an admin with self-approve on.
+- **Reviewing.** Their requests show in the review queue labelled **org contributor (not a collaborator)**. Someone has to be able to approve them: a reviewer steward, a nest admin, or the owner.
 - **Turning it off** (or moving the nest off `org`) stops new suggestions at once. Drafts already submitted stay in the queue for a reviewer to decide.
 
 ## Server super-admins
