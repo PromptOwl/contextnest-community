@@ -4,7 +4,7 @@
  * app, full screen. Pure rules, kept out of the components so they are tested
  * without mounting React.
  */
-import type { DocPin, DocPins } from "./api";
+import type { DocPin, DocPins, PinKind } from "./api";
 import { nestPath } from "./nest-url";
 import { nestRole } from "./dashboard-scope";
 
@@ -13,14 +13,49 @@ export function appHref(nestId: string, nodeId: string): string {
   return `${nestPath(nestId)}?doc=${encodeURIComponent(nodeId)}&app=1`;
 }
 
+// ─── Pin anything you open (PO-1634) ──────────────────────────────────────
+// Apps, views, tables, artifacts (the product's dashboards and decks) and
+// saved boards pin as tiles; every other document pins as a list row.
+
+/** A saved board pins as `board:<board id>` (the server's node_pins row). */
+export const BOARD_PIN_PREFIX = "board:";
+export const boardPinId = (boardId: string) => `${BOARD_PIN_PREFIX}${boardId}`;
+export function boardIdOfPin(nodeId: string): string | null {
+  return nodeId.startsWith(BOARD_PIN_PREFIX) && nodeId.length > BOARD_PIN_PREFIX.length ? nodeId.slice(BOARD_PIN_PREFIX.length) : null;
+}
+
+/** What a pin is. An older server sends only `app`. */
+export function pinKind(p: { kind?: PinKind; app?: boolean }): PinKind {
+  return p.kind ?? (p.app === true ? "app" : "document");
+}
+export const isTilePin = (p: { kind?: PinKind; app?: boolean }) => pinKind(p) !== "document";
+
+/** The words under a tile in a nest: what it is. */
+export const TILE_KIND_LABEL: Record<Exclude<PinKind, "document">, string> = {
+  app: "App",
+  view: "View",
+  table: "Table",
+  artifact: "Artifact",
+  board: "Board",
+};
+
+/** Where a pin opens: an app as the app, a board on the nest's Board with it
+ *  selected, everything else as itself. */
+export function pinHref(nestId: string, nodeId: string, kind: PinKind): string {
+  if (kind === "app") return appHref(nestId, nodeId);
+  const board = kind === "board" ? boardIdOfPin(nodeId) : null;
+  if (board) return `${nestPath(nestId, "board")}?board=${encodeURIComponent(board)}`;
+  return `${nestPath(nestId)}?doc=${encodeURIComponent(nodeId)}`;
+}
+
 /**
- * App pins become tiles (pinned for everyone first, in the steward's order,
- * then my own; one tile per view). Every other pin stays a chip in Pinned.
+ * Tiles (pinned for everyone first, in the steward's order, then my own; one
+ * tile per item). Documents stay rows in Pinned.
  */
 export function splitAppPins(pins: DocPins): { apps: DocPin[]; rest: DocPins } {
   const seen = new Set<string>();
   const apps = [...pins.editorial, ...pins.personal].filter((p) => {
-    if (p.app !== true || seen.has(p.node_id)) return false;
+    if (!isTilePin(p) || seen.has(p.node_id)) return false;
     seen.add(p.node_id);
     return true;
   });
@@ -28,13 +63,20 @@ export function splitAppPins(pins: DocPins): { apps: DocPin[]; rest: DocPins } {
     apps,
     rest: {
       ...pins,
-      editorial: pins.editorial.filter((p) => p.app !== true),
-      personal: pins.personal.filter((p) => p.app !== true),
+      editorial: pins.editorial.filter((p) => !isTilePin(p)),
+      personal: pins.personal.filter((p) => !isTilePin(p)),
     },
   };
 }
 
-/** The pin menu's words: an app says where its tile goes. */
+/** A document-list row's Pin control (PO-1634): views, tables and artifacts
+ *  pin as tiles, so their menu says where the tile goes. */
+export function pinTileProps(type: string | null | undefined): { isApp?: boolean; label?: string } {
+  if (type === "view" || type === "table" || type === "artifact") return { isApp: true, label: `this ${type}` };
+  return {};
+}
+
+/** The pin menu's words: a tile says where it goes. */
 export function pinMenuLabels(isApp: boolean): { everyone: string; me: string } {
   return isApp
     ? { everyone: "Pin to nest front", me: "Pin to my Home" }

@@ -511,6 +511,8 @@ const NEST_WRITE_SCOPES: Array<{
   // Document pins (CU-wdqcq02crw) — BEFORE the nest-pin rule below, whose
   // `/pin` is a prefix of `/pins`.
   { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
+  // A board renamed, made private or deleted changes its pin tile (PO-1634).
+  { match: /^\/boards\/[^/]+$/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
   { match: /^\/pin/, affects: () => [keys.nestList()] },
 ];
 

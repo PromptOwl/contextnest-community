@@ -1,7 +1,8 @@
 /**
- * "Your apps" on Home (PO-1613): the views that are apps the person pinned
- * for themselves ("Pin to my Home"), across every nest they can still read.
- * Each tile opens the view as the app, full screen. Nothing while the
+ * "Your apps" on Home (PO-1613): what the person pinned for themselves
+ * ("Pin to my Home"), across every nest they can still read. Since PO-1634
+ * that is every tile kind: apps (open as the app, full screen), views,
+ * tables, artifacts and boards, each with its nest's name. Nothing while the
  * document pins switch is off. With no apps, one line says how to build the
  * first one (PO-1615), acting on the first nest the person can write to.
  *
@@ -74,6 +75,7 @@ export function HomeApps({ nests = [], variant = "row" }: { nests?: Array<{ id: 
       key={`${a.nest_id}:${a.node_id}`}
       nestId={a.nest_id}
       nodeId={a.node_id}
+      kind={a.kind ?? "app"}
       title={a.title}
       subtitle={a.nest_name}
       onUnpin={() => void unpin(a)}

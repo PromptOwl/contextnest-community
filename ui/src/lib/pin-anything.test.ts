@@ -4,7 +4,7 @@
  * tiles; every other document is a list row.
  */
 import { describe, it, expect } from "vitest";
-import { boardIdOfPin, boardPinId, isTilePin, pinHref, pinKind, splitAppPins, TILE_KIND_LABEL } from "./app-pins";
+import { boardIdOfPin, boardPinId, isTilePin, pinHref, pinKind, pinTileProps, splitAppPins, TILE_KIND_LABEL } from "./app-pins";
 import type { DocPin, DocPins } from "./api";
 
 const p = (node_id: string, scope: "nest" | "user", kind: DocPin["kind"], extra: Partial<DocPin> = {}): DocPin => ({
@@ -80,5 +80,14 @@ describe("board pin ids", () => {
 describe("tile labels", () => {
   it("say what each tile is, in the product's words", () => {
     expect(TILE_KIND_LABEL).toEqual({ app: "App", view: "View", table: "Table", artifact: "Artifact", board: "Board" });
+  });
+});
+
+describe("pinTileProps: a list row's Pin says where a tile goes", () => {
+  it("views, tables and artifacts are tiles; a document keeps its words", () => {
+    expect(pinTileProps("table")).toEqual({ isApp: true, label: "this table" });
+    expect(pinTileProps("artifact")).toEqual({ isApp: true, label: "this artifact" });
+    expect(pinTileProps("document")).toEqual({});
+    expect(pinTileProps(undefined)).toEqual({});
   });
 });
