@@ -124,6 +124,14 @@ async function withAuthor(primary_user, secondary_user, commonFunction) {
   return { ...reviewer, author };
 }
 
+/** How My Work names the person who asked (PO-1640): their display name,
+ *  their email only when they set none. Read from the same /me/work row. */
+async function requesterLabel(page, nodeId) {
+  const res = await page.request.get('/me/work');
+  const row = ((await res.json()).items ?? []).find((i) => i.node_id === nodeId);
+  return (row?.requested_by_name || row?.requested_by || secondaryRole.email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /** `author` writes a document and submits it for review. */
 async function seedReview(author, nest, title, { note, folder } = {}) {
   const doc = await author.createDocument(nest.id, { title, folder });
@@ -515,13 +523,14 @@ test.describe('My Work', () => {
       await waitForReviews(api, [review]);
 
       await myWork.goto();
+      const who = await requesterLabel(primary_user.page, review.id);
 
       // A review: which document, its path, who asked, when and in which nest.
       // Reviews carry no kind badge — only requests do.
       await expect(myWork.rowTitle(reviewTitle)).toHaveText(reviewTitle);
       await expect(myWork.workRow(reviewTitle)).toContainText(review.id);
       await expect(myWork.rowOpen(reviewTitle)).toContainText(
-        new RegExp(`${secondaryRole.email} · (just now|\\d+m ago) · ${nest.name}`)
+        new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.workRow(reviewTitle).locator('span.uppercase')).toHaveCount(0);
       await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Approve ${reviewTitle}`);
@@ -530,12 +539,12 @@ test.describe('My Work', () => {
       await expect(myWork.rowKind(flaggedTitle)).toHaveText(/^deletion$/i);
       await expect(myWork.rowTitle(flaggedTitle)).toHaveText(flaggedTitle);
       await expect(myWork.rowOpen(flaggedTitle)).toContainText(
-        new RegExp(`${secondaryRole.email} · (just now|\\d+m ago) · ${nest.name}`)
+        new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.rowApprove(flaggedTitle)).toHaveCount(0);
       await myWork.openRow(flaggedTitle);
       await expect(myWork.requestPane).toContainText(flaggedTitle);
-      await expect(myWork.requestPane).toContainText(`${secondaryRole.email} asked to delete this`);
+      await expect(myWork.requestPane).toContainText(new RegExp(`${who} asked to delete this`));
       await expect(myWork.requestPane).toContainText(reason);
     });
 
