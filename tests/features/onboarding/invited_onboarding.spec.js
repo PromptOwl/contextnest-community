@@ -127,7 +127,7 @@ test.describe('An invited person is not a first run', () => {
     }
   });
 
-  test('CN-ONBOARD-001 an invited person who owns no nest lands on the nest list, not the welcome screen @smoke', async ({
+  test('CN-ONBOARD-001 an invited person who owns no nest lands on Home, not the welcome screen @smoke', async ({
     browser,
   }) => {
     const ctx = await signedOutContext(browser);
@@ -136,11 +136,13 @@ test.describe('An invited person is not a first run', () => {
       await page.goto('/');
       await signIn(page, seeded.invited);
 
-      // The nest they were invited to is there to open, and Getting started is
-      // still offered.
+      // Home (PO-1628): the rail, not the welcome screen. The nest they were
+      // invited to is there to open, and All nests still offers Getting started.
+      await expect(page.getByTestId('home-rail')).toBeVisible(SLOW);
+      await expect(page.getByTestId('welcome-screen')).toHaveCount(0);
+      await page.getByTestId('document-sidebar-all-nests').click();
       await expect(page.getByText(seeded.privateNest.name).first()).toBeVisible(SLOW);
       await expect(page.getByTestId('getting-started')).toBeVisible();
-      await expect(page.getByTestId('welcome-screen')).toHaveCount(0);
     } finally {
       await ctx.close();
     }
@@ -154,6 +156,7 @@ test.describe('An invited person is not a first run', () => {
       const page = await ctx.newPage();
       await page.goto('/');
       await signIn(page, seeded.invited);
+      await page.getByTestId('document-sidebar-all-nests').click();
       await page.getByTestId('getting-started').click();
       await expect(page.getByTestId('welcome-screen')).toBeVisible(SLOW);
 

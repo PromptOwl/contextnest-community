@@ -244,6 +244,7 @@ export function AppTile({
   subtitle,
   onUnpin,
   unpinLabel,
+  className,
 }: {
   nestId: string;
   nodeId: string;
@@ -251,9 +252,11 @@ export function AppTile({
   subtitle?: string;
   onUnpin?: () => void;
   unpinLabel?: string;
+  /** Overrides the tile's width (the Home rail's three-up grid). */
+  className?: string;
 }) {
   return (
-    <div className="group relative w-36" data-testid={`app-tile-${nodeId}`}>
+    <div className={className ? `group relative ${className}` : "group relative w-36"} data-testid={`app-tile-${nodeId}`}>
       <a
         href={appHref(nestId, nodeId)}
         className="flex h-full flex-col items-start gap-2 rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

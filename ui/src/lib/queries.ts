@@ -194,6 +194,9 @@ export const keys = {
   /** My open mentions on their own (the chat sidebar, PO-1200); under
    *  myWorkAll so a reply or Mark done refreshes it with the rest. */
   myMentions: () => [...keys.myWorkAll(), "mentions"] as const,
+  /** The Home rail's tasks and decisions (PO-1628); under myWorkAll so a
+   *  decision or Mark done anywhere refreshes it with the rest. */
+  homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -1306,6 +1309,15 @@ export const reads = {
       queryKey: keys.myMentions(),
       queryFn: () => api.getMyMentions({ limit: 50 }),
       staleTime: 0,
+    }),
+  homeRail: () =>
+    queryOptions({
+      queryKey: keys.homeRail(),
+      queryFn: () => api.getHomeRail(),
+      staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
     queryOptions({

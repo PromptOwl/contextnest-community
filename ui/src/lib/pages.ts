@@ -82,7 +82,7 @@ export const appPages: AppPage[] = Object.entries(metas)
   })
   .sort((a, b) => a.order - b.order);
 
-export const DEFAULT_PAGE_ID = "nests";
+export const DEFAULT_PAGE_ID = "home";
 
 export function appPage(id: string | undefined): AppPage {
   return (

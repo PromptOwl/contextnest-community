@@ -1150,6 +1150,33 @@ export default function App() {
           .catch(() => ({ isOwner: false, isAnonOwned: false }))
           .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
       },
+      // Home rail (PO-1628): a decision opens its nest's Stream; a task its
+      // card, with Back to the nest's Board. The cached nest read says
+      // whether the caller owns the nest.
+      openPage: (tab) => setView({ page: "dashboard", tab }),
+      openNestTab: (nestId, nestName, tab) => {
+        void qc
+          .fetchQuery(reads.nest(nestId))
+          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+          .catch(() => ({ isOwner: false, isAnonOwned: false }))
+          .then((caps) => setView({ page: "nest", nestId, nestName, ...caps, tab }));
+      },
+      openTask: (nestId, nestName, nodeId) => {
+        void qc
+          .fetchQuery(reads.nest(nestId))
+          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+          .catch(() => ({ isOwner: false, isAnonOwned: false }))
+          .then((caps) =>
+            setView({
+              page: "document",
+              nestId,
+              nestName,
+              nodeId,
+              ...caps,
+              returnTo: { page: "board", nestId, nestName, ...caps },
+            }),
+          );
+      },
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
       // The nest's New dialog, as the top bar's New document opens it (PO-1615).
       openNewDocument: (nestId, nestName, isOwner) =>

@@ -16,6 +16,7 @@ import {
   FolderOpen,
   Globe,
   Building2,
+  House,
   LayoutGrid,
   Lock,
   Plus,
@@ -152,14 +153,25 @@ export function DocumentSidebar({
         isSuperadmin={isAdmin && authMode !== "open"}
         onOpen={onOpenDashboardTab}
       />
+      {/* Home (PO-1628): Chat with Hootie and the rail of tasks, decisions,
+          apps and pinned nests. */}
+      <RailRow
+        icon={House}
+        label="Home"
+        active={nestId === null && dashboardTab === "home"}
+        onClick={onOpenDashboard}
+        className="mx-2 mt-1.5 w-auto"
+        title="Home"
+        data-testid="document-sidebar-home"
+      />
       {/* The nests page (create, import, archive, connect) is one row away
           from every page, in or out of a nest. */}
       <RailRow
         icon={LayoutGrid}
         label="All nests"
         active={nestId === null && dashboardTab === "nests"}
-        onClick={onOpenDashboard}
-        className="mx-2 mt-1.5 w-auto"
+        onClick={() => (onOpenDashboardTab ? onOpenDashboardTab("nests") : onOpenDashboard())}
+        className="mx-2 mt-0.5 w-auto"
         title="All nests"
         data-testid="document-sidebar-all-nests"
       />

@@ -69,7 +69,16 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
 
 const ICON = "h-4 w-4";
 
-export default function ChatHome() {
+export default function ChatRoute() {
+  return <ChatHome />;
+}
+
+/**
+ * The chat itself. `home` is Home (PO-1628): it opens on Hootie when Hootie is
+ * available (not on the place the Chat page last had), keeps its own choice
+ * out of the Chat page's, and draws `rail` to the right of the conversation.
+ */
+export function ChatHome({ home = false, rail }: { home?: boolean; rail?: ReactNode } = {}) {
   const { openReview, openNest } = useAppNav();
   const { adminStatus, hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin, docStreamEnabled, agentStreamEnabled } = useAuth();
   const qc = useQueryClient();
@@ -81,11 +90,26 @@ export default function ChatHome() {
     keep(SCOPE_KEY, s);
   };
   const hootie = hootieEnabled && (runnerKeyConfigured || isAdmin);
-  const [place, setPlaceState] = useState<ChatPlace | null>(() => stored<ChatPlace | null>(PLACE_KEY, null));
+  const [place, setPlaceState] = useState<ChatPlace | null>(() =>
+    home ? (hootie ? { kind: "hootie" } : null) : stored<ChatPlace | null>(PLACE_KEY, null),
+  );
   const setPlace = (p: ChatPlace) => {
     setPlaceState(p);
-    keep(PLACE_KEY, p);
+    if (!home) keep(PLACE_KEY, p);
   };
+  // Home: the conversation column, then the rail (beside it from lg, under it below).
+  const bleed = home ? "" : "-mx-8 -my-6";
+  const withRail = (body: ReactNode) =>
+    home ? (
+      <div className="-mx-8 -my-6 flex flex-col lg:h-[calc(100dvh-65px)] lg:flex-row" data-testid="home">
+        <div className="min-h-0 min-w-0 flex-1">{body}</div>
+        <aside className="shrink-0 border-t bg-background lg:w-80 lg:overflow-y-auto lg:border-l lg:border-t-0 xl:w-[22rem]" aria-label="Your work">
+          {rail}
+        </aside>
+      </div>
+    ) : (
+      body
+    );
   const [query, setQuery] = useState("");
   // Conversations carry the other members' names, which the summary does not.
   const convReads = useQueries({
@@ -191,8 +215,8 @@ export default function ChatHome() {
   );
 
   if (current?.kind === "channel") {
-    return (
-      <div className="-mx-8 -my-6" data-testid="one-chat">
+    return withRail(
+      <div className={bleed} data-testid="one-chat">
         <ChatPage
           key={current.nestId}
           nestId={current.nestId}
@@ -205,12 +229,12 @@ export default function ChatHome() {
           onOpenDocumentThread={(nodeId, thread) => openReview(current.nestId, current.nestName, nodeId, { thread })}
           sidebar={list}
         />
-      </div>
+      </div>,
     );
   }
 
-  return (
-    <div className="-mx-8 -my-6 flex flex-col md:h-[calc(100dvh-65px)] md:flex-row" data-testid="one-chat">
+  return withRail(
+    <div className={cn(bleed, "flex flex-col md:h-[calc(100dvh-65px)] md:flex-row")} data-testid="one-chat">
       <aside className="max-h-72 shrink-0 border-b bg-muted/20 md:max-h-none md:w-[16.5rem] md:border-b-0 md:border-r">{list()}</aside>
       <main className="min-h-0 min-w-0 flex-1">
         {at("hootie") && (
@@ -299,7 +323,7 @@ export default function ChatHome() {
         )}
         {!current && <p className="p-8 text-sm text-muted-foreground">{summary.isLoading ? "Loading chat…" : "Nothing to talk in yet. Ask a nest owner to add you, or to turn chat on."}</p>}
       </main>
-    </div>
+    </div>,
   );
 }
 
