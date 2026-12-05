@@ -38,6 +38,8 @@ import {
   NotFoundError,
   ValidationError,
 } from "../shared/errors.js";
+import { getNodeForCaller } from "./service.js";
+import { layoutHasApp } from "../views/app-mode.js";
 
 export type PinScope = "nest" | "user";
 
@@ -54,6 +56,9 @@ export interface DocPin {
   position: number;
   pinned_by: string | null;
   pinned_at: string;
+  /** A §1.12 view whose layout has an html block (PO-1613): the UI shows it
+   *  as an app tile that opens the view as the app. */
+  app: boolean;
 }
 
 export interface NestPins {
@@ -166,7 +171,7 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
       )) as PinRow[])
     : [];
 
-  const toPin = (r: PinRow): DocPin & { id: string } => ({
+  const toPin = (r: PinRow): Omit<DocPin, "app"> & { id: string } => ({
     id: r.node_id,
     node_id: r.node_id,
     scope: r.scope,
@@ -188,11 +193,100 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
     await filterAccessible(nestId, userId ?? "", email, [...editorialRows, ...personalRows].map(toPin))
   ).map(({ id: _id, ...pin }) => (curator ? pin : { ...pin, pinned_by: null }));
 
+  const apps = await appViewIds(nestId, userId ?? "", email ?? "", visible);
+  const withApp = visible.map((p) => ({ ...p, app: apps.has(p.node_id) }));
+
   return {
-    editorial: visible.filter((p) => p.scope === "nest"),
-    personal: visible.filter((p) => p.scope === "user"),
+    editorial: withApp.filter((p) => p.scope === "nest"),
+    personal: withApp.filter((p) => p.scope === "user"),
     can_pin_editorial: curator,
   };
+}
+
+/**
+ * Whether one view is an app (PO-1613): its layout has an html block — the
+ * same shape test as PO-1585's `view_app.available`. Read through the caller's
+ * own access (an unreadable or missing node is simply not an app here).
+ */
+export async function isAppView(nestId: string, nodeId: string, userId: string, email: string): Promise<boolean> {
+  try {
+    const node = await getNodeForCaller(nestId, { id: nodeId }, userId, email);
+    return node.frontmatter?.type === "view" && layoutHasApp((node.frontmatter as { view?: unknown }).view);
+  } catch {
+    return false;
+  }
+}
+
+/** The ids among these (already access-filtered) pins that are app views. */
+async function appViewIds(
+  nestId: string,
+  userId: string,
+  email: string,
+  pins: Array<{ node_id: string; type: string }>,
+): Promise<Set<string>> {
+  const views = [...new Set(pins.filter((p) => p.type === "view").map((p) => p.node_id))];
+  const flags = await Promise.all(views.map((id) => isAppView(nestId, id, userId, email)));
+  return new Set(views.filter((_, i) => flags[i]));
+}
+
+export interface HomeApp {
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  pinned_at: string;
+}
+
+/**
+ * The caller's Home apps (PO-1613): their own pins (scope 'user') on views
+ * that are apps, across every nest they still reach, oldest pin first. Each
+ * nest's rows go through the same read filter as GET /nests/:id/pins, so a
+ * view the caller can no longer read (a revoked grant, a removed share) is
+ * never listed — and neither is its title or its nest.
+ */
+export async function listHomeApps(userId: string): Promise<HomeApp[]> {
+  if (!userId) return [];
+  const rows = (await getDb().all(
+    `SELECT p.nest_id, p.node_id, p.created_at, p.position, n.name AS nest_name
+       FROM node_pins p
+       JOIN nests n ON n.id = p.nest_id
+      WHERE p.scope = 'user' AND p.user_id = ? AND p.message_id IS NULL
+      ORDER BY p.created_at, p.nest_id, p.position, p.node_id`,
+    [userId],
+  )) as Array<{ nest_id: string; node_id: string; created_at: string; nest_name: string }>;
+  if (rows.length === 0) return [];
+  const byNest = new Map<string, typeof rows>();
+  for (const r of rows) byNest.set(r.nest_id, [...(byNest.get(r.nest_id) ?? []), r]);
+  const email = (await resolveCallerEmail(userId)) ?? "";
+  const keep = new Map<string, { title: string }>();
+  for (const [nestId, nestRows] of byNest) {
+    const access = await resolveNestAccess(nestId, userId);
+    if (!access.exists || (access.permission === "none" && !access.hasGrant)) continue;
+    await ensureNodeIndex(nestId);
+    const indexed = (await getDb().all(
+      `SELECT node_id, title, type FROM node_index WHERE nest_id = ? AND type = 'view' AND node_id IN (${nestRows
+        .map(() => "?")
+        .join(", ")})`,
+      [nestId, ...nestRows.map((r) => r.node_id)],
+    )) as Array<{ node_id: string; title: string; type: string }>;
+    const readable = await filterAccessible(
+      nestId,
+      userId,
+      email,
+      indexed.map((i) => ({ id: i.node_id, node_id: i.node_id, title: i.title, type: i.type })),
+    );
+    const apps = await appViewIds(nestId, userId, email, readable);
+    for (const r of readable) if (apps.has(r.node_id)) keep.set(`${nestId}\u0000${r.node_id}`, { title: r.title || r.node_id });
+  }
+  return rows
+    .filter((r) => keep.has(`${r.nest_id}\u0000${r.node_id}`))
+    .map((r) => ({
+      nest_id: r.nest_id,
+      nest_name: r.nest_name,
+      node_id: r.node_id,
+      title: keep.get(`${r.nest_id}\u0000${r.node_id}`)!.title,
+      pinned_at: r.created_at,
+    }));
 }
 
 /**
@@ -275,6 +369,9 @@ export async function pinDocument(params: {
       position: Number(row.position),
       pinned_by: row.pinned_by,
       pinned_at: row.created_at,
+      app:
+        meta?.type === "view" &&
+        (await isAppView(nestId, nodeId, userId, (await resolveCallerEmail(userId)) ?? "")),
     },
   };
 }

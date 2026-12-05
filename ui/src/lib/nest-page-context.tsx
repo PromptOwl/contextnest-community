@@ -23,6 +23,8 @@ export interface NestPageContext {
   openFolder: (folder: string) => void;
   /** Structure: the folder whose rule to open (?folder=). */
   folder?: string;
+  /** Board: the card to bring into view and mark (a task opened from Home). */
+  focusCard?: string;
   /** Channels: the selected channel and the open thread (?channel=&thread=). */
   channel?: string;
   thread?: string;

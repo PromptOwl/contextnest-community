@@ -73,6 +73,8 @@ export const keys = {
   // Experimental document pins (CU-wdqcq02crw). Under keys.nodes so every
   // document write (rename, move, delete) drops the strip with the listing.
   docPins: (nestId: string) => [...keys.nodes(nestId), "pins"] as const,
+  /** My Home apps (PO-1613) — every nest's personal app pins. */
+  homeApps: () => ["me", "apps"] as const,
   stewards: (nestId: string) => [...keys.nest(nestId), "stewards"] as const,
   collaborators: (nestId: string) =>
     [...keys.nest(nestId), "collaborators"] as const,
@@ -192,6 +194,9 @@ export const keys = {
   /** My open mentions on their own (the chat sidebar, PO-1200); under
    *  myWorkAll so a reply or Mark done refreshes it with the rest. */
   myMentions: () => [...keys.myWorkAll(), "mentions"] as const,
+  /** The Home rail's tasks and decisions (PO-1628); under myWorkAll so a
+   *  decision or Mark done anywhere refreshes it with the rest. */
+  homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -505,7 +510,7 @@ const NEST_WRITE_SCOPES: Array<{
   // changes, so this deliberately does NOT drop keys.nest(n).
   // Document pins (CU-wdqcq02crw) — BEFORE the nest-pin rule below, whose
   // `/pin` is a prefix of `/pins`.
-  { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n)] },
+  { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
   { match: /^\/pin/, affects: () => [keys.nestList()] },
 ];
 
@@ -932,6 +937,12 @@ export const reads = {
       queryFn: () => api.suggestPeople(q),
       staleTime: STALE.reference,
     }),
+  homeApps: () =>
+    queryOptions({
+      queryKey: keys.homeApps(),
+      queryFn: () => api.getHomeApps(),
+      staleTime: STALE.reference,
+    }),
   docPins: (nestId: string) =>
     queryOptions({
       queryKey: keys.docPins(nestId),
@@ -1298,6 +1309,15 @@ export const reads = {
       queryKey: keys.myMentions(),
       queryFn: () => api.getMyMentions({ limit: 50 }),
       staleTime: 0,
+    }),
+  homeRail: () =>
+    queryOptions({
+      queryKey: keys.homeRail(),
+      queryFn: () => api.getHomeRail(),
+      staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
     queryOptions({

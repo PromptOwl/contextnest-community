@@ -514,6 +514,7 @@ export default function NestsPage() {
         </CardContent>
       </Card>
 
+      {/* Apps pinned to my Home (PO-1613/1615) are in the Home rail now (PO-1628). */}
       <div className="space-y-6">
           <PageTitle
             icon={Database}
