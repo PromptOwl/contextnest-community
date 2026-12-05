@@ -13,6 +13,7 @@
  */
 
 import type { Recipe, RecipeApplied } from "./recipes";
+import { MENTION_INVITE_EVENT, mentionInviteFrom } from "./mention-invite";
 import { clearDraft } from "./draft";
 import type { LastEdit } from "./version-author";
 import { streamQueryString, type StreamQuery } from "./doc-stream";
@@ -136,6 +137,13 @@ async function request<T = any>(
   // query layer owns the path-to-key mapping (see invalidateForPath there).
   const method = (options.method ?? "GET").toUpperCase();
   if (method !== "GET") readCacheHooks?.invalidatePath(path);
+  // A write that @mentioned someone who can't open the nest (PO-1625): one
+  // listener (MentionInviteHost) asks "Invite Sal?" right after it. The
+  // caller's own handling of the response is unchanged.
+  const invite = mentionInviteFrom(path, method, data);
+  if (invite && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(MENTION_INVITE_EVENT, { detail: invite }));
+  }
   return data as T;
 }
 
@@ -2586,6 +2594,16 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 
 /** Ask for write access to a document, folder or the nest. 201 = filed,
  *  200 = the pending one already there (`created: false`). */
+/** PO-1625: ask the nest's owners to invite someone a mention named who is
+ *  not in the nest. Read access; nothing changes until an owner approves. */
+export async function requestInvite(nestId: string, email: string, note?: string) {
+  // The same receipt whether or not the address has an account: no id, no "created".
+  return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
+    method: "POST",
+    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}) }),
+  });
+}
+
 export async function requestAccess(
   nestId: string,
   target: AccessTarget,
@@ -4453,6 +4471,9 @@ export interface WorkItem {
   target_type?: "document" | "folder" | "nest" | "nest_archive" | "node";
   /** Access items only: the level asked for. */
   level?: "read" | "write";
+  /** Access items only (PO-1625): the member who asked an owner to invite
+   *  `requested_by` after mentioning them. Absent when they asked themselves. */
+  invited_by?: string | null;
   /** Review and access items: the agent run that filed it, if one did. */
   run_id?: string | null;
 }

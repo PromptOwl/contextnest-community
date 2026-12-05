@@ -2905,6 +2905,18 @@ export function runMigrations(db: Database.Database): void {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");
   }
+
+  // 110 (107 to 109 are taken by PO-1555, PO-1556 and PO-1624): an access request one member files
+  //   for someone else, "ask an owner to invite Sal" after a mention (PO-1625).
+  //   requester_id/requested_by stay the person who would get access;
+  //   invited_by is the member who asked. Null on every request someone made
+  //   for themselves.
+  if (!hasMigration("110_access_request_invited_by")) {
+    const cols = db.prepare("PRAGMA table_info(access_requests)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "invited_by")) db.exec("ALTER TABLE access_requests ADD COLUMN invited_by TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
+    recordMigration("110_access_request_invited_by");
+  }
 }
 
 /**

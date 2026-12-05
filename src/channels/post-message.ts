@@ -39,6 +39,8 @@ import { isConversationId } from "../chat/containers.js";
 import { afterPostedMessage, indexConversationAgents } from "../chat/hooks.js";
 import { recordMessageLinks } from "../memory/links.js";
 import { onPostedMessage as watchPostedMessage } from "../memory/watcher.js";
+import { mentionInviteOffer, type InviteAction, type OffNestPerson } from "../mentions/invite-offer.js";
+import { extractMentions } from "../shared/mentions.js";
 
 export type MentionOutcome =
   | { name: string; kind: "person"; display_name: string; notified: boolean }
@@ -53,6 +55,11 @@ export interface PostedMessage {
   /** The message just written (null only if it can't be told apart). */
   comment_id: string | null;
   mentions: MentionOutcome[];
+  /** PO-1625: people the message named who cannot open it, when the poster
+   *  may be told (see mentions/invite-offer.ts). Absent when none. */
+  not_in_nest?: OffNestPerson[];
+  /** What the poster may do about them: share the nest, or ask an owner. */
+  invite_action?: InviteAction | null;
 }
 
 export async function fanOutPostedMessage(params: {
@@ -131,7 +138,18 @@ export async function fanOutPostedMessage(params: {
   // A dm's agent is addressed without an @: its outcome too, so a held-back wake isn't silent.
   const listed = new Set(mentions.map((m) => normHandle(m.name)));
   for (const [handle, wake] of wakes) if (!listed.has(handle)) mentions.push({ name: handle, kind: "agent", wake });
+  // PO-1625: who it named that is not in the nest, and the explicit invite on offer.
+  // A DM (conversation) has its own member list: not offered there.
+  if (!conversation) {
+    const offer = await mentionInviteOffer({ nestId, nodeId, names: extractMentions(body || ""), actorEmail: authorEmail, actorUserId: params.authorUserId });
+    if (offer) Object.assign(posted, offer);
+  }
   return posted;
+}
+
+/** PO-1625: the invite offer's fields for a response, or nothing. */
+export function inviteFields(p: Pick<PostedMessage, "not_in_nest" | "invite_action">): Partial<PostedMessage> {
+  return p.not_in_nest?.length ? { not_in_nest: p.not_in_nest, invite_action: p.invite_action ?? null } : {};
 }
 
 /** The outcomes in one line, for a tool's text result; "" when none. */
