@@ -24,6 +24,7 @@ import { HarnessStep } from "../../../components/recipes/HarnessStep";
 import { BLANK_RECIPE_ID, appliedSummary, recipeParam, type HarnessKind, type RecipeApplied } from "../../../lib/recipes";
 import { relTime, formatServerDate, SHORT_DATE_TIME } from "../../../lib/dates";
 import { nestNameProblem } from "../../../lib/nest-name";
+import { serverHeading } from "../../../lib/server-heading";
 import {
   scopeShowsNests,
   visibleUnsynced,
@@ -136,6 +137,10 @@ export default function NestsPage() {
   // non-admins never see a create/import CTA they can't use.
   const { data: health } = useQuery(reads.health());
   const canCreate = authMode === "open" || isAdmin || health?.nest_creation === "everyone";
+  // The heading names the community (PO-1642): Settings → Community name,
+  // else the licence organization, else "Your Community Server".
+  const { data: licenseStatus } = useQuery(reads.licenseStatus());
+  const heading = serverHeading(health?.community_name, licenseStatus?.org);
   const adminEmail = adminStatus?.admin?.email;
   // Archived is a switch on the Nests page, not a tab: the list stays
   // unfetched until someone flips it — archived nests are a rare visit, not
@@ -463,9 +468,9 @@ export default function NestsPage() {
       {/* Server info banner */}
       <Card className="bg-gradient-to-br from-blue-50 to-indigo-50 border-blue-200">
         <CardHeader className="pb-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <CardTitle className="text-lg">Your Community Server</CardTitle>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <CardTitle className="text-lg break-words">{heading}</CardTitle>
               <CardDescription>
                 Running at{" "}
                 <code className="text-xs bg-white/60 px-1.5 py-0.5 rounded font-mono">
@@ -478,7 +483,7 @@ export default function NestsPage() {
                 "your content is gone". Hold a placeholder bar until the counts
                 are real — `loading` is false on a cached revisit, so this never
                 flashes when there's something to show. */}
-            <div className="flex gap-6 text-center">
+            <div className="flex shrink-0 gap-6 text-center">
               <div>
                 <div className="text-2xl font-bold">
                   {loading ? <CountSkeleton /> : allNests.length}
