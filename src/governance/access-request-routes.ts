@@ -3,7 +3,8 @@
  *
  *   POST /access-requests                 ask (201 new, 200 the pending one);
  *                                         with `invite_email`, ask an owner to
- *                                         invite that person (PO-1625)
+ *                                         invite that person (PO-1625): always
+ *                                         the same 201 receipt, account or not
  *   GET  /access-requests?status=         approvers: the nest's queue;
  *                                         anyone else: their own requests
  *   GET  /access-requests/mine?target_type=&target_id=
@@ -44,7 +45,8 @@ accessRequestRoutes.post("/access-requests", async (c) => {
     .catch(() => ({}) as Record<string, unknown>);
   // PO-1625: "Ask an owner to invite Sal", after a mention of someone outside the nest.
   if (body.invite_email !== undefined) {
-    const { request, created } = await createInviteRequest({
+    // The same 201 receipt whether or not the address has an account (see createInviteRequest).
+    const receipt = await createInviteRequest({
       nestId,
       askerId: userId,
       askerEmail: await resolveCallerEmail(userId),
@@ -53,7 +55,7 @@ accessRequestRoutes.post("/access-requests", async (c) => {
       baseUrl: requestBaseUrl(c.req.url),
     });
     const title = await accessTargetTitle(nestId, { type: "nest", id: nestId });
-    return c.json({ request: { ...request, title }, created }, created ? 201 : 200);
+    return c.json({ request: { ...receipt, title } }, 201);
   }
   const { request, created } = await createAccessRequest({
     nestId,

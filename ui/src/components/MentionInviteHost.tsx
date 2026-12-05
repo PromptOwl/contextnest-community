@@ -86,11 +86,9 @@ export function MentionInviteHost() {
           description: `${name} can now ${role === "write" ? "view and edit" : "view"} this nest and has been told.`,
         });
       } else {
-        const { created } = await api.requestInvite(nestId, person.email);
-        toast.success(created ? "Asked an owner" : "You already asked", {
-          description: created
-            ? `A nest owner or admin will decide whether to invite ${name}. You'll be told the answer.`
-            : `Your request to invite ${name} is still waiting for an owner.`,
+        await api.requestInvite(nestId, person.email);
+        toast.success("Asked an owner", {
+          description: `A nest owner or admin will decide whether to invite ${name}. You'll be told the answer.`,
         });
       }
       next();

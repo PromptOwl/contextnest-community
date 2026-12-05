@@ -2597,7 +2597,8 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 /** PO-1625: ask the nest's owners to invite someone a mention named who is
  *  not in the nest. Read access; nothing changes until an owner approves. */
 export async function requestInvite(nestId: string, email: string, note?: string) {
-  return request<{ request: AccessRequest; created: boolean }>(`/nests/${nestId}/access-requests`, {
+  // The same receipt whether or not the address has an account: no id, no "created".
+  return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
     method: "POST",
     body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}) }),
   });

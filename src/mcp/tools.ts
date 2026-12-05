@@ -4958,7 +4958,8 @@ async function runTool(
       // PO-1625: ask an owner to invite someone a mention reported as not in the nest.
       if (typeof args.invite === "string" && args.invite.trim()) {
         try {
-          const { request, created } = await createInviteRequest({
+          // The same answer whether or not the address has an account (see createInviteRequest).
+          const receipt = await createInviteRequest({
             nestId,
             askerId: userId,
             askerEmail: userEmail,
@@ -4967,10 +4968,8 @@ async function runTool(
             baseUrl: ctx.baseUrl,
           });
           return {
-            text: created
-              ? `Asked a nest owner or admin to invite **${request.requested_by}** (read access). Nothing changes until one of them approves; you'll be told the answer.\nRequest id: \`${request.id}\``
-              : `You already asked to invite **${request.requested_by}** — it is still waiting on a nest owner or admin.\nRequest id: \`${request.id}\``,
-            data: { ...request, created },
+            text: `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
+            data: receipt,
           };
         } catch (err) {
           const e = err as { statusCode?: number; message?: string };
