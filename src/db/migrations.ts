@@ -2905,6 +2905,15 @@ export function runMigrations(db: Database.Database): void {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");
   }
+
+  // 107: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("107_nest_opens_on")) {
+    const nestCols107 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols107.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("107_nest_opens_on");
+  }
 }
 
 /**
