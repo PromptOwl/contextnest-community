@@ -32,6 +32,7 @@ import { QueueRow } from "../../../components/my-work/QueueRow";
 import { reviewQueueTotal, splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { requesterName } from "../../../lib/person-name";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
@@ -433,7 +434,7 @@ export default function MyWorkPage() {
     setApprovingAccessId(w.request_id!);
     try {
       await api.approveAccessRequest(w.nest_id, w.request_id!);
-      toast.success(`${w.requested_by} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`);
+      toast.success(`${requesterName(w)} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`);
       dropWorkItem(w);
     } catch (err: any) {
       toast.error(err?.message || "Couldn't approve the request");
@@ -616,7 +617,7 @@ export default function MyWorkPage() {
       </p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground/80">{w.requested_by}</span>{" "}
+        <span className="font-medium text-foreground/80" title={w.requested_by}>{requesterName(w)}</span>{" "}
         {w.type === "access"
           ? `asked for ${w.level === "read" ? "view" : "edit"} access`
           : isArchiveAsk(w)
@@ -883,7 +884,7 @@ export default function MyWorkPage() {
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
                       path={w.node_id}
-                      who={queue === "mine" ? w.nest_name : w.requested_by}
+                      who={queue === "mine" ? w.nest_name : requesterName(w)}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
                       onOpen={() => openRow(w)}
