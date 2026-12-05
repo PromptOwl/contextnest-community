@@ -21,7 +21,8 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import * as api from "../../lib/api";
-import { keys, reads } from "../../lib/queries";
+import { reads } from "../../lib/queries";
+import { refreshAfterDecision } from "../../lib/decision-refresh";
 import { relTime } from "../../lib/dates";
 import { STREAM_FILTERS, STREAM_FILTER_LABELS, type StreamFilter } from "../../lib/nest-tabs";
 
@@ -33,6 +34,9 @@ interface Props {
   /** Deletion flags, which only the nest's admins resolve: shown under Needs your decision. */
   pendingDeletions?: api.DeletionRequest[];
   onResolveDeletion?: (request: api.DeletionRequest, action: "delete" | "decline") => void;
+  /** After a decision here, so the page around it re-reads what it holds
+   *  itself (the nest page's review queue and header counts). */
+  onDecided?: () => void;
 }
 
 const AVATAR_TONES = ["bg-indigo-700", "bg-teal-700", "bg-violet-600", "bg-sky-700", "bg-rose-700", "bg-amber-700"];
@@ -303,7 +307,7 @@ function sortKey(at: string): string {
   return at.replace(" ", "T");
 }
 
-export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pendingDeletions = [], onResolveDeletion }: Props) {
+export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pendingDeletions = [], onResolveDeletion, onDecided: onDecidedProp }: Props) {
   const qc = useQueryClient();
   const page = useQuery(reads.nestStream(nestId, filter));
   const count = useQuery(reads.nestDecisionCount(nestId));
@@ -315,14 +319,11 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pen
     ...(page.data?.activity ?? []).map((a) => ({ at: a.at, activity: a })),
   ].sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
 
-  // A decision changes the list, the count, the documents and My Work.
+  // A decision changes the list, every count of what waits (here, the nest
+  // page's header, My Work, the Home rail) and the documents.
   const onDecided = async () => {
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: keys.nestStream(nestId) }),
-      qc.invalidateQueries({ queryKey: keys.externalEdits(nestId) }),
-      qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") }),
-      qc.invalidateQueries({ queryKey: keys.nodes(nestId) }),
-    ]);
+    await refreshAfterDecision(qc, nestId);
+    onDecidedProp?.();
   };
 
   return (

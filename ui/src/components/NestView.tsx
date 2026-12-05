@@ -9,6 +9,7 @@ import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isGrantOnly, reads } from "../lib/queries";
+import { refreshAfterDecision } from "../lib/decision-refresh";
 import { nestNameProblem } from "../lib/nest-name";
 import { nestRelation, nestRelationText } from "../lib/dashboard-scope";
 import { matchesFilters } from "../lib/node-filter";
@@ -1177,6 +1178,8 @@ export function NestView({
     toast.success("Approved and published");
     // Drop the row now; reconcileSoon below reconciles in the background.
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
+    // Stream's badge, My Work and the Home rail count it too (PO-1629 follow-up).
+    void refreshAfterDecision(qc, nestId);
     reconcileSoon();
   };
 
@@ -1189,6 +1192,7 @@ export function NestView({
     }
     toast.success("Sent back to the author");
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
+    void refreshAfterDecision(qc, nestId);
     reconcileSoon();
   };
 
@@ -1200,6 +1204,7 @@ export function NestView({
     }
     toast.success("Rejected");
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
+    void refreshAfterDecision(qc, nestId);
     reconcileSoon();
   };
 
@@ -2005,6 +2010,9 @@ export function NestView({
                 onOpenDocument={(id) => onOpenDocument(id)}
                 pendingDeletions={canManage ? pendingDeletions : []}
                 onResolveDeletion={(request, action) => setResolveTarget({ request, action })}
+                // The header's "N pending review" and the review queue are
+                // this page's own state: re-read them after a Stream decision.
+                onDecided={reconcileSoon}
               />
             </Suspense>
           </TabsContent>
