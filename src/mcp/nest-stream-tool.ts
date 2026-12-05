@@ -48,7 +48,7 @@ export const NEST_STREAM_TOOL_DEFINITIONS = [
   {
     name: NEST_STREAM_TOOL,
     description:
-      "This nest's Stream: drafts in review and edits made outside the app (GitHub, disk, ctx) with a few changed lines and whether you may decide each, " +
+      "Lists this nest's Stream: drafts in review and edits made outside the app (GitHub, disk, ctx) with a few changed lines and whether you may decide each, " +
       "the latest decisions with who made them, and recent changes to documents. `needs_decision` counts what waits on you. " +
       "Decide a draft with context_approve / context_reject, an outside edit with context_external_edit_decide. Mirrors GET /nests/:id/stream.",
     inputSchema: mcpInputSchema(NestStreamInput),
