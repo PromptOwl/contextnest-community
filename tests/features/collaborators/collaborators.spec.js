@@ -109,7 +109,7 @@ test.describe('Collaborators', () => {
   /**
    * Submit the add form and wait for the person's row — or skip when the
    * server has no free seat for the role. A role that moves the person to a
-   * paid seat asks first ("This raises what someone is billed"); the case
+   * paid seat asks first ("This gives someone a billed role"); the case
    * confirms it, as the admin would.
    */
   async function addThroughUi(page, email, roleLabel) {

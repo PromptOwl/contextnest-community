@@ -76,12 +76,12 @@ class StewardsApi extends FieldsApi {
   }
 
   /**
-   * A QA test account that is still on the free (Viewer) seat, so making it a
-   * Reviewer raises the billing step. Asked of the server directly: for a
-   * free account, POST …/stewards answers 409 "raises what someone is billed"
-   * and assigns nothing. An account already on a paid seat (it holds an owner,
-   * admin or reviewer role in some other nest) is assigned at once — that row
-   * is removed again and the next account is tried. Null when none is free.
+   * A QA test account that making a Reviewer raises the billing step. Asked
+   * of the server directly: POST …/stewards answers 409 "gives someone a
+   * billed role" and assigns nothing. Since PO-1637 the step is decided by the
+   * grant, not the person's seat elsewhere, so every account asks; a row that
+   * was assigned at once is still removed and the next account tried. Null
+   * when none asks.
    */
   async freeTestPerson(nestId, exclude = []) {
     for (const email of await this.testPeople(exclude)) {

@@ -149,6 +149,8 @@ export async function createGrant(params: {
   userId: string;
   role: GrantRole;
   grantedBy: string;
+  /** The address the caller named, echoed in a billing confirm. */
+  email?: string;
   /** Request origin for the email link; falls back to PUBLIC_BASE_URL. */
   baseUrl?: string;
 }): Promise<GrantRow> {
@@ -169,15 +171,18 @@ export async function createGrant(params: {
       throw new ValidationError("folder target must name a subfolder, not the nest root");
     }
   }
-  await assertCanGrant([{ userId, next: permissionClass(role) }]);
   const db = getDb();
-  const now = new Date().toISOString();
   // Never shadow the nest owner (they already have everything) — but that's a
   // route-level concern; here we just upsert by (nest, type, target, user).
   const existing = (await db.get(
-    "SELECT id FROM grants WHERE nest_id = ? AND target_type = ? AND target = ? AND user_id = ?",
+    "SELECT id, role FROM grants WHERE nest_id = ? AND target_type = ? AND target = ? AND user_id = ?",
     [nestId, targetType, target, userId],
-  )) as { id: string } | undefined;
+  )) as { id: string; role: string } | undefined;
+  // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
+  await assertCanGrant([
+    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
+  ]);
+  const now = new Date().toISOString();
   if (existing) {
     await db.run(
       "UPDATE grants SET role = ?, granted_by = ?, updated_at = ? WHERE id = ?",
