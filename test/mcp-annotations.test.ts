@@ -114,6 +114,8 @@ const DESTRUCTIVE = [
   "context_sync_folder",
   "context_headless",
   "context_set_visibility",
+  // Where the nest opens (PO-1627): set replaces the nest's choice.
+  "context_opens_on",
   "context_nest_teams",
   "context_systems",
   "context_metacognition_configure",
@@ -266,6 +268,7 @@ async function allDefinedNames(): Promise<string[]> {
   const { MEMORY_TOOL_DEFINITIONS } = await import("../src/mcp/memory-tools.js");
   const { NEST_AGENT_TOOL_DEFINITIONS } = await import("../src/mcp/nest-agent-tools.js");
   const { HIRE_TOOL_DEFINITIONS } = await import("../src/mcp/hire-tools.js");
+  const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -274,6 +277,7 @@ async function allDefinedNames(): Promise<string[]> {
     ...HIRE_TOOL_DEFINITIONS,
     ...MY_WORK_TOOL_DEFINITIONS,
     ...STREAM_TOOL_DEFINITIONS,
+    OPENS_ON_TOOL_DEFINITION,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,

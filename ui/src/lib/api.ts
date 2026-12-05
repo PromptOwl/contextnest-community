@@ -1165,6 +1165,8 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** Which of the nest's three views it opens on (PO-1627). Default documents. */
+  opens_on?: "chat" | "documents" | "stream";
 }
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
@@ -1245,6 +1247,8 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    /** Owner / nest admin: the view the nest opens on (PO-1627). */
+    opens_on?: "chat" | "documents" | "stream";
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {

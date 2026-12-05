@@ -39,7 +39,7 @@ import { track } from "./lib/analytics";
 import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath, nestViewFromLocation } from "./lib/nest-url";
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
-import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabFromParam } from "./lib/nest-tabs";
+import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget } from "./lib/nest-tabs";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -122,9 +122,11 @@ type View =
        *  breadcrumb segment on a document/graph page. */
       initialTags?: string[];
       initialFolder?: string;
-      /** Which of NestView's own tabs is open, mirrored to ?tab= so a link
-       *  to the Review Queue lands on the Review Queue. Absent = Documents. */
+      /** Which of NestView's own tabs is open (documents, stream, setup),
+       *  mirrored to ?tab=. Absent = the view the nest opens on (PO-1627). */
       tab?: string;
+      /** Setup's open section (tab "setup"), mirrored to ?section=. */
+      section?: string;
       /** Open this change in the Review tab's side pane on arrival. Used with
        *  tab: "review". The pane itself owns ?review= once it is open. */
       initialReview?: string;
@@ -680,7 +682,13 @@ export default function App() {
           // ?tab=<slug> → open on that NestView tab. Unknown slugs are
           // dropped rather than passed through, so a stale link can't leave
           // Radix with a value that matches no trigger (blank content area).
-          tab: nestTabFromParam(params.get("tab")),
+          // A retired slug opens what replaced it (PO-1627): ?tab=activity,
+          // review and external-edits open Stream; settings, collaborators
+          // and instructions open Setup on that section.
+          ...(() => {
+            const target = nestTabTarget(params.get("tab"), params.get("section"));
+            return target ? { tab: target.tab, ...(target.section ? { section: target.section } : {}) } : {};
+          })(),
         });
       } catch {
         if (!cancelled) setDeepLinkProbe({ status: "unreachable", nestId });
@@ -801,13 +809,17 @@ export default function App() {
       else params.delete("doc");
       params.delete("thread");
       params.delete("view");
-      // Documents is the default, so it stays out of the URL — a plain ?nest
-      // link keeps working and doesn't grow a redundant &tab=documents.
-      if (view.tab && view.tab !== DEFAULT_NEST_TAB) params.set("tab", view.tab);
+      // No tab: the nest opens on its owner's choice (PO-1627), so a plain
+      // /nest/<id> link stays plain. A view someone picked is written, even
+      // Documents, so a copied link opens what they were looking at.
+      if (view.tab) params.set("tab", view.tab);
       else params.delete("tab");
+      if (view.tab === "setup" && view.section) params.set("section", view.section);
+      else params.delete("section");
       // ?review= (the change open in the review pane) only means something
-      // on the Review tab; NestView writes it, App drops it everywhere else.
-      if (view.tab !== "review") params.delete("review");
+      // where the review queue is: Stream (PO-1627); NestView writes it, App
+      // drops it everywhere else.
+      if (view.tab !== "review" && view.tab !== "stream") params.delete("review");
     } else if (
       // Nest views ride in the path (/nest/<id>/<segment>) — the registry
       // page owns its segment; trace is the one non-registry sub-page.
@@ -829,6 +841,7 @@ export default function App() {
       if (view.page === "channels") writeChannelParams(params, view);
       else params.delete("thread");
       params.delete("tab");
+      params.delete("section");
       params.delete("view");
       params.delete("review");
     } else {
@@ -1059,7 +1072,6 @@ export default function App() {
             nestName: view.nestName,
             isOwner: view.isOwner,
             isAnonOwned: view.isAnonOwned,
-            tab: DEFAULT_NEST_TAB,
           }),
       };
       if (pageTail.length) return [home, nest, ...pageTail];
@@ -1181,7 +1193,9 @@ export default function App() {
       nestName: view.nestName,
       isOwner: view.isOwner,
       isAnonOwned: view.isAnonOwned,
-      tab: "activity",
+      // The activity log is a Setup section now (PO-1627).
+      tab: "setup",
+      section: "activity",
     });
   }, [view, setView]);
 
@@ -1597,6 +1611,7 @@ export default function App() {
                   onOpenChat={(t) =>
                     setView({ page: "channels", nestId: t.nestId, nestName: t.nestName, isOwner: t.isOwner, isAnonOwned: t.isAnonOwned })
                   }
+                  // No tab: the nest opens on the view its owner picked (PO-1627).
                   onOpenNest={(t) =>
                     setView({
                       page: "nest",
@@ -1604,7 +1619,6 @@ export default function App() {
                       nestName: t.nestName,
                       isOwner: t.isOwner,
                       isAnonOwned: t.isAnonOwned,
-                      tab: "documents",
                     })
                   }
                   footer={
@@ -2086,13 +2100,28 @@ export default function App() {
             initialTags={view.initialTags}
             initialFolder={view.initialFolder}
             initialTab={view.tab}
+            initialSection={view.section}
             initialReview={view.initialReview}
             newDocRequest={view.newDocRequest}
             initialSettings={view.openSettings}
             initialDoc={view.readerDoc ?? null}
             onReaderDocChange={(nodeId) => setView({ ...view, readerDoc: nodeId ?? undefined })}
             onManageKeys={() => setView({ page: "dashboard", tab: "api-keys" })}
-            onTabChange={(tab) => setView({ ...view, tab })}
+            onTabChange={(tab, section) => setView({ ...view, tab, section })}
+            // Chat is the nest's third view, its own page (PO-1627). Opened by
+            // the owner's choice it replaces the history entry, so Back does
+            // not land on a nest page that sends you straight back to Chat.
+            onOpenChat={(opts) => {
+              if (opts?.replace) replaceNextRef.current = true;
+              setView({
+                page: "channels",
+                nestId: view.nestId,
+                nestName: view.nestName,
+                isOwner: view.isOwner,
+                isAnonOwned: view.isAnonOwned,
+                isArchived: view.isArchived,
+              });
+            }}
             // Not a navigation, so no leave guard; functional so a tab switched
             // while the save was in flight survives.
             onRenamed={(name) => setViewNow((v) => withNestName(v, view.nestId, name))}
@@ -2336,8 +2365,17 @@ export default function App() {
               setView({ page: "document", nestId: v.nestId, nestName: v.nestName, nodeId, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, returnTo: v }),
             openDocumentThread: (nodeId: string, threadId: string) =>
               setView({ page: "document", nestId: v.nestId, nestName: v.nestName, nodeId, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, initialThreadId: threadId, returnTo: v }),
-            openNest: (opts?: { tags?: string[] }) =>
-              setView({ page: "nest", nestId: v.nestId, nestName: v.nestName, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, ...(opts?.tags ? { initialTags: opts.tags } : {}) }),
+            openNest: (opts?: { tags?: string[]; tab?: string; section?: string }) =>
+              setView({
+                page: "nest",
+                nestId: v.nestId,
+                nestName: v.nestName,
+                isOwner: v.isOwner,
+                isAnonOwned: v.isAnonOwned,
+                ...(opts?.tags ? { initialTags: opts.tags } : {}),
+                ...(opts?.tab ? { tab: opts.tab } : {}),
+                ...(opts?.section ? { section: opts.section } : {}),
+              }),
             leaveNest,
             openFolder: (folder: string) =>
               setView({ page: "nest", nestId: v.nestId, nestName: v.nestName, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, initialFolder: folder, tab: "documents" }),
