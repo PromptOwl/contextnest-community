@@ -12,7 +12,7 @@ import { nestChat } from "../../../lib/chat-harness";
 import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
   FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
-  MessagesSquare,
+  MessagesSquare, Hash,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -1372,6 +1372,23 @@ export default function NestsPage() {
                                 ) : (
                                   "Shared with you"
                                 )}
+                              </span>
+                            </p>
+                          )}
+                          {/* A private channel's own nest (PO-1555) says whose it is. */}
+                          {nest.channel_of && (
+                            <p
+                              className="flex items-center gap-1 mt-1 text-xs text-muted-foreground truncate"
+                              title="Its readers are the channel's members"
+                              data-testid="nest-relation-channel"
+                            >
+                              <Hash className="h-3 w-3 shrink-0" />
+                              <span className="truncate">
+                                Private nest of{" "}
+                                <span className="font-medium">
+                                  {nest.channel_of.channel ? `#${nest.channel_of.channel}` : "a conversation"}
+                                </span>{" "}
+                                in {nest.channel_of.nest_name}
                               </span>
                             </p>
                           )}
