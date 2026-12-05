@@ -444,6 +444,32 @@ The document id travels in the body/query rather than the path because node ids 
 
 Pins live in `node_pins` (migration 071). A deleted document takes its pins with it and a moved one carries them; a deleted user takes their personal pins (editorial pins they made stay — they belong to the nest); leaving a nest (`POST /me/nests/:id/leave`) or being removed as a collaborator drops that person's personal pins there, unless they still reach the nest another way (a team, a share grant); a deleted nest takes all of them. Not part of `/me/stream` yet.
 
+### GET `/nests/:nestId/setup`
+
+What the nest's Setup page shows (PO-1635), in one read: the five sections in order, Template, Sources, Agents, Who can read it, Where it opens. Nothing new is stored; each part is read under the gate its own store already has. MCP twin: `context_nest_setup` (a read tool; same service, same answer).
+
+- **Owner or nest admin:** `role: "owner"`, all five `sections`, `template` (the recipes applied when the nest was made), Slack conversations bound to the nest with `connected` / `can_connect`, every distill of the nest, the keep-current (metacognition) agents, and `opens_on`.
+- **Editor:** `role: "editor"`, `sections: ["sources", "agents", "access"]`; `template`, `sources.slack`, `agents.list` and `opens_on` are `null`; `distills` lists only the distills this person ran; `access.can_change` is `false`.
+- **Read-only member:** `403`. **No access:** `404`, nothing about the nest.
+
+```json
+{
+  "nest_id": "…",
+  "role": "owner",
+  "sections": ["template", "sources", "agents", "access", "opens-on"],
+  "template": { "blank": false, "applied": [{ "id": "operations", "name": "Operations", "purpose": "…", "version": 1 }] },
+  "sources": {
+    "slack": { "connected": true, "can_connect": false, "conversations": [{ "name": "deals", "kind": "public_channel", "status": "active" }] },
+    "distills": [{ "url": "https://fernhill.example/", "status": "done", "at": "…", "drafts": 9, "runs": 1, "mine": true }]
+  },
+  "agents": { "available": true, "can_manage": true, "list": [{ "node_id": "nodes/curator", "name": "Curator", "enabled": true, "managed_by_slack": false }] },
+  "access": { "visibility": "private", "people": 5, "review_on": true, "can_change": true },
+  "opens_on": "documents"
+}
+```
+
+Changes go through the routes that already make them: recipes, `POST /onboarding/distill`, `/nests/:nestId/metacognition`, collaborators and instructions, and `PATCH /nests/:nestId/settings` (`opens_on`).
+
 ### GET `/nests/:nestId/settings`
 ```json
 {

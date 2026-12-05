@@ -13,6 +13,11 @@ import {
   nestTabOpening,
   nestTabTarget,
   nestViewMenuItems,
+  retiredNestPageTarget,
+  SETUP_SECTIONS,
+  SETUP_SECTION_TITLES,
+  setupLanding,
+  setupSectionReadOnly,
   visibleSetupSections,
 } from "./nest-tabs";
 
@@ -112,22 +117,58 @@ describe("EX-6 (denied): a read-only member gets the three views and no Setup", 
   });
 });
 
-describe("Setup's sections keep the gates their tabs had", () => {
-  it("Given an owner, then all five, Where it opens first", () => {
-    expect(visibleSetupSections({ canManageGovernance: true, showCollaborators: true })).toEqual([
-      "opens-on",
-      "collaborators",
-      "instructions",
-      "settings",
-      "activity",
+// PO-1635, One nest shape story 3: one Setup page, five sections.
+describe("EX-14: an owner opens Setup", () => {
+  it("Given an owner, then five sections in order: Template, Sources, Agents, Who can read it, Where it opens", () => {
+    expect(SETUP_SECTIONS).toEqual(["template", "sources", "agents", "access", "opens-on"]);
+    expect(visibleSetupSections({ canAdminister: true })).toEqual(["template", "sources", "agents", "access", "opens-on"]);
+    expect(SETUP_SECTIONS.map((s) => SETUP_SECTION_TITLES[s])).toEqual([
+      "Template",
+      "Sources: what fills this nest",
+      "Agents that keep it current",
+      "Who can read it, and how changes are reviewed",
+      "Where it opens",
     ]);
   });
-  it("Given an editor who cannot invite, then no Collaborators and no Activity log", () => {
-    expect(visibleSetupSections({ canManageGovernance: false, showCollaborators: false })).toEqual([
-      "opens-on",
-      "instructions",
-      "settings",
-    ]);
+  it("Given an owner, then nothing in Setup is read-only", () => {
+    for (const s of SETUP_SECTIONS) expect(setupSectionReadOnly(s, { canAdminister: true })).toBe(false);
+  });
+});
+
+describe("EX-15 (denied): an editor (not owner) opens Setup", () => {
+  it("Given an editor, then Sources, Agents and Who can read it; no Template, no Where it opens", () => {
+    expect(visibleSetupSections({ canAdminister: false })).toEqual(["sources", "agents", "access"]);
+  });
+  it("Given an editor, then Who can read it is read-only", () => {
+    expect(setupSectionReadOnly("access", { canAdminister: false })).toBe(true);
+    expect(setupSectionReadOnly("sources", { canAdminister: false })).toBe(false);
+  });
+  it("Given an editor following a link to an owner-only section, then Setup opens at its first section instead", () => {
+    expect(setupLanding("opens-on", { canAdminister: false })).toEqual({ section: "sources" });
+    expect(setupLanding("template", { canAdminister: false })).toEqual({ section: "sources" });
+  });
+});
+
+describe("EX-5: an old link lands on the matching Setup section", () => {
+  it("Given ?tab=collaborators or instructions, then Who can read it, with that part open", () => {
+    expect(setupLanding("collaborators", { canAdminister: true })).toEqual({ section: "access", part: "collaborators" });
+    expect(setupLanding("instructions", { canAdminister: true })).toEqual({ section: "access", part: "instructions" });
+  });
+  it("Given ?tab=settings or the activity log, then More settings, open", () => {
+    expect(setupLanding("settings", { canAdminister: true })).toEqual({ section: "more", part: "settings" });
+    expect(setupLanding("activity", { canAdminister: true })).toEqual({ section: "more", part: "activity" });
+  });
+  it("Given an editor and ?tab=instructions, then Who can read it (read-only) with Instructions open", () => {
+    expect(setupLanding("instructions", { canAdminister: false })).toEqual({ section: "access", part: "instructions" });
+  });
+  it("Given Workflows' old Agents tab, then Setup's Agents", () => {
+    expect(retiredNestPageTarget("workflows", "agents")).toEqual({ tab: "setup", section: "agents" });
+    expect(retiredNestPageTarget("workflows", "run")).toBeUndefined();
+    expect(retiredNestPageTarget("board", "agents")).toBeUndefined();
+  });
+  it("Given ?tab=setup&section=agents, then Setup on Agents; an unknown section opens Setup at the top", () => {
+    expect(nestTabTarget("setup", "agents")).toEqual({ tab: "setup", section: "agents" });
+    expect(nestTabTarget("setup", "nope")).toEqual({ tab: "setup" });
   });
 });
 

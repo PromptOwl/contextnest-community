@@ -1,5 +1,5 @@
 /**
- * Workflows → Agents: metacognition agents (CU-wdqcq041jm).
+ * Setup → Agents that keep it current (was Workflows → Agents until PO-1635): metacognition agents (CU-wdqcq041jm).
  *
  * An agent document the SERVER runs as a persona, on the nest's model key. It
  * reads inside the folders you give it, and every change it wants is filed as
@@ -89,10 +89,13 @@ export function ManagedBySlack({ managed, canOpenSetup }: { managed: NonNullable
 export function MetacognitionPanel({
   nestId,
   onOpenRun,
+  embedded,
 }: {
   nestId: string;
   /** Open a run's trace (Workflows → Run). */
   onOpenRun?: (runId: string) => void;
+  /** Inside Setup (PO-1635), whose section already says what agents do: no long intro. */
+  embedded?: boolean;
 }) {
   const { isAdmin, authMode } = useAuth();
   const [agents, setAgents] = useState<MetacognitionAgent[]>([]);
@@ -152,12 +155,12 @@ export function MetacognitionPanel({
 
   return (
     <div className="space-y-4" data-testid="metacognition-panel">
-      <p className="text-sm text-muted-foreground">
+      {!embedded && <p className="text-sm text-muted-foreground">
         A metacognition agent is an agent document this server runs for you, under its own name. It reads
         the folders you give it, checks its feeds and MCP tools, looks back at how its earlier proposals were
         judged, and <b>proposes</b> fixes — every change goes to a reviewer, nothing is published by the
         agent. Runs use PromptOwl credits, or your own key if you've added one. Schedule it under Activity.
-      </p>
+      </p>}
 
       {error && (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">

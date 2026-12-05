@@ -1229,6 +1229,29 @@ export async function getNestSettings(nestId: string) {
   return request<NestSettings>(`/nests/${nestId}/settings`);
 }
 
+/** What the nest's Setup page shows (PO-1635), GET /nests/:id/setup; MCP twin context_nest_setup. */
+export interface NestSetupView {
+  nest_id: string;
+  role: "owner" | "editor";
+  sections: Array<"template" | "sources" | "agents" | "access" | "opens-on">;
+  template: { blank: boolean; applied: Array<{ id: string; name: string; purpose: string | null; version: number }> } | null;
+  sources: {
+    slack: { connected: boolean; can_connect: boolean; conversations: Array<{ name: string | null; kind: string; status: string }> } | null;
+    distills: Array<{ url: string; status: string; at: string; drafts: number; runs: number; mine: boolean }>;
+  };
+  agents: {
+    available: boolean;
+    can_manage: boolean;
+    list: Array<{ node_id: string; name: string; enabled: boolean; managed_by_slack: boolean }> | null;
+  };
+  access: { visibility: string; people: number; review_on: boolean; can_change: boolean };
+  opens_on: "chat" | "documents" | "stream" | null;
+}
+
+export async function getNestSetup(nestId: string) {
+  return request<NestSetupView>(`/nests/${nestId}/setup`);
+}
+
 export async function updateNestSettings(
   nestId: string,
   data: {

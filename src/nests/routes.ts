@@ -1,5 +1,6 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
+import { nestSetup } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
@@ -796,6 +797,15 @@ nestRoutes.post("/:nestId/restore", async (c) => {
   await requireNestCaretaker(nestId, c.get("userId"), "restore");
   await restoreNest(nestId);
   return c.json({ restored: true });
+});
+
+// GET /nests/:nestId/setup — what the nest's Setup page shows (PO-1635): the
+// template, sources, agents, who can read it and where it opens, each part
+// under the gate its own store has. Owner/admin: all five sections; editor:
+// Sources, Agents, a read-only Who can read it; viewer 403; no access 404.
+// MCP twin: context_nest_setup.
+nestRoutes.get("/:nestId/setup", async (c) => {
+  return c.json(await nestSetup(c.req.param("nestId")!, c.get("userId")));
 });
 
 // GET /nests/:nestId/settings — read nest settings (stewardship enabled, etc.)
