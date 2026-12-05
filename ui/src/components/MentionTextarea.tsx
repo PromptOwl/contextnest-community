@@ -10,8 +10,12 @@
  * The list is anchored to the box rather than the caret: a textarea gives no
  * caret rect without mirroring its content into a hidden div, and a comment
  * box is a few lines tall — the panel sits directly under it either way.
+ * Under it when it fits; when the box sits at the bottom of the window (a
+ * channel's message box) and there is more room above, it opens upward
+ * (PO-1632, mention-list-side.ts).
  */
-import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { mentionListSide, type MentionListSide } from "../lib/mention-list-side";
 import {
   detectTrigger,
   matchAgents,
@@ -86,6 +90,9 @@ export const MentionTextarea = forwardRef<
   const [caret, setCaret] = useState(0);
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const [side, setSide] = useState<MentionListSide>("below");
 
   const setRefs = (el: HTMLTextAreaElement | null) => {
     innerRef.current = el;
@@ -169,8 +176,16 @@ export const MentionTextarea = forwardRef<
     commit(applyFormat(value, el.selectionStart ?? value.length, el.selectionEnd ?? value.length, kind));
   };
 
+  // Measured before paint, so the list never flashes off screen first.
+  useLayoutEffect(() => {
+    if (!showList) return;
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!box) return;
+    setSide(mentionListSide(box, window.innerHeight, listRef.current?.offsetHeight));
+  }, [showList, results.length]);
+
   return (
-    <div className="relative">
+    <div className="relative" ref={boxRef}>
       {formatting && !rest.readOnly && (
         <div className="mb-1 flex gap-0.5" role="toolbar" aria-label="Formatting">
           {FORMATS.map(({ kind, label, Icon }) => (
@@ -288,8 +303,13 @@ export const MentionTextarea = forwardRef<
 
       {showList && (
         <ul
+          ref={listRef}
           role="listbox"
-          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md"
+          className={cn(
+            "absolute left-0 right-0 z-50 max-h-48 overflow-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md",
+            side === "above" ? "bottom-full mb-1" : "top-full mt-1",
+          )}
+          data-side={side}
           data-testid="mention-picker"
         >
           {results.map((m, i) => (
