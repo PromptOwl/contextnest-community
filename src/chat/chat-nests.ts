@@ -283,7 +283,7 @@ export async function createChannelNest(
 ): Promise<{ id: string; name: string }> {
   const { createNest, uniqueNestName, deleteNest } = await import("../nests/service.js");
   const name = await uniqueNestName(creator.userId, channelName);
-  const nest = await createNest(creator.userId, name, `The private nest of #${channelName}. Its readers are the channel's members.`);
+  const nest = await createNest(creator.userId, name, `The private nest of the ${channelName} channel. Its readers are the channel's members.`);
   try {
     await getDb().run(
       `INSERT INTO container_nests (nest_id, parent_nest_id, container_id, kind, created_by, created_at, sync_pending)
