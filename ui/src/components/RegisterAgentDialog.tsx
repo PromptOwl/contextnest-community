@@ -85,7 +85,8 @@ export function RegisterAgentDialog({
   defaultNest?: string | null;
   /** The @-picker passes what was typed after the @. */
   initialName?: string;
-  onManageKeys: () => void;
+  /** Absent where the app cannot open the keys page (a nest's own chat). */
+  onManageKeys?: () => void;
 }) {
   const [nest, setNest] = useState("");
   const [name, setName] = useState("");
@@ -132,14 +133,16 @@ export function RegisterAgentDialog({
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Done
               </Button>
-              <Button
-                onClick={() => {
-                  onOpenChange(false);
-                  onManageKeys();
-                }}
-              >
-                Create a nest key
-              </Button>
+              {onManageKeys && (
+                <Button
+                  onClick={() => {
+                    onOpenChange(false);
+                    onManageKeys();
+                  }}
+                >
+                  Create a nest key
+                </Button>
+              )}
             </DialogFooter>
           </div>
         ) : (

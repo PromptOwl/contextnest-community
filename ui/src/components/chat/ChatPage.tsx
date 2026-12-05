@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
-import { useAppNav } from "../../lib/app-nav";
+import { useOptionalAppNav } from "../../lib/app-nav";
 import { RegisterAgentDialog } from "../RegisterAgentDialog";
 import type { ChannelPost, ChannelSummary, MentionItem, MessageSearchHit, PinnedMessage, SavedItem } from "../../lib/api";
 import { messageFeatures } from "../../lib/chat-harness";
@@ -102,7 +102,9 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
   const { adminStatus, workflowPlaneEnabled } = useAuth();
-  const { manageKeys } = useAppNav();
+  // Inside a nest there is no dashboard navigation: the register dialog then
+  // leaves out its "Create a nest key" step instead of crashing the page.
+  const manageKeys = useOptionalAppNav()?.manageKeys;
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
   const layout = paneLayout(width);
