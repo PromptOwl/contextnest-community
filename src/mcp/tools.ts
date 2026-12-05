@@ -164,6 +164,7 @@ import { nestChatEnabled } from "../chat/settings.js";
 import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
+import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -544,6 +545,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_stream",
   // My Work (PO-1180): the caller's own queue, read-only.
   "context_my_work",
+  // The nest's Setup page (PO-1635): a read; gates inside (viewer refused).
+  "context_nest_setup",
   // Hire (PO-1201): the catalog, the hired list, and the recommendations
   // list (a read-only key is offered a list-only view; dismiss is refused).
   "context_hire_catalog",
@@ -5614,6 +5617,10 @@ async function runTool(
       // Where the nest opens (PO-1627): always registered (mcp/routes.ts).
       if (toolName === OPENS_ON_TOOL) {
         return runOpensOnTool(args, ctx);
+      }
+      // The nest's Setup page, read (PO-1635): always registered.
+      if (toolName === NEST_SETUP_TOOL) {
+        return runNestSetupTool(args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

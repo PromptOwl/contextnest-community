@@ -4,8 +4,7 @@
  * picks (`opens_on`, GET /nests/:id). Chat is its own page (the channels
  * page); Documents and Stream are NestView tabs. Instructions, Collaborators,
  * Settings and the activity log are no longer tabs: the header's Setup button
- * opens them as sections of NestView's `setup` tab (the interim Setup, until
- * the Setup page of story 3).
+ * opens NestView's `setup` tab, one Setup page (story 3, PO-1635).
  */
 export type NestViewKey = "chat" | "documents" | "stream";
 export const NEST_VIEW_KEYS: NestViewKey[] = ["chat", "documents", "stream"];
@@ -42,36 +41,81 @@ export function nestSetupAllowed(o: { isReadOnly: boolean; grantOnly: boolean })
   return !o.isReadOnly && !o.grantOnly;
 }
 
-/** The sections of the interim Setup, in order, with their labels. */
-export const SETUP_SECTIONS = ["opens-on", "collaborators", "instructions", "settings", "activity"] as const;
+/**
+ * One Setup page per nest (PO-1635, One nest shape story 3; mock frame 5): five
+ * numbered sections, top to bottom, in the order you need them.
+ */
+export const SETUP_SECTIONS = ["template", "sources", "agents", "access", "opens-on"] as const;
 export type SetupSection = (typeof SETUP_SECTIONS)[number];
-export const SETUP_SECTION_LABELS: Record<SetupSection, string> = {
+export const SETUP_SECTION_TITLES: Record<SetupSection, string> = {
+  template: "Template",
+  sources: "Sources: what fills this nest",
+  agents: "Agents that keep it current",
+  access: "Who can read it, and how changes are reviewed",
   "opens-on": "Where it opens",
-  collaborators: "Collaborators",
-  instructions: "Instructions",
-  settings: "Settings",
-  activity: "Activity log",
 };
-export const DEFAULT_SETUP_SECTION: SetupSection = "opens-on";
 
-export function setupSectionFromParam(raw: string | null | undefined): SetupSection | undefined {
-  return raw && (SETUP_SECTIONS as readonly string[]).includes(raw) ? (raw as SetupSection) : undefined;
+/**
+ * Places a link (`?section=`, an old `?tab=`) can name inside Setup: a section,
+ * or a part of one. Collaborators and Instructions are parts of Who can read
+ * it; Settings (review settings, team chat, fields, the danger zone) and the
+ * activity log sit under More settings, below the five.
+ */
+export const SETUP_PARTS = ["collaborators", "instructions", "settings", "activity"] as const;
+export type SetupPart = (typeof SETUP_PARTS)[number];
+export type SetupAnchor = SetupSection | SetupPart;
+const PART_SECTION: Record<SetupPart, SetupSection | "more"> = {
+  collaborators: "access",
+  instructions: "access",
+  settings: "more",
+  activity: "more",
+};
+
+export function setupSectionFromParam(raw: string | null | undefined): SetupAnchor | undefined {
+  return raw && ((SETUP_SECTIONS as readonly string[]).includes(raw) || (SETUP_PARTS as readonly string[]).includes(raw))
+    ? (raw as SetupAnchor)
+    : undefined;
 }
 
 /**
- * Which Setup sections a viewer gets. Setup itself is for people who can
- * change the nest (not read-only, not a share-grant-only reader); inside it,
- * each section keeps the gate its old tab had.
+ * Which sections a viewer gets (the epic's access table): an owner or admin all
+ * five; an editor Sources, Agents and Who can read it (read-only). A read-only
+ * member gets no Setup at all (nestSetupAllowed).
  */
-export function visibleSetupSections(o: {
-  canManageGovernance: boolean;
-  showCollaborators: boolean;
-}): SetupSection[] {
-  return SETUP_SECTIONS.filter((s) => {
-    if (s === "collaborators") return o.showCollaborators;
-    if (s === "activity") return o.canManageGovernance;
-    return true;
-  });
+export function visibleSetupSections(o: { canAdminister: boolean }): SetupSection[] {
+  return o.canAdminister ? [...SETUP_SECTIONS] : ["sources", "agents", "access"];
+}
+
+/** Who can read it is read-only for an editor: they see it and change nothing. */
+export function setupSectionReadOnly(section: SetupSection, o: { canAdminister: boolean }): boolean {
+  return section === "access" && !o.canAdminister;
+}
+
+/**
+ * Where Setup opens for a link's anchor: the section to scroll to, and the part
+ * to open inside it. A section this viewer does not get opens Setup at their
+ * first section instead (an editor's ?section=opens-on), never an empty page.
+ */
+export function setupLanding(
+  anchor: SetupAnchor | undefined,
+  o: { canAdminister: boolean },
+): { section: SetupSection | "more"; part?: SetupPart } {
+  const visible = visibleSetupSections(o);
+  if (anchor && (SETUP_PARTS as readonly string[]).includes(anchor)) {
+    const part = anchor as SetupPart;
+    return { section: PART_SECTION[part], part };
+  }
+  if (anchor && visible.includes(anchor as SetupSection)) return { section: anchor as SetupSection };
+  return { section: visible[0] };
+}
+
+/**
+ * Nest pages whose old tabs moved into Setup. Workflows → Agents (the agents
+ * that keep a nest current) is Setup's Agents section now (PO-1635).
+ */
+export function retiredNestPageTarget(page: string | null | undefined, tab: string | null | undefined): NestTabTarget | undefined {
+  if (page === "workflows" && tab === "agents") return { tab: "setup", section: "agents" };
+  return undefined;
 }
 
 /**
@@ -92,7 +136,7 @@ export const DEFAULT_NEST_TAB = "documents";
 /** Where a ?tab= value opens: a NestView tab, and for Setup the section. */
 export interface NestTabTarget {
   tab: string;
-  section?: SetupSection;
+  section?: SetupAnchor;
 }
 
 /** Retired slugs that old links still carry → what replaced them.
@@ -133,7 +177,7 @@ export function nestTabFromParam(raw: string | null | undefined): string | undef
  * What a tab value opens. A tab change to `fields` opens the Fields dialog over
  * Documents (po-1213); a retired slug opens what replaced it.
  */
-export function nestTabOpening(tab: string | null | undefined): { tab: string; fieldsOpen: boolean; section?: SetupSection } {
+export function nestTabOpening(tab: string | null | undefined): { tab: string; fieldsOpen: boolean; section?: SetupAnchor } {
   if (tab === "fields") return { tab: DEFAULT_NEST_TAB, fieldsOpen: true };
   const target = nestTabTarget(tab);
   if (!target) return { tab: DEFAULT_NEST_TAB, fieldsOpen: false };

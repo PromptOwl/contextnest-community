@@ -105,11 +105,12 @@ class NestArchivePage {
 
   // ── Setup → Settings ────────────────────────────────────────────────────────
 
-  /** Open the nest's Settings: a section of Setup since One nest shape (PO-1627). */
+  /** Open the nest's Settings: More settings on the Setup page since One nest shape (PO-1627, PO-1635). */
   async openSettings() {
-    this._log('Opening Setup → Settings');
+    this._log('Opening Setup → More settings');
     await this.page.getByTestId('nest-setup').click();
-    await this.page.getByTestId('nest-setup-section-settings').click();
+    const more = this.page.getByTestId('nest-setup-more');
+    if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
   }
 
   /**

@@ -36,6 +36,7 @@ import { CHAT_READ_KEY_TOOL_VIEWS, CHAT_TOOL_DEFINITIONS } from "./chat-tools.js
 import { MY_WORK_TOOL_DEFINITIONS } from "./my-work-tools.js";
 import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
+import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { NEST_AGENT_TOOL_DEFINITIONS } from "./nest-agent-tools.js";
@@ -104,6 +105,8 @@ function nestToolDefinitions() {
     ...STREAM_TOOL_DEFINITIONS,
     // Where the nest opens (PO-1627, One nest shape): Chat, Documents or Stream.
     OPENS_ON_TOOL_DEFINITION,
+    // The nest's Setup page, read in one call (PO-1635).
+    NEST_SETUP_TOOL_DEFINITION,
     // Memory snowball (team chat C6, PO-1199): remember / correct / the
     // decision ledger always (document threads too); the channel knowledge
     // view and the watcher follow the channels switch.

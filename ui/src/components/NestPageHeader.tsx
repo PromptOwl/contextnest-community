@@ -24,6 +24,9 @@ interface Props {
   switcher?: ReactNode;
   /** Right-aligned, view-specific actions. */
   children?: ReactNode;
+  /** Kept mounted but not shown: the Setup page has its own title row and
+   *  the breadcrumb names the nest (PO-1635, mock frame 5). */
+  concealed?: boolean;
 }
 
 export function NestPageHeader({
@@ -33,9 +36,10 @@ export function NestPageHeader({
   badges,
   switcher,
   children,
+  concealed,
 }: Props) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div className={concealed ? "hidden" : "flex flex-wrap items-center justify-between gap-3 mb-4"}>
       {/* flex-wrap: on a phone the status chips drop under the name rather
           than squeezing it to a single letter. */}
       <div className="flex min-w-0 flex-wrap items-center gap-2">

@@ -57,19 +57,21 @@ import { NestPinButton } from "./NestPinButton";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
 import {
   DEFAULT_NEST_TAB,
-  DEFAULT_SETUP_SECTION,
-  SETUP_SECTION_LABELS,
   nestLandingView,
   nestSetupAllowed,
   nestTabOpening,
   nestViewMenuItems,
+  setupLanding,
   setupSectionFromParam,
-  visibleSetupSections,
   type NestViewKey,
-  type SetupSection,
+  type SetupAnchor,
+  type SetupPart,
 } from "../lib/nest-tabs";
 import { NestViewSwitch } from "./nest/NestViewSwitch";
 import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
+import { NestSetupPage } from "./nest/NestSetupPage";
+import { copyTextWithToast } from "../lib/clipboard";
+import { MetacognitionPanel } from "./MetacognitionPanel";
 // Each tab is its own chunk, loaded when first opened.
 const ExternalEditsTab = lazyChunk(() => import("./nest/ExternalEditsTab").then((m) => ({ default: m.ExternalEditsTab })));
 const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
@@ -154,7 +156,7 @@ interface NestViewProps {
   newDocRequest?: number;
   /** Reports tab changes up so App can mirror them into ?tab= (and, for
    *  Setup, ?section=). */
-  onTabChange?: (tab: string, section?: SetupSection) => void;
+  onTabChange?: (tab: string, section?: SetupAnchor) => void;
   /** Setup's section to open on, from ?section= (PO-1627). */
   initialSection?: string;
   /** Open the nest's Chat view (its own page). `replace`: the nest opened on
@@ -200,7 +202,7 @@ export function NestView({
   initialSettings,
   onRenamed,
 }: NestViewProps) {
-  const { isAdmin, adminStatus, authMode, docStreamEnabled } = useAuth();
+  const { isAdmin, adminStatus, authMode, docStreamEnabled, metacognitionEnabled } = useAuth();
   // Mirror server delete rule (see src/nests/routes.ts DELETE /:nestId):
   //   - real-owner nest → only that owner
   //   - anon-owned + open mode → any caller (server treats anon as commons)
@@ -505,8 +507,10 @@ export function NestView({
   // button opens. A retired slug opens what replaced it (lib/nest-tabs).
   const [activeTab, setActiveTabState] = useState(() => nestTabOpening(initialTab).tab);
   const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(initialTab).fieldsOpen);
-  const [setupSection, setSetupSectionState] = useState<SetupSection>(
-    () => nestTabOpening(initialTab).section ?? setupSectionFromParam(initialSection) ?? DEFAULT_SETUP_SECTION,
+  // Where in Setup a link pointed (a section, or a part such as
+  // collaborators); undefined opens Setup at the top (PO-1635).
+  const [setupSection, setSetupSectionState] = useState<SetupAnchor | undefined>(
+    () => nestTabOpening(initialTab).section ?? setupSectionFromParam(initialSection),
   );
   // The view Setup's Done goes back to.
   const viewBeforeSetup = useRef<string>(DEFAULT_NEST_TAB);
@@ -515,23 +519,22 @@ export function NestView({
   // Documents never flashes before Chat or Stream.
   const [landed, setLanded] = useState(() => !!initialTab);
   // Wrapper so every tab change mirrors into ?tab= via App.
-  const setActiveTab = (raw: string, section?: SetupSection) => {
+  const setActiveTab = (raw: string, section?: SetupAnchor) => {
     const opening = nestTabOpening(raw);
     if (opening.fieldsOpen) {
       setFieldsOpen(true);
       return;
     }
     const tab = opening.tab;
-    const nextSection = tab === "setup" ? (section ?? opening.section ?? setupSection) : undefined;
+    const nextSection = tab === "setup" ? (section ?? opening.section) : undefined;
     if (tab === "setup" && activeTab !== "setup") viewBeforeSetup.current = activeTab;
-    if (nextSection) setSetupSectionState(nextSection);
+    if (tab === "setup") setSetupSectionState(nextSection);
     setActiveTabState(tab);
     setLanded(true);
     // The review pane lives in Stream now (its review queue).
     if (tab !== "stream" && openReviewId) setOpenReviewId(null);
     onTabChange?.(tab, nextSection);
   };
-  const setSetupSection = (section: SetupSection) => setActiveTab("setup", section);
   // Follow tab changes made outside the tab strip (sidebar, breadcrumb, back/forward).
   useEffect(() => {
     if (!initialTab) return;
@@ -547,7 +550,7 @@ export function NestView({
       onTabChange?.(opening.tab);
     } else if (opening.tab !== initialTab) {
       // A retired slug (?tab=settings): write what it opened instead.
-      onTabChange?.(opening.tab, opening.tab === "setup" ? section ?? setupSection : undefined);
+      onTabChange?.(opening.tab, opening.tab === "setup" ? section : undefined);
     }
   }, [initialTab, initialSection]);
   // List or grid for Documents, persisted per browser (a reading preference,
@@ -993,10 +996,24 @@ export function NestView({
   // gets the three views and no Setup (EX-6), and so does a share-grant-only
   // reader. Inside it each section keeps its old tab's gate.
   const canSeeSetup = nestSetupAllowed({ isReadOnly, grantOnly });
-  const setupSections = visibleSetupSections({
-    canManageGovernance,
-    showCollaborators: showAccess || showStewards,
-  });
+  // One Setup page (PO-1635): an owner or admin gets all five sections; an
+  // editor Sources, Agents and a read-only Who can read it.
+  const setupCanAdminister = canManageGovernance && !isReadOnly;
+  const setupLand = setupLanding(setupSection, { canAdminister: setupCanAdminister });
+  const setupRead = useQuery({ ...reads.setup(nestId), enabled: canSeeSetup && activeTab === "setup" && !initialLoad });
+  // Setup › Sources › Add a source / Distill again: the existing distill
+  // (POST /onboarding/distill). On a server with no model key it hands back a
+  // prompt for the person's own agent instead, which is copied for them.
+  const startSetupDistill = async (url: string) => {
+    try {
+      const out = await api.startDistill(nestId, url);
+      if (out.mode === "server") toast.success("Distilling. Its documents land as drafts for review.");
+      else await copyTextWithToast(out.prompt, `${out.reason} The prompt for your agent is copied.`);
+      void setupRead.refetch();
+    } catch (e) {
+      toast.error((e as Error | undefined)?.message || "The distill could not start.");
+    }
+  };
   // Chat is a view only for someone who has this nest's chat, and only where
   // the shell can open it.
   const chatAvailable = chatOn && !!onOpenChat;
@@ -1014,13 +1031,15 @@ export function NestView({
     if (activeTab === "setup" && setupSection === "settings") setFieldsOpen(true);
     setActiveTab(DEFAULT_NEST_TAB);
   }, [initialLoad, activeTab, tabVisible[activeTab]]);
-  // A Setup section this viewer doesn't get (an editor's ?section=activity)
-  // falls back to the first one.
+  // A link into Setup (?section=agents, an old ?tab=collaborators) scrolls to
+  // its section once the page is there; a section this viewer doesn't get
+  // lands on their first one (setupLanding).
   useEffect(() => {
-    if (!initialLoad && activeTab === "setup" && !setupSections.includes(setupSection)) {
-      setSetupSectionState(setupSections[0] ?? DEFAULT_SETUP_SECTION);
-    }
-  }, [initialLoad, activeTab, setupSection, setupSections.join(",")]);
+    if (initialLoad || activeTab !== "setup" || !setupSection) return;
+    const id = setupLand.section === "more" ? "setup-more" : `setup-${setupLand.section}`;
+    const t = window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: "start" }), 0);
+    return () => window.clearTimeout(t);
+  }, [initialLoad, activeTab, setupSection, setupLand.section]);
   // Opened with no view named (a nest row, the rail, /nest/<id>): land on the
   // view the owner picked (EX-1), Documents when none (EX-2). Chat needs this
   // caller to have the nest's chat; otherwise Documents.
@@ -1510,6 +1529,7 @@ export function NestView({
       <NestPageHeader
         nestName={nestName}
         onBack={onBack}
+        concealed={activeTab === "setup" && canSeeSetup}
         title={
           canManage ? (
             // A floor on the name's width so the header's chips wrap under it
@@ -2037,51 +2057,96 @@ export function NestView({
           </TabsContent>
         )}
 
-        {/* Setup (PO-1627): how the nest works, one section at a time —
-            where it opens, people, instructions, settings, the activity log.
-            The interim home of the old tabs until the Setup page (story 3). */}
+        {/* Setup (PO-1635, One nest shape story 3; mock frame 5): one page,
+            five sections top to bottom — Template, Sources, Agents, Who can
+            read it, Where it opens. The panels that were the Instructions,
+            Collaborators and Settings tabs, Workflows → Agents and the
+            activity log come in unchanged, with their own endpoints. */}
         {canSeeSetup && (
-          <TabsContent value="setup" className="space-y-5" data-testid="nest-setup-view">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div role="tablist" aria-label="Setup sections" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg border bg-muted/40 p-0.5">
-                {setupSections.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={setupSection === id}
-                    data-state={setupSection === id ? "active" : "inactive"}
-                    data-testid={`nest-setup-section-${id}`}
-                    onClick={() => setSetupSection(id)}
-                    className={`h-8 rounded-md px-3 text-sm ${setupSection === id ? "bg-background font-semibold text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-                  >
-                    {SETUP_SECTION_LABELS[id]}
-                  </button>
-                ))}
+          <TabsContent value="setup" className="mt-0" data-testid="nest-setup-view">
+            <NestSetupPage
+              nestName={editableName || nestName}
+              setup={setupRead.data}
+              canAdminister={setupCanAdminister}
+              openPart={setupLand.part as SetupPart | undefined}
+              onDone={() => setActiveTab(viewBeforeSetup.current)}
+              onDistill={startSetupDistill}
+              slackConnectHref={
+                setupCanAdminister && setupRead.data?.sources.slack?.can_connect && !setupRead.data.sources.slack.connected
+                  ? `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`
+                  : null
+              }
+              onEditReview={() => setShowSettings(true)}
+              agents={
+                !metacognitionEnabled ? (
+                  <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
+                    Agents that keep a nest current are off on this server. A server admin can turn them on.
+                  </p>
+                ) : setupCanAdminister ? (
+                  <MetacognitionPanel nestId={nestId} embedded />
+                ) : (
+                  <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-editor">
+                    An owner or admin sets up the agents that keep {editableName || nestName} current.
+                  </p>
+                )
+              }
+              people={
+                (showAccess || showStewards) ? (
+              <div className="space-y-4">
+              <div className="space-y-4">
+            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
+              {showAccess && (
+                <CollaboratorsTab
+                  nestId={nestId}
+                  nestName={nestName}
+                  canManage={canManage}
+                  canManageGovernance={canManageGovernance}
+                  stewardshipEnabled={stewardshipEnabled}
+                  currentUserEmail={currentEmail}
+                  callerPermission={permission ?? undefined}
+                  onOpenSettings={() => setShowSettings(true)}
+                  onChanged={fetchData}
+                />
+              )}
+              {showStewards && (
+                <section aria-label="Stewards" className="space-y-4" data-testid="nest-stewards-section">
+                  <StewardsTab
+                    nestId={nestId}
+                    canManage={canManageGovernance && !caps.isReadOnly}
+                    currentUserEmail={currentEmail}
+                    onAssign={() => setShowAssignSteward(true)}
+                    onRemove={setRemoveStewardId}
+                    onEditRole={setEditingSteward}
+                  />
+                </section>
+              )}
+            </Suspense>
               </div>
-              <Button variant="outline" size="sm" onClick={() => setActiveTab(viewBeforeSetup.current)} data-testid="nest-setup-done">
-                Done
-              </Button>
-            </div>
-
-            {setupSection === "opens-on" && (
-              <NestOpensOnPicker
-                nestId={nestId}
-                nestName={editableName || nestName}
-                value={opensOn}
-                canEdit={canManageGovernance && !isReadOnly}
-                chatOffered={chatOn}
-                onSaved={setOpensOn}
-              />
-            )}
-
-            {setupSection === "instructions" && (
+              </div>
+                ) : null
+              }
+              instructions={
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
               <InstructionsTab nestId={nestId} canEdit={canManage && !isReadOnly} />
             </Suspense>
-            )}
-
-            {setupSection === "settings" && (
+              }
+              opensOn={
+                <NestOpensOnPicker
+                  nestId={nestId}
+                  nestName={editableName || nestName}
+                  value={opensOn}
+                  canEdit={setupCanAdminister}
+                  chatOffered={chatOn}
+                  onSaved={(v) => {
+                    setOpensOn(v);
+                    void setupRead.refetch();
+                  }}
+                  bare
+                />
+              }
+              more={
+                <div className="space-y-8">
+                  <div id="setup-settings" className="space-y-6">
               <div className="space-y-6">
             {canManageGovernance && !isReadOnly && (
             <section className="space-y-2" aria-labelledby="settings-governance">
@@ -2142,9 +2207,10 @@ export function NestView({
               </section>
             )}
               </div>
-            )}
-
-            {setupSection === "activity" && canManageGovernance && (
+                  </div>
+                  {canManageGovernance && (
+                    <section id="setup-activity" aria-labelledby="setup-activity-title" className="space-y-4">
+                      <h2 id="setup-activity-title" className="text-base font-semibold">Activity log</h2>
               <div className="space-y-4">
             <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Activity view">
               {([["documents", "Changes and reads"], ["calls", "API and agent calls"]] as const).map(([id, label]) => (
@@ -2173,39 +2239,11 @@ export function NestView({
               <ActivityTracePage nestId={nestId} />
             )}
               </div>
-            )}
-
-            {setupSection === "collaborators" && (showAccess || showStewards) && (
-              <div className="space-y-4">
-            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              {showAccess && (
-                <CollaboratorsTab
-                  nestId={nestId}
-                  nestName={nestName}
-                  canManage={canManage}
-                  canManageGovernance={canManageGovernance}
-                  stewardshipEnabled={stewardshipEnabled}
-                  currentUserEmail={currentEmail}
-                  callerPermission={permission ?? undefined}
-                  onOpenSettings={() => setShowSettings(true)}
-                  onChanged={fetchData}
-                />
-              )}
-              {showStewards && (
-                <section aria-label="Stewards" className="space-y-4" data-testid="nest-stewards-section">
-                  <StewardsTab
-                    nestId={nestId}
-                    canManage={canManageGovernance && !caps.isReadOnly}
-                    currentUserEmail={currentEmail}
-                    onAssign={() => setShowAssignSteward(true)}
-                    onRemove={setRemoveStewardId}
-                    onEditRole={setEditingSteward}
-                  />
-                </section>
-              )}
-            </Suspense>
-              </div>
-            )}
+                    </section>
+                  )}
+                </div>
+              }
+            />
           </TabsContent>
         )}
       </Tabs>
