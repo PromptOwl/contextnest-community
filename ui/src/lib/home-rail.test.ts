@@ -59,6 +59,10 @@ describe("decisionRows: reviews, requests and external edits as one list", () =>
       "Access request · from dana@fernhill.test · Fernhill",
     ]);
   });
+  it("follow-up 2026-12-05: names the requester by display name, the email only when they set none (PO-1640)", () => {
+    const rows = decisionRows([{ ...review, requested_by_name: "Dana Ortiz" }, { ...review, title: "Other", requested_by_name: null, requested_at: "2026-12-03T00:00:00Z" }], []);
+    expect(rows.map((r) => r.sub)).toEqual(["Draft · from Dana Ortiz · Fernhill", "Draft · from dana@fernhill.test · Fernhill"]);
+  });
   it("orders SQL and ISO timestamps as instants", () => {
     const rows = decisionRows([{ ...review, requested_at: "2026-12-04 10:00:00" }], [{ ...external, detected_at: "2026-12-04T09:00:00.000Z" }]);
     expect(rows.map((r) => r.kind)).toEqual(["review", "external"]);
