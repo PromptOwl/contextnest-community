@@ -1,0 +1,247 @@
+/**
+ * Hootie on Home uses the outside tools a nest already connected (PO-1645):
+ * a metacognition agent's MCP servers, through the same MCP client, on the
+ * nest's own credential. Only the nest's owner or an admin; only the tools
+ * the nest allowed; a tool the server marks read-only runs, any other waits
+ * on the confirm card.
+ *
+ *   H-C1  the owner sees the connected server's allowed tools, labelled as
+ *         provided by that server
+ *   H-C2  a read-only tool runs at once on the nest's token
+ *   H-C3  a tool that changes things is proposed; Confirm runs it
+ *   H-C4  (denied) a tool the nest didn't allow is refused
+ *   H-C5  (denied) an editor of the nest gets no outside tools, and naming
+ *         one reads like a server that doesn't exist
+ */
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import {
+  describeModelError as realDescribeModelError,
+  ModelRefusedError as RealModelRefusedError,
+  ToolsRejectedError as RealToolsRejectedError,
+} from "../src/hootie/model.js";
+import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
+
+type User = { apiKey: string; email: string; userId: string; cookie: string };
+interface SseEvent {
+  event: string;
+  data: any;
+}
+
+function parseSse(text: string): SseEvent[] {
+  return text
+    .split("\n\n")
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .map((chunk) => {
+      let event = "message";
+      const data: string[] = [];
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).trim());
+      }
+      const raw = data.join("\n");
+      try {
+        return { event, data: JSON.parse(raw) };
+      } catch {
+        return { event, data: raw };
+      }
+    });
+}
+
+let scriptedRounds: Array<{ text?: string; calls?: Array<{ name: string; input: unknown }> }> = [];
+let modelRounds: Array<{ system: string; messages: any[]; tools: string[] }> = [];
+let mcpCalls: Array<{ tool: string; args: any; ctx: any }> = [];
+
+const TEST_GATEWAY = { baseUrl: "http://127.0.0.1:9", key: "sk-po-test", defaultModel: "default-claude/claude-sonnet-5" };
+
+beforeAll(() => {
+  vi.doMock("../src/hootie/model.js", () => ({
+    streamRound: async function* (params: { system: string; messages: any[]; tools?: Array<{ name: string }> }) {
+      const n = modelRounds.push({
+        system: params.system,
+        messages: JSON.parse(JSON.stringify(params.messages)),
+        tools: (params.tools ?? []).map((t) => t.name),
+      });
+      const round = scriptedRounds.shift() ?? { text: "Hoot." };
+      if (round.text) yield round.text;
+      const toolCalls = (round.calls ?? []).map((c, i) => ({ id: `call_${n}_${i}`, name: c.name, input: c.input }));
+      return {
+        toolCalls,
+        assistant: [...(round.text ? [{ type: "text", text: round.text }] : []), ...toolCalls.map((c) => ({ type: "tool_use", ...c }))],
+      };
+    },
+    streamAnswer: async function* () {
+      yield "Hoot.";
+    },
+    describeModelError: realDescribeModelError,
+    ModelRefusedError: RealModelRefusedError,
+    ToolsRejectedError: RealToolsRejectedError,
+  }));
+  vi.doMock("../src/workflow/env-routes.js", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../src/workflow/env-routes.js")>();
+    return { ...actual, storedEnvValues: async () => ({ MCP_DESK_TOKEN: "desk-secret-token" }) };
+  });
+  vi.doMock("../src/mcp/tools.js", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../src/mcp/tools.js")>();
+    return {
+      ...actual,
+      handleToolCall: async (tool: string, args: any, ctx: any) => {
+        mcpCalls.push({ tool, args: JSON.parse(JSON.stringify(args)), ctx: { ...ctx, storage: undefined, queryEngine: undefined, versionManager: undefined } });
+        return actual.handleToolCall(tool, args, ctx);
+      },
+    };
+  });
+});
+afterAll(() => {
+  vi.doUnmock("../src/hootie/model.js");
+  vi.doUnmock("../src/mcp/tools.js");
+  vi.doUnmock("../src/workflow/env-routes.js");
+});
+
+let env: ReturnType<typeof setupTestEnv>;
+let app: any;
+let priya: User;
+let dana: User;
+let juniper: string;
+let connections: Array<{ token: string | null; url: string }> = [];
+let calls: Array<{ name: string; args: any }> = [];
+
+async function post(path: string, user: { cookie?: string } | null, body: unknown) {
+  const res = await app.request(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(user?.cookie ? { Cookie: user.cookie } : {}) },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data: any = text;
+  try {
+    data = JSON.parse(text);
+  } catch {}
+  return { status: res.status, text, data };
+}
+async function chat(user: User, message: string) {
+  const r = await post("/hootie/chat", user, { message });
+  return { ...r, events: parseSse(r.text) };
+}
+const confirmCard = (events: SseEvent[]) => events.filter((e) => e.event === "card" && e.data.kind === "confirm").map((e) => e.data);
+const resultsAfter = (round: number) => modelRounds[round + 1].messages.at(-1).content as any[];
+
+beforeAll(async () => {
+  env = setupTestEnv();
+  process.env.HOOTIE_ENABLED = "true";
+  process.env.FEATURE_WORKFLOW_PLANE = "true";
+  process.env.FEATURE_METACOGNITION = "true";
+  app = await createTestApp("key", { features: ["byok"], gateway: TEST_GATEWAY });
+  priya = (await registerUser(app, "priya@fernhill.test", "Priya")) as User;
+  await resetAuthRateLimit();
+  dana = (await registerUser(app, "dana@fernhill.test", "Dana")) as User;
+  await resetAuthRateLimit();
+  juniper = (await jsonRequest(app, "POST", "/nests", { name: "Juniper rollout" }, priya.apiKey)).data.nest.id;
+  expect((await jsonRequest(app, "POST", `/nests/${juniper}/collaborators`, { email: dana.email, permission: "write" }, priya.apiKey)).status).toBe(201);
+  const agentNode = (await jsonRequest(app, "POST", `/nests/${juniper}/nodes`, { title: "Desk watcher", content: "Watch the desk." }, priya.apiKey)).data.node.id;
+  const { upsertAgent } = await import("../src/metacognition/store.js");
+  const { parseConfig } = await import("../src/metacognition/config.js");
+  await upsertAgent({
+    nestId: juniper,
+    nodeId: agentNode,
+    enabled: false,
+    savedBy: priya.email,
+    config: parseConfig({
+      persona: { name: "Desk" },
+      mcp_servers: [{ name: "desk", url: "https://mcp.example.com/mcp", allowed_tools: ["search_tickets", "close_ticket"], auth_env: "MCP_DESK_TOKEN" }],
+    }),
+  });
+  const { setMcpConnector } = await import("../src/metacognition/mcp-client.js");
+  setMcpConnector(async (server, token) => {
+    connections.push({ token, url: server.url });
+    return {
+      listTools: async () => [
+        { name: "search_tickets", description: "Search support tickets", inputSchema: { type: "object", properties: { q: { type: "string" } } }, annotations: { readOnlyHint: true } },
+        { name: "close_ticket", description: "Close a ticket", inputSchema: { type: "object", properties: { id: { type: "string" }, note: { type: "string" } } }, annotations: { readOnlyHint: false } },
+        { name: "delete_everything", description: "Not allowed", inputSchema: {} },
+      ],
+      callTool: async (name, args) => {
+        calls.push({ name, args });
+        return { text: name === "search_tickets" ? "Ticket 42: Juniper SSO broken" : "Closed 42", isError: false };
+      },
+      close: async () => {},
+    };
+  });
+}, 120_000);
+
+beforeEach(() => {
+  scriptedRounds = [];
+  modelRounds = [];
+  mcpCalls = [];
+  connections = [];
+  calls = [];
+});
+
+afterAll(async () => {
+  const { setMcpConnector } = await import("../src/metacognition/mcp-client.js");
+  setMcpConnector(null);
+  delete process.env.HOOTIE_ENABLED;
+  delete process.env.FEATURE_WORKFLOW_PLANE;
+  delete process.env.FEATURE_METACOGNITION;
+  await env.cleanup();
+});
+
+describe("outside tools a nest connected", () => {
+  it("are offered only while the nests' agents are on", async () => {
+    process.env.FEATURE_METACOGNITION = "false";
+    scriptedRounds = [{ text: "ok" }];
+    await chat(priya, "hi");
+    expect(modelRounds[0].tools).not.toContain("call_external");
+    process.env.FEATURE_METACOGNITION = "true";
+  });
+
+  it("H-C1: the owner sees the allowed tools, labelled by server and nest", async () => {
+    scriptedRounds = [{ calls: [{ name: "external_tools", input: {} }] }, { text: "ok" }];
+    await chat(priya, "what tools are connected?");
+    expect(modelRounds[0].tools).toEqual(expect.arrayContaining(["external_tools", "call_external"]));
+    const listed = String(resultsAfter(0)[0].content);
+    expect(listed).toContain("[Provided by MCP: desk, Juniper rollout] Search support tickets");
+    expect(listed).toContain("close_ticket (changes things: proposed to the person)");
+    expect(listed).not.toContain("delete_everything");
+  });
+
+  it("H-C2: a read-only tool runs at once on the nest's token", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: "Juniper rollout", server: "desk", tool: "search_tickets", arguments: { q: "Juniper" } } }] }, { text: "Ticket 42." }];
+    await chat(priya, "any Juniper tickets?");
+    expect(String(resultsAfter(0)[0].content)).toContain("Ticket 42: Juniper SSO broken");
+    expect(calls).toEqual([{ name: "search_tickets", args: { q: "Juniper" } }]);
+    expect(connections[0].token).toBe("desk-secret-token");
+  });
+
+  it("H-C3: a tool that changes things is proposed; Confirm runs it", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: juniper, server: "desk", tool: "close_ticket", arguments: { id: "42", note: "fixed" } } }] }, { text: "Proposed." }];
+    const { events } = await chat(priya, "close ticket 42");
+    expect(calls).toEqual([]);
+    const [card] = confirmCard(events);
+    expect(card.actions[0]).toMatchObject({ tool: "desk/close_ticket", title: "close_ticket on desk", nest_name: "Juniper rollout" });
+    const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+    expect(res.data.results[0]).toMatchObject({ ok: true, text: "Closed 42" });
+    expect(calls).toEqual([{ name: "close_ticket", args: { id: "42", note: "fixed" } }]);
+  });
+
+  it("H-C4 (denied): a tool the nest didn't allow is refused, nothing connects for it", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: juniper, server: "desk", tool: "delete_everything" } }] }, { text: "no" }];
+    await chat(priya, "wipe it");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("H-C5 (denied): an editor gets no outside tools; naming one reads like none exists", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "external_tools", input: {} }, { name: "call_external", input: { nest: juniper, server: "desk", tool: "search_tickets", arguments: { q: "x" } } }] },
+      { text: "none" },
+    ];
+    await chat(dana, "any tickets?");
+    const [listed, called] = resultsAfter(0);
+    expect(String(listed.content)).toContain("No outside tools are connected in a nest this person manages.");
+    expect(called.is_error).toBe(true);
+    expect(String(called.content)).toContain("No connected tool by that name in a nest you manage. external_tools lists them.");
+    expect(connections).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+});
