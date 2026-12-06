@@ -75,6 +75,8 @@ describe("FU-3: boards and enums read as words", () => {
     expect(p.fields.map((f) => `${f.label}: ${f.value}`)).toEqual(["Board: Launch board"]);
     const unknown = presentAction({ tool: "context_app_pin", args: { nest: "n1", board: "0764f72d-7696-4501-8399-a5633338b79b", target: "nest" }, nestName: "Fernhill", ...known });
     expect(JSON.stringify(unknown.fields)).not.toContain("0764f72d");
+    // A board picked by id is what the change is aimed at: not editable.
+    expect(p.fields[0].editable).toBe(false);
     expect(show("context_set_visibility", { nest: "n1", visibility: "org" }).fields[0].value).toBe("Anyone signed in to this server");
   });
 });
