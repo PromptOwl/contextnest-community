@@ -101,7 +101,7 @@ export function namedLines(named: Colleague[], tagged: boolean): string[] {
   if (named.length === 0) return [];
   return [
     tagged
-      ? "The person tagged or named these colleagues (they can @mention them in the nests listed). A tag means: loop them in. Include them in what you propose — a message to them about it, or as the assignee when the person hands something over. Use the email only as a tool argument; call them by name."
+      ? "The person tagged or named these colleagues (they can @mention them in the nests listed). A tag means: loop them in. Propose it now with the tools — a message to them about it (send_message), or them as the assignee when the person hands something over — so it is on the card, not only in your answer. Use the email only as a tool argument; call them by name."
       : "The question names these colleagues (they can @mention them in the nests listed). Use the email only as a tool argument (an assignee, a message's recipients); call them by name.",
     ...named.slice(0, 10).map(line),
   ];
