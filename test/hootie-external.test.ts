@@ -244,7 +244,7 @@ describe("outside tools a nest connected", () => {
     const { events } = await chat(priya, "close ticket 42");
     expect(calls).toEqual([]);
     const [card] = confirmCard(events);
-    expect(card.actions[0]).toMatchObject({ tool: "desk/close_ticket", title: "close_ticket on desk", nest_name: "Juniper rollout" });
+    expect(card.actions[0]).toMatchObject({ tool: "desk/close_ticket", title: "Close ticket in desk", nest_name: "Juniper rollout" });
     const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
     expect(res.data.results[0]).toMatchObject({ ok: true, text: "Closed 42" });
     expect(calls).toEqual([{ name: "close_ticket", args: { id: "42", note: "fixed" } }]);

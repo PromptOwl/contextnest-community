@@ -155,7 +155,11 @@ export function ConfirmCardView({ card, send, onChanged }: { card: ConfirmCard; 
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(card.actions.map((a) => a.id)));
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({});
   const many = card.actions.length > 1;
-  const removing = card.actions.some((a) => a.effect === "remove" && chosen.has(a.id));
+  // Asked twice (confirm.ts asksTwice): a removal, or a change to who can
+  // see something — the second step says which.
+  const twice = card.actions.filter((a) => (a.effect === "remove" || a.effect === "access") && chosen.has(a.id));
+  const removing = twice.length > 0;
+  const accessOnly = removing && twice.every((a) => a.effect === "access");
   const results = phase.at === "done" ? new Map(phase.results.map((r) => [r.id, r])) : null;
   const settled = phase.at === "done" || phase.at === "cancelled";
 
@@ -205,10 +209,15 @@ export function ConfirmCardView({ card, send, onChanged }: { card: ConfirmCard; 
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className={cn("text-sm font-medium", a.effect === "remove" && "text-destructive")}>
+                  <p className={cn("text-sm font-medium", (a.effect === "remove" || a.effect === "access") && "text-destructive")}>
                     {a.title}
                     {a.nest_name && <span className="font-normal text-muted-foreground"> · {a.nest_name}</span>}
                   </p>
+                  {a.caution && (
+                    <p className="mt-0.5 text-xs font-medium text-destructive" data-testid="hootie-confirm-caution">
+                      {a.caution}
+                    </p>
+                  )}
                   {a.recipients?.map((who) => (
                     <p key={who} className="text-xs text-muted-foreground">
                       {who.startsWith("Mentions:") ? who : `To ${who}`}
@@ -271,14 +280,16 @@ export function ConfirmCardView({ card, send, onChanged }: { card: ConfirmCard; 
       {phase.at === "failed" && <p className="mt-2 text-xs text-destructive">{phase.message}</p>}
       {phase.at === "arming" && (
         <p className="mt-3 text-xs text-destructive" data-testid="hootie-confirm-arming">
-          This removes something. It can't be undone from here.
+          {accessOnly
+            ? twice.map((a) => a.caution).filter(Boolean).join(" ") || "This changes who can see something."
+            : "This removes something. It can't be undone from here."}
         </p>
       )}
       {!settled && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {phase.at === "arming" ? (
             <Button size="sm" variant="destructive" onClick={() => void go(true)} data-testid="hootie-confirm-strong">
-              Yes, remove
+              {accessOnly ? "Yes, change who can see it" : "Yes, remove"}
             </Button>
           ) : (
             <Button

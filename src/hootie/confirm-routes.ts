@@ -56,7 +56,7 @@ export async function confirmRoute(c: Context<AuthEnv>) {
     stillInScope: (nestId) => nestId === null || scope.nests.has(nestId),
   });
   if (outcome.status === "expired") return c.json({ error: "This card has expired. Ask Hootie again.", reason: "expired" }, 404);
-  if (outcome.status === "needs_strong") return c.json({ error: "This removes something: confirm it a second time.", reason: "confirm_strong" }, 409);
+  if (outcome.status === "needs_strong") return c.json({ error: "This removes something or changes who can see it: confirm it a second time.", reason: "confirm_strong" }, 409);
   if (outcome.status === "cancelled") return c.json({ status: "cancelled", results: [] });
   return c.json({ status: "done", results: outcome.results });
 }

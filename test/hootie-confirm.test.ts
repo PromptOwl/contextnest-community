@@ -190,7 +190,7 @@ describe("H-B1: a write waits for Confirm, then runs as the person", () => {
     const [card] = confirmCard(events);
     expect(card).toMatchObject({ kind: "confirm", strong: false });
     expect(card.actions).toHaveLength(1);
-    expect(card.actions[0]).toMatchObject({ tool: "context_create", title: "Create document", nest_id: juniper, nest_name: "Juniper rollout", effect: "add" });
+    expect(card.actions[0]).toMatchObject({ tool: "context_create", title: "Create task", nest_id: juniper, nest_name: "Juniper rollout", effect: "add" });
     expect(card.actions[0].fields).toEqual(expect.arrayContaining([expect.objectContaining({ key: "title", value: "Follow up with Granite", editable: true })]));
     // The card comes before done, so the panel can draw it with the answer.
     const order = events.map((e) => e.event);
@@ -369,7 +369,8 @@ describe("H-B10/H-B11: messages", () => {
     expect(mcpCalls).toEqual([]);
     const [card] = confirmCard(events);
     expect(card.actions[0]).toMatchObject({ tool: "send_message", title: "Send a direct message", nest_name: "Juniper rollout" });
-    expect(card.actions[0].recipients[0]).toContain("dana@fernhill.test");
+    // Her name, not her address (FU-3).
+    expect(card.actions[0].recipients[0]).toBe("Dana");
     expect(card.actions[0].fields[0]).toMatchObject({ key: "body", value: "Can you take the renewal terms? @Dana", editable: true });
 
     const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });

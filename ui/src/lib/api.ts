@@ -4075,6 +4075,13 @@ export async function listMentionablePeople(nestId: string) {
   );
 }
 
+/** Home's `@` picker (GET /hootie/people): the people the caller can
+ *  @mention across their nests — each nest's roster, behind the same gate
+ *  as /mentionable — with the nests they share. */
+export async function listHomePeople() {
+  return request<{ people: Array<{ email: string; name: string | null; nests: Array<{ id: string; name: string }> }> }>(`/hootie/people`);
+}
+
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */

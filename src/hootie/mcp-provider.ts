@@ -51,7 +51,9 @@ import type { HomeScope, ReadableNest } from "./scope.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
-import { actionTitle, effectOf, fieldsOf, type Proposals } from "./confirm.js";
+import { ACCESS_NOT_ASKED, askedForAccess, changesAccess, effectOf, type Proposals } from "./confirm.js";
+import { presentAction } from "./present.js";
+import type { Colleague } from "./people.js";
 
 /** One MCP tool as Hootie sees it. */
 export interface RegistryEntry {
@@ -114,7 +116,7 @@ export function mcpRegistry(): RegistryEntry[] {
 }
 
 /** The node-id arguments the allowlist checks. */
-const NODE_ARGS = ["id", "node_id", "ids", "parent"];
+const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** What the provider acts with: the turn's scope, never more. */
@@ -124,8 +126,24 @@ export interface RegistryContext {
   client: ClientMetadata;
   /** Nodes the calls handed this person, so an answer can cite them. */
   seen: Map<string, ContextNodeSummary & { nest_id: string; nest_name: string }>;
+  /** Other things the calls named (boards, views, channels): id → name. */
+  names?: Map<string, string>;
   /** Where this turn's writes go to wait for the person. Absent: no writes. */
   proposals?: Proposals;
+  /** The people this person can @mention (people.ts): a card names them. */
+  people?: () => Promise<Colleague[]>;
+  /** What the person asked this turn (and just before), for the checks
+   *  that depend on it: an access change only when they asked for one. */
+  request?: string;
+}
+
+/** An email → the person's name, from the people this person can @mention;
+ *  themselves → "you". Null: keep the email. */
+export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "scope">): Promise<(email: string) => string | null> {
+  const people = (await ctx.people?.().catch(() => [])) ?? [];
+  const names = new Map(people.filter((p) => p.name).map((p) => [p.email.toLowerCase(), p.name as string]));
+  const me = ctx.scope.email.toLowerCase();
+  return (email) => (email.toLowerCase() === me ? "you" : (names.get(email.toLowerCase()) ?? null));
 }
 
 /** Fixed copy: never echoes the nest or id that was asked for. */
@@ -146,8 +164,13 @@ export function remember(
 ): void {
   ctx.turn.allowInNest(nest.id, id, title);
   const key = nestNodeKey(nest.id, id);
-  if (!ctx.seen.has(key)) {
+  const had = ctx.seen.get(key);
+  if (!had) {
     ctx.seen.set(key, { id, title, type: typeof type === "string" ? type : "document", tags, nest_id: nest.id, nest_name: nest.name });
+  } else if (typeof type === "string" && type !== had.type && had.type === "document") {
+    // A read that says what it is (a task, a view) beats an earlier one
+    // that didn't: the card calls it by its kind.
+    had.type = type;
   }
 }
 
@@ -166,6 +189,10 @@ function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null)
     const id = isNodeIdValue(o.id) ? o.id : isNodeIdValue(o.node_id) ? o.node_id : null;
     if (own && id && title) {
       remember(ctx, own, id, title, typeof o.type === "string" ? o.type : o.frontmatter?.type, Array.isArray(o.tags) ? o.tags : []);
+    } else if (typeof o.id === "string" && !isNodeIdValue(o.id) && (typeof o.name === "string" || title)) {
+      // A board, view, channel or thread: its name, so a card never shows
+      // its id.
+      if (ctx.names && !ctx.names.has(o.id)) ctx.names.set(o.id, (typeof o.name === "string" ? o.name : title) as string);
     }
     for (const v of Object.values(o)) walk(v, depth + 1, own);
   };
@@ -298,21 +325,42 @@ export async function proposeEntry(
 ): Promise<ToolOutput> {
   if (!ctx.proposals) return { content: `${entry.name} writes; writing is not available here. Tell the person what you would change.`, isError: true };
   if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
-  const titleOf = (id: string) => (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null);
+  if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
+  const titleOf = (id: string) =>
+    (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.scope.nests.get(id)?.name ?? null;
+  const typeOf = (ref: string) => {
+    if (!nest) return null;
+    const byId = ctx.seen.get(nestNodeKey(nest.id, ref));
+    if (byId) return byId.type ?? null;
+    const key = citationKey(ref);
+    const titled = [...ctx.seen.values()].filter((n) => n.nest_id === nest.id && citationKey(n.title) === key);
+    return titled.length === 1 ? (titled[0].type ?? null) : null;
+  };
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
     const body = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
     if (typeof body === "string") diff = { before: body, after: args.mode === "append" ? `${body}\n\n${args.content}` : args.content };
   }
+  const effect = effectOf(entry.name, args);
+  const shown = presentAction({
+    tool: entry.name,
+    args,
+    nestName: nest?.name ?? null,
+    titleOf,
+    typeOf,
+    personOf: await nameOfPerson(ctx),
+    removes: effect === "remove",
+  });
   const line = ctx.proposals.add(
     {
       tool: entry.name,
-      title: actionTitle(entry.name),
+      title: shown.title,
       nest_id: nest?.id ?? null,
       nest_name: nest?.name ?? null,
-      effect: effectOf(entry.name, args),
-      fields: fieldsOf(args, titleOf, { name: entry.name, effect: effectOf(entry.name, args) }),
+      effect,
+      fields: shown.fields,
+      ...(shown.caution ? { caution: shown.caution } : {}),
       ...(diff ? { diff } : {}),
     },
     args,

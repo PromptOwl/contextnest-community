@@ -133,6 +133,18 @@ export async function canSeeRoster(
 }
 
 /**
+ * The people this caller may @mention in a nest: its roster, when they may
+ * see it (`canSeeRoster`), else null. The one gate behind GET
+ * /nests/:id/mentionable and Hootie's people lookup on Home — nest people
+ * only, never the server directory, so a shared deployment's other tenants
+ * never show up.
+ */
+export async function mentionablePeople(nestId: string, userId: string, callerEmail: string): Promise<NestPerson[] | null> {
+  const people = await listNestPeople(nestId);
+  return (await canSeeRoster(nestId, userId, callerEmail, people)) ? people : null;
+}
+
+/**
  * The one account a written `@name` reaches outside the roster — exact email,
  * else a unique local part or display name, the same rule resolveMention
  * applies to the roster. A per-name lookup rather than a directory load, so

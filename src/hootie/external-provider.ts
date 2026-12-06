@@ -26,9 +26,9 @@ import { mcpTokenFrom } from "../metacognition/tools.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { resolveNestPermission, permissionLevel } from "../shared/access.js";
 import type { HootieTool, ToolOutput } from "./tools.js";
-import type { RegistryContext } from "./mcp-provider.js";
+import { nameOfPerson, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./scope.js";
-import { fieldsOf } from "./confirm.js";
+import { humanLabel, presentAction } from "./present.js";
 
 const MANAGES = new Set(["owner", "admin"]);
 const MAX_RESULT = 16_000;
@@ -160,7 +160,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
     status: (input) => {
       const c = check(input);
       const nest = "refused" in c ? null : ctx.scope.resolveNest(c.nest);
-      return "refused" in c || !nest ? "Looked at connected tools" : `Outside tool ${c.tool} · ${nest.name}`;
+      return "refused" in c || !nest ? "Looked at connected tools" : `Outside tool · ${nest.name}`;
     },
     run: async (input): Promise<ToolOutput> => {
       const c = check(input);
@@ -172,12 +172,14 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       }
       let readOnly = false;
       let destructive = false;
+      let title: string | null = null;
       try {
         const conn = await connect(server);
         try {
           const t = (await conn.listTools()).find((x) => x.name === c.tool);
           readOnly = t?.annotations?.readOnlyHint === true;
           destructive = t?.annotations?.destructiveHint === true;
+          title = typeof t?.annotations?.title === "string" && t.annotations.title.trim() ? t.annotations.title.trim() : null;
           if (readOnly) {
             const out = await conn.callTool(c.tool, c.args);
             return { content: out.text.slice(0, MAX_RESULT), ...(out.isError ? { isError: true } : {}) };
@@ -190,14 +192,25 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       }
       if (!ctx.proposals) return { content: "Outside changes can't be made from here.", isError: true };
       const effect = destructive ? "remove" : "add";
+      // The card speaks the outside tool's own title (its annotations), else
+      // its name in words, and names the service — never the raw tool name.
+      const shown = presentAction({
+        tool: c.tool,
+        args: c.args,
+        nestName: server.nest.name,
+        titleOf: () => null,
+        typeOf: () => null,
+        personOf: await nameOfPerson(ctx),
+        removes: effect === "remove",
+      });
       const line = ctx.proposals.add(
         {
           tool: `${server.config.name}/${c.tool}`,
-          title: `${c.tool} on ${server.config.name}`,
+          title: `${title ?? humanLabel(c.tool)} in ${server.config.name}`,
           nest_id: server.nest.id,
           nest_name: server.nest.name,
           effect,
-          fields: fieldsOf(c.args, () => null, { name: c.tool, effect }),
+          fields: shown.fields,
         },
         c.args,
         async (confirmed) => {

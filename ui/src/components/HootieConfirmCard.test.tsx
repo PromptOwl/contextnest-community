@@ -108,4 +108,37 @@ describe("the confirm card", () => {
     expect(html).toContain("60 days");
     expect(html).toContain("90 days");
   });
+
+  it("FU-3/FU-5: an access change is marked and says who it changes; the card shows names, not addresses", () => {
+    const html = renderToStaticMarkup(
+      <ConfirmCardView
+        send={send}
+        card={{
+          ...base,
+          strong: true,
+          actions: [
+            {
+              id: "a1",
+              tool: "context_set_visibility",
+              title: "Change who can see Fernhill",
+              nest_id: "n",
+              nest_name: "Fernhill",
+              effect: "access",
+              caution: "This changes who can see Fernhill: anyone signed in to this server could open it.",
+              fields: [{ key: "visibility", label: "Who can open it", value: "org", editable: false }],
+            },
+            { id: "a2", tool: "context_update", title: "Reassign task", nest_id: "n", nest_name: "Fernhill", effect: "change", fields: [{ key: "assignee", label: "Assign to", value: "Dana Okafor", editable: false }] },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain('data-testid="hootie-confirm-caution"');
+    expect(html).toContain("This changes who can see Fernhill: anyone signed in to this server could open it.");
+    expect(html).toContain("Reassign task");
+    expect(html).toContain("Assign to");
+    expect(html).toContain("Dana Okafor");
+    // Asked twice: the first button arms, styled as a warning.
+    const button = html.match(/<button[^>]*data-testid="hootie-confirm"[^>]*>/)?.[0] ?? "";
+    expect(button).toContain("destructive");
+  });
 });

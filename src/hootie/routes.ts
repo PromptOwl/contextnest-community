@@ -59,7 +59,7 @@ import type { RegistryContext } from "./mcp-provider.js";
  * module has finished loading, so neither side sees the other half-built.
  */
 export const homeModules = async () => {
-  const [scope, registry, plate, message, confirm, external, skills, view] = await Promise.all([
+  const [scope, registry, plate, message, confirm, external, skills, view, people] = await Promise.all([
     import("./scope.js"),
     import("./mcp-provider.js"),
     import("./plate-provider.js"),
@@ -68,6 +68,7 @@ export const homeModules = async () => {
     import("./external-provider.js"),
     import("./skills-provider.js"),
     import("./view-provider.js"),
+    import("./people.js"),
   ]);
   return {
     resolveHomeScope: scope.resolveHomeScope,
@@ -80,13 +81,14 @@ export const homeModules = async () => {
     skillLines: skills.skillLines,
     useSkillTool: skills.useSkillTool,
     showViewTool: view.showViewTool,
+    people,
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
 import { canStillAsk } from "./access.js";
 import { notASession } from "./session-only.js";
 import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
-import { EFFORT_PRESETS, TurnContext, stoppedLine, turnDeadline } from "./turn.js";
+import { EFFORT_PRESETS, TurnContext, callCap, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
 import { resolveNestPermission } from "../shared/access.js";
 import { STATUS } from "./status.js";
 import { inertAnswer } from "./inert.js";
@@ -165,6 +167,8 @@ type MentionOutcome =
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
 homeHootieRoutes.post("/chat", (c) => chat(c, null));
 homeHootieRoutes.post("/confirm", confirmRoute);
+// Home's @ picker: the people this person can mention across their nests.
+homeHootieRoutes.get("/people", async (c) => (await import("./people.js")).peopleRoute(c));
 
 /**
  * One Hootie turn. `nestId` is the nest a nest's Hootie asks about; null is
@@ -363,6 +367,12 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // retrieved (CU-wdqcq05rn0) — approved text the caller may read. Home has
   // no one nest whose rules frame every answer.
   const { text: standing } = nestId ? await standingBlockFor(nestId, { userId, userEmail }) : { text: "" };
+  // Home: the colleagues this person can @mention, once per turn, and the
+  // ones the question names (or tags) resolved before the first round, so
+  // finding Dana costs no search (people.ts).
+  const homePeople = home ? await homeModules().then((m) => m.people) : null;
+  const colleagues = home && homePeople ? homePeople.colleaguesOf(home) : null;
+  const named = home && homePeople && colleagues ? homePeople.namedLines(homePeople.namedIn(message, await colleagues()), extractMentions(message).length > 0) : [];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({
       nestName: nest?.name ?? "this nest",
@@ -374,7 +384,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,
       ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
-      ...(canSearch && homeExtra.length ? { extraTools: homeExtra } : {}),
+      ...(home && (named.length || (canSearch && homeExtra.length)) ? { extraTools: [...named, ...(canSearch ? homeExtra : [])] } : {}),
     });
   // Tool results are fenced under a tag no document can know (security r1 F6).
   const fenceTag = dataFenceTag();
@@ -390,10 +400,25 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // Writes never run in the turn: each becomes a proposal, and the turn's
     // proposals reach the person as one card (confirm.ts).
     proposals = new Proposals(userId);
-    const registry: RegistryContext = { scope: home, turn, client: HOOTIE_CLIENT, seen: seen as RegistryContext["seen"], proposals };
+    // What the first retrieval handed this person is known to the cards
+    // too (its titles and kinds), like anything a tool returns.
+    for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
+    const registry: RegistryContext = {
+      scope: home,
+      turn,
+      client: HOOTIE_CLIENT,
+      seen: seen as RegistryContext["seen"],
+      names: new Map(),
+      proposals,
+      people: colleagues!,
+      // This message and the one before it: "yes, share it" answers a
+      // question about sharing.
+      request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => (typeof t.content === "string" ? t.content : "")), message].join("\n"),
+    };
     tools = [
       ...mcpTools(registry),
       plateTool(registry),
+      homePeople!.peopleTool(colleagues!, home),
       ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
       // The connections belong to the nests' agents: offered while agents are on.
       ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
@@ -479,7 +504,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         system: promptFor(canSearch),
         turns,
         tools: canSearch ? tools : [],
-        maxCalls: turn.budget.searches + turn.budget.reads,
+        maxCalls: callCap(turn.budget),
         turn,
         fenceTag,
         signal: work,
@@ -587,21 +612,18 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     const cited = citedNodes(answer, citable());
 
     let mention: MentionOutcome | null = null;
-    // The comment goes on the open document, else the first one cited — on
-    // Home, in the nest that document is in, which must still admit the asker.
+    // In a nest, the comment goes on the open document, else the first one
+    // cited. On Home a tag is part of the request (people.ts namedLines): the
+    // model loops the person in through what it proposes — a message, an
+    // assignee — on the card, so nothing is posted here and nothing fails.
     const mentionAnchor: GatheredNode | null = anchor ?? cited[0] ?? null;
-    const mentionNest = nestId ?? mentionAnchor?.nest_id ?? null;
-    const lostMentionNest = async () =>
-      !nestId && !!mentionNest && !(await canStillAsk(mentionNest, userId).catch(() => false));
-    if (mentionNames.length > 0 && (!(await stillAllowed()) || (await lostMentionNest()))) {
+    if (nestId && mentionNames.length > 0) {
       // Removed from the nest while the answer streamed: no comment is posted
       // in their name and nobody is paged. The reason is the generic one —
       // the outcome says nothing about why.
-      mention = { status: "undeliverable", reason: "post_failed" };
-    } else if (mentionNames.length > 0) {
-      mention = mentionNest
-        ? await deliverMentions({ nestId: mentionNest, userEmail, baseUrl, message, answer, anchor: mentionAnchor })
-        : { status: "undeliverable", reason: "no_anchor" };
+      mention = (await stillAllowed())
+        ? await deliverMentions({ nestId, userEmail, baseUrl, message, answer, anchor: mentionAnchor })
+        : { status: "undeliverable", reason: "post_failed" };
     }
 
     // What the turn proposed to change, as one card — only while the

@@ -255,9 +255,12 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     enabled: open && !!scopeNestId,
     retry: false,
   });
+  // On Home (no nest): the people this person can mention across their
+  // nests, and a tag becomes part of what Hootie proposes (FU-2).
+  const { data: everyone } = useQuery({ ...reads.homePeople(), enabled: open && across, retry: false });
   const members: MentionMember[] = useMemo(
-    () => (roster?.people ?? []).filter((p) => !!p.email),
-    [roster],
+    () => ((across ? everyone?.people : roster?.people) ?? []).filter((p) => !!p.email),
+    [across, everyone, roster],
   );
 
   // The open document's title for the header. The node read is cached by
