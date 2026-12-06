@@ -12,6 +12,13 @@
  *   H-C4  (denied) a tool the nest didn't allow is refused
  *   H-C5  (denied) an editor of the nest gets no outside tools, and naming
  *         one reads like a server that doesn't exist
+ *
+ * PO-1647: an owner or admin may open one server to the nest's editors or
+ * readers (`hootie_use` in the agent's config):
+ *   H-D6  an editor of a nest whose owner opened "wiki" to writers lists it
+ *         and runs its read-only tool; a change is proposed
+ *   H-D7  (denied) a reader of that nest gets nothing; hootie_use takes only
+ *         admin / write / read
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import {
@@ -104,6 +111,8 @@ let app: any;
 let priya: User;
 let dana: User;
 let juniper: string;
+let kestrel: string;
+let sam: User;
 let connections: Array<{ token: string | null; url: string }> = [];
 let calls: Array<{ name: string; args: any }> = [];
 
@@ -150,6 +159,22 @@ beforeAll(async () => {
     config: parseConfig({
       persona: { name: "Desk" },
       mcp_servers: [{ name: "desk", url: "https://mcp.example.com/mcp", allowed_tools: ["search_tickets", "close_ticket"], auth_env: "MCP_DESK_TOKEN" }],
+    }),
+  });
+  sam = (await registerUser(app, "sam@fernhill.test", "Sam")) as User;
+  await resetAuthRateLimit();
+  kestrel = (await jsonRequest(app, "POST", "/nests", { name: "Kestrel" }, priya.apiKey)).data.nest.id;
+  expect((await jsonRequest(app, "POST", `/nests/${kestrel}/collaborators`, { email: dana.email, permission: "write" }, priya.apiKey)).status).toBe(201);
+  expect((await jsonRequest(app, "POST", `/nests/${kestrel}/collaborators`, { email: sam.email, permission: "read" }, priya.apiKey)).status).toBe(201);
+  const wikiAgent = (await jsonRequest(app, "POST", `/nests/${kestrel}/nodes`, { title: "Wiki bridge", content: "Bridge." }, priya.apiKey)).data.node.id;
+  await upsertAgent({
+    nestId: kestrel,
+    nodeId: wikiAgent,
+    enabled: false,
+    savedBy: priya.email,
+    config: parseConfig({
+      persona: { name: "Wiki" },
+      mcp_servers: [{ name: "wiki", url: "https://wiki.example.com/mcp", allowed_tools: ["search_tickets", "close_ticket"], auth_env: "MCP_DESK_TOKEN", hootie_use: "write" }],
     }),
   });
   const { setMcpConnector } = await import("../src/metacognition/mcp-client.js");
@@ -239,10 +264,39 @@ describe("outside tools a nest connected", () => {
     ];
     await chat(dana, "any tickets?");
     const [listed, called] = resultsAfter(0);
-    expect(String(listed.content)).toContain("No outside tools are connected in a nest this person manages.");
+    expect(String(listed.content)).not.toContain("## desk");
     expect(called.is_error).toBe(true);
-    expect(String(called.content)).toContain("No connected tool by that name in a nest you manage. external_tools lists them.");
+    expect(String(called.content)).toContain("No connected tool by that name that you may use. external_tools lists them.");
+    expect(connections.filter((c) => c.url.includes("mcp.example.com"))).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("H-D6: an editor uses a server the owner opened to writers; a change is proposed", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "external_tools", input: {} }] },
+      { calls: [{ name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "search_tickets", arguments: { q: "sso" } } }] },
+      { calls: [{ name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "close_ticket", arguments: { id: "7" } } }] },
+      { text: "ok" },
+    ];
+    const { events } = await chat(dana, "search the wiki for sso, then close 7");
+    expect(String(resultsAfter(0)[0].content)).toContain("## wiki (nest Kestrel)");
+    expect(String(resultsAfter(0)[0].content)).not.toContain("## desk");
+    expect(String(resultsAfter(1)[0].content)).toContain("Ticket 42");
+    expect(calls).toEqual([{ name: "search_tickets", args: { q: "sso" } }]);
+    expect(confirmCard(events)[0].actions[0]).toMatchObject({ tool: "wiki/close_ticket", nest_name: "Kestrel" });
+  });
+
+  it("H-D7 (denied): a reader of that nest gets nothing", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "search_tickets", arguments: { q: "x" } } }] }, { text: "no" }];
+    await chat(sam, "search the wiki");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
     expect(connections).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it("H-D7: hootie_use takes only admin, write or read", async () => {
+    const { parseConfig } = await import("../src/metacognition/config.js");
+    expect(() => parseConfig({ persona: { name: "X" }, mcp_servers: [{ name: "w", url: "https://w.example.com/mcp", allowed_tools: ["a"], hootie_use: "everyone" }] })).toThrow(/hootie_use/);
+    expect(parseConfig({ persona: { name: "X" }, mcp_servers: [{ name: "w", url: "https://w.example.com/mcp", allowed_tools: ["a"], hootie_use: "admin" }] }).mcp_servers[0]).not.toHaveProperty("hootie_use");
   });
 });
