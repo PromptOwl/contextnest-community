@@ -34,6 +34,7 @@ export function HootieAnswerMarkdown({
   content: string;
   /** The server's citations; undefined while the answer streams. */
   cited: readonly CitableNode[] | undefined;
+  /** The nest asked about; on Home each cited node names its own. */
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
@@ -51,7 +52,7 @@ export function HootieAnswerMarkdown({
           return (
             <button
               type="button"
-              onClick={() => onOpenNode(nestId, id)}
+              onClick={() => onOpenNode(cited?.find((n) => n.id === id)?.nest_id ?? nestId, id)}
               className="inline-flex items-center rounded-md border border-primary/20 bg-primary/5 px-1.5 py-0.5 align-baseline text-xs font-medium text-primary no-underline hover:bg-primary/10"
               data-testid="hootie-citation"
             >

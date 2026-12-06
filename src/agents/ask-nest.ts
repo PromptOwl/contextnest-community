@@ -310,7 +310,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     })) {
       if (signal.aborted) return;
       if (ev.type === "status") answer = "";
-      else answer += ev.text;
+      else if (ev.type === "text") answer += ev.text;
     }
   };
   const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });

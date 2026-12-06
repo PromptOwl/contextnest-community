@@ -174,7 +174,7 @@ async function canRead(nestId: string, userId: string): Promise<boolean> {
  * user's name-based resolution ("Deal Brain" suddenly stops resolving). The
  * final canRead gate in handleServerToolCall still governs the read itself.
  */
-async function resolveNestRef(
+export async function resolveNestRef(
   ref: string,
   userId: string,
 ): Promise<Nest | null> {
@@ -387,7 +387,7 @@ const SERVER_NEST_TOOLS = [
   STREAM_TOOL,
 ];
 
-function withNestArg(tool: { name: string; description: string; inputSchema: unknown }) {
+export function withNestArg(tool: { name: string; description: string; inputSchema: unknown }) {
   const fanout = FANOUT_READ_TOOLS.has(tool.name) || tool.name === STREAM_TOOL;
   const schema = tool.inputSchema as { properties?: object; required?: string[] };
   return {
@@ -497,7 +497,7 @@ export function scopeAllows(granted: string[], toolName: string): boolean {
   return serverToolNeedsWrite(toolName) ? canWrite : canRead;
 }
 
-async function handleServerToolCall(
+export async function handleServerToolCall(
   toolName: string,
   args: any,
   userId: string,

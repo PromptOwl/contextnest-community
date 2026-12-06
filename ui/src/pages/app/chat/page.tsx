@@ -240,6 +240,8 @@ export function ChatHome({ home = false, rail }: { home?: boolean; rail?: ReactN
         {at("hootie") && (
           <HootiePanel
             inline
+            // All nests: Hootie asks across every nest the person can read.
+            home
             page={scoped === "all" ? null : { nestId: scoped, nestName: nests.find((n) => n.nest_id === scoped)!.nest_name }}
             onOpenNode={(nestId, nodeId) => openReview(nestId, nests.find((n) => n.nest_id === nestId)?.nest_name ?? "", nodeId)}
           />
