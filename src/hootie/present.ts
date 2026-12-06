@@ -145,12 +145,27 @@ const OPS: Record<string, OpPresentation> = {
   },
 };
 
+/** Values worth words of their own, by argument name. */
+const OPS_VALUES: Record<string, Record<string, string>> = {
+  visibility: { private: "Only the people added to it", org: "Anyone signed in to this server", public: "Anyone on the internet" },
+  permission: { read: "Reader", write: "Editor", admin: "Admin" },
+};
+
 /** Generic access line for an access change no op above describes. */
 const ACCESS_FALLBACK = (where: string) => `This changes who can see something in ${where}.`;
 
-function valueOf(v: unknown, p: PresentInput): string {
+/** An id with no words in it (a board's or view's uuid). */
+const OPAQUE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{20,})$/i;
+
+function valueOf(v: unknown, p: PresentInput, key = ""): string {
   if (isNodeId(v)) return p.titleOf(v) ?? "a document you were shown";
-  if (typeof v === "string") return EMAIL.test(v) ? (p.personOf(v) ?? v) : v;
+  if (typeof v === "string") {
+    const value = OPS_VALUES[key]?.[v];
+    if (value) return value;
+    if (EMAIL.test(v)) return p.personOf(v) ?? v;
+    if (OPAQUE.test(v)) return p.titleOf(v) ?? "the one you were shown";
+    return v;
+  }
   if (Array.isArray(v)) return v.map((x) => valueOf(x, p)).join(", ");
   if (v && typeof v === "object") {
     return Object.entries(v as Args)
@@ -179,7 +194,7 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
       continue;
     }
     const l = op.labels?.[key] ?? (["id", "node", "node_id"].includes(key) && isNodeId(v) ? kindOf(p.typeOf(v)) : undefined);
-    const value = valueOf(v, p);
+    const value = valueOf(v, p, key);
     const aimed = FIXED.has(key) || isNodeId(v) || (typeof v === "string" && EMAIL.test(v)) || (key === "title" && !/(^|_)create(_|$)/.test(p.tool));
     fields.push({
       key,

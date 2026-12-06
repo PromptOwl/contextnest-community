@@ -397,6 +397,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       turn,
       client: HOOTIE_CLIENT,
       seen: seen as RegistryContext["seen"],
+      names: new Map(),
       proposals,
       people: colleagues!,
       // This message and the one before it: "yes, share it" answers a

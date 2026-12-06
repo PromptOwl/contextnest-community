@@ -126,6 +126,8 @@ export interface RegistryContext {
   client: ClientMetadata;
   /** Nodes the calls handed this person, so an answer can cite them. */
   seen: Map<string, ContextNodeSummary & { nest_id: string; nest_name: string }>;
+  /** Other things the calls named (boards, views, channels): id → name. */
+  names?: Map<string, string>;
   /** Where this turn's writes go to wait for the person. Absent: no writes. */
   proposals?: Proposals;
   /** The people this person can @mention (people.ts): a card names them. */
@@ -187,6 +189,10 @@ function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null)
     const id = isNodeIdValue(o.id) ? o.id : isNodeIdValue(o.node_id) ? o.node_id : null;
     if (own && id && title) {
       remember(ctx, own, id, title, typeof o.type === "string" ? o.type : o.frontmatter?.type, Array.isArray(o.tags) ? o.tags : []);
+    } else if (typeof o.id === "string" && !isNodeIdValue(o.id) && (typeof o.name === "string" || title)) {
+      // A board, view, channel or thread: its name, so a card never shows
+      // its id.
+      if (ctx.names && !ctx.names.has(o.id)) ctx.names.set(o.id, (typeof o.name === "string" ? o.name : title) as string);
     }
     for (const v of Object.values(o)) walk(v, depth + 1, own);
   };
@@ -320,7 +326,8 @@ export async function proposeEntry(
   if (!ctx.proposals) return { content: `${entry.name} writes; writing is not available here. Tell the person what you would change.`, isError: true };
   if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
   if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
-  const titleOf = (id: string) => (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null);
+  const titleOf = (id: string) =>
+    (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.scope.nests.get(id)?.name ?? null;
   const typeOf = (ref: string) => {
     if (!nest) return null;
     const byId = ctx.seen.get(nestNodeKey(nest.id, ref));

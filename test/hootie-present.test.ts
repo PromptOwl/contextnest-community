@@ -68,3 +68,13 @@ describe("FU-3: a task picked by its title is still called a task", () => {
     expect(p.fields.map((f) => `${f.label}: ${f.value}`)).toEqual(["Task: Update the incident escalation SOP", "Assign to: Dana Okafor"]);
   });
 });
+
+describe("FU-3: boards and enums read as words", () => {
+  it("a board's id shows as its name; a visibility as who could open it", () => {
+    const p = presentAction({ tool: "context_app_pin", args: { nest: "n1", board: "0764f72d-7696-4501-8399-a5633338b79b", target: "nest" }, nestName: "Fernhill", ...known, titleOf: (id) => (id === "0764f72d-7696-4501-8399-a5633338b79b" ? "Launch board" : null) });
+    expect(p.fields.map((f) => `${f.label}: ${f.value}`)).toEqual(["Board: Launch board"]);
+    const unknown = presentAction({ tool: "context_app_pin", args: { nest: "n1", board: "0764f72d-7696-4501-8399-a5633338b79b", target: "nest" }, nestName: "Fernhill", ...known });
+    expect(JSON.stringify(unknown.fields)).not.toContain("0764f72d");
+    expect(show("context_set_visibility", { nest: "n1", visibility: "org" }).fields[0].value).toBe("Anyone signed in to this server");
+  });
+});
