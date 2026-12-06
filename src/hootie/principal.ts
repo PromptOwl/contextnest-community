@@ -10,7 +10,7 @@
 import { config } from "../config.js";
 import { resolveNestAccess, resolveNestPermission, type NestPermission } from "../shared/access.js";
 import { canStillAsk } from "./access.js";
-import { buildNestIndex, type IndexedNest } from "../mcp/server-routes.js";
+import type { IndexedNest } from "../mcp/server-routes.js";
 import { getNest } from "../nests/service.js";
 import { nestChatEnabled } from "../chat/settings.js";
 import { isNestMember } from "../channels/channel-service.js";
@@ -106,6 +106,8 @@ export async function resolvePrincipal(
       : [];
     return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive);
   }
+  // Loaded on use: the MCP routes reach back into the conversation path.
+  const { buildNestIndex } = await import("../mcp/server-routes.js");
   const index = await buildNestIndex(userId, null);
   const nests = index.map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
   return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive);
