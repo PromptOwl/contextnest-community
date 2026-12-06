@@ -75,7 +75,8 @@ export const homeModules = async () => {
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
-import { canStillAsk, notASession } from "./access.js";
+import { canStillAsk } from "./access.js";
+import { notASession } from "./session-only.js";
 import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
 import { EFFORT_PRESETS, TurnContext, stoppedLine, turnDeadline } from "./turn.js";
 import { resolveNestPermission } from "../shared/access.js";

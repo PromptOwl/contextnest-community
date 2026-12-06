@@ -15,7 +15,7 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { requestBaseUrl } from "../shared/base-url.js";
-import { notASession } from "./access.js";
+import { notASession } from "./session-only.js";
 
 /** Confirms one person may send per window: a click, not an API. */
 export const CONFIRM_BUDGET = { max: 60, windowMs: 5 * 60_000 };

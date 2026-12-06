@@ -327,15 +327,21 @@ export async function proposeEntry(
 /** Run a read now; send a write (or a dual tool's writing action) to the
  *  person for confirmation. */
 async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>, nest: ReadableNest | null, ctx: RegistryContext): Promise<ToolOutput> {
+  // A managing tool's `list` action only lists; the read-only gate can't
+  // tell its actions apart, so it runs as the person's own call. Any other
+  // action of a writing tool is a proposal.
+  if (entry.effect === "write" && lists(args)) return runEntry(entry, args, nest, ctx, "write");
   if (entry.effect === "write") return proposeEntry(entry, args, nest, ctx);
   const out = await runEntry(entry, args, nest, ctx);
   if (entry.write_schema && refusedAsRead(out)) return proposeEntry(entry, args, nest, ctx);
   return out;
 }
 
+const lists = (args: Record<string, unknown>) => args.action === "list";
+
 /** The status line: server copy and names this person can read, nothing else. */
-function statusOf(entry: RegistryEntry, nest: ReadableNest | null): string {
-  return `${entry.effect === "write" ? "Proposed: " : ""}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
+function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {
+  return `${entry.effect === "write" && !lists(args) ? "Proposed: " : ""}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
 }
 
 /** One registry entry as a tool the model calls directly. */
@@ -351,7 +357,7 @@ function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
     },
     status: (input) => {
       const a = admitCall(entry, input, ctx);
-      return statusOf(entry, "refused" in a ? null : a.nest);
+      return "refused" in a ? statusOf(entry, null) : statusOf(entry, a.nest, a.args);
     },
     run: async (input) => {
       const a = admitCall(entry, input, ctx);
@@ -459,7 +465,7 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
     },
     status: (input) => {
       const c = check(input);
-      return "refused" in c ? "Looked through the tools" : statusOf(c.entry!, c.nest);
+      return "refused" in c ? "Looked through the tools" : statusOf(c.entry!, c.nest, c.args);
     },
     run: async (input) => {
       const c = check(input);

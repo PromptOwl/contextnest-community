@@ -335,6 +335,17 @@ describe("denied: who may confirm", () => {
   });
 });
 
+describe("H-B12: a managing tool's list action is a read", () => {
+  it("context_nest_teams { action: list } runs now, as the person; no card", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_tool", input: { tool: "context_nest_teams", arguments: { nest: juniper, action: "list" } } }] }, { text: "ok" }];
+    const { events } = await chat(priya, "which teams have Juniper?");
+    expect(confirmCard(events)).toEqual([]);
+    expect(mcpCalls.map((c) => c.tool)).toEqual(["context_nest_teams"]);
+    expect(mcpCalls[0].ctx).toMatchObject({ userId: priya.userId, nestId: juniper });
+    expect(events.find((e) => e.event === "status")!.data.text).not.toContain("Proposed");
+  });
+});
+
 describe("H-B9: a change to a document's text shows before and after", () => {
   it("context_update's card carries the diff", async () => {
     scriptedRounds = [
