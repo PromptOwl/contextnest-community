@@ -245,7 +245,7 @@ export function ConfirmCardView({ card, send, onChanged }: { card: ConfirmCard; 
       {phase.at === "arming" && (
         <p className="mt-3 text-xs text-destructive" data-testid="hootie-confirm-arming">
           {accessOnly
-            ? twice.map((a) => a.caution).filter(Boolean).join(" ") || "This changes who can see something."
+            ? "Press once more to change who can see it. Everyone it names gets access as soon as you do."
             : "This removes something. It can't be undone from here."}
         </p>
       )}
