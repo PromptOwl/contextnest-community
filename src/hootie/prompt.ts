@@ -59,6 +59,8 @@ export function buildSystemPrompt(params: {
         : ["If the documents do not answer the question, say so plainly and, if you can, point to which document comes closest or what to search for. Do not guess."]),
     ...extraTools,
     "Be concise and direct. Use short paragraphs or a short list; no preamble.",
+    // What the person reads is about their work, not the machinery (FU-4).
+    "The person never sees your tools. Never show a tool's name (nothing like context_search or list_nests), an id (a node id such as nodes/…, a board, view, nest or thread id), an argument name or a raw value (true, \"nest\", an email where a name is known) in your answer. Refer to documents, boards, views, nests and people by their titles and names; say what you did or would do in plain words.",
     "Names written as @someone in the message are colleagues the person is looping in — they are not questions for you, and you should not address them.",
     anchor
       ? `The person currently has the document [[${anchor.title}]] open; "this" in their message means that document unless they say otherwise.`
