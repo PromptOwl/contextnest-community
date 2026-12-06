@@ -31,7 +31,8 @@ export interface PresentInput {
   nestName: string | null;
   /** A node id → the title this person was shown this turn, else null. */
   titleOf: (id: string) => string | null;
-  /** A node id → its type as shown this turn ("task", "view", …), else null. */
+  /** A node id (or the title that selects it) → its type as shown this
+   *  turn ("task", "view", …), else null. */
   typeOf: (id: string) => string | null;
   /** An email → that person's name, from the people this person can
    *  @mention; null keeps the email (never an invented name). */
@@ -77,7 +78,11 @@ interface OpPresentation {
 
 const TASK_FIELDS = ["assignee", "due", "priority", "parent", "status", "tags", "content", "append", "description", "fields", "type"];
 const changed = (a: Args) => TASK_FIELDS.filter((k) => a[k] !== undefined);
-const targetKind = (a: Args, p: PresentInput) => kindOf(typeof a.id === "string" ? p.typeOf(a.id) : null);
+/** The node an op is aimed at: by id, else by the title that selects it. */
+const targetKind = (a: Args, p: PresentInput) => {
+  const ref = typeof a.id === "string" ? a.id : typeof a.title === "string" ? a.title : null;
+  return kindOf(ref ? p.typeOf(ref) : null);
+};
 
 const VISIBILITY: Record<string, string> = {
   private: "only the people added to it could open it",

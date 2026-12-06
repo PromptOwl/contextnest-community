@@ -60,3 +60,11 @@ describe("FU-3: plain language on the card", () => {
     expect(p.title).toBe("Change who can see Fernhill");
   });
 });
+
+describe("FU-3: a task picked by its title is still called a task", () => {
+  it("context_update selecting by title reads 'Reassign task'", () => {
+    const p = presentAction({ tool: "context_update", args: { nest: "n1", title: "Update the incident escalation SOP", assignee: "dana@fernhill.test" }, nestName: "Fernhill", ...known, typeOf: (ref) => (ref === "Update the incident escalation SOP" ? "task" : null) });
+    expect(p.title).toBe("Reassign task");
+    expect(p.fields.map((f) => `${f.label}: ${f.value}`)).toEqual(["Task: Update the incident escalation SOP", "Assign to: Dana Okafor"]);
+  });
+});

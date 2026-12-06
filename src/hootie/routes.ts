@@ -80,7 +80,7 @@ import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
 import { canStillAsk } from "./access.js";
 import { notASession } from "./session-only.js";
 import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
-import { EFFORT_PRESETS, TurnContext, callCap, stoppedLine, turnDeadline } from "./turn.js";
+import { EFFORT_PRESETS, TurnContext, callCap, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
 import { resolveNestPermission } from "../shared/access.js";
 import { STATUS } from "./status.js";
 import { inertAnswer } from "./inert.js";
@@ -389,6 +389,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // Writes never run in the turn: each becomes a proposal, and the turn's
     // proposals reach the person as one card (confirm.ts).
     proposals = new Proposals(userId);
+    // What the first retrieval handed this person is known to the cards
+    // too (its titles and kinds), like anything a tool returns.
+    for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
     const registry: RegistryContext = {
       scope: home,
       turn,

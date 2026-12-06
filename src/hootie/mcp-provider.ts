@@ -162,8 +162,13 @@ export function remember(
 ): void {
   ctx.turn.allowInNest(nest.id, id, title);
   const key = nestNodeKey(nest.id, id);
-  if (!ctx.seen.has(key)) {
+  const had = ctx.seen.get(key);
+  if (!had) {
     ctx.seen.set(key, { id, title, type: typeof type === "string" ? type : "document", tags, nest_id: nest.id, nest_name: nest.name });
+  } else if (typeof type === "string" && type !== had.type && had.type === "document") {
+    // A read that says what it is (a task, a view) beats an earlier one
+    // that didn't: the card calls it by its kind.
+    had.type = type;
   }
 }
 
@@ -316,7 +321,14 @@ export async function proposeEntry(
   if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
   if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
   const titleOf = (id: string) => (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null);
-  const typeOf = (id: string) => (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.type ?? null) : null);
+  const typeOf = (ref: string) => {
+    if (!nest) return null;
+    const byId = ctx.seen.get(nestNodeKey(nest.id, ref));
+    if (byId) return byId.type ?? null;
+    const key = citationKey(ref);
+    const titled = [...ctx.seen.values()].filter((n) => n.nest_id === nest.id && citationKey(n.title) === key);
+    return titled.length === 1 ? (titled[0].type ?? null) : null;
+  };
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
