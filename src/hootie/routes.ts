@@ -397,7 +397,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
       // The connections belong to the nests' agents: offered while agents are on.
       ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
-      showViewTool(registry),
+      showViewTool(registry, (nest, id) => gathered.nodes.find((n) => n.nest_id === nest && n.id === id)),
     ];
     const skills = await findSkills(registry);
     if (skills.length) {
