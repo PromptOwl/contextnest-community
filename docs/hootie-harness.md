@@ -27,6 +27,8 @@ providers (each returns HootieTool[] for one turn) ◄────────�
                     reads, find_tools / call_tool for every other read
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
+  external-provider.ts the MCP servers a nest's agents connected (owner/admin
+                    only): read-only tools run, the rest are proposed
 
 confirmation (confirm.ts, confirm-routes.ts)
   a write never runs in the turn: the provider files a proposal; the turn's
@@ -79,7 +81,5 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
 
 ## Next (planned)
 
-- External tools: a provider over the MCP client that already exists
-  (`src/metacognition/mcp-client.ts`), writes behind the same confirm.
 - Nest skills, tools and cards: a provider reading `skill` nodes the person
   can read, and card templates rendered with the existing view renderers.

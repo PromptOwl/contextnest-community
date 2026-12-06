@@ -59,12 +59,13 @@ import type { RegistryContext } from "./mcp-provider.js";
  * module has finished loading, so neither side sees the other half-built.
  */
 export const homeModules = async () => {
-  const [scope, registry, plate, message, confirm] = await Promise.all([
+  const [scope, registry, plate, message, confirm, external] = await Promise.all([
     import("./scope.js"),
     import("./mcp-provider.js"),
     import("./plate-provider.js"),
     import("./message-provider.js"),
     import("./confirm.js"),
+    import("./external-provider.js"),
   ]);
   return {
     resolveHomeScope: scope.resolveHomeScope,
@@ -72,6 +73,7 @@ export const homeModules = async () => {
     plateTool: plate.plateTool,
     sendMessageTool: message.sendMessageTool,
     Proposals: confirm.Proposals,
+    externalTools: external.externalTools,
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
@@ -375,12 +377,18 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   let tools: HootieTool[];
   let proposals: InstanceType<Awaited<ReturnType<typeof homeModules>>["Proposals"]> | null = null;
   if (home) {
-    const { mcpTools, plateTool, sendMessageTool, Proposals } = await homeModules();
+    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools } = await homeModules();
     // Writes never run in the turn: each becomes a proposal, and the turn's
     // proposals reach the person as one card (confirm.ts).
     proposals = new Proposals(userId);
     const registry: RegistryContext = { scope: home, turn, client: HOOTIE_CLIENT, seen: seen as RegistryContext["seen"], proposals };
-    tools = [...mcpTools(registry), plateTool(registry), ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : [])];
+    tools = [
+      ...mcpTools(registry),
+      plateTool(registry),
+      ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
+      // The connections belong to the nests' agents: offered while agents are on.
+      ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
+    ];
   } else {
     // Someone who reaches the nest only through document or folder shares has
     // no board surface over REST or MCP, so none here (security r1 F4).
