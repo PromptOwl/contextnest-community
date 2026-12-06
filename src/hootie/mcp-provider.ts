@@ -312,7 +312,7 @@ export async function proposeEntry(
       nest_id: nest?.id ?? null,
       nest_name: nest?.name ?? null,
       effect: effectOf(entry.name, args),
-      fields: fieldsOf(args, titleOf),
+      fields: fieldsOf(args, titleOf, { name: entry.name, effect: effectOf(entry.name, args) }),
       ...(diff ? { diff } : {}),
     },
     args,

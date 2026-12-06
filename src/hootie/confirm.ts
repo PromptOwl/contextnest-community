@@ -43,11 +43,23 @@ export function effectOf(name: string, args: Record<string, unknown> = {}): Conf
  *  change is aimed at (nest, node ids, thread, channel, action). */
 const FIXED = new Set(["nest", "id", "node_id", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message"]);
 const LONG = new Set(["content", "body", "description", "note", "text", "instructions"]);
-const label = (k: string) => k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const label = (k: string) =>
+  k
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/^./, (c) => c.toUpperCase());
 
 /** The card's rows, straight from the tool's arguments. `titleOf` turns a
- *  node id into the title the person was shown. */
-export function fieldsOf(args: Record<string, unknown>, titleOf: (id: string) => string | null): ConfirmAction["fields"] {
+ *  node id into the title the person was shown. Outside a create, `title`
+ *  picks the document (MCP tools address a node by title or id), so it is
+ *  fixed like an id; nothing on a removal is editable. */
+export function fieldsOf(
+  args: Record<string, unknown>,
+  titleOf: (id: string) => string | null,
+  tool?: { name: string; effect: ConfirmAction["effect"] },
+): ConfirmAction["fields"] {
+  const fixed = (key: string) => FIXED.has(key) || (!!tool && key === "title" && !/(^|_)create(_|$)/.test(tool.name)) || tool?.effect === "remove";
   const out: ConfirmAction["fields"] = [];
   for (const [key, v] of Object.entries(args)) {
     if (key === "nest" || key === "client" || v === undefined || v === null || v === "") continue;
@@ -56,7 +68,7 @@ export function fieldsOf(args: Record<string, unknown>, titleOf: (id: string) =>
     else if (Array.isArray(v)) value = v.map((x) => (typeof x === "string" ? (x.startsWith("nodes/") ? (titleOf(x) ?? x) : x) : JSON.stringify(x))).join(", ");
     else if (typeof v === "object") value = JSON.stringify(v);
     else value = String(v);
-    const editable = typeof v === "string" && !FIXED.has(key) && !v.startsWith("nodes/");
+    const editable = typeof v === "string" && !fixed(key) && !v.startsWith("nodes/");
     out.push({ key, label: label(key), value, editable, ...(LONG.has(key) || value.length > 80 ? { long: true } : {}) });
   }
   return out;

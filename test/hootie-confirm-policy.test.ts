@@ -40,6 +40,11 @@ describe("fieldsOf", () => {
     expect(f.find((x) => x.key === "title")).toMatchObject({ editable: true });
     expect(f.find((x) => x.key === "content")).toMatchObject({ editable: true, long: true });
     expect(f.find((x) => x.key === "tags")).toMatchObject({ value: "x, y", editable: false });
+    // Outside a create, a title picks the document: fixed. A removal: nothing editable.
+    expect(fieldsOf({ title: "T", content: "C" }, () => null, { name: "context_update", effect: "change" }).map((x) => x.editable)).toEqual([false, true]);
+    expect(fieldsOf({ title: "T" }, () => null, { name: "context_create", effect: "add" })[0].editable).toBe(true);
+    expect(fieldsOf({ title: "T", note: "n" }, () => null, { name: "context_delete", effect: "remove" }).some((x) => x.editable)).toBe(false);
+    expect(fieldsOf({ changeNote: "n", due_date: "d" }, () => null).map((x) => x.label)).toEqual(["Change note", "Due date"]);
   });
 });
 
