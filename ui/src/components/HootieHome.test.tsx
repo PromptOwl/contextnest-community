@@ -77,3 +77,13 @@ describe("EX-32: the plate card is the rail's rows", () => {
     expect(empty).not.toContain("Needs your decision");
   });
 });
+
+describe("FU-2: @ on Home opens the people picker", () => {
+  it("on Home the panel's @ list is the people across the person's nests (GET /hootie/people)", () => {
+    const src = readFileSync(new URL("./HootiePanel.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/reads\.homePeople\(\)[^;]*enabled: open && across/);
+    expect(src).toMatch(/across \? everyone\?\.people : roster\?\.people/);
+    const api = readFileSync(new URL("../lib/api.ts", import.meta.url), "utf8");
+    expect(api).toContain("`/hootie/people`");
+  });
+});

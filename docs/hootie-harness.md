@@ -29,6 +29,11 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin
                     only): read-only tools run, the rest are proposed
+  people.ts         find_people: a colleague by name, from the rosters the
+                    person may @mention (the /mentionable gate); its own
+                    "lookup" allowance, never a search. The people a question
+                    names are resolved before the first round; the same list
+                    is Home's @ picker (GET /hootie/people)
 
 confirmation (confirm.ts, confirm-routes.ts)
   a write never runs in the turn: the provider files a proposal; the turn's
@@ -63,10 +68,20 @@ every provider alike.
 One policy for every change, from the MCP annotations table
 (`TOOL_CLASSIFICATION`, where every tool's effect is already classified):
 read-only runs; everything else is proposed; anything that removes (a
-delete/remove/revoke/leave/archive tool or action) asks twice. The card is
-drawn from the tool's own arguments (`fieldsOf`): text is editable, what the
-change is aimed at (nest, node ids, thread, channel, recipients) is not. A
-change to a document's text carries the text now and after.
+delete/remove/revoke/leave/archive tool or action) asks twice, and so does
+anything that changes who can see something (sharing, visibility, grants,
+public links, teams; `changesAccess`). An access change is proposed only
+when the person asked for one (`askedForAccess` on what they wrote); its
+card says who it changes ("This changes who can see Fernhill: …").
+
+What a card says is one presentation layer (`present.ts`), drawn by the one
+card renderer: the tool's title from the annotations table, its arguments as
+fields with human labels, node ids as the titles the person was shown,
+emails as the names of people they can @mention, booleans and steering
+arguments hidden; a short per-op map gives the common ops a verb phrase
+("Reassign task", "Pin for the whole team"). Text is editable; what the
+change is aimed at (nest, node ids, a person, thread, channel, recipients)
+is not. A change to a document's text carries the text now and after.
 
 Proposals live in the process's memory for 30 minutes, bound to the person.
 A card works once. Confirm re-resolves the person's nests: an action in a

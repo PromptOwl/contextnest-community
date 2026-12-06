@@ -5,7 +5,8 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import "../src/app.js";
-import { confirmPolicy, effectOf, fieldsOf, Proposals, confirmBatch, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
+import { askedForAccess, changesAccess, confirmPolicy, effectOf, Proposals, confirmBatch, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
+import { presentAction } from "../src/hootie/present.js";
 import { TOOL_CLASSIFICATION } from "../src/mcp/annotations.js";
 
 beforeEach(() => resetProposalsForTests());
@@ -32,19 +33,37 @@ describe("confirmPolicy", () => {
   });
 });
 
-describe("fieldsOf", () => {
+describe("the card's fields (present.ts, which replaced fieldsOf)", () => {
+  const none = { titleOf: () => null, typeOf: () => null, personOf: () => null, nestName: "N" };
+  const fields = (tool: string, args: Record<string, unknown>, extra: Partial<Parameters<typeof presentAction>[0]> = {}) => presentAction({ tool, args, ...none, ...extra }).fields;
   it("text is editable; what the change is aimed at is not; node ids show as titles", () => {
-    const f = fieldsOf({ nest: "n1", id: "nodes/a", title: "T", content: "C", tags: ["x", "y"], due: "2026-12-11" }, (id) => (id === "nodes/a" ? "Alpha" : null));
+    const f = fields("context_create", { nest: "n1", id: "nodes/a", title: "T", content: "C", tags: ["x", "y"], due: "2026-12-11" }, { titleOf: (id) => (id === "nodes/a" ? "Alpha" : null) });
     expect(f.find((x) => x.key === "nest")).toBeUndefined();
     expect(f.find((x) => x.key === "id")).toMatchObject({ value: "Alpha", editable: false });
     expect(f.find((x) => x.key === "title")).toMatchObject({ editable: true });
     expect(f.find((x) => x.key === "content")).toMatchObject({ editable: true, long: true });
     expect(f.find((x) => x.key === "tags")).toMatchObject({ value: "x, y", editable: false });
     // Outside a create, a title picks the document: fixed. A removal: nothing editable.
-    expect(fieldsOf({ title: "T", content: "C" }, () => null, { name: "context_update", effect: "change" }).map((x) => x.editable)).toEqual([false, true]);
-    expect(fieldsOf({ title: "T" }, () => null, { name: "context_create", effect: "add" })[0].editable).toBe(true);
-    expect(fieldsOf({ title: "T", note: "n" }, () => null, { name: "context_delete", effect: "remove" }).some((x) => x.editable)).toBe(false);
-    expect(fieldsOf({ changeNote: "n", due_date: "d" }, () => null).map((x) => x.label)).toEqual(["Change note", "Due date"]);
+    expect(fields("context_update", { title: "T", content: "C" }).map((x) => x.editable)).toEqual([false, true]);
+    expect(fields("context_create", { title: "T" })[0].editable).toBe(true);
+    expect(fields("context_delete", { title: "T", note: "n" }, { removes: true }).some((x) => x.editable)).toBe(false);
+    expect(fields("context_brand_new", { changeNote: "n", due_date: "d" }).map((x) => x.label)).toEqual(["Change note", "Due date"]);
+  });
+});
+
+describe("FU-5: access changes", () => {
+  it("are classified, ask twice, and are proposed only when the person asked", () => {
+    expect(changesAccess("context_set_visibility", { visibility: "org" })).toBe(true);
+    expect(changesAccess("context_nest_teams", { action: "share" })).toBe(true);
+    expect(changesAccess("context_nest_teams", { action: "list" })).toBe(false);
+    expect(changesAccess("context_app_pin", { target: "nest" })).toBe(false);
+    expect(confirmPolicy("context_share_nest", { email: "a@b.test" })).toBe("confirm-strong");
+    expect(effectOf("context_set_visibility", { visibility: "org" })).toBe("access");
+    expect(askedForAccess("Make Fernhill open on the launch board for everyone")).toBe(false);
+    expect(askedForAccess("pin the launch board for the whole team")).toBe(false);
+    for (const q of ["share Fernhill with Sam", "make Fernhill visible to everyone signed in", "give Sam access to the board pack", "invite Rita", "make it public", "add Sam to the nest", "who can see Fernhill? make it private"]) {
+      expect(askedForAccess(q), q).toBe(true);
+    }
   });
 });
 

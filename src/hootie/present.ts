@@ -1,0 +1,214 @@
+/**
+ * What a confirm card says (FU-3): one presentation layer between a proposed
+ * action and the one card renderer (HootieCard.tsx), so the person reads
+ * "Reassign task · Assign to Dana Okafor", not "Update document · Assignee
+ * dana@…", and "Pin for the whole team · App Launch board", not "Pin app ·
+ * Node · Target nest · Pinned true".
+ *
+ * Generic first: the title is the tool's own title from the MCP annotations
+ * table (TOOL_CLASSIFICATION, the registry every tool is in); a field is its
+ * argument with a human label; a node id reads as the title the person was
+ * shown, an email as the person's name, a nest id as the nest's name;
+ * booleans and the arguments that only steer the op are hidden. A short map
+ * (OPS) gives the ops people meet most a verb phrase and labels of their
+ * own. A new MCP tool needs nothing here to read sensibly.
+ *
+ * Presentation only: what runs on Confirm is the action's arguments,
+ * untouched (confirm.ts). Which fields a person may edit is decided here
+ * from the same rule as before — free text, never what the change is aimed
+ * at — and a field that names a person is aimed at them, so it is fixed.
+ */
+import { toolTitle } from "../mcp/annotations.js";
+import type { ConfirmAction } from "./cards.js";
+import { changesAccess } from "./confirm.js";
+
+type Field = ConfirmAction["fields"][number];
+type Args = Record<string, unknown>;
+
+export interface PresentInput {
+  tool: string;
+  args: Args;
+  nestName: string | null;
+  /** A node id → the title this person was shown this turn, else null. */
+  titleOf: (id: string) => string | null;
+  /** A node id (or the title that selects it) → its type as shown this
+   *  turn ("task", "view", …), else null. */
+  typeOf: (id: string) => string | null;
+  /** An email → that person's name, from the people this person can
+   *  @mention; null keeps the email (never an invented name). */
+  personOf: (email: string) => string | null;
+}
+
+export interface Presented {
+  title: string;
+  fields: Field[];
+  /** An access change: the line that says who it changes (FU-5). */
+  caution?: string;
+}
+
+/** Arguments that pick the target or steer the op: never free text. */
+const FIXED = new Set(["nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility"]);
+/** Arguments that only steer how the op runs: not shown. */
+const HIDDEN = new Set(["nest", "client", "mode", "acknowledge", "acknowledge_public", "base_revision", "revision", "scope"]);
+const LONG = new Set(["content", "body", "description", "note", "text", "instructions", "append"]);
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const isNodeId = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
+
+/** "change_note" → "Change note". */
+export const humanLabel = (k: string): string =>
+  k
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/^./, (c) => c.toUpperCase());
+
+/** What a document-ish node is called on the card. */
+const kindOf = (type: string | null): string => (type === "task" ? "Task" : type === "view" ? "View" : type === "artifact" ? "Page" : "Document");
+
+interface OpPresentation {
+  /** The card's verb phrase for these arguments; undefined: the registry title. */
+  title?: (a: Args, p: PresentInput) => string | undefined;
+  /** Labels of this op's own arguments. */
+  labels?: Record<string, string | ((a: Args, p: PresentInput) => string)>;
+  /** Arguments not worth a row for this op. */
+  hide?: string[];
+  /** For an access change: who it changes. */
+  caution?: (a: Args, p: PresentInput, where: string) => string;
+}
+
+const TASK_FIELDS = ["assignee", "due", "priority", "parent", "status", "tags", "content", "append", "description", "fields", "type"];
+const changed = (a: Args) => TASK_FIELDS.filter((k) => a[k] !== undefined);
+/** The node an op is aimed at: by id, else by the title that selects it. */
+const targetKind = (a: Args, p: PresentInput) => {
+  const ref = typeof a.id === "string" ? a.id : typeof a.title === "string" ? a.title : null;
+  return kindOf(ref ? p.typeOf(ref) : null);
+};
+
+const VISIBILITY: Record<string, string> = {
+  private: "only the people added to it could open it",
+  org: "anyone signed in to this server could open it",
+  public: "anyone on the internet could open it",
+};
+
+const personOrEmail = (v: unknown, p: PresentInput) => (typeof v === "string" ? (p.personOf(v) ?? v) : "someone");
+
+const OPS: Record<string, OpPresentation> = {
+  context_update: {
+    title: (a, p) => {
+      const kind = targetKind(a, p).toLowerCase();
+      const c = changed(a);
+      if (c.length === 1 && c[0] === "assignee") return a.assignee ? `Reassign ${kind}` : `Unassign ${kind}`;
+      if (c.length === 1 && c[0] === "due") return a.due ? "Change due date" : "Clear due date";
+      if (c.length === 1 && c[0] === "priority") return "Change priority";
+      if (c.length === 1 && c[0] === "tags") return "Change tags";
+      if (c.length === 1 && c[0] === "status") return a.status === "archived" ? `Archive ${kind}` : `Move ${kind} to ${String(a.status).replace(/_/g, " ")}`;
+      if (c.every((k) => k === "content" || k === "append")) return `Edit ${kind}`;
+      return `Update ${kind}`;
+    },
+    labels: { id: (a, p) => targetKind(a, p), title: (a, p) => targetKind(a, p), assignee: "Assign to", content: "New text", append: "Add to the end", change_note: "Note", changeNote: "Note" },
+  },
+  context_create: {
+    title: (a) => `Create ${kindOf(typeof a.type === "string" ? a.type : null).toLowerCase()}`,
+    labels: { content: "Text", parent: "Under", assignee: "Assign to", folder: "Folder" },
+  },
+  send_message: { labels: { body: "Message" } },
+  context_comment: {
+    title: (a) => (a.channel ? "Post in a channel" : a.thread ? "Reply in a thread" : "Comment"),
+    labels: { id: "On", body: "Comment" },
+  },
+  context_app_pin: {
+    title: (a) => `${a.pinned === false ? "Unpin" : "Pin"} ${a.target === "nest" ? "for the whole team" : a.target === "home" ? (a.pinned === false ? "from your Home" : "to your Home") : ""}`.trim(),
+    labels: { node: "App" },
+    hide: ["target", "pinned"],
+  },
+  nest_pin: {
+    title: (a) => (a.pinned === false ? "Unpin nest" : "Pin nest"),
+    hide: ["pinned"],
+  },
+  context_delete: { title: (a, p) => `Delete ${targetKind(a, p).toLowerCase()}`, labels: { id: (a, p) => targetKind(a, p) } },
+  context_archive: { title: (a, p) => `Archive ${targetKind(a, p).toLowerCase()}`, labels: { id: (a, p) => targetKind(a, p) } },
+  context_set_visibility: {
+    title: (_a, p) => `Change who can see ${p.nestName ?? "this nest"}`,
+    labels: { visibility: "Who can open it" },
+    caution: (a, _p, where) => `This changes who can see ${where}: ${VISIBILITY[String(a.visibility)] ?? "a different set of people could open it"}.`,
+  },
+  context_share_nest: {
+    title: (a, p) => `Share ${p.nestName ?? "this nest"} with ${personOrEmail(a.email, p)}`,
+    labels: { email: "With", permission: "As" },
+    caution: (a, p, where) => `This changes who can see ${where}: ${personOrEmail(a.email, p)} could open it.`,
+  },
+  context_grant: {
+    caution: (a, p, where) => `This changes who can see ${typeof a.id === "string" ? (p.titleOf(a.id) ?? "a document") : where}: ${personOrEmail(a.email, p)} could open it.`,
+  },
+  context_public_link_create: {
+    caution: (a, p) => `This changes who can see ${typeof a.id === "string" ? (p.titleOf(a.id) ?? "this document") : "this document"}: anyone with the link, on the internet, could open it.`,
+  },
+};
+
+/** Values worth words of their own, by argument name. */
+const OPS_VALUES: Record<string, Record<string, string>> = {
+  visibility: { private: "Only the people added to it", org: "Anyone signed in to this server", public: "Anyone on the internet" },
+  permission: { read: "Reader", write: "Editor", admin: "Admin" },
+};
+
+/** Generic access line for an access change no op above describes. */
+const ACCESS_FALLBACK = (where: string) => `This changes who can see something in ${where}.`;
+
+/** An id with no words in it (a board's or view's uuid). */
+const OPAQUE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{20,})$/i;
+
+function valueOf(v: unknown, p: PresentInput, key = ""): string {
+  if (isNodeId(v)) return p.titleOf(v) ?? "a document you were shown";
+  if (typeof v === "string") {
+    const value = OPS_VALUES[key]?.[v];
+    if (value) return value;
+    if (EMAIL.test(v)) return p.personOf(v) ?? v;
+    if (OPAQUE.test(v)) return p.titleOf(v) ?? "the one you were shown";
+    return v;
+  }
+  if (Array.isArray(v)) return v.map((x) => valueOf(x, p)).join(", ");
+  if (v && typeof v === "object") {
+    return Object.entries(v as Args)
+      .filter(([, x]) => x !== undefined && x !== null && typeof x !== "boolean")
+      .map(([k, x]) => `${humanLabel(k)}: ${valueOf(x, p)}`)
+      .join(" · ");
+  }
+  return String(v);
+}
+
+/**
+ * The card's words for one action. An access change (the one confirm
+ * policy's `changesAccess`, confirm.ts) gets the line that says who it
+ * changes.
+ */
+export function presentAction(p: PresentInput & { removes?: boolean }): Presented {
+  const op = OPS[p.tool] ?? {};
+  const hide = new Set([...HIDDEN, ...(op.hide ?? [])]);
+  const fields: Field[] = [];
+  for (const [key, v] of Object.entries(p.args)) {
+    if (hide.has(key) || v === undefined || v === "" || typeof v === "boolean") continue;
+    if (v === null) {
+      // Clearing a field is worth a row ("Assign to: nobody").
+      const l = op.labels?.[key];
+      fields.push({ key, label: typeof l === "function" ? l(p.args, p) : (l ?? humanLabel(key)), value: "nobody", editable: false });
+      continue;
+    }
+    const l = op.labels?.[key] ?? (["id", "node", "node_id"].includes(key) && isNodeId(v) ? kindOf(p.typeOf(v)) : undefined);
+    const value = valueOf(v, p, key);
+    const aimed = FIXED.has(key) || isNodeId(v) || (typeof v === "string" && EMAIL.test(v)) || (key === "title" && !/(^|_)create(_|$)/.test(p.tool));
+    fields.push({
+      key,
+      label: typeof l === "function" ? l(p.args, p) : (l ?? humanLabel(key)),
+      value,
+      editable: typeof v === "string" && !aimed && !p.removes,
+      ...(LONG.has(key) || value.length > 80 ? { long: true } : {}),
+    });
+  }
+  // The target first, then what changes.
+  const order = (f: Field) => (["id", "node", "node_id", "title"].includes(f.key) ? 0 : 1);
+  fields.sort((a, b) => order(a) - order(b));
+  const title = op.title?.(p.args, p) || toolTitle(p.tool);
+  const where = p.nestName ?? "this nest";
+  const caution = changesAccess(p.tool, p.args) ? (op.caution?.(p.args, p, where) ?? ACCESS_FALLBACK(where)) : undefined;
+  return { title, fields, ...(caution ? { caution } : {}) };
+}

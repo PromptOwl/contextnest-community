@@ -65,13 +65,18 @@ export interface ConfirmAction {
   id: string;
   /** The MCP tool that runs on Confirm. */
   tool: string;
-  /** What it does, in the MCP annotations' words ("Create document"). */
+  /** What it does, as a verb phrase (present.ts: "Reassign task"). */
   title: string;
   nest_id: string | null;
   nest_name: string | null;
-  /** add: only adds; change: can overwrite (history kept); remove: takes something away. */
-  effect: "add" | "change" | "remove";
+  /** add: only adds; change: can overwrite (history kept); remove: takes
+   *  something away; access: changes who can see something. Remove and
+   *  access ask twice. */
+  effect: "add" | "change" | "remove" | "access";
   fields: Array<{ key: string; label: string; value: string; editable: boolean; long?: boolean }>;
+  /** An access change: the line that says who it changes ("This changes
+   *  who can see Fernhill: …"), shown on the card and at the second step. */
+  caution?: string;
   /** Who a message reaches, as the server resolved them. */
   recipients?: string[];
   diff?: { before: string; after: string };
@@ -81,7 +86,7 @@ export interface ConfirmCard {
   kind: "confirm";
   batch: string;
   actions: ConfirmAction[];
-  /** Something here removes: Confirm asks twice. */
+  /** Something here removes or changes access: Confirm asks twice. */
   strong: boolean;
   expires_at: string;
 }
