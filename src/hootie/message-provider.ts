@@ -17,9 +17,9 @@ import { resolveMemberSpecs } from "../chat/containers.js";
 import { nestChatEnabled } from "../chat/settings.js";
 import { isNestMember } from "../channels/channel-service.js";
 import type { HootieTool } from "./tools.js";
-import { callAs, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
+import { callAs, nameOfPerson, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./scope.js";
-import { fieldsOf } from "./confirm.js";
+import { presentAction } from "./present.js";
 
 const MAX_BODY = 4000;
 const MENTION = /(^|\s)@([\w.+-]+(?:@[\w.-]+)?)/g;
@@ -106,7 +106,8 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
         const me = ctx.scope.email.toLowerCase();
         const people = resolved.people.filter((p) => p.email !== me);
         if (people.length + resolved.agents.length === 0) return { content: "A direct message needs someone other than the person.", isError: true };
-        recipients = [...people.map((p) => (p.name ? `${p.name} (${p.email})` : p.email)), ...resolved.agents.map((h) => `@${h}`)];
+        // Names, not addresses (FU-3): the address only when there is no name.
+        recipients = [...people.map((p) => p.name ?? p.email), ...resolved.agents.map((h) => `@${h}`)];
         args = { to: [...people.map((p) => p.email), ...resolved.agents.map((h) => `@${h}`)], body };
       } else if (c.channel) {
         recipients = [`#${c.channel.replace(/^#/, "")} in ${nest.name}`];
@@ -115,7 +116,8 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
         recipients = [`A thread reply in ${nest.name}`];
         args = { thread: c.thread, body };
       }
-      const mentions = mentionsIn(body);
+      const nameOf = await nameOfPerson(ctx);
+      const mentions = mentionsIn(body).map((m) => `@${nameOf(m.slice(1)) ?? m.slice(1)}`);
       if (mentions.length) recipients.push(`Mentions: ${mentions.join(", ")}`);
       const line = ctx.proposals.add(
         {
@@ -124,7 +126,7 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
           nest_id: nest.id,
           nest_name: nest.name,
           effect: "add",
-          fields: fieldsOf({ body }, () => null),
+          fields: presentAction({ tool: "send_message", args: { body }, nestName: nest.name, titleOf: () => null, typeOf: () => null, personOf: () => null }).fields,
           recipients,
         },
         args,

@@ -10,7 +10,8 @@
  * The policy comes from the MCP annotations table (TOOL_CLASSIFICATION), the
  * one place every tool's effect is classified, so a new tool needs nothing
  * here: read-only runs, everything else asks, and anything that removes
- * (a delete/remove/revoke/leave tool or action) asks twice.
+ * (a delete/remove/revoke/leave tool or action) or changes who can see
+ * something (ACCESS) asks twice. What the card says is present.ts.
  *
  * Proposals live in this process's memory for BATCH_TTL_MS and are bound to
  * the person who was shown them. On a multi-instance deployment a Confirm
@@ -18,61 +19,65 @@
  * rate-limit window); a lost batch answers "expired" and nothing runs.
  */
 import { randomUUID } from "crypto";
-import { TOOL_CLASSIFICATION, toolTitle } from "../mcp/annotations.js";
+import { TOOL_CLASSIFICATION } from "../mcp/annotations.js";
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 
 export type Policy = "run" | "confirm" | "confirm-strong";
 
 const REMOVAL = /(^|_)(delete|remove|revoke|reject|leave|let_go|archive|unshare)(_|$)/;
 
+/**
+ * Changes to who can see something (FU-5): sharing, visibility, grants,
+ * public links, teams, stewards, access requests, a channel's members. Each
+ * entry says which calls of that tool change access.
+ */
+const ACCESS: Record<string, (args: Record<string, unknown>) => boolean> = {
+  context_set_visibility: () => true,
+  context_share_nest: () => true,
+  context_grant: () => true,
+  context_assign_steward: () => true,
+  context_public_link_create: () => true,
+  context_public_link_update: () => true,
+  context_resolve_access_request: () => true,
+  context_nest_teams: (a) => a.action === "share",
+  context_channel_members: (a) => ["invite", "add", "private", "public"].includes(String(a.action)),
+};
+
+/** Does this call change who can see something? */
+export function changesAccess(name: string, args: Record<string, unknown> = {}): boolean {
+  return Object.hasOwn(ACCESS, name) && ACCESS[name](args);
+}
+
+/**
+ * Did the person ask to change who can see something? Hootie proposes an
+ * access change only then: "make Fernhill open on the launch board for
+ * everyone" is about a board, not about who can read Fernhill (FU-5).
+ */
+const ASKED_FOR_ACCESS =
+  /\b(shar(e|es|ed|ing)|unshare|access|visib(le|ility)|public|private|invit(e|es|ed|ing)|grant|permission|collaborator|steward|who can (see|read|open|edit|view)|(let|give)\s+\S+(\s+\S+)?\s+(see|read|open|edit|view|access)|add\s+\S+(\s+\S+)?\s+to\s+(the\s+)?(nest|channel|team|#))/i;
+export const askedForAccess = (request: string): boolean => ASKED_FOR_ACCESS.test(request);
+
+/** What the model hears when it reaches for an access change nobody asked for. */
+export const ACCESS_NOT_ASKED =
+  "Not proposed: that changes who can see something, and the person did not ask to change who can see anything. Do what they asked without changing access. If you think access has to change, say so in plain words and ask them.";
+
 /** What happens when the model calls `name` with `args`. */
 export function confirmPolicy(name: string, args: Record<string, unknown> = {}): Policy {
   const cls = TOOL_CLASSIFICATION[name];
   if (cls?.readOnlyHint) return "run";
   const action = typeof args.action === "string" ? args.action.toLowerCase() : "";
-  if (REMOVAL.test(name) || REMOVAL.test(action)) return "confirm-strong";
+  if (REMOVAL.test(name) || REMOVAL.test(action) || changesAccess(name, args)) return "confirm-strong";
   return "confirm";
 }
 
 export function effectOf(name: string, args: Record<string, unknown> = {}): ConfirmAction["effect"] {
+  if (changesAccess(name, args)) return "access";
   if (confirmPolicy(name, args) === "confirm-strong") return "remove";
   return TOOL_CLASSIFICATION[name]?.destructiveHint ? "change" : "add";
 }
 
-/** Arguments a person may edit on the card: free text, never what the
- *  change is aimed at (nest, node ids, thread, channel, action). */
-const FIXED = new Set(["nest", "id", "node_id", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message"]);
-const LONG = new Set(["content", "body", "description", "note", "text", "instructions"]);
-const label = (k: string) =>
-  k
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/_/g, " ")
-    .toLowerCase()
-    .replace(/^./, (c) => c.toUpperCase());
-
-/** The card's rows, straight from the tool's arguments. `titleOf` turns a
- *  node id into the title the person was shown. Outside a create, `title`
- *  picks the document (MCP tools address a node by title or id), so it is
- *  fixed like an id; nothing on a removal is editable. */
-export function fieldsOf(
-  args: Record<string, unknown>,
-  titleOf: (id: string) => string | null,
-  tool?: { name: string; effect: ConfirmAction["effect"] },
-): ConfirmAction["fields"] {
-  const fixed = (key: string) => FIXED.has(key) || (!!tool && key === "title" && !/(^|_)create(_|$)/.test(tool.name)) || tool?.effect === "remove";
-  const out: ConfirmAction["fields"] = [];
-  for (const [key, v] of Object.entries(args)) {
-    if (key === "nest" || key === "client" || v === undefined || v === null || v === "") continue;
-    let value: string;
-    if (typeof v === "string") value = v.startsWith("nodes/") ? (titleOf(v) ?? v) : v;
-    else if (Array.isArray(v)) value = v.map((x) => (typeof x === "string" ? (x.startsWith("nodes/") ? (titleOf(x) ?? x) : x) : JSON.stringify(x))).join(", ");
-    else if (typeof v === "object") value = JSON.stringify(v);
-    else value = String(v);
-    const editable = typeof v === "string" && !fixed(key) && !v.startsWith("nodes/");
-    out.push({ key, label: label(key), value, editable, ...(LONG.has(key) || value.length > 80 ? { long: true } : {}) });
-  }
-  return out;
-}
+/** An action Confirm asks about twice: it removes something or changes who can see it. */
+export const asksTwice = (a: Pick<ConfirmAction, "effect">): boolean => a.effect === "remove" || a.effect === "access";
 
 /** What one confirmed action does when it runs. */
 export type Execute = (args: Record<string, unknown>) => Promise<ConfirmResult["text"] | { text: string; isError: true }>;
@@ -128,7 +133,7 @@ export class Proposals {
     const mine = [...batches.entries()].filter(([, b]) => b.userId === this.userId);
     for (const [id] of mine.slice(0, Math.max(0, mine.length - MAX_BATCHES_PER_USER + 1))) batches.delete(id);
     const batch = randomUUID();
-    const strong = this.items.some((p) => p.action.effect === "remove");
+    const strong = this.items.some((p) => asksTwice(p.action));
     const expires = now + BATCH_TTL_MS;
     batches.set(batch, { userId: this.userId, expires, strong, items: new Map(this.items.map((p) => [p.action.id, p])) });
     return { kind: "confirm", batch, actions: this.items.map((p) => p.action), strong, expires_at: new Date(expires).toISOString() };
@@ -163,7 +168,7 @@ export async function confirmBatch(params: {
   // Someone else's batch reads exactly like a lost one.
   if (!b || b.userId !== params.userId) return { status: "expired" };
   const chosen = params.approve.map((a) => ({ a, p: b.items.get(a.id) })).filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p);
-  if (chosen.some(({ p }) => p.action.effect === "remove") && !params.strong) return { status: "needs_strong" };
+  if (chosen.some(({ p }) => asksTwice(p.action)) && !params.strong) return { status: "needs_strong" };
   batches.delete(params.batch);
   if (chosen.length === 0) return { status: "cancelled" };
   const results: ConfirmResult[] = [];
@@ -187,9 +192,6 @@ export async function confirmBatch(params: {
   }
   return { status: "done", results };
 }
-
-/** The card title for a tool: the annotations' plain words. */
-export const actionTitle = (name: string): string => toolTitle(name);
 
 /** Tests: forget every batch. */
 export function resetProposalsForTests(): void {

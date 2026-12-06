@@ -14,6 +14,8 @@ import {
   admitNodeRef,
   admitBoard,
   spend,
+  LOOKUPS,
+  callCap,
   stoppedLine,
 } from "../src/hootie/turn.js";
 
@@ -103,7 +105,7 @@ describe("budget (§3.12)", () => {
     expect(spend(t, "read")).toBe(false);
     expect(t.exhausted).toBe(true);
     expect(t.answerOnly).toBe(true);
-    expect(t.used).toEqual({ search: 0, read: 6 });
+    expect(t.used).toEqual({ search: 0, read: 6, lookup: 0 });
   });
 
   it("Standard: the 3rd extra search is refused; reads are a separate budget", () => {
@@ -114,7 +116,15 @@ describe("budget (§3.12)", () => {
     expect(t.answerOnly).toBe(false);
     expect(spend(t, "search")).toBe(false);
     expect(t.exhausted).toBe(true);
-    expect(t.used).toEqual({ search: 2, read: 0 });
+    expect(t.used).toEqual({ search: 2, read: 0, lookup: 0 });
+  });
+
+  it("people lookups (FU-1) have their own allowance: they never spend a search or a read", () => {
+    const t = new TurnContext({ nestId: "n", turnId: "t", caller: { userId: "u", email: "u@x" }, userText: "q" });
+    for (let i = 0; i < LOOKUPS; i++) expect(spend(t, "lookup")).toBe(true);
+    expect(t.used).toEqual({ search: 0, read: 0, lookup: LOOKUPS });
+    expect(spend(t, "lookup")).toBe(false);
+    expect(callCap(t.budget)).toBe(t.budget.searches + t.budget.reads + LOOKUPS);
   });
 
   it("the wall-clock cap refuses the next call", () => {

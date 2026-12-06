@@ -51,7 +51,9 @@ import type { HomeScope, ReadableNest } from "./scope.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
-import { actionTitle, effectOf, fieldsOf, type Proposals } from "./confirm.js";
+import { ACCESS_NOT_ASKED, askedForAccess, changesAccess, effectOf, type Proposals } from "./confirm.js";
+import { presentAction } from "./present.js";
+import type { Colleague } from "./people.js";
 
 /** One MCP tool as Hootie sees it. */
 export interface RegistryEntry {
@@ -114,7 +116,7 @@ export function mcpRegistry(): RegistryEntry[] {
 }
 
 /** The node-id arguments the allowlist checks. */
-const NODE_ARGS = ["id", "node_id", "ids", "parent"];
+const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** What the provider acts with: the turn's scope, never more. */
@@ -126,6 +128,20 @@ export interface RegistryContext {
   seen: Map<string, ContextNodeSummary & { nest_id: string; nest_name: string }>;
   /** Where this turn's writes go to wait for the person. Absent: no writes. */
   proposals?: Proposals;
+  /** The people this person can @mention (people.ts): a card names them. */
+  people?: () => Promise<Colleague[]>;
+  /** What the person asked this turn (and just before), for the checks
+   *  that depend on it: an access change only when they asked for one. */
+  request?: string;
+}
+
+/** An email → the person's name, from the people this person can @mention;
+ *  themselves → "you". Null: keep the email. */
+export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "scope">): Promise<(email: string) => string | null> {
+  const people = (await ctx.people?.().catch(() => [])) ?? [];
+  const names = new Map(people.filter((p) => p.name).map((p) => [p.email.toLowerCase(), p.name as string]));
+  const me = ctx.scope.email.toLowerCase();
+  return (email) => (email.toLowerCase() === me ? "you" : (names.get(email.toLowerCase()) ?? null));
 }
 
 /** Fixed copy: never echoes the nest or id that was asked for. */
@@ -298,21 +314,34 @@ export async function proposeEntry(
 ): Promise<ToolOutput> {
   if (!ctx.proposals) return { content: `${entry.name} writes; writing is not available here. Tell the person what you would change.`, isError: true };
   if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
+  if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
   const titleOf = (id: string) => (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null);
+  const typeOf = (id: string) => (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.type ?? null) : null);
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
     const body = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
     if (typeof body === "string") diff = { before: body, after: args.mode === "append" ? `${body}\n\n${args.content}` : args.content };
   }
+  const effect = effectOf(entry.name, args);
+  const shown = presentAction({
+    tool: entry.name,
+    args,
+    nestName: nest?.name ?? null,
+    titleOf,
+    typeOf,
+    personOf: await nameOfPerson(ctx),
+    removes: effect === "remove",
+  });
   const line = ctx.proposals.add(
     {
       tool: entry.name,
-      title: actionTitle(entry.name),
+      title: shown.title,
       nest_id: nest?.id ?? null,
       nest_name: nest?.name ?? null,
-      effect: effectOf(entry.name, args),
-      fields: fieldsOf(args, titleOf, { name: entry.name, effect: effectOf(entry.name, args) }),
+      effect,
+      fields: shown.fields,
+      ...(shown.caution ? { caution: shown.caution } : {}),
       ...(diff ? { diff } : {}),
     },
     args,
