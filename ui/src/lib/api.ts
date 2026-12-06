@@ -4674,7 +4674,7 @@ export async function getMyDrafts(opts?: {
 
 // ── Experimental: cross-nest document stream (GET /me/stream) ──────────────
 
-export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
+export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
   /** Stable key: `${nestId}:${nodeId}@${version}`. */
@@ -4704,6 +4704,9 @@ export interface StreamItem {
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a `fields` post (PO-1648): what a task field change set, the assignee
+   *  by display name. */
+  fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
   rejection?: { by: string; note: string | null } | null;
 }
