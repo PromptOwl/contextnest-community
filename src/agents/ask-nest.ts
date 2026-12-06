@@ -46,6 +46,8 @@ import { resolveModelCredential, hootieModel, resolveGatewayModel, ownModelRoute
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 import { resolveContext, type ContextNodeSummary } from "../nodes/context-service.js";
 import { instructionLayers } from "../hootie/context.js";
+import { shapedCard } from "../hootie/shaped.js";
+import type { ShapedCard } from "../hootie/cards.js";
 import { resolveNestPermission } from "../shared/access.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -134,6 +136,8 @@ export interface AskResult {
   /** Where the answer landed, or null when `post` was false. */
   posted: { node_id: string; channel: string | null; thread_id: string; message_id: string; proposal_message_ids: string[] } | null;
   trail: { searches: number; reads: number; stopped: boolean };
+  /** What shaped the answer (PO-1657). */
+  shaped?: ShapedCard;
 }
 
 // ─── Addressing ─────────────────────────────────────────────────────────
@@ -236,6 +240,8 @@ interface TurnOutcome {
   failed: boolean;
   /** po-1419: the turn was answered on PromptOwl's gateway after the own key failed. */
   model_route?: ModelRouteTrace;
+  /** What shaped the answer (PO-1657), from the turn record. */
+  shaped?: ShapedCard;
 }
 
 /**
@@ -264,7 +270,8 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
 
   const nest = await getNest(nestId);
   // The asker's layers: the organization's, this nest's, their own (PO-1656).
-  const { text: instructions, personal } = await instructionLayers({ userId, userEmail, nestId });
+  const { text: instructions, personal, layers } = await instructionLayers({ userId, userEmail, nestId });
+  turn.layers = layers;
   const fenceTag = dataFenceTag();
   const seen = new Map<string, ContextNodeSummary>();
   const grantOnly = (await resolveNestPermission(nestId, userId)) === "none";
@@ -339,7 +346,9 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     console.error("[ask-nest] model call failed", nestId, err);
     return { answer: text, cited: [], proposals: [], trail: trail(), failed: true };
   }
-  return { answer, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false, ...route.trace() };
+  const cited = citedNodes(answer, citable());
+  const shaped = await shapedCard({ turn, cited, nestId, nestName: nest?.name ?? null });
+  return { answer, cited, proposals, trail: trail(), failed: false, shaped, ...route.trace() };
 }
 
 // ─── Posting ────────────────────────────────────────────────────────────
@@ -483,6 +492,9 @@ async function answerAndMaybePost(
         extra: {
           citations: cited,
           trail: JSON.stringify(outcome.trail),
+          // What shaped the answer (PO-1657): the asker's turn record.
+          // Stored on a message others read: never the asker's own layer.
+          ...(outcome.shaped ? { shaped: { ...outcome.shaped, layers: outcome.shaped.layers.filter((l) => l.layer !== "person") } } : {}),
           // The ledger line for an answer from the fallback (po-1419).
           ...(outcome.model_route ? { model_route: outcome.model_route.note } : {}),
         },
@@ -520,7 +532,7 @@ async function answerAndMaybePost(
         message_id: null,
       }));
     }
-    return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail };
+    return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail, ...(outcome.shaped ? { shaped: outcome.shaped } : {}) };
   } finally {
     clearTimeout(timer);
   }

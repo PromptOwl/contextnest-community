@@ -95,6 +95,7 @@ import { inertAnswer } from "./inert.js";
 import { isWeakRetrieval, relaxedQuery } from "./broaden.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { instructionLayers } from "./context.js";
+import { shapedCard } from "./shaped.js";
 import { previewFrom } from "./instructions.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -378,7 +379,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // no one nest whose rules frame every answer.
   // Home has no one nest whose rules frame every answer; the organization's
   // and the person's layers frame both (context.ts, PO-1656).
-  const { text: instructions, personal } = await instructionLayers({ userId, userEmail, nestId, preview });
+  const { text: instructions, personal, layers } = await instructionLayers({ userId, userEmail, nestId, preview });
+  turn.layers = layers;
   // Home: the colleagues this person can @mention, once per turn, and the
   // ones the question names (or tags) resolved before the first round, so
   // finding Dana costs no search (people.ts).
@@ -646,6 +648,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // person still has the session that asked.
     const confirmCard = proposals && !preview && (await stillAllowed()) ? proposals.commit() : null;
     if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
+    // What shaped the answer (PO-1657): built from the turn record, sent
+    // with `done`; the panel draws it with the card renderer, closed.
+    const shaped = await shapedCard({ turn, cited, nestId, nestName: nest?.name ?? null, anchorId: anchor?.id ?? null, nestNameOf: (id) => home?.ranked().find((n) => n.id === id)?.name ?? null });
 
     await stream.writeSSE({
       event: "done",
@@ -661,6 +666,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         // po-1419: answered on PromptOwl's gateway because the own key
         // failed. A quiet note in the answer's meta, not an error.
         model_fallback: route.fallback ? fallbackMeta(route.fallback) : null,
+        shaped,
       }),
     });
     } finally {

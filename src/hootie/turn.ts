@@ -17,6 +17,7 @@
  *   allowlist. The turn is answer-only from then on.
  */
 import { citationKey } from "./citations.js";
+import type { InstructionLayer } from "./instructions.js";
 
 export type EffortPreset = "quick" | "standard" | "thorough";
 
@@ -73,6 +74,10 @@ export class TurnContext {
    *  `allowNodes`, with the nest in the key. */
   readonly allowNestNodes = new Map<string, string>();
   readonly used: Record<ToolKind, number> = { search: 0, read: 0, lookup: 0 };
+  /** The turn record "What shaped this answer" is built from (PO-1657):
+   *  the instruction layers it was framed by, and every tool call that ran. */
+  layers: InstructionLayer[] = [];
+  readonly calls: Array<{ tool: string; input: unknown }> = [];
   rejectedCall = false;
   /** A call was refused for budget or time: no more looking this turn. */
   exhausted = false;

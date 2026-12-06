@@ -574,6 +574,8 @@ export interface ChannelMessage {
   asked_by?: string;
   /** The nodes the server verified the answer cites; only with `model_answer`. */
   citations?: Array<{ id: string; title: string }>;
+  /** What shaped a Hootie answer (PO-1657): the asker's turn record. Only with `model_answer`. */
+  shaped?: Record<string, unknown>;
   /** A proposal card: a write Hootie wanted to make, waiting for a writer. */
   proposal?: Record<string, unknown>;
   /** The outcome of a proposal (approved / rejected), posted by the decider. */
@@ -595,6 +597,7 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     out.citations = Array.isArray(client.citations)
       ? client.citations.filter((c): c is { id: string; title: string } => !!c && typeof c === "object" && typeof (c as any).id === "string")
       : [];
+    if (client.shaped && typeof client.shaped === "object" && !Array.isArray(client.shaped)) out.shaped = client.shaped as Record<string, unknown>;
   }
   for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update"] as const) {
     const v = client[key];

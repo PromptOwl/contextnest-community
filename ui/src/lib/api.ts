@@ -3242,6 +3242,8 @@ export interface MessageReaction {
 
 export interface ChannelMessage {
   id: string;
+  /** What shaped a Hootie answer (PO-1657); only on Hootie's answers. */
+  shaped?: import("../../../src/hootie/cards").ShapedCard;
   /** The login (an email). */
   author: string;
   /** Display name; the email when the person has none. */
@@ -5203,7 +5205,7 @@ export interface HootieNode {
   nest_name?: string;
 }
 
-export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard } from "../../../src/hootie/cards";
+export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard, ShapedCard } from "../../../src/hootie/cards";
 
 /**
  * The person's answer to a Hootie confirm card (POST /hootie/confirm): the
@@ -5281,6 +5283,8 @@ export async function chatWithHootie(
       trail?: { searches: number; reads: number; broadened: boolean };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
       model_fallback?: { reason: string; note: string } | null;
+      /** PO-1657: what shaped this answer. */
+      shaped?: import("../../../src/hootie/cards").ShapedCard;
     }) => void;
     error?: (message: string) => void;
   },

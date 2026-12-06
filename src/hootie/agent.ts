@@ -176,6 +176,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         try {
           const out = await tool.run(call.input, signal);
           ({ content, isError = false } = out);
+          turn?.calls.push({ tool: tool.name, input: call.input });
           if (out.card && !isError) yield { type: "card", card: out.card };
         } catch (err) {
           console.error(`[hootie] tool ${call.name} failed`, err);

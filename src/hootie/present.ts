@@ -212,3 +212,36 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
   const caution = changesAccess(p.tool, p.args) ? (op.caution?.(p.args, p, where) ?? ACCESS_FALLBACK(where)) : undefined;
   return { title, fields, ...(caution ? { caution } : {}) };
 }
+
+/**
+ * A tool call as "What shaped this answer" lists it (PO-1657): what Hootie
+ * did, in plain words — never a tool's name, id or arguments. Hootie's own
+ * tools have a phrase here; an MCP op reads as its annotations title.
+ */
+const USES: Record<string, string> = {
+  search_nest: "Searched the nest",
+  get_node: "Opened a document",
+  list_nodes: "Listed documents",
+  list_boards: "Read the boards",
+  board_items: "Read a board",
+  review_queue: "Read the review queue",
+  node_fields: "Read custom fields",
+  node_relations: "Read a task's relations",
+  list_nests: "Listed your nests",
+  my_plate: "Read your tasks and decisions",
+  find_people: "Looked up a colleague",
+  use_skill: "Followed a skill",
+  show_view: "Showed a view",
+  find_tools: "Looked for a tool",
+  send_message: "Proposed a message",
+  external_tools: "Listed outside tools",
+  call_external: "Used an outside tool",
+};
+
+export function presentToolUse(tool: string, input: unknown): string {
+  if (tool === "call_tool") {
+    const inner = (input as { name?: unknown } | null)?.name;
+    return typeof inner === "string" ? toolTitle(inner) : "Used a tool";
+  }
+  return USES[tool] ?? toolTitle(tool);
+}

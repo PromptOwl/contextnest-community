@@ -35,6 +35,8 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "proposal_outcome",
   "handoff",
   "handoff_update",
+  // PO-1657: "What shaped this answer" on a Hootie answer.
+  "shaped",
 ]);
 
 /** A caller-supplied attribution with a reserved `agent` dropped (node writes
