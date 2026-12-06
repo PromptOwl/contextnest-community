@@ -2905,6 +2905,19 @@ export function runMigrations(db: Database.Database): void {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");
   }
+
+  // 107: Home's per-person state for Hootie's briefing (PO-1654), on the
+  //   person's existing Home row (user_onboarding): the last two Home visits
+  //   (the "since your last visit" window), whether Hootie speaks first
+  //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
+  //   one cached summary paragraph with the key of the facts it was written
+  //   from (served only while the facts hash to the same key).
+  if (!hasMigration("107_hootie_home")) {
+    for (const col of ["home_seen_at", "home_prev_seen_at", "hootie_proactive", "brief_key", "brief_text"]) {
+      db.exec(`ALTER TABLE user_onboarding ADD COLUMN ${col} TEXT`);
+    }
+    recordMigration("107_hootie_home");
+  }
 }
 
 /**

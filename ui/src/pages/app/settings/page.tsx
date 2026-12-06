@@ -197,6 +197,7 @@ const TABS: {
       "anthropic_api_key",
       "model_fallback_promptowl",
       "hootie_enabled",
+      "hootie_proactive",
       "hootie_model",
       "hootie_name",
       "hootie_logo_url",
@@ -2709,6 +2710,21 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     checked={draft.hootie_enabled}
                     onCheckedChange={(v) => set({ hootie_enabled: v })}
                     data-testid="settings-hootie-enabled"
+                  />
+                </div>
+                {/* PO-1654: Hootie speaks first on Home. Each person can turn
+                    it off for themselves from the briefing. */}
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <span className="text-sm">Briefs people on Home</span>
+                    <p className="text-xs text-muted-foreground">
+                      When someone opens Home, Hootie says what changed and what waits on them.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={draft.hootie_proactive !== false}
+                    onCheckedChange={(v) => set({ hootie_proactive: v })}
+                    data-testid="settings-hootie-proactive"
                   />
                 </div>
                 <HootieBrandingFields

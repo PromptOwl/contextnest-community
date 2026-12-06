@@ -70,6 +70,7 @@ export const homeModules = async () => {
     import("./view-provider.js"),
     import("./people.js"),
   ]);
+  const next = await import("./next-steps.js");
   return {
     resolveHomeScope: scope.resolveHomeScope,
     mcpTools: registry.mcpTools,
@@ -82,6 +83,7 @@ export const homeModules = async () => {
     useSkillTool: skills.useSkillTool,
     showViewTool: view.showViewTool,
     people,
+    nextSteps: next.nextSteps,
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
@@ -630,6 +632,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // person still has the session that asked.
     const confirmCard = proposals && (await stillAllowed()) ? proposals.commit() : null;
     if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
+    // Home: up to three follow-ups as chips (next-steps.ts, PO-1654).
+    const next = home && homePeople && colleagues
+      ? (await homeModules()).nextSteps({ cited, named: homePeople.namedIn(message, await colleagues()), scope: home, tools: new Set(tools.map((t) => t.name)), proposed: !!confirmCard })
+      : [];
 
     await stream.writeSSE({
       event: "done",
@@ -637,6 +643,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         answer,
         cited,
         mention,
+        ...(next.length ? { next } : {}),
         // Answer-only: no tools this turn (the model connection refused
         // them) or no more after a refused call. The panel bannered the first.
         answer_only: answerOnly,

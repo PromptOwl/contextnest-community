@@ -7,8 +7,8 @@
  * screen in place of the chat until it is dismissed (EX-25) — the same
  * server-decided gate the nest list used when it was Home.
  *
- * Hootie speaking first (EX-21) needs a model call on open; until that is
- * built Hootie's conversation shows as it does in Chat, with nothing made up.
+ * Hootie speaks first (EX-21, PO-1654): HootiePanel on Home opens with the
+ * briefing (HootieBriefing.tsx), built from the person's own reads.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../../lib/api";

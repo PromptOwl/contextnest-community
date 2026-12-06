@@ -134,6 +134,7 @@ export const HISTORICAL_MIGRATIONS = [
   "104_surface_link_token_nest",
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
+  "107_hootie_home",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1617,6 +1618,10 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
   await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+  // Migration 107 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
+  await db.exec(
+    "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
+  );
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

@@ -26,7 +26,7 @@
  */
 import { config } from "../config.js";
 import { getModelGateway } from "../auth/license.js";
-import { bareModelName, credentialLabel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
+import { bareModelName, credentialLabel, hootieModel, ownModelRoute, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
 
 /**
  * An out-of-credit / billing refusal. Anthropic answers 400 "Your credit
@@ -236,4 +236,18 @@ export function modelRouteSettings(): {
     model_fallback_available: !!getModelGateway(),
     model_source: resolveModelCredential()?.source ?? null,
   };
+}
+
+/**
+ * Hootie's route for a call with no turn of its own (Home's briefing
+ * paragraph, PO-1654): the same credential rules as a Hootie turn
+ * (hootie/routes.ts) — the Hootie model, an own-provider key on PromptOwl's
+ * gateway when byok added one. Null when no model is configured.
+ */
+export async function hootieRoute(): Promise<ModelRoute | null> {
+  const base = resolveModelCredential();
+  if (!base) return null;
+  const gatewayModel = await resolveGatewayModel(base, hootieModel(base));
+  const own = base.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
+  return new ModelRoute(own?.credential ?? base, own?.model ?? gatewayModel, own ? { fallbackModel: gatewayModel } : {});
 }
