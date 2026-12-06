@@ -195,7 +195,7 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
     }
     const l = op.labels?.[key] ?? (["id", "node", "node_id"].includes(key) && isNodeId(v) ? kindOf(p.typeOf(v)) : undefined);
     const value = valueOf(v, p, key);
-    const aimed = FIXED.has(key) || isNodeId(v) || (typeof v === "string" && EMAIL.test(v)) || (key === "title" && !/(^|_)create(_|$)/.test(p.tool));
+    const aimed = FIXED.has(key) || isNodeId(v) || (typeof v === "string" && (EMAIL.test(v) || OPAQUE.test(v))) || (key === "title" && !/(^|_)create(_|$)/.test(p.tool));
     fields.push({
       key,
       label: typeof l === "function" ? l(p.args, p) : (l ?? humanLabel(key)),
