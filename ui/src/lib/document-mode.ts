@@ -19,3 +19,12 @@ export function opensInEditor(s: {
   if (s.readFirst) return false;
   return !s.isViewOnly && !s.isLocked && !s.isReviewerOnly;
 }
+
+/**
+ * The editing controls above a document's body — the type picker, the Prime
+ * and Always include switches — are for changing it. A document opened to be
+ * read (PO-1649) leaves them out until the person presses Edit.
+ */
+export function showsEditingControls(s: { readFirst: boolean; mode: "view" | "edit" }): boolean {
+  return !(s.readFirst && s.mode === "view");
+}

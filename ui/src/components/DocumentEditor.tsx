@@ -1,5 +1,5 @@
 /** DocumentEditor — create/edit view; `nodeId === "new"` → POST, else PATCH. Server enforces 403. */
-import { opensInEditor } from "../lib/document-mode";
+import { opensInEditor, showsEditingControls } from "../lib/document-mode";
 import {
   useCallback,
   useDeferredValue,
@@ -2106,6 +2106,9 @@ export function DocumentEditor({
   // straight into the live editor instead of view → click → edit, which
   // remounts DocumentViewer→MarkdownEditor and loses the caret/reflows.
   // Read-only sessions (view-only / locked / reviewer) keep the rendered view.
+  // Opened to be read: the type picker and the Prime / Always include
+  // switches wait for Edit too (PO-1649).
+  const editingControls = showsEditingControls({ readFirst: startInRead, mode });
   // A document opened to be read (a source Hootie cited) stays in the
   // rendered view until the person presses Edit (PO-1649).
   useEffect(() => {
@@ -3553,7 +3556,7 @@ export function DocumentEditor({
                 {/* Always in the layout (not only while editing): a row that
               appears on the first click shoves the whole page down under
               the cursor. One compact line, the full wording on hover. */}
-                {stewardshipEnabled && canFlagPrime && (
+                {editingControls && stewardshipEnabled && canFlagPrime && (
                   <div className="flex items-start justify-between gap-4 py-1">
                     <div className="space-y-0.5">
                       <span
@@ -3609,7 +3612,7 @@ export function DocumentEditor({
                 {/* Always include — any nest, owner/admin only. It reaches every
               agent and model, governed or not; in a governed nest it also
               makes the document prime. */}
-                {canFlagPrime && (
+                {editingControls && canFlagPrime && (
                   <div className="flex items-start justify-between gap-4 py-1">
                     <div className="space-y-0.5">
                       <span
@@ -3791,7 +3794,7 @@ export function DocumentEditor({
               picking another type opens the re-type confirmation (through the
               leave guard — the server re-types the SAVED body). Schedule shows
               for any agent/skill node. */}
-                {canEditContent && (isNew || isRunnable || canTurnIntoHere) && (
+                {editingControls && canEditContent && (isNew || isRunnable || canTurnIntoHere) && (
                   <div className="flex flex-col sm:flex-row gap-4 w-full">
                     {(isNew || canTurnIntoHere) && (
                       <div className="flex-1 min-w-0">
