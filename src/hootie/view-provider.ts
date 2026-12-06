@@ -52,7 +52,7 @@ export function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = ()
       const f = find(input);
       if ("refused" in f) return { content: f.refused, isError: true };
       return {
-        content: `Shown to the person inline: the view "${f.node.title}" from ${f.nest.name}. You can't see it; don't describe its contents unless you read them.`,
+        content: `Shown to the person as a card under your answer: the view "${f.node.title}" from ${f.nest.name}. You can't see it; don't describe its contents unless you read them.`,
         card: { kind: "view", nest_id: f.nest.id, nest_name: f.nest.name, node_id: f.node.id, title: f.node.title, app: f.app },
       };
     },
