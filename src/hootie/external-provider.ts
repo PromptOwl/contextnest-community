@@ -6,10 +6,12 @@
  * redirects). Nothing new is connected here and no credential is added.
  *
  * Who: the nest's owner or an admin, checked live on every call. The
- * connection runs on the nest's credential, not the person's, so only
- * someone who manages that nest's connections (and its Tool environment)
- * may use it; an editor or reader of the nest gets nothing, and a server in
- * a nest they don't manage reads exactly like one that doesn't exist.
+ * connection runs on the nest's credential, not the person's, so by default
+ * only someone who manages that nest's connections (and its Tool
+ * environment) may use it. An owner or admin may open one server to the
+ * nest's editors or readers (`hootie_use: "write" | "read"` in the agent's
+ * config, PO-1647); nobody else can widen it. A server someone may not use
+ * reads exactly like one that doesn't exist.
  *
  * What: only the tools the nest allowed for that server (`allowed_tools`).
  * A tool the server marks read-only (`readOnlyHint`) runs at once; any
@@ -22,7 +24,7 @@ import { connectMcp, type McpTool } from "../metacognition/mcp-client.js";
 import type { McpServerConfig } from "../metacognition/config.js";
 import { mcpTokenFrom } from "../metacognition/tools.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
-import { resolveNestPermission } from "../shared/access.js";
+import { resolveNestPermission, permissionLevel } from "../shared/access.js";
 import type { HootieTool, ToolOutput } from "./tools.js";
 import type { RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./scope.js";
@@ -33,23 +35,29 @@ const MAX_RESULT = 16_000;
 
 /** Fixed copy: the same for a server that isn't there and one this person
  *  may not use. */
-export const NO_SUCH_SERVER = "No connected tool by that name in a nest you manage. external_tools lists them.";
+export const NO_SUCH_SERVER = "No connected tool by that name that you may use. external_tools lists them.";
 
 interface Server {
   nest: ReadableNest;
   config: McpServerConfig;
 }
 
-/** The servers the nests this person manages have connected. */
+/** May someone with this permission on the nest use this server? */
+export function mayUse(permission: string, config: McpServerConfig): boolean {
+  if (MANAGES.has(permission)) return true;
+  if (!config.hootie_use || permission === "none") return false;
+  return permissionLevel(permission as never) >= permissionLevel(config.hootie_use);
+}
+
+/** The servers this person may use, in the nests of the turn's scope. */
 async function serversFor(ctx: RegistryContext): Promise<Server[]> {
   const out: Server[] = [];
   for (const nest of ctx.scope.ranked()) {
-    if (!MANAGES.has(nest.permission)) continue;
     const agents = await listAgents(nest.id).catch(() => []);
     const seen = new Set<string>();
     for (const a of agents) {
       for (const s of a.config.mcp_servers ?? []) {
-        if (seen.has(s.name)) continue;
+        if (seen.has(s.name) || !mayUse(nest.permission, s)) continue;
         seen.add(s.name);
         out.push({ nest, config: s });
       }
@@ -58,9 +66,9 @@ async function serversFor(ctx: RegistryContext): Promise<Server[]> {
   return out;
 }
 
-/** Asked again right before anything connects: still owner or admin. */
-async function stillManages(nestId: string, userId: string): Promise<boolean> {
-  return MANAGES.has(await resolveNestPermission(nestId, userId).catch(() => "none"));
+/** Asked again right before anything connects: still allowed. */
+async function stillManages(server: Server, userId: string): Promise<boolean> {
+  return mayUse(await resolveNestPermission(server.nest.id, userId).catch(() => "none"), server.config);
 }
 
 async function connect(server: Server) {
@@ -88,7 +96,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
     name: "external_tools",
     kind: "read",
     description:
-      "List the outside tools (MCP servers) the nests this person manages have connected, and what each may do: name, description, input schema. Run one with call_external.",
+      "List the outside tools (MCP servers) this person may use, connected by their nests' owners, and what each may do: name, description, input schema. Run one with call_external.",
     input_schema: { type: "object", properties: { nest: { type: "string", description: "Only this nest (id or name)" } } },
     validate: () => null,
     status: () => "Looked at connected tools",
@@ -96,10 +104,10 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       const only = (input as { nest?: unknown } | null)?.nest;
       const nest = only !== undefined ? ctx.scope.resolveNest(only) : null;
       const mine = (await all()).filter((s) => !nest || s.nest.id === nest.id);
-      if (mine.length === 0) return { content: "No outside tools are connected in a nest this person manages." };
+      if (mine.length === 0) return { content: "No outside tools this person may use are connected." };
       const parts: string[] = [];
       for (const s of mine) {
-        if (!(await stillManages(s.nest.id, ctx.scope.userId))) continue;
+        if (!(await stillManages(s, ctx.scope.userId))) continue;
         try {
           const conn = await connect(s);
           try {
@@ -116,7 +124,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
           parts.push(`## ${s.config.name} (nest ${s.nest.name})\n${unreachable(s)}`);
         }
       }
-      return { content: parts.join("\n\n").slice(0, MAX_RESULT) || "No outside tools are connected in a nest this person manages." };
+      return { content: parts.join("\n\n").slice(0, MAX_RESULT) || "No outside tools this person may use are connected." };
     },
   };
 
@@ -158,7 +166,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       const c = check(input);
       if ("refused" in c) return { content: c.refused, isError: true };
       const server = await find(c.nest, c.server);
-      if (!server || !(await stillManages(server.nest.id, ctx.scope.userId))) return { content: NO_SUCH_SERVER, isError: true };
+      if (!server || !(await stillManages(server, ctx.scope.userId))) return { content: NO_SUCH_SERVER, isError: true };
       if (!server.config.allowed_tools.includes(c.tool)) {
         return { content: `"${c.tool}" is not allowed on ${server.config.name}. Allowed: ${server.config.allowed_tools.join(", ")}.`, isError: true };
       }
@@ -193,7 +201,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
         },
         c.args,
         async (confirmed) => {
-          if (!(await stillManages(server.nest.id, ctx.scope.userId))) return { text: NO_SUCH_SERVER, isError: true };
+          if (!(await stillManages(server, ctx.scope.userId))) return { text: NO_SUCH_SERVER, isError: true };
           try {
             const conn = await connect(server);
             try {

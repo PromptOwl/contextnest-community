@@ -59,13 +59,15 @@ import type { RegistryContext } from "./mcp-provider.js";
  * module has finished loading, so neither side sees the other half-built.
  */
 export const homeModules = async () => {
-  const [scope, registry, plate, message, confirm, external] = await Promise.all([
+  const [scope, registry, plate, message, confirm, external, skills, view] = await Promise.all([
     import("./scope.js"),
     import("./mcp-provider.js"),
     import("./plate-provider.js"),
     import("./message-provider.js"),
     import("./confirm.js"),
     import("./external-provider.js"),
+    import("./skills-provider.js"),
+    import("./view-provider.js"),
   ]);
   return {
     resolveHomeScope: scope.resolveHomeScope,
@@ -74,6 +76,10 @@ export const homeModules = async () => {
     sendMessageTool: message.sendMessageTool,
     Proposals: confirm.Proposals,
     externalTools: external.externalTools,
+    findSkills: skills.findSkills,
+    skillLines: skills.skillLines,
+    useSkillTool: skills.useSkillTool,
+    showViewTool: view.showViewTool,
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
@@ -368,6 +374,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,
       ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
+      ...(canSearch && homeExtra.length ? { extraTools: homeExtra } : {}),
     });
   // Tool results are fenced under a tag no document can know (security r1 F6).
   const fenceTag = dataFenceTag();
@@ -375,9 +382,11 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // same gated reads an agent has, as the caller, logged as Hootie's.
   const seen = new Map<string, GatheredNode>();
   let tools: HootieTool[];
+  // Home's skills, named in the prompt (skills-provider.ts).
+  let homeExtra: string[] = [];
   let proposals: InstanceType<Awaited<ReturnType<typeof homeModules>>["Proposals"]> | null = null;
   if (home) {
-    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools } = await homeModules();
+    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools, findSkills, skillLines, useSkillTool, showViewTool } = await homeModules();
     // Writes never run in the turn: each becomes a proposal, and the turn's
     // proposals reach the person as one card (confirm.ts).
     proposals = new Proposals(userId);
@@ -388,7 +397,13 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
       // The connections belong to the nests' agents: offered while agents are on.
       ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
+      showViewTool(registry),
     ];
+    const skills = await findSkills(registry);
+    if (skills.length) {
+      tools.push(useSkillTool(registry, skills));
+      homeExtra = skillLines(skills, question);
+    }
   } else {
     // Someone who reaches the nest only through document or folder shares has
     // no board surface over REST or MCP, so none here (security r1 F4).

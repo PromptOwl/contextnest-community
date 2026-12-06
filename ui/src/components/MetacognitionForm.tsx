@@ -341,7 +341,7 @@ export function AdvancedSection({ form, update, prefilled }: SectionProps) {
           <div className="space-y-1.5">
             <Label className="text-xs">MCP servers it may use</Label>
             {form.mcp.map((r, i) => (
-              <div key={i} className="grid gap-2 sm:grid-cols-[8rem_1fr_1fr_10rem_auto]">
+              <div key={i} className="grid gap-2 sm:grid-cols-[8rem_1fr_1fr_10rem_9rem_auto]">
                 <Input value={r.name} placeholder="desk" onChange={(e) => row("mcp", i, { name: e.target.value })} />
                 <Input value={r.url} placeholder="https://mcp.example.com/mcp" onChange={(e) => row("mcp", i, { url: e.target.value })} />
                 <Input
@@ -351,6 +351,19 @@ export function AdvancedSection({ form, update, prefilled }: SectionProps) {
                   data-testid="metacognition-mcp-tools"
                 />
                 <Input value={r.auth_env} placeholder="MCP_DESK_TOKEN" title="Name of a nest env value holding a bearer token (starts MCP_)" onChange={(e) => row("mcp", i, { auth_env: e.target.value })} />
+                {/* Hootie on Home may use this server on the nest's token: owners and admins always; this opens it wider. */}
+                <select
+                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  value={r.hootie_use ?? "admin"}
+                  title="Who may use this server from Hootie on Home, on this nest's token"
+                  aria-label="Who may use it from Hootie"
+                  onChange={(e) => row("mcp", i, { hootie_use: e.target.value === "admin" ? undefined : (e.target.value as "write" | "read") })}
+                  data-testid="metacognition-mcp-hootie-use"
+                >
+                  <option value="admin">Hootie: admins</option>
+                  <option value="write">Hootie: editors</option>
+                  <option value="read">Hootie: everyone</option>
+                </select>
                 <Button type="button" variant="ghost" size="icon" className="h-9 w-9" title="Remove" onClick={() => remove("mcp", i)}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>

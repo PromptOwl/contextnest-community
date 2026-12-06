@@ -84,6 +84,8 @@ export interface McpRow {
   /** Comma-separated tool names, as typed. */
   tools: string;
   auth_env: string;
+  /** Who may use it from Hootie on Home besides the owner and admins. Unset = nobody else. */
+  hootie_use?: "write" | "read";
 }
 
 export interface FormState {
@@ -153,6 +155,7 @@ export function formFromConfig(node_id: string, enabled: boolean, c: Metacogniti
       url: m.url,
       tools: m.allowed_tools.join(", "),
       auth_env: m.auth_env ?? "",
+      ...(m.hootie_use ? { hootie_use: m.hootie_use } : {}),
     })),
     model: c.model ?? "",
     notify: toNotifyDraft(c.notify),
@@ -174,6 +177,7 @@ export function configFromForm(f: FormState): MetacognitionAgentConfig & { enabl
       url: r.url.trim(),
       allowed_tools: splitTools(r.tools),
       ...(r.auth_env.trim() ? { auth_env: r.auth_env.trim() } : {}),
+      ...(r.hootie_use ? { hootie_use: r.hootie_use } : {}),
     })),
     model: f.model.trim() || null,
     notify: toNotifyConfig(f.notify),
