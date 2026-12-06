@@ -142,3 +142,46 @@ nest). Providers never query permissions themselves: they read
 `principal.nests` for the snapshot and ask `principal` for anything live.
 Confirm asks `canStillAsk` (access.ts, the one query behind `stillAllowed`)
 for each action's nest right before it runs.
+
+### `providers/index.ts`
+
+```ts
+interface ProviderContext extends RegistryContext {
+  // RegistryContext: principal, turn, client, seen, names?, proposals?, people?, request?
+  message: string;     // verbatim
+  question: string;    // without @names
+  gathered: Gathered;  // what context.ts read before round one
+}
+interface Provider {
+  id: string;
+  enabled?(ctx): boolean;                    // feature switch / surface; default on
+  tools(ctx): HootieTool[] | Promise<HootieTool[]>;
+  promptLines?(ctx): string[] | Promise<string[]>;  // only when the round may use tools
+}
+PROVIDERS(): Promise<Provider[]>             // the one list
+toolsFor(ctx, list?): Promise<{ tools, lines }>
+```
+
+A new provider is one module exporting `provider` plus one line in
+`PROVIDERS`. Its prompt lines live with it; `prompt.ts` keeps only the rules
+every surface shares (grounding, citation, the data fence, the confirm rules
+when the turn can propose, no machinery in answers). A tool declares its
+budget bucket (`kind`: "search", "read", or its own, which gets the
+`lookups` allowance) and, optionally, the `budgetRefusal` the model hears
+when it is spent; the loop has no per-tool copy.
+
+### `context.ts`
+
+```ts
+assemble({ principal, message, nodeId?, client? }): Promise<Assembled | null>
+  // { gathered, anchor, first, question, standing }; null = open document not readable
+broaden({ principal, question, first, gathered, client? }): Promise<void>   // one nest
+acrossNests(principal, f: (nest) => Promise<T>, { max?, ms?, all? })
+  : Promise<Array<{ nest, value: T }>>     // THE fan-out: ranked, ≤ MAX_NESTS, ≤ PRELOAD_MS each
+mayNameSomeone(message): boolean           // gate for reading rosters before round one
+```
+
+Every pre-first-token read goes through `assemble` or `acrossNests`. A nest
+slower than `PRELOAD_MS` (4 s) is left out of the first look, never waited
+on. The rosters (`people.ts`) are read before round one only when the
+message may name someone.

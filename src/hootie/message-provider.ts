@@ -18,6 +18,7 @@ import type { HootieTool } from "./tools.js";
 import { callAs, nameOfPerson, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { presentAction } from "./present.js";
+import type { Provider } from "./providers/index.js";
 
 const MAX_BODY = 4000;
 const MENTION = /(^|\s)@([\w.+-]+(?:@[\w.-]+)?)/g;
@@ -150,3 +151,9 @@ function sent(out: Awaited<ReturnType<typeof callAs>>): string | { text: string;
   if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
   return out.isError ? { text: out.text, isError: true } : out.text;
 }
+
+export const provider: Provider = {
+  id: "message",
+  tools: (ctx) => [sendMessageTool(ctx)],
+  promptLines: () => ["send_message proposes a message from the person: a direct message, a channel post or a thread reply. Write messages the way the person would, in their voice, and only to the people they named."],
+};

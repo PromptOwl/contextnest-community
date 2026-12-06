@@ -46,7 +46,7 @@ import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
 import { toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
-import type { HootieTool, ToolOutput } from "./tools.js";
+import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./tools.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
@@ -54,6 +54,7 @@ import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { ACCESS_NOT_ASKED, askedForAccess, changesAccess, effectOf, type Proposals } from "./confirm.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
+import type { Provider } from "./providers/index.js";
 
 /** One MCP tool as Hootie sees it. */
 export interface RegistryEntry {
@@ -396,7 +397,7 @@ function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<
 function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
   return {
     name: entry.name,
-    kind: entry.name === "context_search" || entry.name === "context_query" ? "search" : "read",
+    ...(entry.name === "context_search" || entry.name === "context_query" ? { kind: "search", budgetRefusal: SEARCHES_SPENT } : { kind: "read" }),
     description: entry.description,
     input_schema: entry.input_schema,
     validate: (input) => {
@@ -541,3 +542,14 @@ export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpReg
     callToolTool(callable, ctx),
   ];
 }
+
+/** Home's MCP reads and writes. */
+export const provider: Provider = {
+  id: "mcp",
+  tools: (ctx) => mcpTools(ctx),
+  promptLines: (ctx) => [
+    `If the documents below do not answer the question, look further before you answer, up to ${ctx.turn.budget.searches} searches and ${ctx.turn.budget.reads} reads: list_nests shows the nests; context_search (omit nest to search all of them), context_list, context_get, context_boards, context_board_items, context_stream and context_comments are the product's own tools, each taking a nest (id or exact name). For anything else the product can read (versions, relations, review queue, fields, channels, …) use find_tools, then call_tool.`,
+    "Name a document only by an id a document or tool result gave you, with the nest it came from.",
+    ...(ctx.proposals ? ["You can also propose changes: context_create, context_update and context_comment, and any other tool find_tools marks as writing, through call_tool."] : []),
+  ],
+};

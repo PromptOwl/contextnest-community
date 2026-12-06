@@ -41,64 +41,26 @@ import { config } from "../config.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
-import {
-  resolveContext,
-  approxTokens,
-  type ContextNodeSummary,
-  type ContextResult,
-} from "../nodes/context-service.js";
+import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
-import { Gathered, gatheredKey, modelBlock, type GatheredNode } from "./retrieval.js";
-import { retrieveAcrossNests } from "./context.js";
+import { gatheredKey, type GatheredNode } from "./retrieval.js";
+import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
+import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
 import type { RegistryContext } from "./mcp-provider.js";
 
-/**
- * Home's modules build on the MCP endpoints' tool definitions, and the MCP
- * tools module reaches this one (ask-nest): loaded on first use, after every
- * module has finished loading, so neither side sees the other half-built.
- */
-export const homeModules = async () => {
-  const [registry, plate, message, confirm, external, skills, view, people] = await Promise.all([
-    import("./mcp-provider.js"),
-    import("./plate-provider.js"),
-    import("./message-provider.js"),
-    import("./confirm.js"),
-    import("./external-provider.js"),
-    import("./skills-provider.js"),
-    import("./view-provider.js"),
-    import("./people.js"),
-  ]);
-  return {
-    mcpTools: registry.mcpTools,
-    plateTool: plate.plateTool,
-    sendMessageTool: message.sendMessageTool,
-    Proposals: confirm.Proposals,
-    externalTools: external.externalTools,
-    findSkills: skills.findSkills,
-    skillLines: skills.skillLines,
-    useSkillTool: skills.useSkillTool,
-    showViewTool: view.showViewTool,
-    people,
-  };
-};
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
 import { resolvePrincipal } from "./principal.js";
 import { notASession } from "./session-only.js";
-import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
 import { CHAT_BUDGET, EFFORT_PRESETS, TurnContext, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
 import { isNodeIdShaped } from "../shared/node-id.js";
-import { STATUS } from "./status.js";
 import { inertAnswer } from "./inert.js";
-import { isWeakRetrieval, relaxedQuery } from "./broaden.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
-import { standingBlockFor } from "../governance/always-include-service.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { notifyCommentMentions } from "../governance/mention-notify.js";
-import { extractMentions, stripMentions } from "../shared/mentions.js";
+import { extractMentions } from "../shared/mentions.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { tryConsume } from "../shared/rate-limit.js";
-import { getNest } from "../nests/service.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import {
   describeModelError,
@@ -108,7 +70,6 @@ import {
 } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { buildSystemPrompt } from "./prompt.js";
-import type { ClientMetadata } from "../shared/client-metadata.js";
 import { recordOutbound } from "../notify/outbound-log.js";
 
 /** A nest's Hootie: POST /nests/:nestId/chat. */
@@ -123,16 +84,6 @@ const MAX_HISTORY_CHARS = 8000;
 /** Raw history entries examined at all — merging can only shrink a run of
  *  turns, so nothing older than this could reach the model anyway. */
 const MAX_HISTORY_RAW = MAX_HISTORY_TURNS * 4;
-/** Retrieval budget per source (anchor document, question) — tokens. */
-const CONTEXT_BUDGET = 6000;
-/** The open document's own budget: over it, the document is cut (and says
- *  so), never dropped. */
-const ANCHOR_BUDGET = 6000;
-/** Room its neighbours always get, however much of the budget the open
- *  document took. */
-const NEIGHBOUR_FLOOR = 1500;
-/** How Hootie's own retrievals are attributed in the activity log. */
-const HOOTIE_CLIENT: ClientMetadata = { agent: "hootie" };
 
 interface ChatBody {
   message?: unknown;
@@ -252,19 +203,18 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId, sessionAlive: await sessionGuard(c, userId) });
   const home = nestId ? null : principal;
 
-  // ── Retrieval, as the caller ──
-  // The open document first (so it always leads the context), then whatever
-  // the question matches, then whatever the model searches for. De-duped by
-  // id; the anchor's own block is never repeated by the question path.
-  const gathered = new Gathered();
+  // ── Context, as the caller (context.ts) ──
+  const ctx = await assemble({ principal, message, nodeId });
+  if (!ctx) return c.json({ error: "Node not found" }, 404);
+  const { gathered, anchor, first, question, standing } = ctx;
   // The turn: what the model may name (the server's own results, nothing
-  // else) and what it may spend.
+  // else) and what it may spend. Home looks across nests: the thorough
+  // preset's reads.
   const turn = new TurnContext({
     nestId,
     turnId: randomUUID(),
     caller: { userId, email: userEmail },
     userText: message,
-    // Home looks across nests: the thorough preset's reads.
     ...(home ? { budget: EFFORT_PRESETS.thorough } : {}),
   });
   const allowGathered = () => {
@@ -273,158 +223,52 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       else turn.allowNode(n.id, n.title);
     }
   };
-
-  let anchor: ContextNodeSummary | null = null;
-  if (nestId && nodeId) {
-    // Anchored by ID — `[[nodes/…]]` is the id-style wiki target — never by
-    // title: titles aren't unique, and a same-titled sibling must not lead
-    // the context for a document the person doesn't have open.
-    // include_drafts: the person has this document OPEN — very often the
-    // draft they are writing — and "is this right?" has to be about the text
-    // in front of them, not the last approved version. filterAccessible and
-    // resolveReadableBody still decide what this caller may see of it (a
-    // public reader gets the approved body, or nothing).
-    //
-    // Two passes. The document alone first (hops: 0): a one-document result
-    // is never budgeted away — resolveContext lets its only match through
-    // oversized — so a large anchor (an HTML dashboard) can't be skipped in
-    // favour of its smaller neighbours. It is then reduced to text and cut
-    // to its own budget here. Then its neighbours (hops: 1) in the budget the
-    // anchor left, never less than NEIGHBOUR_FLOOR.
-    const anchorSelector = `[[${nodeId}]]`;
-    const own = await resolveContext({
-      nestId,
-      userId,
-      baseUrl,
-      // Hootie pulls these on the person's behalf: record it as Hootie's
-      // read, so the activity log tells it apart from the person opening
-      // the document themselves.
-      client: HOOTIE_CLIENT,
-      body: { selector: anchorSelector, hops: 0, max_tokens: ANCHOR_BUDGET, include_drafts: true },
-    });
-    const at = own.nodes.findIndex((n) => n.id === nodeId);
-    // Not in the gated result = not a document this caller can ask about.
-    // One answer for "doesn't exist" and "exists, but not for you": the
-    // node_id is caller-supplied, and the gate must not double as an
-    // existence oracle. Checked before anything is retrieved for the model.
-    if (at < 0) return c.json({ error: "Node not found" }, 404);
-    anchor = own.nodes[at];
-    const anchorBlock = modelBlock(own.blocks[at], ANCHOR_BUDGET);
-    gathered.add(anchor, anchorBlock);
-
-    // In the neighbour pass the anchor is again first in line and always
-    // fits (its raw size is added to the budget), so the neighbours get
-    // exactly the room left.
-    const room = Math.max(NEIGHBOUR_FLOOR, CONTEXT_BUDGET - approxTokens(anchorBlock));
-    const near = await resolveContext({
-      nestId,
-      userId,
-      baseUrl,
-      client: HOOTIE_CLIENT,
-      body: {
-        selector: anchorSelector,
-        hops: 1,
-        max_tokens: room + approxTokens(own.blocks[at].markdown),
-        include_drafts: true,
-      },
-    });
-    gathered.take(near);
-  }
-  // The question itself. @names are colleagues, not search terms — strip
-  // them so a mention doesn't drag in every document that quotes an email.
-  const question = stripMentions(message);
-  let first: ContextResult | null = null;
-  if (home) {
-    if (question) await retrieveAcrossNests({ principal: home, question, client: HOOTIE_CLIENT, gathered });
-  } else if (nestId && question) {
-    first = await resolveContext({
-      nestId,
-      userId,
-      baseUrl,
-      // Hootie pulls these on the person's behalf: record it as Hootie's
-      // read, so the activity log tells it apart from the person opening
-      // the document themselves.
-      client: HOOTIE_CLIENT,
-      body: { prompt: question, max_tokens: CONTEXT_BUDGET },
-    });
-    gathered.take(first);
-  }
-
   allowGathered();
 
-  const nest = nestId ? await getNest(nestId) : null;
-  // The nest's always-include documents ride on every question, whatever it
-  // retrieved (CU-wdqcq05rn0) — approved text the caller may read. Home has
-  // no one nest whose rules frame every answer.
-  const { text: standing } = nestId ? await standingBlockFor(nestId, { userId, userEmail }) : { text: "" };
-  // Home: the colleagues this person can @mention, once per turn, and the
-  // ones the question names (or tags) resolved before the first round, so
-  // finding Dana costs no search (people.ts).
-  const homePeople = home ? await homeModules().then((m) => m.people) : null;
-  const colleagues = home && homePeople ? homePeople.colleaguesOf(home) : null;
-  const named = home && homePeople && colleagues ? homePeople.namedLines(homePeople.namedIn(message, await colleagues()), extractMentions(message).length > 0) : [];
+  // Tool results are fenced under a tag no document can know (security r1 F6).
+  const fenceTag = dataFenceTag();
+  // What tool calls hand this person, so an answer can cite it; what the
+  // first retrieval handed them is known to the cards too.
+  const seen = new Map<string, GatheredNode>();
+  for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
+  const people = home ? await import("./people.js") : null;
+  const colleagues = home && people ? people.colleaguesOf(home) : undefined;
+  // Writes never run in the turn: each becomes a proposal, and the turn's
+  // proposals reach the person as one card (confirm.ts).
+  const proposals = home ? new (await import("./confirm.js")).Proposals(userId) : null;
+  const providers = await import("./providers/index.js");
+  const { tools, lines } = await providers.toolsFor({
+    principal,
+    turn,
+    client: HOOTIE_CLIENT,
+    seen: seen as ProviderContext["seen"],
+    names: new Map(),
+    ...(proposals ? { proposals } : {}),
+    ...(colleagues ? { people: colleagues } : {}),
+    // This message and the one before it: "yes, share it" answers a
+    // question about sharing.
+    request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => t.content), message].join("\n"),
+    message,
+    question,
+    gathered,
+  });
+  // The colleagues the message names, resolved before the first round so
+  // finding Dana costs no search — only when it may name someone.
+  const named = people && colleagues && mayNameSomeone(message) ? people.namedLines(people.namedIn(message, await colleagues()), extractMentions(message).length > 0) : [];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({
-      nestName: nest?.name ?? "this nest",
+      nestName: principal.nests.get(nestId ?? "")?.name ?? "this nest",
       userEmail,
       anchor,
       blocks: gathered.blocks,
       standing,
-      searches: canSearch ? turn.budget.searches : 0,
-      reads: canSearch ? turn.budget.reads : 0,
+      tools: canSearch,
+      toolLines: lines,
+      proposes: !!proposals,
+      notes: named,
       fenceTag,
       ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
-      ...(home && (named.length || (canSearch && homeExtra.length)) ? { extraTools: [...named, ...(canSearch ? homeExtra : [])] } : {}),
     });
-  // Tool results are fenced under a tag no document can know (security r1 F6).
-  const fenceTag = dataFenceTag();
-  // The model may look further when what it was given doesn't answer: the
-  // same gated reads an agent has, as the caller, logged as Hootie's.
-  const seen = new Map<string, GatheredNode>();
-  let tools: HootieTool[];
-  // Home's skills, named in the prompt (skills-provider.ts).
-  let homeExtra: string[] = [];
-  let proposals: InstanceType<Awaited<ReturnType<typeof homeModules>>["Proposals"]> | null = null;
-  if (home) {
-    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools, findSkills, skillLines, useSkillTool, showViewTool } = await homeModules();
-    // Writes never run in the turn: each becomes a proposal, and the turn's
-    // proposals reach the person as one card (confirm.ts).
-    proposals = new Proposals(userId);
-    // What the first retrieval handed this person is known to the cards
-    // too (its titles and kinds), like anything a tool returns.
-    for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
-    const registry: RegistryContext = {
-      principal: home,
-      turn,
-      client: HOOTIE_CLIENT,
-      seen: seen as RegistryContext["seen"],
-      names: new Map(),
-      proposals,
-      people: colleagues!,
-      // This message and the one before it: "yes, share it" answers a
-      // question about sharing.
-      request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => (typeof t.content === "string" ? t.content : "")), message].join("\n"),
-    };
-    tools = [
-      ...mcpTools(registry),
-      plateTool(registry),
-      homePeople!.peopleTool(colleagues!, home),
-      ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
-      // The connections belong to the nests' agents: offered while agents are on.
-      ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
-      showViewTool(registry, (nest, id) => gathered.nodes.find((n) => n.nest_id === nest && n.id === id)),
-    ];
-    const skills = await findSkills(registry);
-    if (skills.length) {
-      tools.push(useSkillTool(registry, skills));
-      homeExtra = skillLines(skills, question);
-    }
-  } else {
-    // Someone who reaches the nest only through document or folder shares has
-    // no board surface over REST or MCP, so none here (security r1 F4).
-    const grantOnly = principal.nests.get(nestId!)?.permission === "none";
-    tools = hootieTools({ nestId: nestId!, userId, userEmail, baseUrl, client: HOOTIE_CLIENT, gathered, turn, seen, grantOnly });
-  }
   /** Everything this caller was handed this turn — what an answer may cite. */
   const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(gatheredKey(n)))];
   const turns: ModelTurn[] = [...history, { role: "user", content: message }];
@@ -518,12 +362,12 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
           citedNodes(answer, citable()).length === 0
         ) {
           const before = gathered.nodes.length;
-          await broaden({ nestId, userId, baseUrl, question, first, gathered, stillAllowed });
+          await broaden({ principal, question, first, gathered });
           broadened = true;
           allowGathered();
           if (cancel.signal.aborted) return;
           if (gathered.nodes.length > before && !work.aborted) {
-            await status("broaden", STATUS.thinFirstPass);
+            await status("broaden", "First pass was thin. Searched again more broadly");
             await respond(false);
           }
         }
@@ -536,7 +380,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         if (nestId && question && isWeakRetrieval(first) && !work.aborted) {
           if (!(await stillAllowed())) throw new AccessLostError();
           await status("broaden", "Searching the nest more broadly");
-          await broaden({ nestId, userId, baseUrl, question, first, gathered, stillAllowed });
+          await broaden({ principal, question, first, gathered });
           broadened = true;
           allowGathered();
         }
@@ -629,53 +473,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       clearTimeout(timer);
     }
   });
-}
-
-/**
- * The deterministic broadening pass, for a model that won't take tools:
- * the question's keywords relaxed to their stems, then the link-graph
- * neighbours (one hop) of the best hits. Both are ordinary gated
- * retrievals as the caller, logged as Hootie's reads.
- */
-async function broaden(params: {
-  nestId: string;
-  userId: string;
-  baseUrl: string;
-  question: string;
-  first: ContextResult | null;
-  gathered: Gathered;
-  /** Re-checked before each retrieval; AccessLostError when it says no. */
-  stillAllowed: () => Promise<boolean>;
-}): Promise<void> {
-  const { nestId, userId, baseUrl, question, first, gathered, stillAllowed } = params;
-  const gate = async () => {
-    if (!(await stillAllowed())) throw new AccessLostError();
-  };
-  const hits: ContextNodeSummary[] = [...(first?.nodes ?? [])];
-  const relaxed = relaxedQuery(question);
-  if (relaxed) {
-    await gate();
-    const r = await resolveContext({
-      nestId,
-      userId,
-      baseUrl,
-      client: HOOTIE_CLIENT,
-      body: { prompt: relaxed, max_tokens: SEARCH_BUDGET },
-    });
-    gathered.take(r);
-    hits.push(...r.nodes);
-  }
-  const top = [...new Set(hits.filter((n) => n.via !== "hop").map((n) => n.id))].slice(0, 2);
-  if (top.length === 0) return;
-  await gate();
-  const r = await resolveContext({
-    nestId,
-    userId,
-    baseUrl,
-    client: HOOTIE_CLIENT,
-    body: { selector: top.map((id) => `[[${id}]]`).join(" | "), hops: 1, max_tokens: SEARCH_BUDGET },
-  });
-  gathered.take(r);
 }
 
 /**

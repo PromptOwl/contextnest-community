@@ -143,12 +143,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         isError = true;
         turn.rejectedCall = true;
       } else if (calls >= maxCalls || !spend(turn, tool.kind)) {
-        content =
-          tool.kind === "search"
-            ? "No more searches for this question. Answer with the documents you have."
-            : tool.kind === "lookup"
-              ? "No more people lookups for this question. Answer with what you have."
-              : "No more reads for this question. Answer with what you have.";
+        content = tool.budgetRefusal ?? "No more reads for this question. Answer with what you have.";
         isError = true;
       } else {
         // Before the status line too: someone removed hears nothing more.
@@ -161,7 +156,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           line = typeof s === "string" ? { text: s } : s;
         } catch (err) {
           console.error(`[hootie] status for ${call.name} failed`, err);
-          line = { text: "Looking in the nest" };
+          line = { text: "Looking" };
         }
         yield { type: "status", tool: tool.name, text: line.text, input: call.input, ...(line.node ? { node: line.node } : {}) };
         if (signal.aborted) return;

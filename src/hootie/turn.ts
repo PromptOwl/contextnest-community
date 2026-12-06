@@ -45,7 +45,9 @@ export const EFFORT_PRESETS: Record<EffortPreset, Budget> = {
 /** Until the admin setting lands (H6a), every nest runs Standard. */
 export const DEFAULT_EFFORT: EffortPreset = "standard";
 
-export type ToolKind = "search" | "read" | "lookup";
+/** The budget bucket a tool spends: "search", "read", or one a provider
+ *  declares (people's "lookup"), which gets the `lookups` allowance. */
+export type ToolKind = string;
 
 export interface TurnCaller {
   userId: string;
@@ -163,12 +165,12 @@ export function admitBoard(ctx: TurnContext, ref: unknown): string | null {
  * budget is used up or the wall-clock cap has passed.
  */
 export function spend(ctx: TurnContext, kind: ToolKind): boolean {
-  const cap = kind === "search" ? ctx.budget.searches : kind === "lookup" ? (ctx.budget.lookups ?? LOOKUPS) : ctx.budget.reads;
-  if (ctx.exhausted || ctx.used[kind] >= cap || ctx.elapsedMs() > ctx.budget.wallClockMs) {
+  const cap = kind === "search" ? ctx.budget.searches : kind === "read" ? ctx.budget.reads : (ctx.budget.lookups ?? LOOKUPS);
+  if (ctx.exhausted || (ctx.used[kind] ?? 0) >= cap || ctx.elapsedMs() > ctx.budget.wallClockMs) {
     ctx.exhausted = true;
     return false;
   }
-  ctx.used[kind]++;
+  ctx.used[kind] = (ctx.used[kind] ?? 0) + 1;
   return true;
 }
 

@@ -22,6 +22,8 @@ import { mentionablePeople } from "../nests/people-service.js";
 import type { Principal } from "./principal.js";
 import type { HootieTool } from "./tools.js";
 import { notASession } from "./session-only.js";
+import { acrossNests } from "./context.js";
+import type { Provider } from "./providers/index.js";
 
 export interface Colleague {
   email: string;
@@ -33,14 +35,9 @@ export interface Colleague {
 /** Everyone the person can @mention in any nest of the principal, but themselves. */
 export async function peopleAcross(principal: Principal): Promise<Colleague[]> {
   const me = principal.email.toLowerCase();
-  const lists = await Promise.all(
-    principal.ranked().map(async (nest) => ({
-      nest,
-      people: await mentionablePeople(nest.id, principal.userId, principal.email).catch(() => null),
-    })),
-  );
+  const lists = await acrossNests(principal, (nest) => mentionablePeople(nest.id, principal.userId, principal.email), { all: true, max: Infinity });
   const byEmail = new Map<string, Colleague>();
-  for (const { nest, people } of lists) {
+  for (const { nest, value: people } of lists) {
     for (const p of people ?? []) {
       const key = p.email.toLowerCase();
       if (key === me) continue;
@@ -113,6 +110,7 @@ export function peopleTool(people: () => Promise<Colleague[]>, principal: Princi
   return {
     name: "find_people",
     kind: "lookup",
+    budgetRefusal: "No more people lookups for this question. Answer with what you have.",
     description:
       "Find a colleague by name or email among the people this person can @mention, with their email and the nests they share. Use it for an assignee or a message's recipients. It never uses up a search.",
     input_schema: {
@@ -158,3 +156,11 @@ export async function peopleRoute(c: Context<AuthEnv>) {
   const people = matchPeople(await peopleAcross(principal), c.req.query("q") ?? "").slice(0, 50);
   return c.json({ people });
 }
+
+export const provider: Provider = {
+  id: "people",
+  tools: (ctx) => (ctx.people ? [peopleTool(ctx.people, ctx.principal)] : []),
+  promptLines: () => [
+    "To find a colleague (an assignee, who to message), use find_people: it never uses up a search. Colleagues the question names may already be listed in these instructions with their emails.",
+  ],
+};

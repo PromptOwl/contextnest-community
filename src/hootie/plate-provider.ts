@@ -14,6 +14,7 @@ import { buildMyWork, parseMyWorkPaging } from "../me/my-work.js";
 import type { HootieTool } from "./tools.js";
 import type { PlateCard } from "./cards.js";
 import { remember, type RegistryContext } from "./mcp-provider.js";
+import type { Provider } from "./providers/index.js";
 
 const SECTIONS = ["assigned", "items", "external"] as const;
 
@@ -60,3 +61,9 @@ export function plateTool(ctx: RegistryContext): HootieTool {
     },
   };
 }
+
+export const provider: Provider = {
+  id: "plate",
+  tools: (ctx) => [plateTool(ctx)],
+  promptLines: () => ["my_plate is this person's open tasks and what waits on their decision, the same list as their Home rail."],
+};
