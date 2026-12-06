@@ -132,7 +132,8 @@ describe("doc stream: task field changes (PO-1648)", () => {
     const raw = await res.text();
     const body = raw.trim().startsWith("{") ? JSON.parse(raw) : JSON.parse(raw.split("\n").find((l) => l.startsWith("data: "))!.slice(6));
     const text: string = body.result.content.map((c: any) => c.text).join("\n");
-    expect(text).toContain('reassigned "Update the incident escalation SOP" to Dana Okafor');
+    expect(text).toContain('assigned "Update the incident escalation SOP" to Dana Okafor');
+    expect(text).toContain('unassigned "Update the incident escalation SOP"');
     expect(text).not.toContain('published "Update the incident escalation SOP"');
   });
 });

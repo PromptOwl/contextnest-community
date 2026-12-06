@@ -43,8 +43,12 @@ import { canUserApproveMany } from "./stewardship-service.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { isAutoPublishStamp } from "../nodes/service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
+import { taskFieldsOf } from "../nodes/task-fields.js";
+import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
 
-export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
+/** `fields`: a later version that changed only a task's fields (assignee,
+ *  due, priority, parent) — not its title or body (PO-1648). */
+export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
   /** Stable key: `${nestId}:${nodeId}@${version}`. */
@@ -80,6 +84,9 @@ export interface StreamItem {
    *  caller reads the nest only publicly. */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a `fields` version: what changed, the assignee by display name.
+   *  A public reader gets no assignee. null on every other kind. */
+  fields?: StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why (PO-1493). null
    *  otherwise, and for public readers. */
   rejection?: { by: string; note: string | null } | null;
@@ -506,6 +513,41 @@ export async function getDocStream(params: {
       return null;
     }
   });
+  // A later version that went live with only its task fields changed is a
+  // reassignment (or a due date, a priority), not a publication (PO-1648):
+  // compare it with the version before. Only versions that carry task fields
+  // (or were a task's) cost the extra read.
+  const fieldChanges = await mapLimit(rows.map((r, idx) => ({ r, idx })), SUMMARY_CONCURRENCY, async ({ r, idx }) => {
+    const version = Number(r.version);
+    const read = versionsRead[idx];
+    if (!read || !params.readVersion || version <= 1) return null;
+    const kind = kindOf(version, r.status, approved.has(`${r.nest_id}\u0000${r.node_id}@${version}`));
+    if (kind !== "published" && kind !== "updated") return null;
+    if (r.status === "pending_review") return null;
+    const cur = taskFieldsOf((read.frontmatter ?? {}).metadata);
+    if (r.type !== "task" && !cur.assignee && !cur.due && !cur.priority && !cur.parent) return null;
+    let prev: Awaited<ReturnType<NonNullable<typeof params.readVersion>>> = null;
+    try {
+      prev = await params.readVersion(r.nest_id, r.node_id, version - 1);
+    } catch {
+      return null;
+    }
+    if (!prev) return null;
+    return taskFieldChange(prev, read);
+  });
+  const emails = new Set<string>();
+  for (const c of fieldChanges) for (const f of c ?? []) if (f.field === "assignee") for (const v of [f.from, f.to]) if (v) emails.add(v.toLowerCase());
+  const names = new Map<string, string>();
+  if (emails.size) {
+    const list = [...emails];
+    const nameRows = (await db.all(
+      `SELECT email, name FROM users WHERE email IN (${list.map(() => "?").join(",")})`,
+      list,
+    )) as Array<{ email: string; name: string | null }>;
+    for (const u of nameRows) if (u.name?.trim()) names.set(u.email.toLowerCase(), u.name.trim());
+  }
+  const personName = (email: string | null) => (email ? names.get(email.toLowerCase()) ?? email.split("@")[0] : null);
+
   const items: StreamItem[] = rows.map((r, idx) => {
     const version = Number(r.version);
     const k = `${r.nest_id}\u0000${r.node_id}`;
@@ -542,7 +584,15 @@ export async function getDocStream(params: {
       at: r.created_at,
       summary: summarize(read?.body ?? "", title),
       commentCount: isPublic ? null : commentMap.get(k) ?? 0,
-      kind: kindOf(version, r.status, approved.has(`${k}@${version}`)),
+      ...(() => {
+        const changes = fieldChanges[idx];
+        if (!changes) return { kind: kindOf(version, r.status, approved.has(`${k}@${version}`)), fields: null };
+        // Names, never emails; a public reader gets no assignee at all.
+        const shown: StreamFieldChange[] = changes
+          .filter((c) => !(isPublic && c.field === "assignee"))
+          .map((c) => (c.field === "assignee" ? { ...c, from: personName(c.from), to: personName(c.to) } : c));
+        return { kind: "fields" as const, fields: shown };
+      })(),
       rejection:
         isPublic || !r.rejected_by ? null : { by: r.rejected_by, note: r.rejection_note?.trim() || null },
     };
@@ -637,4 +687,37 @@ async function facetCounts(
     type: facet(typeRows),
     author: facet(authorRows),
   };
+}
+
+const SHOWN_FIELDS: StreamField[] = ["assignee", "due", "priority"];
+
+/**
+ * What a version changed in a task's fields, when that is ALL it changed:
+ * the same title and body as the version before, and at least one of
+ * assignee / due / priority / parent different. Null for any content change
+ * (EX-5: a content edit stays a content change). Values are raw here — the
+ * assignee an email — and the caller turns them into names.
+ */
+export function taskFieldChange(
+  prev: { body: string; frontmatter?: Record<string, unknown> },
+  cur: { body: string; frontmatter?: Record<string, unknown> },
+): StreamFieldChange[] | null {
+  const pf = prev.frontmatter ?? {};
+  const cf = cur.frontmatter ?? {};
+  if ((prev.body ?? "").trim() !== (cur.body ?? "").trim()) return null;
+  if (String(pf.title ?? "") !== String(cf.title ?? "")) return null;
+  const a = taskFieldsOf(pf.metadata);
+  const b = taskFieldsOf(cf.metadata);
+  const norm = (f: "assignee" | "due" | "priority" | "parent", v: string | undefined) =>
+    v === undefined ? null : f === "assignee" ? v.toLowerCase() : v;
+  const changes: StreamFieldChange[] = [];
+  for (const f of SHOWN_FIELDS) {
+    const from = norm(f, a[f]);
+    const to = norm(f, b[f]);
+    if (from !== to) changes.push({ field: f, from, to });
+  }
+  // A new parent alone is still a field change; it is listed by no name (a
+  // parent is a document, and its title is the tree view's business).
+  if (changes.length === 0 && norm("parent", a.parent) === norm("parent", b.parent)) return null;
+  return changes;
 }
