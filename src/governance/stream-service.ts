@@ -46,8 +46,9 @@ import type { ClientMetadata } from "../shared/client-metadata.js";
 import { taskFieldsOf } from "../nodes/task-fields.js";
 import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
 
-/** `fields`: a later version that changed only a task's fields (assignee,
- *  due, priority, parent) — not its title or body (PO-1648). */
+/** `fields`: a later version of a task that left its title and body alone —
+ *  a reassignment, a due date, a priority, or a save that changed none of
+ *  them (PO-1648). */
 export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
@@ -725,8 +726,9 @@ const SHOWN_FIELDS: StreamField[] = ["assignee", "due", "priority"];
 
 /**
  * What a version changed in a task's fields, when that is ALL it changed:
- * the same title and body as the version before, and at least one of
- * assignee / due / priority / parent different. Null for any content change
+ * the same title and body as the version before. The list holds the
+ * assignee / due / priority changes; it is empty for a version that changed
+ * none of them (a parent, tags, a no-op save). Null for any content change
  * (EX-5: a content edit stays a content change). Values are raw here — the
  * assignee an email — and the caller turns them into names.
  */
@@ -748,8 +750,9 @@ export function taskFieldChange(
     const to = norm(f, b[f]);
     if (from !== to) changes.push({ field: f, from, to });
   }
-  // A new parent alone is still a field change; it is listed by no name (a
-  // parent is a document, and its title is the tree view's business).
-  if (changes.length === 0 && norm("parent", a.parent) === norm("parent", b.parent)) return null;
+  // Same title and body with nothing listed — a new parent, tags, or a save
+  // that changed nothing — is still not a publication: it reads "updated"
+  // (an empty list). A parent is listed by no name (it is a document, and
+  // its title is the tree view's business).
   return changes;
 }

@@ -65,6 +65,8 @@ describe("doc stream: task field changes (PO-1648)", () => {
     // A content edit and an assignee change in one save.
     expect((await patch(edited, { content: "# Rotate the on-call pager\n\nNew steps.", assignee: dana.email })).status).toBe(200);
     expect((await patch(nameless, { assignee: noName.email })).status).toBe(200);
+    // A save that changes nothing (the same assignee again).
+    expect((await patch(nameless, { assignee: noName.email })).status).toBe(200);
   });
 
   afterAll(async () => {
@@ -100,6 +102,13 @@ describe("doc stream: task field changes (PO-1648)", () => {
 
   it("EX-6: Given an assignee with no display name, Then the email's local part stands in", async () => {
     expect((await item(nameless, 2)).fields).toEqual([{ field: "assignee", from: null, to: "sam" }]);
+  });
+
+  it("EX-9: Given a save that changed nothing, Then it reads updated, never published", async () => {
+    const v3 = await item(nameless, 3);
+    expect(v3).toBeTruthy();
+    expect(v3.kind).toBe("fields");
+    expect(v3.fields).toEqual([]);
   });
 
   it("EX-7: Given someone outside the nest, Then the stream says nothing about the task", async () => {
