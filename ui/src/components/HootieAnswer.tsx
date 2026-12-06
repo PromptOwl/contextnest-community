@@ -14,6 +14,7 @@ import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { linkCitations, type CitableNode } from "@/lib/hootie-panel";
+import { useSourcePrefetch } from "@/lib/source-prefetch";
 
 /** The cited id a `#cite:` href names, or null (not a cite, malformed). */
 function citeId(href: string | undefined): string | null {
@@ -38,6 +39,8 @@ export function HootieAnswerMarkdown({
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
   const source = linkCitations(content, cited);
+  // Resting on a source warms what opening it needs (PO-1662).
+  const prefetch = useSourcePrefetch();
   const citedIds = new Set((cited ?? []).map((n) => n.id));
   return (
     <ReactMarkdown
@@ -52,6 +55,9 @@ export function HootieAnswerMarkdown({
             <button
               type="button"
               onClick={() => onOpenNode(nestId, id)}
+              onPointerEnter={() => prefetch(nestId, id)}
+              onFocus={() => prefetch(nestId, id)}
+              onPointerDown={() => prefetch(nestId, id)}
               className="inline-flex items-center rounded-md border border-primary/20 bg-primary/5 px-1.5 py-0.5 align-baseline text-xs font-medium text-primary no-underline hover:bg-primary/10"
               data-testid="hootie-citation"
             >

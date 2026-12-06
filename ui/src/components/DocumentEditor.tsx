@@ -14,6 +14,7 @@ import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
+import { prefetchedNode } from "../lib/source-prefetch";
 import { readDraft, writeDraft, clearDraft } from "../lib/draft";
 import { canSaveTagsAlone, saveOutcome } from "../lib/save-outcome";
 import { stripLeadingTitle } from "../lib/reader";
@@ -979,6 +980,17 @@ export function DocumentEditor({
   const loadedTitleRef = useRef<string>("");
 
   const [loading, setLoading] = useState(!isNew);
+  // The loading line only for a load that takes a while: a cached document
+  // opens without a "Loading…" flash first (PO-1662).
+  const [slowLoad, setSlowLoad] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoad(false);
+      return;
+    }
+    const t = setTimeout(() => setSlowLoad(true), 200);
+    return () => clearTimeout(t);
+  }, [loading]);
   // Cached nest node list (with content) — feeds both the backlinks panel
   // and wiki-link hover previews from one fetch. Best-effort.
   const [nestNodes, setNestNodes] = useState<
@@ -1183,7 +1195,9 @@ export function DocumentEditor({
     setLoading(true);
     setLoadFailed(false);
     try {
-      const { node } = await qc.fetchQuery(reads.node(nestId, nodeId));
+      // Opened to be read (a cited source, PO-1649): a copy fetched moments
+      // ago when the pointer rested on it is used as is (PO-1662).
+      const { node } = await qc.fetchQuery(startInRead ? prefetchedNode(nestId, nodeId) : reads.node(nestId, nodeId));
       // Coerce to strings — YAML frontmatter can parse `title: 123` as a
       // number, and `title.trim()` later would throw "trim is not a function".
       const loadedTitle = node?.title == null ? "" : String(node.title);
@@ -1269,7 +1283,7 @@ export function DocumentEditor({
     } finally {
       setLoading(false);
     }
-  }, [isNew, nestId, nodeId]);
+  }, [isNew, nestId, nodeId, startInRead]);
 
   const loadVersions = useCallback(async () => {
     if (isNew) {
@@ -3070,9 +3084,13 @@ export function DocumentEditor({
             )}
 
             {loading ? (
-              <div className="flex items-center justify-center py-20 text-muted-foreground">
-                <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                Loading document...
+              <div className="flex items-center justify-center py-20 text-muted-foreground" aria-busy="true">
+                {slowLoad && (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                    Loading document...
+                  </>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -3185,7 +3203,7 @@ export function DocumentEditor({
                       className="text-4xl font-bold leading-tight tracking-tight text-foreground"
                       data-testid="document-editor-title"
                     >
-                      {title || (loading ? "Loading…" : "Untitled")}
+                      {title || (loading ? (slowLoad ? "Loading…" : "") : "Untitled")}
                     </h1>
                   ) : (
                       <input
@@ -3213,7 +3231,7 @@ export function DocumentEditor({
                                 ?.focus();
                           }
                         }}
-                        placeholder={loading ? "Loading…" : "Untitled"}
+                        placeholder={loading ? (slowLoad ? "Loading…" : "") : "Untitled"}
                         // A hard stop here so the server's 400 is unreachable from the UI.
                         // maxLength never truncates an existing longer value, so
                         // grandfathered titles still load and save.

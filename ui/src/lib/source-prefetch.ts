@@ -1,0 +1,52 @@
+/**
+ * A source Hootie cites opens at once (PO-1662).
+ *
+ * Opening a source used to start from nothing on click: the document page's
+ * code chunk, then the document, then the nest census the page reads for its
+ * folders and links — a "Loading…" page for about a second. Now:
+ *
+ *   - once an answer cites anything, the document page's code is fetched in
+ *     the background (code only, no data);
+ *   - when the pointer rests on a source (or it gets focus, or is pressed),
+ *     the document and the nest census are fetched through the same reads the
+ *     page makes, as the person — nothing anyone couldn't already open (the
+ *     chips exist only for ids the server cited for them);
+ *   - the page, opened to be read, takes a document fetched in the last
+ *     PREFETCH_FRESH_MS instead of asking again.
+ */
+import { useCallback, useContext } from "react";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
+import { reads } from "./queries";
+
+/** How old a prefetched document may be for the read view to use it as is. */
+export const PREFETCH_FRESH_MS = 15_000;
+
+let pagePreload: Promise<unknown> | null = null;
+/** Fetch the document page's code once per page load. */
+export function preloadDocumentPage(): Promise<unknown> {
+  pagePreload ??= import("../components/DocumentEditor").catch(() => {
+    pagePreload = null; // a failed fetch is tried again on the next ask
+  });
+  return pagePreload;
+}
+
+/** The node query a source prefetch fills, fresh enough for the read view. */
+export function prefetchedNode(nestId: string, nodeId: string) {
+  return { ...reads.node(nestId, nodeId), staleTime: PREFETCH_FRESH_MS };
+}
+
+/** Warm everything opening this source needs: the page's code, the document
+ *  and the nest census, through the reads the page itself makes. */
+export function prefetchSource(qc: Pick<QueryClient, "prefetchQuery"> | undefined, nestId: string, nodeId: string): void {
+  void preloadDocumentPage();
+  if (!qc) return;
+  void qc.prefetchQuery(prefetchedNode(nestId, nodeId));
+  void qc.prefetchQuery(reads.census(nestId));
+}
+
+/** prefetchSource bound to this tree's query client. Safe without one (static
+ *  renders in tests): then it only fetches the code. */
+export function useSourcePrefetch(): (nestId: string, nodeId: string) => void {
+  const qc = useContext(QueryClientContext);
+  return useCallback((nestId: string, nodeId: string) => prefetchSource(qc, nestId, nodeId), [qc]);
+}
