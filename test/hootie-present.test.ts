@@ -1,0 +1,62 @@
+/**
+ * PO-1644 follow-up FU-3: what a confirm card says, from the action's own
+ * arguments — one presentation layer (src/hootie/present.ts) over the MCP
+ * registry's titles, with a per-op map for the ops people meet most and a
+ * generic fallback for every other tool. The card component only draws it.
+ */
+import { describe, expect, it } from "vitest";
+import { presentAction } from "../src/hootie/present.js";
+
+const known = {
+  titleOf: (id: string) => ({ "nodes/views/launch-board": "Launch board", "nodes/tasks/sop": "Update the incident escalation SOP", "nodes/notes": "Ops notes" })[id] ?? null,
+  typeOf: (id: string) => (id.startsWith("nodes/tasks/") ? "task" : id.startsWith("nodes/views/") ? "view" : "document"),
+  personOf: (email: string) => ({ "dana@fernhill.test": "Dana Okafor" })[email] ?? null,
+};
+const show = (tool: string, args: Record<string, unknown>, nestName = "Fernhill") => presentAction({ tool, args, nestName, ...known });
+const pairs = (p: ReturnType<typeof show>) => p.fields.map((f) => `${f.label}: ${f.value}`);
+
+describe("FU-3: plain language on the card", () => {
+  it("a pin for everyone: 'Pin for the whole team', the app's title, no Node / Target / Pinned rows", () => {
+    const p = show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "nest", pinned: true });
+    expect(p.title).toBe("Pin for the whole team");
+    expect(pairs(p)).toEqual(["App: Launch board"]);
+    expect(JSON.stringify([p.title, pairs(p)])).not.toMatch(/Pinned|Target|true|nodes\//);
+  });
+
+  it("a pin to Home and an unpin say so", () => {
+    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "home" }).title).toBe("Pin to your Home");
+    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "nest", pinned: false }).title).toBe("Unpin for the whole team");
+  });
+
+  it("task fields: reassign, unassign, due, priority; the person's name, not their email", () => {
+    const r = show("context_update", { nest: "n1", id: "nodes/tasks/sop", assignee: "dana@fernhill.test" });
+    expect(r.title).toBe("Reassign task");
+    expect(pairs(r)).toEqual(["Task: Update the incident escalation SOP", "Assign to: Dana Okafor"]);
+    expect(show("context_update", { nest: "n1", id: "nodes/tasks/sop", assignee: null }).title).toBe("Unassign task");
+    expect(show("context_update", { nest: "n1", id: "nodes/tasks/sop", due: "2026-12-12" }).title).toBe("Change due date");
+    expect(show("context_update", { nest: "n1", id: "nodes/tasks/sop", priority: "high" }).title).toBe("Change priority");
+    expect(show("context_update", { nest: "n1", id: "nodes/notes", content: "x" }).title).toBe("Edit document");
+  });
+
+  it("an email nobody resolved stays as written (never invented)", () => {
+    expect(pairs(show("context_update", { nest: "n1", id: "nodes/tasks/sop", assignee: "x@y.test" }))).toContain("Assign to: x@y.test");
+  });
+
+  it("create says what it creates", () => {
+    expect(show("context_create", { nest: "n1", title: "Kickoff", type: "task", content: "x" }).title).toBe("Create task");
+    expect(show("context_create", { nest: "n1", title: "Kickoff", content: "x" }).title).toBe("Create document");
+  });
+
+  it("the generic fallback: the registry's title, human labels, internal booleans hidden, ids as titles", () => {
+    const p = show("context_add_relation", { nest: "n1", id: "nodes/notes", target: "nodes/tasks/sop", relation: "blocks", bidirectional: true });
+    expect(p.title).toBe("Add task relation");
+    expect(JSON.stringify([p.title, pairs(p)])).not.toMatch(/true|nodes\//);
+    expect(pairs(p)).toContain("Relation: blocks");
+  });
+
+  it("an access change carries the line that says who it changes", () => {
+    const p = show("context_set_visibility", { nest: "n1", visibility: "org" });
+    expect(p.caution).toBe("This changes who can see Fernhill: anyone signed in to this server could open it.");
+    expect(p.title).toBe("Change who can see Fernhill");
+  });
+});
