@@ -3,12 +3,12 @@
  * and tool definitions are documents in the Hootie system nest, not code.
  *
  * Until the system-nest loader lands (hootie consolidation), this reads the
- * first-run defaults the system nest is seeded from: `seeds/hootie-system/
- * <rel>.md`, frontmatter + body. The loader replaces `hootieDoc` and nothing
+ * first-run defaults the system nest is seeded from: `system/hootie/<rel>.md`
+ * (beside `seeds/`, which holds only starter seeds), frontmatter + body. The loader replaces `hootieDoc` and nothing
  * else: callers ask for a document by its path in the nest ("cards/briefing").
  */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import yaml from "js-yaml";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 
@@ -27,7 +27,7 @@ export function hootieDoc(rel: string): HootieDoc {
   if (!dir || !/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(rel)) return EMPTY;
   let doc = EMPTY;
   try {
-    const text = readFileSync(join(dir, "hootie-system", `${rel}.md`), "utf8");
+    const text = readFileSync(join(dirname(dir), "system", "hootie", `${rel}.md`), "utf8");
     const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
     doc = m ? { meta: (yaml.load(m[1]) as Record<string, unknown>) ?? {}, body: m[2].trim() } : { meta: {}, body: text.trim() };
   } catch (err) {
