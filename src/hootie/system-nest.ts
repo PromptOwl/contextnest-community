@@ -61,7 +61,7 @@ export function _resetSystemNest(): void {
 
 async function ownerFor(userId: string): Promise<string> {
   if (await isServerAdminUserId(userId)) return userId;
-  const rows = (await getDb().all("SELECT id FROM users ORDER BY created_at ASC LIMIT 200", [])) as Array<{ id: string }>;
+  const rows = (await getDb().all("SELECT id FROM users WHERE COALESCE(is_service, 0) = 0 ORDER BY created_at ASC LIMIT 200", [])) as Array<{ id: string }>;
   for (const r of rows) if (await isServerAdminUserId(r.id)) return r.id;
   throw new ValidationError("Hootie's system nest needs a server admin on this server first.");
 }
