@@ -63,6 +63,12 @@ export async function namedActor(
   if ((client as Record<string, unknown> | undefined)?.model_answer === true) {
     const asker = String((client as Record<string, unknown>).for ?? "");
     const askerName = names.get(asker.toLowerCase()) ?? asker;
+    // The nest agent answering an @mention of it (PO-1550 follow-up): the
+    // same answer, under its persona's current name.
+    if ((client as Record<string, unknown>).nest_agent === true) {
+      const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
+      return { actor: { human: askerName, agent: agentName, label: `${agentName}, for ${askerName}` }, name: agentName };
+    }
     const brand = effectiveHootieBrand().name;
     return {
       actor: { human: askerName, agent: HOOTIE_HANDLE, label: `${brand}, for ${askerName}` },
@@ -206,7 +212,11 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   const list = [...handles].filter((h) => h && (!only || only.has(h))).slice(0, MAX_KNOWN_AGENTS).sort();
   const out: KnownAgent[] = await Promise.all(list.map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })));
   if (own && nestAgent && (!only || [own.handle, ...own.previous].some((h) => only.has(h)))) {
-    out.unshift({ handle: own.handle, wakeable: false, name: nestAgent.persona.name, aliases: own.previous, nest_agent: true });
+    // Woken by a mention where it answers one (PO-1550 follow-up): a question
+    // to it runs the same turn as @hootie, posted as the agent.
+    const { hootieAnswersInChannels } = await import("../agents/hootie-in-channels.js");
+    const wakeable = nestAgent.enabled && hootieAnswersInChannels();
+    out.unshift({ handle: own.handle, wakeable, name: nestAgent.persona.name, aliases: own.previous, nest_agent: true });
   }
   return out;
 }
