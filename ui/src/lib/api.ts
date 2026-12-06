@@ -5196,7 +5196,20 @@ export interface HootieNode {
   nest_name?: string;
 }
 
-export type { HootieCard } from "../../../src/hootie/cards";
+export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult } from "../../../src/hootie/cards";
+
+/**
+ * The person's answer to a Hootie confirm card (POST /hootie/confirm): the
+ * approved actions run once, as them; `approve: []` cancels. A removal needs
+ * `strong` (the card's second step), else 409 `confirm_strong`.
+ */
+export function confirmHootie(body: {
+  batch: string;
+  approve: Array<{ id: string; edits?: Record<string, string> }>;
+  strong?: boolean;
+}): Promise<{ status: "done" | "cancelled"; results: import("../../../src/hootie/cards").ConfirmResult[] }> {
+  return request("/hootie/confirm", { method: "POST", body: JSON.stringify(body) });
+}
 
 export type HootieMention =
   | {

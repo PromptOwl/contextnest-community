@@ -1,0 +1,152 @@
+/**
+ * send_message: Hootie writes to people — a direct message, a channel post or
+ * a reply in a thread, with @mentions — always as a proposal the person
+ * confirms on a card that shows who it reaches and the exact text.
+ *
+ * A thin composition of the chat MCP ops, run as the person on Confirm:
+ * a DM is `context_conversations { action: "create", members }` (find-or-
+ * create, so the same people are the same conversation) then
+ * `context_comment { id: <conversation>, body }`; a channel post is
+ * `context_comment { channel, body }`; a reply is `context_comment { thread,
+ * body }`. Who can be messaged is what those ops already allow: people added
+ * to that nest or its known agents (resolveMemberSpecs, the resolver the
+ * conversation op uses), only in a nest the person was added to and where
+ * chat is on. Nothing here widens it.
+ */
+import { resolveMemberSpecs } from "../chat/containers.js";
+import { nestChatEnabled } from "../chat/settings.js";
+import { isNestMember } from "../channels/channel-service.js";
+import type { HootieTool } from "./tools.js";
+import { callAs, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
+import type { ReadableNest } from "./scope.js";
+import { fieldsOf } from "./confirm.js";
+
+const MAX_BODY = 4000;
+const MENTION = /(^|\s)@([\w.+-]+(?:@[\w.-]+)?)/g;
+
+interface SendInput {
+  nest?: unknown;
+  to?: unknown;
+  channel?: unknown;
+  thread?: unknown;
+  body?: unknown;
+}
+
+/** Fixed copy: the same for a nest without chat and one the person isn't in. */
+export const CANT_MESSAGE_HERE = "You can message people only in a nest you were added to, where chat is on. list_nests shows your nests.";
+
+type Checked =
+  | { refused: string }
+  | { nest: ReadableNest; to?: string[]; channel?: string; thread?: string; body: string };
+
+function check(input: unknown, ctx: RegistryContext): Checked {
+  const i = (input ?? {}) as SendInput;
+  const nest = ctx.scope.resolveNest(i.nest);
+  if (!nest) return { refused: NO_SUCH_NEST };
+  const modes = [i.to !== undefined, i.channel !== undefined, i.thread !== undefined].filter(Boolean).length;
+  if (modes !== 1) return { refused: "Give exactly one of: to (people), channel, or thread." };
+  if (typeof i.body !== "string" || !i.body.trim()) return { refused: "body must be the message text." };
+  if (i.body.length > MAX_BODY) return { refused: `body is at most ${MAX_BODY} characters.` };
+  if (i.to !== undefined && (!Array.isArray(i.to) || i.to.length === 0 || i.to.some((t) => typeof t !== "string"))) {
+    return { refused: "to must be a list of names, emails or @handles." };
+  }
+  for (const k of ["channel", "thread"] as const) {
+    if (i[k] !== undefined && (typeof i[k] !== "string" || !(i[k] as string).trim())) return { refused: `${k} must be a string.` };
+  }
+  return { nest, to: i.to as string[] | undefined, channel: i.channel as string | undefined, thread: i.thread as string | undefined, body: i.body };
+}
+
+const mentionsIn = (body: string) => [...body.matchAll(MENTION)].map((m) => `@${m[2]}`);
+
+export function sendMessageTool(ctx: RegistryContext): HootieTool {
+  return {
+    name: "send_message",
+    kind: "read",
+    description:
+      "Propose a message from the person: a direct message to people (`to`), a post in a channel (`channel`), or a reply in a thread (`thread`), in one nest. " +
+      "@name in the body mentions that person. Nothing is sent until the person confirms the card, which shows who it reaches and the text. " +
+      "Only people added to that nest (or its agents) can be messaged there.",
+    input_schema: {
+      type: "object",
+      properties: {
+        nest: { type: "string", description: "The nest's id or name, from list_nests" },
+        to: { type: "array", items: { type: "string" }, description: "A direct message: the people (names, emails or @handles)" },
+        channel: { type: "string", description: "A channel post: the channel's name" },
+        thread: { type: "string", description: "A reply: the thread id, from a channel, conversation or comments read" },
+        body: { type: "string", description: "The message, as the person would write it" },
+      },
+      required: ["nest", "body"],
+    },
+    validate: (input) => {
+      const c = check(input, ctx);
+      return "refused" in c ? c.refused : null;
+    },
+    status: (input) => {
+      const c = check(input, ctx);
+      return "refused" in c ? "Drafted a message" : `Proposed: a message · ${c.nest.name}`;
+    },
+    run: async (input) => {
+      const c = check(input, ctx);
+      if ("refused" in c) return { content: c.refused, isError: true };
+      if (!ctx.proposals) return { content: "Messages can't be sent from here.", isError: true };
+      const { nest, body } = c;
+      if (!(await nestChatEnabled(nest.id).catch(() => false)) || !(await isNestMember(nest.id, ctx.scope.userId).catch(() => false))) {
+        return { content: CANT_MESSAGE_HERE, isError: true };
+      }
+      let recipients: string[];
+      let args: Record<string, unknown>;
+      if (c.to) {
+        let resolved;
+        try {
+          resolved = await resolveMemberSpecs(nest.id, c.to);
+        } catch (err) {
+          // The resolver's own words: it names only what the model asked for.
+          return { content: (err as Error).message, isError: true };
+        }
+        const me = ctx.scope.email.toLowerCase();
+        const people = resolved.people.filter((p) => p.email !== me);
+        if (people.length + resolved.agents.length === 0) return { content: "A direct message needs someone other than the person.", isError: true };
+        recipients = [...people.map((p) => (p.name ? `${p.name} (${p.email})` : p.email)), ...resolved.agents.map((h) => `@${h}`)];
+        args = { to: [...people.map((p) => p.email), ...resolved.agents.map((h) => `@${h}`)], body };
+      } else if (c.channel) {
+        recipients = [`#${c.channel.replace(/^#/, "")} in ${nest.name}`];
+        args = { channel: c.channel, body };
+      } else {
+        recipients = [`A thread reply in ${nest.name}`];
+        args = { thread: c.thread, body };
+      }
+      const mentions = mentionsIn(body);
+      if (mentions.length) recipients.push(`Mentions: ${mentions.join(", ")}`);
+      const line = ctx.proposals.add(
+        {
+          tool: "send_message",
+          title: c.to ? "Send a direct message" : c.channel ? "Post in a channel" : "Reply in a thread",
+          nest_id: nest.id,
+          nest_name: nest.name,
+          effect: "add",
+          fields: fieldsOf({ body }, () => null),
+          recipients,
+        },
+        args,
+        async (confirmed) => {
+          const text = String(confirmed.body);
+          if (Array.isArray(confirmed.to)) {
+            const conv = await callAs("context_conversations", { nest: nest.id, action: "create", members: confirmed.to }, nest, ctx, "write");
+            if (typeof conv === "string" || conv.isError) return { text: typeof conv === "string" ? conv : conv.text, isError: true };
+            const id = (conv.data as { conversation?: { id?: string } })?.conversation?.id;
+            if (!id) return { text: "The conversation couldn't be opened.", isError: true };
+            return sent(await callAs("context_comment", { nest: nest.id, id, body: text }, nest, ctx, "write"));
+          }
+          const where = confirmed.channel !== undefined ? { channel: confirmed.channel } : { thread: confirmed.thread };
+          return sent(await callAs("context_comment", { nest: nest.id, ...where, body: text }, nest, ctx, "write"));
+        },
+      );
+      return line ? { content: line } : { content: "Too many changes for one card.", isError: true };
+    },
+  };
+}
+
+function sent(out: Awaited<ReturnType<typeof callAs>>): string | { text: string; isError: true } {
+  if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
+  return out.isError ? { text: out.text, isError: true } : out.text;
+}

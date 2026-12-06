@@ -50,6 +50,7 @@ import {
 import { citedNodes } from "./citations.js";
 import { Gathered, gatheredKey, modelBlock, type GatheredNode } from "./retrieval.js";
 import { retrieveAcrossNests } from "./context.js";
+import { confirmRoute } from "./confirm-routes.js";
 import type { RegistryContext } from "./mcp-provider.js";
 
 /**
@@ -57,12 +58,24 @@ import type { RegistryContext } from "./mcp-provider.js";
  * tools module reaches this one (ask-nest): loaded on first use, after every
  * module has finished loading, so neither side sees the other half-built.
  */
-const homeModules = async () => {
-  const [scope, registry, plate] = await Promise.all([import("./scope.js"), import("./mcp-provider.js"), import("./plate-provider.js")]);
-  return { resolveHomeScope: scope.resolveHomeScope, mcpReadTools: registry.mcpReadTools, plateTool: plate.plateTool };
+export const homeModules = async () => {
+  const [scope, registry, plate, message, confirm] = await Promise.all([
+    import("./scope.js"),
+    import("./mcp-provider.js"),
+    import("./plate-provider.js"),
+    import("./message-provider.js"),
+    import("./confirm.js"),
+  ]);
+  return {
+    resolveHomeScope: scope.resolveHomeScope,
+    mcpTools: registry.mcpTools,
+    plateTool: plate.plateTool,
+    sendMessageTool: message.sendMessageTool,
+    Proposals: confirm.Proposals,
+  };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
-import { canStillAsk } from "./access.js";
+import { canStillAsk, notASession } from "./access.js";
 import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
 import { EFFORT_PRESETS, TurnContext, stoppedLine, turnDeadline } from "./turn.js";
 import { resolveNestPermission } from "../shared/access.js";
@@ -142,6 +155,7 @@ type MentionOutcome =
 
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
 homeHootieRoutes.post("/chat", (c) => chat(c, null));
+homeHootieRoutes.post("/confirm", confirmRoute);
 
 /**
  * One Hootie turn. `nestId` is the nest a nest's Hootie asks about; null is
@@ -156,8 +170,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // credential that sets apiKeyId to null; a key sets its id, and an OAuth
   // grant or MCP ticket arrives on an Authorization header with neither.
   // Refused before the model credential, the body or any retrieval.
-  const apiKeyId = c.get("apiKeyId");
-  if (apiKeyId || (apiKeyId === undefined && c.req.header("Authorization"))) {
+  if (notASession(c.get("apiKeyId"), c.req.header("Authorization"))) {
     return c.json(
       { error: "Hootie answers people signed in to the nest, not API keys.", reason: "session_required" },
       403,
@@ -359,10 +372,14 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // same gated reads an agent has, as the caller, logged as Hootie's.
   const seen = new Map<string, GatheredNode>();
   let tools: HootieTool[];
+  let proposals: InstanceType<Awaited<ReturnType<typeof homeModules>>["Proposals"]> | null = null;
   if (home) {
-    const registry = { scope: home, turn, client: HOOTIE_CLIENT, seen: seen as RegistryContext["seen"] };
-    const { mcpReadTools, plateTool } = await homeModules();
-    tools = [...mcpReadTools(registry), plateTool(registry)];
+    const { mcpTools, plateTool, sendMessageTool, Proposals } = await homeModules();
+    // Writes never run in the turn: each becomes a proposal, and the turn's
+    // proposals reach the person as one card (confirm.ts).
+    proposals = new Proposals(userId);
+    const registry: RegistryContext = { scope: home, turn, client: HOOTIE_CLIENT, seen: seen as RegistryContext["seen"], proposals };
+    tools = [...mcpTools(registry), plateTool(registry), ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : [])];
   } else {
     // Someone who reaches the nest only through document or folder shares has
     // no board surface over REST or MCP, so none here (security r1 F4).
@@ -562,6 +579,11 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         ? await deliverMentions({ nestId: mentionNest, userEmail, baseUrl, message, answer, anchor: mentionAnchor })
         : { status: "undeliverable", reason: "no_anchor" };
     }
+
+    // What the turn proposed to change, as one card — only while the
+    // person still has the session that asked.
+    const confirmCard = proposals && (await stillAllowed()) ? proposals.commit() : null;
+    if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
 
     await stream.writeSSE({
       event: "done",

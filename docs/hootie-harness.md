@@ -26,6 +26,12 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   mcp-provider.ts   the MCP registry, generated: list_nests, the common
                     reads, find_tools / call_tool for every other read
   plate-provider.ts my_plate: the Home rail's read, as a card
+  message-provider.ts send_message: a DM, channel post or reply (proposed)
+
+confirmation (confirm.ts, confirm-routes.ts)
+  a write never runs in the turn: the provider files a proposal; the turn's
+  proposals become ONE card; POST /hootie/confirm runs the same MCP op as
+  the person, once
 ```
 
 A provider is a function from the turn's context to tools. A tool declares
@@ -50,20 +56,29 @@ every provider alike.
 - **Nothing hidden leaks.** Status lines and refusals are fixed copy plus
   names the person can already read.
 
+## The confirmation policy
+
+One policy for every change, from the MCP annotations table
+(`TOOL_CLASSIFICATION`, where every tool's effect is already classified):
+read-only runs; everything else is proposed; anything that removes (a
+delete/remove/revoke/leave/archive tool or action) asks twice. The card is
+drawn from the tool's own arguments (`fieldsOf`): text is editable, what the
+change is aimed at (nest, node ids, thread, channel, recipients) is not. A
+change to a document's text carries the text now and after.
+
+Proposals live in the process's memory for 30 minutes, bound to the person.
+A card works once. Confirm re-resolves the person's nests: an action in a
+nest they lost since doesn't run. The MCP op then makes its own checks.
+
 ## Adding to it
 
 - A new MCP tool appears in Home's Hootie by itself (`mcpRegistry()` reads the
-  registry the MCP endpoints use). Reads run; writes are not offered yet.
+  registry the MCP endpoints use). Reads run; writes are proposed.
 - A new capability is a new provider module, not a branch in the loop.
 - A new card kind is a type in `cards.ts` and a case in `HootieCard.tsx`.
 
 ## Next (planned)
 
-- Writes and messaging: the registry's write tools and the chat tools
-  (`context_message`, `context_comment`) behind one confirmation policy: the
-  call becomes a proposed action, the panel shows one card (nest, target,
-  fields, diff), Confirm runs the same op as the person; destructive ops get a
-  stronger confirm.
 - External tools: a provider over the MCP client that already exists
   (`src/metacognition/mcp-client.ts`), writes behind the same confirm.
 - Nest skills, tools and cards: a provider reading `skill` nodes the person
