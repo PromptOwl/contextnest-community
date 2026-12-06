@@ -13,6 +13,7 @@
  * The list comes from GET /nests/:id/stream (reads.nestStream), which keeps
  * only documents the viewer can read and counts only what they may decide.
  */
+import { fieldChangeDetail, fieldChangeVerb } from "../../../../src/governance/stream-phrase";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, GitBranch, Loader2, Trash2 } from "lucide-react";
@@ -276,7 +277,9 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
       ? "submitted for review"
       : a.kind === "created"
         ? "created"
-        : a.kind === "approved" || a.kind === "published"
+        : a.kind === "fields"
+          ? fieldChangeVerb(a.fields)
+          : a.kind === "approved" || a.kind === "published"
           ? "published"
           : a.kind === "rejected"
             ? "got changes requested on"
@@ -297,6 +300,7 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
         <button type="button" className="font-semibold hover:underline" onClick={() => onOpenDocument(a.document_id)}>
           {a.title}
         </button>
+        {a.kind === "fields" && fieldChangeDetail(a.fields) && <span className="text-muted-foreground"> {fieldChangeDetail(a.fields)}</span>}
       </p>
       <time className="shrink-0 text-xs text-muted-foreground">{relTime(a.at)}</time>
     </li>

@@ -3936,7 +3936,7 @@ export interface NestStreamActivity {
   document_id: string;
   title: string;
   type: string;
-  kind: "created" | "updated" | "published" | "approved" | "rejected";
+  kind: StreamKind;
   status: string;
   version: number;
   at: string;
@@ -3944,6 +3944,8 @@ export interface NestStreamActivity {
   by_name: string | null;
   by_agent: boolean;
   summary: string;
+  /** On a `fields` row (PO-1648): what a task field change set. */
+  fields?: StreamItem["fields"];
 }
 
 export interface NestStreamPage {

@@ -16,6 +16,7 @@
  * edition's), so no engine descriptor exists; schemas are generated from zod
  * (no inline literal, lint:mcp-schemas).
  */
+import { fieldChangeDetail, fieldChangeVerb } from "../governance/stream-phrase.js";
 import { z } from "zod";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
@@ -89,7 +90,7 @@ export async function runNestStreamTool(name: string, args: Record<string, any>,
     if (out.activity.length)
       parts.push(
         "Recent changes:",
-        ...out.activity.slice(0, 10).map((a) => `- ${a.by_name || a.by || "someone"} ${a.kind} ${a.title} (${a.document_id}) v${a.version}`),
+        ...out.activity.slice(0, 10).map((a) => `- ${a.by_name || a.by || "someone"} ${a.kind === "fields" ? fieldChangeVerb(a.fields) : a.kind} ${a.title}${a.kind === "fields" && fieldChangeDetail(a.fields) ? ` ${fieldChangeDetail(a.fields)}` : ""} (${a.document_id}) v${a.version}`),
       );
     return { text: parts.join("\n"), data: out as unknown as Record<string, unknown> };
   }

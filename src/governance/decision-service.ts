@@ -122,6 +122,8 @@ export interface ActivityItem {
   by_name: string | null;
   by_agent: boolean;
   summary: string;
+  /** On a `fields` row: what a task field change set (PO-1648). */
+  fields?: StreamItem["fields"];
 }
 
 export interface NestDecisions {
@@ -574,6 +576,7 @@ export async function nestDecisions(opts: {
       by_name: s.authorName,
       by_agent: !!s.client?.agent || isAgent(s.author),
       summary: s.summary,
+      ...(s.kind === "fields" ? { fields: s.fields ?? [] } : {}),
     }));
 
   const external = (i: { kind?: string }) => i.kind === "external_edit";
