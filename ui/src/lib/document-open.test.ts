@@ -11,7 +11,7 @@ describe("Hootie's sources open in the read view (PO-1649)", () => {
   it("EX-1: Home's Hootie (the chat page) opens a source with { read: true }", () => {
     const page = src("pages/app/chat/page.tsx");
     const hootie = page.slice(page.indexOf("<HootiePanel"), page.indexOf("/>", page.indexOf("<HootiePanel")));
-    expect(hootie).toMatch(/onOpenNode=\{[^}]*openReview\([^)]*\{\s*read:\s*true\s*\}\)/);
+    expect(hootie).toMatch(/onOpenNode=\{\(nestId, nodeId\) => openReview\(.*nodeId, \{ read: true \}\)\}/);
   });
   it("EX-2: the nest's Hootie panel opens a source in the read view", () => {
     const app = src("App.tsx");

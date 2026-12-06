@@ -1,4 +1,5 @@
 /** DocumentEditor — create/edit view; `nodeId === "new"` → POST, else PATCH. Server enforces 403. */
+import { opensInEditor } from "../lib/document-mode";
 import {
   useCallback,
   useDeferredValue,
@@ -241,6 +242,9 @@ interface DocumentEditorProps {
    *  emphasized in the rail, and its anchored quote scrolled into view.
    *  Set by the nest activity feed / ?thread= deep link. */
   initialThreadId?: string;
+  /** Open in the read view even for someone who can edit — a source Hootie
+   *  cited (PO-1649). The Edit button still opens the editor. */
+  startInRead?: boolean;
   /** Prior wiki-link hops, oldest first; rendered as clickable chips. */
   breadcrumb?: BreadcrumbEntry[];
   /** Jump to ancestor at `index`; drops entries after it. */
@@ -265,6 +269,7 @@ export function DocumentEditor({
   nodeId,
   initialFolder,
   initialThreadId,
+  startInRead = false,
   isOwner = false,
   onBack,
   onSaved,
@@ -2101,10 +2106,11 @@ export function DocumentEditor({
   // straight into the live editor instead of view → click → edit, which
   // remounts DocumentViewer→MarkdownEditor and loses the caret/reflows.
   // Read-only sessions (view-only / locked / reviewer) keep the rendered view.
+  // A document opened to be read (a source Hootie cited) stays in the
+  // rendered view until the person presses Edit (PO-1649).
   useEffect(() => {
-    if (loading || mode === "edit" || commentMode || isPdfNode) return;
-    if (!isViewOnly && !isLocked && !isReviewerOnly) setMode("edit");
-  }, [loading, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode]);
+    if (opensInEditor({ loading, mode, commentMode, isPdfNode, isViewOnly, isLocked, isReviewerOnly, readFirst: startInRead })) setMode("edit");
+  }, [loading, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode, startInRead]);
 
   // A doc can become locked while already in edit mode (e.g. the user just
   // submitted it for review). Kick back to read-only view so the editor
