@@ -4,9 +4,10 @@
  * may invite. A public channel is open to everyone on the nest; its list is
  * who joined, then who else can read it. Opens as a sheet from the right at every width.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, Lock, UserPlus } from "lucide-react";
+import { Bot, Loader2, Lock, UserPlus } from "lucide-react";
+import { useAuth } from "../../auth/AuthContext";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import * as api from "../../lib/api";
@@ -46,6 +47,7 @@ export function MembersPanel({
   people,
   agents,
   onAdd,
+  inviteAgent = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -57,6 +59,8 @@ export function MembersPanel({
   agents: api.AgentHandle[];
   /** Rejects with the server's message. */
   onAdd: (member: string) => Promise<void>;
+  /** Open on "Invite agent" (the header button) rather than the member list. */
+  inviteAgent?: boolean;
 }) {
   const conv = channel.conversation;
   const members = useQuery({
@@ -69,6 +73,10 @@ export function MembersPanel({
     [members.data, online, me],
   );
   const [adding, setAdding] = useState(false);
+  const [invitingAgent, setInvitingAgent] = useState(inviteAgent);
+  useEffect(() => {
+    if (open) setInvitingAgent(inviteAgent);
+  }, [open, inviteAgent]);
   const [picked, setPicked] = useState<Candidate[]>([]);
   const [busy, setBusy] = useState(false);
   const inList = useMemo(() => new Set(rows.map((r) => r.key)), [rows]);
@@ -137,7 +145,18 @@ export function MembersPanel({
           </>
         )}
 
-        {canAdd && (
+        {canAdd && invitingAgent && (
+          <InviteAgent agents={agents} inList={inList} onInvite={async (h) => {
+            try {
+              await onAdd(`@${h}`);
+              toast.success(`Invited @${h}`);
+              await members.refetch();
+            } catch (e) {
+              toast.error((e as Error | undefined)?.message || "Could not invite it");
+            }
+          }} />
+        )}
+        {canAdd && !invitingAgent && (
           <div className="mt-3 border-t px-2 pt-3">
             {adding ? (
               <div className="space-y-3">
@@ -153,13 +172,70 @@ export function MembersPanel({
                 </div>
               </div>
             ) : (
-              <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="member-add">
-                <UserPlus className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Add people
-              </Button>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="member-add">
+                  <UserPlus className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Add people
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setInvitingAgent(true)} data-testid="member-invite-agent">
+                  <Bot className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Invite agent
+                </Button>
+              </div>
             )}
           </div>
         )}
       </div>
     </ChatSheet>
+  );
+}
+
+/** What an agent can read, in one sentence (Agents room, PO-1655). */
+export function agentReads(a: { kind?: string; wakeable: boolean } | "hootie"): string {
+  if (a === "hootie") return "Reads only what the person who tags it can read. Changes wait for review.";
+  if (a.kind === "nest") return "A nest agent: runs as whoever tags it, with only what they can read. Changes wait for review.";
+  return a.wakeable ? "Uses its own key: reads what that key allows here. Tagging it wakes it." : "Uses its own key: reads what that key allows here. It finds mentions in its queue.";
+}
+
+/** "Invite agent": Hootie (always here), the nest's agents, and outside agents, each with what it can read. */
+function InviteAgent({ agents, inList, onInvite }: { agents: api.AgentHandle[]; inList: ReadonlySet<string>; onInvite: (handle: string) => Promise<void> }) {
+  const { hootieEnabled, hootieBrand } = useAuth();
+  const [busy, setBusy] = useState<string | null>(null);
+  const row = (key: string, name: string, reads: string, action: React.ReactNode) => (
+    <li key={key} className="flex items-start gap-2.5 rounded-md px-2 py-2" data-testid="invite-agent-row">
+      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted">
+        <Bot className="h-3.5 w-3.5" aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm">{name}</span>
+        <span className="block text-xs text-muted-foreground">{reads}</span>
+      </span>
+      {action}
+    </li>
+  );
+  return (
+    <div className="mt-3 border-t px-2 pt-3" data-testid="invite-agent">
+      <p className="px-2 pb-1 text-xs font-semibold text-muted-foreground">Invite agent</p>
+      <ul>
+        {hootieEnabled && row("hootie", hootieBrand.name, agentReads("hootie"), <span className="shrink-0 pt-1 text-xs text-muted-foreground">Always here</span>)}
+        {agents.map((a) =>
+          row(
+            a.handle,
+            `@${a.handle}`,
+            agentReads(a),
+            inList.has(`agent:${a.handle}`) ? (
+              <span className="shrink-0 pt-1 text-xs text-muted-foreground">Added</span>
+            ) : (
+              <Button size="sm" variant="ghost" disabled={busy === a.handle} onClick={async () => {
+                setBusy(a.handle);
+                await onInvite(a.handle);
+                setBusy(null);
+              }}>
+                Invite
+              </Button>
+            ),
+          ),
+        )}
+      </ul>
+      {agents.length === 0 && <p className="px-2 py-1 text-xs text-muted-foreground">No other agents here yet. Publish an agent document under agents/ to add one.</p>}
+    </div>
   );
 }

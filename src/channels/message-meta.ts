@@ -63,6 +63,13 @@ export async function namedActor(
   if ((client as Record<string, unknown> | undefined)?.model_answer === true) {
     const asker = String((client as Record<string, unknown>).for ?? "");
     const askerName = names.get(asker.toLowerCase()) ?? asker;
+    // A nest agent document answering in-house (Agents room, PO-1655): its own
+    // name, never Hootie's. Only the server writes `agent_name` (SERVER_CLIENT_KEYS).
+    const own = (client as Record<string, unknown>).agent_name;
+    const handle = normHandle((client as Record<string, unknown>).agent);
+    if (typeof own === "string" && own && handle && handle !== HOOTIE_HANDLE) {
+      return { actor: { human: askerName, agent: handle, label: `${own}, for ${askerName}` }, name: own };
+    }
     const brand = effectiveHootieBrand().name;
     return {
       actor: { human: askerName, agent: HOOTIE_HANDLE, label: `${brand}, for ${askerName}` },
@@ -152,6 +159,9 @@ export interface KnownAgent {
   /** An @mention of it sends a wake-up POST. False: it finds the mention in
    *  its own `context_my_work`. */
   wakeable: boolean;
+  /** "nest": a published agent document that answers in-house (Agents room,
+   *  PO-1655; agents/nest-agents.ts). Absent: an outside agent. */
+  kind?: "nest";
 }
 
 /**
@@ -159,7 +169,7 @@ export interface KnownAgent {
  * every declared agent label seen on a message in the nest's channels. Never
  * a target, never a key label.
  */
-export async function knownAgents(nestId: string, only?: Set<string>): Promise<KnownAgent[]> {
+export async function knownAgents(nestId: string, only?: Set<string>, viewer?: { userId: string; email: string }): Promise<KnownAgent[]> {
   const db = getDb();
   const hooks = (await db.all("SELECT handle FROM agent_webhooks WHERE nest_id = ? ORDER BY handle", [nestId])) as Array<{
     handle: string;
@@ -188,7 +198,23 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   for (const h of [...handles]) if (isReservedHandle(h)) handles.delete(h);
   const { agentWakeTarget } = await import("../stream/agent-wake.js");
   const list = [...handles].filter((h) => h && (!only || only.has(h))).slice(0, MAX_KNOWN_AGENTS).sort();
-  return Promise.all(list.map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })));
+  // Nest agents (published agent documents) answer in-house. With a viewer,
+  // only the ones they may open. A handle with a runner (a webhook or a hired
+  // key) stays the runner's; a label seen on a message (a nest agent's own
+  // answers carry its handle) does not make a document an outside agent.
+  const { nestAgentDocs, readableNestAgents } = await import("../agents/nest-agents.js");
+  const allDocs = new Set((await nestAgentDocs(nestId)).map((d) => d.handle));
+  const runners = new Set([...hooks.map((h) => normHandle(h.handle)), ...(await hiredAgentHandles(nestId)).map(normHandle)]);
+  const outside = await Promise.all(
+    list.filter((h) => runners.has(h) || !allDocs.has(h)).map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })),
+  );
+  const docs = viewer ? await readableNestAgents(nestId, viewer.userId, viewer.email) : [...(await nestAgentDocs(nestId))];
+  const taken = new Set(outside.map((a) => a.handle));
+  const nest = docs
+    .filter((d) => !taken.has(d.handle) && (!only || only.has(d.handle)))
+    .slice(0, MAX_KNOWN_AGENTS)
+    .map((d): KnownAgent => ({ handle: d.handle, wakeable: true, kind: "nest" }));
+  return [...outside, ...nest];
 }
 
 // ─── Mentions in a body ─────────────────────────────────────────────────

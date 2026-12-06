@@ -73,6 +73,8 @@ import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
 import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
 import { fileProposal, type ProposalView } from "./proposals.js";
+import type { HootieTool } from "../hootie/tools.js";
+import { storedSteps, type RunHandle } from "./runs.js";
 
 /** How Hootie's reads and messages are attributed. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
@@ -151,7 +153,7 @@ function questionOf(body: string): string {
 
 // ─── Where ──────────────────────────────────────────────────────────────
 
-interface Place {
+export interface Place {
   nodeId: string;
   channel: string | null;
   threadId: string | null;
@@ -243,7 +245,21 @@ interface TurnOutcome {
  * the nest mid-turn; every other failure becomes `failed: true` with the
  * reason as the answer.
  */
-async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal): Promise<TurnOutcome> {
+/**
+ * Who answers and what more it may do (Agents room, PO-1655). Unset: Hootie,
+ * as always. A `persona` is a nest agent document (agents/nest-agents.ts): the
+ * same turn, the same read and propose tools as the person, its body added as
+ * guidance after the standing instructions. `extraTools` are provider tools
+ * (handoff-provider.ts); `onStep` hears each tool call as its status line.
+ */
+export interface TurnOptions {
+  persona?: { handle: string; name: string; nodeId: string; instructions: string } | null;
+  extraTools?: HootieTool[];
+  extraLines?: string[];
+  onStep?: (s: { tool: string; text: string; node?: { id: string; title: string } | null }) => void;
+}
+
+async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal, opts: TurnOptions = {}): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
   const baseCredential = resolveModelCredential();
   if (!baseCredential) throw new NoModelKeyError();
@@ -270,7 +286,14 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   const tools = [
     ...hootieTools({ nestId, userId, userEmail, baseUrl, client: HOOTIE_CLIENT, gathered, turn, seen, grantOnly }),
     ...proposalTools({ turn, proposals, max: MAX_PROPOSALS_PER_TURN }),
+    ...(opts.extraTools ?? []),
   ];
+  const persona = opts.persona ?? null;
+  // A nest agent's instructions: an approved (published) document, like the
+  // standing ones, and like them guidance on HOW to answer, never more access.
+  const personaBlock = persona
+    ? `You are answering as the nest agent "${persona.name}" (@${persona.handle}), for this person, with only what they can read. Its instructions, from its published document:\n<documents>\n${persona.instructions.replace(/<\/?documents/gi, "< documents")}\n</documents>`
+    : "";
   const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id))];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({
@@ -278,12 +301,12 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       userEmail,
       anchor: null,
       blocks: gathered.blocks,
-      standing,
+      standing: [standing, personaBlock].filter(Boolean).join("\n\n"),
       searches: canSearch ? turn.budget.searches : 0,
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,
       conversation,
-      extraTools: canSearch ? PROPOSAL_PROMPT_LINES : [],
+      extraTools: canSearch ? [...PROPOSAL_PROMPT_LINES, ...(opts.extraLines ?? [])] : [],
     });
   const stillAllowed = () =>
     canStillAsk(nestId, userId).catch((err) => {
@@ -309,8 +332,10 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       stillAllowed,
     })) {
       if (signal.aborted) return;
-      if (ev.type === "status") answer = "";
-      else if (ev.type === "text") answer += ev.text;
+      if (ev.type === "status") {
+        answer = "";
+        opts.onStep?.({ tool: ev.tool, text: ev.text, node: ev.node ?? null });
+      } else if (ev.type === "text") answer += ev.text;
     }
   };
   const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
@@ -358,14 +383,17 @@ export async function postHootieMessage(params: {
   askedBy: string;
   body: string;
   extra?: Record<string, unknown>;
+  /** A nest agent answering (PO-1655): authored by its handle, under its name. */
+  persona?: { handle: string; name: string } | null;
 }): Promise<{ thread_id: string; message_id: string }> {
   const { nestId, nodeId, threadId, askedBy, body } = params;
-  const client = hootieMessageClient(askedBy, params.extra);
+  const author = params.persona?.handle ?? HOOTIE_HANDLE;
+  const client = hootieMessageClient(askedBy, { ...(params.persona ? { agent: params.persona.handle, agent_name: params.persona.name } : {}), ...params.extra });
   const thread = threadId
-    ? await addComment(nestId, nodeId, threadId, HOOTIE_HANDLE, body, client)
-    : await createThread(nestId, nodeId, { body, anchor: null }, HOOTIE_HANDLE, client);
+    ? await addComment(nestId, nodeId, threadId, author, body, client)
+    : await createThread(nestId, nodeId, { body, anchor: null }, author, client);
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
-  return { thread_id: thread.id, message_id: justWritten(thread, HOOTIE_HANDLE) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
+  return { thread_id: thread.id, message_id: justWritten(thread, author) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
 }
 
 /** The "I couldn't answer" line, bounded. */
@@ -445,13 +473,14 @@ export async function askNest(caller: AskCaller, input: AskInput): Promise<AskRe
   return track((signal) => answerAndMaybePost(caller, place, question, null, input.post === true, signal).finally(() => releaseSlot(caller.nestId)));
 }
 
-async function answerAndMaybePost(
+export async function answerAndMaybePost(
   caller: AskCaller,
   place: Place,
   question: string,
   askingCommentId: string | null,
   post: boolean,
   signal: AbortSignal,
+  opts: TurnOptions & { run?: RunHandle | null } = {},
 ): Promise<AskResult> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(new TurnContext({ nestId: caller.nestId, turnId: "", caller: { userId: caller.userId, email: caller.userEmail }, userText: "" }).budget));
@@ -459,7 +488,16 @@ async function answerAndMaybePost(
   const work = AbortSignal.any([signal, deadline.signal]);
   try {
     const conversation = place.threadId ? await threadContext(caller.nestId, place.threadId, askingCommentId) : "";
-    const outcome = await runTurn(caller, question, conversation, work);
+    const run = opts.run ?? null;
+    const outcome = await runTurn(caller, question, conversation, run ? AbortSignal.any([work, run.signal]) : work, {
+      ...opts,
+      onStep: (st) => {
+        run?.step(st);
+        opts.onStep?.(st);
+      },
+    });
+    // Stopped by a person (Agents room): nothing more is posted for it.
+    if (run?.stopped()) return { answer: "", cited: [], proposals: [], posted: null, trail: outcome.trail };
     const cited = outcome.cited.map((n) => ({ id: n.id, title: n.title }));
     const body = outcome.failed ? couldNotAnswer(outcome.answer) : inertAnswer(outcome.answer.trim() || "(no answer)");
     let posted: AskResult["posted"] = null;
@@ -474,9 +512,12 @@ async function answerAndMaybePost(
         threadId: place.threadId,
         askedBy: caller.userEmail,
         body,
+        persona: opts.persona ?? null,
         extra: {
           citations: cited,
           trail: JSON.stringify(outcome.trail),
+          // The run's trace (PO-1655): each tool call as its status line.
+          ...(run ? { steps: storedSteps(run.steps()), run: { id: run.id, status: outcome.failed ? "failed" : "done" } } : {}),
           // The ledger line for an answer from the fallback (po-1419).
           ...(outcome.model_route ? { model_route: outcome.model_route.note } : {}),
         },
@@ -491,6 +532,7 @@ async function answerAndMaybePost(
           nestId: caller.nestId,
           nodeId: place.nodeId,
           threadId,
+          persona: opts.persona ?? null,
           askedBy: caller.userEmail,
           body: inertAnswer(`Proposal — ${p.preview}`),
           extra: { proposal: filed },
@@ -499,6 +541,7 @@ async function answerAndMaybePost(
         proposalMessageIds.push(card.message_id);
       }
       posted = { node_id: place.nodeId, channel: place.channel, thread_id: threadId, message_id: first.message_id, proposal_message_ids: proposalMessageIds };
+      run?.finish(outcome.failed ? "failed" : "done", first.message_id);
     } else {
       // Not posted: nothing is filed either — a proposal is only ever a draft
       // WITH its card. The caller sees what would be proposed.
@@ -521,11 +564,13 @@ async function answerAndMaybePost(
 }
 
 /**
- * "@hootie …" just landed in a channel thread (channels/post-message.ts):
- * answer in the background as the person who wrote it. Fire-and-forget like
- * every fan-out — a failure here never fails the post, and the ONLY things
- * that post nothing are: the feature off, no model credential, the asker gone
- * from the nest. Everything else answers, if only with why it couldn't.
+ * A person's message in a channel thread just tagged in-house agents —
+ * "@hootie …", a nest agent document, or several (channels/post-message.ts):
+ * they answer in the background, as the person who wrote it, one after the
+ * other (crew.ts). Fire-and-forget like every fan-out — a failure here never
+ * fails the post, and the ONLY things that post nothing are: the feature off,
+ * no model credential, the asker gone from the nest, no in-house agent named.
+ * Everything else answers, if only with why it couldn't.
  */
 export function triggerHootieForMessage(params: {
   nestId: string;
@@ -539,7 +584,7 @@ export function triggerHootieForMessage(params: {
 }): void {
   const { nestId, nodeId, threadId, commentId, body, authorEmail, authorUserId } = params;
   if (!config.EXPERIMENTAL_AGENT_STREAM || !config.HOOTIE_ENABLED) return;
-  if (!mentionsHootie(body)) return;
+  if (extractMentions(body).length === 0) return;
   if (!resolveModelCredential()) return;
   const caller: AskCaller = { nestId, userId: authorUserId, userEmail: authorEmail, baseUrl: params.baseUrl ?? config.PUBLIC_BASE_URL ?? "" };
   const place: Place = { nodeId, channel: channelNameOf(nodeId), threadId };
@@ -557,6 +602,11 @@ export function triggerHootieForMessage(params: {
       // review r2 F1).
       const row = (await getDb().get("SELECT client_json FROM annotation_comments WHERE id = ?", [commentId])) as { client_json: string | null } | undefined;
       if (!row || deserializeClient(row.client_json)?.agent) return;
+      // Who answers: Hootie and the nest agents the person may open, in the
+      // order they were tagged (crew.ts). None: nothing in-house was named.
+      const { crewOf, runCrew } = await import("./crew.js");
+      const crew = await crewOf(nestId, body, { userId: authorUserId, email: authorEmail });
+      if (crew.length === 0) return;
       // BUSY only after the checks above: an agent's or a stranger's @hootie
       // never gets a reply, busy or not.
       if (!(reserved = reserveSlot(nestId))) {
@@ -576,7 +626,7 @@ export function triggerHootieForMessage(params: {
         await refuse("too many questions in a short time — give it a few minutes.");
         return;
       }
-      await answerAndMaybePost(caller, place, question, commentId, true, signal);
+      await runCrew({ caller, place, question, commentId, crew, signal });
     } catch (err) {
       if (err instanceof AccessLostError) return;
       console.error("[ask-nest] turn failed", nestId, threadId, err);
@@ -586,6 +636,11 @@ export function triggerHootieForMessage(params: {
       if (reserved) releaseSlot(nestId);
     }
   });
+}
+
+/** One more in-house answer in a running crew: the asker's chat budget, as the first. */
+export function crewBudget(userId: string): boolean {
+  return tryConsume(`hootie:${userId}`, CHAT_BUDGET);
 }
 
 /** For a tool's text: the answer with its citations listed. */

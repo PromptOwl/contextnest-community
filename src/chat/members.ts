@@ -102,7 +102,7 @@ export async function inviteChannelMember(caller: Caller, rawName: unknown, memb
   const mayInvite = (await isContainerMember(caller.nestId, node.id, caller.userId)) || (await canCreateInNest(caller.nestId, caller.userEmail));
   if (!mayInvite) throw new ForbiddenError("Inviting to a channel is for its members and the nest's writers.");
   if (typeof member !== "string" || !member.trim()) throw new ValidationError("member is required — a name, an email or an @handle.");
-  const { people, agents } = await resolveMemberSpecs(caller.nestId, [member]);
+  const { people, agents } = await resolveMemberSpecs(caller.nestId, [member], { userId: caller.userId, email: caller.userEmail });
   if (await isPrivateContainer(caller.nestId, node.id)) await assertRoom(caller.nestId, node.id);
   const me = caller.userEmail.toLowerCase();
   let added: string | null = null;

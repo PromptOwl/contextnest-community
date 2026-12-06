@@ -35,6 +35,12 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "proposal_outcome",
   "handoff",
   "handoff_update",
+  // Agents room (PO-1655): an agent run's trace, its run id, the agent's
+  // display name, and wakes the back-and-forth limit held back.
+  "steps",
+  "run",
+  "agent_name",
+  "wake_paused",
 ]);
 
 /** A caller-supplied attribution with a reserved `agent` dropped (node writes

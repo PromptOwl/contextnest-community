@@ -3266,6 +3266,22 @@ export interface ChannelMessage {
   deleted?: boolean;
   deleted_at?: string | null;
   deleted_by?: "author" | "moderator" | null;
+  // ── Agents room (PO-1655) ──
+  /** An agent's work: each tool it called, as the server's status line. */
+  steps?: AgentStep[];
+  /** A handoff this message makes (to an agent: `to_kind` "agent"). */
+  handoff?: { to?: string; to_kind?: string; from?: string; note?: string | null; status?: string };
+  /** Agents this message tagged that the back-and-forth limit held back. */
+  wake_paused?: string[];
+  /** A change an agent proposed: a draft in the review queue (server agents/proposals.ts). */
+  proposal?: { node_id?: string | null; review_id?: string | null; title?: string; status?: string };
+}
+
+export interface AgentStep {
+  tool: string;
+  text: string;
+  node?: { id: string; title: string };
+  at: string;
 }
 
 /** A message from the "what is new" read: which thread it belongs to. */
@@ -3280,6 +3296,8 @@ export interface AgentHandle {
   handle: string;
   /** False = no wake-up webhook; the agent sees the mention in its own queue. */
   wakeable: boolean;
+  /** "nest": an agent document of this nest, answering in-house as whoever tags it. */
+  kind?: "nest";
 }
 
 // ─── Agent team stream S3 (PO-1181) ───────────────────────────────────────
@@ -3739,11 +3757,50 @@ export interface MyAgentThread {
 export interface MyAgents {
   agents: Array<{ handle: string; nests: string[]; last_at: string; threads: number; answered: number }>;
   threads: MyAgentThread[];
+  /** The Agents room (PO-1655): every agent thread I can read. */
+  room?: AgentsRoom;
 }
 
-/** What the agents that write under my login have said (One chat 8). */
-export async function getMyAgents() {
-  return request<MyAgents>(`/me/chat/agents`);
+/** One agent working, or done, in a thread (server agents/runs.ts). */
+export interface AgentWork {
+  id: string;
+  nest_id: string;
+  container: string | null;
+  thread_id: string | null;
+  agent: string;
+  agent_name: string;
+  from: string | null;
+  status: "running" | "done" | "stopped" | "failed" | "paused";
+  steps: AgentStep[];
+  started_at: string;
+  stopped_by: string | null;
+}
+
+export interface AgentThread {
+  nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  kind: "channel" | "conversation" | "document"; thread_id: string;
+  asked_by: string; task: string;
+  agents: Array<{ handle: string; name: string }>;
+  handoffs: Array<{ from: string; to: string; note: string | null; status: string }>;
+  steps: number; paused: string[]; runs: AgentWork[];
+  status: "working" | "done" | "paused" | "stopped";
+  last_at: string;
+}
+
+export interface AgentsRoom {
+  rooms: Array<{ nest_id: string; nest_name: string; exists: boolean; can_create: boolean }>;
+  threads: AgentThread[];
+  runs: AgentWork[];
+}
+
+/** What the agents that write under my login have said (One chat 8), and the Agents room; `nest` narrows the room. */
+export async function getMyAgents(nest?: string | null) {
+  return request<MyAgents>(`/me/chat/agents${nest ? `?nest=${encodeURIComponent(nest)}` : ""}`);
+}
+
+/** Stop the agents working in a thread (its asker, or anyone who may post there). */
+export async function stopAgents(nestId: string, thread: string) {
+  return request<{ stopped: number }>(`/nests/${nestId}/chat/stop`, { method: "POST", body: JSON.stringify({ thread }) });
 }
 
 export async function getChatUnread() {
