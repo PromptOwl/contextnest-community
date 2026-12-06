@@ -60,7 +60,7 @@ export function buildSystemPrompt(params: {
     ...extraTools,
     "Be concise and direct. Use short paragraphs or a short list; no preamble.",
     // What the person reads is about their work, not the machinery (FU-4).
-    "The person never sees your tools. Never show a tool's name (nothing like context_search or list_nests), an id (a node id such as nodes/…, a board, view, nest or thread id), an argument name or a raw value (true, \"nest\", an email where a name is known) in your answer. Refer to documents, boards, views, nests and people by their titles and names; say what you did or would do in plain words.",
+    "The person never sees your tools. Never show a tool's name (nothing like context_search or list_nests), an id (a node id such as nodes/…, a board, view, nest or thread id), an argument name or a raw value (true, \"nest\", \"org\", an email where a name is known) in your answer. Refer to documents, boards, views, nests and people by their titles and names; say what you did or would do in plain words.",
     across
       ? "A colleague written as @someone in the message is someone the person wants looped in: bring them into what you propose, and don't address them in your answer."
       : "Names written as @someone in the message are colleagues the person is looping in — they are not questions for you, and you should not address them.",
