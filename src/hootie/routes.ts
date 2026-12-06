@@ -94,7 +94,9 @@ import { STATUS } from "./status.js";
 import { inertAnswer } from "./inert.js";
 import { isWeakRetrieval, relaxedQuery } from "./broaden.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
-import { standingBlockFor } from "../governance/always-include-service.js";
+import { instructionLayers } from "./context.js";
+import { previewFrom } from "./instructions.js";
+import { isServerAdminUserId } from "../shared/access.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { notifyCommentMentions } from "../governance/mention-notify.js";
 import { extractMentions, stripMentions } from "../shared/mentions.js";
@@ -109,7 +111,7 @@ import {
   ToolsRejectedError,
 } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
-import { buildSystemPrompt } from "./prompt.js";
+import { buildSystemPrompt, buildSystemPromptParts } from "./prompt.js";
 
 // Conversation turns (src/agents/ask-nest.ts) build the same prompt.
 export { buildSystemPrompt };
@@ -151,6 +153,8 @@ interface ChatBody {
   message?: unknown;
   node_id?: unknown;
   history?: unknown;
+  /** "Try it" (PO-1656): a draft layer to answer with instead of the live one. */
+  preview?: unknown;
 }
 
 /** Result of delivering the message's @mentions, reported in the done event. */
@@ -251,6 +255,12 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   }
 
   const userId = c.get("userId");
+  // A draft only its editor may try: the organization's is an admin's.
+  const preview = previewFrom(body.preview);
+  if (preview === undefined) return c.json({ error: "preview must be { layer: organization or person, text }" }, 400);
+  if (preview?.layer === "organization" && !(await isServerAdminUserId(userId))) {
+    return c.json({ error: "Only a server admin can try the organization's instructions." }, 403);
+  }
   if (!tryConsume(`hootie:${userId}`, CHAT_BUDGET)) {
     return c.json(
       { error: "Too many questions in a short time — give it a few minutes." },
@@ -366,7 +376,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // The nest's always-include documents ride on every question, whatever it
   // retrieved (CU-wdqcq05rn0) — approved text the caller may read. Home has
   // no one nest whose rules frame every answer.
-  const { text: standing } = nestId ? await standingBlockFor(nestId, { userId, userEmail }) : { text: "" };
+  // Home has no one nest whose rules frame every answer; the organization's
+  // and the person's layers frame both (context.ts, PO-1656).
+  const { text: instructions } = await instructionLayers({ userId, userEmail, nestId, preview });
   // Home: the colleagues this person can @mention, once per turn, and the
   // ones the question names (or tags) resolved before the first round, so
   // finding Dana costs no search (people.ts).
@@ -374,12 +386,12 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const colleagues = home && homePeople ? homePeople.colleaguesOf(home) : null;
   const named = home && homePeople && colleagues ? homePeople.namedLines(homePeople.namedIn(message, await colleagues()), extractMentions(message).length > 0) : [];
   const promptFor = (canSearch: boolean) =>
-    buildSystemPrompt({
+    buildSystemPromptParts({
       nestName: nest?.name ?? "this nest",
       userEmail,
       anchor,
       blocks: gathered.blocks,
-      standing,
+      instructions,
       searches: canSearch ? turn.budget.searches : 0,
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,
@@ -496,12 +508,14 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       await stream.writeSSE({ event: "status", data: JSON.stringify({ tool, text, ...(node ? { node } : {}) }) });
     };
     const respond = async (canSearch: boolean) => {
+      const { stable, rest } = promptFor(canSearch);
       for await (const ev of runAgent({
         apiKey: credential.apiKey,
         model: callModel,
         baseUrl: credential.baseUrl,
         route,
-        system: promptFor(canSearch),
+        system: `${stable}\n${rest}`,
+        cacheBreak: stable.length + 1,
         turns,
         tools: canSearch ? tools : [],
         maxCalls: callCap(turn.budget),
@@ -617,7 +631,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // model loops the person in through what it proposes — a message, an
     // assignee — on the card, so nothing is posted here and nothing fails.
     const mentionAnchor: GatheredNode | null = anchor ?? cited[0] ?? null;
-    if (nestId && mentionNames.length > 0) {
+    // Trying a draft posts nothing and proposes nothing (PO-1656 EX-8).
+    if (nestId && mentionNames.length > 0 && !preview) {
       // Removed from the nest while the answer streamed: no comment is posted
       // in their name and nobody is paged. The reason is the generic one —
       // the outcome says nothing about why.
@@ -628,7 +643,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
 
     // What the turn proposed to change, as one card — only while the
     // person still has the session that asked.
-    const confirmCard = proposals && (await stillAllowed()) ? proposals.commit() : null;
+    const confirmCard = proposals && !preview && (await stillAllowed()) ? proposals.commit() : null;
     if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
 
     await stream.writeSSE({

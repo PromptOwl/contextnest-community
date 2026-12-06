@@ -45,7 +45,7 @@ import { hasEntitlement } from "../auth/entitlements.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 import { resolveContext, type ContextNodeSummary } from "../nodes/context-service.js";
-import { standingBlockFor } from "../governance/always-include-service.js";
+import { instructionLayers } from "../hootie/context.js";
 import { resolveNestPermission } from "../shared/access.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -61,7 +61,8 @@ import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
 import { canStillAsk } from "../hootie/access.js";
 import { hootieTools } from "../hootie/tools.js";
 import { TurnContext, callCap, stoppedLine, turnDeadline } from "../hootie/turn.js";
-import { buildSystemPrompt, CHAT_BUDGET } from "../hootie/routes.js";
+import { CHAT_BUDGET } from "../hootie/routes.js";
+import { buildSystemPromptParts } from "../hootie/prompt.js";
 import { inertAnswer } from "../hootie/inert.js";
 import { describeModelError, ModelRefusedError, ToolsRejectedError } from "../hootie/model.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
@@ -262,7 +263,8 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   for (const n of gathered.nodes) turn.allowNode(n.id, n.title);
 
   const nest = await getNest(nestId);
-  const { text: standing } = await standingBlockFor(nestId, { userId, userEmail });
+  // The asker's layers: the organization's, this nest's, their own (PO-1656).
+  const { text: instructions } = await instructionLayers({ userId, userEmail, nestId });
   const fenceTag = dataFenceTag();
   const seen = new Map<string, ContextNodeSummary>();
   const grantOnly = (await resolveNestPermission(nestId, userId)) === "none";
@@ -273,12 +275,12 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   ];
   const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id))];
   const promptFor = (canSearch: boolean) =>
-    buildSystemPrompt({
+    buildSystemPromptParts({
       nestName: nest?.name ?? "this nest",
       userEmail,
       anchor: null,
       blocks: gathered.blocks,
-      standing,
+      instructions,
       searches: canSearch ? turn.budget.searches : 0,
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,
@@ -299,7 +301,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       model: callModel,
       baseUrl: credential.baseUrl,
       route,
-      system: promptFor(canSearch),
+      ...systemOf(promptFor(canSearch)),
       turns: [{ role: "user", content: question }],
       tools: canSearch ? tools : [],
       maxCalls: callCap(turn.budget),
@@ -367,6 +369,9 @@ export async function postHootieMessage(params: {
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
   return { thread_id: thread.id, message_id: justWritten(thread, HOOTIE_HANDLE) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
 }
+
+/** A prompt's parts as the loop takes them: the whole, and where its cached prefix ends. */
+const systemOf = ({ stable, rest }: { stable: string; rest: string }) => ({ system: `${stable}\n${rest}`, cacheBreak: stable.length + 1 });
 
 /** The "I couldn't answer" line, bounded. */
 export function couldNotAnswer(reason: string): string {

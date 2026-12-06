@@ -18,6 +18,9 @@ import { resolveContext, approxTokens } from "../nodes/context-service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { modelBlock, type Gathered, type GatheredNode } from "./retrieval.js";
 import type { HomeScope, ReadableNest } from "./scope.js";
+import { standingBlockFor } from "../governance/always-include-service.js";
+import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
+import { systemPrompt } from "./system-nest.js";
 
 export const MAX_NESTS = 12;
 /** Tokens for the whole first retrieval across nests. */
@@ -70,4 +73,30 @@ export async function retrieveAcrossNests(params: {
     }
   }
   return { searched };
+}
+
+/**
+ * The instruction step of context assembly (PO-1656): the layers that frame
+ * this person's turn — the organization's, the nest's always-include
+ * documents (when the turn is in one nest), the person's own — resolved
+ * once, rendered once, inside their budget (instructions.ts). A skill the
+ * model reads mid-turn is the last layer and arrives through its tool.
+ * Never throws: a layer that can't be read is left out, and a failure keeps
+ * at least the nest's standing block, as before.
+ */
+export async function instructionLayers(params: {
+  userId: string;
+  userEmail: string;
+  nestId: string | null;
+  preview?: LayerPreview | null;
+}): Promise<{ layers: InstructionLayer[]; text: string }> {
+  try {
+    const [{ layers, standing }, preamble] = await Promise.all([resolveLayers(params), systemPrompt("nodes/prompts/instruction-layers")]);
+    return { layers, text: renderLayers(layers, standing, preamble.text) };
+  } catch (err) {
+    console.error("[hootie] instruction layers unavailable", err);
+    if (!params.nestId) return { layers: [], text: "" };
+    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail });
+    return { layers: [], text: renderLayers([], text) };
+  }
 }
