@@ -19,7 +19,7 @@
  * person confirms it.
  *
  * Must-never 4, generalised: the `nest` a call names must be one the turn's
- * scope holds (scope.ts), and any node id it names (`id`, `node_id`, `ids`,
+ * principal holds (principal.ts), and any node id it names (`id`, `node_id`, `ids`,
  * `parent`) must be one the server handed this person this turn, in that
  * nest. The allowlist grows only from what these calls return.
  *
@@ -47,7 +47,7 @@ import { toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import type { HootieTool, ToolOutput } from "./tools.js";
-import type { HomeScope, ReadableNest } from "./scope.js";
+import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
@@ -119,9 +119,9 @@ export function mcpRegistry(): RegistryEntry[] {
 const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
-/** What the provider acts with: the turn's scope, never more. */
+/** What the provider acts with: the turn's principal, never more. */
 export interface RegistryContext {
-  scope: HomeScope;
+  principal: Principal;
   turn: TurnContext;
   client: ClientMetadata;
   /** Nodes the calls handed this person, so an answer can cite them. */
@@ -139,10 +139,10 @@ export interface RegistryContext {
 
 /** An email → the person's name, from the people this person can @mention;
  *  themselves → "you". Null: keep the email. */
-export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "scope">): Promise<(email: string) => string | null> {
+export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "principal">): Promise<(email: string) => string | null> {
   const people = (await ctx.people?.().catch(() => [])) ?? [];
   const names = new Map(people.filter((p) => p.name).map((p) => [p.email.toLowerCase(), p.name as string]));
-  const me = ctx.scope.email.toLowerCase();
+  const me = ctx.principal.email.toLowerCase();
   return (email) => (email.toLowerCase() === me ? "you" : (names.get(email.toLowerCase()) ?? null));
 }
 
@@ -184,7 +184,7 @@ function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null)
     }
     const o = x as Record<string, any>;
     const own =
-      ctx.scope.nests.get(typeof o.nest?.id === "string" ? o.nest.id : typeof o.nest_id === "string" ? o.nest_id : "") ?? inNest;
+      ctx.principal.nests.get(typeof o.nest?.id === "string" ? o.nest.id : typeof o.nest_id === "string" ? o.nest_id : "") ?? inNest;
     const title = typeof o.title === "string" ? o.title : typeof o.frontmatter?.title === "string" ? o.frontmatter.title : null;
     const id = isNodeIdValue(o.id) ? o.id : isNodeIdValue(o.node_id) ? o.node_id : null;
     if (own && id && title) {
@@ -206,7 +206,7 @@ function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null)
 export function admitCall(
   entry: RegistryEntry,
   input: unknown,
-  ctx: Pick<RegistryContext, "scope" | "turn">,
+  ctx: Pick<RegistryContext, "principal" | "turn">,
 ): { args: Record<string, unknown>; nest: ReadableNest | null } | { refused: string } {
   if (input !== undefined && (typeof input !== "object" || input === null || Array.isArray(input))) {
     return { refused: "Arguments must be an object." };
@@ -217,7 +217,7 @@ export function admitCall(
   if (entry.nest === "none") {
     delete args.nest;
   } else if (args.nest !== undefined && args.nest !== null && args.nest !== "") {
-    nest = ctx.scope.resolveNest(args.nest);
+    nest = ctx.principal.resolveNest(args.nest);
     if (!nest) return { refused: NO_SUCH_NEST };
     args.nest = nest.id;
   } else if (entry.nest === "required") {
@@ -241,15 +241,15 @@ export async function callAs(
   name: string,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
-  ctx: Pick<RegistryContext, "scope" | "turn" | "client">,
+  ctx: Pick<RegistryContext, "principal" | "turn" | "client">,
   capability: "read" | "write",
 ): Promise<ToolResult> {
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
   if (isMyWorkTool(name) && !nest) {
     // Across every nest, as GET /me/work answers it.
     return runMyWorkTool(name, args, {
-      userId: ctx.scope.userId,
-      userEmail: ctx.scope.email,
+      userId: ctx.principal.userId,
+      userEmail: ctx.principal.email,
       nestId: "",
       crossNest: true,
       client,
@@ -258,10 +258,10 @@ export async function callAs(
   return handleServerToolCall(
       name,
       args,
-      ctx.scope.userId,
-      ctx.scope.email,
+      ctx.principal.userId,
+      ctx.principal.email,
       null,
-      ctx.scope.baseUrl,
+      ctx.principal.baseUrl,
       // A signed-in person, never a key: Hootie runs on no API key.
       null,
       null,
@@ -327,7 +327,7 @@ export async function proposeEntry(
   if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
   if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
   const titleOf = (id: string) =>
-    (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.scope.nests.get(id)?.name ?? null;
+    (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.principal.nests.get(id)?.name ?? null;
   const typeOf = (ref: string) => {
     if (!nest) return null;
     const byId = ctx.seen.get(nestNodeKey(nest.id, ref));
@@ -436,7 +436,7 @@ function listNestsTool(ctx: RegistryContext): HootieTool {
     validate: () => null,
     status: () => "Listed your nests",
     run: async () => {
-      const rows = ctx.scope.ranked().map(
+      const rows = ctx.principal.ranked().map(
         (n) => `- ${n.name} (id ${n.id}) · ${n.permission}${n.pinned ? " · pinned" : ""}${n.document_count !== null ? ` · ${n.document_count} documents` : ""}`,
       );
       return { content: rows.length ? [`${rows.length} nest${rows.length === 1 ? "" : "s"}:`, ...rows].join("\n") : "This person can read no nests." };

@@ -8,7 +8,8 @@ service of its own: every read and write it makes is an existing operation
 
 ```
 route (routes.ts)            one handler for a nest's Hootie and Home's
-  │  scope    (scope.ts)       who asks, which nests they may ask about — once per turn
+  │  principal (principal.ts)  who asks, which nests they may ask about — once per turn;
+  │                            stillAllowed() is the one live re-check
   │  context  (context.ts,     what is read before the first round: one nest's
   │            routes.ts)      anchor + question, or the question across nests
   │  prompt   (prompt.ts)      one system-prompt builder for panel, Home, threads
@@ -56,7 +57,7 @@ every provider alike.
 
 ## Rules every provider keeps
 
-- **Scope once.** The turn's scope (one nest, or `HomeScope` across nests) is
+- **Principal once.** The turn's principal (one nest, or every nest the person reads) is
   resolved before the first round and handed to every provider. A nest
   outside it resolves exactly like a nest that does not exist.
 - **As the person.** Every call runs through the gated op an MCP client gets
@@ -113,3 +114,31 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
 - **Cards** for a nest's own layouts are its views (dashboards, tables and
   boards bound to data, apps), shown with the renderer a view node already
   uses. No second template language.
+
+## Interfaces other modules plug into
+
+Keep these small. A change to one is a change to every provider.
+
+### `principal.ts`
+
+```ts
+resolvePrincipal(userId, email, baseUrl, { nestId?, sessionAlive? }): Promise<Principal>
+
+class Principal {
+  userId; email; baseUrl;
+  nestId: string | null;                  // a nest's panel; null on Home
+  nests: ReadonlyMap<string, ReadableNest>; // id, name, permission, pinned, document_count
+  resolveNest(ref): ReadableNest | null;  // id or exact name; the turn's nest when unnamed
+  ranked(): ReadableNest[];               // pinned first, then fuller
+  stillAllowed(nestId = this.nestId): Promise<boolean>; // THE live re-check (session + nest)
+  permissionNow(nestId): Promise<NestPermission>;      // live, not the snapshot
+  member(nestId): Promise<boolean>;       // once per turn
+  chatOn(nestId): Promise<boolean>;       // once per turn
+}
+```
+
+Resolved once per turn (one index query on Home, one access query in a
+nest). Providers never query permissions themselves: they read
+`principal.nests` for the snapshot and ask `principal` for anything live.
+Confirm asks `canStillAsk` (access.ts, the one query behind `stillAllowed`)
+for each action's nest right before it runs.

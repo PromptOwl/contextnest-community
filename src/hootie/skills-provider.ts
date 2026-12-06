@@ -16,7 +16,7 @@
  */
 import type { HootieTool } from "./tools.js";
 import { callAs, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
-import type { ReadableNest } from "./scope.js";
+import type { ReadableNest } from "./principal.js";
 
 export interface NestSkill {
   nest: ReadableNest;
@@ -32,7 +32,7 @@ export const SHOWN = 5;
 
 /** The published skills in the person's nests, as the list op returns them. */
 export async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
-  const nests = ctx.scope.ranked().filter((n) => n.document_count !== 0).slice(0, MAX_NESTS);
+  const nests = ctx.principal.ranked().filter((n) => n.document_count !== 0).slice(0, MAX_NESTS);
   const lists = await Promise.all(
     nests.map(async (nest) => {
       const out = await callAs("context_list", { nest: nest.id, type: "skill", status: "published", limit: 50 }, nest, ctx, "read").catch(() => null);
@@ -76,7 +76,7 @@ export function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieT
   for (const s of skills) remember(ctx, s.nest, s.id, s.title, "skill");
   const find = (input: unknown): { refused: string } | { skill: NestSkill } => {
     const i = (input ?? {}) as { nest?: unknown; id?: unknown };
-    const nest = ctx.scope.resolveNest(i.nest);
+    const nest = ctx.principal.resolveNest(i.nest);
     if (!nest) return { refused: NO_SUCH_NEST };
     const skill = skills.find((s) => s.nest.id === nest.id && s.id === i.id);
     if (!skill || !ctx.turn.allowedInNest(nest.id, skill.id)) return { refused: NOT_ALLOWED_NODE };

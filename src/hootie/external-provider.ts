@@ -24,10 +24,10 @@ import { connectMcp, type McpTool } from "../metacognition/mcp-client.js";
 import type { McpServerConfig } from "../metacognition/config.js";
 import { mcpTokenFrom } from "../metacognition/tools.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
-import { resolveNestPermission, permissionLevel } from "../shared/access.js";
+import { permissionLevel } from "../shared/access.js";
 import type { HootieTool, ToolOutput } from "./tools.js";
 import { nameOfPerson, type RegistryContext } from "./mcp-provider.js";
-import type { ReadableNest } from "./scope.js";
+import type { ReadableNest } from "./principal.js";
 import { humanLabel, presentAction } from "./present.js";
 
 const MANAGES = new Set(["owner", "admin"]);
@@ -52,7 +52,7 @@ export function mayUse(permission: string, config: McpServerConfig): boolean {
 /** The servers this person may use, in the nests of the turn's scope. */
 async function serversFor(ctx: RegistryContext): Promise<Server[]> {
   const out: Server[] = [];
-  for (const nest of ctx.scope.ranked()) {
+  for (const nest of ctx.principal.ranked()) {
     const agents = await listAgents(nest.id).catch(() => []);
     const seen = new Set<string>();
     for (const a of agents) {
@@ -67,8 +67,8 @@ async function serversFor(ctx: RegistryContext): Promise<Server[]> {
 }
 
 /** Asked again right before anything connects: still allowed. */
-async function stillManages(server: Server, userId: string): Promise<boolean> {
-  return mayUse(await resolveNestPermission(server.nest.id, userId).catch(() => "none"), server.config);
+async function stillManages(server: Server, ctx: RegistryContext): Promise<boolean> {
+  return mayUse(await ctx.principal.permissionNow(server.nest.id), server.config);
 }
 
 async function connect(server: Server) {
@@ -87,7 +87,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
   let servers: Promise<Server[]> | null = null;
   const all = () => (servers ??= serversFor(ctx));
   const find = async (nestRef: unknown, name: unknown): Promise<Server | null> => {
-    const nest = ctx.scope.resolveNest(nestRef);
+    const nest = ctx.principal.resolveNest(nestRef);
     if (!nest || typeof name !== "string") return null;
     return (await all()).find((s) => s.nest.id === nest.id && s.config.name === name) ?? null;
   };
@@ -102,12 +102,12 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
     status: () => "Looked at connected tools",
     run: async (input) => {
       const only = (input as { nest?: unknown } | null)?.nest;
-      const nest = only !== undefined ? ctx.scope.resolveNest(only) : null;
+      const nest = only !== undefined ? ctx.principal.resolveNest(only) : null;
       const mine = (await all()).filter((s) => !nest || s.nest.id === nest.id);
       if (mine.length === 0) return { content: "No outside tools this person may use are connected." };
       const parts: string[] = [];
       for (const s of mine) {
-        if (!(await stillManages(s, ctx.scope.userId))) continue;
+        if (!(await stillManages(s, ctx))) continue;
         try {
           const conn = await connect(s);
           try {
@@ -159,14 +159,14 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
     },
     status: (input) => {
       const c = check(input);
-      const nest = "refused" in c ? null : ctx.scope.resolveNest(c.nest);
+      const nest = "refused" in c ? null : ctx.principal.resolveNest(c.nest);
       return "refused" in c || !nest ? "Looked at connected tools" : `Outside tool · ${nest.name}`;
     },
     run: async (input): Promise<ToolOutput> => {
       const c = check(input);
       if ("refused" in c) return { content: c.refused, isError: true };
       const server = await find(c.nest, c.server);
-      if (!server || !(await stillManages(server, ctx.scope.userId))) return { content: NO_SUCH_SERVER, isError: true };
+      if (!server || !(await stillManages(server, ctx))) return { content: NO_SUCH_SERVER, isError: true };
       if (!server.config.allowed_tools.includes(c.tool)) {
         return { content: `"${c.tool}" is not allowed on ${server.config.name}. Allowed: ${server.config.allowed_tools.join(", ")}.`, isError: true };
       }
@@ -214,7 +214,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
         },
         c.args,
         async (confirmed) => {
-          if (!(await stillManages(server, ctx.scope.userId))) return { text: NO_SUCH_SERVER, isError: true };
+          if (!(await stillManages(server, ctx))) return { text: NO_SUCH_SERVER, isError: true };
           try {
             const conn = await connect(server);
             try {

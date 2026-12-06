@@ -12,7 +12,7 @@
  * aloud before searching, not the answer: the status event that follows
  * tells the client to drop it, and the route does the same.
  *
- * With a turn (H1, §3.1), every call is checked before it runs: its input
+ * Every call (H1, §3.1) is checked before it runs: its input
  * and every id it names against the turn's allowlist (a failure is a
  * rejected call — the turn is answer-only from then on), then its budget (a
  * call over budget is refused and ends the looking). A tool's result goes
@@ -23,7 +23,7 @@ import { randomBytes } from "node:crypto";
 import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from "./model.js";
 import type { ModelRoute } from "../shared/model-route.js";
 import type { HootieTool, StatusLine } from "./tools.js";
-import { spend, type TurnContext } from "./turn.js";
+import { callCap, spend, type TurnContext } from "./turn.js";
 import type { HootieCard } from "./cards.js";
 
 export type AgentEvent =
@@ -69,10 +69,8 @@ export interface AgentParams {
   system: string;
   turns: ModelTurn[];
   tools: HootieTool[];
-  /** Tool calls this question may make in all. */
-  maxCalls: number;
-  /** The turn's allowlist and budget; without one, only maxCalls applies. */
-  turn?: TurnContext;
+  /** The turn's allowlist and budget (its call cap included). */
+  turn: TurnContext;
   /** The data-fence tag the system prompt names; a fresh one when unset. */
   fenceTag?: string;
   signal: AbortSignal;
@@ -87,6 +85,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
   const byName = new Map(tools.map((t) => [t.name, t]));
   const specs: ToolSpec[] = tools.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
   const messages: ModelMessage[] = params.turns.map((t) => ({ ...t }));
+  const maxCalls = callCap(turn.budget);
   let calls = 0;
   const gate = async () => {
     if (!(await params.stillAllowed())) throw new AccessLostError();
@@ -95,7 +94,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     if (signal.aborted) return;
     await gate();
     if (signal.aborted) return;
-    const spent = calls >= params.maxCalls || !!turn?.answerOnly;
+    const spent = calls >= maxCalls || turn.answerOnly;
     const ask = { system: params.system, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
     const round = params.route
       ? params.route.stream((c, model) => streamRound({ ...ask, apiKey: c.apiKey, model, baseUrl: c.baseUrl }), signal)
@@ -119,7 +118,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
       let content: string;
       let isError = false;
       let invalid: string | null = null;
-      if (tool && turn && !turn.answerOnly) {
+      if (tool && !turn.answerOnly) {
         try {
           invalid = tool.validate?.(call.input) ?? null;
         } catch {
@@ -133,8 +132,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         calls++;
         content = `There is no tool named ${call.name}.`;
         isError = true;
-        if (turn) turn.rejectedCall = true;
-      } else if (turn?.answerOnly) {
+        turn.rejectedCall = true;
+      } else if (turn.answerOnly) {
         content = "No more tool calls for this question. Answer with what you have.";
         isError = true;
       } else if (invalid !== null) {
@@ -142,8 +141,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         // and nothing more runs this turn (§3.1 degraded mode b).
         content = invalid;
         isError = true;
-        turn!.rejectedCall = true;
-      } else if (calls >= params.maxCalls || (turn && !spend(turn, tool.kind))) {
+        turn.rejectedCall = true;
+      } else if (calls >= maxCalls || !spend(turn, tool.kind)) {
         content =
           tool.kind === "search"
             ? "No more searches for this question. Answer with the documents you have."

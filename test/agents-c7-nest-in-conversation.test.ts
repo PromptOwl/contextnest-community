@@ -374,7 +374,7 @@ describe("AC-C7-03: bounded, never silent, never a loop", () => {
   });
 
   it("AC-C7-03 an asker over the Hootie budget gets a short refusal in the thread", async () => {
-    const { CHAT_BUDGET } = await import("../src/hootie/routes.js");
+    const { CHAT_BUDGET } = await import("../src/hootie/turn.js");
     const rl = await import("../src/shared/rate-limit.js");
     for (let i = 0; i < CHAT_BUDGET.max; i++) rl.tryConsume(`hootie:${rita.userId}`, CHAT_BUDGET);
     const t = await open(rita, "@hootie one more?");
@@ -965,7 +965,7 @@ describe("SEC-C7 (round 2): what the independent review found", () => {
   });
 
   it("SEC-C7-13 a nest runs at most MAX_INFLIGHT_PER_NEST turns at once; the next ask is 429 and spends no budget", async () => {
-    const { CHAT_BUDGET } = await import("../src/hootie/routes.js");
+    const { CHAT_BUDGET } = await import("../src/hootie/turn.js");
     const rl = await import("../src/shared/rate-limit.js");
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

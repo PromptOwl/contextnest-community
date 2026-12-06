@@ -46,7 +46,6 @@ import { resolveModelCredential, hootieModel, resolveGatewayModel, ownModelRoute
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 import { resolveContext, type ContextNodeSummary } from "../nodes/context-service.js";
 import { standingBlockFor } from "../governance/always-include-service.js";
-import { resolveNestPermission } from "../shared/access.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { extractMentions, stripMentions } from "../shared/mentions.js";
@@ -58,10 +57,11 @@ import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
 import { Gathered } from "../hootie/retrieval.js";
 import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
+import { resolvePrincipal } from "../hootie/principal.js";
 import { canStillAsk } from "../hootie/access.js";
 import { hootieTools } from "../hootie/tools.js";
-import { TurnContext, callCap, stoppedLine, turnDeadline } from "../hootie/turn.js";
-import { buildSystemPrompt, CHAT_BUDGET } from "../hootie/routes.js";
+import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
+import { buildSystemPrompt } from "../hootie/prompt.js";
 import { inertAnswer } from "../hootie/inert.js";
 import { describeModelError, ModelRefusedError, ToolsRejectedError } from "../hootie/model.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
@@ -265,7 +265,8 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   const { text: standing } = await standingBlockFor(nestId, { userId, userEmail });
   const fenceTag = dataFenceTag();
   const seen = new Map<string, ContextNodeSummary>();
-  const grantOnly = (await resolveNestPermission(nestId, userId)) === "none";
+  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
+  const grantOnly = principal.nests.get(nestId)?.permission === "none";
   const proposals: PendingProposal[] = [];
   const tools = [
     ...hootieTools({ nestId, userId, userEmail, baseUrl, client: HOOTIE_CLIENT, gathered, turn, seen, grantOnly }),
@@ -285,11 +286,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       conversation,
       extraTools: canSearch ? PROPOSAL_PROMPT_LINES : [],
     });
-  const stillAllowed = () =>
-    canStillAsk(nestId, userId).catch((err) => {
-      console.error("[ask-nest] access re-check failed; ending the turn", nestId, err);
-      return false;
-    });
+  const stillAllowed = () => principal.stillAllowed();
   trackEvent("hootie.ask_nest", { nestId, context_nodes: gathered.nodes.length, in_thread: conversation.length > 0 });
 
   let answer = "";
@@ -302,7 +299,6 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       system: promptFor(canSearch),
       turns: [{ role: "user", content: question }],
       tools: canSearch ? tools : [],
-      maxCalls: callCap(turn.budget),
       turn,
       fenceTag,
       signal,
