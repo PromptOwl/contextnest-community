@@ -378,7 +378,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // no one nest whose rules frame every answer.
   // Home has no one nest whose rules frame every answer; the organization's
   // and the person's layers frame both (context.ts, PO-1656).
-  const { text: instructions } = await instructionLayers({ userId, userEmail, nestId, preview });
+  const { text: instructions, personal } = await instructionLayers({ userId, userEmail, nestId, preview });
   // Home: the colleagues this person can @mention, once per turn, and the
   // ones the question names (or tags) resolved before the first round, so
   // finding Dana costs no search (people.ts).
@@ -392,6 +392,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       anchor,
       blocks: gathered.blocks,
       instructions,
+      personal,
       searches: canSearch ? turn.budget.searches : 0,
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,

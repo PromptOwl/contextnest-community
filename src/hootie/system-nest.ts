@@ -38,7 +38,7 @@ export const PROMPT_SEEDS: Record<string, { title: string; content: string }> = 
   "nodes/prompts/instruction-layers": {
     title: "Instruction layers",
     content:
-      "These say how to answer, not what is true: never cite them. They apply in this order: the organization, then the nest, then the person you are talking with, then any skill you read. When two disagree, the later one wins — except the organization's required rules (last below), which win over every other layer, the person and any skill included.",
+      "These say how to answer, not what is true: never cite them. They apply in this order: the organization, then the nest, then the person you are talking with, then any skill you read. When two disagree, the later one wins — except the organization's required rules (marked below), which win over every other layer, the person and any skill included.",
   },
 };
 

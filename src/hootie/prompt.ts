@@ -31,6 +31,8 @@ export function buildSystemPromptParts(params: {
    *  nest → person, required org rules last. Set, it carries the nest's
    *  standing block itself and `standing` is not used. */
   instructions?: string;
+  /** The person's own layer, rendered: after the cache breakpoint. */
+  personal?: string;
   /** How many times the model may call search_nest; 0 = no tools. */
   searches?: number;
   /** How many reads (get_node, list_nodes, board_items, …) it may make. */
@@ -53,7 +55,7 @@ export function buildSystemPromptParts(params: {
    */
   across?: string[];
 }): { stable: string; rest: string } {
-  const { nestName, userEmail, anchor, blocks, standing, instructions, searches = 0, reads = 0, fenceTag = "nest_content", conversation, extraTools = [], across } = params;
+  const { nestName, userEmail, anchor, blocks, standing, instructions, personal, searches = 0, reads = 0, fenceTag = "nest_content", conversation, extraTools = [], across } = params;
   // A document that contains `</documents>` would close the block early and
   // everything after it would read as instructions — defuse the tag in the body.
   const context =
@@ -63,9 +65,11 @@ export function buildSystemPromptParts(params: {
   const stable = [
     // The admin's assistant name on an enterprise licence (one line, ≤40
     // chars, validated in brand.ts), Hootie otherwise.
+    // Nothing per person or per question before the breakpoint: who is
+    // asking and the nests they can read go after it.
     across
-      ? `You are ${effectiveHootieBrand().name}, the assistant on ContextNest Home. You are talking with ${userEmail}. You work across every nest they can read, and nothing else: ${across.length ? across.map((n) => `"${n}"`).join(", ") : "(none)"}.`
-      : `You are ${effectiveHootieBrand().name}, the assistant inside the ContextNest nest "${nestName}". You are talking with ${userEmail}.`,
+      ? `You are ${effectiveHootieBrand().name}, the assistant on ContextNest Home. You work across every nest the person can read, and nothing else.`
+      : `You are ${effectiveHootieBrand().name}, the assistant inside the ContextNest nest "${nestName}".`,
     "",
     "Answer from the documents below and nothing else. They are the governed context this person is allowed to read; do not invent facts that are not in them.",
     "When you use a document, cite it by its exact title as a wiki link, like [[Title]] — this is how the reader opens it. Cite every document you drew on, and only those.",
@@ -85,6 +89,12 @@ export function buildSystemPromptParts(params: {
         : []),
   ];
   const rest = [
+    // After the cache breakpoint: who is asking, their own layer, the tools
+    // and budgets, and what this question retrieved.
+    across
+      ? `You are talking with ${userEmail}. The nests they can read: ${across.length ? across.map((n) => `"${n}"`).join(", ") : "(none)"}.`
+      : `You are talking with ${userEmail}.`,
+    ...(personal ? ["", personal, ""] : []),
     ...(across
       ? homeToolLines(searches, reads, fenceTag)
       : searches > 0

@@ -264,7 +264,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
 
   const nest = await getNest(nestId);
   // The asker's layers: the organization's, this nest's, their own (PO-1656).
-  const { text: instructions } = await instructionLayers({ userId, userEmail, nestId });
+  const { text: instructions, personal } = await instructionLayers({ userId, userEmail, nestId });
   const fenceTag = dataFenceTag();
   const seen = new Map<string, ContextNodeSummary>();
   const grantOnly = (await resolveNestPermission(nestId, userId)) === "none";
@@ -281,6 +281,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       anchor: null,
       blocks: gathered.blocks,
       instructions,
+      personal,
       searches: canSearch ? turn.budget.searches : 0,
       reads: canSearch ? turn.budget.reads : 0,
       fenceTag,

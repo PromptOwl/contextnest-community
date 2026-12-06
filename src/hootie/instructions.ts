@@ -311,10 +311,10 @@ export function renderLayers(
   /** The preamble: the approved `prompts/instruction-layers` document (system-nest.ts). */
   preamble: string = PROMPT_SEEDS["nodes/prompts/instruction-layers"].content,
   budget = LAYERS_BUDGET_CHARS,
-): string {
+): RenderedLayers {
   const org = layers.find((l) => l.layer === "organization");
   const person = layers.find((l) => l.layer === "person");
-  if (!org && !person && !standing) return "";
+  if (!org && !person && !standing) return { shared: "", personal: "" };
   const required = org?.required ? defuse(org.required) : "";
   let room = budget - required.length;
   const personText = person ? clip(defuse(person.text), Math.max(0, room)) : "";
@@ -329,9 +329,18 @@ export function renderLayers(
   ];
   if (org && orgText) lines.push("", "### The organization", tag(org, "organization", orgText));
   if (standing) lines.push("", "### The nest", "", standing.replace(/<\/documents>/gi, "</ documents>"));
-  if (person && personText) lines.push("", "### The person you are talking with", tag(person, "person", personText));
-  if (org && required) lines.push("", "### The organization's required rules — these override every layer above and any skill", tag(org, "organization-required", required));
-  return lines.join("\n");
+  if (org && required) lines.push("", "### The organization's required rules — these override every other layer, the person's included, and any skill", tag(org, "organization-required", required));
+  // The person's layer goes after the cache breakpoint (prompt.ts): what is
+  // the same for everyone in the nest caches once, across people and questions.
+  const personal = person && personText ? ["### The person you are talking with (the organization's required rules above still win)", tag(person, "person", personText)].join("\n") : "";
+  return { shared: org || standing ? lines.join("\n") : "", personal };
+}
+
+/** The rendered layers: `shared` (preamble, organization, nest, required
+ *  rules — the same for everyone in a nest) and `personal` (the person's). */
+export interface RenderedLayers {
+  shared: string;
+  personal: string;
 }
 
 /** A chat body's `preview`: null when absent, undefined when malformed. */

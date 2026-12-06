@@ -89,14 +89,33 @@ export async function instructionLayers(params: {
   userEmail: string;
   nestId: string | null;
   preview?: LayerPreview | null;
-}): Promise<{ layers: InstructionLayer[]; text: string }> {
+}): Promise<InstructionLayersOut> {
   try {
     const [{ layers, standing }, preamble] = await Promise.all([resolveLayers(params), systemPrompt("nodes/prompts/instruction-layers")]);
-    return { layers, text: renderLayers(layers, standing, preamble.text) };
+    const { shared, personal } = renderLayers(layers, standing, preamble.text);
+    return { layers, text: shared, personal, cacheKey: cacheKeyOf(layers, preamble.version) };
   } catch (err) {
     console.error("[hootie] instruction layers unavailable", err);
-    if (!params.nestId) return { layers: [], text: "" };
+    if (!params.nestId) return { layers: [], text: "", personal: "", cacheKey: "none" };
     const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail });
-    return { layers: [], text: renderLayers([], text) };
+    return { layers: [], text: renderLayers([], text).shared, personal: "", cacheKey: "standing-only" };
   }
+}
+
+/**
+ * The instruction layers of one turn, split at the prompt-cache breakpoint.
+ * `text` is everything before it (the layering preamble, the organization,
+ * the nest, the required rules): the same for every person in a nest until a
+ * document gets a new version. `personal` (the person's layer) goes after it.
+ * `cacheKey` names the document versions `text` was built from.
+ */
+export interface InstructionLayersOut {
+  layers: InstructionLayer[];
+  text: string;
+  personal: string;
+  cacheKey: string;
+}
+
+function cacheKeyOf(layers: InstructionLayer[], preambleVersion: number | null): string {
+  return [`prompt@${preambleVersion ?? "seed"}`, ...layers.filter((l) => l.layer !== "person").map((l) => `${l.layer}:${l.node_id}@${l.version ?? "draft"}`)].join("|");
 }
