@@ -542,7 +542,7 @@ export async function getDocStream(params: {
   if (emails.size) {
     const list = [...emails];
     const nameRows = (await db.all(
-      `SELECT email, name FROM users WHERE email IN (${list.map(() => "?").join(",")})`,
+      `SELECT email, name FROM users WHERE LOWER(email) IN (${list.map(() => "?").join(",")})`,
       list,
     )) as Array<{ email: string; name: string | null }>;
     for (const u of nameRows) if (u.name?.trim()) names.set(u.email.toLowerCase(), u.name.trim());
