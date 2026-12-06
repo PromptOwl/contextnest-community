@@ -250,3 +250,20 @@ describe("EX-13: the Made outside the app filter shows only outside edits, decid
     expect((await rpc(priya.apiKey, "context_nest_stream", { filter: "bogus" })).isError).toBe(true);
   });
 });
+
+describe("PO-1648: a reassigned task reads as reassigned in the nest's Stream", () => {
+  it("the activity row is kind fields, names Dana, and MCP says reassigned/assigned too", async () => {
+    const created = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Update the incident escalation SOP", type: "task", content: "# SOP\n\nSteps." }, priya.apiKey);
+    expect(created.status, JSON.stringify(created.data)).toBeLessThan(300);
+    const id = created.data.node.id;
+    const r = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${id}`, { assignee: dana.email }, priya.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    const row = (await stream(priya, "?filter=everything")).data.activity.find((a: any) => a.document_id === id && a.version === 2);
+    expect(row).toMatchObject({ kind: "fields", fields: [{ field: "assignee", from: null, to: "Dana" }] });
+    const m = await rpc(priya.apiKey, "context_nest_stream", { filter: "everything" });
+    expect(m.text).toContain("assigned Update the incident escalation SOP to Dana");
+    // Someone with no access learns nothing about it.
+    const forSal = await stream(sal, "?filter=everything");
+    expect(JSON.stringify(forSal.data ?? {})).not.toContain("incident escalation");
+  });
+});

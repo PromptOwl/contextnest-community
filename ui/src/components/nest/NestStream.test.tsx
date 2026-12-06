@@ -117,4 +117,17 @@ describe("the nest's Stream", () => {
   it("Given nothing waits under Needs your decision, then it says so", () => {
     expect(render("needs", {})).toContain("Nothing waits on your decision.");
   });
+
+  it("PO-1648: a reassigned task reads as reassigned to a name, never as published", () => {
+    const task = {
+      id: "n1:nodes/sops/sop@2", document_id: "nodes/sops/sop", title: "Update the incident escalation SOP", type: "task",
+      kind: "fields" as const, status: "published", version: 2, at: "2026-12-06 09:00:00",
+      by: "priya@fernhill.test", by_name: "Priya Raman", by_agent: false, summary: "",
+      fields: [{ field: "assignee" as const, from: "Sam Lee", to: "Dana Okafor" }],
+    };
+    const html = render("everything", { activity: [task] });
+    expect(html).toMatch(/Priya Raman.*reassigned.*Update the incident escalation SOP.*to Dana Okafor/);
+    expect(html).not.toMatch(/published/);
+    expect(html).not.toContain("@fernhill");
+  });
 });
