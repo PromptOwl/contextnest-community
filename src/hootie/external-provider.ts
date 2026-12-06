@@ -152,7 +152,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
     status: (input) => {
       const c = check(input);
       const nest = "refused" in c ? null : ctx.scope.resolveNest(c.nest);
-      return "refused" in c || !nest ? "Looked at connected tools" : `${c.tool} · ${nest.name}`;
+      return "refused" in c || !nest ? "Looked at connected tools" : `Outside tool ${c.tool} · ${nest.name}`;
     },
     run: async (input): Promise<ToolOutput> => {
       const c = check(input);
