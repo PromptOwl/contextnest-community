@@ -6,7 +6,7 @@
  * Hootie's answer — stays in the rendered view until the person presses Edit.
  */
 import { describe, it, expect } from "vitest";
-import { opensInEditor } from "./document-mode";
+import { opensInEditor, showsEditingControls } from "./document-mode";
 
 const base = { loading: false, mode: "view" as const, commentMode: false, isPdfNode: false, isViewOnly: false, isLocked: false, isReviewerOnly: false, readFirst: false };
 
@@ -24,5 +24,18 @@ describe("which documents drop straight into the editor (PO-1649)", () => {
   });
   it("EX-3: Given the editor already open (the person pressed Edit), Then nothing switches it back", () => {
     expect(opensInEditor({ ...base, mode: "edit", readFirst: true })).toBe(false);
+  });
+});
+
+describe("what a document opened to be read leaves out (PO-1649)", () => {
+  it("EX-1: Given the read view of a source, Then the type picker and the prime / always-include switches are not shown", () => {
+    expect(showsEditingControls({ readFirst: true, mode: "view" })).toBe(false);
+  });
+  it("EX-3: Given the person pressed Edit, Then the editing controls come back", () => {
+    expect(showsEditingControls({ readFirst: true, mode: "edit" })).toBe(true);
+  });
+  it("EX-4: Given a document opened any other way, Then nothing changes", () => {
+    expect(showsEditingControls({ readFirst: false, mode: "view" })).toBe(true);
+    expect(showsEditingControls({ readFirst: false, mode: "edit" })).toBe(true);
   });
 });
