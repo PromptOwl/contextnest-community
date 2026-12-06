@@ -18,6 +18,8 @@ import type { HootieTool } from "./tools.js";
 import { callAs, nameOfPerson, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { presentAction } from "./present.js";
+import { propose, registerExecutor } from "./confirm.js";
+import { HOOTIE_CLIENT } from "./context.js";
 import type { Provider } from "./providers/index.js";
 
 const MAX_BODY = 4000;
@@ -118,34 +120,36 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
       const nameOf = await nameOfPerson(ctx);
       const mentions = mentionsIn(body).map((m) => `@${nameOf(m.slice(1)) ?? m.slice(1)}`);
       if (mentions.length) recipients.push(`Mentions: ${mentions.join(", ")}`);
-      const line = ctx.proposals.add(
-        {
-          tool: "send_message",
-          title: c.to ? "Send a direct message" : c.channel ? "Post in a channel" : "Reply in a thread",
-          nest_id: nest.id,
-          nest_name: nest.name,
-          effect: "add",
-          fields: presentAction({ tool: "send_message", args: { body }, nestName: nest.name, titleOf: () => null, typeOf: () => null, personOf: () => null }).fields,
-          recipients,
-        },
+      return propose(ctx, {
+        tool: "send_message",
         args,
-        async (confirmed) => {
-          const text = String(confirmed.body);
-          if (Array.isArray(confirmed.to)) {
-            const conv = await callAs("context_conversations", { nest: nest.id, action: "create", members: confirmed.to }, nest, ctx, "write");
-            if (typeof conv === "string" || conv.isError) return { text: typeof conv === "string" ? conv : conv.text, isError: true };
-            const id = (conv.data as { conversation?: { id?: string } })?.conversation?.id;
-            if (!id) return { text: "The conversation couldn't be opened.", isError: true };
-            return sent(await callAs("context_comment", { nest: nest.id, id, body: text }, nest, ctx, "write"));
-          }
-          const where = confirmed.channel !== undefined ? { channel: confirmed.channel } : { thread: confirmed.thread };
-          return sent(await callAs("context_comment", { nest: nest.id, ...where, body: text }, nest, ctx, "write"));
-        },
-      );
-      return line ? { content: line } : { content: "Too many changes for one card.", isError: true };
+        nest,
+        readerMay: true,
+        title: c.to ? "Send a direct message" : c.channel ? "Post in a channel" : "Reply in a thread",
+        effect: "add",
+        fields: presentAction({ tool: "send_message", args: { body }, nestName: nest.name, titleOf: () => null, typeOf: () => null, personOf: () => null }).fields,
+        recipients,
+        run: "message",
+      });
     },
   };
 }
+
+/** Confirm sends it: a new conversation for a direct message, else the channel or thread. */
+registerExecutor("message", async (confirmed, at) => {
+  const nest = { id: at.nestId! } as ReadableNest;
+  const as = { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT };
+  const text = String(confirmed.body);
+  if (Array.isArray(confirmed.to)) {
+    const conv = await callAs("context_conversations", { nest: nest.id, action: "create", members: confirmed.to }, nest, as, "write");
+    if (typeof conv === "string" || conv.isError) return { text: typeof conv === "string" ? conv : conv.text, isError: true };
+    const id = (conv.data as { conversation?: { id?: string } })?.conversation?.id;
+    if (!id) return { text: "The conversation couldn't be opened.", isError: true };
+    return sent(await callAs("context_comment", { nest: nest.id, id, body: text }, nest, as, "write"));
+  }
+  const where = confirmed.channel !== undefined ? { channel: confirmed.channel } : { thread: confirmed.thread };
+  return sent(await callAs("context_comment", { nest: nest.id, ...where, body: text }, nest, as, "write"));
+});
 
 function sent(out: Awaited<ReturnType<typeof callAs>>): string | { text: string; isError: true } {
   if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;

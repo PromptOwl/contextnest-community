@@ -51,7 +51,8 @@ import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
-import { ACCESS_NOT_ASKED, askedForAccess, changesAccess, effectOf, type Proposals } from "./confirm.js";
+import { effectOf, propose, registerExecutor, type Proposals } from "./confirm.js";
+import { HOOTIE_CLIENT } from "./context.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
@@ -242,7 +243,7 @@ export async function callAs(
   name: string,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
-  ctx: Pick<RegistryContext, "principal" | "turn" | "client">,
+  ctx: { principal: Pick<Principal, "userId" | "email" | "baseUrl">; turn: { turnId: string }; client: RegistryContext["client"] },
   capability: "read" | "write",
 ): Promise<ToolResult> {
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
@@ -294,25 +295,6 @@ export async function runEntry(
 const refusedAsRead = (out: ToolOutput) =>
   out.content.includes(READ_ONLY_KEY_REFUSAL) || out.content.startsWith("This API key is read-only");
 
-/** What someone who only reads a nest may still ask for there (EX-35): to
- *  talk, to ask for access or a deletion, their own pins and preferences. */
-const READER_WRITES = new Set([
-  "context_comment",
-  "context_request_access",
-  "context_request_deletion",
-  "context_conversations",
-  "context_message",
-  "context_chat_preferences",
-  "context_presence",
-  "nest_pin",
-  "context_app_pin",
-]);
-
-/** EX-35, said before anything is proposed: fixed copy, naming only a nest
- *  the person can read. */
-export const readOnlyHere = (nest: ReadableNest) =>
-  `${nest.name} is read-only for this person: only its owner, an admin or an editor can change it. Say so, and offer to ask one for access (context_request_access, which you can propose).`;
-
 /**
  * A write the model asked for, as a proposal: the card's rows come from its
  * arguments, a document's text change shows before and after, and Confirm
@@ -324,9 +306,7 @@ export async function proposeEntry(
   nest: ReadableNest | null,
   ctx: RegistryContext,
 ): Promise<ToolOutput> {
-  if (!ctx.proposals) return { content: `${entry.name} writes; writing is not available here. Tell the person what you would change.`, isError: true };
-  if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
-  if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
+  if (!ctx.proposals) return propose(ctx, { tool: entry.name, args, nest, title: "", fields: [] });
   const titleOf = (id: string) =>
     (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.principal.nests.get(id)?.name ?? null;
   const typeOf = (ref: string) => {
@@ -353,25 +333,16 @@ export async function proposeEntry(
     personOf: await nameOfPerson(ctx),
     removes: effect === "remove",
   });
-  const line = ctx.proposals.add(
-    {
-      tool: entry.name,
-      title: shown.title,
-      nest_id: nest?.id ?? null,
-      nest_name: nest?.name ?? null,
-      effect,
-      fields: shown.fields,
-      ...(shown.caution ? { caution: shown.caution } : {}),
-      ...(diff ? { diff } : {}),
-    },
-    args,
-    async (confirmed) => {
-      const out = await runEntry(entry, confirmed, nest, ctx, "write");
-      return out.isError ? { text: out.content, isError: true } : out.content;
-    },
-  );
-  return line ? { content: line } : { content: "Too many changes for one card. Propose the rest after the person confirms these.", isError: true };
+  return propose(ctx, { tool: entry.name, args, nest, title: shown.title, fields: shown.fields, effect, ...(shown.caution ? { caution: shown.caution } : {}), ...(diff ? { diff } : {}) });
 }
+
+/** Confirm runs an MCP proposal as the same op, with the write capability. */
+registerExecutor("mcp", async (args, at) => {
+  const nest = at.nestId ? ({ id: at.nestId } as ReadableNest) : null;
+  const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
+  if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
+  return out.isError ? { text: out.text, isError: true } : out.text;
+});
 
 /** Run a read now; send a write (or a dual tool's writing action) to the
  *  person for confirmation. */

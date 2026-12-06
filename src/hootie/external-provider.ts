@@ -30,6 +30,8 @@ import { nameOfPerson, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";
 import { humanLabel, presentAction } from "./present.js";
+import { propose, registerExecutor } from "./confirm.js";
+import { resolveNestPermission } from "../shared/access.js";
 import type { Provider } from "./providers/index.js";
 
 const MANAGES = new Set(["owner", "admin"]);
@@ -191,7 +193,6 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       } catch {
         return { content: unreachable(server), isError: true };
       }
-      if (!ctx.proposals) return { content: "Outside changes can't be made from here.", isError: true };
       const effect = destructive ? "remove" : "add";
       // The card speaks the outside tool's own title (its annotations), else
       // its name in words, and names the service — never the raw tool name.
@@ -204,37 +205,42 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
         personOf: await nameOfPerson(ctx),
         removes: effect === "remove",
       });
-      const line = ctx.proposals.add(
-        {
-          tool: `${server.config.name}/${c.tool}`,
-          title: `${title ?? humanLabel(c.tool)} in ${server.config.name}`,
-          nest_id: server.nest.id,
-          nest_name: server.nest.name,
-          effect,
-          fields: shown.fields,
-        },
-        c.args,
-        async (confirmed) => {
-          if (!(await stillManages(server, ctx))) return { text: NO_SUCH_SERVER, isError: true };
-          try {
-            const conn = await connect(server);
-            try {
-              const out = await conn.callTool(c.tool, confirmed);
-              return out.isError ? { text: out.text.slice(0, 2000), isError: true } : out.text.slice(0, 2000);
-            } finally {
-              await conn.close().catch(() => {});
-            }
-          } catch {
-            return { text: unreachable(server), isError: true };
-          }
-        },
-      );
-      return line ? { content: line } : { content: "Too many changes for one card.", isError: true };
+      return propose(ctx, {
+        tool: `${server.config.name}/${c.tool}`,
+        args: c.args,
+        nest: server.nest,
+        title: `${title ?? humanLabel(c.tool)} in ${server.config.name}`,
+        effect,
+        fields: shown.fields,
+        run: "external",
+        ref: { server: server.config.name, tool: c.tool },
+      });
     },
   };
 
   return [list, call];
 }
+
+/** Confirm runs an outside write: found again by name, and only while the
+ *  person still manages the nest that connected it. */
+registerExecutor("external", async (confirmed, at) => {
+  const nestId = at.nestId!;
+  const [agents, permission] = await Promise.all([listAgents(nestId), resolveNestPermission(nestId, at.who.userId)]);
+  const config = agents.flatMap((a) => a.config.mcp_servers ?? []).find((s) => s.name === at.ref.server);
+  if (!config || !mayUse(permission, config)) return { text: NO_SUCH_SERVER, isError: true };
+  const server: Server = { nest: { id: nestId } as ReadableNest, config };
+  try {
+    const conn = await connect(server);
+    try {
+      const out = await conn.callTool(String(at.ref.tool), confirmed);
+      return out.isError ? { text: out.text.slice(0, 2000), isError: true } : out.text.slice(0, 2000);
+    } finally {
+      await conn.close().catch(() => {});
+    }
+  } catch {
+    return { text: unreachable(server), isError: true };
+  }
+});
 
 export const provider: Provider = {
   id: "external",

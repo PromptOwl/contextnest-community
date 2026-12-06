@@ -185,3 +185,31 @@ Every pre-first-token read goes through `assemble` or `acrossNests`. A nest
 slower than `PRELOAD_MS` (4 s) is left out of the first look, never waited
 on. The rosters (`people.ts`) are read before round one only when the
 message may name someone.
+
+### `confirm.ts`: `propose()`, the one write gate
+
+```ts
+propose(ctx: { proposals?, request?, turn }, p: Proposal): ToolOutput
+interface Proposal {
+  tool; args; nest: { id, name, permission } | null;
+  title; fields; recipients?; diff?; caution?;
+  effect?;            // default: effectOf(tool, args)
+  run?: string;       // the executor; default "mcp"
+  ref?: object;       // what the executor needs besides the args
+  readerMay?: boolean // a reader may ask for this (a message)
+}
+registerExecutor(run: string, (args, { who, tool, nestId, ref, batch }) => Promise<string | { text, isError }>)
+Proposals.commit(): Promise<ConfirmCard | null>   // stored in hootie_batches
+confirmBatch({ who, batch, approve, strong, stillInScope })
+```
+
+Every write a turn wants goes through `propose()`: it owns the checks
+(writing not offered here, a read-only nest, an access change nobody asked
+for, a full card) and the fixed copy the model hears. Nothing runs in the
+turn. A proposal is data: the executor is named, not captured, so a batch
+lives in the database (`hootie_batches`) for 30 minutes, bound to the
+person, and confirms the same after a restart or on another instance.
+Executors in code: `mcp` (the same MCP op, write capability), `message`,
+`external` (found again by name, only while the person still manages the
+nest) and `mention` (the exchange as a comment). An @mention in a nest's
+panel is a proposal on the same card.
