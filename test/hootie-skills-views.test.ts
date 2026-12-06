@@ -188,6 +188,13 @@ describe("views inline", () => {
     expect(card).toEqual({ kind: "view", nest_id: juniper, nest_name: "Juniper rollout", node_id: boardView, title: "Renewal board", app: false });
   });
 
+  it("H-D4: a view the question already brought in shows without another read", async () => {
+    scriptedRounds = [{ calls: [{ name: "show_view", input: { nest: juniper, id: boardView } }] }, { text: "Here it is." }];
+    const { events } = await chat(priya, "show me the Renewal board");
+    expect(modelRounds[0].system).toContain("show it with show_view");
+    expect(events.find((e) => e.event === "card" && e.data.kind === "view")?.data).toMatchObject({ node_id: boardView });
+  });
+
   it("H-D5 (denied): an id the turn never returned is refused", async () => {
     scriptedRounds = [{ calls: [{ name: "show_view", input: { nest: juniper, id: boardView } }] }, { text: "ok" }];
     const { events } = await chat(priya, "zzz");
