@@ -202,8 +202,9 @@ describe("H-A1: across nests, sources labelled by nest", () => {
     for (const t of ["list_nests", "my_plate", "context_search", "context_get", "find_tools", "call_tool"]) {
       expect(modelRounds[0].tools).toContain(t);
     }
-    // No write is offered on Home in this slice.
-    for (const t of ["context_create", "context_update", "context_delete", "context_message"]) {
+    // Writes are offered only as proposals (hootie-confirm.test.ts); the rest
+    // of the registry is reached through find_tools / call_tool.
+    for (const t of ["context_delete", "context_message"]) {
       expect(modelRounds[0].tools).not.toContain(t);
     }
     const cited = done(events).cited;
@@ -305,10 +306,10 @@ describe("H-A5: the registry reads run as the person, through the MCP op", () =>
     expect(mcpCalls).toEqual([]);
   });
 
-  it("call_tool will not run a write", async () => {
+  it("call_tool will not run a write: it only proposes it", async () => {
     scriptedRounds = [{ calls: [{ name: "call_tool", input: { tool: "context_delete", arguments: { nest: juniper, id: termsId } } }] }, { text: "ok" }];
     await chat(priya, "renewal terms: delete it");
-    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(String(resultsAfter(0)[0].content)).toContain("Nothing has changed yet");
     expect(mcpCalls.filter((c) => c.tool === "context_delete")).toEqual([]);
   });
 });
