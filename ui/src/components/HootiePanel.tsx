@@ -786,7 +786,9 @@ export function AnswerBubble({
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
-  const cited = message.cited ?? [];
+  // A row a card already shows needs no second chip under the answer.
+  const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned, ...c.items, ...c.external].map((r) => `${r.nest_id}:${r.node_id}`) : [])));
+  const cited = (message.cited ?? []).filter((n) => !inCards.has(`${n.nest_id}:${n.id}`));
   if (message.failed) {
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
