@@ -34,6 +34,10 @@ describe("DocumentViewer math vs currency", () => {
     expect(html.match(/class="katex"/g)?.length).toBe(2);
   });
 
+  it("EX-6 typesets the one-line $$ block the editor Preview renders", () => {
+    expect(render("$$ \\int_0^1 x^2 dx $$")).toContain("class=\"katex\"");
+  });
+
   it("EX-5 still typesets $$ display math", () => {
     const html = render("$$\n\\int_0^1 x^2 dx\n$$");
     expect(html).toContain("katex-display");

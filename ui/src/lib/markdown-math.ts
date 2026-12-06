@@ -5,7 +5,10 @@
  * text they came from:
  *   - the opening `$` is not followed by whitespace or a digit,
  *   - the closing `$` is not preceded by whitespace or followed by a digit.
- * Inline `$$…$$` keeps only the no-surrounding-whitespace part (GitHub's rule).
+ * Inline `$$…$$` is never currency, and keeps the rule it had before: only a
+ * parsed value that starts or ends with whitespace goes back to text. The
+ * editor writes a display block back as `$$ \int … $$` on one line, so the
+ * padding inside the fence must not count.
  *
  * The reverted node is replaced outright, not retyped: remark-math puts
  * `data.hName`/`hProperties` on math nodes and remark-rehype follows them
@@ -15,13 +18,14 @@ import type { Plugin } from "unified";
 import type { Root } from "mdast";
 import { visit } from "unist-util-visit";
 
-/** `raw` is the span as written, dollars included; `after` the next char. */
-export function isCurrencySpan(raw: string, after: string): boolean {
-  const fence = raw.startsWith("$$") ? 2 : 1;
-  const inner = raw.slice(fence, raw.length - fence);
-  if (/^\s|\s$/.test(inner)) return true;
-  if (fence === 2) return false;
-  return /^\d/.test(inner) || /^\d/.test(after);
+/**
+ * `raw` is the span as written, dollars included; `after` the character
+ * right after it; `value` remark-math's parsed body.
+ */
+export function isCurrencySpan(raw: string, after: string, value = ""): boolean {
+  if (raw.startsWith("$$")) return /^\s|\s$/.test(value);
+  const inner = raw.slice(1, -1);
+  return /^[\s\d]|\s$/.test(inner) || /^\d/.test(after);
 }
 
 export const remarkMathNoCurrency: Plugin<[], Root> = () => (tree, file) => {
@@ -32,7 +36,7 @@ export const remarkMathNoCurrency: Plugin<[], Root> = () => (tree, file) => {
     const known = !!(start && end) && end.offset <= source.length;
     const raw = known ? source.slice(start.offset, end.offset) : `$${node.value ?? ""}$`;
     const after = known ? source.charAt(end.offset) : "";
-    if (!isCurrencySpan(raw, after)) return;
+    if (!isCurrencySpan(raw, after, node.value ?? "")) return;
     parent.children.splice(index, 1, { type: "text", value: raw, position: node.position });
     return index + 1;
   });

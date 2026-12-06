@@ -122,3 +122,11 @@ describe("currency rule (PO-1651)", () => {
     );
   });
 });
+
+describe("editor round-trip shape (PO-1651)", () => {
+  it("EX-6 keeps a display block the editor wrote back on one line", () => {
+    // TipTap has no math node: a `$$` block comes back as one paragraph,
+    // padded inside the fences. It must still typeset in the Preview.
+    expect(mathNodes("$$ \\int_0^1 x^2 dx $$")).toEqual(["\\int_0^1 x^2 dx"]);
+  });
+});
