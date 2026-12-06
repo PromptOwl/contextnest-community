@@ -90,3 +90,35 @@ describe("unescapeMathSpans", () => {
     expect(unescapeMathSpans("$E=mc^2$")).toBe("$E=mc^2$");
   });
 });
+
+// PO-1651: the remark-math / pandoc rule for single-dollar inline math. The
+// opening `$` is not followed by a space or digit; the closing `$` is not
+// preceded by a space and not followed by a digit.
+describe("currency rule (PO-1651)", () => {
+  it("EX-1 drops the span in '$100 per person (was $80)'", () => {
+    expect(mathNodes("Client dinners up to $100 per person (was $80).")).toEqual([]);
+  });
+
+  it("EX-3 drops a span whose opening $ is followed by a digit", () => {
+    expect(mathNodes("Up to $100perperson$80 now.")).toEqual([]);
+  });
+
+  it("drops a span whose closing $ is followed by a digit", () => {
+    expect(mathNodes("from $a to b$5 later")).toEqual([]);
+  });
+
+  it("keeps math that only looks close to currency", () => {
+    expect(mathNodes("Area $x^2$, energy $E=mc^2$.")).toEqual(["x^2", "E=mc^2"]);
+  });
+
+  it("does not apply the single-dollar rule to $$ spans", () => {
+    expect(mathNodes("Inline $$2x$$ here.")).toEqual(["2x"]);
+  });
+
+  it("EX-7 never unescapes inside a currency span", () => {
+    expect(unescapeMathSpans("Up to $100\\_a\\_b$80")).toBe("Up to $100\\_a\\_b$80");
+    expect(unescapeMathSpans("Up to $100 per \\_x (was $80)")).toBe(
+      "Up to $100 per \\_x (was $80)",
+    );
+  });
+});
