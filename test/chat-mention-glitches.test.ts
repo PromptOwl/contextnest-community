@@ -95,15 +95,16 @@ describe("PO-1650 EX-2: with Hootie off, @hootie is not claimed as woken", () =>
 });
 
 describe("PO-1650 EX-3: the @ list offers @hootie where it answers", () => {
-  it("EX-3 agent-handles lists hootie, woken by a mention", async () => {
+  it("EX-3 agent-handles says Hootie answers here (and keeps it out of the agents, C7)", async () => {
     const r = await handles(dana);
     expect(r.status).toBe(200);
-    expect(r.data.agents).toContainEqual({ handle: "hootie", wakeable: true });
+    expect(r.data.hootie).toBe(true);
+    expect(r.data.agents.map((a: any) => a.handle)).not.toContain("hootie");
   });
-  it("EX-3 not listed while Hootie is off", async () => {
+  it("EX-3 not offered while Hootie is off", async () => {
     process.env.HOOTIE_ENABLED = "false";
     const r = await handles(dana);
-    expect(r.data.agents.map((a: any) => a.handle)).not.toContain("hootie");
+    expect(r.data.hootie).toBe(false);
   });
 });
 

@@ -37,3 +37,11 @@ describe("PO-1650 EX-6: the caret is placed before the next key can land", () =>
     expect(src).toContain("useLayoutEffect");
   });
 });
+
+describe("PO-1650 EX-3: a channel's @ list offers Hootie when the server says it answers there", () => {
+  const src = readFileSync(fileURLToPath(new URL("./chat/useChannels.ts", import.meta.url)), "utf8");
+  it("EX-3 the roster puts hootie first in a channel, never in a DM", () => {
+    expect(src).toMatch(/agents\.data\?\.hootie && container\?\.kind !== "conversation"/);
+    expect(src).toContain('{ handle: "hootie", wakeable: true }');
+  });
+});

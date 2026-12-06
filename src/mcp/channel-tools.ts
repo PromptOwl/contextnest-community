@@ -209,11 +209,12 @@ export async function runChannelTool(
     }
     if (action === "agents") {
       const data = await listKnownAgents(caller);
+      const hootie = data.hootie ? "\n\n@hootie (or @nest) in a channel asks the nest's assistant: it answers in the thread." : "";
       const text = data.agents.length
         ? `# Agents you can @tag (${data.agents.length})\n\n${data.agents
             .map((a) => `- @${a.handle} — ${a.wakeable ? "woken by a mention" : "no webhook: it finds mentions in its context_my_work"}`)
-            .join("\n")}`
-        : "No known agents in this nest yet. An agent becomes known when an admin gives its handle a webhook, or when it posts in a channel declaring client.agent.";
+            .join("\n")}${hootie}`
+        : `No known agents in this nest yet. An agent becomes known when an admin gives its handle a webhook, or when it posts in a channel declaring client.agent.${hootie}`;
       return { text, data };
     }
     if (action === "pins") {

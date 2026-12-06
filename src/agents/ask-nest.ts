@@ -71,6 +71,7 @@ import { displayNames, namedActor } from "../channels/message-meta.js";
 import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
+import { hootieAnswersInChannels } from "./hootie-in-channels.js";
 import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
 import { fileProposal, type ProposalView } from "./proposals.js";
 
@@ -538,9 +539,8 @@ export function triggerHootieForMessage(params: {
   baseUrl?: string;
 }): void {
   const { nestId, nodeId, threadId, commentId, body, authorEmail, authorUserId } = params;
-  if (!config.EXPERIMENTAL_AGENT_STREAM || !config.HOOTIE_ENABLED) return;
+  if (!hootieAnswersInChannels()) return;
   if (!mentionsHootie(body)) return;
-  if (!resolveModelCredential()) return;
   const caller: AskCaller = { nestId, userId: authorUserId, userEmail: authorEmail, baseUrl: params.baseUrl ?? config.PUBLIC_BASE_URL ?? "" };
   const place: Place = { nodeId, channel: channelNameOf(nodeId), threadId };
   const refuse = (reason: string) => postHootieMessage({ nestId, nodeId, threadId, askedBy: authorEmail, body: couldNotAnswer(reason) });

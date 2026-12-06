@@ -246,9 +246,13 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
   const roster = useMemo(
     () => ({
       people: (people.data?.people ?? EMPTY_PEOPLE).filter((p) => p.member !== false),
-      agents: agents.data?.agents ?? EMPTY_AGENTS,
+      // Hootie answers an @hootie in a channel (PO-1650), never in a DM: offered first there.
+      agents:
+        agents.data?.hootie && container?.kind !== "conversation"
+          ? [HOOTIE_AGENT, ...(agents.data?.agents ?? EMPTY_AGENTS)]
+          : (agents.data?.agents ?? EMPTY_AGENTS),
     }),
-    [people.data, agents.data],
+    [people.data, agents.data, container?.kind],
   );
   const row =
     container?.kind === "conversation" ? (convRows.find((c) => c.name === selected) ?? null) : (list.data?.channels.find((c) => c.name === selected) ?? null);
@@ -514,5 +518,7 @@ function patchEverywhere(qc: ReturnType<typeof useQueryClient>, timelineKey: rea
 
 const EMPTY_PEOPLE: Array<{ email: string; name: string | null; member?: boolean }> = [];
 const EMPTY_AGENTS: api.AgentHandle[] = [];
+/** The nest's assistant in the @ list of a channel (PO-1650). */
+const HOOTIE_AGENT: api.AgentHandle = { handle: "hootie", wakeable: true };
 
 export type ChannelsData = ReturnType<typeof useChannels>;

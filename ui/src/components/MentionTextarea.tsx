@@ -11,7 +11,7 @@
  * caret rect without mirroring its content into a hidden div, and a comment
  * box is a few lines tall — the panel sits directly under it either way.
  */
-import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   detectTrigger,
   matchAgents,
@@ -19,7 +19,7 @@ import {
   type MentionAgent,
   type MentionMember,
 } from "./MarkdownEditor/picker-match";
-import { applyMentionPick, mentionSegments, type MentionRef } from "../lib/comment-mentions";
+import { applyMentionPick, mentionHandle, mentionSegments, type MentionRef } from "../lib/comment-mentions";
 import { applyFormat, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -112,7 +112,9 @@ export const MentionTextarea = forwardRef<
       trigger.query,
     ).map((m) => ({
       key: m.email,
-      insert: m.email,
+      // The short form that names exactly them, so the box reads like the
+      // posted message ("@sam", not "@sam@fernhill.test"; PO-1650).
+      insert: mentionHandle(m, members),
       title: m.name || m.email.split("@")[0],
       detail: m.email,
       agent: false,
@@ -133,20 +135,28 @@ export const MentionTextarea = forwardRef<
 
   useEffect(() => setHighlight(0), [trigger?.query, results.length]);
 
-  const pick = (name: string) => {
+  // Where the caret goes once React has written a picked name into the box.
+  // Set in a layout effect — synchronously after the DOM update, before the
+  // browser can take another key. Waiting a frame let a key typed right after
+  // the pick land first, and the late move then put the caret in front of it
+  // ("@fernhill-agent ho …?w", PO-1650).
+  const pendingCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const at = pendingCaret.current;
     const el = innerRef.current;
+    if (at === null || !el) return;
+    pendingCaret.current = null;
+    el.focus();
+    el.setSelectionRange(at, at);
+    setCaret(at);
+  }, [value]);
+
+  const pick = (name: string) => {
     const next = applyMentionPick(value, caret, name);
     if (!next) return;
+    pendingCaret.current = next.caret;
     onValueChange(next.value);
     setOpen(false);
-    // Put the caret after the inserted address, not at the end of the box —
-    // React restores the DOM value first, so this waits a frame.
-    requestAnimationFrame(() => {
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(next.caret, next.caret);
-      setCaret(next.caret);
-    });
   };
 
   const showList = !!trigger && results.length > 0;

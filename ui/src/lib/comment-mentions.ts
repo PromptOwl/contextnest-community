@@ -15,6 +15,32 @@
 import { detectTrigger, isMemberName, type MentionMember } from "../components/MarkdownEditor/picker-match";
 
 /**
+ * What the picker writes for a person (PO-1650): the shortest form that still
+ * names exactly them on this roster, so the box reads like the posted message
+ * instead of showing an address. The server resolves a mention the same way
+ * (src/shared/mentions.ts resolveMention: the address, else a unique first
+ * part or display name), so each form reaches the person who was picked.
+ *  - the address's first part ("sam"), when no one else has it as theirs or as a name;
+ *  - else the display name in brackets ("(Sam Lee)"), when it is unique the same way;
+ *  - else the address.
+ */
+export function mentionHandle(
+  person: { email: string; name?: string | null },
+  roster: Array<{ email: string; name?: string | null }>,
+): string {
+  const email = person.email;
+  const lower = email.toLowerCase();
+  const others = roster.filter((p) => p.email.toLowerCase() !== lower);
+  const taken = (n: string) =>
+    others.some((p) => p.email.toLowerCase().split("@")[0] === n || (p.name ?? "").trim().toLowerCase() === n);
+  const local = lower.split("@")[0];
+  if (local && /^[a-z0-9._-]+$/.test(local) && !/\.$/.test(local) && !taken(local)) return local;
+  const name = (person.name ?? "").trim();
+  if (name && !name.includes(")") && !taken(name.toLowerCase())) return /^[A-Za-z0-9._-]+$/.test(name) ? name : `(${name})`;
+  return email;
+}
+
+/**
  * The textarea value after picking `email` for the `@` trigger at `caret`.
  * `null` when there is no mention trigger there — the caller leaves the value
  * untouched rather than inserting at random.

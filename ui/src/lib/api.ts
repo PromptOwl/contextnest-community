@@ -3755,7 +3755,8 @@ export async function markChannelRead(nestId: string, name: string) {
 
 /** Agent handles the `@` picker offers next to the nest's people. */
 export async function listAgentHandles(nestId: string) {
-  return request<{ agents: AgentHandle[] }>(`/nests/${nestId}/agent-handles`);
+  // `hootie`: an @hootie in a channel is answered here (PO-1650).
+  return request<{ agents: AgentHandle[]; hootie?: boolean }>(`/nests/${nestId}/agent-handles`);
 }
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────
