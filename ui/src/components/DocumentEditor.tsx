@@ -157,7 +157,6 @@ import { versionAuthorShort, clientTitle, lastEditParts, type LastEdit } from ".
 import { TaskActivityTimeline } from "./TaskActivityTimeline";
 import { relatedDocs } from "../lib/related";
 import { copyTextWithToast } from "../lib/clipboard";
-import { CopyButton } from "@/components/ui/copy-button";
 import { ViewNodePage } from "./ViewNodePage";
 import { ViewBlocksEditor } from "./ViewBlocksEditor";
 import { VIEW_SEED_BLOCK, viewJson, type ViewMeta } from "../lib/view-blocks";
@@ -586,11 +585,8 @@ export function DocumentEditor({
   const isRunnable = isNew
     ? newType === "agent" || newType === "skill"
     : nodeType === "agent" || nodeType === "skill";
-  // Orchestrator fetch URL for this nest's runnable nodes — shown inline on
-  // agent/skill nodes so the user sees how an external scheduler pulls them.
-  const serverOrigin =
-    typeof window !== "undefined" ? window.location.origin : "";
-  const runnablesUrl = `${serverOrigin}/nests/${nestId}/runnables`;
+  // No orchestrator URL on the page (PO-1652): the runnables API is
+  // developer API, documented in API.md §9, not something every reader sees.
   // Inline anchored comments (annotations) parked beside the doc. commentMode
   // forces the rendered read view + highlight overlay even for editors, so
   // select-to-comment and painted highlights are reachable without TipTap
@@ -3980,34 +3976,6 @@ export function DocumentEditor({
                         </p>
                       </div>
                     )}
-                  </div>
-                )}
-
-                {/* Runnable-node discovery hint: where an orchestrator fetches this
-              node (+ every other agent/skill in the nest). Shown for agent/skill
-              nodes, including read-only viewers, so the API surface is
-              discoverable from the doc itself. */}
-                {isRunnable && (
-                  <div className="w-full rounded-md border border-dashed bg-muted/40 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-xs font-medium text-muted-foreground">
-                        Orchestrator fetch — this {nodeType === "skill" || newType === "skill" ? "skill" : "agent"} appears here
-                      </span>
-                      <CopyButton
-                        text={runnablesUrl}
-                        variant="ghost"
-                        className="h-6 px-2 shrink-0"
-                        title="Copy URL"
-                      />
-                    </div>
-                    <code className="block text-[11px] font-mono break-all text-foreground/80">
-                      GET {runnablesUrl}
-                    </code>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      Returns every runnable node (approved agent/skill) with its
-                      schedule + content, so an external scheduler can discover what to
-                      run and when.
-                    </p>
                   </div>
                 )}
 
