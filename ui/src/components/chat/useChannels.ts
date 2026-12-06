@@ -166,8 +166,10 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
             break;
           case "reread":
             if (e.key === selected) {
-              void qc.invalidateQueries({ queryKey: timelineKey });
-              if (threadId === e.thread) void qc.invalidateQueries({ queryKey: threadKey });
+              if (!e.stream) void qc.invalidateQueries({ queryKey: timelineKey });
+              // A streamed write never cancels a re-read in flight: under a
+              // fast stream that would restart it forever (PO-1661).
+              if (threadId === e.thread) void qc.invalidateQueries({ queryKey: threadKey }, { cancelRefetch: !e.stream });
             }
             break;
           case "refetch":

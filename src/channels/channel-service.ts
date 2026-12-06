@@ -584,6 +584,8 @@ export interface ChannelMessage {
   asked_by?: string;
   /** The nodes the server verified the answer cites; only with `model_answer`. */
   citations?: Array<{ id: string; title: string }>;
+  /** The answer is still being written (PO-1661); only with `model_answer`. */
+  streaming?: true;
   /** A proposal card: a write Hootie wanted to make, waiting for a writer. */
   proposal?: Record<string, unknown>;
   /** The outcome of a proposal (approved / rejected), posted by the decider. */
@@ -610,6 +612,7 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     out.citations = Array.isArray(client.citations)
       ? client.citations.filter((c): c is { id: string; title: string } => !!c && typeof c === "object" && typeof (c as any).id === "string")
       : [];
+    if (client.streaming === true) out.streaming = true;
   }
   for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update"] as const) {
     const v = client[key];

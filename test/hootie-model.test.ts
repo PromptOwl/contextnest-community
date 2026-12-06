@@ -99,6 +99,10 @@ const searchTool = {
   input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 };
 
+/** The tuned request caches the tool list on its own (PO-1661): a breakpoint
+ *  on the last tool, nothing else changed. */
+const cachedSearchTool = { ...searchTool, cache_control: { type: "ephemeral" } };
+
 /** Drain a round: its text, and what it returned. */
 async function round(gen: AsyncGenerator<string, any>) {
   let text = "";
@@ -118,7 +122,9 @@ describe("streamRound — tools (ticket B)", () => {
       streamRound({ ...base, messages: base.turns, model: "claude-opus-5", tools: [searchTool], toolChoice: "auto" }),
     );
     expect(text).toBe("Hello");
-    expect(calls[0].params.tools).toEqual([searchTool]);
+    expect(calls[0].params.tools).toEqual([cachedSearchTool]);
+    // PO-1661: the tool list carries the cache breakpoint; the caller's list is untouched.
+    expect(searchTool).not.toHaveProperty("cache_control");
     expect(calls[0].params.tool_choice).toEqual({ type: "auto" });
     expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "search_nest", input: { query: "gate" } }]);
     expect(result.assistant).toHaveLength(2);
@@ -152,7 +158,7 @@ describe("streamRound — tools (ticket B)", () => {
     expect(calls).toHaveLength(0);
     // Other models still get tools.
     await round(streamRound({ ...base, messages: base.turns, model: "claude-opus-5", tools: [searchTool] }));
-    expect(calls[0].params.tools).toEqual([searchTool]);
+    expect(calls[0].params.tools).toEqual([cachedSearchTool]);
   });
 
   it("a 400 on a later round (tool history present) still falls back, but isn't remembered as tool-less", async () => {
@@ -172,7 +178,7 @@ describe("streamRound — tools (ticket B)", () => {
     calls = [];
     await round(streamRound({ ...base, messages: base.turns, model: "claude-opus-5", tools: [searchTool] }));
     expect(calls).toHaveLength(1);
-    expect(calls[0].params.tools).toEqual([searchTool]);
+    expect(calls[0].params.tools).toEqual([cachedSearchTool]);
   });
 
   it("a 400 that isn't about tools (it fails without them too) is not remembered as tool-less", async () => {
@@ -188,7 +194,7 @@ describe("streamRound — tools (ticket B)", () => {
     calls = [];
     await round(streamRound({ ...base, messages: base.turns, model: "claude-opus-5", tools: [searchTool] }));
     expect(calls).toHaveLength(1);
-    expect(calls[0].params.tools).toEqual([searchTool]);
+    expect(calls[0].params.tools).toEqual([cachedSearchTool]);
   });
 });
 
@@ -206,7 +212,7 @@ describe("streamRound — an out-of-credit 400 (po-1419)", () => {
     // Neither tool-less nor plain: the next request is the tuned one, with tools.
     await round(streamRound({ ...base, messages: base.turns, model: "claude-opus-5", tools: [searchTool] }));
     expect(calls).toHaveLength(1);
-    expect(calls[0].params.tools).toEqual([searchTool]);
+    expect(calls[0].params.tools).toEqual([cachedSearchTool]);
     expect(calls[0].params.thinking).toEqual({ type: "adaptive" });
   });
 });

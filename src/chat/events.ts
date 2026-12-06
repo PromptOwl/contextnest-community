@@ -77,7 +77,9 @@ const EPHEMERAL = new Set<string>(["typing", "presence"]);
 
 export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: string } = {}): StoredChatEvent {
   const stored: StoredChatEvent = { id: ++seq, nestId, at: Date.now(), event, ...(opts.only ? { only: opts.only } : {}) };
-  if (!EPHEMERAL.has(String(event.type))) {
+  // A streamed answer's interim write (`change: "stream"`, PO-1661) is
+  // superseded by the final `message.changed`: live only, like typing.
+  if (!EPHEMERAL.has(String(event.type)) && event.change !== "stream") {
     let ring = rings.get(nestId);
     if (!ring) rings.set(nestId, (ring = []));
     ring.push(stored);
