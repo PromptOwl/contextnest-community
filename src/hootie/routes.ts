@@ -49,10 +49,18 @@ import {
 } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
 import { Gathered, gatheredKey, modelBlock, type GatheredNode } from "./retrieval.js";
-import { resolveHomeScope } from "./scope.js";
 import { retrieveAcrossNests } from "./context.js";
-import { mcpReadTools, type RegistryContext } from "./mcp-provider.js";
-import { plateTool } from "./plate-provider.js";
+import type { RegistryContext } from "./mcp-provider.js";
+
+/**
+ * Home's modules build on the MCP endpoints' tool definitions, and the MCP
+ * tools module reaches this one (ask-nest): loaded on first use, after every
+ * module has finished loading, so neither side sees the other half-built.
+ */
+const homeModules = async () => {
+  const [scope, registry, plate] = await Promise.all([import("./scope.js"), import("./mcp-provider.js"), import("./plate-provider.js")]);
+  return { resolveHomeScope: scope.resolveHomeScope, mcpReadTools: registry.mcpReadTools, plateTool: plate.plateTool };
+};
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
 import { canStillAsk } from "./access.js";
 import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
@@ -226,7 +234,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const userEmail = await resolveCallerEmail(userId);
   const baseUrl = requestBaseUrl(c.req.url);
   // Home: the nests this person may ask about, resolved once for the turn.
-  const home = nestId ? null : await resolveHomeScope(userId, userEmail, baseUrl);
+  const home = nestId ? null : await (await homeModules()).resolveHomeScope(userId, userEmail, baseUrl);
 
   // ── Retrieval, as the caller ──
   // The open document first (so it always leads the context), then whatever
@@ -353,6 +361,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   let tools: HootieTool[];
   if (home) {
     const registry = { scope: home, turn, client: HOOTIE_CLIENT, seen: seen as RegistryContext["seen"] };
+    const { mcpReadTools, plateTool } = await homeModules();
     tools = [...mcpReadTools(registry), plateTool(registry)];
   } else {
     // Someone who reaches the nest only through document or folder shares has
