@@ -3764,7 +3764,8 @@ export interface MyAgents {
 /** One agent working, or done, in a thread (server agents/runs.ts). */
 export interface AgentWork {
   id: string;
-  nest_id: string;
+  /** null: a built-in helper of Hootie's, shown in every room to its asker. */
+  nest_id: string | null;
   container: string | null;
   thread_id: string | null;
   agent: string;
@@ -3774,6 +3775,8 @@ export interface AgentWork {
   steps: AgentStep[];
   started_at: string;
   stopped_by: string | null;
+  /** A helper's final answer. */
+  result?: string | null;
 }
 
 export interface AgentThread {

@@ -10,6 +10,7 @@
  * a handed-off agent gets no hand_off (depth 1).
  */
 import type { HootieTool, ToolOutput } from "../hootie/tools.js";
+import { systemDoc } from "./system-docs.js";
 
 export const HAND_OFF_TOOL = "hand_off";
 export const MAX_BRIEF = 1000;
@@ -24,48 +25,45 @@ export interface RecordedHandoff {
   brief: string;
 }
 
-export function handoffLines(targets: CrewTarget[]): string[] {
-  if (targets.length === 0) return [];
-  return [
-    `You lead this task. The person also asked ${targets.map((t) => `${t.name} (@${t.handle})`).join(", ")} to work on it. ` +
-      `When part of the work is theirs, call ${HAND_OFF_TOOL} once per agent with a short brief of what they should do; they take it from here after your answer, and see this thread. ` +
-      "Do your own part first, then hand off. Never hand off the whole task back to the person.",
-  ];
+/**
+ * The tool and its prompt line, from the system documents
+ * (seeds/hootie-system/tools/hand_off.md, prompts/hand_off.md). The code
+ * supplies only the executor and the crew's handles; no document, no tool.
+ */
+export async function handoffProvider(p: { targets: CrewTarget[]; out: RecordedHandoff[] }): Promise<{ tools: HootieTool[]; lines: string[] }> {
+  if (p.targets.length === 0) return { tools: [], lines: [] };
+  const [tool, prompt] = await Promise.all([systemDoc(`tools/${HAND_OFF_TOOL}`), systemDoc(`prompts/${HAND_OFF_TOOL}`)]);
+  if (!tool || tool.meta.binds_to !== `primitive:${HAND_OFF_TOOL}`) return { tools: [], lines: [] };
+  const schema = structuredClone((tool.meta.input_schema ?? { type: "object", properties: {} }) as { properties?: Record<string, Record<string, unknown>> });
+  if (schema.properties?.to) schema.properties.to.enum = p.targets.map((t) => t.handle);
+  const agents = p.targets.map((t) => `${t.name} (@${t.handle})`).join(", ");
+  return {
+    tools: [{ name: HAND_OFF_TOOL, description: tool.body, input_schema: schema as HootieTool["input_schema"], ...handOff(p) }],
+    lines: prompt ? [prompt.body.split("{agents}").join(agents)] : [],
+  };
 }
 
-export function handoffTools(p: { targets: CrewTarget[]; out: RecordedHandoff[] }): HootieTool[] {
-  if (p.targets.length === 0) return [];
+/** The executor (the primitive the document binds to). */
+function handOff(p: { targets: CrewTarget[]; out: RecordedHandoff[] }): Pick<HootieTool, "kind" | "validate" | "status" | "run"> {
   const by = new Map(p.targets.map((t) => [t.handle, t]));
   const handleOf = (input: unknown) => String((input as { to?: unknown } | null)?.to ?? "").trim().replace(/^@/, "").toLowerCase();
-  return [
-    {
-      name: HAND_OFF_TOOL,
-      description: "Hand part of this task to another agent the person tagged. They act after your answer, in this thread.",
-      input_schema: {
-        type: "object",
-        properties: {
-          to: { type: "string", enum: p.targets.map((t) => t.handle), description: "The agent's handle." },
-          brief: { type: "string", description: `What they should do (at most ${MAX_BRIEF} characters).` },
-        },
-        required: ["to", "brief"],
-      },
-      // A handoff reads nothing; it spends from the reads budget so it is capped like any call.
-      kind: "read",
-      validate(input) {
-        if (!by.has(handleOf(input))) return "You can hand off only to the agents the person tagged.";
-        const brief = (input as { brief?: unknown }).brief;
-        if (typeof brief !== "string" || !brief.trim() || brief.length > MAX_BRIEF) return `brief is required (at most ${MAX_BRIEF} characters).`;
-        if (p.out.some((h) => h.to === handleOf(input))) return "You already handed off to that agent.";
-        return null;
-      },
-      status(input) {
-        return `Handing off to ${by.get(handleOf(input))?.name ?? "another agent"}`;
-      },
-      async run(input): Promise<ToolOutput> {
-        const to = handleOf(input);
-        p.out.push({ to, brief: String((input as { brief: string }).brief).trim() });
-        return { content: `Handed off to ${by.get(to)!.name}. They take it from here after your answer. Say in one line what you handed off.` };
-      },
+  return {
+    // A handoff reads nothing; it spends from the reads budget so it is capped like any call.
+    kind: "read",
+    validate(input) {
+      if (!by.has(handleOf(input))) return "You can hand off only to the agents the person tagged.";
+      const brief = (input as { brief?: unknown }).brief;
+      if (typeof brief !== "string" || !brief.trim() || brief.length > MAX_BRIEF) return `brief is required (at most ${MAX_BRIEF} characters).`;
+      if (p.out.some((h) => h.to === handleOf(input))) return "You already handed off to that agent.";
+      return null;
     },
-  ];
+    status(input) {
+      return `Handing off to ${by.get(handleOf(input))?.name ?? "another agent"}`;
+    },
+    async run(input): Promise<ToolOutput> {
+      const to = handleOf(input);
+      p.out.push({ to, brief: String((input as { brief: string }).brief).trim() });
+      return { content: `Handed off to ${by.get(to)!.name}. They take it from here after your answer. Say in one line what you handed off.` };
+    },
+  };
 }

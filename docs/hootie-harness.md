@@ -132,8 +132,14 @@ is a second turn driver, confirm flow or mention path:
 - **Every turn after the first passes the wake fence** (`agent-wake.ts`
   `relayHeld`), so in-house relays stop where outside agents tagging each
   other stop; the asking message carries `wake_paused`.
-- **Live work** (`agents/runs.ts`) is process memory: the loop's status
-  lines as steps, Stop as an abort. When the agent posts, its steps go on the
-  message (`steps`), so the thread keeps the trace. Hootie's task-tool
-  subagents are read from the task tool's own run record through
-  `setSubagentRunSource`, never tracked twice.
+- **One run registry** (`agents/runs.ts`). The run record is `HelperRun`
+  (run id, parent, agent, steps, status, result), the shape Hootie's task
+  tool builds; its runs come in through the task tool's own hook
+  (`kit.onRun = agentRuns.report`), channel turns start theirs here, and the
+  room, REST and MCP only read. Live state is process memory: when an agent
+  posts, its steps go on the message (`steps`), so the thread keeps the trace.
+- **Tool words are documents.** `hand_off`'s description, schema words and
+  prompt line are `seeds/hootie-system/tools/hand_off.md` and
+  `prompts/hand_off.md`; the code is only the executor. A thin temporary
+  reader (`agents/system-docs.ts`) reads them until the system-nest loader
+  lands.

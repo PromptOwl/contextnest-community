@@ -116,7 +116,7 @@ export function AgentsRoomPane({
       </p>
     );
   if (!room) return <p className="text-sm text-muted-foreground">{loading ? "Loading…" : "Agents are not on here."}</p>;
-  const inScope = <T extends { nest_id: string }>(x: T) => scope === "all" || x.nest_id === scope;
+  const inScope = <T extends { nest_id: string | null }>(x: T) => scope === "all" || !x.nest_id || x.nest_id === scope;
   const rooms = room.rooms.filter(inScope).filter((r) => r.exists || r.can_create);
   const threads = room.threads.filter(inScope);
   const mine = room.runs.filter(inScope);
@@ -150,6 +150,7 @@ export function AgentsRoomPane({
                   A helper for your question · {r.status === "running" ? "working" : r.status} · {stepsLabel(r.steps.length)}
                 </p>
                 <Steps runs={[r]} />
+                {r.result && <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">{r.result}</p>}
               </div>
             </li>
           ))}

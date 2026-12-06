@@ -149,7 +149,7 @@ export async function agentsRoom(params: { userId: string; email: string; nestId
     });
   }
   if (threads.size === 0) {
-    out.runs = [...byNest.values()].flat().filter((r) => !r.container);
+    out.runs = agentRuns.helpers(userId).filter((r) => !r.nest_id || nests.has(r.nest_id));
     return out;
   }
 
@@ -201,6 +201,6 @@ export async function agentsRoom(params: { userId: string; email: string; nestId
     out.threads.push(rest);
   }
   out.threads.sort((a, b) => Number(b.status === "working") - Number(a.status === "working") || b.last_at.localeCompare(a.last_at));
-  out.runs = [...byNest.values()].flat().filter((r) => !r.container);
+  out.runs = agentRuns.helpers(userId).filter((r) => !r.nest_id || nests.has(r.nest_id));
   return out;
 }

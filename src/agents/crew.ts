@@ -31,7 +31,7 @@ import { recordRelay, relayHeld } from "../stream/agent-wake.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
 import { nestAgentFor } from "./nest-agents.js";
 import { agentRuns, markMessage } from "./runs.js";
-import { handoffLines, handoffTools, type RecordedHandoff } from "./handoff-provider.js";
+import { handoffProvider, type RecordedHandoff } from "./handoff-provider.js";
 import { answerAndMaybePost, couldNotAnswer, crewBudget, postHootieMessage, type AskCaller, type Place } from "./ask-nest.js";
 
 /** Most in-house agents one message runs. */
@@ -112,11 +112,12 @@ export async function runCrew(p: { caller: AskCaller; place: Place; question: st
       ? question
       : `${via ? `${byHandle.get(via.from)?.name ?? "The lead agent"} handed this part to you: ${via.brief}` : `It is your turn on this task; the thread above shows what ${lead.name} did.`}\n\nThe task, from the person: ${question}`;
     try {
+      const handOff = await handoffProvider({ targets, out: handoffs });
       await answerAndMaybePost(caller, place, ask, isLead ? commentId : null, true, signal, {
         persona: next.persona,
         run,
-        extraTools: handoffTools({ targets, out: handoffs }),
-        extraLines: handoffLines(targets),
+        extraTools: handOff.tools,
+        extraLines: handOff.lines,
       });
     } catch (err) {
       run.finish("failed");

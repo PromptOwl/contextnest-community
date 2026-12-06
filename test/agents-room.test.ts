@@ -6,6 +6,7 @@
  * The model call is the only mock (`streamRound`, as agents-c7 does);
  * retrieval, the loop, posting, access and the wake fence run for real.
  */
+import type { HelperRun } from "../src/agents/runs.js";
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
 import {
   describeModelError as realDescribeModelError,
@@ -279,28 +280,26 @@ describe("EX-9, EX-8: nobody sees agent work in a place they can't read", () => 
 
 describe("EX-12: Hootie's subagent runs, read from the task tool's run record", () => {
   it("EX-12 the asker sees their subagent run; nobody else does", async () => {
-    runs.setSubagentRunSource((userId) =>
-      userId === alice.userId
-        ? [
-            {
-              run_id: "sub-1",
-              parent_turn_id: "turn-1",
-              user_id: alice.userId,
-              agent: { nest_id: nestId, nest_name: "Fernhill", id: "nodes/agents/deal-desk", title: "Deal desk" },
-              started_at: new Date().toISOString(),
-              steps: [{ tool: "context_search", text: "Searching Fernhill for Juniper", at: new Date().toISOString() }],
-              status: "running",
-              result: null,
-            },
-          ]
-        : [],
-    );
-    try {
-      expect((await room(alice, nestId)).runs).toEqual([expect.objectContaining({ id: "sub-1", agent_name: "Deal desk", parent: "turn-1", status: "running" })]);
-      expect((await room(owner, nestId)).runs).toEqual([]);
-    } finally {
-      runs.setSubagentRunSource(null);
-    }
+    // The task tool's own record, reported through its onRun hook (kit.onRun = agentRuns.report).
+    const rec: HelperRun = {
+      run_id: "sub-1",
+      parent_turn_id: "turn-1",
+      user_id: alice.userId,
+      agent: { nest_id: nestId, nest_name: "Fernhill", id: "nodes/agents/deal-desk", title: "Deal desk" },
+      started_at: new Date().toISOString(),
+      steps: [],
+      status: "running",
+      result: null,
+    };
+    runs.agentRuns.report(rec);
+    rec.steps.push({ tool: "context_search", text: "Searching Fernhill for Juniper", at: new Date().toISOString() });
+    runs.agentRuns.report(rec);
+    expect((await room(alice, nestId)).runs).toEqual([expect.objectContaining({ id: "sub-1", agent_name: "Deal desk", parent: "turn-1", status: "running", steps: [expect.objectContaining({ text: "Searching Fernhill for Juniper" })] })]);
+    expect((await room(owner, nestId)).runs).toEqual([]);
+    // A built-in helper (no nest) is the asker's in every room; done carries its result.
+    runs.agentRuns.report({ ...rec, run_id: "sub-2", agent: { nest_id: null, nest_name: null, id: null, title: "App builder" }, status: "done", result: "Drafted the page." });
+    expect((await room(alice, nestId)).runs.find((r: any) => r.id === "sub-2")).toEqual(expect.objectContaining({ status: "done", result: "Drafted the page." }));
+    expect((await room(owner, nestId)).runs).toEqual([]);
   });
 });
 

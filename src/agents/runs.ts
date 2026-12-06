@@ -23,10 +23,17 @@
  * Events: `agent.run { conversation, run, status }` on the chat bus, pointers
  * only; the client re-reads runs under its own access.
  *
- * Subagent runs are NOT tracked here: they are the task tool's own run
- * records (hootie-apps, `SubagentRun`: run id, parent turn, steps, result).
- * This module only READS them, through one seam (`setSubagentRunSource`),
- * for the asker alone. No second bus, no copy.
+ * ONE run registry. The canonical run record is `HelperRun` below, the
+ * shape Hootie's task tool (hootie-apps, task-provider.ts) already builds:
+ * run id, parent, the agent, steps, status, result. This module is where
+ * live runs are kept; nothing else keeps them:
+ *   - channel turns (ask-nest.ts, crew.ts) start one here and get a handle;
+ *   - the task tool's helper runs come in through its own hook,
+ *     `kit.onRun = agentRuns.report` (one line when it merges; its local
+ *     `HelperRun` type then imports this one);
+ *   - the room (chat/agents-room.ts), REST and MCP only read `list()`.
+ * Persisted runs (the workflow plane's `runs` + `run_steps`, the Control
+ * room's) are a different lifetime and are not copied here.
  */
 import { randomUUID } from "node:crypto";
 import { getDb } from "../db/client.js";
@@ -48,7 +55,8 @@ export interface RunStep {
 
 export interface AgentRunView {
   id: string;
-  nest_id: string;
+  /** null: a built-in helper's run (the asker sees it in every nest's room). */
+  nest_id: string | null;
   /** The channel or conversation node id; null for a Home subagent. */
   container: string | null;
   thread_id: string | null;
@@ -67,6 +75,8 @@ export interface AgentRunView {
   stopped_by: string | null;
   /** The message the agent posted at the end, when it posted one. */
   message_id: string | null;
+  /** A helper's final answer (HelperRun.result); channel turns post theirs instead. */
+  result?: string | null;
 }
 
 interface Run extends AgentRunView {
@@ -88,6 +98,7 @@ function view(r: Run): AgentRunView {
 }
 
 function emit(r: Run): void {
+  if (!r.nest_id) return;
   emitChatEvent(r.nest_id, { type: "agent.run", ...(r.container ? { conversation: r.container } : {}), run: r.id, status: r.status }, r.container ? {} : { only: r.askedByUserId });
 }
 
@@ -203,8 +214,6 @@ async function list(who: RunViewer, filter: { threadId?: string | null; containe
     }
     if (ok) out.push(view(r));
   }
-  // The asker's own subagent runs (Home), when no container or thread narrows the list.
-  if (!filter.threadId && !filter.container) out.push(...(await subagentRuns(who)));
   return out;
 }
 
@@ -215,7 +224,7 @@ async function stopRun(who: RunViewer, runId: string, byName: string): Promise<A
   if (r.askedByUserId !== who.userId) {
     if (!r.container) throw new NotFoundError("Run not found");
     const { channelPostRefusal } = await import("../channels/channel-service.js");
-    const refusal = await channelPostRefusal(r.nest_id, r.container, who.userId, who.userEmail);
+    const refusal = await channelPostRefusal(who.nestId, r.container, who.userId, who.userEmail);
     if (refusal) throw new NotFoundError("Run not found");
   }
   if (r.status === "running") {
@@ -240,55 +249,66 @@ async function stopThread(who: RunViewer, threadId: string, byName: string): Pro
   return n;
 }
 
-// ─── Subagent runs: read from the task tool's run record ────────────────
+// ─── Helper runs: the task tool reports its record here ────────────────
 
-/** The task tool's run record (hootie-apps `SubagentRun`), as far as the room reads it. */
-export interface SubagentRunRecord {
+/** The run record (canonical; hootie-apps task-provider.ts builds exactly this). Shown only to `user_id`. */
+export interface HelperRun {
   run_id: string;
+  /** The turn that started it. */
   parent_turn_id: string;
   user_id: string;
-  agent: { nest_id: string; nest_name: string; id: string; title: string };
+  /** nest_id / id null: a built-in (system) helper. */
+  agent: { nest_id: string | null; nest_name: string | null; id: string | null; title: string };
   started_at: string;
   steps: Array<{ tool: string; text: string; at: string }>;
   status: "running" | "done" | "failed";
   result: string | null;
 }
 
-/** This person's subagent runs, newest first. Installed by the task tool's module. */
-export type SubagentRunSource = (userId: string) => SubagentRunRecord[] | Promise<SubagentRunRecord[]>;
-let subagentSource: SubagentRunSource | null = null;
-
-/** Install (or clear) the reader of the task tool's run records. */
-export function setSubagentRunSource(fn: SubagentRunSource | null): void {
-  subagentSource = fn;
+/**
+ * The task tool's `onRun` hook: called on start, each step and the end with
+ * the same record. Kept as a run with no container, so only its asker sees
+ * it. The helper stops with its parent turn, not from here.
+ */
+function report(h: Readonly<HelperRun>): void {
+  const known = runs.get(h.run_id);
+  const r: Run = known ?? {
+    id: h.run_id,
+    nest_id: h.agent.nest_id,
+    container: null,
+    thread_id: null,
+    agent: h.agent.id?.split("/").pop() ?? h.agent.title,
+    agent_name: h.agent.title,
+    from: "hootie",
+    parent: h.parent_turn_id,
+    asked_by: "",
+    askedByUserId: h.user_id,
+    status: "running",
+    steps: [],
+    started_at: h.started_at,
+    ended_at: null,
+    stopped_by: null,
+    message_id: null,
+    result: null,
+    cancel: new AbortController(),
+  };
+  r.steps = h.steps.slice(-MAX_STEPS).map((s) => ({ tool: s.tool, text: String(s.text).slice(0, 200), at: s.at }));
+  r.status = h.status;
+  r.result = h.result;
+  if (h.status !== "running") r.ended_at ??= new Date().toISOString();
+  if (!known) {
+    prune();
+    runs.set(r.id, r);
+  }
+  if (r.nest_id) emit(r);
 }
 
-/** This viewer's own subagent runs in their nest, as room runs (container null: the asker only). */
-async function subagentRuns(who: RunViewer): Promise<AgentRunView[]> {
-  if (!subagentSource) return [];
-  const records = await Promise.resolve(subagentSource(who.userId)).catch(() => []);
-  return records
-    .filter((r) => r.user_id === who.userId && r.agent.nest_id === who.nestId)
-    .map((r) => ({
-      id: r.run_id,
-      nest_id: r.agent.nest_id,
-      container: null,
-      thread_id: null,
-      agent: r.agent.id.split("/").pop() ?? r.agent.id,
-      agent_name: r.agent.title,
-      from: "hootie",
-      parent: r.parent_turn_id,
-      asked_by: who.userEmail.toLowerCase(),
-      status: r.status,
-      steps: r.steps.slice(-MAX_STEPS).map((s) => ({ tool: s.tool, text: String(s.text).slice(0, 200), at: s.at })),
-      started_at: r.started_at,
-      ended_at: r.status === "running" ? null : r.started_at,
-      stopped_by: null,
-      message_id: null,
-    }));
+/** This person's helper runs (no container), newest first, in any nest. */
+function helpers(userId: string): AgentRunView[] {
+  return [...runs.values()].reverse().filter((r) => !r.container && r.askedByUserId === userId).map(view);
 }
 
-export const agentRuns = { start, paused, list, stopThread };
+export const agentRuns = { start, paused, list, stopThread, report, helpers };
 
 // ─── Marks on a posted message ───────────────────────────────────────────
 
