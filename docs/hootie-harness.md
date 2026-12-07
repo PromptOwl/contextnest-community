@@ -318,3 +318,49 @@ is asked once more to make it or take the claim back.
 
 A helper's clock is the lesser of its own budget and the parent's `until`,
 so a helper never spends the time its parent needs to answer.
+
+## Next: one tool stack (F2) and metacognition on the loop (F5)
+
+Not built yet. This is the plan, so whoever picks it up starts from the code
+as it now stands.
+
+**F2: a nest's panel runs on Home's providers.** The cost is about 600 lines
+deleted and about 60 added.
+1. The panel already resolves a one-nest principal
+   (`resolvePrincipal(…, { nestId })`). Turn on the `mcp` and `docs`
+   providers when `principal.nestId` is set, without `proposals`. The panel
+   gets reads only until it renders the confirm card; the @mention card is
+   filed after the turn and is unaffected.
+2. In `admitCall`, default `nest` when the principal has exactly one nest. A
+   `{title}` resolves against `allowNestNodes` in that nest, which carries
+   over the panel's title admission.
+3. Keep `search_nest`'s "only what's new": when the op is `context_search`,
+   pass its results through `Gathered.take` in `runEntry`. This is one branch.
+4. Delete `tools.ts` (553 lines), `status.ts`, the `nest` provider and its
+   `tools-nest` prompt document, and `turn.ts`'s `allowNodes`,
+   `allowBoards`, `admitNodeId`, `admitNodeRef` and `admitBoard`. Then the
+   `seen` cast in `routes.ts` goes too.
+5. Port the tests. `hootie-read-tools.test.ts` becomes admitCall/runEntry
+   cases. `hootie-chat`, `hootie-model`, `agents-c7` and `model-fallback`
+   script `context_search` / `context_get` in place of `search_nest` /
+   `get_node`, about 40 calls. The status lines become the MCP provider's.
+6. Verify that the panel's answers still cite only what the person read,
+   and check the existence-oracle rule for status lines (security r1 F1).
+
+**F5: metacognition on the one loop.** The cost is about 400–600 lines
+saved, and the blast radius is higher.
+1. Move model setup into `runner.ts` `hootieRoute()` and its tuned-then-plain
+   fallback. `metacognition/model.ts` `createTurn` keeps only the
+   whole-message call. Fold the judge's and the watcher's `new ModelRoute`
+   in as well.
+2. Give `runAgent` an `onRound(usage)` hook and a per-round call cap.
+   Metacognition's token, step and time caps and its step notes become that
+   hook.
+3. Make metacognition's tools providers that act as the persona:
+   - reads through `callAs`;
+   - drafts through one `fileDraft()`, taken from `metacognition/tools.ts`
+     and shared with `agents/proposals.ts`;
+   - outside tools through one pooled MCP provider, which
+     `external-provider` also uses.
+4. Pausing an agent: add an `enabled`-only path, because
+   `context_metacognition_configure` replaces every setting.
