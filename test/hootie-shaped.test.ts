@@ -165,6 +165,52 @@ describe("What shaped this answer", () => {
     expect(shaped.sources.every((s: any) => s.nest_id === nestId)).toBe(true);
   });
 
+  describe("PO-1701 (denied): someone who reads a nest only through its visibility", () => {
+    let openNest: string;
+    let omar: U;
+    const LEAVE = "nodes/leave-policy";
+    const ask = (u: U, message: string, node_id?: string) =>
+      app.request(`/nests/${openNest}/chat`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: u.cookie }, body: JSON.stringify({ message, ...(node_id ? { node_id } : {}) }) });
+    const sourceOf = async (u: U, node_id?: string) => {
+      rounds = [{ text: "Twenty days a year. Source: [[Leave policy]]." }];
+      const res = await ask(u, "what is the leave policy?", node_id);
+      expect(res.status).toBe(200);
+      const done = (await res.text()).split("\n\n").find((e: string) => e.includes("event: done"))!;
+      const shaped = JSON.parse(done.split("\n").find((l: string) => l.startsWith("data:"))!.slice(5)).shaped;
+      return { shaped, src: shaped.sources.find((s: any) => s.title === "Leave policy") };
+    };
+
+    beforeAll(async () => {
+      await resetAuthRateLimit();
+      omar = await registerUser(app, "omar@fernhill.test", "Omar");
+      openNest = (await jsonRequest(app, "POST", "/nests", { name: "Open house" }, priya.apiKey)).data.nest.id;
+      // Approved by Priya (review is still off), then review on and a newer draft of hers.
+      expect((await jsonRequest(app, "POST", `/nests/${openNest}/nodes`, { title: "Leave policy", content: "Twenty days a year." }, priya.apiKey)).status).toBe(201);
+      expect((await jsonRequest(app, "PATCH", `/nests/${openNest}/settings`, { stewardship_enabled: true }, priya.apiKey)).status).toBe(200);
+      expect((await jsonRequest(app, "PATCH", `/nests/${openNest}/nodes/${LEAVE}`, { content: "Twenty days a year. DRAFT: cut to ten." }, priya.apiKey)).status).toBe(200);
+      expect((await jsonRequest(app, "PATCH", `/nests/${openNest}/visibility`, { visibility: "org" }, priya.apiKey)).status).toBe(200);
+    });
+
+    it("EX-1: no approver name on a source", async () => {
+      const { shaped, src } = await sourceOf(omar);
+      expect(src).toMatchObject({ status: "published", approved_by: null });
+      expect(JSON.stringify(shaped)).not.toContain("Priya");
+    });
+
+    it("EX-2: a draft they were not given is not named: the open document shows its approved version", async () => {
+      const { shaped, src } = await sourceOf(omar, LEAVE);
+      expect(src).toMatchObject({ status: "published", approved_by: null, version: 1 });
+      expect(JSON.stringify(shaped)).not.toContain("draft");
+    });
+
+    it("EX-3 / EX-4: the owner still sees who approved it, and the draft she has open", async () => {
+      expect((await sourceOf(priya)).src).toMatchObject({ status: "published", approved_by: "Priya Raman" });
+      const open = (await sourceOf(priya, LEAVE)).src;
+      expect(open).toMatchObject({ status: "draft", approved_by: null });
+      expect(open.version).toBeGreaterThan(1);
+    });
+  });
+
   it("EX-29: a channel answer carries it on the message, without the asker's own layer; nobody can post one", async () => {
     await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "general", purpose: "Everything" }, priya.apiKey);
     await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: dana.email, permission: "write" }, priya.apiKey);

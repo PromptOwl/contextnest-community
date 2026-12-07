@@ -7,10 +7,14 @@
  * asker can't read: layers are the ones resolved for them; skills are the
  * ones their turn read; sources are what the answer cited out of their own
  * reads. The only lookups are each cited document's approved version and its
- * approver, on documents they already read.
+ * approver, on documents they already read, and both follow the version
+ * history's own rule (`versionHistoryScope`, PO-1465): someone who reads the
+ * nest only through its visibility is told no reviewer's name, and nothing
+ * of a draft they were not given (PO-1701).
  */
 import { getDb } from "../db/client.js";
 import { getApprovedVersion, getCurrentVersion } from "../governance/version-service.js";
+import { versionHistoryScope } from "../governance/access-guard.js";
 import type { ShapedCard } from "./cards.js";
 import { presentToolUse } from "./present.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
@@ -89,9 +93,12 @@ export async function shapedCard(params: {
     cited.filter((n) => !isSkill(n)).map(async (n) => {
       const nest = n.nest_id ?? nestId ?? "";
       const a = await approval(nest, n.id);
+      const scope = await versionHistoryScope(nest, n.id, turn.caller.userId, turn.caller.email, { liveVersion: a.current || null });
       // What was read: the approved text, unless this is the open document
-      // with a newer draft (or there is no approved version at all).
-      const draft = a.version == null || (n.id === anchorId && a.current > a.version);
+      // with a newer draft (or there is no approved version at all) AND the
+      // asker is someone a draft is handed to: not limited to approved
+      // versions, or it is their own draft.
+      const draft = (a.version == null || (n.id === anchorId && a.current > a.version)) && (!scope.approvedOnly || scope.ownDraftVersion != null);
       return {
         nest_id: nest,
         nest_name: n.nest_name ?? nameOf(nest),
@@ -99,7 +106,7 @@ export async function shapedCard(params: {
         title: n.title,
         version: draft ? a.current || null : a.version,
         status: draft ? ("draft" as const) : ("published" as const),
-        approved_by: draft ? null : a.by,
+        approved_by: draft || !scope.identities ? null : a.by,
       };
     }),
   );
