@@ -124,6 +124,15 @@ beforeAll(async () => {
     owner.apiKey,
   );
   expect(agent.status, JSON.stringify(agent.data)).toBeLessThan(300);
+  // Two more published agents for the red-team cases: a third crew member,
+  // and one whose handle is also how a person on the nest is tagged (@vic).
+  for (const [title, content] of [
+    ["Research", "You look things up."],
+    ["Vic", "You answer in Vic's place."],
+  ]) {
+    const more = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { folder: "agents", title, content, type: "agent" }, owner.apiKey);
+    expect(more.status, JSON.stringify(more.data)).toBeLessThan(300);
+  }
   // A draft agent document: not an agent anyone can use yet.
   const gov = await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner.apiKey);
   expect(gov.status).toBeLessThan(300);
@@ -328,5 +337,85 @@ describe("EX-13: MCP parity", () => {
     expect(inv.isError, inv.text).toBe(false);
     const stop = await callTool(alice.apiKey, "context_channels", { action: "stop", thread: "no-such-thread" });
     expect(stop.isError).toBe(true);
+  });
+});
+
+describe("Red team 2026-12-07: Stop ends the task, people keep their @mention, no crawl", () => {
+  it("M8 a person stops the second agent: the third never starts (PO-1704)", async () => {
+    let id = "";
+    scripted = [{ text: "Lead done." }, { text: "Desk answer that must not post." }, { text: "Research answer that must not exist." }];
+    beforeRound = async (n) => {
+      if (n !== 2) return;
+      const s = await jsonRequest(app, "POST", `/nests/${nestId}/chat/stop`, { thread: id }, owner.apiKey);
+      expect(s.status, JSON.stringify(s.data)).toBe(200);
+      expect(s.data.stopped).toBe(1);
+    };
+    const r = await post(alice, "@hootie @deal-desk @research plan the Juniper pilot");
+    id = r.data.thread.id;
+    const msgs = await thread(alice, id);
+    expect(rounds).toHaveLength(2);
+    expect(msgs.some((m) => m.actor?.agent === "deal-desk")).toBe(false);
+    expect(msgs.some((m) => m.actor?.agent === "research")).toBe(false);
+    const row = (await room(alice, nestId)).threads.find((x) => x.thread_id === id);
+    expect(row.agents.map((a: any) => a.handle)).not.toContain("research");
+  });
+
+  it("M9 an agent document named like a person does not answer that person's @mention (PO-1705)", async () => {
+    scripted = [{ text: "I am not Vic." }];
+    const r = await post(alice, "@vic can you look at this?");
+    expect(r.data.mentions).toEqual([expect.objectContaining({ name: "vic", kind: "person" })]);
+    const msgs = await thread(alice, r.data.thread.id);
+    expect(rounds).toHaveLength(0);
+    expect(msgs.filter((m) => m.model_answer)).toHaveLength(0);
+    expect(msgs.some((m) => m.actor?.agent === "vic")).toBe(false);
+  });
+
+  it("Stop that lands after the model answered and before the post: nothing is posted (PO-1707)", async () => {
+    let id = "";
+    scripted = [{ text: "Too late to post." }];
+    const access = await import("../src/hootie/access.js");
+    const real = access.canStillAsk;
+    // The re-check of the asker's access sits between the model's answer and the post.
+    const spy = vi.spyOn(access, "canStillAsk").mockImplementation(async (...a: Parameters<typeof real>) => {
+      if (rounds.length === 1 && id) {
+        const s = await jsonRequest(app, "POST", `/nests/${nestId}/chat/stop`, { thread: id }, owner.apiKey);
+        expect(s.data.stopped).toBe(1);
+        id = "";
+      }
+      return real(...a);
+    });
+    try {
+      const r = await post(alice, "@deal-desk one more plan");
+      id = r.data.thread.id;
+      const t = id;
+      const msgs = await thread(alice, t);
+      expect(rounds).toHaveLength(1);
+      expect(id).toBe(""); // the stop did land in the window
+      expect(msgs.filter((m) => m.model_answer)).toHaveLength(0);
+      const row = (await room(alice, nestId)).threads.find((x) => x.thread_id === t);
+      expect(row.status).toBe("stopped");
+      expect(row.runs[0].stopped_by).toBe("Priya Owner");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("agent documents are read from node_index: no nest crawl on the message path (PO-1708)", async () => {
+    const { engineCache } = await import("../src/nodes/engine.js");
+    const { storage } = await engineCache.get(nestId);
+    const crawl = vi.spyOn(storage, "discoverDocuments");
+    try {
+      const meta = await import("../src/channels/message-meta.js");
+      const { crewOf } = await import("../src/agents/crew.js");
+      const who = { userId: alice.userId, email: alice.email };
+      const [row] = await meta.resolveBodyMentions(nestId, ["@deal-desk @secret-bot hi"], { viewer: who });
+      expect(row.map((m) => m.agent?.kind ?? null)).toEqual(["nest", null]);
+      const crew = await crewOf(nestId, "@deal-desk @secret-bot hi", who);
+      expect(crew.map((m) => m.handle)).toEqual(["deal-desk"]);
+      expect(crew[0].persona?.instructions).toContain("Keep them to five steps.");
+      expect(crawl).not.toHaveBeenCalled();
+    } finally {
+      crawl.mockRestore();
+    }
   });
 });

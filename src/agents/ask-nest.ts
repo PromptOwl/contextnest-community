@@ -485,7 +485,11 @@ export async function answerAndMaybePost(
       },
     });
     // Stopped by a person (Agents room): nothing more is posted for it.
-    if (run?.stopped()) return { answer: "", cited: [], proposals: [], posted: null, trail: outcome.trail };
+    // Asked here and again right before the post, so a Stop that lands
+    // while the access re-check or the card is stored still posts nothing.
+    const stopped = (): AskResult | null => (run?.stopped() ? { answer: "", cited: [], proposals: [], posted: null, trail: outcome.trail } : null);
+    const early = stopped();
+    if (early) return early;
     const cited = outcome.cited.map((n) => ({ id: n.id, title: n.title }));
     const body = outcome.failed ? couldNotAnswer(outcome.answer) : inertAnswer(outcome.answer.trim() || "(no answer)");
     let posted: AskResult["posted"] = null;
@@ -498,6 +502,8 @@ export async function answerAndMaybePost(
       // The turn's proposals, stored as one batch for the asker: the answer
       // carries its card. Not posted: nothing is stored.
       const card = await outcome.proposals.commit();
+      const late = stopped();
+      if (late) return late;
       const first = await postHootieMessage({
         nestId: caller.nestId,
         nodeId: place.nodeId,

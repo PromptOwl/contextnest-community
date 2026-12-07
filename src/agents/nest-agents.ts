@@ -19,8 +19,13 @@
  * (canOpenNode), so a restricted agent document is not named to someone who
  * can't open it. The caller-agnostic list (mention resolution) only says which
  * handles are agents.
+ *
+ * The list comes from `node_index` (the mirror every listing reads), never a
+ * crawl of the nest: it is on the path of every chat message that tags a
+ * name. Only the one agent that runs has its body read.
  */
 import { engineCache } from "../nodes/engine.js";
+import { ensureNodeIndex, readIndexedNodes } from "../nodes/node-index.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { normHandle } from "../channels/message-meta.js";
 import { isReservedHandle } from "./reserved.js";
@@ -35,48 +40,51 @@ export interface NestAgentDoc {
   node_id: string;
   title: string;
   description: string | null;
-  instructions: string;
 }
 
-function asDoc(d: { id: string; frontmatter?: Record<string, unknown> | null; body?: string }): NestAgentDoc | null {
+function asDoc(d: { id: string; frontmatter?: object | null }): NestAgentDoc | null {
   const fm = (d.frontmatter ?? {}) as Record<string, unknown>;
   const tags = Array.isArray(fm.tags) ? fm.tags.map((t) => String(t).replace(/^#/, "").toLowerCase()) : [];
   // Under nodes/agents/, or tagged `subagent` (the task tool's subagent types, hootie-apps).
   if (!(d.id.startsWith(NEST_AGENT_FOLDER) || tags.includes("subagent")) || fm.type !== "agent" || fm.status !== "published") return null;
   const handle = normHandle(d.id.split("/").pop());
   if (!HANDLE_RE.test(handle) || isReservedHandle(handle)) return null;
-  const body = String(d.body ?? "").trim();
   return {
     handle,
     node_id: d.id,
     title: typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : handle,
     description: typeof fm.description === "string" && fm.description.trim() ? fm.description.trim().slice(0, 300) : null,
-    instructions: body.length > MAX_INSTRUCTIONS ? `${body.slice(0, MAX_INSTRUCTIONS)}…` : body,
   };
 }
 
 /** Every published agent document in the nest (caller-agnostic: handles only leave through the filtered list). */
 export async function nestAgentDocs(nestId: string): Promise<NestAgentDoc[]> {
   try {
-    const { storage } = await engineCache.get(nestId);
-    const docs = (await storage.discoverDocuments()) as unknown as Array<{ id: string; frontmatter?: Record<string, unknown> | null; body?: string }>;
+    await ensureNodeIndex(nestId);
+    const docs = await readIndexedNodes(nestId, { type: "agent", status: "published" });
     return docs.map(asDoc).filter((d): d is NestAgentDoc => !!d).sort((a, b) => a.handle.localeCompare(b.handle));
   } catch {
     return [];
   }
 }
 
-/** The agent documents this person may open. */
-export async function readableNestAgents(nestId: string, userId: string, email: string): Promise<NestAgentDoc[]> {
+/** Of `docs` (default: every agent document), the ones this person may open. */
+export async function readableNestAgents(nestId: string, userId: string, email: string, docs?: NestAgentDoc[]): Promise<NestAgentDoc[]> {
   const out: NestAgentDoc[] = [];
-  for (const d of await nestAgentDocs(nestId)) if (await canOpenNode(nestId, d.node_id, userId, email).catch(() => false)) out.push(d);
+  for (const d of docs ?? (await nestAgentDocs(nestId))) if (await canOpenNode(nestId, d.node_id, userId, email).catch(() => false)) out.push(d);
   return out;
 }
 
-/** One agent document by handle, if this person may open it. */
-export async function nestAgentFor(nestId: string, handle: string, viewer: { userId: string; email: string }): Promise<NestAgentDoc | null> {
+/** One agent document by handle, with its instructions (its body), if this person may open it. */
+export async function nestAgentFor(nestId: string, handle: string, viewer: { userId: string; email: string }): Promise<(NestAgentDoc & { instructions: string }) | null> {
   const h = normHandle(handle);
   const d = (await nestAgentDocs(nestId)).find((x) => x.handle === h);
-  if (!d) return null;
-  return (await canOpenNode(nestId, d.node_id, viewer.userId, viewer.email).catch(() => false)) ? d : null;
+  if (!d || !(await canOpenNode(nestId, d.node_id, viewer.userId, viewer.email).catch(() => false))) return null;
+  try {
+    const { storage } = await engineCache.get(nestId);
+    const body = String((await storage.readDocument(d.node_id)).body ?? "").trim();
+    return { ...d, instructions: body.length > MAX_INSTRUCTIONS ? `${body.slice(0, MAX_INSTRUCTIONS)}…` : body };
+  } catch {
+    return null;
+  }
 }

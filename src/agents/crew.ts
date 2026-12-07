@@ -23,12 +23,11 @@
  * orders calls to the one channel turn.
  */
 import { randomUUID } from "node:crypto";
-import { extractMentions } from "../shared/mentions.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { inertAnswer } from "../hootie/inert.js";
-import { normHandle } from "../channels/message-meta.js";
+import { resolveBodyMentions } from "../channels/message-meta.js";
 import { recordRelay, relayHeld } from "../stream/agent-wake.js";
-import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
+import { HOOTIE_HANDLE } from "./reserved.js";
 import { nestAgentFor } from "./nest-agents.js";
 import { agentRuns, markMessage } from "./runs.js";
 import { handoffProvider, type RecordedHandoff } from "./handoff-provider.js";
@@ -46,24 +45,24 @@ export interface CrewMember {
 
 /**
  * The in-house agents this message tags, in the order tagged: Hootie (once,
- * whichever alias) and the nest agents the writer may open. An outside
- * runner under a handle is not in-house (its wake-up goes out as today).
+ * whichever alias) and the nest agents the writer may open. Who a name is
+ * comes from the one mention resolution (message-meta.ts
+ * resolveBodyMentions), so a name that is a person, or everyone, is never an
+ * agent, and a handle with an outside runner is that runner's (its wake-up
+ * goes out as today).
  */
 export async function crewOf(nestId: string, body: string, viewer: { userId: string; email: string }): Promise<CrewMember[]> {
   const out: CrewMember[] = [];
   const seen = new Set<string>();
-  const { agentWakeTarget } = await import("../stream/agent-wake.js");
-  for (const raw of extractMentions(body ?? "")) {
-    const h = normHandle(raw);
-    if (!h) continue;
-    if (HOOTIE_ALIASES.has(h)) {
-      if (seen.has(HOOTIE_HANDLE)) continue;
-      seen.add(HOOTIE_HANDLE);
+  const [named] = await resolveBodyMentions(nestId, [body ?? ""], { broadcast: true, viewer });
+  for (const { agent } of named) {
+    if (agent?.kind !== "nest" || seen.has(agent.handle)) continue;
+    seen.add(agent.handle);
+    if (agent.handle === HOOTIE_HANDLE) {
       out.push({ handle: HOOTIE_HANDLE, name: effectiveHootieBrand().name, kind: "hootie", persona: null });
-    } else if (!seen.has(h)) {
-      seen.add(h);
-      const doc = await nestAgentFor(nestId, h, viewer);
-      if (!doc || (await agentWakeTarget(nestId, h))) continue;
+    } else {
+      const doc = await nestAgentFor(nestId, agent.handle, viewer);
+      if (!doc) continue;
       out.push({ handle: doc.handle, name: doc.title, kind: "nest", persona: { handle: doc.handle, name: doc.title, nodeId: doc.node_id, instructions: doc.instructions } });
     }
     if (out.length >= MAX_CREW) break;
@@ -125,11 +124,9 @@ export async function runCrew(p: { caller: AskCaller; place: Place; question: st
     }
     run.finish("done");
     if (via?.message) await setHandoffStatus(caller.nestId, place.nodeId, threadId, via.message, run.stopped() ? "open" : "done");
-    // A person stopped the lead: the rest of the crew doesn't start.
-    if (run.stopped()) {
-      if (isLead) return;
-      continue;
-    }
+    // A person pressed Stop: the task ends here, whichever agent was
+    // working. The rest of the crew doesn't start.
+    if (run.stopped()) return;
     for (const h of handoffs) {
       const to = byHandle.get(h.to);
       if (!to || done.has(to.handle)) continue;
