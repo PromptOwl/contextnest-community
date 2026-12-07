@@ -79,7 +79,7 @@ const CONFIG_FIELDS_HELP =
   "Fields (the same body as PUT /nests/:id/metacognition/:node): persona {name, avatar: an emoji or up to 4 letters, never a URL}; " +
   "scope {read: folders it may read, [] = the whole nest; propose: folders it may suggest edits in, inside read — " +
   '[] = no edits, comments only; ["*"] = anywhere it reads}; caps {max_steps, max_tokens, max_seconds, max_proposals, max_comments} ' +
-  "(clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*, read_tools?: [...] (the allowed tools that only read: Home's Hootie runs these without asking, every other one waits on a Confirm), hootie_use?: admin|write|read (who besides owners/admins may use it from Home's Hootie)}]; " +
+  "(clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*, read_tools?: [...] (the allowed tools that only read: Home's Hootie runs these without asking, every other one waits on a Confirm), hootie_use?: admin|write|read (who besides owners/admins may use it from Home's Hootie: its read_tools only)}]; " +
   "model (default: the nest's); notify {recipients: owner | reviewers | a member's email, channels: email | connectors, max_per_run} " +
   "(default: nobody); enabled (default true). Unknown fields are ignored.";
 

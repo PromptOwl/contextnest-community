@@ -355,14 +355,14 @@ export function AdvancedSection({ form, update, prefilled }: SectionProps) {
                 <select
                   className="h-9 rounded-md border border-input bg-background px-2 text-sm"
                   value={r.hootie_use ?? "admin"}
-                  title="Who may use this server from Hootie on Home, on this nest's token"
+                  title="Who may use this server from Hootie on Home, on this nest's token. Below admin: only the tools you list as reads, never one that changes something."
                   aria-label="Who may use it from Hootie"
                   onChange={(e) => row("mcp", i, { hootie_use: e.target.value === "admin" ? undefined : (e.target.value as "write" | "read") })}
                   data-testid="metacognition-mcp-hootie-use"
                 >
-                  <option value="admin">Hootie: admins</option>
-                  <option value="write">Hootie: editors</option>
-                  <option value="read">Hootie: everyone</option>
+                  <option value="admin">Hootie: owner and admins only</option>
+                  <option value="write">Hootie: editors get its read tools</option>
+                  <option value="read">Hootie: readers and editors get its read tools</option>
                 </select>
                 <Button type="button" variant="ghost" size="icon" className="h-9 w-9" title="Remove" onClick={() => remove("mcp", i)}>
                   <Trash2 className="h-3.5 w-3.5" />
