@@ -67,6 +67,9 @@ export interface AgentParams {
    */
   route?: ModelRoute;
   system: string;
+  /** Where the system prompt's stable prefix ends (prompt.ts parts): the
+   *  model call caches up to here as well as the whole. */
+  cacheBreak?: number;
   turns: ModelTurn[];
   tools: HootieTool[];
   /** The turn's allowlist and budget (its call cap included). */
@@ -95,7 +98,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     await gate();
     if (signal.aborted) return;
     const spent = calls >= maxCalls || turn.answerOnly;
-    const ask = { system: params.system, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
+    const ask = { system: params.system, cacheBreak: params.cacheBreak, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
     const round = params.route
       ? params.route.stream((c, model) => streamRound({ ...ask, apiKey: c.apiKey, model, baseUrl: c.baseUrl }), signal)
       : streamRound({ ...ask, apiKey: params.apiKey, model: params.model, baseUrl: params.baseUrl });

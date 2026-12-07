@@ -10,6 +10,7 @@
 import { config } from "../config.js";
 import { resolveNestAccess, resolveNestPermission, type NestPermission } from "../shared/access.js";
 import { canStillAsk } from "./access.js";
+import { systemNestId } from "./system-nest.js";
 import type { IndexedNest } from "../mcp/server-routes.js";
 import { getNest } from "../nests/service.js";
 import { nestChatEnabled } from "../chat/settings.js";
@@ -108,7 +109,8 @@ export async function resolvePrincipal(
   }
   // Loaded on use: the MCP routes reach back into the conversation path.
   const { buildNestIndex } = await import("../mcp/server-routes.js");
-  const index = await buildNestIndex(userId, null);
-  const nests = index.map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
+  const [index, system] = await Promise.all([buildNestIndex(userId, null), systemNestId().catch(() => null)]);
+  // Hootie's own system nest frames answers; it is never a source (PO-1656).
+  const nests = index.filter((n) => n.id !== system).map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
   return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive);
 }
