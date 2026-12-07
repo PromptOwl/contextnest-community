@@ -518,6 +518,33 @@ export function bodyOnly(nodeId: string, raw: string): string {
 }
 
 /**
+ * The reviewable properties of a document (PO-1678): what the review pane
+ * compares beside the body. Read through toNodeResponse so tags and titles are
+ * normalized exactly as every other read shows them.
+ */
+export type VersionProperties = Pick<NodeResponse, "title" | "type" | "tags" | "description" | "fields">;
+
+export function propertiesOfNode(node: ContextNode): VersionProperties {
+  const r = toNodeResponse(node);
+  return {
+    title: r.title,
+    type: r.type,
+    tags: r.tags,
+    ...(r.description != null ? { description: r.description } : {}),
+    ...(r.fields ? { fields: r.fields } : {}),
+  };
+}
+
+/** propertiesOfNode for raw version bytes; unparseable → null. */
+export function propertiesOfRaw(nodeId: string, raw: string): VersionProperties | null {
+  try {
+    return propertiesOfNode(parseDocument(`${nodeId}.md`, raw, nodeId));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Custom field values stored in a reconstructed version's frontmatter. A read
  * that serves an approved version takes its fields from HERE: the live file
  * may hold an unapproved draft's values. Unparseable → no values (fail closed).

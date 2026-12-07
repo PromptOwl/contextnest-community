@@ -40,6 +40,7 @@ import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabFromParam } from "./lib/nest-tabs";
+import { reviewIdFromSearch } from "./lib/review-pane";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -683,6 +684,9 @@ export default function App() {
           // dropped rather than passed through, so a stale link can't leave
           // Radix with a value that matches no trigger (blank content area).
           tab: nestTabFromParam(params.get("tab")),
+          // ?tab=review&review=<node> (the link in a review email or Slack
+          // post) → My Work with that change open, not the first one (PO-1678).
+          initialReview: reviewIdFromSearch(window.location.search) ?? undefined,
         });
       } catch {
         if (!cancelled) setDeepLinkProbe({ status: "unreachable", nestId });

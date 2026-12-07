@@ -2981,7 +2981,18 @@ export async function getNodeVersionContent(
   nodeId: string,
   version: number,
 ) {
-  return request<{ version: number; content: string | null }>(
+  return request<{
+    version: number;
+    content: string | null;
+    /** That version's title, type, tags, description and fields (PO-1678). */
+    properties?: {
+      title?: string;
+      type?: string;
+      tags?: string[];
+      description?: string;
+      fields?: Record<string, unknown>;
+    } | null;
+  }>(
     `/nests/${nestId}/nodes/${nodeId}/versions/${version}`,
   );
 }

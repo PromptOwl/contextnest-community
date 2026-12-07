@@ -5,12 +5,17 @@
  * Dependency-free. Patch parsing (hunk headers, line numbering) lives in
  * diff-rows.ts so it stays unit-testable without a DOM.
  */
+import { useState } from "react";
 import { cn } from "@/lib/utils";
-import { toRows, type Row } from "./diff-rows";
+import { foldRows, toRows, type Row } from "./diff-rows";
 
 interface DiffViewerProps {
   patch: string;
   className?: string;
+  /** Fold unchanged runs, keeping this many lines of context around each
+   *  change (PO-1678). Off by default: the history panel and the editor's
+   *  unsaved-changes preview show every line. */
+  fold?: number;
 }
 
 const ROW_BG: Record<Row["kind"], string> = {
@@ -30,8 +35,23 @@ const SIGN: Record<Row["kind"], string> = {
 const GUTTER_CELL =
   "select-none w-10 shrink-0 px-1 text-right tabular-nums text-[10px] text-muted-foreground/70 border-r border-border/60";
 
-export function DiffViewer({ patch, className }: DiffViewerProps) {
-  const rows = toRows(patch);
+export function DiffViewer({ patch, className, fold }: DiffViewerProps) {
+  const parsed = toRows(patch);
+  // Folds the reader opened, by their position in the folded list.
+  const [opened, setOpened] = useState<Set<number>>(() => new Set());
+  const rows: Row[] = [];
+  const folds = new Map<number, { index: number; count: number }>();
+  if (fold == null) rows.push(...parsed);
+  else {
+    foldRows(parsed, fold).forEach((r, index) => {
+      if (r.kind !== "fold") rows.push(r);
+      else if (opened.has(index)) rows.push(...r.rows);
+      else {
+        folds.set(rows.length, { index, count: r.rows.length });
+        rows.push({ kind: "ctx", oldNo: null, newNo: null, text: "" });
+      }
+    });
+  }
 
   return (
     <div
@@ -45,6 +65,21 @@ export function DiffViewer({ patch, className }: DiffViewerProps) {
       data-testid="diff-viewer"
     >
       {rows.map((r, i) => {
+        const folded = folds.get(i);
+        if (folded) {
+          return (
+            <button
+              key={`fold-${folded.index}`}
+              type="button"
+              onClick={() => setOpened((s) => new Set(s).add(folded.index))}
+              className="block w-full border-y border-border/60 bg-muted/50 px-3 py-1 text-left font-sans text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              data-testid="diff-fold"
+              title="Show these lines"
+            >
+              {folded.count} unchanged {folded.count === 1 ? "line" : "lines"}
+            </button>
+          );
+        }
         // Hunk headers span the full width without line-number gutters.
         if (r.kind === "hunk") {
           return (

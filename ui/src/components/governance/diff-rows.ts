@@ -67,3 +67,38 @@ export function toRows(patch: string): Row[] {
   }
   return rows;
 }
+
+/** A run of unchanged lines folded away (PO-1678); `rows` are what it hides. */
+export type FoldRow = { kind: "fold"; rows: Row[] };
+
+/**
+ * Keep `context` unchanged lines around each change and fold the rest, the way
+ * a GitHub "Files changed" view does. A run only folds when it would hide more
+ * than `context` lines, so a fold never hides less than it costs to show.
+ * Hunk headers are dropped when folding: the fold rows say where lines went.
+ */
+export function foldRows(rows: Row[], context = 3): Array<Row | FoldRow> {
+  const body = rows.filter((r) => r.kind !== "hunk");
+  const out: Array<Row | FoldRow> = [];
+  let i = 0;
+  while (i < body.length) {
+    if (body[i].kind !== "ctx") {
+      out.push(body[i++]);
+      continue;
+    }
+    let j = i;
+    while (j < body.length && body[j].kind === "ctx") j++;
+    const run = body.slice(i, j);
+    const keepHead = i === 0 ? 0 : context;
+    const keepTail = j === body.length ? 0 : context;
+    if (run.length - keepHead - keepTail > context) {
+      out.push(...run.slice(0, keepHead));
+      out.push({ kind: "fold", rows: run.slice(keepHead, run.length - keepTail) });
+      out.push(...run.slice(run.length - keepTail));
+    } else {
+      out.push(...run);
+    }
+    i = j;
+  }
+  return out;
+}

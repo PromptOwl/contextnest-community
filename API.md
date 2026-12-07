@@ -2130,8 +2130,14 @@ One version's full body, reconstructed on demand from the nearest keyframe plus 
 
 Same node-level read check as the list above: `403` when the caller can't read the node. A visibility-only reader can open only a version the list above shows them; any other version number answers `404` `{ "error": "Version not found" }`, as for one that does not exist. `GET .../hosted?v=N` pins a snapshot under the same rule.
 
+`properties` is that version's title, type, tags, description and custom fields, read from its frontmatter (the review pane lists what changed in them beside the body diff). It is left out when `content` is `null`.
+
 ```json
-{ "version": 2, "content": "# Heading\n\nbody as of v2\n" }
+{
+  "version": 2,
+  "content": "# Heading\n\nbody as of v2\n",
+  "properties": { "title": "Heading", "type": "document", "tags": ["#gtm"], "fields": { "owner": "dana" } }
+}
 ```
 
 ---

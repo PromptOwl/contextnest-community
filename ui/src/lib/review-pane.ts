@@ -101,3 +101,65 @@ export function readOnlyReason(
   }
   return "This change is outside your steward scope, so you can read it but not approve it.";
 }
+
+/**
+ * The version a pending change is reviewed against (PO-1678): the approved
+ * version, else the newest published version below the one under review (a
+ * document auto-published under prime-only review has no approval row but is
+ * live all the same). Null for a first version — there is nothing to compare.
+ */
+export function reviewBaseline(v: {
+  approvedVersion: number | null | undefined;
+  pendingVersion: number | null | undefined;
+  versions: ReadonlyArray<{ version: number; status?: string | null }>;
+}): number | null {
+  if (v.approvedVersion != null) return v.approvedVersion !== v.pendingVersion ? v.approvedVersion : null;
+  const below = v.versions
+    .filter((x) => x.status === "published" && (v.pendingVersion == null || x.version < v.pendingVersion))
+    .map((x) => x.version);
+  return below.length ? Math.max(...below) : null;
+}
+
+/** The reviewable properties of one version (GET …/versions/:v `properties`). */
+export type ReviewProperties = {
+  title?: string | null;
+  type?: string | null;
+  tags?: string[] | null;
+  description?: string | null;
+  fields?: Record<string, unknown> | null;
+};
+
+export type PropertyChange =
+  | { key: string; label: string; before: string; after: string }
+  | { key: "tags"; label: "Tags"; added: string[]; removed: string[] };
+
+const show = (v: unknown): string =>
+  v == null || v === "" ? "" : typeof v === "string" ? v : JSON.stringify(v);
+
+/** What changed in the properties, in reading order: title, type, tags,
+ *  description, then each custom field by key. Tag order is not a change. */
+export function propertyChanges(before: ReviewProperties, after: ReviewProperties): PropertyChange[] {
+  const out: PropertyChange[] = [];
+  const scalar = (key: string, label: string, a: unknown, b: unknown) => {
+    if (show(a) !== show(b)) out.push({ key, label, before: show(a), after: show(b) });
+  };
+  scalar("title", "Title", before.title, after.title);
+  scalar("type", "Type", before.type, after.type);
+  const was = new Set(before.tags ?? []);
+  const now = new Set(after.tags ?? []);
+  const added = [...now].filter((t) => !was.has(t));
+  const removed = [...was].filter((t) => !now.has(t));
+  if (added.length || removed.length) out.push({ key: "tags", label: "Tags", added, removed });
+  scalar("description", "Description", before.description, after.description);
+  const keys = [...new Set([...Object.keys(before.fields ?? {}), ...Object.keys(after.fields ?? {})])].sort();
+  for (const k of keys) scalar(`field:${k}`, k, before.fields?.[k], after.fields?.[k]);
+  return out;
+}
+
+/** The "What changed" line with the property changes folded in: a tags-only
+ *  change must not read "No differences from the published version". */
+export function withPropertySummary(body: { text: string; unchanged: boolean }, props: PropertyChange[]): string {
+  if (!props.length) return body.text;
+  const labels = props.map((p) => p.label).join(", ");
+  return body.unchanged ? `Properties only: ${labels}. The text is unchanged.` : `${body.text} Properties: ${labels}.`;
+}

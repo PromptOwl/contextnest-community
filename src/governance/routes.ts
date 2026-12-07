@@ -44,6 +44,8 @@ import { adminFolderRefusal } from "../surfaces/admin-folders.js";
 import {
   updateNode,
   bodyOnly,
+  propertiesOfNode,
+  propertiesOfRaw,
   deleteNode,
   deleteFolder,
   isIdUnderFolder,
@@ -913,7 +915,9 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions/:version{[0-9]+}", async (c) => 
   try {
     const raw = await versionManager.reconstructVersion(nodeId, version);
     recordVersionRead();
-    return c.json({ version, content: bodyOnly(nodeId, raw) });
+    // The version's properties ride along (PO-1678): the review pane lists
+    // what changed in title, tags and fields beside the body diff.
+    return c.json({ version, content: bodyOnly(nodeId, raw), properties: propertiesOfRaw(nodeId, raw) });
   } catch (err) {
     // The unreviewed draft on top is never in the chain (see the draft branch
     // of updateNode) — its bytes are the live file, so serve those. This is the
@@ -922,7 +926,7 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions/:version{[0-9]+}", async (c) => 
       const node = await storage.readDocument(nodeId);
       if ((node.frontmatter.version ?? 1) === version) {
         recordVersionRead();
-        return c.json({ version, content: node.body ?? "" });
+        return c.json({ version, content: node.body ?? "", properties: propertiesOfNode(node) });
       }
     } catch {
       /* fall through to the no-content answer below */
