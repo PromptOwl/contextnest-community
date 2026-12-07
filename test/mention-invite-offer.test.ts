@@ -305,13 +305,22 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     const page = await post(priya, `/nests/${box}/nodes`, { title: "Leads", content: "leads" });
     const { getDb } = await import("../src/db/client.js");
     const db = getDb();
+    // container_nests is development's table since #672 (migration 107_container_nests).
+    // A container nest follows a PRIVATE channel's members, so make one: the
+    // channel carries the private tag and Priya and Vic hold its member grants.
+    const LEADS = "nodes/channels/leads-private";
+    const now = new Date().toISOString();
+    await db.run("INSERT INTO node_tag_index (nest_id, node_id, tag_name) VALUES (?, ?, 'private')", [nestId, LEADS]);
+    for (const u of [priya, vic]) {
+      await db.run(
+        "INSERT INTO grants (id, nest_id, target_type, target, user_id, role, granted_by, created_at, updated_at) VALUES (?, ?, 'document', ?, ?, 'read', ?, ?, ?)",
+        [`g-${u.userId}`, nestId, LEADS, u.userId, priya.userId, now, now],
+      );
+    }
     await db.run(
-      `CREATE TABLE IF NOT EXISTS container_nests (
-         nest_id TEXT PRIMARY KEY, parent_nest_id TEXT NOT NULL, container_id TEXT NOT NULL,
-         kind TEXT NOT NULL DEFAULT 'channel', created_by TEXT, created_at TEXT, synced_at TEXT,
-         sync_pending INTEGER NOT NULL DEFAULT 0, sync_error TEXT)`,
+      "INSERT INTO container_nests (nest_id, parent_nest_id, container_id, kind, created_by, created_at) VALUES (?, ?, ?, 'channel', ?, ?)",
+      [box, nestId, LEADS, priya.userId, now],
     );
-    await db.run("INSERT INTO container_nests (nest_id, parent_nest_id, container_id) VALUES (?, ?, ?)", [box, nestId, BUILDS]);
     const r = await commentOnDoc(priya, `@${sal.email}`, box, page.data.node.id);
     expect(r.invite_action ?? null).toBeNull();
     expect(r.not_in_nest ?? []).toEqual([]);
