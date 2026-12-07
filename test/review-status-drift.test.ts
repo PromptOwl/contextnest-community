@@ -197,3 +197,73 @@ describe("scripts/review-consistency-check.mjs (local diagnostic, read-only)", (
     expect(after.equals(before)).toBe(true);
   });
 });
+
+// Red team 2026-12-07, two follow-ups on the same alignment.
+describe("the file's status follows the review when it closes (PO-1723)", () => {
+  /** A document whose rejected file was put in review by submit. */
+  async function inReviewAfterDrift() {
+    const s = await setup();
+    await markFileRejected(s.nestId, s.nodeId);
+    const sub = await jsonRequest(s.app, "POST", `/nests/${s.nestId}/nodes/${s.nodeId}/submit-review`, {}, s.author.apiKey);
+    expect(sub.status, JSON.stringify(sub.data)).toBe(201);
+    expect(await fileStatus(s.nestId, s.nodeId)).toBe("pending_review");
+    return s;
+  }
+
+  it("EX-1 a send-back takes the file out of review", async () => {
+    const { app, owner, nestId, nodeId } = await inReviewAfterDrift();
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(await fileStatus(nestId, nodeId)).toBe("draft");
+  });
+
+  it("EX-2 a withdraw takes the file out of review", async () => {
+    const { app, author, nestId, nodeId } = await inReviewAfterDrift();
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/cancel-review`, {}, author.apiKey);
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(await fileStatus(nestId, nodeId)).toBe("draft");
+  });
+
+  it("EX-4 a sent-back document can be submitted and approved again", async () => {
+    const { app, owner, author, nestId, nodeId } = await inReviewAfterDrift();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
+    const again = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    expect(again.status, JSON.stringify(again.data)).toBe(201);
+    const ok = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/approve`, {}, owner.apiKey);
+    expect(ok.status, JSON.stringify(ok.data)).toBe(200);
+    expect(await fileStatus(nestId, nodeId)).toBe("published");
+  });
+});
+
+describe("an author's own \"rejected\" withdraws the open review (PO-1724)", () => {
+  it("EX-1, EX-2 the review is withdrawn, and Approve publishes nothing", async () => {
+    const { app, owner, author, nestId, nodeId } = await setup();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    const upd = await jsonRequest(
+      app,
+      "PATCH",
+      `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`,
+      { status: "rejected", changeNote: "This was wrong, pulling it" },
+      author.apiKey,
+    );
+    expect(upd.status, JSON.stringify(upd.data)).toBeLessThan(300);
+    expect(await fileStatus(nestId, nodeId)).toBe("rejected");
+    const { getDb } = await import("../src/db/client.js");
+    const reviews = (await getDb().all("SELECT status FROM review_requests WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as Array<{ status: string }>;
+    expect(reviews.map((r) => r.status)).toEqual(["cancelled"]);
+
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/approve`, {}, owner.apiKey);
+    expect(res.status).toBe(403);
+    expect(res.data.code).toBe("NOT_IN_REVIEW");
+    expect(await fileStatus(nestId, nodeId)).toBe("rejected");
+  });
+
+  it("EX-4 the author can submit it again", async () => {
+    const { app, author, nestId, nodeId } = await setup();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, { status: "rejected" }, author.apiKey);
+    const again = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    expect(again.status, JSON.stringify(again.data)).toBe(201);
+    expect(await fileStatus(nestId, nodeId)).toBe("pending_review");
+  });
+});

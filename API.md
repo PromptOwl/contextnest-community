@@ -1636,6 +1636,7 @@ Sets node status → `pending_review`. UI locks editing. Submitting is an edit-l
 - Nest middleware allows `read`-perm collaborators through this path; per-row stewardship enforces real authorization.
 - `override: true` only honored for the super-admin license owner.
 - A document the caller can't read answers exactly like one with no review waiting (`403`, `code: "NOT_IN_REVIEW"`), on `approve`, `reject`, `approve-with-edits` (`409`) and `cancel-review` (`{ "review": null }`); MCP `context_approve` / `context_reject` answer `Node not found`.
+- The file's `status` follows the review: a send-back or a withdraw takes a file that says `pending_review` back to `draft`, and an author who saves the document with `status: rejected` withdraws its open review.
 
 Response: `{ "review": { "id": "...", "status": "approved", ... } }`.
 

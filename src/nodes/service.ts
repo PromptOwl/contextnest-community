@@ -67,7 +67,7 @@ import {
   documentPrimeFlag,
   documentAlwaysIncludeFlag,
 } from "../governance/prime-service.js";
-import { getPendingReview, repointPendingReview } from "../governance/review-service.js";
+import { getPendingReview, repointPendingReview, withdrawReviewForRejectedFile } from "../governance/review-service.js";
 import { notifyMentions as sendMentions } from "../governance/mention-notify.js";
 import {
   resolveUserRoles,
@@ -3465,6 +3465,7 @@ export async function updateNode(
         );
       }
 
+      const markedRejected = patch.status !== undefined && normalizeStatus(patch.status) === "rejected";
       let responseVersion: number;
       // Author editing their own pending review always drafts a new version
       // (never auto-publishes past the reviewer), then repoints the review.
@@ -3525,7 +3526,7 @@ export async function updateNode(
         });
         // Author revised their own pending submission: move the open review
         // onto this fresh version so the steward approves the edited content.
-        if (isAuthorEditingOwnReview) {
+        if (isAuthorEditingOwnReview && !markedRejected) {
           await repointPendingReview({ nestId, nodeId, newVersion });
         }
         // The working file keeps the last published frontmatter status; the
@@ -3589,6 +3590,11 @@ export async function updateNode(
         );
         responseVersion = publishedVersion;
       }
+
+      // The author marked it rejected: an open review is withdrawn with it,
+      // so Approve can't publish what they pulled (PO-1724). Under this
+      // node's lock, like the write above.
+      if (markedRejected) await withdrawReviewForRejectedFile({ nestId, nodeId, by: userEmail });
 
       const retagged = patch.tags ? tagChangeDetail(priorTags, currentTags) : null;
       if (retagged) {
