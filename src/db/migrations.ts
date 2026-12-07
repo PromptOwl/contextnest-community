@@ -2906,19 +2906,6 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("106_surface_max_auto_judges");
   }
 
-  // 107: Home's per-person state for Hootie's briefing (PO-1654), on the
-  //   person's existing Home row (user_onboarding): the last two Home visits
-  //   (the "since your last visit" window), whether Hootie speaks first
-  //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
-  //   one cached summary paragraph with the key of the facts it was written
-  //   from (served only while the facts hash to the same key).
-  if (!hasMigration("107_hootie_home")) {
-    for (const col of ["home_seen_at", "home_prev_seen_at", "hootie_proactive", "brief_key", "brief_text"]) {
-      db.exec(`ALTER TABLE user_onboarding ADD COLUMN ${col} TEXT`);
-    }
-    recordMigration("107_hootie_home");
-  }
-
   // 111: Hootie's confirm cards (F8): a proposal is data, so a batch survives
   //   a restart and confirms on any instance until it expires.
   //   Was "108_hootie_batches" on preview builds; renumbered to sit after the
@@ -2935,6 +2922,23 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
     `);
     recordMigration("111_hootie_batches");
+  }
+
+  // 112: Home's per-person state for Hootie's briefing (PO-1654), on the
+  //   person's existing Home row (user_onboarding): the last two Home visits
+  //   (the "since your last visit" window), whether Hootie speaks first
+  //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
+  //   one cached summary paragraph with the key of the facts it was written
+  //   from (served only while the facts hash to the same key).
+  //   Was "107_hootie_home" on preview builds; renumbered to sit after the
+  //   107-111 ids other open PRs take. A column a preview database already
+  //   has (it ran the old id) is skipped, so it migrates again cleanly.
+  if (!hasMigration("112_hootie_home")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    for (const col of ["home_seen_at", "home_prev_seen_at", "hootie_proactive", "brief_key", "brief_text"]) {
+      if (!have.has(col)) db.exec(`ALTER TABLE user_onboarding ADD COLUMN ${col} TEXT`);
+    }
+    recordMigration("112_hootie_home");
   }
 }
 
