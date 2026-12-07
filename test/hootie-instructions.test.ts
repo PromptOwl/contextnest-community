@@ -115,6 +115,20 @@ describe("Hootie's governed instructions", () => {
     return { system: systems[0] ?? "", cacheBreak: breaks[0], events };
   }
 
+  it("S-1/S-2 (PO-1673): an admin opening Settings → Hootie gets the system nest before anything is saved; a non-admin's read creates nothing", async () => {
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const theirs = await req(dana, "GET", "/hootie/instructions");
+    expect(theirs.status).toBe(200);
+    expect(theirs.data.organization.system_nest).toBeUndefined();
+    expect(await systemNestId()).toBeNull();
+    const first = await req(priya, "GET", "/hootie/instructions");
+    expect(first.status).toBe(200);
+    expect(first.data.organization.system_nest).toEqual(expect.any(String));
+    expect(await systemNestId()).toBe(first.data.organization.system_nest);
+    // Once: a second read is the same nest.
+    expect((await req(priya, "GET", "/hootie/instructions")).data.organization.system_nest).toBe(first.data.organization.system_nest);
+  });
+
   it("EX-1: an admin's save is a draft waiting for review; live answers are unchanged", async () => {
     const r = await req(priya, "PUT", "/hootie/instructions/organization", {
       text: "## Required\n\nORG-REQUIRED: Never give legal advice.\n\n## Defaults\n\nORG-DEFAULT: Always answer in two sentences, then list sources.",
@@ -147,6 +161,24 @@ describe("Hootie's governed instructions", () => {
     expect(inNest.system).toContain("ORG-DEFAULT");
     const hist = await req(priya, "GET", "/hootie/instructions/history?layer=organization");
     expect(hist.data.versions[0].state).toBe("live");
+  });
+
+  it("D-1/D-2 (PO-1675): with self-approve on in the Hootie nest, Save is still a draft and only Publish makes it live", async () => {
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const sys = await systemNestId();
+    expect((await jsonRequest(app, "PATCH", `/nests/${sys}/settings`, { allow_self_approve: true }, priya.apiKey)).status).toBe(200);
+    try {
+      const before = (await req(priya, "GET", "/hootie/instructions")).data.organization.live;
+      const saved = await req(priya, "PUT", "/hootie/instructions/organization", { text: `${before.text}\n\nD1-MARK: drafts stay drafts.` });
+      expect(saved.status).toBe(200);
+      expect(saved.data.organization.live.version).toBe(before.version);
+      expect(saved.data.organization.draft?.text).toContain("D1-MARK");
+      const pub = await req(priya, "POST", "/hootie/instructions/organization/publish");
+      expect(pub.data.organization.live.text).toContain("D1-MARK");
+      expect(pub.data.organization.draft).toBeNull();
+    } finally {
+      await jsonRequest(app, "PATCH", `/nests/${sys}/settings`, { allow_self_approve: false }, priya.apiKey);
+    }
   });
 
   it("EX-3: a person's instructions are live at once, for them only", async () => {
