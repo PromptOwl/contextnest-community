@@ -375,7 +375,7 @@ Response (201 one-shot, 200 finalize):
 ```json
 { "nest": { ... }, "permission": "owner" | "admin" | "write" | "read", "org_contributor": false }
 ```
-404 if caller has no permission. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
+404 if caller has no permission. `setup` is who gets the nest's Setup page and which sections, by `GET /nests/:nestId/setup`'s own rule: `{ "role": "owner" | "editor", "sections": [...] }`, or `null` for someone that route refuses (a read-only member, whatever steward role they hold; a share-grant-only reader). The app shows its Setup entry by this field alone. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
 
 ### PATCH `/nests/:nestId` (owner/admin)
 Rename a nest and/or change its description.

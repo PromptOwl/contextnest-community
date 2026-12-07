@@ -1229,6 +1229,9 @@ export async function getNestSettings(nestId: string) {
   return request<NestSettings>(`/nests/${nestId}/settings`);
 }
 
+/** Who gets Setup and which sections: `setup` on the nest read (GET /nests/:id), null for no Setup. */
+export type NestSetupAccess = Pick<NestSetupView, "role" | "sections">;
+
 /** What the nest's Setup page shows (PO-1635), GET /nests/:id/setup; MCP twin context_nest_setup. */
 export interface NestSetupView {
   nest_id: string;

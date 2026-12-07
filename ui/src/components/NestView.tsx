@@ -59,7 +59,6 @@ import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
 import {
   DEFAULT_NEST_TAB,
   nestLandingView,
-  nestSetupAllowed,
   nestTabOpening,
   nestViewMenuItems,
   setupLanding,
@@ -314,6 +313,8 @@ export function NestView({
   >(null);
   // A grant-only nest offers no governance reads (external edits, queue…).
   const [grantOnly, setGrantOnly] = useState(false);
+  // Who gets Setup and which sections: the server's answer on the nest read.
+  const [setupAccess, setSetupAccess] = useState<api.NestSetupAccess | null>(null);
   // The view the nest opens on (GET /nests/:id `nest.opens_on`) and whether
   // this caller has the nest's Chat (`chat`: a member, chat on) — PO-1627.
   const [opensOn, setOpensOn] = useState<string | null>(null);
@@ -702,6 +703,7 @@ export function NestView({
     });
     const grantOnly = !!(nestMeta as any)?.grant_only;
     setGrantOnly(grantOnly);
+    setSetupAccess(((nestMeta as any)?.setup as api.NestSetupAccess | null | undefined) ?? null);
     // Each request is independently swallowed — if listNodes throws, we must
     // still apply stewardshipEnabled from the settings response. Previously a
     // single Promise.all + outer try/catch meant a node-list error silently
@@ -996,11 +998,13 @@ export function NestView({
   // Setup (PO-1627) is for people who can change the nest: a read-only member
   // gets the three views and no Setup (EX-6), and so does a share-grant-only
   // reader. Inside it each section keeps its old tab's gate.
-  const canSeeSetup = nestSetupAllowed({ isReadOnly, grantOnly });
+  // The server says who (the nest read's `setup`, by GET /setup's own rule);
+  // the app has no rule of its own, so the entry never leads to a refusal.
+  const canSeeSetup = !!setupAccess;
   // One Setup page (PO-1635): an owner or admin gets all five sections; an
   // editor Sources, Agents and a read-only Who can read it.
-  const setupCanAdminister = canManageGovernance && !isReadOnly;
-  const setupLand = setupLanding(setupSection, { canAdminister: setupCanAdminister });
+  const setupCanAdminister = setupAccess?.role === "owner";
+  const setupLand = setupLanding(setupSection, { sections: setupAccess?.sections ?? [] });
   const setupRead = useQuery({ ...reads.setup(nestId), enabled: canSeeSetup && activeTab === "setup" && !initialLoad });
   // Setup › Sources › Add a source / Distill again: the existing distill
   // (POST /onboarding/distill). On a server with no model key it hands back a
@@ -2053,7 +2057,8 @@ export function NestView({
             <NestSetupPage
               nestName={editableName || nestName}
               setup={setupRead.data}
-              canAdminister={setupCanAdminister}
+              error={setupRead.isError ? (setupRead.error as Error | null)?.message || "Setup could not be loaded." : null}
+              onRetry={[403, 404].includes((setupRead.error as api.ApiError | null)?.status ?? 0) ? undefined : () => void setupRead.refetch()}
               openPart={setupLand.part as SetupPart | undefined}
               onDone={() => setActiveTab(viewBeforeSetup.current)}
               onDistill={startSetupDistill}

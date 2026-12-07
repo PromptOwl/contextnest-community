@@ -89,10 +89,19 @@ export interface NestSetupView {
 
 type Permission = "none" | "read" | "write" | "admin" | "owner";
 
-async function callerPermission(nestId: string, userId: string): Promise<Permission> {
+/**
+ * Who gets Setup, and which sections, for a nest-wide permission
+ * (resolveNestAccess's). THE rule: this route and its MCP twin refuse by it,
+ * and the nest read (`GET /nests/:id`, `setup`) hands the same answer to the
+ * app, which shows the Setup entry by it and keeps no rule of its own. Null:
+ * no Setup (a read-only member, whatever steward role they hold).
+ */
+export function setupAccessOf(permission: string): { role: NestSetupView["role"]; sections: SetupSectionId[] } | null {
   // Open mode has one anonymous admin, as on every other nest route.
-  if (config.AUTH_MODE === "open") return "owner";
-  return (await resolveNestAccess(nestId, userId)).permission as Permission;
+  const p = config.AUTH_MODE === "open" ? "owner" : permission;
+  if (p === "owner" || p === "admin") return { role: "owner", sections: [...SETUP_SECTIONS] };
+  if (p === "write") return { role: "editor", sections: [...EDITOR_SETUP_SECTIONS] };
+  return null;
 }
 
 async function templatePart(nestId: string, userId: string): Promise<NonNullable<NestSetupView["template"]>> {
@@ -167,10 +176,11 @@ async function agentsPart(nestId: string, canManage: boolean): Promise<NestSetup
 
 /** What the nest's Setup page shows, for this caller. Throws 404 / 403 as above. */
 export async function nestSetup(nestId: string, userId: string): Promise<NestSetupView> {
-  const permission = await callerPermission(nestId, userId);
-  if (permission === "none") throw new NotFoundError(SETUP_NOT_FOUND);
-  if (permission === "read") throw new ForbiddenError(SETUP_READ_ONLY);
-  const owner = permission === "owner" || permission === "admin";
+  const permission = (await resolveNestAccess(nestId, userId)).permission as Permission;
+  const access = setupAccessOf(permission);
+  if (!access && permission === "none") throw new NotFoundError(SETUP_NOT_FOUND);
+  if (!access) throw new ForbiddenError(SETUP_READ_ONLY);
+  const owner = access.role === "owner";
   const nest = (await getDb().get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as { visibility: string } | undefined;
   if (!nest) throw new NotFoundError(SETUP_NOT_FOUND);
   const [template, slack, distills, agents, people, reviewOn, opensOn] = await Promise.all([
@@ -184,8 +194,8 @@ export async function nestSetup(nestId: string, userId: string): Promise<NestSet
   ]);
   return {
     nest_id: nestId,
-    role: owner ? "owner" : "editor",
-    sections: owner ? [...SETUP_SECTIONS] : [...EDITOR_SETUP_SECTIONS],
+    role: access.role,
+    sections: access.sections,
     template,
     sources: { slack, distills },
     agents,

@@ -11,8 +11,11 @@
  * come in as slots from NestView, unchanged, with their own endpoints.
  *
  * Access (the epic's table): an owner or admin gets all five sections; an
- * editor gets Sources, Agents and a read-only Who can read it. A read-only
- * member never reaches this page (NestView hides Setup; GET /setup is 403).
+ * editor gets Sources, Agents and a read-only Who can read it. The server
+ * decides both: the sections drawn are the ones GET /setup answered with, and
+ * a refused or failed read is said in words, never an endless spinner. A
+ * read-only member never reaches this page (the nest read says no Setup, so
+ * NestView shows no entry; GET /setup is 403).
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Github, Globe, Loader2, Plus, Slack } from "lucide-react";
@@ -20,20 +23,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { NestSetupView } from "../../lib/api";
-import {
-  SETUP_SECTION_TITLES,
-  setupSectionReadOnly,
-  visibleSetupSections,
-  type SetupPart,
-  type SetupSection,
-} from "../../lib/nest-tabs";
+import { SETUP_SECTION_TITLES, type SetupPart, type SetupSection } from "../../lib/nest-tabs";
 
 interface Props {
   nestName: string;
-  /** GET /nests/:id/setup; undefined while it loads. */
+  /** GET /nests/:id/setup; undefined while it loads, or when it failed. */
   setup: NestSetupView | undefined;
-  /** Owner or admin of the nest (all five sections, nothing read-only). */
-  canAdminister: boolean;
+  /** Why the read failed, in the server's words (a 403 says who Setup is for). */
+  error?: string | null;
+  /** Read it again; absent when asking again cannot help (the server refused). */
+  onRetry?: () => void;
   /** The part a link opened Setup on (?tab=collaborators, instructions, settings, activity). */
   openPart?: SetupPart;
   onDone: () => void;
@@ -288,7 +287,8 @@ function Toggle({ open, onClick, testId, children }: { open: boolean; onClick: (
 }
 
 export function NestSetupPage(props: Props) {
-  const { nestName, setup, canAdminister, openPart, onDone } = props;
+  const { nestName, setup, error, openPart, onDone } = props;
+  const canAdminister = setup?.role === "owner";
   const [part, setPart] = useState<SetupPart | null>(openPart ?? null);
   useEffect(() => {
     if (openPart) setPart(openPart);
@@ -298,11 +298,11 @@ export function NestSetupPage(props: Props) {
     if (openPart === "settings" || openPart === "activity") setMoreOpen(true);
   }, [openPart]);
   const toggle = (p: SetupPart) => setPart((cur) => (cur === p ? null : p));
-  const visible = visibleSetupSections({ canAdminister });
+  const visible: SetupSection[] = setup?.sections ?? [];
 
   const body = (id: SetupSection, n: number, last: boolean) => {
     const title = SETUP_SECTION_TITLES[id];
-    const readOnly = setupSectionReadOnly(id, { canAdminister });
+    const readOnly = id === "access" && !setup?.access.can_change;
     const common = { id, n, title, readOnly, last } as const;
     if (id === "template") {
       const t = setup?.template;
@@ -397,12 +397,23 @@ export function NestSetupPage(props: Props) {
           Done
         </Button>
       </div>
-      {!setup && (
+      {!setup && error && (
+        <div className="py-12 text-center" role="alert" data-testid="nest-setup-error">
+          <p className="text-sm text-muted-foreground">{error}</p>
+          {props.onRetry && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={props.onRetry} data-testid="nest-setup-retry">
+              Try again
+            </Button>
+          )}
+        </div>
+      )}
+      {!setup && !error && (
         <div className="py-12 text-center text-muted-foreground" role="status">
           <Loader2 className="inline h-4 w-4 animate-spin" aria-label="Loading Setup" />
         </div>
       )}
-      <div className="sm:px-2">{visible.map((id, i) => body(id, i + 1, i === visible.length - 1))}</div>
+      {setup && <div className="sm:px-2">{visible.map((id, i) => body(id, i + 1, i === visible.length - 1))}</div>}
+      {setup && (
       <div className="border-t py-4">
         <button
           type="button"
@@ -419,6 +430,7 @@ export function NestSetupPage(props: Props) {
         </button>
         {moreOpen && <div className="mt-4">{props.more}</div>}
       </div>
+      )}
     </div>
   );
 }

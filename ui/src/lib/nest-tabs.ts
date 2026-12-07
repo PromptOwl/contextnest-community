@@ -33,15 +33,6 @@ export function nestLandingView(opensOn: unknown, chatAvailable: boolean): NestV
 }
 
 /**
- * Who gets Setup (PO-1627): people who can change the nest. A read-only member
- * gets the three views and no Setup (EX-6); so does someone who reads the nest
- * only through a share grant.
- */
-export function nestSetupAllowed(o: { isReadOnly: boolean; grantOnly: boolean }): boolean {
-  return !o.isReadOnly && !o.grantOnly;
-}
-
-/**
  * One Setup page per nest (PO-1635, One nest shape story 3; mock frame 5): five
  * numbered sections, top to bottom, in the order you need them.
  */
@@ -78,29 +69,15 @@ export function setupSectionFromParam(raw: string | null | undefined): SetupAnch
 }
 
 /**
- * Which sections a viewer gets (the epic's access table): an owner or admin all
- * five; an editor Sources, Agents and Who can read it (read-only). A read-only
- * member gets no Setup at all (nestSetupAllowed).
- */
-export function visibleSetupSections(o: { canAdminister: boolean }): SetupSection[] {
-  return o.canAdminister ? [...SETUP_SECTIONS] : ["sources", "agents", "access"];
-}
-
-/** Who can read it is read-only for an editor: they see it and change nothing. */
-export function setupSectionReadOnly(section: SetupSection, o: { canAdminister: boolean }): boolean {
-  return section === "access" && !o.canAdminister;
-}
-
-/**
  * Where Setup opens for a link's anchor: the section to scroll to, and the part
  * to open inside it. A section this viewer does not get opens Setup at their
  * first section instead (an editor's ?section=opens-on), never an empty page.
  */
 export function setupLanding(
   anchor: SetupAnchor | undefined,
-  o: { canAdminister: boolean },
+  o: { sections: readonly SetupSection[] },
 ): { section: SetupSection | "more"; part?: SetupPart } {
-  const visible = visibleSetupSections(o);
+  const visible = o.sections;
   if (anchor && (SETUP_PARTS as readonly string[]).includes(anchor)) {
     const part = anchor as SetupPart;
     return { section: PART_SECTION[part], part };
