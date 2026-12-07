@@ -28,7 +28,10 @@
  * the rest through `find_tools` / `call_tool` — the same entries, the same
  * executor.
  */
+import { createHash } from "crypto";
 import { config } from "../config.js";
+import { engineCache } from "../nodes/engine.js";
+import { assertSafeNodeId } from "../shared/node-id.js";
 import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
@@ -43,7 +46,7 @@ import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
-import { toolTitle } from "../mcp/annotations.js";
+import { TOOL_CLASSIFICATION, isReadCall, reachesOutside, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./tools.js";
@@ -68,9 +71,9 @@ export interface RegistryEntry {
   nest: "required" | "optional" | "none";
   /** A read with writing actions too: the full schema, for proposing them. */
   write_schema?: Record<string, unknown>;
-  /** A write-scoped op the server's annotations call a read (an owner-only
-   *  list): it runs now, as the person, like a managing tool's list action. */
-  lists?: true;
+  /** A tool document said this op writes: it is proposed, even where the
+   *  server's table calls it a read (tool-docs.ts). */
+  asks?: true;
 }
 
 const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
@@ -121,7 +124,7 @@ export function mcpRegistry(): RegistryEntry[] {
 }
 
 /** The node-id arguments the allowlist checks. */
-const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
+const NODE_ARGS = ["id", "node_id", "node", "ids", "parent", "target"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** What the provider acts with: the turn's principal, never more. */
@@ -218,6 +221,13 @@ export function admitCall(
   }
   const args: Record<string, unknown> = { ...((input as Record<string, unknown>) ?? {}) };
   delete args.client;
+  // Only what the tool's schema declares (H1): the handlers ignore a key
+  // they don't know, so an undeclared one could only be there to steer
+  // something else — this provider, a card, a later check.
+  const declared = { ...((entry.input_schema.properties ?? {}) as object), ...((entry.write_schema?.properties ?? {}) as object) };
+  if (Object.keys(args).some((key) => key !== "nest" && !Object.hasOwn(declared, key))) {
+    return { refused: `Not run: ${entry.name} takes only these arguments: ${Object.keys(declared).join(", ") || "none"}.` };
+  }
   let nest: ReadableNest | null = null;
   if (entry.nest === "none") {
     delete args.nest;
@@ -231,6 +241,8 @@ export function admitCall(
     delete args.nest;
   }
   for (const key of NODE_ARGS) {
+    // A folder is a path, not a document the server hands over.
+    if (key === "target" && args.target_type === "folder") continue;
     const v = args[key];
     const values = Array.isArray(v) ? v : [v];
     for (const one of values) {
@@ -252,13 +264,7 @@ export async function callAs(
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
   if (isMyWorkTool(name) && !nest) {
     // Across every nest, as GET /me/work answers it.
-    return runMyWorkTool(name, args, {
-      userId: ctx.principal.userId,
-      userEmail: ctx.principal.email,
-      nestId: "",
-      crossNest: true,
-      client,
-    } as unknown as Parameters<typeof runMyWorkTool>[2]);
+    return runMyWorkTool(name, args, { userId: ctx.principal.userId, nestId: "", crossNest: true, client });
   }
   return handleServerToolCall(
       name,
@@ -336,12 +342,60 @@ export async function proposeEntry(
     personOf: await nameOfPerson(ctx),
     removes: effect === "remove",
   });
-  return propose(ctx, { tool: entry.name, args, nest, title: shown.title, fields: shown.fields, effect, ...(shown.caution ? { caution: shown.caution } : {}), ...(diff ? { diff } : {}) });
+  // What a call that can overwrite or remove is aimed at, as it stands now:
+  // Confirm refuses if it has changed by then (headsOf).
+  const heads = nest && TOOL_CLASSIFICATION[entry.name]?.destructiveHint !== false ? await headsOf(nest.id, namedNodes(args)) : {};
+  return propose(ctx, {
+    tool: entry.name,
+    args,
+    nest,
+    title: shown.title,
+    fields: shown.fields,
+    effect,
+    ...(shown.caution ? { caution: shown.caution } : {}),
+    ...(diff ? { diff } : {}),
+    ...(Object.keys(heads).length ? { ref: { heads } } : {}),
+  });
 }
+
+/** The documents a call names by id. */
+const namedNodes = (args: Record<string, unknown>): string[] => [
+  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeIdValue)),
+];
+
+/**
+ * A fingerprint of each document as it stands: what a card that can
+ * overwrite or remove was drawn against. One rule for every such op: the
+ * proposal stores it, and Confirm runs only if it still matches, so a
+ * Confirm never overwrites an edit the card did not show. Server-side only.
+ */
+async function headsOf(nestId: string, ids: string[]): Promise<Record<string, string>> {
+  const { storage } = await engineCache.get(nestId);
+  const out: Record<string, string> = {};
+  for (const id of ids) {
+    const doc = await Promise.resolve()
+      .then(() => storage.readDocument(assertSafeNodeId(id)))
+      .catch(() => null);
+    out[id] = doc ? createHash("sha256").update(JSON.stringify(doc.frontmatter)).update("\0").update(doc.body ?? "").digest("hex") : "";
+  }
+  return out;
+}
+
+/** Fixed copy for a card that went stale. */
+export const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";
 
 /** Confirm runs an MCP proposal as the same op, with the write capability. */
 registerExecutor("mcp", async (args, at) => {
   const nest = at.nestId ? ({ id: at.nestId } as ReadableNest) : null;
+  const heads = (at.ref.heads ?? {}) as Record<string, string>;
+  // Documents this same Confirm already changed are its own doing.
+  const mine = (id: string) => `${at.nestId}\u0000${id}`;
+  const check = Object.keys(heads).filter((id) => !at.touched.has(mine(id)));
+  if (nest && check.length) {
+    const now = await headsOf(nest.id, check);
+    if (check.some((id) => now[id] !== heads[id])) return { text: CHANGED_SINCE, isError: true };
+  }
+  for (const id of namedNodes(args)) at.touched.add(mine(id));
   const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
   if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
   return out.isError ? { text: out.text, isError: true } : out.text;
@@ -350,22 +404,28 @@ registerExecutor("mcp", async (args, at) => {
 /** Run a read now; send a write (or a dual tool's writing action) to the
  *  person for confirmation. */
 async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>, nest: ReadableNest | null, ctx: RegistryContext): Promise<ToolOutput> {
-  // A managing tool's `list` action only lists; the read-only gate can't
-  // tell its actions apart, so it runs as the person's own call. Any other
-  // action of a writing tool is a proposal.
+  // A managing tool is the owner's or an admin's, whatever the call.
   if (nest && MCP_ADMIN_TOOLS.has(entry.name) && !manages(nest)) return { content: ownerOnlyHere(nest), isError: true };
-  if (entry.effect === "write" && lists(entry, args)) return runEntry(entry, args, nest, ctx, "write");
-  if (entry.effect === "write") return proposeEntry(entry, args, nest, ctx);
+  // A write-scoped op runs now only when the classification table calls
+  // this call a read: a read-only op the read-only gate keeps from keys, or
+  // a managing tool's declared read action (`list`). Its handler wants the
+  // person's full credential, so it runs as their own call. An argument
+  // alone never decides it (H1); every other call of a writing tool is a
+  // proposal.
+  if (entry.effect === "write") return runsNow(entry, args) ? runEntry(entry, args, nest, ctx, "write") : proposeEntry(entry, args, nest, ctx);
   const out = await runEntry(entry, args, nest, ctx);
   if (entry.write_schema && refusedAsRead(out)) return proposeEntry(entry, args, nest, ctx);
   return out;
 }
 
-const lists = (entry: RegistryEntry, args: Record<string, unknown>) => entry.lists === true || args.action === "list";
+/** Runs without a card: a read by the server's allowlists, or a write-scoped
+ *  op whose call the table calls a read and that stays inside the nest. */
+export const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
+  !entry.asks && (entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name)));
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {
-  return `${entry.effect === "write" && !lists(entry, args) ? "Proposed: " : ""}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
+  return `${runsNow(entry, args) ? "" : "Proposed: "}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
 }
 
 /** One registry entry as a tool the model calls directly (tool documents
