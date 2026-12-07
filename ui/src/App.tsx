@@ -49,6 +49,8 @@ import { channelForDocument } from "./lib/queries";
 import { appPageIdFromPath, appPath, appRail, DEFAULT_PAGE_ID, visibleAppPage } from "./lib/pages";
 import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
+import { useBrowserAlerts } from "./components/useBrowserAlerts";
+import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
   deriveNestCaps,
@@ -1079,8 +1081,30 @@ export default function App() {
     return pageTail.length ? [home, ...pageTail] : [];
   }, [view, setView, pageTail, isAdmin, authMode, mcpOauthEnabled, docStreamEnabled, surfacesEnabled]);
 
+  // Browser alerts (PO-1542): a click opens the place through the same
+  // navigation My Work uses; nothing alerts for what is open and in focus.
+  const appNavRef = useRef<AppNav | null>(null);
+  const alertCount = useBrowserAlerts({
+    me: adminStatus?.me?.email ?? null,
+    open: (t) => {
+      const nav = appNavRef.current;
+      if (!nav) return;
+      if (t.kind === "channel") nav.openChannel(t.nestId, t.nestName, t.channel, t.thread);
+      else if (t.kind === "document") nav.openReview(t.nestId, t.nestName, t.nodeId, t.thread ? { thread: t.thread } : undefined);
+      else if (t.kind === "review") nav.openReviewPane(t.nestId, t.nestName, t.nodeId);
+      else setView({ page: "dashboard", tab: "my-work" });
+    },
+    isViewing: (t) => {
+      const v = viewRef.current;
+      if (t.kind === "channel") return v.page === "channels" && v.nestId === t.nestId && v.channel === t.channel;
+      if (t.kind === "document" || t.kind === "review") return v.page === "document" && v.nestId === t.nestId && v.nodeId === t.nodeId;
+      return false;
+    },
+  });
+
   // Tab title follows the breadcrumb. A branded reader sets its own (BrandTitle).
-  const pageTabTitle = tabTitle(crumbs);
+  // Alerts shown while the tab was away put their count in front.
+  const pageTabTitle = tabTitleWithCount(tabTitle(crumbs), alertCount);
   const brandedReader = readerMode && !!nestBranding;
   useEffect(() => {
     if (!brandedReader) document.title = pageTabTitle;
@@ -1157,6 +1181,7 @@ export default function App() {
     }),
     [setView, qc],
   );
+  appNavRef.current = appNav;
   const dashReturnTo = view.page === "dashboard" ? view.returnTo : undefined;
   const dashOpenReview = view.page === "dashboard" ? view.openReview : undefined;
   const dashboardNav = useMemo<AppNav>(

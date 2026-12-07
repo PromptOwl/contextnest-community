@@ -149,59 +149,58 @@ export function PinnedStrip({
     </div>
   );
 
-  const canUnpin = (p: api.DocPin) => p.scope === "user" || canCurate;
-
   return (
     <div className="space-y-3">
-    {apps.length > 0 && (
-      <div className="space-y-2" data-testid="nest-apps">
-        <div className="text-xs font-medium text-muted-foreground">Apps</div>
-        <div className="flex flex-wrap gap-2">
-          {apps.map((p) => (
-            <AppTile
-              key={p.node_id}
-              nestId={nestId}
-              nodeId={p.node_id}
-              title={p.title}
-              onUnpin={canUnpin(p) ? () => void unpin(p.node_id, p.scope) : undefined}
-              unpinLabel={p.scope === "nest" ? `Unpin ${p.title} from the nest front` : `Unpin ${p.title} from my Home`}
-            />
-          ))}
-        </div>
-      </div>
-    )}
-    {empty && (
-      <div className="space-y-1" data-testid="nest-apps-empty">
-        <div className="text-xs font-medium text-muted-foreground">Apps</div>
-        <AppsEmptyLine
-          onAskHootie={empty.askHootie ? () => window.dispatchEvent(hootieOpenEvent(HOOTIE_APP_QUESTION)) : undefined}
-          onNewApp={empty.newApp ? onNewApp : undefined}
-        />
-      </div>
-    )}
-    {(editorial.length > 0 || personal.length > 0) && (
-    <div className="rounded-lg border bg-muted/30 p-3 space-y-2" data-testid="pinned-strip">
-      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Pin className="h-3.5 w-3.5" /> Pinned
-      </div>
-      {editorial.length > 0 && (
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          onDragOver={canCurate && dragging ? (e) => e.preventDefault() : undefined}
-          onDrop={canCurate ? (e) => { e.preventDefault(); void drop(null); } : undefined}
-        >
-          <Users className="h-3.5 w-3.5 text-muted-foreground" aria-label="Pinned for everyone" />
-          {editorial.map((p) => chip(p, canCurate))}
+      {apps.length > 0 && (
+        <div className="space-y-2" data-testid="nest-apps">
+          <div className="text-xs font-medium text-muted-foreground">Apps</div>
+          <div className="flex flex-wrap gap-2">
+            {/* Every tile here is pinned for everyone: only a curator unpins it. */}
+            {apps.map((p) => (
+              <AppTile
+                key={p.node_id}
+                nestId={nestId}
+                nodeId={p.node_id}
+                title={p.title}
+                onUnpin={canCurate ? () => void unpin(p.node_id, "nest") : undefined}
+                unpinLabel={`Unpin ${p.title} from the nest front`}
+              />
+            ))}
+          </div>
         </div>
       )}
-      {personal.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <User className="h-3.5 w-3.5 text-muted-foreground" aria-label="Pinned for me" />
-          {personal.map((p) => chip(p, false))}
+      {empty && (
+        <div className="space-y-1" data-testid="nest-apps-empty">
+          <div className="text-xs font-medium text-muted-foreground">Apps</div>
+          <AppsEmptyLine
+            onAskHootie={empty.askHootie ? () => window.dispatchEvent(hootieOpenEvent(HOOTIE_APP_QUESTION)) : undefined}
+            onNewApp={empty.newApp ? onNewApp : undefined}
+          />
         </div>
       )}
-    </div>
-    )}
+      {(editorial.length > 0 || personal.length > 0) && (
+        <div className="rounded-lg border bg-muted/30 p-3 space-y-2" data-testid="pinned-strip">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Pin className="h-3.5 w-3.5" /> Pinned
+          </div>
+          {editorial.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              onDragOver={canCurate && dragging ? (e) => e.preventDefault() : undefined}
+              onDrop={canCurate ? (e) => { e.preventDefault(); void drop(null); } : undefined}
+            >
+              <Users className="h-3.5 w-3.5 text-muted-foreground" aria-label="Pinned for everyone" />
+              {editorial.map((p) => chip(p, canCurate))}
+            </div>
+          )}
+          {personal.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <User className="h-3.5 w-3.5 text-muted-foreground" aria-label="Pinned for me" />
+              {personal.map((p) => chip(p, false))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

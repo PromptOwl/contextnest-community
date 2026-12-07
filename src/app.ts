@@ -29,7 +29,7 @@ import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -1183,6 +1183,17 @@ export function createApp(): Hono<AuthEnv> {
     if (!(await serverAdminAllowed(c)))
       return c.json({ error: "Only the server admin can view this." }, 403);
     return c.json(await currentServerSettings());
+  });
+
+  // Private channels' own nests (PO-1555, D-N1 PROPOSED): a server admin
+  // sees each one's name and size, when it was made and whether a member
+  // sync is pending. Never titles, members or content; they cannot open it.
+  app.use("/admin/chat-nests", flexAuthMiddleware);
+  app.get("/admin/chat-nests", async (c) => {
+    if (!(await serverAdminAllowed(c)))
+      return c.json({ error: "Only the server admin can view this." }, 403);
+    const { adminChatNests } = await import("./chat/chat-nests.js");
+    return c.json({ nests: await adminChatNests() });
   });
 
   // Newer release on npm, and the command that updates this install.
@@ -2734,13 +2745,7 @@ export function createApp(): Hono<AuthEnv> {
   // with scope "user".
   app.get("/me/apps", async (c) => {
     if (!config.EXPERIMENTAL_DOC_PINS) {
-      return c.json(
-        {
-          error:
-            "Pins are an experimental feature that is not enabled on this server. A superadmin can turn them on in Settings (EXPERIMENTAL_DOC_PINS).",
-        },
-        404,
-      );
+      return c.json({ error: DOC_PINS_OFF }, 404);
     }
     const userId = c.get("userId");
     if (!(await licensedReadsAllowed())) {
@@ -2770,6 +2775,8 @@ export function createApp(): Hono<AuthEnv> {
   // so left=false — the invite still clears, the nest stays.
   app.post("/me/nests/:nestId/leave", async (c) => {
     const nestId = c.req.param("nestId");
+    // A channel's own nest (PO-1555): leave the channel to leave it.
+    await (await import("./chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
     const me = await resolveCallerEmail(c.get("userId"));
     const db = getDb();
     const info = await db.run(
@@ -2784,6 +2791,8 @@ export function createApp(): Hono<AuthEnv> {
     // (CU-wdqcq02crw) — unless they still reach the nest another way (a team,
     // a share grant). One rule with collaborator removal.
     if (info.changes > 0) await dropPersonalPinsIfGone(nestId, c.get("userId"));
+    // Leaving a nest is leaving its channels' own nests too (PO-1555).
+    if (info.changes > 0) await (await import("./chat/chat-nests.js")).syncChatNestsOfParent(nestId);
     return c.json({ left: info.changes > 0 });
   });
 
