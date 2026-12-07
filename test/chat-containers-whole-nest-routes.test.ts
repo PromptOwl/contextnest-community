@@ -1,0 +1,137 @@
+/**
+ * PO-1636 (red-team follow-up, 2026-12-07): reading every document in a nest
+ * is not reading every chat. Three whole-nest views took the `readsWholeNest`
+ * shortcut past the chat member rule and told a nest member about direct
+ * messages and private channels they are not in:
+ *
+ *   GET /nests/:id/comment-counts        the DM's and the channel's ids, with message counts
+ *   GET /nests/:id/export?format=bundle  the DM node (both names), the private channel file, their history
+ *   GET /nests/:id/folders               the conversations/channels folder counts
+ *
+ * Wendy writes to the nest and is in neither the DM nor #secret. Alice is in
+ * both and keeps them.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import JSZip from "jszip";
+import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit } from "./helpers.js";
+
+type User = { apiKey: string; userId: string; email: string };
+
+let env: ReturnType<typeof setupTestEnv>;
+let app: any;
+let owner: User;
+let alice: User; // in the DM and #secret
+let wendy: User; // write collaborator, in neither
+let nestId: string;
+let dmId: string;
+const SECRET = "nodes/channels/secret";
+const GENERAL = "nodes/channels/general";
+const PLAN = "nodes/launch-plan";
+const enc = encodeURIComponent;
+
+const get = (u: User, path: string) => jsonRequest(app, "GET", `/nests/${nestId}${path}`, undefined, u.apiKey);
+
+async function bundle(u: User, qs = ""): Promise<Record<string, string>> {
+  const res = await app.request(`/nests/${nestId}/export?format=bundle${qs}`, { headers: authed(u.apiKey) });
+  expect(res.status).toBe(200);
+  const zip = await JSZip.loadAsync(await res.arrayBuffer());
+  const out: Record<string, string> = {};
+  for (const e of Object.values(zip.files)) if (!e.dir) out[e.name] = await e.async("string");
+  return out;
+}
+
+const folderCount = (folders: Array<{ path: string; count: number }>, path: string) => folders.find((f) => f.path === path)?.count;
+
+beforeAll(async () => {
+  env = setupTestEnv();
+  process.env.TEAM_CHAT_ENABLED = "true";
+  app = await createTestApp("key", { ownerEmail: "olivia@po1636b.test" });
+  owner = await registerUser(app, "olivia@po1636b.test", "Olivia Owner");
+  alice = await registerUser(app, "alice@po1636b.test", "Alice Example");
+  await resetAuthRateLimit();
+  wendy = await registerUser(app, "wendy@po1636b.test", "Wendy Writer");
+  nestId = (await jsonRequest(app, "POST", "/nests", { name: "Team" }, owner.apiKey)).data.nest.id;
+  for (const u of [alice, wendy]) {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission: "write" }, owner.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+  }
+  const plan = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Launch Plan", content: "# Plan" }, owner.apiKey);
+  expect(plan.status, JSON.stringify(plan.data)).toBe(201);
+  expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "general", purpose: "General" }, owner.apiKey)).status).toBeLessThan(300);
+  const secret = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "secret", private: true, purpose: "Need to know" }, alice.apiKey);
+  expect(secret.status, JSON.stringify(secret.data)).toBeLessThan(300);
+  const dm = await jsonRequest(app, "POST", `/nests/${nestId}/conversations`, { members: [owner.email] }, alice.apiKey);
+  expect(dm.status, JSON.stringify(dm.data)).toBe(201);
+  dmId = dm.data.conversation.id;
+  // A message in each place, so each has a comment count.
+  for (const [id, body] of [
+    [dmId, "between us two"],
+    [SECRET, "keep this quiet"],
+    [GENERAL, "hello all"],
+    [PLAN, "looks good"],
+  ] as const) {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(id)}/annotations`, { body }, alice.apiKey);
+    expect(r.status, `${id} ${JSON.stringify(r.data)}`).toBeLessThan(300);
+  }
+}, 300_000);
+
+afterAll(async () => {
+  delete process.env.TEAM_CHAT_ENABLED;
+  await env.cleanup();
+});
+
+describe("PO-1636 denied: GET /comment-counts to a nest member who is not in the DM or the private channel", () => {
+  it("names neither, and keeps the public channel and the document", async () => {
+    const r = await get(wendy, "/comment-counts");
+    expect(r.status).toBe(200);
+    const ids = Object.keys(r.data.counts);
+    expect(ids).not.toContain(dmId);
+    expect(ids).not.toContain(SECRET);
+    expect(ids).toContain(GENERAL);
+    expect(ids).toContain(PLAN);
+  });
+
+  it("their own member still gets both", async () => {
+    const ids = Object.keys((await get(alice, "/comment-counts")).data.counts);
+    expect(ids).toEqual(expect.arrayContaining([dmId, SECRET, GENERAL, PLAN]));
+  });
+});
+
+describe("PO-1636 denied: GET /export?format=bundle to the same member", () => {
+  it("the zip holds neither the DM nor the private channel: no file, no history, no name", async () => {
+    const files = await bundle(wendy, "&includeDrafts=1");
+    const names = Object.keys(files);
+    const dmSlug = dmId.split("/").pop()!;
+    expect(names.filter((n) => n.includes(dmSlug))).toEqual([]);
+    expect(names.filter((n) => n.includes("channels/secret"))).toEqual([]);
+    const all = Object.values(files).join("\n");
+    expect(all).not.toContain(dmId);
+    expect(all).not.toContain("Olivia Owner, Alice Example");
+    expect(all).not.toContain("Need to know");
+    // What she may read still travels, with its history.
+    expect(names).toContain(`${PLAN}.md`);
+    expect(names).toContain(`${GENERAL}.md`);
+    expect(names.some((n) => n.includes(".versions") && n.includes("launch-plan"))).toBe(true);
+  });
+
+  it("their own member still exports both", async () => {
+    const names = Object.keys(await bundle(alice, "&includeDrafts=1"));
+    expect(names).toContain(`${dmId}.md`);
+    expect(names).toContain(`${SECRET}.md`);
+  });
+});
+
+describe("PO-1636 denied: GET /folders counts to the same member", () => {
+  it("counts only what she can open: no conversations folder, one channel", async () => {
+    const r = await get(wendy, "/folders");
+    expect(r.status).toBe(200);
+    expect(folderCount(r.data.folders, "conversations") ?? 0).toBe(0);
+    expect(folderCount(r.data.folders, "channels")).toBe(1);
+  });
+
+  it("their own member counts both", async () => {
+    const r = await get(alice, "/folders");
+    expect(folderCount(r.data.folders, "conversations")).toBe(1);
+    expect(folderCount(r.data.folders, "channels")).toBe(2);
+  });
+});
