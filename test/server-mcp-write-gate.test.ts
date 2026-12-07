@@ -174,6 +174,11 @@ describe("server-level /mcp licensed reads — unlicensed, past the Free tier", 
     expect(out).toContain("no valid PromptOwl license");
   });
 
+  it("refuses context_nest_stream, like GET /nests/:id/stream (red team 2026-12-07)", async () => {
+    const out = await callServerTool(app, "context_nest_stream", { nest: "whatever" }, 13);
+    expect(out).toContain("no valid PromptOwl license");
+  });
+
   it("refuses context_versions, like GET …/versions", async () => {
     const out = await callServerTool(app, "context_versions", { nest: "whatever", title: "T" }, 12);
     expect(out).toContain("no valid PromptOwl license");
@@ -186,6 +191,8 @@ describe("server-level /mcp licensed reads — unlicensed, past the Free tier", 
     const restTwin: Record<string, string> = {
       context_stream: "/me/stream",
       context_versions: `/nests/${nest ?? "x"}/nodes/nodes/any/versions`,
+      // The nest's Stream (PO-1629): the review queue and the feed in one read.
+      context_nest_stream: `/nests/${nest ?? "x"}/stream`,
     };
     expect([...SERVER_LICENSED_READ_TOOLS].sort()).toEqual(Object.keys(restTwin).sort());
     for (const [tool, path] of Object.entries(restTwin)) {
