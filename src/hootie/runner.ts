@@ -56,18 +56,15 @@ export function loop(r: HootieRoute, p: LoopParams): AsyncGenerator<AgentEvent> 
   return runAgent({ apiKey: credential.apiKey, model, baseUrl: credential.baseUrl, route: r.route, ...p });
 }
 
-/** "Proposed", "on the card", "waiting on your confirmation": a claim that
- *  something waits on the person. */
-const CLAIMS_PROPOSAL = /\b(i(?:'ve| have)? proposed|proposed (?:it|that|the|a)|on (?:the|your) card|waiting (?:on|for) your confirm)/i;
-
 /**
  * One turn's rounds: with tools; once more without them when the model or
  * its gateway refuses tools (`refused`, after the caller looked further
  * itself) or when `again` says the first answer should be re-done with what
  * was found since; and the stopped-looking line when the budget or the
  * clock ended the looking. `sink` gets every event, and the final line as
- * text. A turn that can propose and said it proposed when nothing was
- * proposed is asked once more to make the proposal or take the claim back.
+ * text. An answer is never re-run for what it says: nothing structural
+ * tells "I proposed it" from "Dana proposed it", and a second round could
+ * put a card in front of the person that they never asked for (PO-1720).
  */
 export async function runTurn(
   r: HootieRoute,
@@ -79,38 +76,23 @@ export async function runTurn(
     refused?: () => Promise<void>;
     /** After the first answer: true re-answers without tools. */
     again?: (answer: string) => Promise<boolean>;
-    /** How many proposals the turn has filed (a turn that can propose). */
-    proposed?: () => number;
     /** The clock ran out (not a hang-up): the stopped line applies. */
     timedOut?: () => boolean;
   },
 ): Promise<{ answer: string; toolsRefused: boolean }> {
   let answer = "";
-  let sawCard = false;
-  const pass = async (canSearch: boolean, turns = p.turns) => {
-    for await (const ev of loop(r, { ...p.prompt(canSearch), turns, tools: canSearch ? p.tools : [], turn: p.turn, fenceTag: p.fenceTag, signal: p.signal, stillAllowed: p.stillAllowed })) {
+  const pass = async (canSearch: boolean) => {
+    for await (const ev of loop(r, { ...p.prompt(canSearch), turns: p.turns, tools: canSearch ? p.tools : [], turn: p.turn, fenceTag: p.fenceTag, signal: p.signal, stillAllowed: p.stillAllowed })) {
       if (p.signal.aborted) return;
       // Whatever was written before a tool call is superseded by what follows.
       if (ev.type === "status") answer = "";
       else if (ev.type === "text") answer += ev.text;
-      else if (ev.type === "card") sawCard = true;
       await p.sink(ev);
     }
   };
   let toolsRefused = false;
   try {
     await pass(true);
-    if (p.proposed && !p.signal.aborted && p.proposed() === 0 && !sawCard && CLAIMS_PROPOSAL.test(answer)) {
-      // The model said it proposed without calling the tool: one retry.
-      const said = answer;
-      await p.sink({ type: "status", tool: "check", text: "Checking the card", input: {} });
-      answer = "";
-      await pass(true, [
-        ...p.turns,
-        { role: "assistant", content: said },
-        { role: "user", content: "Nothing was proposed: no tool was called. Make the proposal now with the tool, or say plainly that you did not propose it." },
-      ]);
-    }
     if (!p.signal.aborted && p.again && (await p.again(answer))) {
       answer = "";
       await pass(false);

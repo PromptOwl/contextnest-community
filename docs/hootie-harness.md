@@ -324,8 +324,10 @@ HELPER_RESERVE_MS   // what a helper leaves its parent to answer (TaskKit.until)
   (the panel's thin-retrieval broadening);
 - the stopped-looking line when the budget or the clock ended the looking.
 
-A turn that can propose (`proposed`) and claims a proposal when none was made
-is asked once more to make it or take the claim back.
+An answer is never re-run for what it says. A retry for "said it proposed,
+proposed nothing" was removed (PO-1720): only the answer's wording could
+trigger it, so "Dana proposed the new pricing" did, and the second round
+could put a card in front of the person that nobody asked for.
 
 A helper's clock is the lesser of its own budget and the parent's `until`,
 so a helper never spends the time its parent needs to answer.

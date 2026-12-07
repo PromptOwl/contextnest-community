@@ -326,7 +326,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         signal: work,
         stillAllowed,
         timedOut,
-        ...(proposals ? { proposed: () => proposals.size } : {}),
         sink: async (ev) => {
           if (cancel.signal.aborted) return;
           if (ev.type === "status") await status(ev.tool, ev.text, ev.node);
