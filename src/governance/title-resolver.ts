@@ -6,17 +6,41 @@
  * the UI never has to render the raw storage path.
  */
 
-import { engineCache } from "../nodes/engine.js";
+import { ensureNodeIndex } from "../nodes/node-index.js";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 
 export async function buildTitleMap(
   nestId: string,
+  /** Only these ids (a page of a list). Omitted: every document in the nest. */
+  ids?: Iterable<string>,
 ): Promise<Map<string, string>> {
+  // From node_index, the DB mirror every document write keeps current (see
+  // nodes/node-index.ts), never a crawl of the vault: on a Cloud Storage mount
+  // a crawl is one network read per document, and every review list and review
+  // notification resolves its titles here. `status <> 'rejected'` is the
+  // engine's live-document rule the crawl applied (isLive in engine.ts).
   try {
-    const { storage } = await engineCache.get(nestId);
-    const docs = await storage.discoverDocuments();
-    return new Map(docs.map((d) => [d.id, d.frontmatter.title as string]));
+    const wanted = ids === undefined ? null : [...new Set(ids)];
+    if (wanted?.length === 0) return new Map();
+    await ensureNodeIndex(nestId);
+    const rows: Array<{ node_id: string; title: string }> = [];
+    const sql = "SELECT node_id, title FROM node_index WHERE nest_id = ? AND status <> 'rejected'";
+    if (!wanted) {
+      rows.push(...((await getDb().all(sql, [nestId])) as typeof rows));
+    } else {
+      // Chunked: SQLite caps bound parameters per statement.
+      for (let i = 0; i < wanted.length; i += 500) {
+        const chunk = wanted.slice(i, i + 500);
+        rows.push(
+          ...((await getDb().all(
+            `${sql} AND node_id IN (${chunk.map(() => "?").join(",")})`,
+            [nestId, ...chunk],
+          )) as typeof rows),
+        );
+      }
+    }
+    return new Map(rows.map((r) => [r.node_id, r.title]));
   } catch {
     return new Map();
   }
@@ -62,8 +86,14 @@ export async function titleForNode(
   nestId: string,
   nodeId: string,
 ): Promise<string> {
-  const titles = await buildTitleMap(nestId);
+  const titles = await buildTitleMap(nestId, titleKeys(nodeId));
   return titles.get(nodeId) || titleFallback(titles, nodeId);
+}
+
+/** The ids titleForNode may look up: the id, and its "nodes/…" tail. */
+function titleKeys(nodeId: string): string[] {
+  const at = nodeId.indexOf("nodes/");
+  return at > 0 ? [nodeId, nodeId.slice(at)] : [nodeId];
 }
 
 /**
@@ -156,7 +186,7 @@ export async function buildDocContext(
   nodeId: string,
   baseUrl?: string,
 ): Promise<{ docTitle: string; label: string; path: string; link: string }> {
-  const titles = await buildTitleMap(nestId);
+  const titles = await buildTitleMap(nestId, [nodeId]);
   const docTitle = titles.get(nodeId) || nodeId;
   const folder = folderForNode(nodeId);
   const name = await nestName(nestId);

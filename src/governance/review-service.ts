@@ -1039,13 +1039,15 @@ export async function getReviewQueue(params: {
   // Resolve human-facing document titles. The governance DB only stores
   // node ids like "nodes/api-rate-limits"; rendering those raw leaks the
   // storage path into the UI (CU bug — steward review queue showed
-  // "nodes/TitleA" instead of "TitleA"). Title lives in the on-disk
-  // frontmatter, so we pull it via storage. Build one title map per nest
-  // to avoid re-scanning when the queue spans multiple nests.
+  // "nodes/TitleA" instead of "TitleA"). One node_index lookup per nest on
+  // the page, for that page's ids only.
   const titleMapsByNest = new Map<string, Map<string, string>>();
   const nestIds = new Set(requests.map((r) => r.nestId));
   for (const nid of nestIds) {
-    titleMapsByNest.set(nid, await buildTitleMap(nid));
+    titleMapsByNest.set(
+      nid,
+      await buildTitleMap(nid, requests.filter((r) => r.nestId === nid).map((r) => r.nodeId)),
+    );
   }
   requests = requests.map((r) => ({
     ...r,
