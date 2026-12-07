@@ -1,10 +1,12 @@
 /**
  * remark-math is greedy with single dollars: "costs $5 and $10" parses the
- * span between them as math. Apply the remark-math / pandoc rule for
- * single-dollar inline math and put the offenders back as the literal source
- * text they came from:
- *   - the opening `$` is not followed by whitespace or a digit,
- *   - the closing `$` is not preceded by whitespace or followed by a digit.
+ * span between them as math. A single-dollar span is currency, and goes back
+ * to the literal source text it came from, when:
+ *   - there is whitespace just inside either dollar ("$5 and $"), or
+ *   - a digit follows the closing dollar ("$5-$10").
+ * A digit after the opening dollar is NOT a signal: `$2x + 3$`, `$1/2$` and
+ * `$10^{-3}$` are math. What that leaves ambiguous is a lone span with no
+ * inner edge space and no digit after it, such as "$50k$": it is math.
  * Inline `$$…$$` is never currency, and keeps the rule it had before: only a
  * parsed value that starts or ends with whitespace goes back to text. The
  * editor writes a display block back as `$$ \int … $$` on one line, so the
@@ -25,7 +27,7 @@ import { visit } from "unist-util-visit";
 export function isCurrencySpan(raw: string, after: string, value = ""): boolean {
   if (raw.startsWith("$$")) return /^\s|\s$/.test(value);
   const inner = raw.slice(1, -1);
-  return /^[\s\d]|\s$/.test(inner) || /^\d/.test(after);
+  return /^\s|\s$/.test(inner) || /^\d/.test(after);
 }
 
 export const remarkMathNoCurrency: Plugin<[], Root> = () => (tree, file) => {
@@ -52,7 +54,7 @@ export const remarkMathNoCurrency: Plugin<[], Root> = () => (tree, file) => {
  * while ordinary prose keeps its escapes. Currency ("costs $5 and $10") is
  * skipped by the same rule the renderer applies (see remarkMathNoCurrency).
  */
-const MATH_SPAN = /\$\$([\s\S]+?)\$\$|\$(?![\s$\d])([^\n$]*[^\s$])\$(?!\d)/g;
+const MATH_SPAN = /\$\$([\s\S]+?)\$\$|\$(?![\s$])([^\n$]*[^\s$])\$(?!\d)/g;
 const MD_ESCAPE = /\\([`*\\~[\]_])/g;
 
 export function unescapeMathSpans(md: string): string {
