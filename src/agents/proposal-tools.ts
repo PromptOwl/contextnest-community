@@ -11,12 +11,12 @@
  * approve / reject (REST `…/approve`, MCP `context_approve`), and the approval
  * publishes it as the approver's decision.
  *
- * Same discipline as the read tools (hootie/tools.ts): bounded input, a
- * node named only by an id or title the turn was handed (admitNodeRef), at
+ * Same discipline as the MCP tools (hootie/mcp-provider.ts): bounded input, a
+ * node named only by an id or title the turn was handed (admitInNest), at
  * most `max` proposals per turn, fixed copy back to the model.
  */
-import type { HootieTool } from "../hootie/tools.js";
-import { admitNodeRef, type TurnContext } from "../hootie/turn.js";
+import type { HootieTool } from "../hootie/agent.js";
+import { admitInNest, type TurnContext } from "../hootie/turn.js";
 import type { Provider } from "../hootie/providers/index.js";
 
 export type ProposalKind = "create_node" | "edit_node";
@@ -92,6 +92,14 @@ export function proposalTools(ctx: { turn: TurnContext; proposals: PendingPropos
       content: `Recorded proposal ${proposals.length} (${p.kind}). Nothing has been written: it will be shown in the thread as a card for a writer to approve or reject. Tell the person what you proposed.`,
     };
   };
+  // { id } or { title } (both: they must agree), in the turn's one nest.
+  const nodeOf = (ref: unknown) => {
+    const { id, title } = (ref ?? {}) as { id?: unknown; title?: unknown };
+    const byId = id === undefined ? null : admitInNest(turn, turn.nestId!, id);
+    const byTitle = title === undefined ? null : admitInNest(turn, turn.nestId!, title);
+    if ((id !== undefined && !byId) || (title !== undefined && !byTitle) || (byId && byTitle && byId.id !== byTitle.id)) return null;
+    return byId ?? byTitle;
+  };
   const createTool: HootieTool = {
     name: "propose_create_node",
     kind: "read",
@@ -139,22 +147,21 @@ export function proposalTools(ctx: { turn: TurnContext; proposals: PendingPropos
       if (!Object.keys(input).every((k) => Object.hasOwn(EDIT_SCHEMA.properties, k))) return "Invalid input: node and append only.";
       if (!text(input.append, MAX_CONTENT)) return `append is required (at most ${MAX_CONTENT} characters).`;
       if (!isPlainObject(input.node) || !Object.keys(input.node).every((k) => k === "id" || k === "title")) return "node is { id } or { title }.";
-      return admitNodeRef(turn, input.node)
+      return nodeOf(input.node)
         ? null
         : "Not allowed: name a document only by an id or exact title from this conversation's documents or tool results.";
     },
     status: (input) => {
-      const id = admitNodeRef(turn, (input as { node: unknown }).node)!;
-      const title = turn.allowNodes.get(id)!;
-      return { text: `Proposing an edit to “${title}”`, node: { id, title } };
+      const node = nodeOf((input as { node: unknown }).node)!;
+      return { text: `Proposing an edit to “${node.title}”`, node };
     },
     run: async (input) => {
       const spent = full();
       if (spent) return { content: spent, isError: true };
       const i = input as Record<string, unknown>;
-      const id = admitNodeRef(turn, i.node);
-      if (!id) return { content: "Not allowed.", isError: true };
-      const title = turn.allowNodes.get(id)!;
+      const node = nodeOf(i.node);
+      if (!node) return { content: "Not allowed.", isError: true };
+      const { id, title } = node;
       const append = text(i.append, MAX_CONTENT)!;
       return record({
         kind: "edit_node",

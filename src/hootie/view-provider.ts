@@ -8,7 +8,7 @@
  * session, with the server's checks, so the card never shows more than
  * opening the view would.
  */
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { NO_SUCH_NEST, NOT_ALLOWED_NODE, type RegistryContext } from "./mcp-provider.js";
 import { nestNodeKey } from "./turn.js";
 import type { ReadableNest } from "./principal.js";

@@ -72,6 +72,28 @@ describe("runTurn", () => {
   });
 });
 
+describe("never an empty answer (PO-1674)", () => {
+  it("an empty answer is asked for once more, without tools, on the person's own question", async () => {
+    scripted = [{ text: "" }, { text: "Here is what I found." }];
+    const { run } = await setup();
+    const out = await run();
+    expect(out.answer).toBe("Here is what I found.");
+    expect(rounds).toHaveLength(2);
+    const { EMPTY_RETRY } = await import("../src/hootie/runner.js");
+    const last = rounds[1].messages.at(-1);
+    expect(last.role).toBe("user");
+    expect(JSON.stringify(last.content)).toContain("give it to Dana");
+    expect(JSON.stringify(last.content)).toContain(EMPTY_RETRY.slice(0, 30));
+  });
+  it("still empty: the fixed line, never an empty bubble", async () => {
+    scripted = [{ text: "" }, { text: "" }];
+    const { run, events } = await setup();
+    const { EMPTY_ANSWER } = await import("../src/hootie/runner.js");
+    expect((await run()).answer).toBe(EMPTY_ANSWER);
+    expect(events.filter((e) => e.type === "text").map((e) => e.text).join("")).toBe(EMPTY_ANSWER);
+  });
+});
+
 describe("a helper's clock", () => {
   it("ends by the parent's `until`, not the helper's own budget", async () => {
     const { taskTool } = await import("../src/hootie/task-provider.js");

@@ -10,9 +10,7 @@ import { describe, it, expect } from "vitest";
 import {
   TurnContext,
   EFFORT_PRESETS,
-  admitNodeId,
-  admitNodeRef,
-  admitBoard,
+  admitInNest,
   spend,
   LOOKUPS,
   callCap,
@@ -49,51 +47,33 @@ describe("TurnContext — the caller", () => {
   });
 });
 
-describe("allowNodes — must-never 4 (MN4-a)", () => {
-  it("admits only ids the server returned this turn", () => {
+describe("allowNestNodes — must-never 4 (MN4-a)", () => {
+  it("admits only ids the server returned this turn, in that nest", () => {
     const t = turn();
-    t.allowNode("nodes/hub", "Project November Hub");
-    expect(admitNodeId(t, "nodes/hub")).toBe("nodes/hub");
-    expect(admitNodeId(t, "nodes/secret")).toBeNull();
-    expect(admitNodeId(t, "")).toBeNull();
-    expect(admitNodeId(t, 42)).toBeNull();
-    expect(admitNodeId(t, { id: "nodes/hub" })).toBeNull();
+    t.allowInNest("n1", "nodes/hub", "Project November Hub");
+    expect(admitInNest(t, "n1", "nodes/hub")).toEqual({ id: "nodes/hub", title: "Project November Hub" });
+    expect(admitInNest(t, "n2", "nodes/hub")).toBeNull();
+    expect(admitInNest(t, "n1", "nodes/secret")).toBeNull();
+    expect(admitInNest(t, "n1", "")).toBeNull();
+    expect(admitInNest(t, "n1", 42)).toBeNull();
+    expect(admitInNest(t, "n1", { id: "nodes/hub" })).toBeNull();
   });
 
-  it("resolves a title only to exactly one allowed node", () => {
+  it("resolves a title only to exactly one allowed node in that nest", () => {
     const t = turn();
-    t.allowNode("nodes/hub", "Project November Hub");
-    t.allowNode("nodes/a/notes", "Notes");
-    t.allowNode("nodes/b/notes", "Notes");
-    expect(admitNodeRef(t, { title: "project november hub" })).toBe("nodes/hub");
-    expect(admitNodeRef(t, { title: "Project November Hub " })).toBe("nodes/hub");
+    t.allowInNest("n1", "nodes/hub", "Project November Hub");
+    t.allowInNest("n1", "nodes/a/notes", "Notes");
+    t.allowInNest("n1", "nodes/b/notes", "Notes");
+    t.allowInNest("n2", "nodes/plan", "The Plan");
+    expect(admitInNest(t, "n1", "project november hub")?.id).toBe("nodes/hub");
+    expect(admitInNest(t, "n1", "Project November Hub ")?.id).toBe("nodes/hub");
     // Two allowed nodes share the title: ambiguous, refused rather than guessed.
-    expect(admitNodeRef(t, { title: "Notes" })).toBeNull();
+    expect(admitInNest(t, "n1", "Notes")).toBeNull();
     // A title nothing returned this turn — even if it exists — is refused.
-    expect(admitNodeRef(t, { title: "Zephyr Acquisition Ledger" })).toBeNull();
-    expect(admitNodeRef(t, { id: "nodes/a/notes" })).toBe("nodes/a/notes");
-    expect(admitNodeRef(t, { id: "nodes/zzz", title: "Project November Hub" })).toBeNull();
-    expect(admitNodeRef(t, {})).toBeNull();
-    expect(admitNodeRef(t, null)).toBeNull();
-  });
-
-  it("knows the title of each allowed id (status lines name only allowed nodes)", () => {
-    const t = turn();
-    t.allowNode("nodes/hub", "Project November Hub");
-    expect(t.allowNodes.get("nodes/hub")).toBe("Project November Hub");
-    expect(t.allowNodes.has("nodes/other")).toBe(false);
-  });
-
-  it("admits a board by id, or by a name that matches exactly one listed board", () => {
-    const t = turn();
-    t.allowBoard("b1", "November board");
-    t.allowBoard("b2", "Twin");
-    t.allowBoard("b3", "Twin");
-    expect(admitBoard(t, "b1")).toBe("b1");
-    expect(admitBoard(t, "november board")).toBe("b1");
-    expect(admitBoard(t, "Twin")).toBeNull();
-    expect(admitBoard(t, "b9")).toBeNull();
-    expect(admitBoard(t, 7)).toBeNull();
+    expect(admitInNest(t, "n1", "Zephyr Acquisition Ledger")).toBeNull();
+    // A title from another nest is not this nest's.
+    expect(admitInNest(t, "n1", "The Plan")).toBeNull();
+    expect(admitInNest(t, "n2", "the plan")?.id).toBe("nodes/plan");
   });
 });
 

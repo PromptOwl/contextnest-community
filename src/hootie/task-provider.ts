@@ -25,7 +25,7 @@
  * that shows helpers at work (the Agents room) plugs into.
  */
 import { randomUUID } from "node:crypto";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import type { AgentEvent } from "./agent.js";
 import type { ModelTurn } from "./model.js";
 import { callAs, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";

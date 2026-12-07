@@ -59,6 +59,7 @@ import { resolvePrincipal } from "../hootie/principal.js";
 import { canStillAsk } from "../hootie/access.js";
 import { PROVIDERS, toolsFor, type ProviderContext } from "../hootie/providers/index.js";
 import { assemble } from "../hootie/context.js";
+import { oneNest } from "../hootie/retrieval.js";
 import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
 import { buildSystemPrompt } from "../hootie/prompt.js";
 import { inertAnswer } from "../hootie/inert.js";
@@ -251,16 +252,16 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
   const { gathered, instructions, rules } = ctx;
   const turn = new TurnContext({ nestId, turnId: randomUUID(), caller: { userId, email: userEmail }, userText: question });
-  for (const n of gathered.nodes) turn.allowNode(n.id, n.title);
+  for (const n of gathered.nodes) turn.allowInNest(nestId, n.id, n.title);
   const fenceTag = dataFenceTag();
-  const seen = new Map<string, ContextNodeSummary>();
+  const seen: ProviderContext["seen"] = new Map();
   const proposals: PendingProposal[] = [];
   const all = await PROVIDERS();
   const { tools, lines } = await toolsFor(
-    { principal, turn, client: HOOTIE_CLIENT, seen: seen as ProviderContext["seen"], message: question, question, gathered },
+    { principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered },
     [...all, proposalProvider(proposals, MAX_PROPOSALS_PER_TURN)],
   );
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id))];
+  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id)).map(oneNest)];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({
       nestName: principal.nests.get(nestId)?.name ?? "this nest",
