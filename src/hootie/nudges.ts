@@ -19,7 +19,7 @@
 import { getDb } from "../db/client.js";
 import { insertNotification } from "../notify/inbox.js";
 import type { BriefLine } from "./briefing-types.js";
-import { words } from "./system-docs.js";
+import { refreshSystemDocs, words } from "./system-nest.js";
 
 /** The inbox wording is a document in the Hootie system nest (cards/nudges). */
 const msg = (key: string, vars: Record<string, string>) => words("cards/nudges", "messages", key, vars);
@@ -55,6 +55,7 @@ export async function notifyDueTasks(email: string, lines: BriefLine[], today: s
  */
 export async function notifyExternalEdit(nestId: string, nodeId: string): Promise<void> {
   try {
+    await refreshSystemDocs().catch(() => undefined);
     const { ownersOf } = await import("./briefing.js");
     const owner = (await ownersOf([{ nest: nestId, node: nodeId }])).get(`${nestId}\u0000${nodeId}`);
     if (!owner) return;

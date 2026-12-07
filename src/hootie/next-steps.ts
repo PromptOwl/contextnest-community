@@ -11,7 +11,7 @@
  * @mention.
  */
 import type { NextStep } from "./briefing-types.js";
-import type { HomeScope } from "./scope.js";
+import type { Principal } from "./principal.js";
 import type { Colleague } from "./people.js";
 
 export interface NextStepInput {
@@ -19,7 +19,8 @@ export interface NextStepInput {
   cited: Array<{ id: string; title: string; type?: string; nest_id?: string }>;
   /** Colleagues the person's message named (people.ts namedIn). */
   named: Colleague[];
-  scope: HomeScope;
+  /** The person's nests, with their permission (principal.ts). */
+  scope: Pick<Principal, "nests">;
   /** The tools this turn had. */
   tools: ReadonlySet<string>;
   /** The turn already proposed a change: the card is the next step. */

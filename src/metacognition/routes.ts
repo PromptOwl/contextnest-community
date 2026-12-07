@@ -19,7 +19,7 @@ import {
   getAgentView,
   configureAgent,
   removeAgent,
-  runAgent,
+  startAgentRun,
   agentStatsFor,
   suggestAgentConfig,
 } from "./manage.js";
@@ -41,7 +41,7 @@ metacognitionRoutes.get("/", requireMetacognition, async (c) => {
 metacognitionRoutes.post("/:nodeId{.+}/run", requireMetacognition, async (c) => {
   requireMetacognitionAdmin(c.get("nestPermission"));
   const body = await c.req.json<{ inputs?: unknown }>().catch(() => ({}) as { inputs?: unknown });
-  const started = await runAgent({
+  const started = await startAgentRun({
     nestId: c.req.param("nestId")!,
     nodeId: c.req.param("nodeId")!,
     triggeredBy: await resolveCallerEmail(c.get("userId")),

@@ -12,7 +12,7 @@
  * aloud before searching, not the answer: the status event that follows
  * tells the client to drop it, and the route does the same.
  *
- * With a turn (H1, §3.1), every call is checked before it runs: its input
+ * Every call (H1, §3.1) is checked before it runs: its input
  * and every id it names against the turn's allowlist (a failure is a
  * rejected call — the turn is answer-only from then on), then its budget (a
  * call over budget is refused and ends the looking). A tool's result goes
@@ -22,9 +22,48 @@
 import { randomBytes } from "node:crypto";
 import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from "./model.js";
 import type { ModelRoute } from "../shared/model-route.js";
-import type { HootieTool, StatusLine } from "./tools.js";
-import { spend, type TurnContext } from "./turn.js";
+import { callCap, spend, type ToolKind, type TurnContext } from "./turn.js";
 import type { HootieCard } from "./cards.js";
+
+/** What a tool hands back: what the model reads, and maybe a card. */
+export interface ToolOutput {
+  /** What the model reads back. */
+  content: string;
+  isError?: boolean;
+  /** Something for the panel to draw beside the answer (cards.ts). */
+  card?: HootieCard;
+}
+
+/** A status line: server template text, and the node it names (a chip). */
+export interface StatusLine {
+  text: string;
+  node?: { id: string; title: string };
+}
+
+/**
+ * One tool, from any provider (providers/index.ts). The loop knows only
+ * this shape: it validates, spends the tool's budget bucket, shows its
+ * status, runs it as the person and fences the result as data.
+ */
+export interface HootieTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  /** Which budget a call spends (§3.12). */
+  kind: ToolKind;
+  /** What the model hears when that budget is spent (default: no more reads). */
+  budgetRefusal?: string;
+  /** The server's check before anything runs: input shape and every id it
+   *  names against the turn's allowlist. Fixed-copy error, or null. */
+  validate?(input: unknown): string | null;
+  /** The panel's line while it runs: server copy and names the person can read. */
+  status(input: unknown): string | StatusLine | Promise<string | StatusLine>;
+  /** Run as the person. Invalid input is an error result, never a throw. */
+  run(input: unknown, signal: AbortSignal): Promise<ToolOutput>;
+}
+
+/** What the model hears when its searches are spent. */
+export const SEARCHES_SPENT = "No more searches for this question. Answer with the documents you have.";
 
 export type AgentEvent =
   | { type: "text"; text: string }
@@ -67,12 +106,13 @@ export interface AgentParams {
    */
   route?: ModelRoute;
   system: string;
+  /** Where the system prompt's stable prefix ends (prompt.ts parts): the
+   *  model call caches up to here as well as the whole. */
+  cacheBreak?: number;
   turns: ModelTurn[];
   tools: HootieTool[];
-  /** Tool calls this question may make in all. */
-  maxCalls: number;
-  /** The turn's allowlist and budget; without one, only maxCalls applies. */
-  turn?: TurnContext;
+  /** The turn's allowlist and budget (its call cap included). */
+  turn: TurnContext;
   /** The data-fence tag the system prompt names; a fresh one when unset. */
   fenceTag?: string;
   signal: AbortSignal;
@@ -87,6 +127,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
   const byName = new Map(tools.map((t) => [t.name, t]));
   const specs: ToolSpec[] = tools.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
   const messages: ModelMessage[] = params.turns.map((t) => ({ ...t }));
+  const maxCalls = callCap(turn.budget);
   let calls = 0;
   const gate = async () => {
     if (!(await params.stillAllowed())) throw new AccessLostError();
@@ -95,8 +136,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     if (signal.aborted) return;
     await gate();
     if (signal.aborted) return;
-    const spent = calls >= params.maxCalls || !!turn?.answerOnly;
-    const ask = { system: params.system, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
+    const spent = calls >= maxCalls || turn.answerOnly;
+    const ask = { system: params.system, cacheBreak: params.cacheBreak, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
     const round = params.route
       ? params.route.stream((c, model) => streamRound({ ...ask, apiKey: c.apiKey, model, baseUrl: c.baseUrl }), signal)
       : streamRound({ ...ask, apiKey: params.apiKey, model: params.model, baseUrl: params.baseUrl });
@@ -119,7 +160,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
       let content: string;
       let isError = false;
       let invalid: string | null = null;
-      if (tool && turn && !turn.answerOnly) {
+      if (tool && !turn.answerOnly) {
         try {
           invalid = tool.validate?.(call.input) ?? null;
         } catch {
@@ -133,8 +174,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         calls++;
         content = `There is no tool named ${call.name}.`;
         isError = true;
-        if (turn) turn.rejectedCall = true;
-      } else if (turn?.answerOnly) {
+        turn.rejectedCall = true;
+      } else if (turn.answerOnly) {
         content = "No more tool calls for this question. Answer with what you have.";
         isError = true;
       } else if (invalid !== null) {
@@ -142,14 +183,9 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         // and nothing more runs this turn (§3.1 degraded mode b).
         content = invalid;
         isError = true;
-        turn!.rejectedCall = true;
-      } else if (calls >= params.maxCalls || (turn && !spend(turn, tool.kind))) {
-        content =
-          tool.kind === "search"
-            ? "No more searches for this question. Answer with the documents you have."
-            : tool.kind === "lookup"
-              ? "No more people lookups for this question. Answer with what you have."
-              : "No more reads for this question. Answer with what you have.";
+        turn.rejectedCall = true;
+      } else if (calls >= maxCalls || !spend(turn, tool.kind)) {
+        content = tool.budgetRefusal ?? "No more reads for this question. Answer with what you have.";
         isError = true;
       } else {
         // Before the status line too: someone removed hears nothing more.
@@ -162,7 +198,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           line = typeof s === "string" ? { text: s } : s;
         } catch (err) {
           console.error(`[hootie] status for ${call.name} failed`, err);
-          line = { text: "Looking in the nest" };
+          line = { text: "Looking" };
         }
         yield { type: "status", tool: tool.name, text: line.text, input: call.input, ...(line.node ? { node: line.node } : {}) };
         if (signal.aborted) return;

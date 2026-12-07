@@ -4,12 +4,14 @@
  */
 import { describe, it, expect } from "vitest";
 import { nextSteps, MAX_NEXT_STEPS } from "../src/hootie/next-steps.js";
-import { HomeScope } from "../src/hootie/scope.js";
 
-const scope = new HomeScope("u1", "priya@fernhill.test", "http://x", [
-  { id: "fern", name: "Fernhill", permission: "owner" as any, pinned: true, document_count: 3 },
-  { id: "jun", name: "Juniper", permission: "read" as any, pinned: false, document_count: 2 },
-]);
+// The person's nests with their permission, as the principal holds them.
+const scope = {
+  nests: new Map([
+    ["fern", { id: "fern", name: "Fernhill", permission: "owner" as any, pinned: true, document_count: 3 }],
+    ["jun", { id: "jun", name: "Juniper", permission: "read" as any, pinned: false, document_count: 2 }],
+  ]),
+};
 const dana = { email: "dana@fernhill.test", name: "Dana Ortiz", nests: [{ id: "fern", name: "Fernhill" }] };
 const tools = new Set(["context_update", "context_create", "send_message", "call_tool"]);
 

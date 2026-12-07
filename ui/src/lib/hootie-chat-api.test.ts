@@ -19,7 +19,7 @@ describe("chatWithHootie — status events", () => {
         sse(
           ["meta", { nodes: [], anchor: null }],
           ["delta", { text: "Let me look." }],
-          ["status", { tool: "search_nest", text: "Searching the nest for “pilot gate”" }],
+          ["status", { tool: "context_search", text: "Search documents · Fernhill" }],
           ["delta", { text: "Nov 6." }],
           ["done", { answer: "Nov 6.", cited: [], mention: null }],
         ),
@@ -33,7 +33,7 @@ describe("chatWithHootie — status events", () => {
     });
     expect(seen).toEqual([
       "delta:Let me look.",
-      "status:search_nest:Searching the nest for “pilot gate”",
+      "status:context_search:Search documents · Fernhill",
       "delta:Nov 6.",
       "done:Nov 6.",
     ]);
@@ -44,9 +44,9 @@ describe("the answer bubble while Hootie searches", () => {
   const pending = { content: "", pending: true };
 
   it("a status replaces the text so far and becomes the bubble's label", () => {
-    const m = withStatus({ ...pending, content: "Let me look." }, "Searching the nest for “pilot gate”");
+    const m = withStatus({ ...pending, content: "Let me look." }, "Search documents · Fernhill");
     expect(m.content).toBe("");
-    expect(pendingLabel(m)).toBe("Searching the nest for “pilot gate”");
+    expect(pendingLabel(m)).toBe("Search documents · Fernhill");
   });
 
   it("the next text clears the status; with no status the label is the default", () => {

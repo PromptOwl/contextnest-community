@@ -2918,6 +2918,21 @@ export function runMigrations(db: Database.Database): void {
     }
     recordMigration("107_hootie_home");
   }
+
+  // 108: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  if (!hasMigration("108_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("108_hootie_batches");
+  }
 }
 
 /**

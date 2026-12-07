@@ -22,14 +22,14 @@
  * Snoozes are the person's own marks in `stream_marks` (kind `hootie_snooze`,
  * ref = the line id, at = until when), the per-person marks table.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { buildMyWork, parseMyWorkPaging } from "../me/my-work.js";
 import { displayNames } from "../channels/message-meta.js";
 import { licensedReadsAllowed } from "../auth/free-tier.js";
 import type { BriefLine, Briefing } from "./briefing-types.js";
-import { words } from "./system-docs.js";
+import { refreshSystemDocs, words } from "./system-nest.js";
 
 /** The card's wording is a document in the Hootie system nest (cards/briefing). */
 const why = (key: string, vars?: Record<string, string | null | undefined>) => words("cards/briefing", "why", key, vars);
@@ -161,6 +161,8 @@ export async function buildBriefing(params: {
   now?: number;
 }): Promise<Omit<Briefing, "summary" | "proactive">> {
   const now = params.now ?? Date.now();
+  // The card's wording, as approved in the system nest (else the seed).
+  await refreshSystemDocs().catch(() => undefined);
   const me = params.email.toLowerCase();
   const sinceMs = params.since ? toMs(params.since) : now - FIRST_VISIT_LOOKBACK_MS;
   const isNew = (at: string | null | undefined) => {
@@ -404,23 +406,23 @@ export async function summarize(userId: string, b: Omit<Briefing, "summary" | "p
   if (b.quiet) return quietLine(b);
   const hit = await cachedSummary(userId, b.key);
   if (hit) return hit;
-  const [{ runAgent, dataFenceTag, frameAsData }, { hootieRoute }, { hootieDoc }] = await Promise.all([
+  const [{ dataFenceTag, frameAsData }, { hootieRoute, loop }, { systemDocNow }, { TurnContext }] = await Promise.all([
     import("./agent.js"),
-    import("../shared/model-route.js"),
-    import("./system-docs.js"),
+    import("./runner.js"),
+    import("./system-nest.js"),
+    import("./turn.js"),
   ]);
-  const route = await hootieRoute();
-  if (!route) return null;
+  const hr = await hootieRoute();
+  if (!hr) return null;
+  // One round, no tools: the turn exists only for the loop's bookkeeping.
+  const turn = new TurnContext({ nestId: null, turnId: randomUUID(), caller: { userId, email: "" }, userText: "", budget: { searches: 0, reads: 0, lookups: 0, wallClockMs: 30_000 } });
   const fence = dataFenceTag();
   let text = "";
-  for await (const ev of runAgent({
-    apiKey: "",
-    model: "",
-    route,
-    system: hootieDoc("prompts/briefing-summary").body,
+  for await (const ev of loop(hr, {
+    system: systemDocNow("prompts/briefing-summary").body,
     turns: [{ role: "user", content: frameAsData(briefingFacts(b), fence) }],
     tools: [],
-    maxCalls: 0,
+    turn,
     fenceTag: fence,
     signal,
     stillAllowed: async () => true,

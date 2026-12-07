@@ -141,4 +141,31 @@ describe("the confirm card", () => {
     const button = html.match(/<button[^>]*data-testid="hootie-confirm"[^>]*>/)?.[0] ?? "";
     expect(button).toContain("destructive");
   });
+
+  it("PO-1653: a page proposal shows its live preview in the artifact sandbox, never with the host origin", () => {
+    const html = renderToStaticMarkup(
+      <ConfirmCardView
+        send={send}
+        card={{
+          ...base,
+          actions: [
+            {
+              id: "a1",
+              tool: "context_create",
+              title: "Create the page for Customer follow-ups",
+              nest_id: "n-fern",
+              nest_name: "Fernhill",
+              effect: "add",
+              fields: [{ key: "app", label: "App", value: "Customer follow-ups", editable: false }],
+              preview: { html: "<!doctype html><p>Birch Ltd</p>" },
+            },
+          ],
+        }}
+      />,
+    );
+    const frame = /<iframe[^>]*data-testid="hootie-confirm-preview"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(frame).toContain('sandbox="allow-scripts allow-popups allow-modals"');
+    expect(frame).not.toContain("allow-same-origin");
+    expect(frame).toContain("Birch Ltd");
+  });
 });

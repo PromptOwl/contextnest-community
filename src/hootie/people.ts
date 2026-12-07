@@ -4,7 +4,7 @@
  * `mentionablePeople` (people-service.ts), the gate GET /nests/:id/mentionable
  * applies: a nest's roster, and only when the person may see it (they are on
  * it, or hold write access). A nest they read only through its visibility,
- * or one outside the turn's scope, adds nobody. Never the server directory.
+ * or one outside the turn's principal, adds nobody. Never the server directory.
  *
  * Three uses, one list per turn:
  *  - `find_people`, a tool of its own kind ("lookup"): finding a colleague
@@ -19,9 +19,11 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { mentionablePeople } from "../nests/people-service.js";
-import type { HomeScope } from "./scope.js";
-import type { HootieTool } from "./tools.js";
+import type { Principal } from "./principal.js";
+import type { HootieTool } from "./agent.js";
 import { notASession } from "./session-only.js";
+import { acrossNests } from "./context.js";
+import type { Provider } from "./providers/index.js";
 
 export interface Colleague {
   email: string;
@@ -30,17 +32,12 @@ export interface Colleague {
   nests: Array<{ id: string; name: string }>;
 }
 
-/** Everyone the person can @mention in any nest of the scope, but themselves. */
-export async function peopleAcross(scope: HomeScope): Promise<Colleague[]> {
-  const me = scope.email.toLowerCase();
-  const lists = await Promise.all(
-    scope.ranked().map(async (nest) => ({
-      nest,
-      people: await mentionablePeople(nest.id, scope.userId, scope.email).catch(() => null),
-    })),
-  );
+/** Everyone the person can @mention in any nest of the principal, but themselves. */
+export async function peopleAcross(principal: Principal): Promise<Colleague[]> {
+  const me = principal.email.toLowerCase();
+  const lists = await acrossNests(principal, (nest) => mentionablePeople(nest.id, principal.userId, principal.email), { all: true, max: Infinity });
   const byEmail = new Map<string, Colleague>();
-  for (const { nest, people } of lists) {
+  for (const { nest, value: people } of lists) {
     for (const p of people ?? []) {
       const key = p.email.toLowerCase();
       if (key === me) continue;
@@ -54,9 +51,9 @@ export async function peopleAcross(scope: HomeScope): Promise<Colleague[]> {
 }
 
 /** The turn's list, read once however many tools ask for it. */
-export function colleaguesOf(scope: HomeScope): () => Promise<Colleague[]> {
+export function colleaguesOf(principal: Principal): () => Promise<Colleague[]> {
   let list: Promise<Colleague[]> | null = null;
-  return () => (list ??= peopleAcross(scope));
+  return () => (list ??= peopleAcross(principal));
 }
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -108,11 +105,12 @@ export function namedLines(named: Colleague[], tagged: boolean): string[] {
 }
 
 /** find_people: a colleague by name, from the people the person can @mention. */
-export function peopleTool(people: () => Promise<Colleague[]>, scope: HomeScope): HootieTool {
+export function peopleTool(people: () => Promise<Colleague[]>, principal: Principal): HootieTool {
   const MAX = 10;
   return {
     name: "find_people",
     kind: "lookup",
+    budgetRefusal: "No more people lookups for this question. Answer with what you have.",
     description:
       "Find a colleague by name or email among the people this person can @mention, with their email and the nests they share. Use it for an assignee or a message's recipients. It never uses up a search.",
     input_schema: {
@@ -126,13 +124,13 @@ export function peopleTool(people: () => Promise<Colleague[]>, scope: HomeScope)
     validate: (input) => {
       const i = (input ?? {}) as { name?: unknown; nest?: unknown };
       if (typeof i.name !== "string" || !i.name.trim()) return "name must be a non-empty string.";
-      if (i.nest !== undefined && !scope.resolveNest(i.nest)) return "No nest you can read has that name or id. list_nests shows them.";
+      if (i.nest !== undefined && !principal.resolveNest(i.nest)) return "No nest you can read has that name or id. list_nests shows them.";
       return null;
     },
     status: () => "Looked up a colleague",
     run: async (input) => {
       const i = input as { name: string; nest?: string };
-      const nest = i.nest !== undefined ? scope.resolveNest(i.nest) : null;
+      const nest = i.nest !== undefined ? principal.resolveNest(i.nest) : null;
       const pool = (await people()).filter((p) => !nest || p.nests.some((n) => n.id === nest.id));
       const hits = matchPeople(pool, i.name).slice(0, MAX);
       return {
@@ -153,8 +151,13 @@ export async function peopleRoute(c: Context<AuthEnv>) {
   }
   const userId = c.get("userId");
   if (!userId) return c.json({ error: "Not signed in" }, 401);
-  const [{ resolveHomeScope }, { resolveCallerEmail }] = await Promise.all([import("./scope.js"), import("../governance/access-guard.js")]);
-  const scope = await resolveHomeScope(userId, await resolveCallerEmail(userId), requestBaseUrl(c.req.url));
-  const people = matchPeople(await peopleAcross(scope), c.req.query("q") ?? "").slice(0, 50);
+  const [{ resolvePrincipal }, { resolveCallerEmail }] = await Promise.all([import("./principal.js"), import("../governance/access-guard.js")]);
+  const principal = await resolvePrincipal(userId, await resolveCallerEmail(userId), requestBaseUrl(c.req.url));
+  const people = matchPeople(await peopleAcross(principal), c.req.query("q") ?? "").slice(0, 50);
   return c.json({ people });
 }
+
+export const provider: Provider = {
+  id: "people",
+  tools: (ctx) => (ctx.people ? [peopleTool(ctx.people, ctx.principal)] : []),
+};

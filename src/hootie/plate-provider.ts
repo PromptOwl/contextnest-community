@@ -11,9 +11,10 @@
  * cite it.
  */
 import { buildMyWork, parseMyWorkPaging } from "../me/my-work.js";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import type { PlateCard } from "./cards.js";
 import { remember, type RegistryContext } from "./mcp-provider.js";
+import type { Provider } from "./providers/index.js";
 
 const SECTIONS = ["assigned", "items", "external"] as const;
 
@@ -41,13 +42,13 @@ export function plateTool(ctx: RegistryContext): HootieTool {
     status: () => "Read your tasks and decisions",
     run: async () => {
       const w = await buildMyWork({
-        userId: ctx.scope.userId,
+        userId: ctx.principal.userId,
         ...parseMyWorkPaging({}),
         sections: [...SECTIONS],
       });
       // Only nests this turn's scope holds (scope.ts) — the same people-side
       // rule, applied once more so a card can't outrun the turn.
-      const inScope = <T extends { nest_id: string }>(rows: T[] | undefined) => (rows ?? []).filter((r) => ctx.scope.nests.has(r.nest_id));
+      const inScope = <T extends { nest_id: string }>(rows: T[] | undefined) => (rows ?? []).filter((r) => ctx.principal.nests.has(r.nest_id));
       const card: PlateCard = {
         kind: "plate",
         assigned: inScope((w as { assigned?: PlateCard["assigned"] }).assigned).filter((t) => !t.done),
@@ -60,3 +61,8 @@ export function plateTool(ctx: RegistryContext): HootieTool {
     },
   };
 }
+
+export const provider: Provider = {
+  id: "plate",
+  tools: (ctx) => [plateTool(ctx)],
+};

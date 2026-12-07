@@ -75,6 +75,7 @@ import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
 import { hootieRoutes, homeHootieRoutes } from "./hootie/routes.js";
+import { instructionsRoutes as hootieInstructionsRoutes } from "./hootie/instructions-routes.js";
 import { briefingRoute } from "./hootie/briefing-routes.js";
 import { verifyModelKey } from "./hootie/model.js";
 import {
@@ -2574,6 +2575,8 @@ export function createApp(): Hono<AuthEnv> {
   // Session only, checked in the route, like POST /nests/:id/chat.
   app.use("/hootie/*", flexAuthMiddleware);
   app.route("/hootie", homeHootieRoutes);
+  // Hootie's organization and personal instruction layers (PO-1656).
+  app.route("/hootie", hootieInstructionsRoutes);
   // Home's briefing (PO-1654): what changed and what waits, at Home open.
   app.post("/hootie/briefing", briefingRoute);
 
