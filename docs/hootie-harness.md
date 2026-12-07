@@ -28,7 +28,7 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin
-                    only): read-only tools run, the rest are proposed
+                    only): owner-marked reads run, the rest are proposed
   people.ts         find_people: a colleague by name, from the rosters the
                     person may @mention (the /mentionable gate); its own
                     "lookup" allowance, never a search. The people a question
