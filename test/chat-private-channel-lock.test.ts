@@ -86,8 +86,8 @@ describe("PO-1639 search hits and saved messages say when the channel is private
 
   it("a saved message from leadership carries channel_private: true; one from general false", async () => {
     for (const ch of ["general", "leadership"]) {
-      const tl = await jsonRequest(app, "GET", `/nests/${nestId}/channels/${ch}/messages`, undefined, dana.apiKey);
-      const id = (tl.data.messages ?? tl.data.posts)[0].id;
+      const tl = await jsonRequest(app, "GET", `/nests/${nestId}/channels/${ch}`, undefined, dana.apiKey);
+      const id = tl.data.posts[0].id;
       const s = await jsonRequest(app, "POST", `/nests/${nestId}/channels/${ch}/messages/${id}/save`, {}, dana.apiKey);
       expect(s.status, JSON.stringify(s.data)).toBeLessThan(300);
     }

@@ -1945,7 +1945,7 @@ Open comment threads — channel posts and document comments, the annotation thr
   "mentioned_at": "2026-11-08T10:00:00.123Z" }
 ```
 
-`channel_private` (channel rows only) is true when the channel is private: the UI names it without "#" and with its lock (PO-1639).
+`channel_private` (channel rows only) is true when the channel is private: the UI names it without "#" and with its lock (PO-1639). Message search hits (`GET /nests/:id/channels/search`, `GET /me/chat/search`), saved rows (`GET /me/saved`) and `GET /me/chat/agents` threads carry the same `channel_private`.
 
 `kind` is `channel` (open `/nest/<id>/channels?channel=<channel>&thread=<thread_id>`), `conversation` (a direct or group message; `node_id` is the conversation node id, `title` is "Conversation") or `document` (open the document with `?doc=<node_id>&thread=<thread_id>`); `channel` is `null` for a document or a conversation, and every row is `document` while `TEAM_CHAT_ENABLED` is off. `excerpt` is the message as plain text, whitespace collapsed, capped at 280 characters. `author` is the writer's login (an email), `author_name` their display name, and `author_label` what to show: the display name, or `"<agent>, on behalf of <name>"` when the writer declared an agent (`agent`).
 

@@ -4,6 +4,7 @@
  * each (the server's order). Pure.
  */
 import type { MentionItem, WorkPagination } from "./api";
+import { channelLabel } from "./channels";
 
 export interface MentionGroup {
   nest_id: string;
@@ -25,7 +26,7 @@ export function groupMentionsByNest(mentions: readonly MentionItem[]): MentionGr
  *  the document's title otherwise. */
 export function mentionPlace(m: Pick<MentionItem, "channel" | "title" | "channel_private"> & { kind?: MentionItem["kind"] }): string {
   if (m.kind === "conversation") return "a direct message";
-  return m.channel ? (m.channel_private ? m.channel : `#${m.channel}`) : m.title;
+  return m.channel ? channelLabel({ name: m.channel, private: m.channel_private }) : m.title;
 }
 
 interface MentionPage {

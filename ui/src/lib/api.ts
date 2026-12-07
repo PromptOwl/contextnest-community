@@ -3542,6 +3542,8 @@ export interface SavedItem {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   message: ChannelNewMessage;
   saved_at: string;
@@ -3559,6 +3561,8 @@ export interface MessageSearchHit extends ChannelNewMessage {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   message_id: string;
   excerpt: string;
   highlights: Array<{ start: number; end: number }>;
@@ -3745,6 +3749,8 @@ export interface ChatUnread {
 
 export interface MyAgentThread {
   nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document"; thread_id: string; agents: string[];
   excerpt: string; at: string; answered: boolean;
 }
