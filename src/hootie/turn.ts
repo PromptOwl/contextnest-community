@@ -24,8 +24,17 @@ export interface Budget {
   /** Extra searches the model may run (ticket B's cap is 2). */
   searches: number;
   reads: number;
+  /** Looking up a colleague by name (find_people): its own small allowance,
+   *  so finding a person never costs a search or a read. Default LOOKUPS. */
+  lookups?: number;
   wallClockMs: number;
 }
+
+/** People lookups a turn may make when its budget doesn't say. */
+export const LOOKUPS = 4;
+
+/** Every tool call a turn may make, all kinds together. */
+export const callCap = (b: Budget): number => b.searches + b.reads + (b.lookups ?? LOOKUPS);
 
 export const EFFORT_PRESETS: Record<EffortPreset, Budget> = {
   quick: { searches: 1, reads: 3, wallClockMs: 10_000 },
@@ -36,7 +45,7 @@ export const EFFORT_PRESETS: Record<EffortPreset, Budget> = {
 /** Until the admin setting lands (H6a), every nest runs Standard. */
 export const DEFAULT_EFFORT: EffortPreset = "standard";
 
-export type ToolKind = "search" | "read";
+export type ToolKind = "search" | "read" | "lookup";
 
 export interface TurnCaller {
   userId: string;
@@ -63,7 +72,7 @@ export class TurnContext {
   /** Across nests (Home): `nestNodeKey(nest, id)` → title. The same rule as
    *  `allowNodes`, with the nest in the key. */
   readonly allowNestNodes = new Map<string, string>();
-  readonly used: Record<ToolKind, number> = { search: 0, read: 0 };
+  readonly used: Record<ToolKind, number> = { search: 0, read: 0, lookup: 0 };
   rejectedCall = false;
   /** A call was refused for budget or time: no more looking this turn. */
   exhausted = false;
@@ -154,7 +163,7 @@ export function admitBoard(ctx: TurnContext, ref: unknown): string | null {
  * budget is used up or the wall-clock cap has passed.
  */
 export function spend(ctx: TurnContext, kind: ToolKind): boolean {
-  const cap = kind === "search" ? ctx.budget.searches : ctx.budget.reads;
+  const cap = kind === "search" ? ctx.budget.searches : kind === "lookup" ? (ctx.budget.lookups ?? LOOKUPS) : ctx.budget.reads;
   if (ctx.exhausted || ctx.used[kind] >= cap || ctx.elapsedMs() > ctx.budget.wallClockMs) {
     ctx.exhausted = true;
     return false;
