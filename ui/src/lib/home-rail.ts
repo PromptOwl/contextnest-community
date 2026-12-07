@@ -81,13 +81,14 @@ const KIND_WORD: Record<Exclude<DecisionKind, "external_edit">, string> = {
 };
 
 /**
- * Needs your decision: My Work's `decisions` section as rail rows, newest
- * first. The server decides what is in it (for each nest, what that nest's
- * Stream counts); this only words each row. A click opens the nest's Stream,
- * where every kind is decided.
+ * Needs your decision: My Work's `decisions` section as rail rows, in the
+ * server's order. The server decides what is in it (for each nest, what that
+ * nest's Stream counts) and its order (decision-service `newestWaitingFirst`,
+ * the Stream's order too); this only words each row. A click opens the
+ * nest's Stream, where every kind is decided.
  */
 export function decisionRows(decisions: HomeDecision[] | undefined): DecisionRow[] {
-  const rows: DecisionRow[] = (decisions ?? []).map((d) => ({
+  return (decisions ?? []).map((d) => ({
     key: `${d.nest_id}:${d.id}`,
     kind: d.kind,
     nest_id: d.nest_id,
@@ -101,13 +102,6 @@ export function decisionRows(decisions: HomeDecision[] | undefined): DecisionRow
         : `${KIND_WORD[d.kind]} · from ${d.by_name?.trim() || d.by || "someone"} · ${d.nest_name}`,
     at: d.at,
   }));
-  // Reviews carry SQL timestamps ("2026-12-04 08:00:00", UTC), outside
-  // edits ISO ones: compare as instants, not strings.
-  const ms = (s: string) => {
-    const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`);
-    return Number.isNaN(t) ? 0 : t;
-  };
-  return rows.sort((a, b) => ms(b.at) - ms(a.at));
 }
 
 export interface PinnedNestRow {

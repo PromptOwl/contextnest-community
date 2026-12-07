@@ -41,8 +41,8 @@ describe("decisionRows: what the server says waits on me, as rail rows (red team
   // One row of My Work's `decisions` section: a nest's Stream item plus its nest.
   const review = { id: "review:r1", kind: "review", nest_id: "n1", nest_name: "Fernhill", document_id: "nodes/notes", title: "Account notes", by: "dana@fernhill.test", by_name: null, at: "2026-12-04T08:00:00Z" } as any;
   const edit = { id: "edit:s1", kind: "external_edit", nest_id: "n2", nest_name: "Juniper rollout", document_id: "nodes/sop", title: "Onboarding SOP", by: "system", by_name: null, at: "2026-12-04T09:00:00Z", suggestion_id: "s1" } as any;
-  it("labels each kind and says where it came from, newest first", () => {
-    const rows = decisionRows([review, edit]);
+  it("labels each kind and says where it came from", () => {
+    const rows = decisionRows([edit, review]);
     expect(rows.map((r) => [r.kind, r.title, r.sub])).toEqual([
       ["external_edit", "Onboarding SOP", "Made outside the app · Juniper rollout"],
       ["review", "Account notes", "Draft · from dana@fernhill.test · Fernhill"],
@@ -63,9 +63,14 @@ describe("decisionRows: what the server says waits on me, as rail rows (red team
     const rows = decisionRows([{ ...review, by_name: "Dana Ortiz" }, { ...review, id: "review:r2", title: "Other", at: "2026-12-03T00:00:00Z" }]);
     expect(rows.map((r) => r.sub)).toEqual(["Draft · from Dana Ortiz · Fernhill", "Draft · from dana@fernhill.test · Fernhill"]);
   });
-  it("orders SQL and ISO timestamps as instants", () => {
-    const rows = decisionRows([{ ...review, at: "2026-12-04 10:00:00" }, { ...edit, at: "2026-12-04T09:00:00.000Z" }]);
-    expect(rows.map((r) => r.kind)).toEqual(["review", "external_edit"]);
+  // Recording 07 (2026-12-07): the rail and the Stream listed a same-second
+  // batch as Office note 45, 46, 47 …. The order is decided once, on the
+  // server (decision-service newestWaitingFirst, test/nest-stream-waiting);
+  // the rail keeps it, whatever the rows say.
+  it("keeps the server's order: it does not re-sort", () => {
+    const older = { ...review, id: "review:r0", title: "Older", at: "2026-12-01 10:00:00" };
+    const rows = decisionRows([older, edit, review]);
+    expect(rows.map((r) => r.title)).toEqual(["Older", "Onboarding SOP", "Account notes"]);
   });
   it("handles a missing section", () => {
     expect(decisionRows(undefined)).toEqual([]);
