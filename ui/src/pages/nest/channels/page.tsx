@@ -7,7 +7,7 @@ import { NestViewSwitch } from "../../../components/nest/NestViewSwitch";
 import { NestPageHeader } from "../../../components/NestPageHeader";
 import { NestPinButton } from "../../../components/NestPinButton";
 import { deriveNestCaps } from "../../../lib/nest-caps";
-import { nestSetupAllowed } from "../../../lib/nest-tabs";
+import { nestSetupAllowed, nestStreamAllowed } from "../../../lib/nest-tabs";
 import { useNestPage } from "../../../lib/nest-page-context";
 import { reads } from "../../../lib/queries";
 
@@ -48,6 +48,7 @@ function NestChatHeader() {
           <NestViewSwitch
             value="chat"
             chatAvailable
+            streamAvailable={nestStreamAllowed({ grantOnly: !!(meta as any)?.grant_only, isReaderView: false })}
             // What waits on this viewer's decision (PO-1629): the same count the nest page shows.
             streamCount={decisions.data?.needs_decision ?? 0}
             onSelect={(v) => nest.openNest({ tab: v })}

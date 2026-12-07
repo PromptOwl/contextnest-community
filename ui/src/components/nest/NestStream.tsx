@@ -8,14 +8,18 @@
  *     an edit made outside the app is labelled so, with Accept / Reject. Both
  *     call the existing endpoints (approve / reject, external-edits approve /
  *     reject); a viewer who may not decide sees the item with no buttons.
+ *   - A deletion or an access request the viewer decides is an item too
+ *     (the server lists one only for someone who may decide it), so the count
+ *     here, the badge and Home's rail are the same number.
  *   - What was decided moves under "Earlier, already decided" with who decided.
  *
  * The list comes from GET /nests/:id/stream (reads.nestStream), which keeps
- * only documents the viewer can read and counts only what they may decide.
+ * only documents the viewer can read and counts only what they may decide. It
+ * reads in pages; Show more reads the next (lib/nest-stream-pages).
  */
 import { fieldChangeDetail, fieldChangeVerb } from "../../../../src/governance/stream-phrase";
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, GitBranch, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -26,15 +30,16 @@ import { reads } from "../../lib/queries";
 import { refreshAfterDecision } from "../../lib/decision-refresh";
 import { relTime } from "../../lib/dates";
 import { STREAM_FILTERS, STREAM_FILTER_LABELS, type StreamFilter } from "../../lib/nest-tabs";
+import { mergeStreamPages } from "../../lib/nest-stream-pages";
 
 interface Props {
   nestId: string;
   filter: StreamFilter;
   onFilterChange: (filter: StreamFilter) => void;
   onOpenDocument: (nodeId: string) => void;
-  /** Deletion flags, which only the nest's admins resolve: shown under Needs your decision. */
-  pendingDeletions?: api.DeletionRequest[];
-  onResolveDeletion?: (request: api.DeletionRequest, action: "delete" | "decline") => void;
+  /** Resolve a deletion request (an item of kind "deletion"): the page
+   *  around the Stream asks for the confirmation and does it. */
+  onResolveDeletion?: (requestId: string, action: "delete" | "decline") => void;
   /** After a decision here, so the page around it re-reads what it holds
    *  itself (the nest page's review queue and header counts). */
   onDecided?: () => void;
@@ -52,11 +57,18 @@ function who(name: string | null, email: string | null): string {
   return name || (email ? email.split("@")[0] : "Someone");
 }
 
-function Avatar({ label, outside }: { label: string; outside?: boolean }) {
+function Avatar({ label, outside, deletion }: { label: string; outside?: boolean; deletion?: boolean }) {
   if (outside) {
     return (
       <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-700 text-white">
         <GitBranch className="h-4 w-4" />
+      </span>
+    );
+  }
+  if (deletion) {
+    return (
+      <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300">
+        <Trash2 className="h-4 w-4" />
       </span>
     );
   }
@@ -115,29 +127,56 @@ function Diff({ item }: { item: api.NestStreamDecision }) {
   );
 }
 
+/** What each kind of pending item says and offers. */
+const PENDING_KIND: Record<
+  api.NestStreamDecision["kind"],
+  { label: string; tone: LabelTone; accept: string; reject: string; reasonRequired: boolean; reasonPlaceholder: string }
+> = {
+  review: { label: "Draft", tone: "blue", accept: "Publish", reject: "Reject", reasonRequired: true, reasonPlaceholder: "What needs to change?" },
+  external_edit: {
+    label: "Made outside the app",
+    tone: "orange",
+    accept: "Accept the edit",
+    reject: "Reject",
+    reasonRequired: true,
+    reasonPlaceholder: "Why is this edit rejected?",
+  },
+  deletion: { label: "Deletion request", tone: "red", accept: "Delete", reject: "Reject", reasonRequired: false, reasonPlaceholder: "" },
+  access: { label: "Access request", tone: "violet", accept: "Give access", reject: "Decline", reasonRequired: false, reasonPlaceholder: "A note for them (optional)" },
+};
+
 function PendingItem({
   nestId,
   item,
   onOpenDocument,
+  onResolveDeletion,
   onDecided,
 }: {
   nestId: string;
   item: api.NestStreamDecision;
   onOpenDocument: (nodeId: string) => void;
+  onResolveDeletion?: (requestId: string, action: "delete" | "decline") => void;
   onDecided: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState<"accept" | "reject" | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+  const kind = PENDING_KIND[item.kind];
   const outside = item.kind === "external_edit";
+  const deletion = item.kind === "deletion";
+  const access = item.kind === "access";
   const by = who(item.by_name, item.by);
+  // A request about a folder or the nest names no document to open.
+  const opens = !(deletion || access) || item.target_type === "document" || item.target_type === "node";
 
   const accept = async () => {
+    if (deletion) return onResolveDeletion?.(item.request_id!, "delete");
     setBusy("accept");
     try {
       if (outside) await api.approveExternalEdit(nestId, item.document_id, item.suggestion_id!);
+      else if (access) await api.approveAccessRequest(nestId, item.request_id!);
       else await api.approveNode(nestId, item.document_id);
-      toast.success(outside ? `Accepted the edit to ${item.title}` : `Published ${item.title}`);
+      toast.success(outside ? `Accepted the edit to ${item.title}` : access ? `Gave ${by} access to ${item.title}` : `Published ${item.title}`);
       await onDecided();
     } catch (e) {
       toast.error((e as Error)?.message || "Could not decide it");
@@ -146,12 +185,13 @@ function PendingItem({
     }
   };
   const reject = async () => {
-    if (!reason.trim()) return;
+    if (kind.reasonRequired && !reason.trim()) return;
     setBusy("reject");
     try {
       if (outside) await api.rejectExternalEdit(nestId, item.document_id, item.suggestion_id!, reason.trim());
+      else if (access) await api.denyAccessRequest(nestId, item.request_id!, reason.trim() || undefined);
       else await api.rejectNode(nestId, item.document_id, reason.trim(), "reject");
-      toast.success(`Rejected ${outside ? "the edit to " : ""}${item.title}`);
+      toast.success(access ? `Declined ${by}'s request` : `Rejected ${outside ? "the edit to " : ""}${item.title}`);
       setRejecting(false);
       setReason("");
       await onDecided();
@@ -162,23 +202,25 @@ function PendingItem({
     }
   };
 
+  const title = opens ? (
+    <button type="button" className="font-semibold hover:underline" onClick={() => onOpenDocument(item.document_id)}>
+      {item.title}
+    </button>
+  ) : (
+    <span className="font-semibold">{item.title}</span>
+  );
+
   return (
     <li className="flex gap-3 border-b py-4 last:border-b-0" data-testid="nest-stream-pending" data-kind={item.kind}>
-      <Avatar label={by} outside={outside} />
+      <Avatar label={by} outside={outside} deletion={deletion} />
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-3">
           <p className="min-w-0 flex-1 text-sm leading-6">
-            {outside ? <Label tone="orange">Made outside the app</Label> : <Label tone="blue">Draft</Label>}
-            <button
-              type="button"
-              className="font-semibold hover:underline"
-              onClick={() => onOpenDocument(item.document_id)}
-            >
-              {item.title}
-            </button>
+            <Label tone={kind.tone}>{kind.label}</Label>
+            {access && <span>{by} asks to {item.level === "read" ? "read" : "edit"} </span>}
+            {title}
             <span className="text-muted-foreground">
-              {" · "}
-              {outside ? `${sourceText(item.source)} by ${by}` : `proposed by ${by}`}
+              {outside ? ` · ${sourceText(item.source)} by ${by}` : deletion ? ` · asked by ${by}` : access ? "" : ` · proposed by ${by}`}
               {item.note && !outside ? ` · “${item.note}”` : ""}
             </span>
           </p>
@@ -187,17 +229,35 @@ function PendingItem({
         <Diff item={item} />
         {item.can_decide && !rejecting && (
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => void accept()} disabled={!!busy} data-testid="nest-stream-accept">
-              {busy === "accept" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Check className="mr-1.5 h-3.5 w-3.5" />}
-              {outside ? "Accept the edit" : "Publish"}
+            <Button
+              size="sm"
+              variant={deletion ? "destructive" : "default"}
+              onClick={() => void accept()}
+              disabled={!!busy}
+              data-testid={deletion ? "nest-stream-delete" : "nest-stream-accept"}
+            >
+              {busy === "accept" ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : deletion ? (
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+              ) : (
+                <Check className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              {deletion && item.target_type === "nest_archive" ? "Archive" : kind.accept}
             </Button>
-            {!outside && (
+            {item.kind === "review" && (
               <Button size="sm" variant="outline" onClick={() => onOpenDocument(item.document_id)} data-testid="nest-stream-edit">
                 Edit
               </Button>
             )}
-            <Button size="sm" variant="outline" onClick={() => setRejecting(true)} disabled={!!busy} data-testid="nest-stream-reject">
-              Reject
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => (deletion ? onResolveDeletion?.(item.request_id!, "decline") : setRejecting(true))}
+              disabled={!!busy}
+              data-testid="nest-stream-reject"
+            >
+              {kind.reject}
             </Button>
           </div>
         )}
@@ -207,7 +267,7 @@ function PendingItem({
               autoFocus
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder={outside ? "Why is this edit rejected?" : "What needs to change?"}
+              placeholder={kind.reasonPlaceholder}
               aria-label="Reason"
               className="min-h-[64px] text-sm"
             />
@@ -216,11 +276,11 @@ function PendingItem({
                 size="sm"
                 variant="destructive"
                 onClick={() => void reject()}
-                disabled={!reason.trim() || !!busy}
+                disabled={(kind.reasonRequired && !reason.trim()) || !!busy}
                 data-testid="nest-stream-reject-confirm"
               >
                 {busy === "reject" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                Reject
+                {kind.reject}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setRejecting(false)}>
                 Cancel
@@ -311,16 +371,16 @@ function sortKey(at: string): string {
   return at.replace(" ", "T");
 }
 
-export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pendingDeletions = [], onResolveDeletion, onDecided: onDecidedProp }: Props) {
+export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onResolveDeletion, onDecided: onDecidedProp }: Props) {
   const qc = useQueryClient();
-  const page = useQuery(reads.nestStream(nestId, filter));
+  const stream = useInfiniteQuery(reads.nestStream(nestId, filter));
   const count = useQuery(reads.nestDecisionCount(nestId));
-  const needs = page.data?.needs_decision ?? count.data?.needs_decision ?? 0;
-  const deletions = filter === "needs" || filter === "everything" ? pendingDeletions : [];
-  const pending = page.data?.pending ?? [];
+  const page = stream.data ? mergeStreamPages(stream.data.pages) : null;
+  const needs = page?.needs_decision ?? count.data?.needs_decision ?? 0;
+  const pending = page?.pending ?? [];
   const earlier: EarlierRow[] = [
-    ...(page.data?.decided ?? []).map((d) => ({ at: d.decided!.at, decision: d })),
-    ...(page.data?.activity ?? []).map((a) => ({ at: a.at, activity: a })),
+    ...(page?.decided ?? []).map((d) => ({ at: d.decided!.at, decision: d })),
+    ...(page?.activity ?? []).map((a) => ({ at: a.at, activity: a })),
   ].sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
 
   // A decision changes the list, every count of what waits (here, the nest
@@ -332,7 +392,9 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pen
 
   return (
     <div className="space-y-2" data-testid="nest-stream">
-      <div role="tablist" aria-label="Stream filters" className="flex flex-wrap gap-2 pb-1">
+      {/* One row, scrolled sideways on a narrow screen: never three wrapped
+          rows of chips above the first item. */}
+      <div role="tablist" aria-label="Stream filters" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
         {STREAM_FILTERS.map((f) => {
           const selected = filter === f;
           return (
@@ -344,7 +406,7 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pen
               data-testid={`nest-stream-filter-${f}`}
               onClick={() => !selected && onFilterChange(f)}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 selected
                   ? "border-primary bg-primary text-primary-foreground"
                   : "bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground",
@@ -367,51 +429,29 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pen
         })}
       </div>
 
-      {page.isLoading ? (
+      {stream.isLoading ? (
         <div className="flex justify-center py-12" data-testid="nest-stream-loading">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
         </div>
-      ) : page.isError ? (
+      ) : stream.isError && !page ? (
         <p className="py-12 text-center text-sm text-muted-foreground">Could not load the stream. Try again in a moment.</p>
       ) : (
         <>
-          {(pending.length > 0 || deletions.length > 0) && (
+          {pending.length > 0 && (
             <ul aria-label="Waiting" className="border-b">
               {pending.map((item) => (
-                <PendingItem key={item.id} nestId={nestId} item={item} onOpenDocument={onOpenDocument} onDecided={onDecided} />
-              ))}
-              {deletions.map((r) => (
-                <li key={r.id} className="flex gap-3 border-b py-4 last:border-b-0" data-testid="nest-stream-deletion">
-                  <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-red-50 text-red-700">
-                    <Trash2 className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm leading-6">
-                      <Label tone="red">Deletion request</Label>
-                      <button type="button" className="font-semibold hover:underline" onClick={() => onOpenDocument(r.nodeId)}>
-                        {r.title || r.nodeId}
-                      </button>
-                      <span className="text-muted-foreground">
-                        {" · "}
-                        {r.requestedBy} · “{r.reason}”
-                      </span>
-                    </p>
-                    {onResolveDeletion && (
-                      <div className="mt-3 flex gap-2">
-                        <Button size="sm" variant="destructive" onClick={() => onResolveDeletion(r, "delete")}>
-                          {r.targetType === "nest_archive" ? "Archive" : "Delete"}
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => onResolveDeletion(r, "decline")}>
-                          Reject
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </li>
+                <PendingItem
+                  key={item.id}
+                  nestId={nestId}
+                  item={item}
+                  onOpenDocument={onOpenDocument}
+                  onResolveDeletion={onResolveDeletion}
+                  onDecided={onDecided}
+                />
               ))}
             </ul>
           )}
-          {filter === "needs" && pending.length === 0 && deletions.length === 0 && (
+          {filter === "needs" && pending.length === 0 && (
             <p className="py-8 text-center text-sm text-muted-foreground" data-testid="nest-stream-nothing-waits">
               Nothing waits on your decision.
             </p>
@@ -436,6 +476,20 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, pen
             <p className="py-12 text-center text-sm text-muted-foreground" data-testid="nest-stream-empty">
               Nothing here yet.
             </p>
+          )}
+          {stream.hasNextPage && (
+            <div className="flex justify-center pt-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void stream.fetchNextPage()}
+                disabled={stream.isFetchingNextPage}
+                data-testid="nest-stream-more"
+              >
+                {stream.isFetchingNextPage && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                Show more
+              </Button>
+            </div>
           )}
         </>
       )}

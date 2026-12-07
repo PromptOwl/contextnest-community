@@ -3924,14 +3924,6 @@ export interface ExternalEditVerdict {
   source?: string;
 }
 
-export async function listExternalEdits(nestId: string, refresh = false) {
-  const qs = refresh ? "?refresh=true" : "";
-  return request<{ entries: ExternalEditEntry[]; total: number }>(
-    `/nests/${nestId}/external-edits${qs}`,
-  );
-}
-
-/** Pending external edits, as a number — the badge read. */
 // ─── The nest's Stream (PO-1629) ─────────────────────────────────────────
 
 export interface NestStreamChange {
@@ -3939,11 +3931,19 @@ export interface NestStreamChange {
   text: string;
 }
 
-/** A draft in review or an edit made outside the app (GET /nests/:id/stream). */
+/** A draft in review, an edit made outside the app, or a deletion or access
+ *  request the viewer decides (GET /nests/:id/stream). */
 export interface NestStreamDecision {
   id: string;
-  kind: "review" | "external_edit";
+  kind: "review" | "external_edit" | "deletion" | "access";
+  /** The document; on a request, the target `target_type` names. */
   document_id: string;
+  /** Requests only: "document" | "node", "folder", "nest" or "nest_archive". */
+  target_type?: string;
+  /** Requests only: the request to resolve. */
+  request_id?: string;
+  /** Access requests only. */
+  level?: "read" | "write";
   title: string;
   type: string;
   at: string;
@@ -3981,21 +3981,34 @@ export interface NestStreamPage {
   filter: string;
   needs_decision: number;
   pending: NestStreamDecision[];
+  /** Everything pending under the filter; `pending` is one page of it. */
+  pending_total: number;
+  pending_offset: number;
   decided: NestStreamDecision[];
   activity: NestStreamActivity[];
+  /** Where the next page of changes starts, or null when there is none. */
+  activity_next_offset: number | null;
 }
 
-export async function getNestStream(nestId: string, filter: string) {
-  return request<NestStreamPage>(`/nests/${nestId}/stream?filter=${encodeURIComponent(filter)}`);
+/** Where a page of the Stream starts in each of its two lists; null: that
+ *  list is read to its end, ask for none of it. */
+export interface NestStreamCursor {
+  offset: number | null;
+  pendingOffset: number | null;
+}
+
+export async function getNestStream(nestId: string, filter: string, cursor: NestStreamCursor = { offset: 0, pendingOffset: 0 }) {
+  const qs = new URLSearchParams({ filter });
+  if (cursor.offset === null) qs.set("limit", "0");
+  else if (cursor.offset > 0) qs.set("offset", String(cursor.offset));
+  if (cursor.pendingOffset === null) qs.set("pending_limit", "0");
+  else if (cursor.pendingOffset > 0) qs.set("pending_offset", String(cursor.pendingOffset));
+  return request<NestStreamPage>(`/nests/${nestId}/stream?${qs}`);
 }
 
 /** What waits on the caller's decision in this nest: the Stream badge. */
 export async function countNestDecisions(nestId: string) {
   return request<{ needs_decision: number }>(`/nests/${nestId}/stream?count=1`);
-}
-
-export async function countExternalEdits(nestId: string) {
-  return request<{ total: number }>(`/nests/${nestId}/external-edits?count=1`);
 }
 
 export async function scanExternalEdits(nestId: string) {

@@ -11,7 +11,8 @@
  * Reads live here; the api module keeps owning the wire format and mutations.
  */
 
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { QueryClient, infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
+import { FIRST_STREAM_CURSOR, nextStreamCursor } from "./nest-stream-pages";
 import * as api from "./api";
 import { channelPollInterval } from "./channels";
 import { stageLabel, stageStyle } from "./task-details";
@@ -127,11 +128,6 @@ export const keys = {
   env: (nestId: string) => [...keys.nest(nestId), "env"] as const,
   connectors: (nestId: string) => [...keys.nest(nestId), "connectors"] as const,
   nestTeams: (nestId: string) => [...keys.nest(nestId), "teams"] as const,
-  externalEdits: (nestId: string) =>
-    [...keys.nest(nestId), "external-edits"] as const,
-  // Under keys.externalEdits so whatever drops the list drops the count.
-  externalEditCount: (nestId: string) =>
-    [...keys.externalEdits(nestId), "count"] as const,
   hooks: (nestId: string, agent?: string) =>
     [...keys.nest(nestId), "hooks", agent ?? "all"] as const,
   // The nest's Stream (PO-1629); the badge count sits under it, so a decision
@@ -379,7 +375,7 @@ const NEST_WRITE_SCOPES: Array<{
     affects: (n) => [
       keys.nodes(n),
       [...keys.nest(n), "review-queue"],
-      keys.externalEdits(n),
+      keys.nestStream(n),
       [...keys.nest(n), "feed"],
       keys.me,
     ],
@@ -484,7 +480,7 @@ const NEST_WRITE_SCOPES: Array<{
   { match: /^\/connectors/, affects: (n) => [keys.connectors(n)] },
   {
     match: /^\/external-edits/,
-    affects: (n) => [keys.externalEdits(n), keys.nodes(n)],
+    affects: (n) => [keys.nestStream(n), keys.nodes(n)],
   },
   {
     match: /^\/deletion-requests/,
@@ -1053,10 +1049,14 @@ export const reads = {
       queryFn: () => api.listHooks(nestId, agent),
       staleTime: STALE.reference,
     }),
+  // Read in pages: what is pending and what changed each have their own
+  // place (lib/nest-stream-pages).
   nestStream: (nestId: string, filter: string) =>
-    queryOptions({
+    infiniteQueryOptions({
       queryKey: keys.nestStreamPage(nestId, filter),
-      queryFn: () => api.getNestStream(nestId, filter),
+      queryFn: ({ pageParam }) => api.getNestStream(nestId, filter, pageParam),
+      initialPageParam: FIRST_STREAM_CURSOR,
+      getNextPageParam: (last, _all, sent) => nextStreamCursor(last, sent),
       staleTime: STALE.governance,
       // Someone else deciding, or an agent filing, changes it with no action here.
       refetchInterval: LIVE_QUEUE_MS,
@@ -1070,19 +1070,6 @@ export const reads = {
       staleTime: STALE.governance,
       refetchInterval: LIVE_QUEUE_MS,
       refetchIntervalInBackground: false,
-    }),
-  externalEdits: (nestId: string) =>
-    queryOptions({
-      queryKey: keys.externalEdits(nestId),
-      queryFn: () => api.listExternalEdits(nestId),
-      staleTime: STALE.governance,
-    }),
-  externalEditCount: (nestId: string) =>
-    queryOptions({
-      queryKey: keys.externalEditCount(nestId),
-      queryFn: async () =>
-        (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
-      staleTime: STALE.governance,
     }),
   reviewQueue: (nestId: string, status = "pending") =>
     queryOptions({

@@ -129,8 +129,8 @@ type View =
       tab?: string;
       /** Setup's open section (tab "setup"), mirrored to ?section=. */
       section?: string;
-      /** Open this change in the Review tab's side pane on arrival. Used with
-       *  tab: "review". The pane itself owns ?review= once it is open. */
+      /** A ?review=<node> link: NestView opens that document, where the
+       *  draft is reviewed (the Review tab is Stream now, PO-1629). */
       initialReview?: string;
       /** Stamp from the top bar's New document button. NestView opens its dialog on a new value. */
       newDocRequest?: number;
@@ -1223,17 +1223,6 @@ export default function App() {
     });
   }, [view, setView]);
 
-  // The review queue is My Work now. A link to a nest's Review tab (an old
-  // bookmark, an email, a Slack message) lands there with the change open.
-  useEffect(() => {
-    if (view.page !== "nest" || view.tab !== "review") return;
-    setView({
-      page: "dashboard",
-      tab: "my-work",
-      ...(view.initialReview ? { openReview: { nestId: view.nestId, nodeId: view.initialReview } } : {}),
-    });
-  }, [view, setView]);
-
   // Back out of the nest entirely. Shared by all five nest-scoped pages —
   // their back arrows used to return to the nest page, but the view switcher
   // makes that a tab click, so back now means "leave this nest".
@@ -2158,7 +2147,6 @@ export default function App() {
                 isAnonOwned: view.isAnonOwned,
                 initialFolder: opts?.folder,
                 initialThreadId: opts?.thread,
-                returnTo: view.tab === "review" ? view : undefined,
               })
             }
             onOpenTrace={() =>

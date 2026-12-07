@@ -10,7 +10,6 @@ import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isGrantOnly, reads } from "../lib/queries";
-import { refreshAfterDecision } from "../lib/decision-refresh";
 import { nestNameProblem } from "../lib/nest-name";
 import { nestRelation, nestRelationText } from "../lib/dashboard-scope";
 import { matchesFilters } from "../lib/node-filter";
@@ -64,6 +63,7 @@ import {
   nestLandingView,
   nestOpeningTab,
   nestSetupAllowed,
+  nestStreamAllowed,
   nestTabOpening,
   nestViewMenuItems,
   setupSectionFromParam,
@@ -86,7 +86,6 @@ const StewardsTab = lazyChunk(() => import("./nest/StewardsTab").then((m) => ({ 
 const CollaboratorsTab = lazyChunk(() => import("./nest/CollaboratorsTab").then((m) => ({ default: m.CollaboratorsTab })));
 const NestStream = lazyChunk(() => import("./nest/NestStream").then((m) => ({ default: m.NestStream })));
 const DocumentsTab = lazyChunk(() => import("./nest/DocumentsTab").then((m) => ({ default: m.DocumentsTab })));
-import { useFeedComments } from "./nest/feed-query";
 import { Button } from "@/components/ui/button";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
@@ -99,7 +98,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import {
-  Tabs, TabsList, TabsTrigger, TabsContent,
+  Tabs, TabsContent,
 } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
@@ -169,10 +168,6 @@ interface NestViewProps {
   /** The nest's name was saved — App updates every place that shows it. */
   onRenamed?: (name: string) => void;
 }
-
-/** Nest tab strip, in the reader's text-tab style (CU-wdqcq02qb1). */
-const NEST_TAB =
-  "relative rounded-none px-0 pb-2.5 pt-1 text-muted-foreground hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent data-[state=active]:after:bg-primary";
 
 /** How long after the last review decision the page re-reads itself, and the
  *  longest a run of decisions can postpone that. */
@@ -972,14 +967,6 @@ export function NestView({
   const myPendingSubmissions = reviewQueue.filter(
     (r) => r.requestedBy.toLowerCase() === currentEmail,
   );
-  // Show the Review tab whenever stewardship is on, the caller can review
-  // (reviewer steward / admin), OR there are pending requests at all —
-  // otherwise a submitted edit is stranded with no tab (e.g. stewardship
-  // later disabled, the submitter has no reviewer role, or a reviewer-steward
-  // reached the nest via public visibility where the settings flag reads
-  // false client-side).
-  // External Edits badge: the count endpoint (?count=1) — same server work as
-  // the list, a few bytes on the wire; the tab reads the entries itself.
   // What waits on this viewer's decision: Stream's badge and its first filter
   // (PO-1629). Only what they may decide, on documents they can read.
   const decisionCount =
@@ -993,25 +980,6 @@ export function NestView({
     setOpenReviewId(null);
     onOpenDocument(id);
   }, [openReviewId]);
-  const externalEditCount =
-    useQuery({ ...reads.externalEditCount(nestId), enabled: !grantOnly }).data?.total ?? 0;
-  // Review-tab gate: comment activity keeps the tab reachable with stewardship
-  // off. Read only when nothing else already shows the tab, and only after the
-  // cold load has said what those other reasons are.
-  const reviewTabShownAnyway =
-    stewardshipEnabled ||
-    caps.canReviewDocs ||
-    reviewQueue.length > 0 ||
-    (caps.canManage && pendingDeletions.length > 0);
-  const feedFirstPage = useFeedComments(
-    nestId,
-    !grantOnly && !initialLoad && !reviewTabShownAnyway,
-  ).data;
-  const feedCommentsTotal =
-    feedFirstPage?.counts?.comments ??
-    (feedFirstPage?.items ?? []).filter((i) => i.type === "comment").length;
-  const showReviewTab = reviewTabShownAnyway || feedCommentsTotal > 0;
-
   // The steward roster is admin-only and sits in Collaborators, so it can open
   // that tab on its own, without the access controls.
   const showAccess = canManage || collabCanWrite;
@@ -1025,6 +993,8 @@ export function NestView({
   // gets the three views and no Setup (EX-6), and so does a share-grant-only
   // reader. Inside it each section keeps its old tab's gate.
   const canSeeSetup = nestSetupAllowed({ isReadOnly, grantOnly });
+  // A share-grant-only reader has no Stream: the server gives them none.
+  const streamAvailable = nestStreamAllowed({ grantOnly, isReaderView });
   const setupSections = visibleSetupSections({
     canManageGovernance,
     showCollaborators: showAccess || showStewards,
@@ -1035,7 +1005,7 @@ export function NestView({
   const tabVisible: Record<string, boolean> = {
     documents: true,
     // Stream is one of the three views: what changed, and what waits on you.
-    stream: !isReaderView,
+    stream: streamAvailable,
     setup: canSeeSetup,
   };
   useEffect(() => {
@@ -1058,7 +1028,7 @@ export function NestView({
   // caller to have the nest's chat; otherwise Documents.
   useEffect(() => {
     if (landed || !shellReady) return;
-    const view: NestViewKey = isReaderView ? "documents" : nestLandingView(opensOn, chatAvailable);
+    const view: NestViewKey = isReaderView ? "documents" : nestLandingView(opensOn, chatAvailable, streamAvailable);
     if (view === "chat") {
       onOpenChat?.({ replace: true });
       return;
@@ -1069,7 +1039,7 @@ export function NestView({
       onTabChange?.("stream");
     }
     setLanded(true);
-  }, [landed, shellReady, opensOn, chatAvailable, isReaderView]);
+  }, [landed, shellReady, opensOn, chatAvailable, streamAvailable, isReaderView]);
   // Deep link from a document: open settings only after the first load, so the
   // dialog never seeds itself from the pre-load defaults (stewardship "off").
   const settingsOpenedRef = useRef(false);
@@ -1169,63 +1139,6 @@ export function NestView({
     },
     [],
   );
-
-  // Decisions from the review pane. Errors are rethrown so the pane shows
-  // them inline beside the button that failed (a 403 from SoD, scope or
-  // licensing must not look like nothing happened).
-  const handleApprove = async (nodeId: string, note?: string) => {
-    try {
-      await api.approveNode(nestId, nodeId, note);
-    } catch (err: any) {
-      console.error("[NestView] approveNode failed", nestId, nodeId, err);
-      throw new Error(err?.message || "Approve failed");
-    }
-    toast.success("Approved and published");
-    // Drop the row now; reconcileSoon below reconciles in the background.
-    setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
-    // Stream's badge, My Work and the Home rail count it too (PO-1629 follow-up).
-    void refreshAfterDecision(qc, nestId);
-    reconcileSoon();
-  };
-
-  const handleRequestChanges = async (nodeId: string, note: string) => {
-    try {
-      await api.rejectNode(nestId, nodeId, note);
-    } catch (err: any) {
-      console.error("[NestView] rejectNode failed", nestId, nodeId, err);
-      throw new Error(err?.message || "Request changes failed");
-    }
-    toast.success("Sent back to the author");
-    setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
-    void refreshAfterDecision(qc, nestId);
-    reconcileSoon();
-  };
-
-  const handleReject = async (nodeId: string, note: string) => {
-    try {
-      await api.rejectNode(nestId, nodeId, note, "reject");
-    } catch (err: any) {
-      throw new Error(err?.message || "Reject failed");
-    }
-    toast.success("Rejected");
-    setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
-    void refreshAfterDecision(qc, nestId);
-    reconcileSoon();
-  };
-
-  // Cancel your own pending review — the document goes back to Draft rather
-  // than Delete being the only way out (CU-wdqcq007pe).
-  const withdrawSubmission = async (nodeId: string) => {
-    try {
-      await api.cancelReview(nestId, nodeId);
-      toast.success("Submission withdrawn — back to Draft");
-      fetchData();
-    } catch (err: any) {
-      console.error("[NestView] cancelReview failed", nestId, nodeId, err);
-      toast.error(err?.message || "Failed to withdraw submission");
-    }
-  };
-
 
   const handleRemoveSteward = async () => {
     const stewardId = removeStewardId!;
@@ -1607,6 +1520,7 @@ export function NestView({
           <NestViewSwitch
             value={activeTab === "documents" || activeTab === "stream" ? activeTab : null}
             chatAvailable={chatAvailable}
+            streamAvailable={streamAvailable}
             // What waits on this viewer's decision: Stream's count, story 2 (PO-1629).
             streamCount={decisionCount}
             onSelect={(v) => (v === "chat" ? onOpenChat?.() : setActiveTab(v))}
@@ -1725,14 +1639,14 @@ export function NestView({
               generates context into the nest. */}
         {!nestArchived && (
           <Button variant="outline" size="sm" className="md:hidden" onClick={() => setShowConnect(true)}>
-            <Link2 className="h-3.5 w-3.5 mr-1.5" />
-            Connect
+            <Link2 className="h-3.5 w-3.5 sm:mr-1.5" />
+            <span className="max-sm:sr-only">Connect</span>
           </Button>
         )}
         {!isReadOnly && (
           <Button variant="outline" size="sm" onClick={() => setShowGenerate(true)}>
-            <Sparkles className="h-3.5 w-3.5 mr-1.5" />
-            Add with AI
+            <Sparkles className="h-3.5 w-3.5 sm:mr-1.5" />
+            <span className="max-sm:sr-only">Add with AI</span>
           </Button>
         )}
         {/* Someone who can read this nest but not add to it can ask for that
@@ -1990,7 +1904,7 @@ export function NestView({
         {/* Stream (PO-1627, PO-1629): what changed, and what waits on a
             decision, in one list. The review queue and the external edits
             are items in it, decided where they stand. */}
-        {!isReaderView && (
+        {streamAvailable && (
           <TabsContent value="stream" className="space-y-6">
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
               <NestStream
@@ -1998,8 +1912,13 @@ export function NestView({
                 filter={streamFilter ?? defaultStreamFilter(decisionCount)}
                 onFilterChange={(f) => setActiveTab("stream", f)}
                 onOpenDocument={(id) => onOpenDocument(id)}
-                pendingDeletions={canManage ? pendingDeletions : []}
-                onResolveDeletion={(request, action) => setResolveTarget({ request, action })}
+                // A deletion request is an item of the Stream; the confirm
+                // dialog and what follows a delete are this page's.
+                onResolveDeletion={(requestId, action) => {
+                  const request = pendingDeletions.find((r) => r.id === requestId);
+                  if (request) setResolveTarget({ request, action });
+                  else void fetchData();
+                }}
                 // The header's "N pending review" and the review queue are
                 // this page's own state: re-read them after a Stream decision.
                 onDecided={reconcileSoon}

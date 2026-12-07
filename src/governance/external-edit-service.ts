@@ -490,6 +490,7 @@ async function recordVerdict(
   try {
     const { storage } = await engineCache.get(nestId);
     await new ChainEventLog(storage).append(event);
+    forgetNestExternalEditVerdicts(nestId);
     return true;
   } catch (err) {
     console.error(
@@ -549,24 +550,41 @@ function verdictOf(e: HashChainEvent): ExternalEditVerdict | null {
 
 /**
  * The nest's most recent verdicts on external edits, newest first, each with
- * the document it was on (PO-1629: Stream's "Earlier, already decided"). One
- * read of the chain-event log; the caller filters by what the viewer may read.
+ * the document it was on (PO-1629: Stream's "Earlier, already decided"). The
+ * caller filters by what the viewer may read.
+ *
+ * The chain-event log is one file that only grows, and reading it validates
+ * every event, so it is not read on every Stream load: the list is kept per
+ * nest and dropped when a verdict is recorded here (approve / reject below)
+ * or after VERDICTS_TTL_MS, which covers a verdict written by another process.
  */
-export async function listNestExternalEditVerdicts(
-  nestId: string,
-  limit: number,
-): Promise<Array<ExternalEditVerdict & { document_id: string }>> {
+const VERDICTS_TTL_MS = 60_000;
+/** The most verdicts kept per nest (Stream shows 20). */
+const VERDICTS_KEPT = 50;
+type NestVerdict = ExternalEditVerdict & { document_id: string };
+const nestVerdicts = new Map<string, { at: number; verdicts: NestVerdict[] }>();
+
+/** A verdict was recorded in this nest: the next read goes to the log. */
+export function forgetNestExternalEditVerdicts(nestId?: string): void {
+  if (nestId) nestVerdicts.delete(nestId);
+  else nestVerdicts.clear();
+}
+
+export async function listNestExternalEditVerdicts(nestId: string, limit: number): Promise<NestVerdict[]> {
+  const kept = nestVerdicts.get(nestId);
+  if (kept && Date.now() - kept.at < VERDICTS_TTL_MS) return kept.verdicts.slice(0, limit);
   try {
     const { storage } = await engineCache.get(nestId);
     const events = await new ChainEventLog(storage).readAll();
-    const out: Array<ExternalEditVerdict & { document_id: string }> = [];
-    for (let i = events.length - 1; i >= 0 && out.length < limit; i--) {
+    const out: NestVerdict[] = [];
+    for (let i = events.length - 1; i >= 0 && out.length < VERDICTS_KEPT; i--) {
       const e = events[i];
       const v = verdictOf(e);
       const doc = e.document_id;
       if (v && typeof doc === "string") out.push({ ...v, document_id: doc });
     }
-    return out;
+    nestVerdicts.set(nestId, { at: Date.now(), verdicts: out });
+    return out.slice(0, limit);
   } catch (err) {
     console.error(`[external-edit] failed to read verdicts for ${nestId}:`, err);
     return [];

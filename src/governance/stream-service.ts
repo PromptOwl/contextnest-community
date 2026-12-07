@@ -126,6 +126,8 @@ export interface StreamFilters {
   nest?: string[];
   tag?: string[];
   type?: string[];
+  /** Every type but these (a nest's Stream "Documents" filter: not an app or table). */
+  typeNot?: string[];
   author?: string[];
   /** Lower bound on the version's timestamp, "YYYY-MM-DD HH:MM:SS" (UTC). */
   since?: string;
@@ -377,6 +379,7 @@ export async function getDocStream(params: {
   const authors = (f.author ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean);
   const tags = (f.tag ?? []).map(normalizeTag).filter(Boolean);
   const types = (f.type ?? []).map((t) => t.trim()).filter(Boolean);
+  const typesNot = (f.typeNot ?? []).map((t) => t.trim()).filter(Boolean);
 
   // What the caller may see over `scopeList`, inside the since-window.
   const visible = (scopeList: NestScope[]) => {
@@ -396,7 +399,7 @@ export async function getDocStream(params: {
   // `source` reads the write's attribution, which a public reader never sees
   // (no author, no client) — so, like the author facet, it runs over member
   // scopes only and is never an oracle for an agent's name.
-  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || !!f.source;
+  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || typesNot.length > 0 || !!f.source;
   const { where, params: whereParams } = visible(memberFacetFiltered ? memberScopes : scopes);
   if (f.nest?.length) {
     where.push(`v.nest_id IN (${f.nest.map(() => "?").join(",")})`);
@@ -405,6 +408,10 @@ export async function getDocStream(params: {
   if (types.length) {
     where.push(`ni.type IN (${types.map(() => "?").join(",")})`);
     whereParams.push(...types);
+  }
+  if (typesNot.length) {
+    where.push(`ni.type NOT IN (${typesNot.map(() => "?").join(",")})`);
+    whereParams.push(...typesNot);
   }
   if (authors.length) {
     // Emails are stored lowercased; LOWER() keeps a legacy mixed-case row

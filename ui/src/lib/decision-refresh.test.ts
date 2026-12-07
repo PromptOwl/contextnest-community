@@ -19,7 +19,6 @@ describe("refreshAfterDecision", () => {
       keys.nestDecisionCount("n1"),
       keys.nestStreamPage("n1", "needs"),
       keys.reviewQueue("n1", "pending"),
-      keys.externalEditCount("n1"),
       keys.deletionRequests("n1", "all"),
       [...keys.myWorkAll(), "home-rail"],
       keys.myWork(50, 0, 0, false),
@@ -41,11 +40,5 @@ describe("every decision path refreshes the counts", () => {
   });
   it("the nest page re-reads its own queue after a Stream decision (Documents header)", () => {
     expect(nestView).toMatch(/<NestStream[\s\S]*?onDecided=\{reconcileSoon\}/);
-  });
-  it("the nest page's review pane decisions refresh Stream's badge and My Work", () => {
-    for (const handler of ["handleApprove", "handleRequestChanges", "handleReject"]) {
-      const body = nestView.slice(nestView.indexOf(`const ${handler} = async`));
-      expect(body.slice(0, body.indexOf("\n  };")), handler).toMatch(/refreshAfterDecision\(qc, nestId\)/);
-    }
   });
 });

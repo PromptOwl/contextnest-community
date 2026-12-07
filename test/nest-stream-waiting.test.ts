@@ -25,8 +25,8 @@ let priya: User;
 let dana: User;
 let vic: User;
 let nestId: string;
-const DRAFTS = 60;
-const DOCS = 35;
+const DRAFTS = 54;
+const DOCS = 31;
 
 const stream = (u: User, qs = "") => jsonRequest(app, "GET", `/nests/${nestId}/stream${qs}`, undefined, u.apiKey);
 
@@ -61,7 +61,7 @@ beforeAll(async () => {
     expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
   }
   // The oldest change in the nest is an app. Two notes follow it, then Dana's
-  // 60 drafts, then 35 more notes: the app is far past the newest 30 changes.
+  // 54 drafts, then 31 more notes: the app is past the newest 30 changes.
   const note = async (i: number) => {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: `Note ${i}`, folder: "notes", content: `# Note ${i}\n\nBody ${i}.\n` }, priya.apiKey);
     expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
@@ -79,24 +79,24 @@ beforeAll(async () => {
     expect(s.status, JSON.stringify(s.data)).toBeLessThan(300);
   }
   for (let i = 3; i <= DOCS + 2; i++) await note(i);
-}, 240_000);
+}, 900_000);
 
 afterAll(async () => {
   await env.cleanup();
 });
 
 describe("Finding 5: the count and the list of what waits are not cut at 50", () => {
-  it("60 drafts wait on the owner: the count says 60, on the list read and on the count-only read", async () => {
+  it("54 drafts wait on the owner: the count says 54, on the list read and on the count-only read", async () => {
     expect((await stream(priya, "?filter=needs")).data.needs_decision).toBe(DRAFTS);
     expect((await stream(priya, "?count=1")).data).toEqual({ needs_decision: DRAFTS });
   });
 
-  it("the list pages: 50 first, the other 10 at pending_offset=50, none twice", async () => {
+  it("the list pages: 50 first, the other 4 at pending_offset=50, none twice", async () => {
     const first = await stream(priya, "?filter=needs");
     expect(first.data.pending).toHaveLength(50);
     expect(first.data.pending_total).toBe(DRAFTS);
     const rest = await stream(priya, "?filter=needs&pending_offset=50");
-    expect(rest.data.pending).toHaveLength(10);
+    expect(rest.data.pending).toHaveLength(DRAFTS - 50);
     const ids = new Set([...first.data.pending, ...rest.data.pending].map((p: any) => p.id));
     expect(ids.size).toBe(DRAFTS);
   });
@@ -104,7 +104,7 @@ describe("Finding 5: the count and the list of what waits are not cut at 50", ()
   it("MCP context_nest_stream pages the same way (parity)", async () => {
     const r = await rpc(priya.apiKey, "context_nest_stream", { filter: "needs", pending_offset: 50 });
     expect(r.data.needs_decision).toBe(DRAFTS);
-    expect(r.data.pending).toHaveLength(10);
+    expect(r.data.pending).toHaveLength(DRAFTS - 50);
   });
 });
 

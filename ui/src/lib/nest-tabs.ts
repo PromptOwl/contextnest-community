@@ -24,13 +24,24 @@ export function nestOpensOn(raw: unknown): NestViewKey {
 }
 
 /**
- * Where a nest lands when it is opened with no view named: its `opens_on`, but
- * Chat only for someone who has the nest's chat (members, with chat on);
- * anyone else gets Documents.
+ * Who gets Stream: anyone in the nest but a share-grant-only reader (they
+ * read a document or a folder, not the nest's review queue and feed: the
+ * server gives them no Stream), and never in the reader view.
  */
-export function nestLandingView(opensOn: unknown, chatAvailable: boolean): NestViewKey {
+export function nestStreamAllowed(o: { grantOnly: boolean; isReaderView: boolean }): boolean {
+  return !o.grantOnly && !o.isReaderView;
+}
+
+/**
+ * Where a nest lands when it is opened with no view named: its `opens_on`, but
+ * Chat only for someone who has the nest's chat (members, with chat on) and
+ * Stream only for someone who has Stream; anyone else gets Documents.
+ */
+export function nestLandingView(opensOn: unknown, chatAvailable: boolean, streamAvailable = true): NestViewKey {
   const view = nestOpensOn(opensOn);
-  return view === "chat" && !chatAvailable ? DEFAULT_NEST_VIEW : view;
+  if (view === "chat" && !chatAvailable) return DEFAULT_NEST_VIEW;
+  if (view === "stream" && !streamAvailable) return DEFAULT_NEST_VIEW;
+  return view;
 }
 
 /**

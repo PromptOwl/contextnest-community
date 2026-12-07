@@ -72,7 +72,7 @@ function render(filter: StreamFilter, page: Partial<NestStreamPage>) {
   qc.setQueryData(keys.nestDecisionCount(NEST), { needs_decision: full.needs_decision });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <NestStream nestId={NEST} filter={filter} onFilterChange={noop} onOpenDocument={noop} />
+      <NestStream nestId={NEST} filter={filter} onFilterChange={noop} onOpenDocument={noop} onResolveDeletion={noop} />
     </QueryClientProvider>,
   );
 }
