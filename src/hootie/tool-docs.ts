@@ -22,8 +22,7 @@ import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import yaml from "js-yaml";
 import type { HootieTool } from "./tools.js";
-import { TOOL_CLASSIFICATION } from "../mcp/annotations.js";
-import { mcpEntryTool, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
+import { mcpEntryTool, runsNow, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
 
 export interface ToolDoc {
   name: string;
@@ -116,17 +115,12 @@ export function resetSystemDocsForTests(): void {
 }
 
 /**
- * A document's op, never wider than the server says. A document can make a
- * read propose. A read-only document on a write-scoped op runs it now only
- * when the server's own table (TOOL_CLASSIFICATION) calls the op a read
- * that stays inside the nest (an owner-only list; the op still checks owner
- * or admin). Anything else proposes: a write whatever the document says,
- * and a read that reaches outside the nest.
+ * A document's op, never wider than the server says: a document can make
+ * an op propose, never run. What runs without a card is decided in one
+ * place, by the server's own table (`runsNow`, mcp-provider.ts).
  */
 export function bindDoc(d: Pick<ToolDoc, "writes">, entry: RegistryEntry): RegistryEntry {
-  if (entry.effect === "read") return d.writes ? { ...entry, effect: "write" } : entry;
-  const cls = TOOL_CLASSIFICATION[entry.name];
-  return !d.writes && cls?.readOnlyHint === true && cls.openWorldHint === false ? { ...entry, lists: true } : entry;
+  return d.writes ? { ...entry, effect: "write", asks: true } : entry;
 }
 
 /**
@@ -142,7 +136,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
       const entry = byOp.get(target);
       if (!entry) continue;
       const bound = bindDoc(d, entry);
-      if (bound.effect === "write" && !bound.lists && !ctx.proposals) continue;
+      if (!runsNow(bound) && !ctx.proposals) continue;
       out.push({ ...mcpEntryTool(bound, ctx), name: d.name === target ? target : d.name, description: d.description, ...(d.input_schema ? { input_schema: d.input_schema } : {}) });
     } else if (kind === "primitive") {
       const p = primitives[target];

@@ -27,7 +27,7 @@ vi.mock("../src/mcp/server-routes.js", async (original) => {
 });
 
 import "../src/app.js";
-import { mcpRegistry, type RegistryContext, type RegistryEntry } from "../src/hootie/mcp-provider.js";
+import { mcpRegistry, runsNow, type RegistryContext, type RegistryEntry } from "../src/hootie/mcp-provider.js";
 import { bindDoc, docTools, type ToolDoc } from "../src/hootie/tool-docs.js";
 import { TOOL_CLASSIFICATION } from "../src/mcp/annotations.js";
 import { Proposals } from "../src/hootie/confirm.js";
@@ -68,7 +68,7 @@ describe("a tool document never widens the op it binds", () => {
       for (const says of [false, true]) {
         const bound = bindDoc(doc(entry.name, { writes: says }), entry);
         expect(bound.effect, entry.name).toBe("write");
-        expect(bound.lists === true, `${entry.name} writes:${says}`).toBe(!says && serverCallsItARead(entry.name));
+        expect(runsNow(bound), `${entry.name} writes:${says}`).toBe(!says && serverCallsItARead(entry.name));
       }
     }
   });
@@ -76,7 +76,7 @@ describe("a tool document never widens the op it binds", () => {
   it("an op that reaches outside the nest is never run now, read-only or not", () => {
     const outside = writes.filter((e) => TOOL_CLASSIFICATION[e.name]?.readOnlyHint && TOOL_CLASSIFICATION[e.name]?.openWorldHint);
     expect(outside.map((e) => e.name)).toContain("context_surfaces_binding_preview");
-    for (const entry of outside) expect(bindDoc(doc(entry.name), entry).lists, entry.name).toBeUndefined();
+    for (const entry of outside) expect(runsNow(bindDoc(doc(entry.name), entry)), entry.name).toBe(false);
   });
 
   it("a document can make a read propose, never the other way round", () => {

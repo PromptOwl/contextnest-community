@@ -11,7 +11,7 @@
  * one place every tool's effect is classified, so a new tool needs nothing
  * here: read-only runs, everything else asks, and anything that removes
  * (a delete/remove/revoke/leave tool or action) or changes who can see
- * something (ACCESS) asks twice. What the card says is present.ts.
+ * something (the table's `access`) asks twice. What the card says is present.ts.
  *
  * Proposals live in this process's memory for BATCH_TTL_MS and are bound to
  * the person who was shown them. On a multi-instance deployment a Confirm
@@ -19,34 +19,12 @@
  * rate-limit window); a lost batch answers "expired" and nothing runs.
  */
 import { randomUUID } from "crypto";
-import { TOOL_CLASSIFICATION } from "../mcp/annotations.js";
+import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../mcp/annotations.js";
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 
 export type Policy = "run" | "confirm" | "confirm-strong";
 
-const REMOVAL = /(^|_)(delete|remove|revoke|reject|leave|let_go|archive|unshare)(_|$)/;
-
-/**
- * Changes to who can see something (FU-5): sharing, visibility, grants,
- * public links, teams, stewards, access requests, a channel's members. Each
- * entry says which calls of that tool change access.
- */
-const ACCESS: Record<string, (args: Record<string, unknown>) => boolean> = {
-  context_set_visibility: () => true,
-  context_share_nest: () => true,
-  context_grant: () => true,
-  context_assign_steward: () => true,
-  context_public_link_create: () => true,
-  context_public_link_update: () => true,
-  context_resolve_access_request: () => true,
-  context_nest_teams: (a) => a.action === "share",
-  context_channel_members: (a) => ["invite", "add", "private", "public"].includes(String(a.action)),
-};
-
-/** Does this call change who can see something? */
-export function changesAccess(name: string, args: Record<string, unknown> = {}): boolean {
-  return Object.hasOwn(ACCESS, name) && ACCESS[name](args);
-}
+const REMOVAL = /(^|_)(delete|remove|revoke|reject|leave|let_go|archive|archived|unshare)(_|$)/;
 
 /**
  * Did the person ask to change who can see something? Hootie proposes an
@@ -54,7 +32,7 @@ export function changesAccess(name: string, args: Record<string, unknown> = {}):
  * everyone" is about a board, not about who can read Fernhill (FU-5).
  */
 const ASKED_FOR_ACCESS =
-  /\b(shar(e|es|ed|ing)|unshare|access|visib(le|ility)|public|private|invit(e|es|ed|ing)|grant|permission|collaborator|steward|who can (see|read|open|edit|view)|(let|give)\s+\S+(\s+\S+)?\s+(see|read|open|edit|view|access)|add\s+\S+(\s+\S+)?\s+to\s+(the\s+)?(nest|channel|team|#))/i;
+  /\b(shar(e|es|ed|ing)|unshare|access|hir(e|es|ed|ing)|webhooks?|slack|headless|system identit(y|ies)|visib(le|ility)|public|private|invit(e|es|ed|ing)|grant|permission|collaborator|steward|who can (see|read|open|edit|view)|(let|give)\s+\S+(\s+\S+)?\s+(see|read|open|edit|view|access)|add\s+\S+(\s+\S+)?\s+to\s+(the\s+)?(nest|channel|team|conversation|group|#))/i;
 export const askedForAccess = (request: string): boolean => ASKED_FOR_ACCESS.test(request);
 
 /** What the model hears when it reaches for an access change nobody asked for. */
@@ -63,10 +41,11 @@ export const ACCESS_NOT_ASKED =
 
 /** What happens when the model calls `name` with `args`. */
 export function confirmPolicy(name: string, args: Record<string, unknown> = {}): Policy {
-  const cls = TOOL_CLASSIFICATION[name];
-  if (cls?.readOnlyHint) return "run";
-  const action = typeof args.action === "string" ? args.action.toLowerCase() : "";
-  if (REMOVAL.test(name) || REMOVAL.test(action) || changesAccess(name, args)) return "confirm-strong";
+  if (isReadCall(name, args)) return "run";
+  // What a call does can sit in its action or in the status it sets
+  // (`context_update { status: "archived" }` archives).
+  const says = (v: unknown) => typeof v === "string" && REMOVAL.test(v.toLowerCase());
+  if (REMOVAL.test(name) || says(args.action) || says(args.status) || changesAccess(name, args)) return "confirm-strong";
   return "confirm";
 }
 
@@ -169,7 +148,9 @@ export async function confirmBatch(params: {
   const b = batches.get(params.batch);
   // Someone else's batch reads exactly like a lost one.
   if (!b || b.userId !== params.userId) return { status: "expired" };
-  const chosen = params.approve.map((a) => ({ a, p: b.items.get(a.id) })).filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p);
+  // Each action once, however often the request names it.
+  const once = [...new Map(params.approve.map((a) => [a.id, a])).values()];
+  const chosen = once.map((a) => ({ a, p: b.items.get(a.id) })).filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p);
   if (chosen.some(({ p }) => asksTwice(p.action)) && !params.strong) return { status: "needs_strong" };
   batches.delete(params.batch);
   if (chosen.length === 0) return { status: "cancelled" };
