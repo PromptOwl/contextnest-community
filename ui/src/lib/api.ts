@@ -1165,7 +1165,12 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** What a Slack account link from a card in this nest does to nest access
+   *  (PO-1624). Owner / admin to set. */
+  slack_link_access?: SlackLinkAccess;
 }
+
+export type SlackLinkAccess = "ask_owner" | "automatic" | "off";
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
 
@@ -1245,6 +1250,7 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    slack_link_access?: SlackLinkAccess;
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {

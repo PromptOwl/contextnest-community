@@ -7,7 +7,7 @@ import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from ".
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -135,10 +135,11 @@ export const HISTORICAL_MIGRATIONS = [
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
   "107_container_nests",
+  "109_nest_slack_link_access",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
-const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id"];
+const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id", "109_nest_slack_link_access"];
 
 export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> {
   await db.exec(`
@@ -1635,6 +1636,12 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     );
     CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
   `);
+
+  // Migration 109 parity: what a Slack account link does to nest access
+  // (PO-1624). The backfill runs once: a nest an owner later sets to
+  // ask_owner must not flip back to automatic on the next boot.
+  await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS slack_link_access TEXT NOT NULL DEFAULT 'ask_owner';");
+  if (pendingOnce.has("109_nest_slack_link_access")) await db.exec(SLACK_LINK_ACCESS_BACKFILL);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

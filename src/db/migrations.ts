@@ -14,6 +14,16 @@ export const HIRED_AGENT_OWNER_BACKFILL = `
     SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
   ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
 
+/**
+ * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
+ * Slack account link makes the person a reader) as `automatic`; every other
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 109.
+ * Decision to flip: drop this UPDATE and every existing nest asks the owner.
+ */
+export const SLACK_LINK_ACCESS_BACKFILL = `
+  UPDATE nests SET slack_link_access = 'automatic'
+   WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
+
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -2927,6 +2937,16 @@ export function runMigrations(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
     `);
     recordMigration("107_container_nests");
+  }
+
+  // 109: what a Slack account link does to nest access (PO-1624): ask_owner
+  //   (default), automatic (the PO-1576 behaviour) or off. 107 and 108 are
+  //   taken by open PRs (container nests, PO-1555/PO-1556).
+  if (!hasMigration("109_nest_slack_link_access")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
+    })();
+    recordMigration("109_nest_slack_link_access");
   }
 }
 
