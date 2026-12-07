@@ -38,7 +38,6 @@ import {
   NotFoundError,
   ValidationError,
 } from "../shared/errors.js";
-import { getNodeForCaller } from "./service.js";
 import { layoutHasApp } from "../views/app-mode.js";
 
 export type PinScope = "nest" | "user";
@@ -219,17 +218,18 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
 
 /**
  * Whether one view is an app (PO-1613): its layout has an html block — the
- * same shape test as PO-1585's `view_app.available`. Read through the caller's
- * own access (an unreadable or missing node is simply not an app here).
+ * same shape test as PO-1585's `view_app.available`. Reads the node index, like
+ * the pin lists, so pinning and listing never disagree. An unreadable or
+ * missing node is simply not an app here.
  */
 export async function isAppView(nestId: string, nodeId: string, userId: string, email: string): Promise<boolean> {
-  try {
-    const node = await getNodeForCaller(nestId, { id: nodeId }, userId, email);
-    return node.frontmatter?.type === "view" && layoutHasApp((node.frontmatter as { view?: unknown }).view);
-  } catch (err) {
-    if (err instanceof NotFoundError || err instanceof ForbiddenError) return false;
-    throw err;
-  }
+  await ensureNodeIndex(nestId);
+  const row = (await getDb().get(
+    "SELECT type, frontmatter_json FROM node_index WHERE nest_id = ? AND node_id = ?",
+    [nestId, nodeId],
+  )) as { type: string; frontmatter_json: string } | undefined;
+  if (!row || !indexRowIsApp(row.type, row.frontmatter_json)) return false;
+  return canReadNode(nestId, nodeId, userId, email);
 }
 
 export interface HomeApp {

@@ -72,7 +72,6 @@ export const APP_PIN_TOOL_DEFINITIONS = [
 
 const failure = (message: string, code: string): ToolResult => ({ text: message, data: { code, message }, isError: true });
 
-
 export interface AppPinToolContext {
   userId: string;
   userEmail: string;
