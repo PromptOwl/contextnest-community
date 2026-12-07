@@ -115,6 +115,20 @@ describe("Hootie's governed instructions", () => {
     return { system: systems[0] ?? "", cacheBreak: breaks[0], events };
   }
 
+  it("S-1/S-2 (PO-1673): an admin opening Settings → Hootie gets the system nest before anything is saved; a non-admin's read creates nothing", async () => {
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const theirs = await req(dana, "GET", "/hootie/instructions");
+    expect(theirs.status).toBe(200);
+    expect(theirs.data.organization.system_nest).toBeUndefined();
+    expect(await systemNestId()).toBeNull();
+    const first = await req(priya, "GET", "/hootie/instructions");
+    expect(first.status).toBe(200);
+    expect(first.data.organization.system_nest).toEqual(expect.any(String));
+    expect(await systemNestId()).toBe(first.data.organization.system_nest);
+    // Once: a second read is the same nest.
+    expect((await req(priya, "GET", "/hootie/instructions")).data.organization.system_nest).toBe(first.data.organization.system_nest);
+  });
+
   it("EX-1: an admin's save is a draft waiting for review; live answers are unchanged", async () => {
     const r = await req(priya, "PUT", "/hootie/instructions/organization", {
       text: "## Required\n\nORG-REQUIRED: Never give legal advice.\n\n## Defaults\n\nORG-DEFAULT: Always answer in two sentences, then list sources.",
