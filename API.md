@@ -2584,7 +2584,7 @@ Nest-level summary stats.
 Returns CONTEXT.md content.
 
 ### GET `/nests/:nestId/folders`
-The nest's folder tree on its own, for callers that want the *shape* of the vault (a navigable tree, a folder picker) and none of its content. Per-folder counts come from the document index and the folders themselves from the vault's directories — no document is opened either way, so this stays cheap on a vault where listing the documents would not be. A folder holding no document is listed with `count: 0`. Counts are over the documents the caller can read: a direct message or private channel they are not in is not counted.
+The nest's folder tree on its own, for callers that want the *shape* of the vault (a navigable tree, a folder picker) and none of its content. Per-folder counts come from the document index and the folders themselves from the vault's directories — no document is opened either way, so this stays cheap on a vault where listing the documents would not be. A folder holding no document is listed with `count: 0`. Counts are over the documents the caller can read: a direct message or private channel they are not in is not counted. The chat folders (`conversations`, `channels`) are the exception to "a folder holding no document is listed": each is listed only when it holds a chat the caller can read, so a member in no DM gets no `conversations` folder at all (the same rule holds for the Documents tree, `GET /nests/:nestId/census`).
 
 Query: `?folder=<path>` (that subtree only; defaults to the whole nest), `?recursive=0` (direct children of `folder` only).
 
