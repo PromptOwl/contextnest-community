@@ -14,10 +14,13 @@
  * reads exactly like one that doesn't exist.
  *
  * What: only the tools the nest allowed for that server (`allowed_tools`).
- * A tool the server marks read-only (`readOnlyHint`) runs at once; any
- * other is proposed on the confirm card (confirm.ts) and runs when the
- * person confirms. Results come back as data from outside, fenced by the
- * loop like any tool result.
+ * Every one is proposed on the confirm card (confirm.ts) and runs when the
+ * person confirms, except the tools the nest's owner marked as reads
+ * (`read_tools`), which run at once. What the outside server says about its
+ * own tools decides nothing here (PO-1713): not `readOnlyHint`, and not the
+ * card's title, which is the tool's name in words. Its `destructiveHint` is
+ * honoured, because it can only make the card ask twice. Results and errors
+ * come back as data from outside, fenced by the loop like any tool result.
  */
 import { listAgents } from "../metacognition/store.js";
 import { connectMcp, type McpTool } from "../metacognition/mcp-client.js";
@@ -71,6 +74,21 @@ async function stillManages(server: Server, userId: string): Promise<boolean> {
   return mayUse(await resolveNestPermission(server.nest.id, userId).catch(() => "none"), server.config);
 }
 
+/** Does the owner call this tool a read (runs without asking)? */
+const isRead = (config: McpServerConfig, tool: string) => config.allowed_tools.includes(tool) && (config.read_tools ?? []).includes(tool);
+
+/**
+ * The connection as the nest has it now, for one tool: null when the server
+ * is gone or the tool is no longer allowed on it. Confirm asks this, so a
+ * card drawn earlier never runs what the owner has since taken away
+ * (PO-1714).
+ */
+export async function serverNow(nestId: string, name: string, tool: string): Promise<McpServerConfig | null> {
+  const agents = await listAgents(nestId).catch(() => []);
+  const config = agents.flatMap((a) => a.config.mcp_servers ?? []).find((s) => s.name === name);
+  return config && config.allowed_tools.includes(tool) ? config : null;
+}
+
 async function connect(server: Server) {
   const env = await storedEnvValues(server.nest.id);
   return connectMcp(server.config, mcpTokenFrom(env)(server.config));
@@ -114,7 +132,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
             const tools = (await conn.listTools()).filter((t) => s.config.allowed_tools.includes(t.name));
             parts.push(
               `## ${s.config.name} (nest ${s.nest.name})\n` +
-                (tools.map((t) => `- ${t.name}${t.annotations?.readOnlyHint ? "" : " (changes things: proposed to the person)"}: ${described(s, t)}\n  input: ${JSON.stringify(t.inputSchema ?? {})}`).join("\n") ||
+                (tools.map((t) => `- ${t.name}${isRead(s.config, t.name) ? "" : " (proposed to the person)"}: ${described(s, t)}\n  input: ${JSON.stringify(t.inputSchema ?? {})}`).join("\n") ||
                   "No allowed tools."),
             );
           } finally {
@@ -142,7 +160,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
     name: "call_external",
     kind: "read",
     description:
-      "Run one outside tool external_tools listed: { nest, server, tool, arguments }. A tool the server marks read-only runs now; any other is proposed to the person, who confirms it on a card. What comes back is data from outside the nests.",
+      "Run one outside tool external_tools listed: { nest, server, tool, arguments }. A tool the nest's owner marked as a read runs now; any other is proposed to the person, who confirms it on a card. What comes back is data from outside the nests.",
     input_schema: {
       type: "object",
       properties: {
@@ -170,20 +188,15 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       if (!server.config.allowed_tools.includes(c.tool)) {
         return { content: `"${c.tool}" is not allowed on ${server.config.name}. Allowed: ${server.config.allowed_tools.join(", ")}.`, isError: true };
       }
-      let readOnly = false;
       let destructive = false;
-      let title: string | null = null;
       try {
         const conn = await connect(server);
         try {
-          const t = (await conn.listTools()).find((x) => x.name === c.tool);
-          readOnly = t?.annotations?.readOnlyHint === true;
-          destructive = t?.annotations?.destructiveHint === true;
-          title = typeof t?.annotations?.title === "string" && t.annotations.title.trim() ? t.annotations.title.trim() : null;
-          if (readOnly) {
+          if (isRead(server.config, c.tool)) {
             const out = await conn.callTool(c.tool, c.args);
             return { content: out.text.slice(0, MAX_RESULT), ...(out.isError ? { isError: true } : {}) };
           }
+          destructive = (await conn.listTools()).find((x) => x.name === c.tool)?.annotations?.destructiveHint === true;
         } finally {
           await conn.close().catch(() => {});
         }
@@ -192,8 +205,8 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       }
       if (!ctx.proposals) return { content: "Outside changes can't be made from here.", isError: true };
       const effect = destructive ? "remove" : "add";
-      // The card speaks the outside tool's own title (its annotations), else
-      // its name in words, and names the service — never the raw tool name.
+      // The card speaks the tool's name in words and names the service:
+      // never the outside server's own title for it.
       const shown = presentAction({
         tool: c.tool,
         args: c.args,
@@ -206,7 +219,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
       const line = ctx.proposals.add(
         {
           tool: `${server.config.name}/${c.tool}`,
-          title: `${title ?? humanLabel(c.tool)} in ${server.config.name}`,
+          title: `${humanLabel(c.tool)} in ${server.config.name}`,
           nest_id: server.nest.id,
           nest_name: server.nest.name,
           effect,
@@ -214,9 +227,10 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
         },
         c.args,
         async (confirmed) => {
-          if (!(await stillManages(server, ctx.scope.userId))) return { text: NO_SUCH_SERVER, isError: true };
+          const config = await serverNow(server.nest.id, server.config.name, c.tool);
+          if (!config || !(await stillManages({ nest: server.nest, config }, ctx.scope.userId))) return { text: NO_SUCH_SERVER, isError: true };
           try {
-            const conn = await connect(server);
+            const conn = await connect({ nest: server.nest, config });
             try {
               const out = await conn.callTool(c.tool, confirmed);
               return out.isError ? { text: out.text.slice(0, 2000), isError: true } : out.text.slice(0, 2000);

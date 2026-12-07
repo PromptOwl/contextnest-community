@@ -28,8 +28,8 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin,
-                    or editors/readers if the owner set hootie_use): read-only
-                    tools run, the rest are proposed
+                    or editors/readers if the owner set hootie_use): owner-marked
+                    reads run, the rest are proposed
   skills-provider.ts the nests' published `skill` documents, listed with the
                     MCP list op as the person, matched to the question by
                     title, named in the prompt; use_skill reads one
