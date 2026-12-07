@@ -93,6 +93,8 @@ export function HootieInstructions({ layer }: { layer: api.InstructionLayerName 
           size="sm"
           disabled={busy || !dirty}
           onClick={() => run(() => api.saveHootieInstructions(layer, value), layer === "me" ? "Saved. Your answers use it now." : "Draft saved. Publish it to make it live.")}
+          // Account's name row has a "Save" too: the name says which one this is.
+          aria-label={layer === "me" ? "Save instructions" : undefined}
           data-testid={`hootie-instructions-${layer}-save`}
         >
           {layer === "me" ? "Save" : "Save draft"}
