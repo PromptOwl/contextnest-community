@@ -101,7 +101,20 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
         : !d.writes && entry.effect === "write" && TOOL_CLASSIFICATION[target]?.readOnlyHint ? { ...entry, lists: true }
         : entry;
       if (bound.effect === "write" && !bound.lists && !ctx.proposals) continue;
-      out.push({ ...mcpEntryTool(bound, ctx), name: d.name === target ? target : d.name, ...(d.description ? { description: d.description } : {}), ...(d.input_schema ? { input_schema: d.input_schema } : {}) });
+      const tool = mcpEntryTool(bound, ctx);
+      // A document's own schema is also what reaches the op: anything else the model adds is dropped.
+      const keys = d.input_schema && Object.keys((d.input_schema.properties ?? {}) as object);
+      const only = (input: unknown) =>
+        keys && input && typeof input === "object" ? Object.fromEntries(Object.entries(input).filter(([k]) => keys.includes(k))) : input;
+      out.push({
+        ...tool,
+        name: d.name === target ? target : d.name,
+        ...(d.description ? { description: d.description } : {}),
+        ...(d.input_schema ? { input_schema: d.input_schema } : {}),
+        validate: (input) => tool.validate?.(only(input)) ?? null,
+        status: (input) => tool.status(only(input)),
+        run: (input, signal) => tool.run(only(input), signal),
+      });
     } else if (kind === "primitive") {
       const p = primitives[target];
       if (!p) continue;

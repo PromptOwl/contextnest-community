@@ -364,6 +364,26 @@ describe("launching", () => {
     expect(confirmCard(e.events)).toBeUndefined();
   });
 
+  it("PO-1666 fix: pause and resume change only the agent's switch; extra settings the model adds never reach the op", async () => {
+    const cfg = { persona: { name: "Curator", avatar: "CU" }, scope: { read: [], propose: [] }, caps: { max_proposals: 3 } };
+    const put = await jsonRequest(app, "PUT", `/nests/${fernhill}/metacognition/nodes/curator`, cfg, priya.apiKey);
+    expect(put.status, JSON.stringify(put.data)).toBe(200);
+    const agent = async () => (await jsonRequest(app, "GET", `/nests/${fernhill}/metacognition/nodes/curator`, undefined, priya.apiKey)).data.agent;
+    for (const enabled of [false, true]) {
+      // What the recording run's model did: only some settings, beside the switch.
+      scriptedRounds = [{ calls: [{ name: "pause_agent", input: { nest: "Fernhill", agent: "nodes/curator", enabled, caps: { max_steps: 5 } } }] }, { text: "On the card." }];
+      const r = await chat(priya, enabled ? "resume the curator" : "pause the curator");
+      const card = confirmCard(r.events);
+      expect(card.actions[0].tool).toBe("context_metacognition_configure");
+      const c = await confirmAll(priya, card);
+      expect(c.data.results[0].ok, c.text).toBe(true);
+      const a = await agent();
+      expect(a.enabled).toBe(enabled);
+      expect(a.persona.name).toBe("Curator");
+      expect(a.caps.max_proposals).toBe(3);
+    }
+  });
+
   it("EX-6: listing a nest's agents is a read (the server's annotations say so): it runs at once, no card; an editor is still refused by the op", async () => {
     scriptedRounds = [{ calls: [{ name: "context_metacognition_list", input: { nest: "Fernhill" } }] }, { text: "ok" }];
     modelRounds = [];

@@ -126,6 +126,23 @@ describe("EX-1, EX-2, EX-3: health in the room, for owners and admins", () => {
   });
 });
 
+describe("PO-1666 fix: configure with only { enabled } pauses or resumes and keeps the settings", () => {
+  it("MCP and REST: the switch changes, nothing else; an editor is still refused", async () => {
+    const off = await callTool(owner.apiKey, "context_metacognition_configure", { agent: AGENT, enabled: false });
+    expect(off.isError, off.text).toBe(false);
+    let a = (await jsonRequest(app, "GET", `/nests/${nestId}/metacognition/${AGENT}`, undefined, owner.apiKey)).data.agent;
+    expect(a).toEqual(expect.objectContaining({ enabled: false }));
+    expect(a.persona.name).toBe("Curator");
+    expect(a.caps.max_proposals).toBe(3);
+    expect((await room(owner)).health[0].paused).toBe(1);
+    expect((await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/${AGENT}`, { enabled: true }, admin.apiKey)).status).toBe(200);
+    a = (await jsonRequest(app, "GET", `/nests/${nestId}/metacognition/${AGENT}`, undefined, owner.apiKey)).data.agent;
+    expect(a.enabled).toBe(true);
+    expect(a.caps.max_proposals).toBe(3);
+    expect((await callTool(editor.apiKey, "context_metacognition_configure", { agent: AGENT, enabled: false })).isError).toBe(true);
+  });
+});
+
 describe("EX-6, EX-7 (denied)", () => {
   it("EX-6 an editor sees no keep-current agents or runs, and can't read or set the schedule", async () => {
     const r = await room(editor);

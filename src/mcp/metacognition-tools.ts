@@ -58,7 +58,7 @@ const CONFIG_PROPERTIES = {
     type: "object",
     description: '{ recipients: ("owner"|"reviewers"|member email)[], channels: ("email"|"connectors")[], max_per_run? } — default: nobody',
   },
-  enabled: { type: "boolean", description: "false keeps the settings but stops it running (default true)" },
+  enabled: { type: "boolean", description: "false keeps the settings but stops it running (default true). Sent alone to a saved agent, it pauses or resumes it and keeps every other setting." },
 } as const;
 
 const EXAMPLE_BODY = JSON.stringify({

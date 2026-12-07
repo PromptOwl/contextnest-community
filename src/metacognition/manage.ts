@@ -174,6 +174,18 @@ export async function configureAgent(opts: {
   body: Record<string, unknown>;
   savedBy: string;
 }) {
+  // Pause or resume: a body of only `enabled` switches a saved agent on or
+  // off and keeps every setting (nothing to re-send, nothing re-validated).
+  const keys = Object.keys(opts.body);
+  if (keys.length === 1 && typeof opts.body.enabled === "boolean") {
+    const nodeId = assertSafeNodeId(opts.nodeId);
+    const saved = await getAgent(opts.nestId, nodeId);
+    if (saved) {
+      await assertNotManaged(opts.nestId, nodeId);
+      const agent = await upsertAgent({ nestId: opts.nestId, nodeId, config: saved.config, enabled: opts.body.enabled, savedBy: opts.savedBy, ownerUsable: (email) => ownerCanRun(opts.nestId, email) });
+      return { ...agentView(agent), owner_changed: agent.ownerChanged };
+    }
+  }
   // The channels it watches (team chat C6) are set through the channel
   // watch route, so a settings save that doesn't mention them keeps them.
   const body =
