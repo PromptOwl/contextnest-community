@@ -41,6 +41,9 @@ export async function readableThread(caller: MemoryCaller, rawThreadId: unknown)
   if (!row || !(await canOpenNode(caller.nestId, row.node_id, caller.userId, caller.userEmail))) {
     throw new NotFoundError("Thread not found");
   }
+  // Remember and correct write into this nest: never from a channel that keeps its own nest (PO-1555).
+  const { assertNotSavedOutsideChannelNest } = await import("../chat/chat-nests.js");
+  await assertNotSavedOutsideChannelNest(caller.nestId, row.node_id);
   return row;
 }
 
