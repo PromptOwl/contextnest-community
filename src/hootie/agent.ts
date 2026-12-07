@@ -210,12 +210,14 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           const out = await tool.run(call.input, signal);
           ({ content, isError = false } = out);
           if (out.card && !isError) yield { type: "card", card: out.card };
+          // Whatever a tool hands back is data, an error as much as a
+          // result: an outside tool's error text is the outside server's.
+          content = frameAsData(content, fence);
         } catch (err) {
           console.error(`[hootie] tool ${call.name} failed`, err);
           content = `${call.name} failed. Answer with the documents you have.`;
           isError = true;
         }
-        if (!isError) content = frameAsData(content, fence);
       }
       results.push({ type: "tool_result", tool_use_id: call.id, content, ...(isError ? { is_error: true } : {}) });
     }
