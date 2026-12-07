@@ -203,6 +203,11 @@ export class Proposals {
     return this.items.length;
   }
 
+  /** What was proposed so far, as the card will list it. */
+  get actions(): ConfirmAction[] {
+    return this.items.map((p) => p.action);
+  }
+
   /** Returns the line the model sees, or null when the batch is full. */
   add(action: Omit<ConfirmAction, "id">, args: Record<string, unknown>, exec: { run: string; ref?: Record<string, unknown> }): string | null {
     if (this.items.length >= MAX_ACTIONS) return null;
@@ -295,6 +300,15 @@ export async function confirmBatch(params: {
     }
   }
   return { status: "done", results };
+}
+
+/** The batches among `ids` still open (not confirmed, cancelled or
+ *  expired): batch id → the person it is bound to. */
+export async function openBatches(ids: string[], now = Date.now()): Promise<Map<string, string>> {
+  const unique = [...new Set(ids.filter(Boolean))].slice(0, 500);
+  if (unique.length === 0) return new Map();
+  const rows = (await getDb().all(`SELECT id, user_id FROM hootie_batches WHERE expires_at > ? AND id IN (${unique.map(() => "?").join(", ")})`, [now, ...unique])) as Array<{ id: string; user_id: string }>;
+  return new Map(rows.map((r) => [r.id, r.user_id]));
 }
 
 /** Tests: forget every stored batch. */

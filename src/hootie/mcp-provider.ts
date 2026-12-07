@@ -130,6 +130,11 @@ const NODE_ARGS = ["id", "node_id", "node", "ids", "parent", "target"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 /** The arguments a document may also be named in by its exact title. */
 const TITLE_ARGS = new Set(["id", "node_id", "node"]);
+const CHANNELS_FOLDER = "folder: channels is where channels live; put documents elsewhere.";
+const isChannelsFolder = (folder: string): boolean => {
+  const f = folder.trim().toLowerCase().replace(/^\/+/, "").replace(/^nodes\//, "");
+  return f === "channels" || f.startsWith("channels/");
+};
 /** The tools whose `title` names something new. On every other tool a
  *  `title` finds a document, so it is checked (a new tool is, by default). */
 const TITLE_IS_NEW = new Set(["context_create", "context_upload", "context_propose", "context_promote_thread", "context_remember"]);
@@ -281,6 +286,9 @@ export function admitCall(
     delete args.nest;
   }
   if (nest && BOARD_OPS.has(entry.name) && ctx.principal.grantOnly(nest.id)) return { refused: UNAVAILABLE };
+  // Channels live under nodes/channels/: Hootie never files a document there,
+  // so nothing it writes can take a channel's name (SEC-C7-11).
+  if (typeof args.folder === "string" && isChannelsFolder(args.folder)) return { refused: CHANNELS_FOLDER };
   // An op that finds its document by `title` — every op that takes one,
   // except the few whose title names something new: the title must name one
   // node this turn handed the person, in that nest. The op never looks a

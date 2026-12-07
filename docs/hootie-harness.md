@@ -357,6 +357,26 @@ ops don't, the provider does once for every surface:
   what the share gives; the board ops are not offered to them
   (`principal.grantOnly`).
 
+## A channel's writes are on the one card
+
+`@hootie` in a channel (`agents/ask-nest.ts`) gets the same `Proposals` as
+Home. A write the model calls becomes a proposed action. When the answer is
+posted, the turn's actions are committed as one stored batch bound to the
+asker, and the answer's message carries the card under the server-only
+client key `confirm` (`agents/reserved.ts`). The timeline
+(`channel-service` `toMessages`) reads it back as `{ open, count, card }`:
+
+- `card` is shown only to the person the batch is bound to, while it is
+  open;
+- everyone else sees the count and whether it is still waiting.
+
+The asker confirms through `POST /hootie/confirm`, as on Home, and the op
+runs as them. An answer that isn't posted (`post: false`) stores nothing and
+lists what it would have proposed. Hootie never files a document under
+`nodes/channels/` (`admitCall`), so no write can squat on a channel's name.
+The review-queue proposal path (`proposal-tools.ts`, `proposals.ts`) is gone.
+Old proposal cards still read back with their review's live status.
+
 ## Next: metacognition on the loop (F5)
 
 Not built yet. This is the plan, so whoever picks it up starts from the code
@@ -374,7 +394,7 @@ saved, and the blast radius is higher.
 3. Make metacognition's tools providers that act as the persona:
    - reads through `callAs`;
    - drafts through one `fileDraft()`, taken from `metacognition/tools.ts`
-     and shared with `agents/proposals.ts`;
+     the way `propose()` is shared;
    - outside tools through one pooled MCP provider, which
      `external-provider` also uses.
 4. Pausing an agent: add an `enabled`-only path, because
