@@ -63,12 +63,13 @@ function fakeNotifications() {
   return { shown, show };
 }
 
-function center(opts: { store?: ReturnType<typeof memoryStore>; on?: boolean; focused?: boolean; viewing?: (t: unknown) => boolean } = {}) {
+function center(opts: { store?: ReturnType<typeof memoryStore>; me?: string; on?: boolean; focused?: boolean; viewing?: (t: unknown) => boolean } = {}) {
   const n = fakeNotifications();
   const open = vi.fn();
   const focusWindow = vi.fn();
   const c = new AlertCenter({
     store: opts.store ?? memoryStore(),
+    me: opts.me,
     show: n.show,
     open,
     focusWindow,
@@ -314,9 +315,12 @@ describe("what alerts", () => {
         prefs: undefined,
       });
     const before = make();
-    before.process(feed());
-    // Off: the mention arrives, no read happens. On: a fresh center starts.
+    const cachedAt = Date.now() - 60_000;
+    before.process(feed(), cachedAt);
+    // Off: the mention arrives, no read happens. On: a fresh center starts,
+    // and the read cached from before is not taken as its baseline.
     const after = make();
+    after.process(feed(), cachedAt);
     after.process(feed({ mentions: [mention()] }));
     expect(n.shown).toHaveLength(0);
     after.process(feed({ mentions: [mention(), mention({ comment_id: "c-new" })] }));
@@ -336,8 +340,22 @@ describe("what alerts", () => {
       }),
     );
     expect(shown).toHaveLength(1);
-    expect(shown[0].title).toBe("Ed asked you to review \"Pricing\"");
+    // A fixed title: no document name or email from the row's message.
+    expect(shown[0].title).toBe("A review waits on you");
     expect(shown[0].body).toBe("Fernhill");
+  });
+
+  it("each person on one browser has their own seen list", () => {
+    const store = memoryStore();
+    const both = feed({ mentions: [mention()] });
+    const olivia = center({ store, me: "olivia@x" });
+    const ed = center({ store, me: "ed@x" });
+    olivia.c.process(feed());
+    ed.c.process(feed());
+    olivia.c.process(both);
+    ed.c.process(both);
+    expect(olivia.shown).toHaveLength(1);
+    expect(ed.shown).toHaveLength(1);
   });
 });
 

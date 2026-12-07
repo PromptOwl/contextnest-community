@@ -49,7 +49,7 @@ export function memoryStore(): AlertStore {
 }
 
 const onKey = (me: string) => `cn.alerts.on:${me.toLowerCase()}`;
-const seenKey = "cn.alerts.seen";
+const seenKey = (me: string | undefined) => (me ? `cn.alerts.seen:${me.toLowerCase()}` : "cn.alerts.seen");
 
 export function isAlertsOn(store: AlertStore, me: string | null | undefined): boolean {
   return !!me && store.get(onKey(me)) === "1";
@@ -114,29 +114,23 @@ export interface AlertFeed {
   conversations: ConversationUnread[];
 }
 
-/** Inbox kinds that alert: a mention outside chat, a reply, a post someone
- *  chose "every message" for, and approvals that wait on me. */
-const ALERT_KINDS = new Set([
-  "mention",
-  "comment_reply",
-  "comment",
-  "review_requested",
-  "review_escalated",
-  "deletion_requested",
-  "access_requested",
-  "assigned",
-]);
+/** Inbox kinds that alert, with a fixed title: the row's message can hold an email or a document title. */
+const ALERT_TITLES: Record<string, string> = {
+  mention: "You were mentioned",
+  comment_reply: "New reply in a thread you are in",
+  comment: "New message in a channel you follow",
+  review_requested: "A review waits on you",
+  review_escalated: "A review was escalated to you",
+  deletion_requested: "A deletion waits on your approval",
+  access_requested: "Someone asked for access",
+  assigned: "Something was assigned to you",
+};
 
 const REVIEW_KINDS = new Set(["review_requested", "review_escalated"]);
 
 const isChatNode = (id: string | null | undefined) => !!id && /^nodes\/(channels|conversations)\//.test(id);
 const isConversationNode = (id: string | null | undefined) => !!id && /^nodes\/conversations\//.test(id);
 const channelName = (id: string) => id.replace(/^nodes\/channels\//, "");
-
-function clip(s: string, n = 120): string {
-  const t = s.replace(/\s+/g, " ").trim();
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
-}
 
 export function mentionAlert(m: MentionItem): Alert {
   const who = m.agent ?? m.author_name ?? m.author_label ?? m.author;
@@ -173,7 +167,8 @@ export function mentionAlert(m: MentionItem): Alert {
  *  row is left to the Mentions section, and a post in a conversation to the
  *  direct-message path, so one event never alerts twice. */
 export function inboxAlert(n: WatcherNotification): Alert | null {
-  if (!ALERT_KINDS.has(n.kind)) return null;
+  const title = ALERT_TITLES[n.kind];
+  if (!title) return null;
   if (n.kind === "mention" && isChatNode(n.node_id)) return null;
   if (n.kind === "comment" && isConversationNode(n.node_id)) return null;
   const node = n.node_id ?? null;
@@ -185,7 +180,7 @@ export function inboxAlert(n: WatcherNotification): Alert | null {
         : node
         ? { kind: "document", nestId: n.nest_id, nestName: n.nest_name, nodeId: node, thread: null }
         : { kind: "nest", nestId: n.nest_id, nestName: n.nest_name };
-  return { key: `inbox:${n.id}`, title: clip(n.message), body: n.nest_name, target, nodeId: node };
+  return { key: `inbox:${n.id}`, title, body: n.nest_name, target, nodeId: node };
 }
 
 /** A direct or group message → an alert, from the conversation list read
@@ -213,7 +208,9 @@ const SEEN_MAX = 500;
 export interface AlertCenterDeps {
   /** Shared by every tab of this browser (localStorage), so one event alerts once (EX-4). */
   store: AlertStore;
-  show: (a: { title: string; body: string; tag: string; onClick: () => void }) => void;
+  /** Whose alerts: each person on this browser has their own seen list. */
+  me?: string;
+  show:(a: { title: string; body: string; tag: string; onClick: () => void }) => void;
   open: (t: AlertTarget) => void;
   focusWindow: () => void;
   isOn: () => boolean;
@@ -226,6 +223,7 @@ export interface AlertCenterDeps {
 
 export class AlertCenter {
   private started = false;
+  private readonly born = Date.now();
   private lastUnread = new Map<string, number>();
   /** Alerts shown since the tab last had focus: the count in the tab title. */
   unseen = 0;
@@ -242,7 +240,9 @@ export class AlertCenter {
    * the caller reads that nest's conversation list and hands each one to
    * `conversationAlert` then `showAlert`.
    */
-  process(feed: AlertFeed): { conversationsToRead: ConversationUnread[] } {
+  process(feed: AlertFeed, readAt = Date.now()): { conversationsToRead: ConversationUnread[] } {
+    // A read cached from before this center (alerts were off) is no baseline: wait for a fresh one.
+    if (readAt < this.born) return { conversationsToRead: [] };
     const first = !this.started;
     this.started = true;
     const alerts: Alert[] = [...feed.mentions.map(mentionAlert), ...feed.notifications.map(inboxAlert).filter((a): a is Alert => !!a)];
@@ -295,14 +295,14 @@ export class AlertCenter {
   private claim(key: string): boolean {
     let seen: string[] = [];
     try {
-      seen = JSON.parse(this.deps.store.get(seenKey) ?? "[]");
+      seen = JSON.parse(this.deps.store.get(seenKey(this.deps.me)) ?? "[]");
       if (!Array.isArray(seen)) seen = [];
     } catch {
       seen = [];
     }
     if (seen.includes(key)) return false;
     seen.push(key);
-    this.deps.store.set(seenKey, JSON.stringify(seen.slice(-SEEN_MAX)));
+    this.deps.store.set(seenKey(this.deps.me), JSON.stringify(seen.slice(-SEEN_MAX)));
     return true;
   }
 }

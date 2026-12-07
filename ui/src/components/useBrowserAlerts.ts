@@ -122,6 +122,7 @@ export function useBrowserAlerts(params: {
     () =>
       new AlertCenter({
         store: browserStore(),
+        me: me ?? undefined,
         show: ({ title, body, tag, onClick }) => {
           try {
             const n = new Notification(title, { body, tag });
@@ -170,7 +171,7 @@ export function useBrowserAlerts(params: {
 
   useEffect(() => {
     if (!feed.data) return;
-    const { conversationsToRead } = center.process(feed.data);
+    const { conversationsToRead } = center.process(feed.data, feed.dataUpdatedAt);
     setUnseen(center.unseen);
     if (conversationsToRead.length === 0) return;
     const byNest = new Map<string, ConversationUnread[]>();
@@ -187,7 +188,7 @@ export function useBrowserAlerts(params: {
         })
         .catch(() => undefined);
     }
-  }, [center, feed.data]);
+  }, [center, feed.data, feed.dataUpdatedAt]);
 
   useEffect(() => {
     const clear = () => {
