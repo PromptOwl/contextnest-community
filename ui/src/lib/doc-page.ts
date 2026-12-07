@@ -74,6 +74,8 @@ export interface DocPagePrefs {
   viewsOpen: boolean;
   /** Dashboard rail groups the user folded (Work, Admin, …). Open by default. */
   closedGroups: string[];
+  /** A table document opens on its grid or on its raw CSV (PO-1755). */
+  tableView: "table" | "csv";
 }
 
 export const DOC_PAGE_PREFS_KEY = "contextnest:doc-page";
@@ -83,6 +85,7 @@ const DEFAULT_PREFS: DocPagePrefs = {
   commentsOpen: false,
   viewsOpen: false,
   closedGroups: [],
+  tableView: "table",
 };
 
 type StorageLike = {
@@ -113,6 +116,7 @@ export function readDocPagePrefs(storage: StorageLike): DocPagePrefs {
       closedGroups: Array.isArray(parsed?.closedGroups)
         ? parsed.closedGroups.filter((g: unknown) => typeof g === "string")
         : [...DEFAULT_PREFS.closedGroups],
+      tableView: parsed?.tableView === "csv" ? "csv" : DEFAULT_PREFS.tableView,
     };
   } catch {
     return { ...DEFAULT_PREFS };

@@ -352,6 +352,27 @@ export function editCsvTable(csv: string, edit: CsvTableEdit): string {
   return rows.map((r) => (isCommentRow(r) ? r.join(",") : rowsToCsv([r]))).join("\n");
 }
 
+/** A table node's body, parsed: the raw header (directives kept, `price:number`),
+ *  the column names, and the data rows. */
+export interface TableBody {
+  header: string[];
+  columns: string[];
+  rows: string[][];
+}
+
+/**
+ * The one parser for a table node's body, shared by the read view, the editor
+ * and the version compare. `#` comment lines and blank lines are dropped, the
+ * same rows the server's table parser reads. Data-row indexes match
+ * `editCsvTable`'s, so a grid row can be written back. `keepBlankCellRows`
+ * keeps a row of empty cells: one just added in the grid editor.
+ */
+export function parseTableBody(body: string, keepBlankCellRows = false): TableBody {
+  const grid = parseDelimited(body, ",", keepBlankCellRows).filter((r) => !isCommentRow(r));
+  const header = grid[0] ?? [];
+  return { header, columns: header.map((h) => h.split(":")[0].trim()), rows: grid.slice(1) };
+}
+
 export interface DetectedTable {
   delimiter: Delimiter;
   rows: string[][];
@@ -534,15 +555,6 @@ export interface TableDiffSide {
   changed: boolean[];
 }
 
-/** Header + data rows of a table body, comment and blank lines dropped — the
- *  same rows the server's table parser reads. */
-function tableRows(body: string): string[][] {
-  return parseDelimited(body, ",").filter(
-    (r) =>
-      !(r[0] ?? "").trimStart().startsWith("#") &&
-      r.some((c) => c.trim() !== ""),
-  );
-}
 
 /**
  * Compare two CSV table bodies row-wise, so each version can render as a grid
@@ -559,11 +571,8 @@ export function tableDiffSides(
 ): { past: TableDiffSide; current: TableDiffSide } {
   const key = (row: string[]) => row.map((c) => c.trim()).join(" ");
   const side = (body: string) => {
-    const rows = tableRows(body);
-    return {
-      columns: (rows[0] ?? []).map((h) => h.split(":")[0].trim()),
-      rows: rows.slice(1),
-    };
+    const { columns, rows } = parseTableBody(body);
+    return { columns, rows };
   };
   const a = side(past);
   const b = side(current);
