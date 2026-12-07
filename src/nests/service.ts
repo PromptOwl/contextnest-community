@@ -1,3 +1,4 @@
+import { dropUnreadableChatNests } from "../chat/chat-nests.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
 import { mkdirSync } from "fs";
@@ -926,7 +927,7 @@ const LIVE_ONLY_N = "n.archived_at IS NULL";
 * action to take on an archived nest, and surfacing it to a collaborator would
 * be a card they can only look at.
 */
-export async function listNests(
+async function listNestsRaw(
  userId: string,
  opts: { archived?: boolean } = {},
 ): Promise<Nest[]> {
@@ -1053,7 +1054,7 @@ async function nestsSharedViaTeams(userId: string): Promise<Nest[]> {
  * run onboarding asks exactly this question (PO-1391), so it is its own
  * function and the dashboard list is built on top of it.
  */
-export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
+async function listNestsGrantedToRaw(userId: string): Promise<Nest[]> {
   const db = getDb();
   const direct = (await db.all(
     `SELECT DISTINCT n.* FROM nests n
@@ -1088,7 +1089,7 @@ export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
   return direct;
 }
 
-export async function listSharedNests(userId: string): Promise<Nest[]> {
+async function listSharedNestsRaw(userId: string): Promise<Nest[]> {
   const db = getDb();
   // A server admin is NOT auto-shown every nest here. Administering a nest
   // (resolveNestPermission → 'admin') still grants ACCESS via a direct link,
@@ -1161,7 +1162,7 @@ export async function listSharedNests(userId: string): Promise<Nest[]> {
  * Off by default: the work inbox and /stats are about nests you're involved in,
  * where every public nest on the server would be noise.
  */
-export async function listVisibleNests(
+async function listVisibleNestsRaw(
   userId: string,
   opts: { readable?: boolean } = {},
 ): Promise<Nest[]> {
@@ -1309,6 +1310,8 @@ export async function deleteNest(nestId: string): Promise<void> {
     // Surfaces private (sealed) nest marker (migration 081, no FK): left behind
     // it would keep the owner "sealed" forever (no admin reset, alerts on).
     await tx.run("DELETE FROM surface_personal_nests WHERE nest_id = ?", [id]);
+    // A channel's own nest (PO-1555): its link goes with it (FK-cascaded too).
+    await tx.run("DELETE FROM container_nests WHERE nest_id = ?", [id]);
     // A half-finished Slack connect homed here would keep sending a dead nest id to OAuth.
     await tx.run("DELETE FROM surface_installs WHERE home_nest_id = ? AND status = 'pending'", [id]);
     await tx.run("DELETE FROM nests WHERE id = ?", [id]);
@@ -1332,4 +1335,25 @@ export async function deleteNest(nestId: string): Promise<void> {
   }
 
   trackEvent("nest.delete", { nestId });
+}
+
+// ─── Channel nests in listings (PO-1555) ────────────────────────────────
+// A private channel's own nest lists only for someone who can read it right
+// now: the channel's members. The access resolver already says so; this
+// keeps a row the channel sync has not caught up with yet from naming the
+// nest in a list (defence in depth).
+export async function listNests(userId: string, opts: { archived?: boolean } = {}): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listNestsRaw(userId, opts));
+}
+
+export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listNestsGrantedToRaw(userId));
+}
+
+export async function listSharedNests(userId: string): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listSharedNestsRaw(userId));
+}
+
+export async function listVisibleNests(userId: string, opts: { readable?: boolean } = {}): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listVisibleNestsRaw(userId, opts));
 }
