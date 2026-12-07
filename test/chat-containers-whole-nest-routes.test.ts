@@ -177,3 +177,22 @@ describe("PO-1636 denied: the structure compliance report to the same member", (
     }
   });
 });
+
+describe("PO-1636 denied: MCP context_overview to the same member", () => {
+  const overview = async (u: User): Promise<string> => {
+    const res = await app.request(`/nests/${nestId}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...authed(u.apiKey) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "context_overview", arguments: {} } }),
+    });
+    return res.text();
+  };
+
+  it("does not count the DM and the private channel as nodes withheld from her", async () => {
+    const text = await overview(wendy);
+    expect(text).toContain("Launch Plan");
+    expect(text).not.toContain("not visible to you");
+    expect(text).not.toContain(dmId);
+    expect(text).not.toContain("channels/secret");
+  });
+});
