@@ -17,7 +17,7 @@
  * holding Priya's key reads and proposes what Priya could — the MCP tool
  * `context_hootie_instructions` is this module's twin.
  */
-import { systemNestId } from "./system-nest.js";
+import { ensureSystemNest, systemNestId } from "./system-nest.js";
 import { Hono, type Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
@@ -74,6 +74,10 @@ export async function instructionsFor(userId: string, admin: boolean) {
 
 instructionsRoutes.get("/instructions", async (c) => {
   const { userId, admin } = await caller(c);
+  // An admin opening Settings → Hootie gets the system nest (created and
+  // seeded once), so "Prompts and tools" is there before anyone saves
+  // instructions (PO-1673). A non-admin's read, and the MCP read, never create it.
+  if (admin) await ensureSystemNest(userId).catch(() => null);
   return c.json(await instructionsFor(userId, admin));
 });
 

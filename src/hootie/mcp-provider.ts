@@ -179,6 +179,12 @@ export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "princi
 export const NO_SUCH_NEST = "No nest you can read has that name or id. list_nests shows them.";
 export const NOT_ALLOWED_NODE =
   "Not allowed: name a document only by an id or exact title a document or tool result gave you in this conversation, in the same nest.";
+/** A title this turn hasn't been handed yet (PO-1674): nothing is read, and
+ *  the turn keeps its tools so the model can search for it. The same words
+ *  whether the title exists, is hidden from the person, or doesn't exist. An
+ *  id nothing handed over is still NOT_ALLOWED_NODE, and ends the looking. */
+export const SEARCH_FIRST =
+  "Not read: a document is opened by a title only after a search or document in this conversation showed it. Search for it first, then open it by the id the result gives.";
 const MAX_RESULT_CHARS = 16_000;
 
 /** One node a server read handed this person, in `nest`: the model may name
@@ -236,7 +242,7 @@ export function admitCall(
   entry: RegistryEntry,
   input: unknown,
   ctx: Pick<RegistryContext, "principal" | "turn">,
-): { args: Record<string, unknown>; nest: ReadableNest | null } | { refused: string } {
+): { args: Record<string, unknown>; nest: ReadableNest | null } | { refused: string; soft?: true } {
   if (input !== undefined && (typeof input !== "object" || input === null || Array.isArray(input))) {
     return { refused: "Arguments must be an object." };
   }
@@ -276,7 +282,7 @@ export function admitCall(
   // that nest — the op never looks a title up on its own.
   if ("id" in props && "title" in props && args.title !== undefined && (args.id === undefined || args.id === "")) {
     const named = nest ? admitInNest(ctx.turn, nest.id, args.title) : null;
-    if (!named) return { refused: NOT_ALLOWED_NODE };
+    if (!named) return { refused: SEARCH_FIRST, soft: true };
     args.id = named.id;
     delete args.title;
   }
@@ -286,7 +292,7 @@ export function admitCall(
     // showed it: the one allowed node in that nest with that title.
     if (TITLE_ARGS.has(key) && typeof v === "string" && v !== "" && !isNodeIdValue(v)) {
       const named = nest ? admitInNest(ctx.turn, nest.id, v) : null;
-      if (!named) return { refused: NOT_ALLOWED_NODE };
+      if (!named) return { refused: SEARCH_FIRST, soft: true };
       args[key] = named.id;
       continue;
     }
@@ -499,7 +505,9 @@ export function mcpEntryTool(entry: RegistryEntry, ctx: RegistryContext): Hootie
     input_schema: entry.input_schema,
     validate: (input) => {
       const a = admitCall(entry, input, ctx);
-      return "refused" in a ? a.refused : null;
+      // A title not handed yet is refused in run(), as a result the model can
+      // act on; anything else refused ends the looking (§3.1 degraded mode b).
+      return "refused" in a && !a.soft ? a.refused : null;
     },
     status: (input) => {
       const a = admitCall(entry, input, ctx);

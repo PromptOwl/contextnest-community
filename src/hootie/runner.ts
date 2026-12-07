@@ -55,6 +55,12 @@ export function loop(r: HootieRoute, p: LoopParams): AsyncGenerator<AgentEvent> 
   return runAgent({ apiKey: credential.apiKey, model, baseUrl: credential.baseUrl, route: r.route, ...p });
 }
 
+/** The one more ask when a turn's answer came back empty, and the line when
+ *  that is empty too (PO-1674). */
+export const EMPTY_RETRY =
+  "Answer my last question now, in plain words, from what you have. If you could not find what it needs, say what you looked for and that you could not find it.";
+export const EMPTY_ANSWER = "I couldn't put an answer together for that. Ask me again, or name the document you mean.";
+
 /** "Proposed", "on the card", "waiting on your confirmation": a claim that
  *  something waits on the person. */
 const CLAIMS_PROPOSAL = /\b(i(?:'ve| have)? proposed|proposed (?:it|that|the|a)|on (?:the|your) card|waiting (?:on|for) your confirm)/i;
@@ -122,6 +128,20 @@ export async function runTurn(
     if (!p.signal.aborted) await pass(false);
   }
   if (p.timedOut?.()) p.turn.exhausted = true;
+  // Never an empty answer (PO-1674): a turn whose last pass wrote nothing (a
+  // refused call left it answer-only, and the model said nothing) is asked
+  // once more for a plain answer, without tools; then a fixed line.
+  if (!p.signal.aborted && !p.turn.exhausted && !sawCard && !answer.trim()) {
+    const last = p.turns.at(-1);
+    const turns = last?.role === "user" && typeof last.content === "string"
+      ? [...p.turns.slice(0, -1), { ...last, content: `${last.content}\n\n${EMPTY_RETRY}` }]
+      : [...p.turns, { role: "user" as const, content: EMPTY_RETRY }];
+    await pass(false, turns);
+    if (!p.signal.aborted && !answer.trim()) {
+      answer = EMPTY_ANSWER;
+      await p.sink({ type: "text", text: answer });
+    }
+  }
   if (p.turn.exhausted) {
     const line = `${answer.trim() ? "\n\n" : ""}${stoppedLine(p.turn)}`;
     answer += line;
