@@ -125,10 +125,13 @@ const PREVIEW_ROWS = 50;
 /**
  * The page as it would open, for a confirm card's preview: the draft HTML
  * with the table's rows in its `nest-data`, through the same injection the
- * view page uses. No write token: in the preview a write goes nowhere.
+ * view page uses. The write token is empty (`null`): a page that reads it on
+ * load, as the recipe says, still draws its rows, and a write goes nowhere.
  */
 export function appPreviewHtml(html: string, csv: string | null): string {
   const { columns, rows } = csv ? tableRowsOf(csv) : { columns: [], rows: [] };
   const data = { d: { ok: true, kind: "data", columns, rows: rows.slice(0, PREVIEW_ROWS) } };
-  return injectNestData(html, serializeNestData(data as never));
+  const json = serializeNestData(data as never);
+  // Both elements go in at the one insertion point nest-data uses.
+  return injectNestData(html, `${json}</script><script type="application/json" id="nest-write-token">null`);
 }
