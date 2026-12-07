@@ -2130,13 +2130,13 @@ One version's full body, reconstructed on demand from the nearest keyframe plus 
 
 Same node-level read check as the list above: `403` when the caller can't read the node. A visibility-only reader can open only a version the list above shows them; any other version number answers `404` `{ "error": "Version not found" }`, as for one that does not exist. `GET .../hosted?v=N` pins a snapshot under the same rule.
 
-`properties` is that version's title, type, tags, description and custom fields, read from its frontmatter (the review pane lists what changed in them beside the body diff). It is left out when `content` is `null`.
+`properties` is that version's title, type, tags, description and custom fields, read from its frontmatter (the review pane lists what changed in them beside the body diff). It is left out when `content` is `null`. `fields` holds the stored values only: a computed field (`time_in_status`) is not a property of a version and is never in it. `other` holds every remaining frontmatter key a person can change, by key (task `priority`, `assignee`, `due`, `parent`; `schedule`, `model`, `prime`, `always_include`; `archived`, `skill`, `source` and so on), so a change to any of them shows in review. It leaves out what the server stamps on a save (`status`, `version`, `author`, `created_at`, `updated_at`, `checksum`, `assigned_at`, `moved_at`, `completed_at`).
 
 ```json
 {
   "version": 2,
   "content": "# Heading\n\nbody as of v2\n",
-  "properties": { "title": "Heading", "type": "document", "tags": ["#gtm"], "fields": { "owner": "dana" } }
+  "properties": { "title": "Heading", "type": "document", "tags": ["#gtm"], "fields": { "owner": "dana" }, "other": { "priority": "high" } }
 }
 ```
 

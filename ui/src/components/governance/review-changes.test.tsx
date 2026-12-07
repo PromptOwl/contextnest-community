@@ -10,7 +10,7 @@ import { unifiedDiff } from "./diff-util";
 import { foldRows, toRows } from "./diff-rows";
 import { DiffViewer } from "./DiffViewer";
 import { ReviewChanges } from "./ReviewChanges";
-import { propertyChanges, reviewBaseline, defaultReviewTab, withPropertySummary, type PropertyChange } from "../../lib/review-pane";
+import { propertyChanges, reviewComparison, defaultReviewTab, withPropertySummary, type PropertyChange } from "../../lib/review-pane";
 
 const lines = (n: number, prefix = "line") => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`);
 
@@ -21,7 +21,7 @@ describe("EX-1/EX-2: only the changed lines, unchanged runs folded", () => {
   const after = afterArr.join("\n");
 
   it("folds everything but 3 lines of context around the change", () => {
-    const rows = foldRows(toRows(unifiedDiff(before, after)), 3);
+    const rows = foldRows(toRows(unifiedDiff(before, after) ?? ""), 3);
     const shown = rows.filter((r) => r.kind !== "fold");
     // 1 deleted + 1 added + 3 context each side
     expect(shown).toHaveLength(8);
@@ -109,7 +109,7 @@ describe("EX-3: property changes are listed, an unchanged body says so", () => {
 
 describe("EX-4/EX-6: the baseline is the last published version", () => {
   it("prefers the approved version", () => {
-    expect(reviewBaseline({ approvedVersion: 3, pendingVersion: 5, versions: [] })).toBe(3);
+    expect(reviewComparison({ approvedVersion: 3, pendingVersion: 5, versions: [] })).toEqual({ kind: "changes", baseline: 3 });
   });
   it("falls back to the newest published version below the pending one (auto-published, never approved)", () => {
     const versions = [
@@ -117,13 +117,12 @@ describe("EX-4/EX-6: the baseline is the last published version", () => {
       { version: 2, status: "published" },
       { version: 1, status: "published" },
     ];
-    expect(reviewBaseline({ approvedVersion: null, pendingVersion: 3, versions })).toBe(2);
+    expect(reviewComparison({ approvedVersion: null, pendingVersion: 3, versions })).toEqual({ kind: "changes", baseline: 2 });
   });
   it("has no baseline for a first version", () => {
-    expect(reviewBaseline({ approvedVersion: null, pendingVersion: 1, versions: [{ version: 1, status: "pending_review" }] })).toBeNull();
-  });
-  it("has no baseline when the approved version is the one under review", () => {
-    expect(reviewBaseline({ approvedVersion: 4, pendingVersion: 4, versions: [] })).toBeNull();
+    expect(
+      reviewComparison({ approvedVersion: null, pendingVersion: 1, versions: [{ version: 1, status: "pending_review" }] }),
+    ).toEqual({ kind: "new" });
   });
   it("opens on Changes whenever there is a baseline", () => {
     expect(defaultReviewTab({ approvedVersion: 2, pendingVersion: 3 })).toBe("changes");
@@ -147,7 +146,7 @@ describe("EX-1/EX-8: both surfaces open on Changes; EX-4 new document note; EX-5
   });
 });
 
-describe("EX-7: a large document diffs without the full m×n table", () => {
+describe("EX-7: a large document diffs quickly", () => {
   it("diffs 5,000 lines with one change quickly", () => {
     const a = lines(5000);
     const b = [...a];
@@ -155,16 +154,8 @@ describe("EX-7: a large document diffs without the full m×n table", () => {
     const t = performance.now();
     const patch = unifiedDiff(a.join("\n"), b.join("\n"));
     expect(performance.now() - t).toBeLessThan(500);
-    const rows = toRows(patch);
+    const rows = toRows(patch ?? "");
     expect(rows.filter((r) => r.kind === "add").map((r) => r.text.trim())).toEqual(["changed"]);
     expect(rows.filter((r) => r.kind === "del").map((r) => r.text.trim())).toEqual(["line 2501"]);
-  });
-
-  it("still produces a correct (if coarse) diff when the changed middle is huge", () => {
-    const a = lines(4000, "a");
-    const b = lines(4000, "b");
-    const rows = toRows(unifiedDiff(a.join("\n"), b.join("\n")));
-    expect(rows.filter((r) => r.kind === "del")).toHaveLength(4000);
-    expect(rows.filter((r) => r.kind === "add")).toHaveLength(4000);
   });
 });

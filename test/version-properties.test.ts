@@ -55,4 +55,43 @@ describe("po-1678: a version's properties come with its body", () => {
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(await res.text()).not.toContain("Pricing notes");
   });
+
+  // RT-5 (red-team): frontmatter outside title/type/tags/description/fields.
+  it("carries every other reviewable frontmatter key, and none of the per-save stamps", async () => {
+    const taskId = "nodes/ship-the-brief";
+    const made = await jsonRequest(
+      app,
+      "POST",
+      `/nests/${nestId}/nodes`,
+      { title: "Ship the brief", type: "task", content: "do it", priority: "low" },
+      owner.apiKey,
+    );
+    expect(made.status).toBeLessThan(300);
+    const patched = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${taskId}`, { priority: "urgent" }, owner.apiKey);
+    expect(patched.status).toBeLessThan(300);
+    const get = async (v: number) =>
+      (await (await app.request(`/nests/${nestId}/nodes/${taskId}/versions/${v}`, { headers: authed(owner.apiKey) })).json()).properties;
+    const one = await get(1);
+    const two = await get(2);
+    expect(one.other.priority).toBe("low");
+    expect(two.other.priority).toBe("urgent");
+    for (const p of [one, two]) {
+      for (const stamp of ["version", "status", "author", "created_at", "updated_at", "checksum", "moved_at", "assigned_at", "completed_at", "fields", "metadata"]) {
+        expect(p.other ?? {}).not.toHaveProperty(stamp);
+      }
+    }
+  });
+
+  // RT-1 (red-team): a computed field is not a stored property of any version.
+  it("never carries a computed field (time in status), though the live read does", async () => {
+    const def = await jsonRequest(app, "POST", `/nests/${nestId}/fields`, { preset: "time_in_status" }, owner.apiKey);
+    expect(def.status).toBeLessThan(300);
+    const taskId = "nodes/ship-the-brief";
+    const live = await (await app.request(`/nests/${nestId}/nodes/${taskId}`, { headers: authed(owner.apiKey) })).json();
+    expect(live.node.fields).toHaveProperty("time_in_status");
+    for (const v of [1, 2]) {
+      const res = await (await app.request(`/nests/${nestId}/nodes/${taskId}/versions/${v}`, { headers: authed(owner.apiKey) })).json();
+      expect(res.properties.fields ?? {}).not.toHaveProperty("time_in_status");
+    }
+  });
 });

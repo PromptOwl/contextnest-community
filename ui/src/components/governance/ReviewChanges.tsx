@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 import { DiffViewer } from "./DiffViewer";
-import { unifiedDiff } from "./diff-util";
+import { sameText, unifiedDiff } from "./diff-util";
 import { propertyChanges, type ReviewProperties } from "../../lib/review-pane";
 
 type Side = { body: string; properties?: ReviewProperties | null };
@@ -18,17 +18,25 @@ export function ReviewChanges({
   after,
   baselineVersion,
   pendingVersion,
+  docKey,
+  onOpenFull,
   children,
 }: {
   before: Side;
   after: Side;
   baselineVersion: number;
   pendingVersion: number;
+  /** The document under review. Folds the reader opened belong to it: the
+   *  next document starts folded. */
+  docKey?: string;
+  /** Opens the full draft, offered when the change is too large to diff. */
+  onOpenFull?: () => void;
   /** Extra summaries shown above the text diff (a table's row changes). */
   children?: ReactNode;
 }) {
-  const props = before.properties && after.properties ? propertyChanges(before.properties, after.properties) : [];
-  const bodyChanged = (before.body ?? "") !== (after.body ?? "");
+  const comparable = before.properties != null && after.properties != null;
+  const props = comparable ? propertyChanges(before.properties!, after.properties!) : [];
+  const bodyChanged = !sameText(before.body, after.body);
   return (
     <div data-testid="review-changes">
       <p className="border-b px-4 py-2 text-xs text-muted-foreground">
@@ -66,9 +74,21 @@ export function ReviewChanges({
           </dl>
         </div>
       )}
+      {!comparable && (
+        // Never let "could not read the properties" pass for "no change".
+        <p className="border-b px-4 py-2 text-xs text-muted-foreground" data-testid="review-changes-properties-unknown">
+          The properties (title, tags, fields) of one of these versions could not be read, so only the text is compared.
+        </p>
+      )}
       {children}
       {bodyChanged ? (
-        <DiffViewer patch={unifiedDiff(before.body ?? "", after.body ?? "")} fold={CONTEXT} className="max-h-none rounded-none border-0" />
+        <DiffViewer
+          key={docKey}
+          patch={unifiedDiff(before.body ?? "", after.body ?? "")}
+          fold={CONTEXT}
+          onOpenFull={onOpenFull}
+          className="max-h-none rounded-none border-0"
+        />
       ) : (
         <p className="px-4 py-3 text-sm text-muted-foreground" data-testid="review-changes-same-text">
           The text is unchanged{props.length ? ". Only the properties above changed." : "."}

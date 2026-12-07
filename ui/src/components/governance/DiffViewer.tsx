@@ -2,15 +2,20 @@
  * DiffViewer — renders a unified patch GitHub-style: per-line old/new line
  * numbers, a +/- sign gutter, and clear add/delete row backgrounds.
  *
- * Dependency-free. Patch parsing (hunk headers, line numbering) lives in
+ * Patch parsing (hunk headers, line numbering) lives in
  * diff-rows.ts so it stays unit-testable without a DOM.
  */
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { foldRows, toRows, type Row } from "./diff-rows";
+import { MAX_CHANGED_LINES } from "./diff-util";
 
 interface DiffViewerProps {
-  patch: string;
+  /** The patch, or null when unifiedDiff() found too many changed lines to
+   *  compare: the viewer then says so instead of drawing a diff. */
+  patch: string | null;
+  /** Where the too-large state sends the reader for the whole document. */
+  onOpenFull?: () => void;
   className?: string;
   /** Fold unchanged runs, keeping this many lines of context around each
    *  change (PO-1678). Off by default: the history panel and the editor's
@@ -35,8 +40,8 @@ const SIGN: Record<Row["kind"], string> = {
 const GUTTER_CELL =
   "select-none w-10 shrink-0 px-1 text-right tabular-nums text-[10px] text-muted-foreground/70 border-r border-border/60";
 
-export function DiffViewer({ patch, className, fold }: DiffViewerProps) {
-  const parsed = toRows(patch);
+export function DiffViewer({ patch, className, fold, onOpenFull }: DiffViewerProps) {
+  const parsed = toRows(patch ?? "");
   // Folds the reader opened, by their position in the folded list.
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const rows: Row[] = [];
@@ -51,6 +56,27 @@ export function DiffViewer({ patch, className, fold }: DiffViewerProps) {
         rows.push({ kind: "ctx", oldNo: null, newNo: null, text: "" });
       }
     });
+  }
+
+  if (patch == null) {
+    return (
+      <div className={cn("rounded-md border bg-background px-4 py-3 text-sm", className)} data-testid="diff-too-large">
+        <p className="text-muted-foreground">
+          This version has too many lines changed to compare them one by one (more than{" "}
+          {MAX_CHANGED_LINES.toLocaleString("en-US")} added and removed). Read the full document instead.
+        </p>
+        {onOpenFull && (
+          <button
+            type="button"
+            onClick={onOpenFull}
+            className="mt-2 text-sm font-medium text-primary underline-offset-4 hover:underline"
+            data-testid="diff-open-full"
+          >
+            Open the full document
+          </button>
+        )}
+      </div>
+    );
   }
 
   return (

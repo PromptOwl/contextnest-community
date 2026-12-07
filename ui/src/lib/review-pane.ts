@@ -103,21 +103,36 @@ export function readOnlyReason(
 }
 
 /**
- * The version a pending change is reviewed against (PO-1678): the approved
- * version, else the newest published version below the one under review (a
- * document auto-published under prime-only review has no approval row but is
- * live all the same). Null for a first version — there is nothing to compare.
+ * What a change under review is compared with (PO-1678):
+ * - `changes`: a different published version — the approved one, else the
+ *   newest published version below the one under review. The fallback covers
+ *   a document auto-published under prime-only review (no approval row, live
+ *   all the same) and a version that is itself the approved one (a task edit
+ *   goes live and is then sent for review; a published document re-submitted).
+ * - `republished`: the version under review is the published one and nothing
+ *   published sits below it. Nothing to compare, and it is not a new document.
+ * - `new`: nothing is published yet.
  */
-export function reviewBaseline(v: {
+export type ReviewComparison =
+  | { kind: "changes"; baseline: number }
+  | { kind: "republished"; version: number }
+  | { kind: "new" };
+
+export function reviewComparison(v: {
   approvedVersion: number | null | undefined;
   pendingVersion: number | null | undefined;
   versions: ReadonlyArray<{ version: number; status?: string | null }>;
-}): number | null {
-  if (v.approvedVersion != null) return v.approvedVersion !== v.pendingVersion ? v.approvedVersion : null;
-  const below = v.versions
-    .filter((x) => x.status === "published" && (v.pendingVersion == null || x.version < v.pendingVersion))
-    .map((x) => x.version);
-  return below.length ? Math.max(...below) : null;
+}): ReviewComparison {
+  if (v.approvedVersion != null && v.approvedVersion !== v.pendingVersion) {
+    return { kind: "changes", baseline: v.approvedVersion };
+  }
+  const published = v.versions.filter((x) => x.status === "published").map((x) => x.version);
+  const below = published.filter((n) => v.pendingVersion == null || n < v.pendingVersion);
+  if (below.length) return { kind: "changes", baseline: Math.max(...below) };
+  if (v.pendingVersion != null && (v.approvedVersion === v.pendingVersion || published.includes(v.pendingVersion))) {
+    return { kind: "republished", version: v.pendingVersion };
+  }
+  return { kind: "new" };
 }
 
 /** The reviewable properties of one version (GET …/versions/:v `properties`). */
@@ -127,6 +142,9 @@ export type ReviewProperties = {
   tags?: string[] | null;
   description?: string | null;
   fields?: Record<string, unknown> | null;
+  /** Every other reviewable frontmatter key (priority, assignee, schedule,
+   *  always_include, …), so no change reads as "unchanged". */
+  other?: Record<string, unknown> | null;
 };
 
 export type PropertyChange =
@@ -136,8 +154,15 @@ export type PropertyChange =
 const show = (v: unknown): string =>
   v == null || v === "" ? "" : typeof v === "string" ? v : JSON.stringify(v);
 
+/** "always_include" → "Always include". */
+const labelOf = (key: string): string => {
+  const words = key.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
 /** What changed in the properties, in reading order: title, type, tags,
- *  description, then each custom field by key. Tag order is not a change. */
+ *  description, each custom field by key, then every other frontmatter key.
+ *  Tag order is not a change. */
 export function propertyChanges(before: ReviewProperties, after: ReviewProperties): PropertyChange[] {
   const out: PropertyChange[] = [];
   const scalar = (key: string, label: string, a: unknown, b: unknown) => {
@@ -153,6 +178,8 @@ export function propertyChanges(before: ReviewProperties, after: ReviewPropertie
   scalar("description", "Description", before.description, after.description);
   const keys = [...new Set([...Object.keys(before.fields ?? {}), ...Object.keys(after.fields ?? {})])].sort();
   for (const k of keys) scalar(`field:${k}`, k, before.fields?.[k], after.fields?.[k]);
+  const others = [...new Set([...Object.keys(before.other ?? {}), ...Object.keys(after.other ?? {})])].sort();
+  for (const k of others) scalar(`other:${k}`, labelOf(k), before.other?.[k], after.other?.[k]);
   return out;
 }
 

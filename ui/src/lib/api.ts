@@ -2984,13 +2984,15 @@ export async function getNodeVersionContent(
   return request<{
     version: number;
     content: string | null;
-    /** That version's title, type, tags, description and fields (PO-1678). */
+    /** That version's title, type, tags, description, fields and every other
+     *  reviewable frontmatter key (PO-1678). */
     properties?: {
       title?: string;
       type?: string;
       tags?: string[];
       description?: string;
       fields?: Record<string, unknown>;
+      other?: Record<string, unknown>;
     } | null;
   }>(
     `/nests/${nestId}/nodes/${nodeId}/versions/${version}`,
