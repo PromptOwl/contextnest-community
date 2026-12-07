@@ -65,6 +65,8 @@ import { recordThreadRelation } from "../nodes/relations.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { indexedTitles } from "./links.js";
 import { hiddenSurfaceDrafts, isHidden } from "../surfaces/draft-visibility.js";
+import { noModelKeyReason } from "../shared/model-key-copy.js";
+import { hasEntitlement } from "../auth/entitlements.js";
 
 /** Tests only: a credential override (`null` = none configured) and a shorter quiet window. */
 export const watcherTestHooks: { credential?: ModelCredential | null; quietMs?: number } = {};
@@ -142,7 +144,7 @@ async function inactiveReason(nestId: string, agent: MetacognitionAgent, entry: 
   if (!(await ownerCanRun(nestId, agent.created_by))) {
     return `The person who configured ${agent.persona.name} (${agent.created_by}) no longer has write access. An owner or admin needs to save its settings again.`;
   }
-  if (!(await credentialFor(nestId))) return "No model key: this server has no PromptOwl model gateway and no own Anthropic key. Add one under Settings, or the nest's runner key.";
+  if (!(await credentialFor(nestId))) return noModelKeyReason(hasEntitlement("byok"));
   return null;
 }
 

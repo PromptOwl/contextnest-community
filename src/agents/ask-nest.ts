@@ -73,6 +73,7 @@ import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
 import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
 import { fileProposal, type ProposalView } from "./proposals.js";
+import { noModelKeyReason } from "../shared/model-key-copy.js";
 
 /** How Hootie's reads and messages are attributed. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
@@ -100,9 +101,7 @@ export class NoModelKeyError extends AppError {
   constructor() {
     super(
       503,
-      hasEntitlement("byok")
-        ? "Hootie needs a model key. A server admin can add one, or a model gateway, under Settings → Hootie."
-        : "Hootie runs on PromptOwl models, which arrive with this server's next licence check. If it persists, ask your administrator.",
+      noModelKeyReason(hasEntitlement("byok")),
     );
     this.name = "NoModelKeyError";
   }

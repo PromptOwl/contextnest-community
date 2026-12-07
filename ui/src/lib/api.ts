@@ -281,6 +281,8 @@ export async function getHealth() {
     subagent_max_depth?: number;
     subagent_max_children?: number;
     runner_key_configured?: boolean;
+    /** PO-1633: why there is no model key; null once one resolves. */
+    model_key_reason?: string | null;
     /** Hootie in the nest (default OFF — admins opt in). Off → the launcher
      *  is hidden and POST /nests/:id/chat 404s. */
     hootie_enabled?: boolean;
@@ -503,6 +505,8 @@ export interface AdminSettings {
   anthropic_api_key?: string | null;
   /** Which key Hootie's calls use: own (the server's gateway) or promptowl (credits). */
   model_source?: "own" | "promptowl" | null;
+  /** PO-1633: the same sentence /health carries; null while a credential resolves. */
+  model_key_reason?: string | null;
   /** po-1419: a failing own key falls back to PromptOwl's gateway (default on). */
   model_fallback_promptowl?: boolean;
   /** Whether the licence has a PromptOwl gateway to fall back to (read-only). */
