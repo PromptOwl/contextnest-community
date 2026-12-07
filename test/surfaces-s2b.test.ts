@@ -3433,6 +3433,83 @@ describe("po-1186 control room: the decision ledger over real listener windows",
   });
 });
 
+// ═══ PO-1554: cold start story 6, the same behaviour in Slack ═══════════════
+// Each test names the ticket's example id. The Slack Web API is the in-file
+// fake (fakeFetch); nothing is posted to a real workspace.
+
+describe("PO-1554 cold start 6: the same behaviour in Slack", () => {
+  it("EX-2: someone joins a connected channel → told once, privately, that an agent listens and how to stop it", async () => {
+    setChannel("C_JOIN", [...slack.convs.get("C1")!.members].filter((m) => m !== "U_MAL"));
+    await bind("C_JOIN");
+    const before = slack.ephemerals.length;
+    slack.convs.get("C_JOIN")!.members.push("U_MAL");
+    await event({ type: "member_joined_channel", channel: "C_JOIN", user: "U_MAL" });
+    const mine = slack.ephemerals.slice(before).filter((e) => e.user === "U_MAL" && e.channel === "C_JOIN");
+    expect(mine.length).toBe(1);
+    expect(mine[0].text).toMatch(/listens in this channel for Revenue/);
+    expect(mine[0].text).toMatch(/skip me/);
+    expect(mine[0].text).toMatch(/\/nest leave/);
+    // Leave and come back: not told twice.
+    await event({ type: "member_left_channel", channel: "C_JOIN", user: "U_MAL" });
+    await event({ type: "member_joined_channel", channel: "C_JOIN", user: "U_MAL" });
+    expect(slack.ephemerals.slice(before).filter((e) => e.user === "U_MAL" && e.channel === "C_JOIN").length).toBe(1);
+    // The bot joining is not a person.
+    await event({ type: "member_joined_channel", channel: "C_JOIN", user: "UBOT" });
+    expect(slack.ephemerals.slice(before).filter((e) => e.user === "UBOT").length).toBe(0);
+  });
+
+  it("EX-3 (denied): a Slack user with no nest account taps Approve → told how to link; nothing is saved", async () => {
+    const p = await makeProposal("C1");
+    slack.responses = [];
+    slack.ephemerals = [];
+    await click("U_NEW", "nest_approve", p.id);
+    expect(notesText()).toMatch(/Link your ContextNest account first/);
+    expect(notesText()).toMatch(/Nothing was approved/);
+    const [it0] = await itemsOf(p.id);
+    expect(it0.state).toBe("pending");
+    expect((await all("SELECT * FROM surface_commits WHERE proposal_item_id = ?", [it0.id])).length).toBe(0);
+  });
+
+  it("EX-5: approved in Slack → in the nest, one document, the same people named (who said it, who approved it)", async () => {
+    const p = await makeProposal("C1");
+    const [it0] = await itemsOf(p.id);
+    await click("U_DANA", "nest_approve", p.id);
+    const rr = await one("SELECT * FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [N, it0.node_id]);
+    expect(rr.status).toBe("approved");
+    expect(rr.resolved_by).toBe(dana.email);
+    const n = await jsonRequest(app, "GET", `/nests/${N}/nodes/${it0.node_id}`, undefined, dana.apiKey);
+    expect(n.status).toBe(200);
+    const body = String(n.data.node?.content ?? n.data.content ?? n.data.node?.body ?? "");
+    // The same words the in-app card uses: who said it.
+    expect(body).toMatch(/From what Bob Reader said/);
+    expect(body).toMatch(/Source: Slack/);
+    // One document: the title is not filed twice.
+    const title = it0.title ?? (await one("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [N, it0.node_id])).title;
+    expect(Number((await one("SELECT COUNT(*) AS n FROM node_index WHERE nest_id = ? AND LOWER(title) = LOWER(?)", [N, title])).n)).toBe(1);
+  });
+
+  it("EX-6: a Slack Connect channel shared with an outside company → refused by default, and the reason says so", async () => {
+    setChannel("C_EXT", [...slack.convs.get("C1")!.members], { is_ext_shared: true });
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_EXT", nest_id: N }, alice.apiKey);
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(r.data)).toMatch(/shared with another organization/);
+    expect(JSON.stringify(r.data)).toMatch(/external capture/i);
+  });
+
+  it("EX-6: a connected channel that becomes shared later → paused, and the channel is told the real reason", async () => {
+    setChannel("C_LATER", [...slack.convs.get("C1")!.members]);
+    const id = await bind("C_LATER");
+    const before = slack.posted.length;
+    slack.convs.get("C_LATER")!.info.is_ext_shared = true;
+    await event({ type: "channel_shared", channel: "C_LATER", connected_team_id: "T_OUT" });
+    await S.runner.runGuardSweep();
+    await S.work.waitForSurfacesWork();
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+    const told = slack.posted.slice(before).filter((p) => p.channel === "C_LATER" && !p.blocks);
+    expect(told.map((p) => p.text).join("\n")).toMatch(/now shared with another organization/);
+  });
+});
+
 describe("audit, parity, disconnect", () => {
   it("AC-SRF-01: an approved item's audit row (REST and MCP) shows the approver, surface, Slack user id, window + message count, proposal and 'proposed by Nest listener'", async () => {
     const p = await makeProposal("C1");
@@ -3573,4 +3650,5 @@ describe("audit, parity, disconnect", () => {
     delete process.env.NOTIFY_EMAIL_FROM;
   });
 });
+
 
