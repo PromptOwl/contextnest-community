@@ -56,6 +56,22 @@ function check(input: unknown, ctx: RegistryContext): Checked {
   return { nest, to: i.to as string[] | undefined, channel: i.channel as string | undefined, thread: i.thread as string | undefined, body: i.body };
 }
 
+/**
+ * A full name written after @ ("@Dana Okafor") as the chat reads it: the
+ * chat takes one word after @, so "@Dana Okafor" would show the chip and then
+ * " Okafor" again. A known person's full name becomes "@(Dana Okafor)", the
+ * form the chat resolves whole. Anything else is left as written.
+ */
+export function keepFullNames(text: string, names: Array<string | null | undefined>): string {
+  const full = [...new Set(names.map((n) => n?.trim()).filter((n): n is string => !!n && /\s/.test(n)))].sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const name of full) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    out = out.replace(new RegExp(`(^|\\s)@${esc}(?![\\w.-])`, "gi"), (_m, pre: string) => `${pre}@(${name})`);
+  }
+  return out;
+}
+
 const mentionsIn = (body: string) => [...body.matchAll(MENTION)].map((m) => `@${m[2]}`);
 
 export function sendMessageTool(ctx: RegistryContext): HootieTool {
@@ -131,7 +147,8 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
         },
         args,
         async (confirmed) => {
-          const text = String(confirmed.body);
+          const people = (await ctx.people?.().catch(() => [])) ?? [];
+          const text = keepFullNames(String(confirmed.body), people.map((p) => p.name));
           if (Array.isArray(confirmed.to)) {
             const conv = await callAs("context_conversations", { nest: nest.id, action: "create", members: confirmed.to }, nest, ctx, "write");
             if (typeof conv === "string" || conv.isError) return { text: typeof conv === "string" ? conv : conv.text, isError: true };

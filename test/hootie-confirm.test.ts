@@ -21,6 +21,8 @@
  *   H-B10 send_message: a DM's card names who it reaches and the text;
  *         Confirm sends it through the chat ops
  *   H-B11 (denied) send_message to someone not in that nest proposes nothing
+ *   M-1/M-3/M-4 (PO-1671) a full name after @ is sent as @(Full Name), the
+ *         form the chat resolves whole; one word is sent as written
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import {
@@ -29,6 +31,7 @@ import {
   ToolsRejectedError as RealToolsRejectedError,
 } from "../src/hootie/model.js";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
+import { keepFullNames } from "../src/hootie/message-provider.js";
 
 type User = { apiKey: string; email: string; userId: string; cookie: string };
 interface SseEvent {
@@ -379,6 +382,34 @@ describe("H-B10/H-B11: messages", () => {
     expect(mcpCalls.every((c) => c.ctx.capability === "write" && c.ctx.userId === priya.userId)).toBe(true);
     const convs = await jsonRequest(app, "GET", `/nests/${juniper}/conversations`, undefined, dana.apiKey);
     expect(JSON.stringify(convs.data)).toContain("Priya");
+  });
+
+  it("M-1/M-4 (PO-1671): a full name after @ reaches the chat whole; the card shows it as written", async () => {
+    await resetAuthRateLimit();
+    const olga = (await registerUser(app, "olga@fernhill.test", "Olga Petrova")) as User;
+    expect((await jsonRequest(app, "POST", `/nests/${juniper}/collaborators`, { email: olga.email, permission: "write" }, priya.apiKey)).status).toBe(201);
+    scriptedRounds = [{ calls: [{ name: "send_message", input: { nest: "Juniper rollout", to: ["olga@fernhill.test"], body: "Hey @Olga Petrova, the renewal terms are yours." } }] }, { text: "Drafted." }];
+    const { events } = await chat(priya, "tell Olga the renewal terms are hers");
+    const [card] = confirmCard(events);
+    expect(card.actions[0].fields[0].value).toBe("Hey @Olga Petrova, the renewal terms are yours.");
+    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+    expect(res.data.results[0].ok, res.data.results[0].text).toBe(true);
+    expect(mcpCalls.find((c) => c.tool === "context_comment")!.args.body).toBe("Hey @(Olga Petrova), the renewal terms are yours.");
+    // M-4: the text as edited on the card, full names still kept whole.
+    mcpCalls = [];
+    scriptedRounds = [{ calls: [{ name: "send_message", input: { nest: "Juniper rollout", to: ["olga@fernhill.test"], body: "hi" } }] }, { text: "Drafted." }];
+    const [again] = confirmCard((await chat(priya, "say hi to Olga")).events);
+    await confirm(priya, { batch: again.batch, approve: [{ id: again.actions[0].id, edits: { body: "@olga petrova see the terms" } }] });
+    expect(mcpCalls.find((c) => c.tool === "context_comment")!.args.body).toBe("@(Olga Petrova) see the terms");
+  });
+
+  it("M-3 (PO-1671): keepFullNames changes only a known full name after @", () => {
+    const names = ["Olga Petrova", "Dana", null, "Dana Okafor"];
+    expect(keepFullNames("@Dana can you look?", names)).toBe("@Dana can you look?");
+    expect(keepFullNames("Hey @Dana Okafor — it's yours", names)).toBe("Hey @(Dana Okafor) — it's yours");
+    expect(keepFullNames("@(Dana Okafor) already", names)).toBe("@(Dana Okafor) already");
+    expect(keepFullNames("@Dana Okaforx no", names)).toBe("@Dana Okaforx no");
+    expect(keepFullNames("mail dana@x.test about Olga Petrova", names)).toBe("mail dana@x.test about Olga Petrova");
   });
 
   it("H-B11 (denied): someone not in that nest can't be messaged there; nothing is proposed", async () => {
