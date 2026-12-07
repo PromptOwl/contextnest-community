@@ -12,14 +12,16 @@
  * - Resume: `Last-Event-ID` (header or `?last_event_id=`) replays what the
  *   topic's ring buffer still holds; too old → a `reset` event.
  * - Liveness: a `: ping` comment every heartbeat, which also re-checks the
- *   session and the caller's own `stillAllowed` rule; failing either ends
- *   the stream.
+ *   credential that opened the stream (the session, or the API key: a
+ *   deleted key ends its streams, PO-1729) and the caller's own
+ *   `stillAllowed` rule; failing either ends the stream. The credential is
+ *   checked before every event too, so nothing is written after it is gone.
  * - Proxies: `X-Accel-Buffering: no` and `Cache-Control: no-cache,
  *   no-transform`, so nginx-style proxies pass each event through at once.
  */
 import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { sessionGuard } from "../auth/sessions.js";
+import { credentialGuard } from "../auth/sessions.js";
 import { heartbeatMs, latestEventId, mayOpenStream, replaySince, subscribeChat, type StoredChatEvent } from "../chat/events.js";
 
 export interface EventStreamOptions {
@@ -43,8 +45,8 @@ export async function serveEventStream(c: Context, opts: EventStreamOptions): Pr
   const replay = replaySince(topic, lastEventId);
   // A buffered event meant for one person is replayed to that person only.
   const missed = replay.events.filter((ev) => !ev.only || ev.only === userId);
-  // The stream lives as long as the session that opened it.
-  const sessionAlive = await sessionGuard(c, userId);
+  // The stream lives as long as the session or the API key that opened it.
+  const credentialAlive = await credentialGuard(c, userId);
   const canSee = opts.canSee ?? (async () => true);
   const stillAllowed = opts.stillAllowed ?? (async () => true);
 
@@ -67,17 +69,17 @@ export async function serveEventStream(c: Context, opts: EventStreamOptions): Pr
     });
     const write = async (ev: StoredChatEvent) => {
       if (!(await canSee(ev))) return;
-      if (!(await sessionAlive())) return hangUp();
+      if (!(await credentialAlive())) return hangUp();
       await stream.writeSSE({ id: String(ev.id), event: String(ev.event.type), data: JSON.stringify(ev.event) });
     };
     const heartbeat = setInterval(() => {
       void (async () => {
-        if (!(await sessionAlive()) || !(await stillAllowed())) return hangUp();
+        if (!(await credentialAlive()) || !(await stillAllowed())) return hangUp();
         await stream.write(": ping\n\n");
       })().catch(hangUp);
     }, heartbeatMs());
     try {
-      await stream.writeSSE({ id: String(latestEventId()), event: "hello", data: JSON.stringify({ ...opts.hello, resume: !replay.tooOld }) });
+      await stream.writeSSE({ id: String(latestEventId(topic)), event: "hello", data: JSON.stringify({ ...opts.hello, resume: !replay.tooOld }) });
       if (replay.tooOld) await stream.writeSSE({ event: "reset", data: JSON.stringify({ reason: "Last-Event-ID is older than the buffer; re-read with ?since=." }) });
       for (const ev of missed) await write(ev);
       while (!cancel.signal.aborted) {
