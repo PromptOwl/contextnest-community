@@ -505,6 +505,8 @@ export interface McpToolContext {
 export const MCP_READ_TOOLS = new Set<string>([
   // Server appearance (PO-1430): the navigation rail color.
   "context_appearance",
+  // App pins (PO-1613): listing the app tiles on Home or a nest's front.
+  "context_app_pins",
   // Surfaces read models (S2b): My pending, proposals, the commit audit, budget.
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.
