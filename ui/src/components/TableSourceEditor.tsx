@@ -233,7 +233,14 @@ export function TableSourceEditor({
           data-testid="table-source-textarea"
         />
       ) : table.header.length > 0 ? (
-        <TableView header={table.header} rows={table.rows} onEdit={locked ? undefined : applyEdit} />
+        // Keyed on the column count: sort and filters name columns by position,
+        // so adding or deleting a column starts them fresh.
+        <TableView
+          key={table.header.length}
+          header={table.header}
+          rows={table.rows}
+          onEdit={locked ? undefined : applyEdit}
+        />
       ) : (
         <p className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
           No columns yet. Add one, or paste a spreadsheet in the CSV view.

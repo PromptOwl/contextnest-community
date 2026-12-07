@@ -152,6 +152,12 @@ test.describe('Table documents', () => {
     // Line 0 is the comment, line 1 the header: source row r is line r + 2.
     expect(changed).toEqual([sourceRow + 2]);
     expect(saved[sourceRow + 2]).toContain(`${oldName} (edited)`);
+
+    // Deleting a column drops the sort and the filters: they named columns by position.
+    await page.getByTestId('table-grid-delete-column-1').click();
+    await expect(page.locator('[data-testid="table-grid-editor"] th[aria-sort]')).toHaveCount(0);
+    await expect(page.getByTestId('table-row-count')).toHaveText('40 rows');
+    expect((await shownColumn(page, 0)).slice(0, 2)).toEqual(['OWL-001', 'OWL-002']);
   });
 
   test('CN-TABLE-004: Verify that a reader gets the same switch, sort and filter, and the raw CSV (EX-1, EX-2, EX-8)', async ({ primary_user, secondary_user, commonFunction }) => {

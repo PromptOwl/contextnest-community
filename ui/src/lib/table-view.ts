@@ -56,8 +56,14 @@ function toNumber(cell: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+// ISO dates and date-times only: the same shape as the server's :date check
+// (ISO_DATE_RE in src/tables/row-ops.ts). Date.parse alone takes "12" as a date.
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$/;
+
 function toDate(cell: string): number | null {
-  const t = Date.parse(cell.trim());
+  const v = cell.trim();
+  if (!ISO_DATE.test(v)) return null;
+  const t = Date.parse(v);
   return Number.isNaN(t) ? null : t;
 }
 

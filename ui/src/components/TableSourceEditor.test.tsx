@@ -78,3 +78,16 @@ describe("EX-11: the grid keys every cell to its source row, whatever the shown 
     expect(body.indexOf('data-source-row="1"')).toBeLessThan(body.indexOf('data-source-row="0"'));
   });
 });
+
+describe("the editor grid shows 500 rows and keeps the last row on screen", () => {
+  it("600 rows: rows 1-500 plus the last row (a row just added), and a note", () => {
+    const rows = Array.from({ length: 600 }, (_, i) => [`OWL-${i + 1}`, `${i}`]);
+    const html = renderToStaticMarkup(<TableGrid columns={["sku:key", "price:number"]} rows={rows} onEdit={noop} />);
+    const shown = [...html.matchAll(/data-source-row="(\d+)"/g)].map((m) => Number(m[1]));
+    expect(shown).toHaveLength(501);
+    expect(shown.slice(0, 2)).toEqual([0, 1]);
+    expect(shown[shown.length - 2]).toBe(499);
+    expect(shown[shown.length - 1]).toBe(599);
+    expect(html).toContain("Showing 501 of 600 rows");
+  });
+});

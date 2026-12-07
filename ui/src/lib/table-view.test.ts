@@ -66,6 +66,12 @@ describe("tableViewOrder: sort", () => {
     expect(col(desc, 4)).toEqual(["2026-03-01", "2025-12-31", "soon", ""]);
   });
 
+  it("EX-6: only ISO dates count as dates; loose strings Date.parse would take sort after them", () => {
+    const rows = [["12"], ["2026-01-05"], ["item 3"], ["2025-07-01T09:30:00Z"], [""]];
+    const order = tableViewOrder(rows, ["date"], { col: 0, dir: "asc" }, NO_FILTER);
+    expect(order.map((i) => rows[i][0])).toEqual(["2025-07-01T09:30:00Z", "2026-01-05", "12", "item 3", ""]);
+  });
+
   it("EX-7: a text column sorts with a natural, case-insensitive compare", () => {
     const rows = [["item10"], ["item2"], ["Item1"], [""]];
     const order = tableViewOrder(rows, ["text"], { col: 0, dir: "asc" }, NO_FILTER);
@@ -95,6 +101,12 @@ describe("tableViewOrder: filter", () => {
     expect(tableViewOrder(PRICES, TYPES, null, filter({ columns: { 3: { max: "25" } } }))).toEqual([0, 2]);
     // A bound that is not a number is ignored, not a match-nothing.
     expect(tableViewOrder(PRICES, TYPES, null, filter({ columns: { 3: { min: "abc" } } }))).toEqual([0, 1, 2, 3]);
+  });
+
+  it("EX-9: a value that is not a number fails a range filter (n/a in a :number column)", () => {
+    const rows = [["n/a"], ["40"], ["$1,200"]];
+    expect(tableViewOrder(rows, ["number"], null, filter({ columns: { 0: { min: "10" } } }))).toEqual([1, 2]);
+    expect(tableViewOrder(rows, ["number"], null, filter({ columns: { 0: { max: "100" } } }))).toEqual([1]);
   });
 
   it("EX-9: filter and sort together", () => {
