@@ -1426,7 +1426,8 @@ export function NestView({
             // The input is as wide as the name, so the visibility menu sits
             // right beside it (PO-1559): an invisible copy of the text sizes
             // the grid cell both share. A long name truncates instead of
-            // pushing the menu off a phone screen.
+            // pushing the menu off a phone screen. Keep the copy's font,
+            // padding and border classes the same as the input's.
             <div className="min-w-[11rem] flex-1 sm:min-w-0 sm:flex-initial">
               <div className="-ml-1 grid grid-cols-[minmax(0,max-content)] items-center">
                 <span

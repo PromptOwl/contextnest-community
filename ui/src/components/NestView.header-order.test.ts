@@ -11,6 +11,11 @@ const badges = header.slice(header.indexOf("badges={"), header.indexOf("\n      
 const actionRow = header.slice(header.indexOf("\n      >\n"));
 
 describe("po-1559 nest header order", () => {
+  it("finds the header and the action-row split, so the checks below test something", () => {
+    expect(src.indexOf("<NestPageHeader")).toBeGreaterThan(-1);
+    expect(header.indexOf("\n      >\n")).toBeGreaterThan(-1);
+  });
+
   it("EX-1: the visibility control is in the badges beside the name, not in the action row", () => {
     expect(badges).toContain("<NestHeaderVisibility");
     expect(actionRow).not.toContain("<NestVisibilityControl");
