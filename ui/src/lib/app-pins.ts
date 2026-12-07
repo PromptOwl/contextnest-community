@@ -17,12 +17,9 @@ export function appHref(nestId: string, nodeId: string): string {
 // Apps, views, tables, artifacts (the product's dashboards and decks) and
 // saved boards pin as tiles; every other document pins as a list row.
 
-/** A saved board pins as `board:<board id>` (the server's node_pins row). */
-export const BOARD_PIN_PREFIX = "board:";
-export const boardPinId = (boardId: string) => `${BOARD_PIN_PREFIX}${boardId}`;
-export function boardIdOfPin(nodeId: string): string | null {
-  return nodeId.startsWith(BOARD_PIN_PREFIX) && nodeId.length > BOARD_PIN_PREFIX.length ? nodeId.slice(BOARD_PIN_PREFIX.length) : null;
-}
+// A saved board pins as `board:<board id>`: the server's own definition.
+import { boardIdOfPin, boardPinId } from "../../../src/nodes/board-pin-id";
+export { boardIdOfPin, boardPinId };
 
 /** What a pin is. An older server sends only `app`. */
 export function pinKind(p: { kind?: PinKind; app?: boolean }): PinKind {

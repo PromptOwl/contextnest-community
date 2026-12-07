@@ -23,7 +23,6 @@ import { z } from "zod";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { config } from "../config.js";
 import {
-  BOARD_PIN_PREFIX,
   DOC_PINS_OFF,
   listHomePins,
   listPins,
@@ -31,6 +30,7 @@ import {
   parseNodeId,
   unpinDocument,
 } from "../nodes/doc-pins.js";
+import { boardIdOfPin, boardPinId } from "../nodes/board-pin-id.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { documentWebUrl, nestWebUrl } from "../shared/web-links.js";
 import type { ToolResult } from "./tools.js";
@@ -103,7 +103,7 @@ export interface AppPinToolContext {
 const pinLink = (baseUrl: string, nestId: string, nodeId: string, kind: PinKind) => {
   if (kind === "board") {
     const nest = nestWebUrl(baseUrl, nestId);
-    return nest ? `${nest}/board?board=${encodeURIComponent(nodeId.slice(BOARD_PIN_PREFIX.length))}` : "";
+    return nest ? `${nest}/board?board=${encodeURIComponent(boardIdOfPin(nodeId) ?? "")}` : "";
   }
   const url = documentWebUrl(baseUrl, nestId, nodeId);
   return url && kind === "app" ? `${url}&app=1` : url;
@@ -175,7 +175,7 @@ export async function appPinToolResult(args: Record<string, unknown>, ctx: AppPi
   }
   const { nest: ref, target } = parsed.data;
   const pinned = parsed.data.pinned !== false;
-  const raw = parsed.data.board ? `${BOARD_PIN_PREFIX}${parsed.data.board}` : parsed.data.node;
+  const raw = parsed.data.board ? boardPinId(parsed.data.board) : parsed.data.node;
   if (!raw) return failure("Give `node` (an item id) or `board` (a board id).", "INVALID_INPUT");
   const nest = await ctx.resolveNest(ref);
   // One answer for "no such nest", "can't reach it" and "outside this key".

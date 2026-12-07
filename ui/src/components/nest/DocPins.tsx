@@ -180,6 +180,11 @@ export function PinnedStrip({
   );
 }
 
+/** Unpin on a row or a tile: out of the way until hover or keyboard focus
+ *  where the pointer hovers; always shown where it cannot (touch). */
+const UNPIN =
+  "rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100";
+
 export interface PinnedDocRow {
   key: string;
   title: string;
@@ -241,7 +246,7 @@ export function PinnedDocList({ rows }: { rows: PinnedDocRow[] }) {
           {r.onUnpin && (
             <button
               type="button"
-              className="shrink-0 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              className={cn("shrink-0", UNPIN)}
               onClick={r.onUnpin}
               aria-label={r.unpinLabel ?? `Unpin ${r.title}`}
               title={r.unpinLabel ?? "Unpin"}
@@ -336,7 +341,7 @@ export function AppTile({
       {onUnpin && (
         <button
           type="button"
-          className="absolute right-1 top-1 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+          className={cn("absolute right-1 top-1 bg-background/80", UNPIN)}
           onClick={onUnpin}
           aria-label={unpinLabel ?? `Unpin ${title}`}
           title={unpinLabel ?? "Unpin"}

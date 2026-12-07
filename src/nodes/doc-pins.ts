@@ -48,20 +48,13 @@ import {
   ValidationError,
 } from "../shared/errors.js";
 import { layoutHasApp } from "../views/app-mode.js";
+import { boardIdOfPin, boardPinId } from "./board-pin-id.js";
 
 export type PinScope = "nest" | "user";
 
 /** What a pin is (PO-1634). The first five are tiles; a document is a row. */
 export type PinKind = "app" | "view" | "table" | "artifact" | "board" | "document";
 
-/** A saved board's pin id: `board:<board id>`. */
-export const BOARD_PIN_PREFIX = "board:";
-
-export function boardIdOfPin(nodeId: string): string | null {
-  return nodeId.startsWith(BOARD_PIN_PREFIX) && nodeId.length > BOARD_PIN_PREFIX.length
-    ? nodeId.slice(BOARD_PIN_PREFIX.length)
-    : null;
-}
 
 /** The kind of a node pin from its type (and, for a view, whether it is an app). */
 export function pinKindOf(type: string, isApp: boolean): PinKind {
@@ -425,7 +418,7 @@ export async function listHomePins(userId: string, nestScope?: string | null): P
       }
       const boardIds = nestRows.map((r) => boardIdOfPin(r.node_id)).filter((x): x is string => !!x);
       const boards = await visibleBoards(nestId, userId, boardIds);
-      for (const [id, name] of boards) keep.set(key(nestId, `${BOARD_PIN_PREFIX}${id}`), { title: name, kind: "board", type: "board" });
+      for (const [id, name] of boards) keep.set(key(nestId, boardPinId(id)), { title: name, kind: "board", type: "board" });
     }),
   );
   const apps: HomeApp[] = [];

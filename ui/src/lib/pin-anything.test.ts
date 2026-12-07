@@ -96,11 +96,15 @@ describe("pinTileProps: a list row's Pin says where a tile goes", () => {
 describe("a board's pin id has one definition", () => {
   it("the UI and the server read the same module", async () => {
     const shared = await import("../../../src/nodes/board-pin-id");
-    const server = await import("../../../src/nodes/doc-pins");
     expect(boardIdOfPin).toBe(shared.boardIdOfPin);
     expect(boardPinId).toBe(shared.boardPinId);
-    expect(server.boardIdOfPin).toBe(shared.boardIdOfPin);
-    expect(server.BOARD_PIN_PREFIX).toBe(shared.BOARD_PIN_PREFIX);
+    // Nobody else spells the prefix out.
+    const { readFileSync } = await import("node:fs");
+    for (const file of ["../../../src/nodes/doc-pins.ts", "../../../src/mcp/app-pin-tools.ts", "./app-pins.ts"]) {
+      const src = readFileSync(new URL(file, import.meta.url), "utf8");
+      expect(src, file).not.toMatch(/["'`]board:["'`$]/);
+      expect(src, file).toContain("board-pin-id");
+    }
     expect(shared.boardIdOfPin(shared.boardPinId("b-1"))).toBe("b-1");
     expect(shared.boardIdOfPin("board:")).toBeNull();
     expect(shared.boardIdOfPin("nodes/board:x")).toBeNull();
