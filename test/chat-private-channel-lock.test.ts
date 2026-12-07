@@ -72,3 +72,33 @@ describe("PO-1639 mention rows say when the channel is private", () => {
     expect(byName).toEqual({ general: false, leadership: true });
   });
 });
+
+// Red team 2026-12-07: search hits and saved rows named a private channel with "#".
+describe("PO-1639 search hits and saved messages say when the channel is private", () => {
+  it("a search hit in leadership carries channel_private: true; one in general false", async () => {
+    for (const path of [`/nests/${nestId}/channels/search?q=news`, "/me/chat/search?q=news"]) {
+      const r = await jsonRequest(app, "GET", path, undefined, priya.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBe(200);
+      const hits = (r.data.results ?? r.data.messages ?? []) as Array<{ channel: string; channel_private?: boolean }>;
+      expect(Object.fromEntries(hits.map((h) => [h.channel, h.channel_private])), path).toEqual({ general: false, leadership: true });
+    }
+  });
+
+  it("a saved message from leadership carries channel_private: true; one from general false", async () => {
+    for (const ch of ["general", "leadership"]) {
+      const tl = await jsonRequest(app, "GET", `/nests/${nestId}/channels/${ch}/messages`, undefined, dana.apiKey);
+      const id = (tl.data.messages ?? tl.data.posts)[0].id;
+      const s = await jsonRequest(app, "POST", `/nests/${nestId}/channels/${ch}/messages/${id}/save`, {}, dana.apiKey);
+      expect(s.status, JSON.stringify(s.data)).toBeLessThan(300);
+    }
+    const r = await jsonRequest(app, "GET", "/me/saved", undefined, dana.apiKey);
+    expect(r.status).toBe(200);
+    const rows = r.data.saved as Array<{ channel: string; channel_private?: boolean }>;
+    expect(Object.fromEntries(rows.map((x) => [x.channel, x.channel_private]))).toEqual({ general: false, leadership: true });
+  });
+
+  it("(denied) a reader outside leadership finds nothing of it in search", async () => {
+    const r = await jsonRequest(app, "GET", `/nests/${nestId}/channels/search?q=news`, undefined, vic.apiKey);
+    expect(JSON.stringify(r.data)).not.toContain("leadership");
+  });
+});
