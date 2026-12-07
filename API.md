@@ -556,7 +556,7 @@ A nest's structure rules decide which folders may exist, which node types each h
 ### GET `/nests/:nestId/structure?folder=&report=1`
 Anyone who can read the nest. Returns the rules (`enforce`, `closed`, `folders`, `templates`), `resolved` (the rule and template governing `folder`, when given), `rules` (the saved blocks as written), `yaml` (the same, for display) and `types` (the node types this server accepts).
 
-`report=1` (or `true`) adds `violations`: every document and folder that breaks a rule, `{ code, path, rule, message }`. The report names documents of every status, drafts included, so it needs read access to the whole nest. A visibility-only reader of a public or org nest, or a reader a governed nest narrows, gets a `403` for it.
+`report=1` (or `true`) adds `violations`: every document and folder that breaks a rule, `{ code, path, rule, message }`. The report names documents of every status, drafts included, so it needs read access to the whole nest. A visibility-only reader of a public or org nest, or a reader a governed nest narrows, gets a `403` for it. A direct message or private channel the caller is not in is left out of the report (and of the `violations` count a `PUT` returns), like everywhere else.
 
 ### PUT `/nests/:nestId/structure` (owner/admin)
 ```json
@@ -2233,7 +2233,7 @@ The comments above are flat per-node threads. **Annotations** are the highlight-
 - `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/edit` `{ body }` · `/delete` — the author changes or removes their own comment on a document → `{ thread }` (`null` when the thread has no comment left). Anyone else → `403`; a channel message → `409` (use the channel's messages route). An edited comment carries `editedAt`, and only the names the edit added are notified.
 - `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve` · `/reopen`.
 - `GET /nests/:nestId/nodes/:nodeId/hosted` — an artifact's HTML (for a `view` node's page and frames see [View nodes](#view-nodes)), served under the sandbox CSP (opaque origin, no network). `?v=N` pins a snapshot. `?embed=1` appends the in-app viewer's bridge, a script that tells the viewer which text is at the top of the frame, scrolls to text the viewer names, and paints the open threads' quotes (`postMessage` only; the viewer sends quotes keyed by throwaway ids, never thread ids or comment bodies — so the artifact's own scripts can tell which of its passages have open threads, and nothing more). Without `embed` the body is served as stored. Only `embed=1` turns it on. An artifact whose markup ends inside an unclosed `<script>`, `<!--`, `<textarea>` or `<plaintext>` swallows the bridge; its preview then works as before, without highlights or place-keeping.
-- `GET /nests/:nestId/comment-counts` — `{ "counts": { "<nodeId>": { "count", "open", "comments", "lastAt" } } }` for the whole nest in one call: threads, unresolved threads, messages and the newest thread's time (the UI's "most commented" sort and the Board card's comment badge). Deleted messages are not counted.
+- `GET /nests/:nestId/comment-counts` — `{ "counts": { "<nodeId>": { "count", "open", "comments", "lastAt" } } }` for the whole nest in one call: threads, unresolved threads, messages and the newest thread's time (the UI's "most commented" sort and the Board card's comment badge). Deleted messages are not counted. Only nodes the caller can read are keyed: never a direct message or a private channel they are not in.
 
 ---
 
@@ -2472,6 +2472,8 @@ Downloads a `.zip` of the nest's documents to move it to another ContextNest hos
 
 - `?includeDrafts=1` — also export unapproved draft documents. Default: approved/published only.
 
+The bundle holds only what the caller can read. A direct message or a private channel they are not in leaves no file and no history in it; the nest's checkpoint chain (which lists every document) is then left out as well, and the importer starts a new one.
+
 Identities/attribution and the governance overlay (stewards, reviews, comments, definitions, edges, grants) do **not** travel; the importer owns and re-governs the fresh nest.
 
 ```bash
@@ -2582,7 +2584,7 @@ Nest-level summary stats.
 Returns CONTEXT.md content.
 
 ### GET `/nests/:nestId/folders`
-The nest's folder tree on its own, for callers that want the *shape* of the vault (a navigable tree, a folder picker) and none of its content. Per-folder counts come from the document index and the folders themselves from the vault's directories — no document is opened either way, so this stays cheap on a vault where listing the documents would not be. A folder holding no document is listed with `count: 0`.
+The nest's folder tree on its own, for callers that want the *shape* of the vault (a navigable tree, a folder picker) and none of its content. Per-folder counts come from the document index and the folders themselves from the vault's directories — no document is opened either way, so this stays cheap on a vault where listing the documents would not be. A folder holding no document is listed with `count: 0`. Counts are over the documents the caller can read: a direct message or private channel they are not in is not counted.
 
 Query: `?folder=<path>` (that subtree only; defaults to the whole nest), `?recursive=0` (direct children of `folder` only).
 
