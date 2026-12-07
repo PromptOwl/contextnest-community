@@ -155,10 +155,13 @@ export async function createGrant(params: {
   chatMembership?: boolean;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
+  // A channel's own nest (PO-1555): no share grants into it.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // A grant on a conversation or a private channel node IS its membership
-  // (team chat C2). Only the chat routes make one: a share from MCP
-  // context_grant or an approved access request would let a nest admin who
-  // is not in the channel or conversation add themselves.
+  // (team chat C2), and through it the reader list of a channel's own nest
+  // (PO-1555). Only the chat routes make one: a share from MCP context_grant
+  // or an approved access request would let a nest admin who is not in the
+  // channel add themselves (PO-1555 review R1).
   if (!params.chatMembership && targetType === "document") {
     const { isConversationId, isPrivateContainer } = await import("../chat/containers.js");
     const { isChannelId } = await import("../channels/channel-node.js");
