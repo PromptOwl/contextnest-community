@@ -41,3 +41,24 @@ describe("PinnedDocList (EX-28)", () => {
     expect(renderToStaticMarkup(<PinnedDocList rows={[]} />)).toBe("");
   });
 });
+
+// Red-team fix (2026-12-07): Unpin showed only on hover, so a finger never
+// saw it. It stays hidden until hover or focus where there is a pointer that
+// hovers, and is always shown where there is none (the product's own rule
+// for row actions, as on NestPinButton).
+describe("Unpin is reachable by touch and by keyboard", () => {
+  const shown = (html: string) => {
+    const button = html.match(/<button[^>]*aria-label="Unpin[^"]*"[^>]*>/)?.[0] ?? "";
+    return { button, touch: button.includes("[@media(hover:none)]:opacity-100"), focus: button.includes("focus-visible:opacity-100"), hover: button.includes("group-hover:opacity-100") };
+  };
+  it("a tile's Unpin", () => {
+    const s = shown(renderToStaticMarkup(<AppTile nestId="n1" nodeId="nodes/renewals" kind="table" title="Renewals" onUnpin={() => {}} />));
+    expect(s.button).not.toBe("");
+    expect(s).toMatchObject({ touch: true, focus: true, hover: true });
+  });
+  it("a document row's Unpin", () => {
+    const s = shown(renderToStaticMarkup(<PinnedDocList rows={[{ key: "a", title: "ICP", onOpen: () => {}, onUnpin: () => {} }]} />));
+    expect(s.button).not.toBe("");
+    expect(s).toMatchObject({ touch: true, focus: true, hover: true });
+  });
+});

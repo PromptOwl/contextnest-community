@@ -90,3 +90,19 @@ describe("pinTileProps: a list row's Pin says where a tile goes", () => {
     expect(pinTileProps(undefined)).toEqual({});
   });
 });
+
+// Red-team fix (2026-12-07): the `board:` pin id was spelled out twice, once
+// for the server and once for the UI. One definition, read by both.
+describe("a board's pin id has one definition", () => {
+  it("the UI and the server read the same module", async () => {
+    const shared = await import("../../../src/nodes/board-pin-id");
+    const server = await import("../../../src/nodes/doc-pins");
+    expect(boardIdOfPin).toBe(shared.boardIdOfPin);
+    expect(boardPinId).toBe(shared.boardPinId);
+    expect(server.boardIdOfPin).toBe(shared.boardIdOfPin);
+    expect(server.BOARD_PIN_PREFIX).toBe(shared.BOARD_PIN_PREFIX);
+    expect(shared.boardIdOfPin(shared.boardPinId("b-1"))).toBe("b-1");
+    expect(shared.boardIdOfPin("board:")).toBeNull();
+    expect(shared.boardIdOfPin("nodes/board:x")).toBeNull();
+  });
+});
