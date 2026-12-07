@@ -78,12 +78,17 @@ describe("migration 113_review_path_indexes", () => {
     expect(recorded).toHaveLength(1);
   });
 
-  it("EX-4: Postgres carries the same indexes and drops the old one", () => {
+  it("EX-4: Postgres carries the same indexes and drops the old one, never in the boot transaction", () => {
     const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
-    expect(pg).toContain("idx_notifications_user_lower");
-    expect(pg).toContain("idx_notifications_subject");
-    expect(pg).toContain("idx_versions_created");
-    expect(pg).toContain("DROP INDEX IF EXISTS idx_notifications_user;");
+    for (const name of ["idx_notifications_user_lower", "idx_notifications_subject", "idx_versions_created"]) {
+      expect(pg).toContain(name);
+      // A plain build takes a write-blocking lock for the whole build; these
+      // tables can be large, so the builds go through the online list
+      // (behaviour proven on Postgres in migration-online-indexes.test.ts).
+      expect(pg).not.toMatch(new RegExp(`CREATE INDEX IF NOT EXISTS ${name}\\b`));
+    }
+    expect(pg).toMatch(/replaces: "idx_notifications_user"/);
+    expect(pg).not.toMatch(/DROP INDEX IF EXISTS idx_notifications_user\b/);
     expect(pg).not.toMatch(/CREATE INDEX IF NOT EXISTS idx_notifications_user\s/);
   });
 });
