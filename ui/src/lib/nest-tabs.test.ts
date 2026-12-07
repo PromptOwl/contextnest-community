@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
   DEFAULT_NEST_TAB,
@@ -8,7 +9,6 @@ import {
   NEST_VIEW_LABELS,
   nestLandingView,
   nestOpensOn,
-  nestSetupAllowed,
   nestTabFromParam,
   nestTabOpening,
   nestTabTarget,
@@ -17,8 +17,6 @@ import {
   SETUP_SECTIONS,
   SETUP_SECTION_TITLES,
   setupLanding,
-  setupSectionReadOnly,
-  visibleSetupSections,
 } from "./nest-tabs";
 
 describe("NestView tab slugs", () => {
@@ -105,23 +103,28 @@ describe("EX-5: old ?tab=settings, collaborators and instructions links open the
   });
 });
 
-describe("EX-6 (denied): a read-only member gets the three views and no Setup", () => {
-  it("Given a read-only member, then no Setup", () => {
-    expect(nestSetupAllowed({ isReadOnly: true, grantOnly: false })).toBe(false);
+// Who gets Setup, and which sections, is the server's answer (the nest read's
+// `setup`, GET /nests/:id/setup's rule). The app keeps no rule of its own: a
+// read-only member who reviews drafts was shown a Setup that never loaded
+// (red team 2026-12-07).
+describe("EX-6 (denied): Setup is shown to whom the server says", () => {
+  const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+  it("the app has no rule of its own for who gets Setup or which sections", async () => {
+    const tabs = await import("./nest-tabs");
+    expect(tabs).not.toHaveProperty("nestSetupAllowed");
+    expect(tabs).not.toHaveProperty("visibleSetupSections");
+    expect(tabs).not.toHaveProperty("setupSectionReadOnly");
   });
-  it("Given someone who reads the nest only through a share grant, then no Setup", () => {
-    expect(nestSetupAllowed({ isReadOnly: false, grantOnly: true })).toBe(false);
-  });
-  it("Given an editor or an owner, then Setup", () => {
-    expect(nestSetupAllowed({ isReadOnly: false, grantOnly: false })).toBe(true);
+  it("the nest page and the chat page read it from the nest read", () => {
+    expect(src("../components/NestView.tsx")).toMatch(/const canSeeSetup = !!setupAccess;/);
+    expect(src("../pages/nest/channels/page.tsx")).toMatch(/const canSeeSetup = !!\(meta as any\)\?\.setup;/);
   });
 });
 
 // PO-1635, One nest shape story 3: one Setup page, five sections.
 describe("EX-14: an owner opens Setup", () => {
-  it("Given an owner, then five sections in order: Template, Sources, Agents, Who can read it, Where it opens", () => {
+  it("five sections in order: Template, Sources, Agents, Who can read it, Where it opens", () => {
     expect(SETUP_SECTIONS).toEqual(["template", "sources", "agents", "access", "opens-on"]);
-    expect(visibleSetupSections({ canAdminister: true })).toEqual(["template", "sources", "agents", "access", "opens-on"]);
     expect(SETUP_SECTIONS.map((s) => SETUP_SECTION_TITLES[s])).toEqual([
       "Template",
       "Sources: what fills this nest",
@@ -130,36 +133,27 @@ describe("EX-14: an owner opens Setup", () => {
       "Where it opens",
     ]);
   });
-  it("Given an owner, then nothing in Setup is read-only", () => {
-    for (const s of SETUP_SECTIONS) expect(setupSectionReadOnly(s, { canAdminister: true })).toBe(false);
-  });
 });
 
 describe("EX-15 (denied): an editor (not owner) opens Setup", () => {
-  it("Given an editor, then Sources, Agents and Who can read it; no Template, no Where it opens", () => {
-    expect(visibleSetupSections({ canAdminister: false })).toEqual(["sources", "agents", "access"]);
-  });
-  it("Given an editor, then Who can read it is read-only", () => {
-    expect(setupSectionReadOnly("access", { canAdminister: false })).toBe(true);
-    expect(setupSectionReadOnly("sources", { canAdminister: false })).toBe(false);
-  });
+  const editor = { sections: ["sources", "agents", "access"] as const };
   it("Given an editor following a link to an owner-only section, then Setup opens at its first section instead", () => {
-    expect(setupLanding("opens-on", { canAdminister: false })).toEqual({ section: "sources" });
-    expect(setupLanding("template", { canAdminister: false })).toEqual({ section: "sources" });
+    expect(setupLanding("opens-on", editor)).toEqual({ section: "sources" });
+    expect(setupLanding("template", editor)).toEqual({ section: "sources" });
   });
 });
 
 describe("EX-5: an old link lands on the matching Setup section", () => {
   it("Given ?tab=collaborators or instructions, then Who can read it, with that part open", () => {
-    expect(setupLanding("collaborators", { canAdminister: true })).toEqual({ section: "access", part: "collaborators" });
-    expect(setupLanding("instructions", { canAdminister: true })).toEqual({ section: "access", part: "instructions" });
+    expect(setupLanding("collaborators", { sections: SETUP_SECTIONS })).toEqual({ section: "access", part: "collaborators" });
+    expect(setupLanding("instructions", { sections: SETUP_SECTIONS })).toEqual({ section: "access", part: "instructions" });
   });
   it("Given ?tab=settings or the activity log, then More settings, open", () => {
-    expect(setupLanding("settings", { canAdminister: true })).toEqual({ section: "more", part: "settings" });
-    expect(setupLanding("activity", { canAdminister: true })).toEqual({ section: "more", part: "activity" });
+    expect(setupLanding("settings", { sections: SETUP_SECTIONS })).toEqual({ section: "more", part: "settings" });
+    expect(setupLanding("activity", { sections: SETUP_SECTIONS })).toEqual({ section: "more", part: "activity" });
   });
   it("Given an editor and ?tab=instructions, then Who can read it (read-only) with Instructions open", () => {
-    expect(setupLanding("instructions", { canAdminister: false })).toEqual({ section: "access", part: "instructions" });
+    expect(setupLanding("instructions", { sections: ["sources", "agents", "access"] })).toEqual({ section: "access", part: "instructions" });
   });
   it("Given Workflows' old Agents tab, then Setup's Agents", () => {
     expect(retiredNestPageTarget("workflows", "agents")).toEqual({ tab: "setup", section: "agents" });

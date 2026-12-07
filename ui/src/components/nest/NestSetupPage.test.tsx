@@ -35,12 +35,11 @@ const editor: NestSetupView = {
   opens_on: null,
 };
 
-const page = (setup: NestSetupView, over: Partial<Parameters<typeof NestSetupPage>[0]> = {}) =>
+const page = (setup: NestSetupView | undefined, over: Partial<Parameters<typeof NestSetupPage>[0]> = {}) =>
   renderToStaticMarkup(
     <NestSetupPage
       nestName="Fernhill"
       setup={setup}
-      canAdminister={setup.role === "owner"}
       onDone={noop}
       onDistill={noop}
       onEditReview={noop}
@@ -135,6 +134,44 @@ describe("EX-15 (denied): an editor opens Setup", () => {
   it("numbers the sections it shows 1, 2, 3", () => {
     const nums = [...page(editor).matchAll(/data-testid="nest-setup-num"[^>]*>(\d)</g)].map((m) => m[1]);
     expect(nums).toEqual(["1", "2", "3"]);
+  });
+});
+
+// Red team 2026-12-07 (HIGH): the page drew sections from the app's own guess
+// and had no error state, so a refused read was a spinner for ever.
+describe("the page shows what the server answered, and says so when it refused", () => {
+  it("the sections are the server's list, whatever the app would have guessed", () => {
+    const html = page({ ...owner, sections: ["sources", "access"] });
+    expect(sections(html)).toEqual(["sources", "access"]);
+  });
+
+  it("Who can read it is read-only when the server says this person cannot change it", () => {
+    const html = page({ ...owner, access: { ...owner.access, can_change: false } });
+    expect(html).toContain('data-read-only="true"');
+    expect(html).not.toContain('data-testid="nest-setup-review-settings"');
+  });
+
+  it("while it loads: a spinner and no sections yet", () => {
+    const html = page(undefined);
+    expect(html).toContain('aria-label="Loading Setup"');
+    expect(sections(html)).toEqual([]);
+    expect(html).not.toContain('data-testid="nest-setup-more"');
+  });
+
+  it("(denied) a refused read shows the server's reason and Done, not a spinner, no sections, no settings", () => {
+    const html = page(undefined, { error: "Setup is for the nest's owners and editors. Ask an owner or editor of this nest." });
+    expect(html).toContain('data-testid="nest-setup-error"');
+    expect(html).toContain("Setup is for the nest&#x27;s owners and editors.");
+    expect(html).toContain('data-testid="nest-setup-done"');
+    expect(html).not.toContain('aria-label="Loading Setup"');
+    expect(sections(html)).toEqual([]);
+    expect(html).not.toContain("MORE");
+    expect(html).not.toContain('data-testid="nest-setup-more"');
+  });
+
+  it("a read that failed for another reason offers Try again", () => {
+    const html = page(undefined, { error: "Could not load Setup.", onRetry: noop });
+    expect(html).toContain('data-testid="nest-setup-retry"');
   });
 });
 

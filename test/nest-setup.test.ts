@@ -219,3 +219,33 @@ describe("MCP parity: context_nest_setup answers what GET /nests/:id/setup answe
     expect(MCP_READ_TOOLS.has("context_nest_setup")).toBe(true);
   });
 });
+
+// Red team 2026-12-07 (HIGH): a read-only member who is a reviewer saw a Setup
+// entry in the app, and behind it a page that never loaded, because the app
+// worked out who gets Setup by its own rule while this route refused. The
+// nest read now carries the server's answer, from the rule this route uses.
+describe("the nest read says who gets Setup, by the Setup route's own rule", () => {
+  const nest = (u: User) => jsonRequest(app, "GET", `/nests/${nestId}`, undefined, u.apiKey);
+  let rae: User; // reads the nest, and reviews its drafts
+
+  it("a read-only member who is a reviewer: GET /setup is 403, and the nest read says no Setup", async () => {
+    await resetAuthRateLimit();
+    rae = await registerUser(app, "rae@fernhill.test", "Rae");
+    const c = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: rae.email, permission: "read" }, priya.apiKey);
+    expect(c.status, JSON.stringify(c.data)).toBeLessThan(300);
+    const st = await jsonRequest(app, "POST", `/nests/${nestId}/stewards`, { scope: "nest", email: rae.email, role: "reviewer" }, priya.apiKey);
+    expect(st.status, JSON.stringify(st.data)).toBeLessThan(300);
+    expect((await setup(rae)).status).toBe(403);
+    const n = await nest(rae);
+    expect(n.status).toBe(200);
+    expect(n.data.setup).toBeNull();
+  });
+
+  it("owner, editor and viewer: the nest read's `setup` is the role and sections GET /setup answers with", async () => {
+    for (const u of [priya, dana]) {
+      const full = (await setup(u)).data;
+      expect((await nest(u)).data.setup).toEqual({ role: full.role, sections: full.sections });
+    }
+    expect((await nest(vic)).data.setup).toBeNull();
+  });
+});
