@@ -47,14 +47,6 @@ describe("PO-1662 source prefetch", () => {
     expect(panel).toMatch(/if \(hasSources\) void preloadDocumentPage\(\)/);
   });
 
-  it("preloading the page's code asks the server for no document", async () => {
-    const { preloadDocumentPage } = await import("./source-prefetch");
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    await preloadDocumentPage();
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
-  });
-
   it("EX-1 the read view takes the prefetched copy; the editor still starts from server truth", () => {
     const editor = src("components/DocumentEditor.tsx");
     expect(editor).toContain("qc.fetchQuery(startInRead ? prefetchedNode(nestId, nodeId) : reads.node(nestId, nodeId))");

@@ -5,14 +5,15 @@
  * code chunk, then the document, then the nest census the page reads for its
  * folders and links — a "Loading…" page for about a second. Now:
  *
- *   - once an answer cites anything, the document page's code is fetched in
- *     the background (code only, no data);
- *   - when the pointer rests on a source (or it gets focus, or is pressed),
- *     the document and the nest census are fetched through the same reads the
- *     page makes, as the person — nothing anyone couldn't already open (the
- *     chips exist only for ids the server cited for them);
+ *   - once an answer cites anything, and again when the pointer rests on a
+ *     source or it gets focus, the document page's code is fetched in the
+ *     background (code only, no data);
+ *   - when a source is PRESSED, the document and the nest census are fetched
+ *     through the same reads the page makes, as the person, a moment before
+ *     the click that opens it. Not on hover: GET /nodes/:id records a read in
+ *     the nest's access log, and that log must only say what someone opened;
  *   - the page, opened to be read, takes a document fetched in the last
- *     PREFETCH_FRESH_MS instead of asking again.
+ *     PREFETCH_FRESH_MS instead of asking again (one read, one log row).
  */
 import { useCallback, useContext } from "react";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
@@ -35,8 +36,8 @@ export function prefetchedNode(nestId: string, nodeId: string) {
   return { ...reads.node(nestId, nodeId), staleTime: PREFETCH_FRESH_MS };
 }
 
-/** Warm everything opening this source needs: the page's code, the document
- *  and the nest census, through the reads the page itself makes. */
+/** On press: start everything opening this source needs (the page's code,
+ *  the document and the nest census) through the reads the page itself makes. */
 export function prefetchSource(qc: Pick<QueryClient, "prefetchQuery"> | undefined, nestId: string, nodeId: string): void {
   void preloadDocumentPage();
   if (!qc) return;

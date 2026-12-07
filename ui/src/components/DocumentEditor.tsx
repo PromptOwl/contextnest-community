@@ -980,9 +980,11 @@ export function DocumentEditor({
   const loadedTitleRef = useRef<string>("");
 
   const [loading, setLoading] = useState(!isNew);
-  // The loading line only for a load that takes a while: a cached document
-  // opens without a "Loading…" flash first (PO-1662).
+  // A source opened to be read usually arrives from the press's own fetch:
+  // its loading line waits 200 ms so a quick load does not flash "Loading…"
+  // (PO-1662). Every other open shows the line at once, as it always did.
   const [slowLoad, setSlowLoad] = useState(false);
+  const showLoadingLine = !startInRead || slowLoad;
   useEffect(() => {
     if (!loading) {
       setSlowLoad(false);
@@ -3085,7 +3087,7 @@ export function DocumentEditor({
 
             {loading ? (
               <div className="flex items-center justify-center py-20 text-muted-foreground" aria-busy="true">
-                {slowLoad && (
+                {showLoadingLine && (
                   <>
                     <Loader2 className="h-5 w-5 animate-spin mr-2" />
                     Loading document...
@@ -3203,7 +3205,7 @@ export function DocumentEditor({
                       className="text-4xl font-bold leading-tight tracking-tight text-foreground"
                       data-testid="document-editor-title"
                     >
-                      {title || (loading ? (slowLoad ? "Loading…" : "") : "Untitled")}
+                      {title || (loading ? (showLoadingLine ? "Loading…" : "") : "Untitled")}
                     </h1>
                   ) : (
                       <input
@@ -3231,7 +3233,7 @@ export function DocumentEditor({
                                 ?.focus();
                           }
                         }}
-                        placeholder={loading ? (slowLoad ? "Loading…" : "") : "Untitled"}
+                        placeholder={loading ? (showLoadingLine ? "Loading…" : "") : "Untitled"}
                         // A hard stop here so the server's 400 is unreachable from the UI.
                         // maxLength never truncates an existing longer value, so
                         // grandfathered titles still load and save.
