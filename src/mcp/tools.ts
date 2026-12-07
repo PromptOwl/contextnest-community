@@ -23,6 +23,7 @@ import {
   canReadNode,
   canRequestDeletion,
   filterAccessible,
+  wholeNestRead,
   readableDeletionRequests,
   seesOwnDraft,
   versionHistoryScope,
@@ -3157,7 +3158,11 @@ async function runTool(
         .join("\n\n");
       // Say so when governance is hiding things, rather than quietly reporting
       // a smaller vault than the one that exists.
-      const withheld = total - visible.length;
+      // …but a DM or a private channel the caller is not in is not counted:
+      // for a member who reads every document that number would be exactly
+      // how many such chats the nest holds (PO-1636).
+      const whole = await wholeNestRead(nestId, ctx.userId, userEmail);
+      const withheld = total - visible.length - (whole?.hiddenChat.size ?? 0);
       const note = withheld > 0 ? `\n_${withheld} node(s) not visible to you._\n` : "";
       return `# Vault Overview\n**Total nodes:** ${visible.length}\n${note}\n## Types\n${fmt(types)}\n\n## Tags\n${fmt(tags)}\n\n## All Nodes\n\n${nodeList}`;
     }

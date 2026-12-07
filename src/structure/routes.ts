@@ -26,7 +26,7 @@ import {
 } from "@promptowl/contextnest-engine";
 import type { AuthEnv } from "../auth/middleware.js";
 import { ForbiddenError, ValidationError } from "../shared/errors.js";
-import { readsWholeNest, resolveCallerEmail } from "../governance/access-guard.js";
+import { wholeNestRead, resolveCallerEmail, type WholeNestRead } from "../governance/access-guard.js";
 import { canManageStewards } from "../governance/stewardship-service.js";
 import { getDb } from "../db/client.js";
 import { engineApi, opContext } from "../nodes/engine.js";
@@ -94,13 +94,22 @@ async function assertCanManage(c: Context<AuthEnv>, nestId: string): Promise<voi
  * The compliance report names every document that breaks a rule, drafts
  * included, so it goes only to callers who read the whole nest. Never to a
  * visibility-only reader (approved content only) or one a governed nest
- * narrows: the rules themselves stay readable to them.
+ * narrows: the rules themselves stay readable to them. Returns what such a
+ * caller still may not be told of: `withoutHiddenChat` takes it.
  */
-async function assertReadsWholeNest(c: Context<AuthEnv>, nestId: string): Promise<void> {
+async function assertReadsWholeNest(c: Context<AuthEnv>, nestId: string): Promise<WholeNestRead> {
   const userId = c.get("userId");
-  if (!(await readsWholeNest(nestId, userId, (await resolveCallerEmail(userId)) ?? ""))) {
+  const whole = await wholeNestRead(nestId, userId, (await resolveCallerEmail(userId)) ?? "");
+  if (!whole) {
     throw new ForbiddenError("The compliance report lists every document in the nest, so it needs read access to the whole nest.");
   }
+  return whole;
+}
+
+/** The report less the DMs and private channels this caller is not in
+ *  (PO-1636). A violation's path is content-relative: no `nodes/`. */
+function withoutHiddenChat<T extends { path: string }>(violations: T[], whole: WholeNestRead): T[] {
+  return whole.hiddenChat.size ? violations.filter((v) => !whole.hiddenChat.has(`nodes/${v.path}`)) : violations;
 }
 
 /** The saved rule blocks as YAML, for the read-only "View YAML" panel. */
@@ -113,7 +122,7 @@ structureRoutes.get("/", async (c) => {
   const ctx = await context(c, nestId);
   const folder = c.req.query("folder");
   const report = ["1", "true"].includes(c.req.query("report") ?? "");
-  if (report) await assertReadsWholeNest(c, nestId);
+  const whole = report ? await assertReadsWholeNest(c, nestId) : null;
   const out = await engineApi.run<Record<string, unknown>>(
     "context_structure",
     { ...(folder !== undefined ? { folder } : {}), ...(report ? { report: true } : {}) },
@@ -123,6 +132,7 @@ structureRoutes.get("/", async (c) => {
   // `rules` is what the editor starts from — the saved blocks as written, so
   // a save sends back the owner's own spellings; `types` are the node types
   // this server accepts, for the editor's checkboxes.
+  if (whole && Array.isArray(out.violations)) out.violations = withoutHiddenChat(out.violations as Array<{ path: string }>, whole);
   return c.json({ ...out, rules: saved, yaml: asYaml(saved), types: [...ACCEPTED_NODE_TYPES] });
 });
 
@@ -152,8 +162,10 @@ structureRoutes.put("/", async (c) => {
   }
   await setStructure(ctx.storage, rules);
   // The rules are saved: a count that fails now must not read as a failed save.
+  // Counted as this caller's report would list them.
+  const whole = await wholeNestRead(nestId, c.get("userId"), (await resolveCallerEmail(c.get("userId"))) ?? "");
   const violations = await structureReport(ctx.storage, compiled.rules).then(
-    (v) => v.length,
+    (v) => (whole ? withoutHiddenChat(v, whole) : v).length,
     (err) => {
       console.error(`[structure] nest=${nestId}: rules saved, but counting violations failed:`, err);
       return null;
@@ -228,7 +240,7 @@ structureRoutes.post("/check", async (c) => {
   if (tests.length > MAX_CHECKS || folders.length > MAX_CHECKS) {
     throw new ValidationError(`A check judges at most ${MAX_CHECKS} titles and ${MAX_CHECKS} folders.`);
   }
-  if (body.report === true) await assertReadsWholeNest(c, nestId);
+  const whole = body.report === true ? await assertReadsWholeNest(c, nestId) : null;
   const ctx = await context(c, nestId);
 
   // A draft is judged only for the people who could save it.
@@ -286,6 +298,6 @@ structureRoutes.post("/check", async (c) => {
     warnings: describeStructure(rules).warnings ?? [],
     results,
     folders: folderResults,
-    ...(body.report === true ? { report: { violations: await structureReport(ctx.storage, rules) } } : {}),
+    ...(whole ? { report: { violations: withoutHiddenChat(await structureReport(ctx.storage, rules), whole) } } : {}),
   });
 });
