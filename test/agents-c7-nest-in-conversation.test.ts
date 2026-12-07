@@ -571,7 +571,7 @@ describe("AC-C7-06: a write Hootie wants in a channel is a proposal on the one c
 
   it("AC-C7-07 an edit proposal shows the text before and after; without post nothing is stored", async () => {
     scriptedRounds = [
-      { text: "", calls: [{ name: "context_update", input: { id: pricingId, content: "Team tier is 20 dollars.", mode: "append" } }] },
+      { text: "", calls: [{ name: "context_update", input: { id: pricingId, content: "Team tier is 20 dollars." } }] },
       { text: "Proposed." },
     ];
     const t = await open(alice, "@hootie add the team price to the pricing plan");

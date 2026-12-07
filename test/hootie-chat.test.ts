@@ -2164,6 +2164,30 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
     expect(await mentionTrail(nestId, launchId)).toEqual({ threads: 0, mentions: before.mentions });
   });
 
+  it("PO-1740: the document's share is taken away between the card and Confirm: nothing is posted, nobody is notified", async () => {
+    // Priya is no collaborator here: she holds a share on one document.
+    const nestId = (await jsonRequest(app, "POST", "/nests", { name: `Shared docs ${++scratches}` }, olga.apiKey)).data.nest.id;
+    const mk = async (title: string) => (await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title, content: `# ${title}\n\nGo-live steps.` }, olga.apiKey)).data.node.id;
+    const launchId = await mk("Launch plan");
+    const otherId = await mk("Other plan");
+    const grant = (target: string) => jsonRequest(app, "POST", `/nests/${nestId}/grants`, { email: priya.email, target_type: "document", target, role: "read" }, olga.apiKey);
+    expect((await grant(launchId)).status).toBeLessThan(300);
+    const before = await mentionTrail(nestId, launchId);
+    scriptedRounds = [{ text: "The plan covers go-live." }];
+    const { status, text } = await chatRaw(app, nestId, { message: `@${olga.email} can you confirm the go-live steps?`, node_id: launchId }, priya.apiKey);
+    expect(status).toBe(200);
+    const action = mentionAction(parseSse(text))!;
+    expect(action).toBeTruthy();
+    // She keeps a share in the nest (so the nest still answers her), but not this document.
+    expect((await grant(otherId)).status).toBeLessThan(300);
+    const grants = (await jsonRequest(app, "GET", `/nests/${nestId}/grants`, undefined, olga.apiKey)).data.grants as Array<{ id: string; target: string }>;
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/grants/${grants.find((g) => g.target === launchId)!.id}`, undefined, olga.apiKey)).status).toBe(200);
+    const confirmed = await confirmMention(app, action, priya.apiKey);
+    expect(confirmed.data.results).toEqual([expect.objectContaining({ ok: false })]);
+    expect(confirmed.data.results[0].text).toContain("no longer");
+    expect(await mentionTrail(nestId, launchId)).toEqual({ threads: before.threads, mentions: before.mentions });
+  });
+
   it("still a member: the @mention is proposed; Confirm posts it and Olga is notified", async () => {
     const { nestId, launchId } = await scratch();
     const before = await mentionTrail(nestId, launchId);

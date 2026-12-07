@@ -311,7 +311,6 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       stillAllowed,
       // The thread's clock is the caller's signal: running out ends the looking.
       timedOut: () => signal.aborted,
-      proposed: () => proposals.size,
       sink: (ev) => {
         if (ev.type === "status") answer = "";
         else if (ev.type === "text") answer += ev.text;

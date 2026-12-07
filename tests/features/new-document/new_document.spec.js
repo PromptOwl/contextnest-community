@@ -1,5 +1,5 @@
 /**
- * New Document Test Suite — CN-CREATE-001 … CN-CREATE-018
+ * New Document Test Suite — CN-CREATE-001 … CN-CREATE-019
  *
  * Page under test: the document editor opened for a new document
  * (ui/src/components/DocumentEditor.tsx) from the nest page
@@ -457,6 +457,48 @@ test.describe('New document', () => {
     await expect(page.leaveDialog).toBeVisible();
     await page.leaveDialog.getByRole('button', { name: 'Discard', exact: true }).click();
     await expect(page.leaveDialog).toBeHidden();
+  });
+
+  test('CN-CREATE-019: Verify that an artifact draft\'s live preview runs its script but cannot reach the network', async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    // PO-1700: the draft preview (the frame Hootie's confirm card also draws
+    // an app in) is a srcDoc frame; it carries the hosted artifact's policy
+    // itself. The page tries to send its data out twice; neither leaves.
+    const { nest, page } = await ownerNest(primary_user, commonFunction, 'newdoc-preview-net');
+    const origin = new URL(process.env.BASE_URL || 'http://localhost:3838').origin;
+    const marker = `cn-preview-leak-${Date.now()}`;
+    const html =
+      '<!doctype html><html><body><p id="ran">script did not run</p><p id="blocked"></p><script>' +
+      "document.addEventListener('securitypolicyviolation',function(e){document.getElementById('blocked').textContent+=e.violatedDirective+' ';});" +
+      "document.getElementById('ran').textContent='script ran';" +
+      `fetch('${origin}/health?${marker}=fetch').catch(function(){});` +
+      `new Image().src='${origin}/health?${marker}=img';` +
+      '</script></body></html>';
+
+    const answered = [];
+    page.page.on('response', (r) => {
+      if (r.url().includes(marker)) answered.push(r.url());
+    });
+
+    await page.gotoNest(nest.id);
+    await page.openNewDocument();
+    await page.titleInput.fill('Preview Probe');
+    await page.chooseType('Artifact');
+    await page.page.getByPlaceholder(/Paste the artifact's HTML/).fill(html);
+
+    const preview = page.page.getByTestId('artifact-draft-preview');
+    await expect(preview).toBeVisible();
+    const frame = preview.contentFrame();
+    await expect(frame.locator('#ran')).toHaveText('script ran');
+    await expect(frame.locator('#blocked')).toContainText('connect-src');
+    await expect(frame.locator('#blocked')).toContainText('img-src');
+    expect(await preview.getAttribute('sandbox')).toBe('allow-scripts allow-modals');
+    expect(answered, 'the preview reached the network').toEqual([]);
+
+    // Leave without saving.
+    await page.page.goto(`/nest/${nest.id}`);
   });
 
   // CN-CREATE-018 fails on dev since #582: New document opens one dialog (blank or import) and Publish / Save draft moved to the top bar.

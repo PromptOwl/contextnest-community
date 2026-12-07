@@ -9,7 +9,7 @@
  * table (TOOL_CLASSIFICATION, the registry every tool is in); a field is its
  * argument with a human label; a node id reads as the title the person was
  * shown, an email as the person's name, a nest id as the nest's name;
- * booleans and the arguments that only steer the op are hidden. A short map
+ * every argument that runs has a row (a boolean reads Yes or No). A short map
  * (OPS) gives the ops people meet most a verb phrase and labels of their
  * own. A new MCP tool needs nothing here to read sensibly.
  *
@@ -18,9 +18,8 @@
  * from the same rule as before — free text, never what the change is aimed
  * at — and a field that names a person is aimed at them, so it is fixed.
  */
-import { toolTitle } from "../mcp/annotations.js";
+import { changesAccess, toolTitle } from "../mcp/annotations.js";
 import type { ConfirmAction } from "./cards.js";
-import { changesAccess } from "./confirm.js";
 
 type Field = ConfirmAction["fields"][number];
 type Args = Record<string, unknown>;
@@ -47,9 +46,11 @@ export interface Presented {
 }
 
 /** Arguments that pick the target or steer the op: never free text. */
-const FIXED = new Set(["nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility"]);
-/** Arguments that only steer how the op runs: not shown. */
-const HIDDEN = new Set(["nest", "client", "mode", "acknowledge", "acknowledge_public", "base_revision", "revision", "scope"]);
+const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility"]);
+/** Not rows of their own: the nest is the card's nest line, and the client
+ *  stamp is Hootie's, not the model's. Every other argument that runs is
+ *  shown, so nobody confirms something the card did not say. */
+const HIDDEN = new Set(["nest", "client"]);
 const LONG = new Set(["content", "body", "description", "note", "text", "instructions", "append"]);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const isNodeId = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
@@ -169,28 +170,36 @@ function valueOf(v: unknown, p: PresentInput, key = ""): string {
   if (Array.isArray(v)) return v.map((x) => valueOf(x, p)).join(", ");
   if (v && typeof v === "object") {
     return Object.entries(v as Args)
-      .filter(([, x]) => x !== undefined && x !== null && typeof x !== "boolean")
+      .filter(([, x]) => x !== undefined && x !== null)
       .map(([k, x]) => `${humanLabel(k)}: ${valueOf(x, p)}`)
       .join(" · ");
   }
+  if (typeof v === "boolean") return v ? "Yes" : "No";
   return String(v);
 }
 
 /**
  * The card's words for one action. An access change (the one confirm
- * policy's `changesAccess`, confirm.ts) gets the line that says who it
+ * classification table's `changesAccess`) gets the line that says who it
  * changes.
  */
 export function presentAction(p: PresentInput & { removes?: boolean }): Presented {
   const op = OPS[p.tool] ?? {};
   const hide = new Set([...HIDDEN, ...(op.hide ?? [])]);
   const fields: Field[] = [];
+  const labelOf = (key: string) => {
+    const l = op.labels?.[key];
+    return typeof l === "function" ? l(p.args, p) : (l ?? humanLabel(key));
+  };
   for (const [key, v] of Object.entries(p.args)) {
-    if (hide.has(key) || v === undefined || v === "" || typeof v === "boolean") continue;
+    if (hide.has(key) || v === undefined || v === "") continue;
+    if (typeof v === "boolean") {
+      fields.push({ key, label: labelOf(key), value: v ? "Yes" : "No", editable: false });
+      continue;
+    }
     if (v === null) {
       // Clearing a field is worth a row ("Assign to: nobody").
-      const l = op.labels?.[key];
-      fields.push({ key, label: typeof l === "function" ? l(p.args, p) : (l ?? humanLabel(key)), value: "nobody", editable: false });
+      fields.push({ key, label: labelOf(key), value: "nobody", editable: false });
       continue;
     }
     const l = op.labels?.[key] ?? (["id", "node", "node_id"].includes(key) && isNodeId(v) ? kindOf(p.typeOf(v)) : undefined);
