@@ -49,16 +49,12 @@ export function pinHref(nestId: string, nodeId: string, kind: PinKind): string {
 }
 
 /**
- * Tiles (pinned for everyone first, in the steward's order, then my own; one
- * tile per item). Documents stay rows in Pinned.
+ * The nest front's tiles are the ones pinned for everyone, in the steward's
+ * order. My own tile pins live on Home, so they are neither tiles nor rows
+ * here. Documents stay rows in Pinned.
  */
 export function splitAppPins(pins: DocPins): { apps: DocPin[]; rest: DocPins } {
-  const seen = new Set<string>();
-  const apps = [...pins.editorial, ...pins.personal].filter((p) => {
-    if (!isTilePin(p) || seen.has(p.node_id)) return false;
-    seen.add(p.node_id);
-    return true;
-  });
+  const apps = pins.editorial.filter(isTilePin);
   return {
     apps,
     rest: {

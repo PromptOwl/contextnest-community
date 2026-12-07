@@ -104,7 +104,8 @@ export function decisionRows(items: WorkItem[] | undefined, external: ExternalDe
       nest_name: i.nest_name,
       node_id: i.node_id,
       title: i.title,
-      sub: `${KIND_WORD[i.type] ?? "Request"} · from ${i.requested_by} · ${i.nest_name}`,
+      // By display name, the email only when they set none (follow-up 2026-12-05).
+      sub: `${KIND_WORD[i.type] ?? "Request"} · from ${i.requested_by_name?.trim() || i.requested_by} · ${i.nest_name}`,
       at: i.requested_at,
     })),
     ...(external ?? []).map((e) => ({

@@ -146,6 +146,9 @@ interface Props {
   isArchived?: boolean;
   onBack: () => void;
   onOpenDocument: (nodeId: string) => void;
+  /** A card to bring into view and mark as the one opened: a task clicked in
+   *  Home's My tasks (PO-1628 EX-31). Shown on the board layout. */
+  focusCard?: string;
 }
 
 const CONFIG_PREFIX = "cn.board.";
@@ -317,6 +320,7 @@ function MaturityBoardInner({
   isArchived,
   onBack,
   onOpenDocument,
+  focusCard,
 }: Props) {
   const { isAdmin, adminStatus, typeTaskEnabled } = useAuth();
   const me = adminStatus?.me?.email?.toLowerCase();
@@ -559,10 +563,13 @@ function MaturityBoardInner({
 
   // Switching boards loads that board's view.
   const loadedBoardId = useRef<string | null>(null);
+  // The board whose layout `config` holds, once it has been applied.
+  const [configFor, setConfigFor] = useState<string | null>(null);
   useEffect(() => {
     if (!activeBoard || loadedBoardId.current === activeBoard.id) return;
     loadedBoardId.current = activeBoard.id;
     setConfig(settingsFromBoard(activeBoard.config));
+    setConfigFor(activeBoard.id);
     setAssigneeFilter(new Set());
     try {
       localStorage.setItem(ACTIVE_PREFIX + nestId, activeBoard.id);
@@ -689,8 +696,10 @@ function MaturityBoardInner({
     } catch {
       /* storage disabled — default to the board */
     }
-    setViewModeState(resolveViewMode(window.location.search, remembered));
-  }, [me, activeBoard?.id]);
+    // A task opened from Home shows as its card (EX-31), whatever layout was
+    // last used here; nothing is remembered for next time.
+    setViewModeState(focusCard ? "board" : resolveViewMode(window.location.search, remembered));
+  }, [me, activeBoard?.id, focusCard]);
   const setViewMode = useCallback(
     (mode: BoardViewMode) => {
       setViewModeState(mode);
@@ -789,6 +798,31 @@ function MaturityBoardInner({
     }
     return out;
   }, [columns, byColumn, config]);
+
+  // A task opened from Home (EX-31): once the board has loaded, bring its card
+  // into view. One that this board does not show (its saved filter or layout
+  // leaves it out) says so, with Open for its page, rather than leaving the
+  // person looking for it.
+  const focusHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusCard || focusHandled.current === focusCard || loading || boards === null) return;
+    // Wait for the saved board's own layout, not the browser default.
+    if (activeBoard && configFor !== activeBoard.id) return;
+    const onBoard = columns.some((c) => (orderedByColumn[c.key] ?? []).some((n) => n.id === focusCard));
+    focusHandled.current = focusCard;
+    if (onBoard) {
+      requestAnimationFrame(() =>
+        document
+          .querySelector(`[data-card-id="${CSS.escape(focusCard)}"]`)
+          ?.scrollIntoView({ block: "center", inline: "center" }),
+      );
+      return;
+    }
+    const title = nodes.find((n) => n.id === focusCard)?.title ?? "This task";
+    toast.info(`${title} is not on this board`, {
+      action: { label: "Open", onClick: () => onOpenDocument(focusCard) },
+    });
+  }, [focusCard, loading, boards, activeBoard, configFor, columns, orderedByColumn, nodes, onOpenDocument]);
 
   /** Put a card at a position in a column and save that column's order. */
   const rankCard = useCallback(
@@ -1685,7 +1719,12 @@ function MaturityBoardInner({
                   setDropBefore(null);
                 }}
                 onClick={() => onOpenDocument(n.id)}
-                className={`group rounded-lg border border-border bg-card px-3 py-2.5 text-sm cursor-pointer shadow-sm hover:border-primary/50 hover:shadow-md transition ${
+                data-testid="board-card"
+                data-card-id={n.id}
+                data-focused={focusCard === n.id ? "true" : undefined}
+                className={`group rounded-lg border bg-card px-3 py-2.5 text-sm cursor-pointer shadow-sm hover:border-primary/50 hover:shadow-md transition ${
+                  focusCard === n.id ? "border-primary ring-2 ring-primary/30" : "border-border"
+                } ${
                   dragId === n.id ? "opacity-50" : ""
                 } ${busy ? "pointer-events-none" : ""} ${isCreatingCard(n.id) ? "pointer-events-none opacity-60" : ""}`}
               >

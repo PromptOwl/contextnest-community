@@ -39,7 +39,7 @@ export interface AppNav {
   openPage?: (id: string) => void;
   /** Open a nest on one of its own tabs (?tab=), e.g. the Stream (PO-1628). */
   openNestTab?: (nestId: string, nestName: string, tab: string) => void;
-  /** Open a board task's card; Back returns to that nest's Board (PO-1628). */
+  /** Open a board task's card on that nest's Board (PO-1628 EX-31). */
   openTask?: (nestId: string, nestName: string, nodeId: string) => void;
   /** Return to the page this one was opened from (the header bell), if any. */
   goBack?: () => void;

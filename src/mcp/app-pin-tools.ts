@@ -4,8 +4,9 @@
  *
  *   context_app_pins  (read)   no `nest`: the caller's Home pins (GET /me/apps):
  *                              tiles in `home`, documents in `documents`.
- *                              `nest`: that nest's tiles and pinned documents
- *                              the caller can see (GET /nests/:id/pins).
+ *                              `nest`: the tiles pinned to that nest's front
+ *                              for everyone, and its pinned documents (yours
+ *                              too) the caller can see (GET /nests/:id/pins).
  *   context_app_pin   (write)  pin or unpin anything: an app, a view, a table,
  *                              an artifact, a document, or a saved board
  *                              (`board:<board id>`):
@@ -23,6 +24,7 @@ import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { config } from "../config.js";
 import {
   BOARD_PIN_PREFIX,
+  DOC_PINS_OFF,
   listHomePins,
   listPins,
   pinDocument,
@@ -72,7 +74,7 @@ export const APP_PIN_TOOL_DEFINITIONS = [
     name: APP_PINS_TOOL,
     description:
       "List pins. Apps, views, tables, artifacts (dashboards) and saved boards are tiles; documents are a list. Without `nest`: what is pinned to your Home, each with its nest (tiles in `home`, documents in `documents`). " +
-      "With `nest`: the tiles and pinned documents on that nest's front plus your own pins there. Only items you can read are listed. Each item has its `kind` and a link that opens it.",
+      "With `nest`: the tiles pinned to that nest's front for everyone (your own tiles live on Home), and the documents pinned there, yours too. Only items you can read are listed. Each item has its `kind` and a link that opens it.",
     inputSchema: mcpInputSchema(AppPinsInput),
   },
   {
@@ -85,9 +87,6 @@ export const APP_PIN_TOOL_DEFINITIONS = [
 ];
 
 const failure = (message: string, code: string): ToolResult => ({ text: message, data: { code, message }, isError: true });
-
-const OFF =
-  "Pins are an experimental feature that is not enabled on this server. A superadmin can turn them on in Settings (EXPERIMENTAL_DOC_PINS).";
 
 export interface AppPinToolContext {
   userId: string;
@@ -111,15 +110,14 @@ const pinLink = (baseUrl: string, nestId: string, nodeId: string, kind: PinKind)
 };
 
 export async function appPinsToolResult(args: Record<string, unknown>, ctx: AppPinToolContext): Promise<ToolResult> {
-  if (!config.EXPERIMENTAL_DOC_PINS) return failure(OFF, "DISABLED");
+  if (!config.EXPERIMENTAL_DOC_PINS) return failure(DOC_PINS_OFF, "DISABLED");
   const parsed = AppPinsInput.safeParse(args ?? {});
   if (!parsed.success) return failure("`nest` must be a nest id, name or slug.", "INVALID_INPUT");
 
   if (!parsed.data.nest) {
-    const all = await listHomePins(ctx.userId);
-    const inScope = <T extends { nest_id: string }>(xs: T[]) => xs.filter((a) => !ctx.nestScope || a.nest_id === ctx.nestScope);
-    const home = inScope(all.apps).map((a) => ({ ...a, link: pinLink(ctx.baseUrl, a.nest_id, a.node_id, a.kind) }));
-    const documents = inScope(all.documents).map((d) => ({ ...d, kind: "document" as const, link: pinLink(ctx.baseUrl, d.nest_id, d.node_id, "document") }));
+    const all = await listHomePins(ctx.userId, ctx.nestScope);
+    const home = all.apps.map((a) => ({ ...a, link: pinLink(ctx.baseUrl, a.nest_id, a.node_id, a.kind) }));
+    const documents = all.documents.map((d) => ({ ...d, kind: "document" as const, link: pinLink(ctx.baseUrl, d.nest_id, d.node_id, "document") }));
     const line = (x: { title: string; nest_name: string; node_id: string; kind: string; link: string }) =>
       `- ${x.title} (${x.kind}; nest: ${x.nest_name}; id: ${x.node_id})${x.link ? ` ${x.link}` : ""}`;
     const text =
@@ -136,7 +134,8 @@ export async function appPinsToolResult(args: Record<string, unknown>, ctx: AppP
   const nest = await ctx.resolveNest(ref);
   if (!nest || (ctx.nestScope && nest.id !== ctx.nestScope)) return failure(`Nest not found: ${ref}`, "NOT_FOUND");
   const pins = await listPins(nest.id, ctx.userId);
-  // One entry per item: pinned for everyone wins over my own pin of it.
+  // One entry per item: pinned for everyone wins over my own pin of it. The
+  // nest front's tiles are pins for everyone only; my own tiles live on Home.
   const seen = new Set<string>();
   const items = [...pins.editorial, ...pins.personal]
     .filter((p) => !seen.has(p.node_id) && seen.add(p.node_id))
@@ -147,11 +146,11 @@ export async function appPinsToolResult(args: Record<string, unknown>, ctx: AppP
       scope: p.scope,
       link: pinLink(ctx.baseUrl, nest.id, p.node_id, p.kind),
     }));
-  const apps = items.filter((i) => i.kind !== "document");
+  const apps = items.filter((i) => i.kind !== "document" && i.scope === "nest");
   const documents = items.filter((i) => i.kind === "document");
   const line = (a: (typeof items)[number]) =>
     `- ${a.title} (${a.kind}; ${a.scope === "nest" ? "nest front, for everyone" : "yours"}; id: ${a.node_id})${a.link ? ` ${a.link}` : ""}`;
-  const text = items.length
+  const text = apps.length || documents.length
     ? [
         ...(apps.length ? [`Tiles pinned in "${nest.name}":`, ...apps.map(line)] : []),
         ...(documents.length ? [`Documents pinned in "${nest.name}":`, ...documents.map(line)] : []),
@@ -161,7 +160,7 @@ export async function appPinsToolResult(args: Record<string, unknown>, ctx: AppP
 }
 
 export async function appPinToolResult(args: Record<string, unknown>, ctx: AppPinToolContext): Promise<ToolResult> {
-  if (!config.EXPERIMENTAL_DOC_PINS) return failure(OFF, "DISABLED");
+  if (!config.EXPERIMENTAL_DOC_PINS) return failure(DOC_PINS_OFF, "DISABLED");
   const parsed = AppPinInput.safeParse(args ?? {});
   if (!parsed.success) {
     const field = String(parsed.error.issues[0]?.path[0] ?? "nest");

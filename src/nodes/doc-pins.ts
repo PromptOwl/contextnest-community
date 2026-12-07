@@ -47,7 +47,6 @@ import {
   NotFoundError,
   ValidationError,
 } from "../shared/errors.js";
-import { getNodeForCaller } from "./service.js";
 import { layoutHasApp } from "../views/app-mode.js";
 
 export type PinScope = "nest" | "user";
@@ -73,6 +72,21 @@ export function pinKindOf(type: string, isApp: boolean): PinKind {
 
 /** Node types that pin as tiles (boards are tiles too, but are not nodes). */
 const TILE_NODE_TYPES = ["view", "table", "artifact"] as const;
+
+/** What every pins surface (REST and MCP) says while the switch is off. */
+export const DOC_PINS_OFF =
+  "Pins are an experimental feature that is not enabled on this server. A superadmin can turn them on in Settings (EXPERIMENTAL_DOC_PINS).";
+
+/** Whether an index row is an app view (PO-1613), from the frontmatter the
+ *  node index already holds — no document read. */
+function indexRowIsApp(type: string, frontmatterJson: string | null | undefined): boolean {
+  if (type !== "view" || !frontmatterJson) return false;
+  try {
+    return layoutHasApp((JSON.parse(frontmatterJson) as { view?: unknown }).view);
+  } catch {
+    return false;
+  }
+}
 
 /** Most pins one list may hold — the editorial strip, or one person's own.
  *  GET returns every pin in a list, so the list has to stay bounded. */
@@ -226,6 +240,7 @@ interface PinRow {
   title: string;
   type: string;
   status: string;
+  frontmatter_json: string;
 }
 
 /**
@@ -237,7 +252,7 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
   await ensureNodeIndex(nestId);
   const db = getDb();
   const select = `SELECT p.node_id, p.scope, p.position, p.pinned_by, p.created_at,
-                         i.title, i.type, i.status
+                         i.title, i.type, i.status, i.frontmatter_json
                     FROM node_pins p
                     JOIN node_index i ON i.nest_id = p.nest_id AND i.node_id = p.node_id`;
   const editorialRows = (await db.all(
@@ -252,7 +267,7 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
       )) as PinRow[])
     : [];
 
-  const toPin = (r: PinRow): Omit<DocPin, "app" | "kind" | "tile"> & { id: string } => ({
+  const toPin = (r: PinRow): Omit<DocPin, "kind" | "tile"> & { id: string } => ({
     id: r.node_id,
     node_id: r.node_id,
     scope: r.scope,
@@ -262,6 +277,7 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
     position: Number(r.position),
     pinned_by: r.pinned_by,
     pinned_at: r.created_at,
+    app: indexRowIsApp(r.type, r.frontmatter_json),
   });
   const email = await resolveCallerEmail(userId);
   const curator = userId ? await canCurate(nestId, userId) : false;
@@ -274,9 +290,8 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
     await filterAccessible(nestId, userId ?? "", email, [...editorialRows, ...personalRows].map(toPin))
   ).map(({ id: _id, ...pin }) => (curator ? pin : { ...pin, pinned_by: null }));
 
-  const apps = await appViewIds(nestId, userId ?? "", email ?? "", visible);
   const withApp: DocPin[] = visible.map((p) => {
-    const kind = pinKindOf(p.type, apps.has(p.node_id));
+    const kind = pinKindOf(p.type, p.app);
     return { ...p, app: kind === "app", kind, tile: kind !== "document" };
   });
 
@@ -288,7 +303,7 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
         AND (scope = 'nest' OR (scope = 'user' AND user_id = ?))
       ORDER BY position, created_at, node_id`,
     [nestId, userId ?? ""],
-  )) as Array<Omit<PinRow, "title" | "type" | "status">>;
+  )) as Array<Omit<PinRow, "title" | "type" | "status" | "frontmatter_json">>;
   const ids = (scope: PinScope) =>
     boardRows.filter((r) => r.scope === scope).map((r) => boardIdOfPin(r.node_id)).filter((x): x is string => !!x);
   const forAll = userId ? await visibleBoards(nestId, userId, ids("nest"), true) : new Map<string, string>();
@@ -327,28 +342,18 @@ export async function listPins(nestId: string, userId: string | undefined): Prom
 
 /**
  * Whether one view is an app (PO-1613): its layout has an html block — the
- * same shape test as PO-1585's `view_app.available`. Read through the caller's
- * own access (an unreadable or missing node is simply not an app here).
+ * same shape test as PO-1585's `view_app.available`. Reads the node index, like
+ * the pin lists, so pinning and listing never disagree. An unreadable or
+ * missing node is simply not an app here.
  */
 export async function isAppView(nestId: string, nodeId: string, userId: string, email: string): Promise<boolean> {
-  try {
-    const node = await getNodeForCaller(nestId, { id: nodeId }, userId, email);
-    return node.frontmatter?.type === "view" && layoutHasApp((node.frontmatter as { view?: unknown }).view);
-  } catch {
-    return false;
-  }
-}
-
-/** The ids among these (already access-filtered) pins that are app views. */
-async function appViewIds(
-  nestId: string,
-  userId: string,
-  email: string,
-  pins: Array<{ node_id: string; type: string }>,
-): Promise<Set<string>> {
-  const views = [...new Set(pins.filter((p) => p.type === "view").map((p) => p.node_id))];
-  const flags = await Promise.all(views.map((id) => isAppView(nestId, id, userId, email)));
-  return new Set(views.filter((_, i) => flags[i]));
+  await ensureNodeIndex(nestId);
+  const row = (await getDb().get(
+    "SELECT type, frontmatter_json FROM node_index WHERE nest_id = ? AND node_id = ?",
+    [nestId, nodeId],
+  )) as { type: string; frontmatter_json: string } | undefined;
+  if (!row || !indexRowIsApp(row.type, row.frontmatter_json)) return false;
+  return canReadNode(nestId, nodeId, userId, email);
 }
 
 export interface HomeApp {
@@ -379,15 +384,15 @@ export interface HomeDocument {
  * item the caller can no longer read (a revoked grant, a removed share, a
  * board made private) is never listed — and neither is its title or its nest.
  */
-export async function listHomePins(userId: string): Promise<{ apps: HomeApp[]; documents: HomeDocument[] }> {
+export async function listHomePins(userId: string, nestScope?: string | null): Promise<{ apps: HomeApp[]; documents: HomeDocument[] }> {
   if (!userId) return { apps: [], documents: [] };
   const rows = (await getDb().all(
     `SELECT p.nest_id, p.node_id, p.created_at, p.position, n.name AS nest_name
        FROM node_pins p
        JOIN nests n ON n.id = p.nest_id
-      WHERE p.scope = 'user' AND p.user_id = ? AND p.message_id IS NULL
+      WHERE p.scope = 'user' AND p.user_id = ? AND p.message_id IS NULL${nestScope ? " AND p.nest_id = ?" : ""}
       ORDER BY p.created_at, p.nest_id, p.position, p.node_id`,
-    [userId],
+    nestScope ? [userId, nestScope] : [userId],
   )) as Array<{ nest_id: string; node_id: string; created_at: string; nest_name: string }>;
   if (rows.length === 0) return { apps: [], documents: [] };
   const byNest = new Map<string, typeof rows>();
@@ -395,31 +400,34 @@ export async function listHomePins(userId: string): Promise<{ apps: HomeApp[]; d
   const email = (await resolveCallerEmail(userId)) ?? "";
   const keep = new Map<string, { title: string; kind: PinKind; type: string }>();
   const key = (nestId: string, nodeId: string) => `${nestId}\u0000${nodeId}`;
-  for (const [nestId, nestRows] of byNest) {
-    const access = await resolveNestAccess(nestId, userId);
-    if (!access.exists || (access.permission === "none" && !access.hasGrant)) continue;
-    const nodeIds = nestRows.map((r) => r.node_id).filter((id) => !boardIdOfPin(id));
-    if (nodeIds.length > 0) {
-      await ensureNodeIndex(nestId);
-      const indexed = (await getDb().all(
-        `SELECT node_id, title, type FROM node_index WHERE nest_id = ? AND node_id IN (${nodeIds.map(() => "?").join(", ")})`,
-        [nestId, ...nodeIds],
-      )) as Array<{ node_id: string; title: string; type: string }>;
-      const readable = await filterAccessible(
-        nestId,
-        userId,
-        email,
-        indexed.map((i) => ({ id: i.node_id, node_id: i.node_id, title: i.title, type: i.type })),
-      );
-      const apps = await appViewIds(nestId, userId, email, readable);
-      for (const r of readable) {
-        keep.set(key(nestId, r.node_id), { title: r.title || r.node_id, kind: pinKindOf(r.type, apps.has(r.node_id)), type: r.type });
+  // Nests are independent: check them side by side, not one after another.
+  await Promise.all(
+    [...byNest].map(async ([nestId, nestRows]) => {
+      const access = await resolveNestAccess(nestId, userId);
+      if (!access.exists || (access.permission === "none" && !access.hasGrant)) return;
+      const nodeIds = nestRows.map((r) => r.node_id).filter((id) => !boardIdOfPin(id));
+      if (nodeIds.length > 0) {
+        await ensureNodeIndex(nestId);
+        const indexed = (await getDb().all(
+          `SELECT node_id, title, type, frontmatter_json FROM node_index WHERE nest_id = ? AND node_id IN (${nodeIds.map(() => "?").join(", ")})`,
+          [nestId, ...nodeIds],
+        )) as Array<{ node_id: string; title: string; type: string; frontmatter_json: string }>;
+        const isApp = new Set(indexed.filter((i) => indexRowIsApp(i.type, i.frontmatter_json)).map((i) => i.node_id));
+        const readable = await filterAccessible(
+          nestId,
+          userId,
+          email,
+          indexed.map((i) => ({ id: i.node_id, node_id: i.node_id, title: i.title, type: i.type })),
+        );
+        for (const r of readable) {
+          keep.set(key(nestId, r.node_id), { title: r.title || r.node_id, kind: pinKindOf(r.type, isApp.has(r.node_id)), type: r.type });
+        }
       }
-    }
-    const boardIds = nestRows.map((r) => boardIdOfPin(r.node_id)).filter((x): x is string => !!x);
-    const boards = await visibleBoards(nestId, userId, boardIds);
-    for (const [id, name] of boards) keep.set(key(nestId, `${BOARD_PIN_PREFIX}${id}`), { title: name, kind: "board", type: "board" });
-  }
+      const boardIds = nestRows.map((r) => boardIdOfPin(r.node_id)).filter((x): x is string => !!x);
+      const boards = await visibleBoards(nestId, userId, boardIds);
+      for (const [id, name] of boards) keep.set(key(nestId, `${BOARD_PIN_PREFIX}${id}`), { title: name, kind: "board", type: "board" });
+    }),
+  );
   const apps: HomeApp[] = [];
   const documents: HomeDocument[] = [];
   for (const r of rows) {
@@ -432,9 +440,10 @@ export async function listHomePins(userId: string): Promise<{ apps: HomeApp[]; d
   return { apps, documents };
 }
 
-/** The caller's Home tiles (PO-1613, every kind since PO-1634). */
-export async function listHomeApps(userId: string): Promise<HomeApp[]> {
-  return (await listHomePins(userId)).apps;
+/** The caller's Home tiles (PO-1613, every kind since PO-1634). A nest-scoped
+ *  key passes its nest so only that nest's pins are read. */
+export async function listHomeApps(userId: string, nestScope?: string | null): Promise<HomeApp[]> {
+  return (await listHomePins(userId, nestScope)).apps;
 }
 
 /**
@@ -505,14 +514,12 @@ export async function pinDocument(params: {
   // caller asked for is gone, so say so rather than 500.
   if (!row) throw new NotFoundError(`Document is no longer pinned: ${nodeId}`);
   const meta = boardName !== null
-    ? { title: boardName, type: "board", status: "published" }
+    ? { title: boardName, type: "board", status: "published", frontmatter_json: null as string | null }
     : ((await db.get(
-        "SELECT title, type, status FROM node_index WHERE nest_id = ? AND node_id = ?",
+        "SELECT title, type, status, frontmatter_json FROM node_index WHERE nest_id = ? AND node_id = ?",
         [nestId, nodeId],
-      )) as { title: string; type: string; status: string } | undefined);
-  const isApp =
-    meta?.type === "view" &&
-    (await isAppView(nestId, nodeId, userId, (await resolveCallerEmail(userId)) ?? ""));
+      )) as { title: string; type: string; status: string; frontmatter_json: string | null } | undefined);
+  const isApp = indexRowIsApp(meta?.type ?? "", meta?.frontmatter_json);
   const kind: PinKind = boardName !== null ? "board" : pinKindOf(meta?.type ?? "document", isApp);
   return {
     created,

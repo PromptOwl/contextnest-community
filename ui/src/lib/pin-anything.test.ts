@@ -40,7 +40,7 @@ describe("pinKind / isTilePin", () => {
 });
 
 describe("splitAppPins (EX-27, EX-28)", () => {
-  it("tiles in order (for everyone first, one per item); documents stay rows", () => {
+  it("tiles are the ones pinned for everyone, in order; my own tiles live on Home; documents stay rows", () => {
     const pins: DocPins = {
       editorial: [p("v", "nest", "view"), p("doc", "nest", "document"), p("board:b1", "nest", "board"), p("t", "nest", "table")],
       personal: [p("v", "user", "view"), p("a", "user", "artifact"), p("icp", "user", "document")],
@@ -51,7 +51,6 @@ describe("splitAppPins (EX-27, EX-28)", () => {
       ["v", "nest"],
       ["board:b1", "nest"],
       ["t", "nest"],
-      ["a", "user"],
     ]);
     expect(rest.editorial.map((x) => x.node_id)).toEqual(["doc"]);
     expect(rest.personal.map((x) => x.node_id)).toEqual(["icp"]);

@@ -49,6 +49,8 @@ import { channelForDocument } from "./lib/queries";
 import { appPageIdFromPath, appPath, appRail, DEFAULT_PAGE_ID, visibleAppPage } from "./lib/pages";
 import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
+import { useBrowserAlerts } from "./components/useBrowserAlerts";
+import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
   deriveNestCaps,
@@ -229,6 +231,9 @@ type View =
       readerMode?: boolean;
       /** Nest is archived — opened from the Archived section, read-only. */
       isArchived?: boolean;
+      /** The card to bring into view and mark: a task opened from Home's
+       *  My tasks (PO-1628 EX-31). */
+      focusCard?: string;
     }
   | {
       /** Nest-scoped activity trace (owner/nest-admin) — ActivityTracePage
@@ -1079,8 +1084,30 @@ export default function App() {
     return pageTail.length ? [home, ...pageTail] : [];
   }, [view, setView, pageTail, isAdmin, authMode, mcpOauthEnabled, docStreamEnabled, surfacesEnabled]);
 
+  // Browser alerts (PO-1542): a click opens the place through the same
+  // navigation My Work uses; nothing alerts for what is open and in focus.
+  const appNavRef = useRef<AppNav | null>(null);
+  const alertCount = useBrowserAlerts({
+    me: adminStatus?.me?.email ?? null,
+    open: (t) => {
+      const nav = appNavRef.current;
+      if (!nav) return;
+      if (t.kind === "channel") nav.openChannel(t.nestId, t.nestName, t.channel, t.thread);
+      else if (t.kind === "document") nav.openReview(t.nestId, t.nestName, t.nodeId, t.thread ? { thread: t.thread } : undefined);
+      else if (t.kind === "review") nav.openReviewPane(t.nestId, t.nestName, t.nodeId);
+      else setView({ page: "dashboard", tab: "my-work" });
+    },
+    isViewing: (t) => {
+      const v = viewRef.current;
+      if (t.kind === "channel") return v.page === "channels" && v.nestId === t.nestId && v.channel === t.channel;
+      if (t.kind === "document" || t.kind === "review") return v.page === "document" && v.nestId === t.nestId && v.nodeId === t.nodeId;
+      return false;
+    },
+  });
+
   // Tab title follows the breadcrumb. A branded reader sets its own (BrandTitle).
-  const pageTabTitle = tabTitle(crumbs);
+  // Alerts shown while the tab was away put their count in front.
+  const pageTabTitle = tabTitleWithCount(tabTitle(crumbs), alertCount);
   const brandedReader = readerMode && !!nestBranding;
   useEffect(() => {
     if (!brandedReader) document.title = pageTabTitle;
@@ -1151,8 +1178,8 @@ export default function App() {
           .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
       },
       // Home rail (PO-1628): a decision opens its nest's Stream; a task its
-      // card, with Back to the nest's Board. The cached nest read says
-      // whether the caller owns the nest.
+      // card on that nest's Board (EX-31). The cached nest read says whether
+      // the caller owns the nest.
       openPage: (tab) => setView({ page: "dashboard", tab }),
       openNestTab: (nestId, nestName, tab) => {
         void qc
@@ -1166,16 +1193,7 @@ export default function App() {
           .fetchQuery(reads.nest(nestId))
           .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
           .catch(() => ({ isOwner: false, isAnonOwned: false }))
-          .then((caps) =>
-            setView({
-              page: "document",
-              nestId,
-              nestName,
-              nodeId,
-              ...caps,
-              returnTo: { page: "board", nestId, nestName, ...caps },
-            }),
-          );
+          .then((caps) => setView({ page: "board", nestId, nestName, ...caps, focusCard: nodeId }));
       },
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
       // The nest's New dialog, as the top bar's New document opens it (PO-1615).
@@ -1184,6 +1202,7 @@ export default function App() {
     }),
     [setView, qc],
   );
+  appNavRef.current = appNav;
   const dashReturnTo = view.page === "dashboard" ? view.returnTo : undefined;
   const dashOpenReview = view.page === "dashboard" ? view.openReview : undefined;
   const dashboardNav = useMemo<AppNav>(
@@ -2372,6 +2391,7 @@ export default function App() {
             openFolder: (folder: string) =>
               setView({ page: "nest", nestId: v.nestId, nestName: v.nestName, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, initialFolder: folder, tab: "documents" }),
             folder: v.page === "structure" ? v.folder : undefined,
+            focusCard: v.page === "board" ? v.focusCard : undefined,
             channel: v.page === "channels" ? v.channel : undefined,
             thread: v.page === "channels" ? v.thread : undefined,
             // Not a guarded navigation (the page holds no unsaved document),
