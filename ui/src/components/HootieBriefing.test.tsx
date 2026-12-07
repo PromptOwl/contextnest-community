@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BriefingView, briefingCitations } from "./HootieBriefing";
+import { BriefingOff, BriefingView, briefingCitations } from "./HootieBriefing";
 import type { Briefing, BriefLine } from "@/lib/api";
 
 const line = (over: Partial<BriefLine>): BriefLine => ({
@@ -70,5 +70,13 @@ describe("EX-22: nothing new", () => {
     const html = renderToStaticMarkup(<BriefingView {...props} briefing={brief({ waiting: [], changed: [], changed_total: 0, quiet: true, summary: "Nothing new since yesterday, and nothing waits on you." })} />);
     expect(html).toContain("Nothing new since yesterday");
     expect(html).not.toContain('data-testid="hootie-brief-card"');
+  });
+
+  // FIX-1654 (e2e 2026-12-06): "Don't brief me on Home" turned it off with no
+  // way back from the app; Home now keeps one quiet line to turn it on again.
+  it("EX-21.9: off, Home keeps one quiet way back on", () => {
+    const html = renderToStaticMarkup(<BriefingOff onTurnOn={() => {}} />);
+    expect(html).toContain("Brief me on Home");
+    expect(html).toContain('data-testid="hootie-brief-on"');
   });
 });

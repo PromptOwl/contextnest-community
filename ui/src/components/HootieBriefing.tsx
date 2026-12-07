@@ -177,14 +177,19 @@ export function HomeBriefing({
 }) {
   const open = useHomeOpeners();
   const [b, setB] = useState<Briefing | null>(null);
+  // Off for this person (their choice, or the admin's default): Home keeps a
+  // quiet way back on, so the one switch works both ways (FIX-1654).
+  const [off, setOff] = useState(false);
   const asked = useRef(false);
   const { data: people } = useQuery({ ...reads.homePeople(), retry: false });
   const apply = (r: Briefing | { proactive: false }) => {
     if (!("waiting" in r)) {
       setB(null);
+      setOff(true);
       onState({ on: false, known: new Set() });
       return;
     }
+    setOff(false);
     setB(r);
     onState({ on: true, known: new Set([...r.waiting, ...r.changed].map((l) => `${l.nest_id}:${l.node_id}`)) });
   };
@@ -197,7 +202,7 @@ export function HomeBriefing({
     // Once per mount: opening Home is the event.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  if (!b) return null;
+  if (!b) return off ? <BriefingOff onTurnOn={() => void openBriefing({ proactive: true }).then(apply).catch(() => undefined)} /> : null;
   return (
     <BriefingView
       name={name}
@@ -211,6 +216,15 @@ export function HomeBriefing({
       onSnooze={(l) => void openBriefing({ snooze: { nest_id: l.nest_id, line_id: l.id } }).then(apply).catch(() => undefined)}
       onTurnOff={() => void openBriefing({ proactive: false }).then(apply).catch(() => undefined)}
     />
+  );
+}
+
+/** Briefing off: one quiet line on Home to turn it back on (FIX-1654). */
+export function BriefingOff({ onTurnOn }: { onTurnOn: () => void }) {
+  return (
+    <button type="button" onClick={onTurnOn} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline" data-testid="hootie-brief-on">
+      Brief me on Home
+    </button>
   );
 }
 
