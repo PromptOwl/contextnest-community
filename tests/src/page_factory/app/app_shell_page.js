@@ -32,7 +32,7 @@ class AppShellPage {
   }
 
   /**
-   * Navigate to the app root (nests dashboard for an authenticated session)
+   * Navigate to the app root (Home: Chat plus the rail, PO-1628)
    */
   async goto() {
     logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to app root`);

@@ -1843,7 +1843,13 @@ export function NestView({
           )}
           {/* Experimental document pins — renders nothing while the switch is
               off or the nest has no pins the caller can read. */}
-          <PinnedStrip nestId={nestId} onOpenDocument={(id) => onOpenDocument(id)} />
+          <PinnedStrip
+            nestId={nestId}
+            onOpenDocument={(id) => onOpenDocument(id)}
+            // The empty Apps row's New → App (PO-1615): the same New dialog
+            // as the top bar, and the same gate as Import.
+            onNewApp={canEditDocs && !isReadOnly ? () => setImportMenuOpen(true) : undefined}
+          />
           {shellReady && censusSettled && stats.total === 0 && knownFolders.length === 0 ? (
             <EmptyNest
               canWrite={!isReadOnly && canEditDocs}

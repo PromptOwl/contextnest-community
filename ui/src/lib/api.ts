@@ -4546,6 +4546,8 @@ export interface WorkItem {
   node_id: string;
   title: string;
   requested_by: string;
+  /** The requester's display name; null when they set none (PO-1640). */
+  requested_by_name?: string | null;
   requested_at: string;
   priority?: string;
   /** Review items: the version under review. */
@@ -4643,6 +4645,19 @@ export async function markMentionDone(threadId: string) {
     `/me/work/mentions/${encodeURIComponent(threadId)}/done`,
     { method: "POST", body: "{}" },
   );
+}
+
+/**
+ * The Home rail (PO-1628): My tasks (`assigned`), Needs your decision
+ * (`items` + `external`). The same read as MCP context_my_work with those
+ * sections; every row is one the caller may read and decide.
+ */
+export async function getHomeRail() {
+  return request<{
+    items: WorkItem[];
+    assigned: AssignedItem[];
+    external: import("./home-rail").ExternalDecision[];
+  }>("/me/work?sections=assigned,items,external&limit=100");
 }
 
 export async function getMyWork(opts?: {
