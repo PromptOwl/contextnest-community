@@ -677,7 +677,7 @@ test.describe('My Work', () => {
       expect(await api.nodeStatus(nest.id, doc.id)).toBe('rejected');
     });
 
-    test('CN-WORK-012: approve/reject API errors are displayed inside the review pane', async ({
+    test('CN-WORK-012: a change withdrawn while open says Not waiting for review instead of offering Approve', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -696,30 +696,32 @@ test.describe('My Work', () => {
       await expect(myWork.workRow(second.title)).toBeVisible();
 
       // The pane loads each change, then the author withdraws it behind the
-      // reviewer's back, so the server genuinely refuses the decision.
+      // reviewer's back. PO-1683: the pane never leaves Approve on a change the
+      // server no longer has in review. My Work may refresh first; if not, the
+      // server's NOT_IN_REVIEW answer switches the pane. Either way the pane
+      // says so and offers Open document, never "No pending review for this node".
       await myWork.openRow(first.title);
       await expect(myWork.paneApprove).toBeEnabled();
       await author.cancelReview(nest.id, first.id);
-      await myWork.paneApprove.click();
-
-      // The server's own words, in the pane — which stays on the change.
-      await expect(myWork.paneError).toHaveText('No pending review for this node', WRITE);
-      await expect(myWork.reviewPane).toContainText(first.title);
-      await expect(myWork.paneApprove).toBeEnabled();
+      await myWork.paneApprove.click({ timeout: 3000 }).catch(() => {});
+      await expect(myWork.paneNotInReview).toBeVisible(WRITE);
+      await expect(myWork.paneNotInReview).toContainText('Not waiting for review');
+      await expect(myWork.paneOpenDocument).toBeVisible();
+      await expect(myWork.paneApprove).toHaveCount(0);
+      await expect(myWork.reviewPane).not.toContainText('No pending review for this node');
 
       await myWork.openRow(second.title);
       await expect(myWork.paneApprove).toBeEnabled();
       // A newly opened change starts clean.
       await expect(myWork.paneError).toHaveCount(0);
+      await expect(myWork.paneNotInReview).toHaveCount(0);
       await author.cancelReview(nest.id, second.id);
-      await myWork.paneReject.click();
-      await myWork.paneNote.fill('Not ready');
-      await myWork.paneReject.click();
+      await myWork.paneReject.click({ timeout: 3000 }).catch(() => {});
+      await myWork.paneNote.fill('Not ready', { timeout: 3000 }).catch(() => {});
+      await myWork.paneReject.click({ timeout: 3000 }).catch(() => {});
 
-      await expect(myWork.paneError).toHaveText('No pending review for this node', WRITE);
-      await expect(myWork.reviewPane).toContainText(second.title);
-      await expect(myWork.paneNote).toHaveValue('Not ready');
-      await myWork.paneCancel.click();
+      await expect(myWork.paneNotInReview).toBeVisible(WRITE);
+      await expect(myWork.paneReject).toHaveCount(0);
     });
 
     test('CN-WORK-013: a deletion request opens in the pane with Delete/Reject and a reason dialog', async ({
@@ -1074,7 +1076,7 @@ test.describe('My Work', () => {
 
       const warning = myWork.toast('1 rejected, 1 could not be');
       await expect(warning).toBeVisible(WRITE);
-      await expect(warning).toContainText('No pending review for this node');
+      await expect(warning).toContainText("isn't waiting for review");
       await expect(warning).toHaveAttribute('data-type', 'warning');
 
       // The one that could be decided was; the other is the author's again.
