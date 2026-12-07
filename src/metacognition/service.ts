@@ -292,6 +292,15 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
     await skip(idle);
     return;
   }
+
+  // EX-8: past its monthly cost limit, no run of any kind calls the model.
+  const overLimit = await costLimitReached(run, agent);
+  if (overLimit) {
+    await finish(runId, "cancelled", { persona, skipped: overLimit.reason }, COST_LIMIT_CODE);
+    if (overLimit.firstThisMonth) await tellCostLimit(nestId, agent, overLimit.reason);
+    return;
+  }
+
   // The persona reads and proposes within its owner's access. An owner who
   // lost write on the nest takes the agent's reach with them.
   const owner = await ownerOf(agent);
@@ -603,6 +612,73 @@ function systemPrompt(agent: MetacognitionAgent, instructions: string, standing 
   ]
     .filter((l) => l !== "")
     .join("\n");
+}
+
+/** runs.reason_code of a run stopped by the monthly cost limit (PO-1558 EX-8). */
+export const COST_LIMIT_CODE = "cost_limit";
+
+/** The first instant of this calendar month, UTC. */
+function monthStartIso(now = Date.now()): string {
+  const d = new Date(now);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)).toISOString();
+}
+
+/**
+ * Has the agent cost its limit this month? Spend is what its finished runs
+ * recorded (test runs included: they cost the same). `firstThisMonth` is
+ * true for the first run it stops this month, so the owner hears it once.
+ */
+export async function costLimitReached(
+  run: { id: string; nest_id: string },
+  agent: MetacognitionAgent,
+): Promise<{ reason: string; firstThisMonth: boolean } | null> {
+  const limit = agent.config.cost_limit_usd ?? null;
+  if (!limit) return null;
+  const since = monthStartIso();
+  const db = getDb();
+  const row = (await db.get(
+    `SELECT COALESCE(SUM(est_cost_micros), 0) AS spent,
+            SUM(CASE WHEN reason_code = ? THEN 1 ELSE 0 END) AS stopped
+       FROM runs WHERE nest_id = ? AND agent_node = ? AND id != ? AND started_at >= ?`,
+    [COST_LIMIT_CODE, run.nest_id, agent.node_id, run.id, since],
+  )) as { spent: number | string | null; stopped: number | string | null } | undefined;
+  const spent = Number(row?.spent ?? 0) / 1_000_000;
+  if (spent < limit) return null;
+  return {
+    reason: `Stopped: it has cost about $${spent.toFixed(2)} this month (UTC), and its monthly limit is $${limit.toFixed(2)}. It runs again on the 1st, or when an owner raises the limit.`,
+    firstThisMonth: Number(row?.stopped ?? 0) === 0,
+  };
+}
+
+/** Tell the person who set the agent up, in the app and by email. Best effort. */
+async function tellCostLimit(nestId: string, agent: MetacognitionAgent, reason: string): Promise<void> {
+  const to = agent.created_by;
+  const message = `${agent.persona.name} stopped: its monthly cost limit is reached. ${reason}`;
+  try {
+    const { insertNotification } = await import("../notify/inbox.js");
+    await insertNotification({ nestId, userEmail: to, kind: "agent_cost_limit", subjectId: agent.node_id, message }, { nodeId: agent.node_id });
+  } catch (err) {
+    console.error("[metacognition] cost-limit inbox note failed", nestId, err);
+  }
+  try {
+    const { isEmailConfigured, sendEmailToRecipient } = await import("../notify/email.js");
+    if (!isEmailConfigured()) return;
+    const { resolveNestName } = await import("../notify/webhook.js");
+    await sendEmailToRecipient(
+      to,
+      {
+        status: "agent_notify",
+        docTitle: `${agent.persona.name} stopped: monthly cost limit reached`,
+        path: await resolveNestName(nestId),
+        link: `${config.PUBLIC_BASE_URL}/nest/${nestId}`,
+        actor: "ContextNest",
+        note: reason,
+      },
+      { nestId, nodeId: agent.node_id },
+    );
+  } catch (err) {
+    console.error("[metacognition] cost-limit email failed", nestId, err);
+  }
 }
 
 /** What the agent knows about itself: recent runs and verdicts on its proposals. */

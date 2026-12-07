@@ -7,6 +7,7 @@ import {
   changeInstructions,
   instructionsStateOf,
   keepCurrentConfig,
+  parseCostLimit,
   scheduleTiming,
   setUpKeepCurrent,
   statusLines,
@@ -24,6 +25,7 @@ const INPUT: KeepCurrentInput = {
   time: "08:00",
   weekday: 1,
   effort: "standard",
+  costLimit: "",
 };
 
 function fakeOps(status = "draft") {
@@ -116,6 +118,28 @@ describe("po-1558 setUpKeepCurrent", () => {
     expect(keepCurrentConfig({ ...INPUT, suggestEdits: false }).scope).toEqual({ read: ["competitors"], propose: [] });
     expect(keepCurrentConfig(INPUT).scope).toEqual({ read: ["competitors"], propose: ["*"] });
     expect(keepCurrentConfig({ ...INPUT, readAll: true }).scope.read).toEqual([]);
+  });
+});
+
+describe("po-1558 EX-8 monthly cost limit", () => {
+  it("reads a typed limit: dollars, empty for none, anything else refused", () => {
+    expect(["", " ", "5", "$12.345", "0", "-1", "abc", "10001"].map(parseCostLimit)).toEqual([null, null, 5, 12.35, "invalid", "invalid", "invalid", "invalid"]);
+  });
+
+  it("the limit goes into the agent's settings", () => {
+    expect(keepCurrentConfig({ ...INPUT, costLimit: "20" }).cost_limit_usd).toBe(20);
+    expect(keepCurrentConfig(INPUT).cost_limit_usd).toBeNull();
+  });
+
+  it("a bad limit is refused before anything is made", async () => {
+    const f = fakeOps();
+    await expect(setUpKeepCurrent(f.ops, { ...INPUT, costLimit: "lots" })).rejects.toThrow(/monthly limit/);
+    expect(f.calls).toEqual([]);
+  });
+
+  it("the status says it stops at the limit and tells her once", () => {
+    const l = statusLines({ instructions: "approved", hasApproved: true, reviewers: [], schedule: null, lastRun: null, costLimit: 20 }).join("\n");
+    expect(l).toContain("It stops when it has cost $20.00 in a calendar month (UTC), and tells you once.");
   });
 });
 

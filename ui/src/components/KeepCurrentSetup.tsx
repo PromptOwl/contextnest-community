@@ -19,6 +19,7 @@ import {
   getNode,
   getNodeApprovers,
   getRun,
+  listMetacognitionAgents,
   listNestFolderPaths,
   listRuns,
   listSchedules,
@@ -29,6 +30,7 @@ import {
   updateSchedule,
   type AgentStats,
   type ApiError,
+  type MetacognitionAgent,
   type MetacognitionTrace,
   type Schedule,
 } from "../lib/api";
@@ -38,6 +40,7 @@ import {
   cadenceOf,
   changeInstructions,
   instructionsStateOf,
+  parseCostLimit,
   scheduleTiming,
   setUpKeepCurrent,
   statusLines,
@@ -230,6 +233,29 @@ export function TestRunReport({ status, trace }: { status: string; trace: Metaco
   );
 }
 
+/** EX-8: the monthly cost limit, in dollars; empty = none. */
+function CostLimitField({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
+  const bad = parseCostLimit(value) === "invalid";
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
+      <Label htmlFor="keep-current-cost-limit">Stop when it has cost $</Label>
+      <Input
+        id="keep-current-cost-limit"
+        className="h-8 w-24"
+        inputMode="decimal"
+        placeholder="no limit"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        aria-invalid={bad}
+        data-testid="keep-current-cost-limit"
+      />
+      <span className="text-xs text-muted-foreground">in a month (UTC). You are told once when it stops.</span>
+      {bad && <span className="text-xs text-destructive">A number of dollars from 0.01 to 10000, or empty.</span>}
+    </div>
+  );
+}
+
 /** The new-agent form. Exported for its render test. */
 export function KeepCurrentFields({
   input,
@@ -304,6 +330,7 @@ export function KeepCurrentFields({
           ))}
         </div>
         <p className="text-xs text-muted-foreground">At most {effortText(PRESETS[input.effort])}.</p>
+        <CostLimitField value={input.costLimit} onChange={(costLimit) => set({ costLimit })} />
       </Section>
     </div>
   );
@@ -319,6 +346,7 @@ export const EMPTY_INPUT: KeepCurrentInput = {
   time: "08:00",
   weekday: 1,
   effort: "standard",
+  costLimit: "",
 };
 
 export function KeepCurrentSetup({
@@ -353,6 +381,8 @@ export function KeepCurrentSetup({
   const [stats, setStats] = useState<AgentStats | null>(null);
   const [loading, setLoading] = useState(!!agentId);
   const [testRun, setTestRun] = useState<{ status: string; trace: MetacognitionTrace | null } | null>(null);
+  const [agent, setAgent] = useState<MetacognitionAgent | null>(null);
+  const [limitText, setLimitText] = useState("");
   const mounted = useRef(true);
   useEffect(() => () => void (mounted.current = false), []);
 
@@ -362,7 +392,7 @@ export function KeepCurrentSetup({
 
   const load = useCallback(
     async (nodeId: string) => {
-      const [node, approved, approvers, schedules, runs, st] = await Promise.all([
+      const [node, approved, approvers, schedules, runs, st, agents] = await Promise.all([
         getNode(nestId, nodeId).then((r) => r.node),
         // Only a 404 means "no approved version"; any other failure is shown.
         getNode(nestId, nodeId, true).then(
@@ -376,7 +406,11 @@ export function KeepCurrentSetup({
         listSchedules(nestId).catch(() => [] as Schedule[]),
         listRuns(nestId, nodeId, 10).catch(() => []),
         getMetacognitionStats(nestId, nodeId, 30, 1).catch(() => null),
+        listMetacognitionAgents(nestId).catch(() => [] as MetacognitionAgent[]),
       ]);
+      const a = agents.find((x) => x.node_id === nodeId) ?? null;
+      setAgent(a);
+      setLimitText(a?.cost_limit_usd ? String(a.cost_limit_usd) : "");
       setName(node?.title ?? nodeId);
       setText(String(node?.content ?? ""));
       setSavedText(String(node?.content ?? ""));
@@ -413,8 +447,8 @@ export function KeepCurrentSetup({
   };
 
   const lines = useMemo(
-    () => statusLines({ instructions, hasApproved, reviewers, schedule, lastRun }),
-    [instructions, hasApproved, reviewers, schedule, lastRun],
+    () => statusLines({ instructions, hasApproved, reviewers, schedule, lastRun, costLimit: agent?.cost_limit_usd ?? null }),
+    [instructions, hasApproved, reviewers, schedule, lastRun, agent],
   );
 
   if (!id) {
@@ -440,7 +474,13 @@ export function KeepCurrentSetup({
                 if (r.problem) throw new Error(r.problem);
               })
             }
-            disabled={!!busy || !input.name.trim() || !input.instructions.trim() || (!input.readAll && input.read.length === 0)}
+            disabled={
+              !!busy ||
+              !input.name.trim() ||
+              !input.instructions.trim() ||
+              (!input.readAll && input.read.length === 0) ||
+              parseCostLimit(input.costLimit) === "invalid"
+            }
             data-testid="keep-current-save"
           >
             {busy === "save" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Save className="mr-1.5 h-4 w-4" />}
@@ -466,6 +506,27 @@ export function KeepCurrentSetup({
       }
       if (mounted.current) await load(id);
     });
+
+  // The settings as stored, with only the limit changed (channels are kept by the server).
+  const saveLimit = () =>
+    act("limit", async () => {
+      const c = parseCostLimit(limitText);
+      if (!agent || c === "invalid") return;
+      const { persona, scope, caps, feeds, mcp_servers, model, notify, enabled } = agent;
+      await saveMetacognitionAgent(nestId, id, {
+        persona: { name: persona.name, avatar: persona.avatar },
+        scope,
+        caps,
+        feeds,
+        mcp_servers,
+        model,
+        notify,
+        enabled,
+        cost_limit_usd: c,
+      });
+      await load(id);
+    });
+  const limitChanged = (agent?.cost_limit_usd ?? null) !== parseCostLimit(limitText);
 
   const unchanged = text.trim() === savedText.trim();
   const cadence = schedule ? cadenceOf(schedule.every_minutes) : "off";
@@ -548,6 +609,23 @@ export function KeepCurrentSetup({
               </label>
             )}
           </Section>
+          {agent && (
+            <Section title="How much may it cost?">
+              <div className="flex flex-wrap items-center gap-2">
+                <CostLimitField value={limitText} onChange={setLimitText} disabled={!!busy} />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={saveLimit}
+                  disabled={!!busy || !limitChanged || parseCostLimit(limitText) === "invalid"}
+                  data-testid="keep-current-save-limit"
+                >
+                  {busy === "limit" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                  Save limit
+                </Button>
+              </div>
+            </Section>
+          )}
           {testRun && <TestRunReport status={testRun.status} trace={testRun.trace} />}
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">

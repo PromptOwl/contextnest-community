@@ -5543,6 +5543,8 @@ export interface MetacognitionAgentConfig {
   model: string | null;
   /** Who it may notify (CU-wdqcq05rkq). Empty recipients = off. */
   notify?: MetacognitionNotifyConfig;
+  /** Most it may cost in a calendar month (UTC), in dollars; null = no limit. Left out on save = kept. */
+  cost_limit_usd?: number | null;
 }
 
 /** "owner" = the nest owner, "reviewers" = its reviewers, else a member's email. */

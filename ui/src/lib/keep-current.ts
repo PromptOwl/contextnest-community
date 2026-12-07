@@ -43,6 +43,16 @@ export interface KeepCurrentInput {
   /** 0 = Sunday … 6 = Saturday, for weekly runs. */
   weekday: number;
   effort: Effort;
+  /** Dollars a month, as typed; "" = no limit (EX-8). */
+  costLimit: string;
+}
+
+/** A typed monthly limit: a number of dollars, null for none, or "invalid". */
+export function parseCostLimit(s: string): number | null | "invalid" {
+  const t = s.trim().replace(/^\$/, "");
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 && n <= 10_000 ? Math.round(n * 100) / 100 : "invalid";
 }
 
 /**
@@ -90,6 +100,10 @@ export function keepCurrentConfig(input: KeepCurrentInput): MetacognitionAgentCo
     mcp_servers: [],
     model: null,
     notify: toNotifyConfig(EMPTY_NOTIFY),
+    cost_limit_usd: (() => {
+      const c = parseCostLimit(input.costLimit);
+      return c === "invalid" ? null : c;
+    })(),
   };
 }
 
@@ -106,6 +120,7 @@ export async function setUpKeepCurrent(
   const text = input.instructions.trim();
   if (!name) throw new Error("Give the agent a name.");
   if (!text) throw new Error("Say what it should keep current: the instructions are empty.");
+  if (parseCostLimit(input.costLimit) === "invalid") throw new Error("The monthly limit must be a number of dollars from 0.01 to 10000, or empty for no limit.");
   const doc = await ops.createAgentDoc(name, text);
   let instructions = instructionsStateOf(doc.status);
   try {
@@ -141,6 +156,8 @@ export interface StatusInput {
   reviewers: string[];
   schedule: { every_minutes: number; enabled: boolean; next_due_at: string | null } | null;
   lastRun: { status: string; skipped?: string | null } | null;
+  /** The monthly cost limit in dollars; null = none. */
+  costLimit?: number | null;
   /** The viewer's IANA time zone; the browser's when left out. */
   timeZone?: string;
   locale?: string;
@@ -172,5 +189,6 @@ export function statusLines(s: StatusInput): string[] {
   else if (!s.schedule.enabled) out.push("Paused. It does not run and costs nothing until you resume it.");
   else if (s.schedule.next_due_at) out.push(`Next run: ${nextRunText(s.schedule.next_due_at, s.timeZone, s.locale)}`);
   if (s.lastRun?.skipped) out.push(`Last run skipped: ${s.lastRun.skipped}`);
+  if (s.costLimit) out.push(`It stops when it has cost $${s.costLimit.toFixed(2)} in a calendar month (UTC), and tells you once.`);
   return out;
 }
