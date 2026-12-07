@@ -71,9 +71,9 @@ export interface RegistryEntry {
   nest: "required" | "optional" | "none";
   /** A read with writing actions too: the full schema, for proposing them. */
   write_schema?: Record<string, unknown>;
-  /** A write-scoped op the server's annotations call a read (an owner-only
-   *  list): it runs now, as the person, like a managing tool's list action. */
-  lists?: true;
+  /** A tool document said this op writes: it is proposed, even where the
+   *  server's table calls it a read (tool-docs.ts). */
+  asks?: true;
 }
 
 const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
@@ -421,7 +421,7 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
 /** Runs without a card: a read by the server's allowlists, or a write-scoped
  *  op whose call the table calls a read and that stays inside the nest. */
 export const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
-  entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name));
+  !entry.asks && (entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name)));
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {
