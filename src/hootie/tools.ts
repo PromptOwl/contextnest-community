@@ -29,12 +29,15 @@ import type { RelationsResult } from "../nodes/relations.js";
 import { defuseFence, type Gathered } from "./retrieval.js";
 import { artifactText, isHtmlBody, trimToTokens } from "./artifact-text.js";
 import { STATUS } from "./status.js";
+import type { HootieCard } from "./cards.js";
 import { admitBoard, admitNodeRef, type ToolKind, type TurnContext } from "./turn.js";
 
 export interface ToolOutput {
   /** What the model reads back. */
   content: string;
   isError?: boolean;
+  /** Something for the panel to draw beside the answer (cards.ts). */
+  card?: HootieCard;
 }
 
 /** A status line: server template text, and the node it names (a chip). */

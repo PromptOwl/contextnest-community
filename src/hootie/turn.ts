@@ -45,8 +45,12 @@ export interface TurnCaller {
   apiKeyId: null;
 }
 
+/** The key a node has in a turn that spans nests: ids are unique per nest only. */
+export const nestNodeKey = (nestId: string, nodeId: string): string => `${nestId}\u0000${nodeId}`;
+
 export class TurnContext {
-  readonly nestId: string;
+  /** The one nest a nest's Hootie asks about; null on Home, across nests. */
+  readonly nestId: string | null;
   readonly turnId: string;
   readonly caller: TurnCaller;
   /** The raw user message, verbatim, for deterministic checks. */
@@ -56,6 +60,9 @@ export class TurnContext {
   readonly allowNodes = new Map<string, string>();
   /** board id → name. */
   readonly allowBoards = new Map<string, string>();
+  /** Across nests (Home): `nestNodeKey(nest, id)` → title. The same rule as
+   *  `allowNodes`, with the nest in the key. */
+  readonly allowNestNodes = new Map<string, string>();
   readonly used: Record<ToolKind, number> = { search: 0, read: 0 };
   rejectedCall = false;
   /** A call was refused for budget or time: no more looking this turn. */
@@ -64,7 +71,7 @@ export class TurnContext {
   private readonly startedAt: number;
 
   constructor(opts: {
-    nestId: string;
+    nestId: string | null;
     turnId: string;
     caller: { userId: string; email: string };
     userText: string;
@@ -83,6 +90,16 @@ export class TurnContext {
   /** Called only with what a server read returned for this caller. */
   allowNode(id: string, title: string): void {
     if (!this.allowNodes.has(id)) this.allowNodes.set(id, title);
+  }
+
+  /** Across nests: called only with what a server read returned. */
+  allowInNest(nestId: string, id: string, title: string): void {
+    const key = nestNodeKey(nestId, id);
+    if (!this.allowNestNodes.has(key)) this.allowNestNodes.set(key, title);
+  }
+
+  allowedInNest(nestId: string, id: string): boolean {
+    return this.allowNestNodes.has(nestNodeKey(nestId, id));
   }
 
   allowBoard(id: string, name: string): void {

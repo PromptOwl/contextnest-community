@@ -19,6 +19,8 @@
 export interface CitableNode {
   id: string;
   title: string;
+  /** On Home, the nest the node is in: ids are unique per nest only. */
+  nest_id?: string;
 }
 
 /** `[[…]]` with no brackets or line break inside. */
@@ -71,8 +73,9 @@ export function citedNodes<T extends CitableNode>(answer: string, nodes: readonl
   const seen = new Set<string>();
   for (const m of answer.matchAll(WIKI_LINK)) {
     const n = resolve(splitWikiLink(m[1]).target);
-    if (n && !seen.has(n.id)) {
-      seen.add(n.id);
+    const key = n ? `${n.nest_id ?? ""}\u0000${n.id}` : "";
+    if (n && !seen.has(key)) {
+      seen.add(key);
       out.push(n);
     }
   }

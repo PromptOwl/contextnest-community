@@ -2571,6 +2571,16 @@ Response: `text/event-stream`.
 
 **Mentions.** A message naming people (`@alice@acme.com`) posts the exchange — question and answer, under the asker's name — as a comment on the anchor document (the open one, else the first document the answer cites) and notifies them through the comment-mention path: inbox row, and email / Slack / Teams where configured. `mention` is `{ status: "posted", node_id, node_title, thread_id, notified }` or `{ status: "undeliverable", reason: "no_anchor" | "post_failed" }`. Nothing is posted when nobody is named.
 
+### POST `/hootie/chat`
+
+Hootie on Home, across every nest the signed-in person can read (PO-1643). Same body, events, session-only rule (`403 session_required` for any API key, OAuth grant or MCP ticket), feature gate, model credential and per-user budget (`429`) as `POST /nests/:nestId/chat`; `node_id` is refused (`404`): there is no nest for an open document to be in.
+
+- **Scope.** The person's nest index (`GET /index`), each nest kept only when the per-nest chat route would admit them. A nest outside it does not exist for the turn: naming it is refused exactly like a name nobody has.
+- **Retrieval.** The question runs through `/context` as the person in up to 12 of those nests (pinned first, then the fuller ones), merged round-robin under one budget; each block starts with its nest. `meta.nodes` and `done.cited` carry `nest_id` and `nest_name`.
+- **Tools.** `list_nests`, `my_plate` (the Home rail's own `GET /me/work?sections=assigned,items,external` read), the common MCP reads (`context_search`, `context_get`, `context_list`, `context_boards`, `context_board_items`, `context_stream`, `context_comments`) and `find_tools` / `call_tool` for every other MCP read. The list is generated from the MCP registry; each call runs through the server-level MCP dispatcher as the person, with a read-only capability, and lands in the activity log as Hootie's. A node id a call names must be one this turn already returned, in the same nest.
+- **Cards.** `event: card` carries something for the panel to draw: `{ "kind": "plate", "assigned": [...], "items": [...], "external": [...] }`, the rail's rows.
+- Writes are not offered here.
+
 ### POST `/nests/:nestId/query`
 Graph query (Cypher-ish).
 

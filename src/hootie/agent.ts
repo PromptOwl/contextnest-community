@@ -24,11 +24,14 @@ import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from ".
 import type { ModelRoute } from "../shared/model-route.js";
 import type { HootieTool, StatusLine } from "./tools.js";
 import { spend, type TurnContext } from "./turn.js";
+import type { HootieCard } from "./cards.js";
 
 export type AgentEvent =
   | { type: "text"; text: string }
   /** A tool is about to run. Supersedes any text sent since the last one. */
-  | { type: "status"; tool: string; text: string; input: unknown; node?: StatusLine["node"] };
+  | { type: "status"; tool: string; text: string; input: unknown; node?: StatusLine["node"] }
+  /** A tool handed the panel a card (cards.ts); the loop doesn't look inside. */
+  | { type: "card"; card: HootieCard };
 
 /** A fresh data-fence tag: random per question, so no document can know
  *  (and write) its closing tag (security r1 F6). */
@@ -166,7 +169,9 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         await gate();
         if (signal.aborted) return;
         try {
-          ({ content, isError = false } = await tool.run(call.input, signal));
+          const out = await tool.run(call.input, signal);
+          ({ content, isError = false } = out);
+          if (out.card && !isError) yield { type: "card", card: out.card };
         } catch (err) {
           console.error(`[hootie] tool ${call.name} failed`, err);
           content = `${call.name} failed. Answer with the documents you have.`;

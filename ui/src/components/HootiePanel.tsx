@@ -40,7 +40,9 @@ import {
   type HootieMention,
   type HootieNode,
   type HootieTurn,
+  type HootieCard as HootieCardData,
 } from "@/lib/api";
+import { HootieCard } from "./HootieCard";
 import { useSidePanel } from "@/lib/side-panel";
 import { MentionTextarea } from "./MentionTextarea";
 import { useChatSummary } from "./chat/ChatEntry";
@@ -63,6 +65,7 @@ import {
   answerOnlyBanner,
   HOOTIE_OPEN_EVENT,
   draftOfOpenEvent,
+  hootieScopeLabel,
 } from "@/lib/hootie-panel";
 
 /** Where the page is; the panel derives its scope from it. */
@@ -91,6 +94,8 @@ interface Message {
   answerOnly?: HootieAnswerOnly | null;
   /** Assistant only: answered on PromptOwl's gateway after the own key failed (po-1419). */
   fallbackNote?: string | null;
+  /** Assistant only: cards the answer's tools handed over (the plate card). */
+  cards?: HootieCardData[];
 }
 
 interface NestOption {
@@ -109,11 +114,14 @@ export interface HootiePanelProps {
   inline?: boolean;
   /** The side panel's way to the chat beside it, when there is one. */
   onOpenChat?: () => void;
+  /** With no nest on the page or picked, ask across every nest the person
+   *  can read (Home) instead of asking them to pick one. */
+  home?: boolean;
 }
 
 const MAX_TURNS_SENT = 20;
 
-export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat }: HootiePanelProps) {
+export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat, home = false }: HootiePanelProps) {
   const { hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin } = useAuth();
   const name = hootieBrand.name;
   const logo = hootieBrand.logo_url || hootieIcon;
@@ -208,6 +216,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     ? { nestId: override.id, nestName: override.name }
     : page;
   const scopeNestId = scope?.nestId ?? null;
+  /** Across every nest the person can read: Home, no nest picked. */
+  const across = !scope && home;
 
   // The conversation is about one nest. When that changes, so does the
   // subject — start over rather than carry answers about somewhere else.
@@ -292,8 +302,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // `text` sends a suggestion chip as-is; otherwise the draft goes.
   const send = useCallback(async (text?: string) => {
     const message = (text ?? draft).trim();
-    if (!message || busy || !scope) return;
-    const nestId = scope.nestId;
+    if (!message || busy || (!scope && !across)) return;
+    const nestId = scope?.nestId ?? null;
     const nodeId = override ? null : (page?.nodeId ?? null);
     const history: HootieTurn[] = messages
       .filter((m) => !m.failed && !m.pending)
@@ -322,6 +332,10 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
           delta: (text) =>
             setMessages((prev) =>
               prev.map((m) => (m.id === answerId ? withDelta(m, text) : m)),
+            ),
+          card: (card) =>
+            setMessages((prev) =>
+              prev.map((m) => (m.id === answerId ? { ...m, cards: [...(m.cards ?? []), card] } : m)),
             ),
           status: (s) => {
             setLiveLine(s.text);
@@ -364,7 +378,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
       if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
-  }, [draft, busy, scope, override, page, messages, name]);
+  }, [draft, busy, scope, across, override, page, messages, name]);
 
   if (!hootieEnabled) return null;
   // On without a key answers nothing. An admin still gets the launcher —
@@ -372,11 +386,11 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // dead owl is worse than none, so they see nothing until the key is there.
   if (!runnerKeyConfigured && !isAdmin) return null;
 
-  const scopeLabel = !scope
-    ? "Pick a nest to ask about"
-    : !override && page?.nodeId
-      ? `Asking about ${nodeTitle ? `“${nodeTitle}”` : "this document"} in ${scope.nestName}`
-      : `Asking about ${scope.nestName}`;
+  const scopeLabel = hootieScopeLabel({
+    nestName: scope?.nestName ?? null,
+    documentTitle: !override && page?.nodeId ? (nodeTitle ?? null) : undefined,
+    across,
+  });
 
   return (
     <>
@@ -471,7 +485,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
 
           {!runnerKeyConfigured ? (
             <NoKeyNotice name={name} isAdmin={isAdmin} onOpenSettings={onOpenSettings} />
-          ) : !scope ? (
+          ) : !scope && !across ? (
             <PickNest name={name} nests={nests} onPick={pickNest} />
           ) : (
             <>
@@ -485,10 +499,13 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                     logo={logo}
                     greeting={hootieGreeting(hootieBrand)}
                     onDocument={!override && !!page?.nodeId}
+                    across={across}
                     subject={
-                      !override && page?.nodeId
-                        ? nodeTitle ?? "this document"
-                        : scope.nestName
+                      !scope
+                        ? "your nests"
+                        : !override && page?.nodeId
+                          ? nodeTitle ?? "this document"
+                          : scope.nestName
                     }
                     onAsk={(q) => void send(q)}
                   />
@@ -509,7 +526,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                             <AnswerBubble
                               name={name}
                               message={m}
-                              nestId={scope.nestId}
+                              nestId={scope?.nestId ?? ""}
                               onOpenNode={onOpenNode}
                             />
                           </div>
@@ -546,7 +563,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                           >
                             <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                             <span className="truncate">{n.name}</span>
-                            {n.id === scope.nestId && (
+                            {n.id === scope?.nestId && (
                               <span className="ml-auto text-xs text-muted-foreground">current</span>
                             )}
                           </button>
@@ -691,6 +708,7 @@ function Welcome({
   logo,
   greeting,
   onDocument,
+  across = false,
   subject,
   onAsk,
 }: {
@@ -698,12 +716,16 @@ function Welcome({
   logo: string;
   greeting: string;
   onDocument: boolean;
+  /** Home: across every nest the person can read. */
+  across?: boolean;
   subject: string;
   onAsk: (question: string) => void;
 }) {
   const starters = onDocument
     ? ["Summarize this document", "What are the key points here?", "What's unclear or missing?"]
-    : ["What's in this nest?", "Summarize the main topics", "Where should I start?"];
+    : across
+      ? ["What's on my plate?", "What's waiting on my decision?", "What changed in my nests this week?"]
+      : ["What's in this nest?", "Summarize the main topics", "Where should I start?"];
   return (
     <div className="flex flex-col items-center px-2 pt-6 text-center">
       <span className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 ring-8 ring-primary/5">
@@ -764,7 +786,9 @@ export function AnswerBubble({
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
-  const cited = message.cited ?? [];
+  // A row a card already shows needs no second chip under the answer.
+  const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned, ...c.items, ...c.external].map((r) => `${r.nest_id}:${r.node_id}`) : [])));
+  const cited = (message.cited ?? []).filter((n) => !inCards.has(`${n.nest_id}:${n.id}`));
   if (message.failed) {
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
@@ -811,18 +835,21 @@ export function AnswerBubble({
           </div>
         )}
       </div>
+      {message.cards?.map((card, i) => <HootieCard key={i} card={card} />)}
       {cited.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="hootie-cited">
           {cited.map((n) => (
             <button
-              key={n.id}
+              key={`${n.nest_id ?? ""}:${n.id}`}
               type="button"
-              onClick={() => onOpenNode(nestId, n.id)}
+              onClick={() => onOpenNode(n.nest_id ?? nestId, n.id)}
               className="inline-flex max-w-full items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
-              title={n.id}
+              title={n.nest_name ? `${n.title} · ${n.nest_name}` : n.id}
             >
               <FileText className="h-3 w-3 shrink-0" />
               <span className="truncate">{n.title}</span>
+              {/* Across nests, each source says which nest it is from. */}
+              {n.nest_name && <span className="shrink-0 text-muted-foreground/70">· {n.nest_name}</span>}
             </button>
           ))}
         </div>

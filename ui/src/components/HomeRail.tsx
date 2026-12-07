@@ -38,13 +38,13 @@ import {
 import { useChatSummary } from "./chat/ChatEntry";
 import { HomeApps } from "./HomeApps";
 
-const DUE_TONE = {
+export const DUE_TONE = {
   late: "bg-red-50 text-red-700",
   soon: "bg-amber-50 text-amber-700",
   later: "bg-muted text-muted-foreground",
 } as const;
 
-const KIND_ICON = { review: FileText, external: GitBranch, deletion: Trash2, access: KeyRound } as const;
+export const KIND_ICON = { review: FileText, external: GitBranch, deletion: Trash2, access: KeyRound } as const;
 
 /** A nest's square in Pinned nests: its initial on one of a few calm colors. */
 const NEST_SWATCHES = ["bg-teal-700", "bg-violet-600", "bg-orange-700", "bg-sky-700", "bg-rose-700", "bg-emerald-700"];
@@ -181,10 +181,26 @@ export function HomeRailView(p: HomeRailViewProps) {
   );
 }
 
+/** Where a task or a decision opens — the rail's rows and Hootie's plate
+ *  card (HootieCard.tsx) open the same places. */
+export function useHomeOpeners() {
+  const nav = useAppNav();
+  const { docStreamEnabled } = useAuth();
+  return {
+    openTask: (t: Pick<api.AssignedItem, "nest_id" | "nest_name" | "node_id">) =>
+      nav.openTask ? nav.openTask(t.nest_id, t.nest_name, t.node_id) : nav.openReview(t.nest_id, t.nest_name, t.node_id),
+    openDecision: (d: DecisionRow) => {
+      const target = decisionTarget(d, docStreamEnabled);
+      if (target.to === "nest-tab") nav.openNestTab?.(d.nest_id, d.nest_name, target.tab);
+      else nav.openReviewPane(d.nest_id, d.nest_name, d.node_id);
+    },
+  };
+}
+
 export function HomeRail() {
   const nav = useAppNav();
   const qc = useQueryClient();
-  const { docStreamEnabled } = useAuth();
+  const open = useHomeOpeners();
   const work = useQuery(reads.homeRail());
   const nests = useQuery(reads.nestList());
   const chat = useChatSummary();
@@ -214,12 +230,6 @@ export function HomeRail() {
     }
   };
 
-  const openDecision = (d: DecisionRow) => {
-    const target = decisionTarget(d, docStreamEnabled);
-    if (target.to === "nest-tab") nav.openNestTab?.(d.nest_id, d.nest_name, target.tab);
-    else nav.openReviewPane(d.nest_id, d.nest_name, d.node_id);
-  };
-
   return (
     <HomeRailView
       today={localToday()}
@@ -230,9 +240,9 @@ export function HomeRail() {
       pinned={pinned}
       apps={<HomeApps nests={nests.data?.nests ?? []} variant="rail" />}
       markingDone={markingDone}
-      onOpenTask={(t) => (nav.openTask ? nav.openTask(t.nest_id, t.nest_name, t.node_id) : nav.openReview(t.nest_id, t.nest_name, t.node_id))}
+      onOpenTask={open.openTask}
       onMarkDone={(t) => void markDone(t)}
-      onOpenDecision={openDecision}
+      onOpenDecision={open.openDecision}
       onOpenNest={(n) => {
         const row = nestRow(n.id);
         nav.openNest(n.id, n.name, !!(row?.is_owner ?? row?.permission === "owner"), false);

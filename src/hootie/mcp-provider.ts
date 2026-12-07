@@ -1,0 +1,383 @@
+/**
+ * The MCP registry as Hootie's tools on Home — a thin adapter, not a second
+ * tool layer.
+ *
+ * The list is GENERATED from the MCP registry: the server-level tools
+ * (SERVER_TOOL_DEFINITIONS, `nest` argument included) and every per-nest
+ * tool (nestToolDefinitions, given a required `nest` the same way the
+ * server-level endpoint does it, withNestArg). A tool added to MCP shows up
+ * here by itself: the parity rule in reverse. A call runs through
+ * `handleServerToolCall` — the dispatcher the server-level MCP endpoint uses
+ * — as the signed-in person, so it gets the same permission checks, the same
+ * result and the same activity-log row an MCP client gets (attributed to
+ * Hootie).
+ *
+ * Reads run at once. This module offers reads only (capability "read", the
+ * read-only-key gate, so a tool that also writes can't write from here).
+ *
+ * Must-never 4, generalised: the `nest` a call names must be one the turn's
+ * scope holds (scope.ts), and any node id it names (`id`, `node_id`, `ids`,
+ * `parent`) must be one the server handed this person this turn, in that
+ * nest. The allowlist grows only from what these calls return.
+ *
+ * Twenty-odd thousand tokens of tool schemas on every round would be the
+ * whole budget, so the model gets the common reads as tools of their own and
+ * the rest through `find_tools` / `call_tool` — the same entries, the same
+ * executor.
+ */
+import { config } from "../config.js";
+import { MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
+import { nestToolDefinitions } from "../mcp/routes.js";
+import {
+  SERVER_TOOL_DEFINITIONS,
+  handleServerToolCall,
+  serverToolNeedsWrite,
+  withNestArg,
+} from "../mcp/server-routes.js";
+import { READ_KEY_TOOL_VIEWS } from "../mcp/channel-tools.js";
+import { CHAT_READ_KEY_TOOL_VIEWS } from "../mcp/chat-tools.js";
+import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
+import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
+import { isAgentOrgTool } from "../mcp/agent-tools.js";
+import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
+import { toolTitle } from "../mcp/annotations.js";
+import type { ClientMetadata } from "../shared/client-metadata.js";
+import type { ContextNodeSummary } from "../nodes/context-service.js";
+import type { HootieTool, ToolOutput } from "./tools.js";
+import type { HomeScope, ReadableNest } from "./scope.js";
+import { citationKey } from "./citations.js";
+import { nestNodeKey, type TurnContext } from "./turn.js";
+
+/** One MCP tool as Hootie sees it. */
+export interface RegistryEntry {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  /** Reads run at once; a write never runs on the model's say-so. */
+  effect: "read" | "write";
+  /** Whether the tool takes a nest, and must. */
+  nest: "required" | "optional" | "none";
+}
+
+const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
+
+/** Reads by the same two allowlists the MCP endpoints keep (fail-safe: a new
+ *  tool nobody classified is a write). */
+const isRead = (name: string) => MCP_READ_TOOLS.has(name) || !serverToolNeedsWrite(name);
+
+function nestMode(schema: Record<string, unknown>): RegistryEntry["nest"] {
+  const props = (schema.properties ?? {}) as Record<string, unknown>;
+  if (!("nest" in props)) return "none";
+  return ((schema.required as string[] | undefined) ?? []).includes("nest") ? "required" : "optional";
+}
+
+/**
+ * Every MCP tool this server defines right now, once, as the endpoints
+ * would offer it to a person on a full session: the same feature switches.
+ * A tool that also writes is offered as its read view (the narrower schema a
+ * read-only key gets).
+ */
+export function mcpRegistry(): RegistryEntry[] {
+  const out = new Map<string, RegistryEntry>();
+  const add = (t: { name: string; description: string; inputSchema: unknown }) => {
+    if (out.has(t.name)) return;
+    if (t.name === STREAM_TOOL && !streamToolEnabled()) return;
+    if (isAgentOrgTool(t.name) && !config.FEATURE_WORKFLOW_PLANE) return;
+    const view = VIEWS[t.name];
+    const schema = (view ? { ...(t.inputSchema as object), properties: { ...((t.inputSchema as any).properties?.nest ? { nest: (t.inputSchema as any).properties.nest } : {}), ...view.schema.properties } } : t.inputSchema) as Record<string, unknown>;
+    out.set(t.name, {
+      name: t.name,
+      description: view?.description ?? t.description,
+      input_schema: schema,
+      effect: isRead(t.name) ? "read" : "write",
+      nest: nestMode(schema),
+    });
+  };
+  for (const t of SERVER_TOOL_DEFINITIONS) add(t);
+  for (const t of nestToolDefinitions()) {
+    if (out.has(t.name)) continue;
+    // My Work spans every nest the person reads when no nest is named, as
+    // GET /me/work does: the nest is optional for it.
+    const wrapped = withNestArg(t as { name: string; description: string; inputSchema: unknown });
+    if (isMyWorkTool(t.name)) (wrapped.inputSchema as { required: string[] }).required = [];
+    add(wrapped);
+  }
+  return [...out.values()];
+}
+
+/** The node-id arguments the allowlist checks. */
+const NODE_ARGS = ["id", "node_id", "ids", "parent"];
+const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
+
+/** What the provider acts with: the turn's scope, never more. */
+export interface RegistryContext {
+  scope: HomeScope;
+  turn: TurnContext;
+  client: ClientMetadata;
+  /** Nodes the calls handed this person, so an answer can cite them. */
+  seen: Map<string, ContextNodeSummary & { nest_id: string; nest_name: string }>;
+}
+
+/** Fixed copy: never echoes the nest or id that was asked for. */
+export const NO_SUCH_NEST = "No nest you can read has that name or id. list_nests shows them.";
+export const NOT_ALLOWED_NODE =
+  "Not allowed: name a document only by an id a document or tool result gave you in this conversation, in the same nest.";
+const MAX_RESULT_CHARS = 16_000;
+
+/** One node a server read handed this person, in `nest`: the model may name
+ *  it from now on and the answer may cite it. */
+export function remember(
+  ctx: Pick<RegistryContext, "turn" | "seen">,
+  nest: { id: string; name: string },
+  id: string,
+  title: string,
+  type?: unknown,
+  tags: string[] = [],
+): void {
+  ctx.turn.allowInNest(nest.id, id, title);
+  const key = nestNodeKey(nest.id, id);
+  if (!ctx.seen.has(key)) {
+    ctx.seen.set(key, { id, title, type: typeof type === "string" ? type : "document", tags, nest_id: nest.id, nest_name: nest.name });
+  }
+}
+
+/** Let the model name, and the answer cite, what a call returned. */
+function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null): void {
+  const walk = (x: unknown, depth: number, inNest: ReadableNest | null) => {
+    if (!x || typeof x !== "object" || depth > 6) return;
+    if (Array.isArray(x)) {
+      for (const v of x.slice(0, 500)) walk(v, depth + 1, inNest);
+      return;
+    }
+    const o = x as Record<string, any>;
+    const own =
+      ctx.scope.nests.get(typeof o.nest?.id === "string" ? o.nest.id : typeof o.nest_id === "string" ? o.nest_id : "") ?? inNest;
+    const title = typeof o.title === "string" ? o.title : typeof o.frontmatter?.title === "string" ? o.frontmatter.title : null;
+    const id = isNodeIdValue(o.id) ? o.id : isNodeIdValue(o.node_id) ? o.node_id : null;
+    if (own && id && title) {
+      remember(ctx, own, id, title, typeof o.type === "string" ? o.type : o.frontmatter?.type, Array.isArray(o.tags) ? o.tags : []);
+    }
+    for (const v of Object.values(o)) walk(v, depth + 1, own);
+  };
+  walk(data, 0, nest);
+}
+
+/**
+ * The checks before anything runs. Returns the call's arguments with the
+ * nest resolved to its id, or fixed-copy refusal text.
+ */
+export function admitCall(
+  entry: RegistryEntry,
+  input: unknown,
+  ctx: Pick<RegistryContext, "scope" | "turn">,
+): { args: Record<string, unknown>; nest: ReadableNest | null } | { refused: string } {
+  if (input !== undefined && (typeof input !== "object" || input === null || Array.isArray(input))) {
+    return { refused: "Arguments must be an object." };
+  }
+  const args: Record<string, unknown> = { ...((input as Record<string, unknown>) ?? {}) };
+  delete args.client;
+  let nest: ReadableNest | null = null;
+  if (entry.nest === "none") {
+    delete args.nest;
+  } else if (args.nest !== undefined && args.nest !== null && args.nest !== "") {
+    nest = ctx.scope.resolveNest(args.nest);
+    if (!nest) return { refused: NO_SUCH_NEST };
+    args.nest = nest.id;
+  } else if (entry.nest === "required") {
+    return { refused: `${entry.name} needs a nest: one list_nests returned.` };
+  } else {
+    delete args.nest;
+  }
+  for (const key of NODE_ARGS) {
+    const v = args[key];
+    const values = Array.isArray(v) ? v : [v];
+    for (const one of values) {
+      if (!isNodeIdValue(one)) continue;
+      if (!nest || !ctx.turn.allowedInNest(nest.id, one)) return { refused: NOT_ALLOWED_NODE };
+    }
+  }
+  return { args, nest };
+}
+
+/** Run one registry tool as the person, after `admitCall`. */
+export async function runEntry(
+  entry: RegistryEntry,
+  args: Record<string, unknown>,
+  nest: ReadableNest | null,
+  ctx: RegistryContext,
+  capability: "read" | "write" = "read",
+): Promise<ToolOutput> {
+  const client = { ...ctx.client, turn_id: ctx.turn.turnId };
+  let out: ToolResult;
+  if (isMyWorkTool(entry.name) && !nest) {
+    // Across every nest, as GET /me/work answers it.
+    out = await runMyWorkTool(entry.name, args, {
+      userId: ctx.scope.userId,
+      userEmail: ctx.scope.email,
+      nestId: "",
+      crossNest: true,
+      client,
+    } as unknown as Parameters<typeof runMyWorkTool>[2]);
+  } else {
+    out = await handleServerToolCall(
+      entry.name,
+      args,
+      ctx.scope.userId,
+      ctx.scope.email,
+      null,
+      ctx.scope.baseUrl,
+      // A signed-in person, never a key: Hootie runs on no API key.
+      null,
+      null,
+      client,
+      false,
+      capability,
+      // The person's own session — the credential an org contributor may
+      // contribute with (CU-wdqcq05rz6).
+      true,
+    );
+  }
+  if (typeof out === "string") return { content: out.slice(0, MAX_RESULT_CHARS) };
+  if (out.isError) return { content: out.text.slice(0, MAX_RESULT_CHARS), isError: true };
+  harvest(ctx, out.data, nest);
+  return { content: out.text.slice(0, MAX_RESULT_CHARS) };
+}
+
+/** The status line: server copy and names this person can read, nothing else. */
+function statusOf(entry: RegistryEntry, nest: ReadableNest | null): string {
+  return `${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
+}
+
+/** One registry entry as a tool the model calls directly. */
+function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
+  return {
+    name: entry.name,
+    kind: entry.name === "context_search" || entry.name === "context_query" ? "search" : "read",
+    description: entry.description,
+    input_schema: entry.input_schema,
+    validate: (input) => {
+      const a = admitCall(entry, input, ctx);
+      return "refused" in a ? a.refused : null;
+    },
+    status: (input) => {
+      const a = admitCall(entry, input, ctx);
+      return statusOf(entry, "refused" in a ? null : a.nest);
+    },
+    run: async (input) => {
+      const a = admitCall(entry, input, ctx);
+      if ("refused" in a) return { content: a.refused, isError: true };
+      return runEntry(entry, a.args, a.nest, ctx);
+    },
+  };
+}
+
+/** The reads offered as tools of their own; everything else via call_tool. */
+export const CORE_READS = [
+  "context_search",
+  "context_get",
+  "context_list",
+  "context_boards",
+  "context_board_items",
+  "context_stream",
+  "context_comments",
+];
+
+function listNestsTool(ctx: RegistryContext): HootieTool {
+  return {
+    name: "list_nests",
+    kind: "read",
+    description:
+      "List the nests this person can read: id, name, their permission, whether they pinned it, how many documents. Use it to choose which nest(s) a question is about.",
+    input_schema: { type: "object", properties: {} },
+    validate: () => null,
+    status: () => "Listed your nests",
+    run: async () => {
+      const rows = ctx.scope.ranked().map(
+        (n) => `- ${n.name} (id ${n.id}) · ${n.permission}${n.pinned ? " · pinned" : ""}${n.document_count !== null ? ` · ${n.document_count} documents` : ""}`,
+      );
+      return { content: rows.length ? [`${rows.length} nest${rows.length === 1 ? "" : "s"}:`, ...rows].join("\n") : "This person can read no nests." };
+    },
+  };
+}
+
+function findToolsTool(entries: RegistryEntry[]): HootieTool {
+  const MAX = 8;
+  return {
+    name: "find_tools",
+    kind: "read",
+    description:
+      "Find more of the product's tools (the same tools an MCP client gets) by what you want to do: e.g. \"review queue\", \"versions\", \"channel messages\", \"fields\", \"relations\". Returns each match's name, what it does and its input schema; run one with call_tool.",
+    input_schema: {
+      type: "object",
+      properties: { query: { type: "string", description: "What you want to do, in a few words" } },
+      required: ["query"],
+    },
+    validate: (input) =>
+      typeof (input as { query?: unknown } | null)?.query === "string" && (input as { query: string }).query.trim()
+        ? null
+        : "query must be a non-empty string.",
+    status: () => "Looked through the tools",
+    run: async (input) => {
+      const words = citationKey(String((input as { query: string }).query)).split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+      const score = (e: RegistryEntry) => {
+        const hay = citationKey(`${e.name} ${toolTitle(e.name)} ${e.description}`);
+        return words.reduce((n, w) => n + (hay.includes(w) ? (e.name.includes(w) ? 3 : 1) : 0), 0);
+      };
+      const hits = entries
+        .map((e) => ({ e, s: score(e) }))
+        .filter((x) => x.s > 0)
+        .sort((a, b) => b.s - a.s)
+        .slice(0, MAX)
+        .map(({ e }) => `## ${e.name}${e.effect === "write" ? " (writes: not available to you here)" : ""}\n${e.description}\nInput: ${JSON.stringify(e.input_schema)}`);
+      return { content: hits.length ? hits.join("\n\n") : "No tool matches that. Try other words." };
+    },
+  };
+}
+
+function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieTool {
+  const byName = new Map(entries.map((e) => [e.name, e]));
+  const parse = (input: unknown) => {
+    const i = (input ?? {}) as { tool?: unknown; arguments?: unknown };
+    const entry = typeof i.tool === "string" ? byName.get(i.tool) : undefined;
+    return { entry, args: i.arguments ?? {} };
+  };
+  const check = (input: unknown) => {
+    const { entry, args } = parse(input);
+    if (!entry) return { refused: "No such tool. find_tools lists them." };
+    if (entry.effect !== "read") return { refused: `${entry.name} writes; writing is not available here. Tell the person what you would change.` };
+    return { entry, ...admitCall(entry, args, ctx) };
+  };
+  return {
+    name: "call_tool",
+    kind: "read",
+    description: "Run one of the tools find_tools returned, by name, with its arguments.",
+    input_schema: {
+      type: "object",
+      properties: {
+        tool: { type: "string", description: "The tool's name, as find_tools gave it" },
+        arguments: { type: "object", description: "The tool's input, matching its schema" },
+      },
+      required: ["tool"],
+    },
+    validate: (input) => {
+      const c = check(input);
+      return "refused" in c ? c.refused! : null;
+    },
+    status: (input) => {
+      const c = check(input);
+      return "refused" in c ? "Looked through the tools" : statusOf(c.entry!, c.nest);
+    },
+    run: async (input) => {
+      const c = check(input);
+      if ("refused" in c) return { content: c.refused!, isError: true };
+      return runEntry(c.entry!, c.args, c.nest, ctx);
+    },
+  };
+}
+
+/** The provider: Home's MCP tools for one turn. */
+export function mcpReadTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
+  const reads = entries.filter((e) => e.effect === "read");
+  const core = CORE_READS.map((n) => reads.find((e) => e.name === n)).filter((e): e is RegistryEntry => !!e);
+  return [listNestsTool(ctx), ...core.map((e) => asTool(e, ctx)), findToolsTool(entries), callToolTool(reads, ctx)];
+}
