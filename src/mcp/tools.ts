@@ -21,6 +21,7 @@ import { standingBlockFor } from "../governance/always-include-service.js";
 import { loadStewardsConfig } from "../governance/stewards-parser.js";
 import {
   canReadNode,
+  canSeeToDecide,
   canRequestDeletion,
   filterAccessible,
   readableDeletionRequests,
@@ -2405,6 +2406,9 @@ export async function handleToolCall(
 async function resolveTargetNode(
   ctx: Pick<McpToolContext, "storage" | "nestId" | "userId" | "userEmail">,
   args: Record<string, any>,
+  /** For approve and send back: someone party to the document's open review
+   *  resolves it too (canSeeToDecide). */
+  opts: { toDecide?: boolean } = {},
 ): Promise<ContextNode | string> {
   if (!args.id && !args.title) return "Provide a title or an id.";
   const { storage } = ctx;
@@ -2412,7 +2416,8 @@ async function resolveTargetNode(
   // as a miss, by id and by title, so no tool built on this tells a caller
   // that a private channel, a DM or someone's unpublished draft exists
   // (PO-1722).
-  const readable = (node: ContextNode) => canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail).catch(() => false);
+  const readable = (node: ContextNode) =>
+    (opts.toDecide ? canSeeToDecide : canReadNode)(ctx.nestId, node.id, ctx.userId, ctx.userEmail).catch(() => false);
 
   // An id IS the storage key, so read it directly. Ambiguity is impossible
   // here and a discoverDocuments() scan would parse every document in the
@@ -5313,7 +5318,7 @@ async function runTool(
       // By id (one read), or by a title only one document has: picking the
       // first of two same-titled documents approved — or refused, "no pending
       // review" — the wrong one.
-      const node = await resolveTargetNode(ctx, args);
+      const node = await resolveTargetNode(ctx, args, { toDecide: true });
       if (typeof node === "string") return node;
       const label = args.title ?? node.frontmatter.title;
 
@@ -5338,7 +5343,7 @@ async function runTool(
     }
 
     case "context_reject": {
-      const node = await resolveTargetNode(ctx, args);
+      const node = await resolveTargetNode(ctx, args, { toDecide: true });
       if (typeof node === "string") return node;
       const label = args.title ?? node.frontmatter.title;
 

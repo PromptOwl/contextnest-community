@@ -57,6 +57,7 @@ import { trackEvent } from "../telemetry/tracker.js";
 import { deleteNest, archiveNest } from "../nests/service.js";
 import {
   canReadNode,
+  canSeeToDecide,
   callerCanReadNode,
   filterAccessible,
   resolveCallerEmail,
@@ -1663,7 +1664,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/cancel-review", async (c) => {
  * draft exists and has a review open (PO-1722).
  */
 async function cannotRead(c: any, nestId: string, nodeId: string, userEmail: string): Promise<boolean> {
-  return !(await canReadNode(nestId, nodeId, c.get("userId"), userEmail).catch(() => false));
+  return !(await canSeeToDecide(nestId, nodeId, c.get("userId"), userEmail).catch(() => false));
 }
 const notInReview = { error: reviews.NOT_IN_REVIEW, code: "NOT_IN_REVIEW" };
 

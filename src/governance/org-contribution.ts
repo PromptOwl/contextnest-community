@@ -31,7 +31,7 @@ import {
 } from "../shared/errors.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { canReadNode } from "./access-guard.js";
-import { canUserEdit } from "./stewardship-service.js";
+import { canUserApprove, canUserEdit } from "./stewardship-service.js";
 import * as versions from "./version-service.js";
 import { getPendingReview, submitForReview } from "./review-service.js";
 import type { ReviewRequest } from "./types.js";
@@ -164,8 +164,8 @@ async function assertWithinLimits(
  * May this caller send this document to review? The one question REST
  * (`POST …/submit-review`) and MCP (`context_submit_review`) both ask, before
  * anything is written (PO-1721): submitting is an edit-level action, so the
- * caller can edit the document, or is an org contributor sending their own
- * draft on a credential that may contribute. `hidden` means the caller can't
+ * caller can edit the document, or reviews it, or is an org contributor
+ * sending their own draft on a credential that may contribute. `hidden` means the caller can't
  * read the document at all: answer as for one that doesn't exist.
  */
 export async function submitReviewVerdict(p: {
@@ -181,6 +181,9 @@ export async function submitReviewVerdict(p: {
   }
   const edit = await canUserEdit(p.nestId, p.nodeId, p.userEmail);
   if (edit.allowed) return { allowed: true };
+  // A reviewer of this document who is otherwise read-only still sends it to
+  // review (AC-EED-07): the review actions are theirs.
+  if ((await canUserApprove(p.nestId, p.nodeId, p.userEmail)).allowed) return { allowed: true };
   if (
     (await isOrgContribution(p.nestId, p.userId, p.contributorCredential)) &&
     (await ownsWorkingDraft(p.nestId, p.nodeId, p.userEmail))

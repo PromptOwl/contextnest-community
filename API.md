@@ -1626,7 +1626,7 @@ Who besides the caller could approve the caller's submission of this document �
 ```json
 { "note": "ready for review", "priority": "low" | "normal" | "high" | "urgent" }
 ```
-Sets node status → `pending_review`. UI locks editing. Submitting is an edit-level action, asked before anything is written and the same over MCP (`context_submit_review`): the caller can edit the document, or is an org contributor sending their **own** draft. Anyone else, a viewer included, is `403` and nothing changes. A document the caller can't read answers `400` like one that doesn't exist.
+Sets node status → `pending_review`. UI locks editing. Submitting is an edit-level action, asked before anything is written and the same over MCP (`context_submit_review`): the caller can edit the document, or is one of its reviewers, or is an org contributor sending their **own** draft. Anyone else, a viewer included, is `403` and nothing changes. A document the caller can't read answers `400` like one that doesn't exist.
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve`
 ```json
@@ -1635,7 +1635,7 @@ Sets node status → `pending_review`. UI locks editing. Submitting is an edit-l
 - Server checks caller has a steward row covering this node with `role = 'reviewer'`. **403 `Insufficient permissions`** otherwise.
 - Nest middleware allows `read`-perm collaborators through this path; per-row stewardship enforces real authorization.
 - `override: true` only honored for the super-admin license owner.
-- A document the caller can't read answers exactly like one with no review waiting (`403`, `code: "NOT_IN_REVIEW"`), on `approve`, `reject`, `approve-with-edits` (`409`) and `cancel-review` (`{ "review": null }`); MCP `context_approve` / `context_reject` answer `Node not found`.
+- A document the caller can't read (and whose open review they neither submitted nor may decide) answers exactly like one with no review waiting (`403`, `code: "NOT_IN_REVIEW"`), on `approve`, `reject`, `approve-with-edits` (`409`) and `cancel-review` (`{ "review": null }`); MCP `context_approve` / `context_reject` answer `Node not found`.
 - The file's `status` follows the review: a send-back or a withdraw takes a file that says `pending_review` back to `draft`, and an author who saves the document with `status: rejected` withdraws its open review.
 
 Response: `{ "review": { "id": "...", "status": "approved", ... } }`.
