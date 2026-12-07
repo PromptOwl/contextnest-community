@@ -45,3 +45,32 @@ describe("PO-1650 EX-3: a channel's @ list offers Hootie when the server says it
     expect(src).toContain('{ handle: "hootie", wakeable: true }');
   });
 });
+
+// Red team 2026-12-07: an account here@… was written as "@here", which broadcasts.
+describe("PO-1650 fix: the picker never writes a reserved word or an agent's handle for a person", () => {
+  for (const word of ["here", "channel", "nest", "hootie", "everyone"]) {
+    it(`an account ${word}@… is written as its address, not @${word}`, () => {
+      const roster = [...people, { email: `${word}@fernhill.test`, name: null }];
+      expect(mentionHandle(roster[2], roster)).toBe(`${word}@fernhill.test`);
+    });
+  }
+  it("falls through to the display name when the first part is reserved", () => {
+    const roster = [...people, { email: "here@fernhill.test", name: "Hera Stone" }];
+    expect(mentionHandle(roster[2], roster)).toBe("(Hera Stone)");
+  });
+  it("a person named Here or Channel is written as their address (a bracketed name is read as the word too)", () => {
+    const roster = [...people, { email: "h.stone@fernhill.test", name: "Here" }, { email: "channel@x.test", name: "Channel" }];
+    expect(mentionHandle(roster[2], roster)).toBe("h.stone");
+    expect(mentionHandle(roster[3], roster)).toBe("channel@x.test");
+  });
+  it("an agent's handle is never written for a person", () => {
+    const roster = [...people, { email: "scout@fernhill.test", name: "Scout" }, { email: "rex@fernhill.test", name: "Scout" }];
+    expect(mentionHandle(roster[2], roster, ["Scout"])).toBe("scout@fernhill.test");
+    expect(mentionHandle(roster[3], roster, ["scout"])).toBe("rex");
+    expect(mentionHandle(roster[2], roster.slice(0, 3))).toBe("scout");
+  });
+  it("the picker hands the roster's agent handles to mentionHandle", () => {
+    const src = readFileSync(fileURLToPath(new URL("./MentionTextarea.tsx", import.meta.url)), "utf8");
+    expect(src).toContain("mentionHandle(m, members, agentHandles)");
+  });
+});
