@@ -135,6 +135,7 @@ export const HISTORICAL_MIGRATIONS = [
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
   "107_container_nests",
+  "113_review_path_indexes",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -350,6 +351,8 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     );
     ALTER TABLE node_versions ADD COLUMN IF NOT EXISTS client_json TEXT;
     CREATE INDEX IF NOT EXISTS idx_versions_node ON node_versions(nest_id, node_id);
+    -- Migration 113 parity: the document stream pages newest-first (PO-1685).
+    CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
     -- Migration 034 (SQLite): the /me/drafts lookup — author + status.
     CREATE INDEX IF NOT EXISTS idx_versions_author_status
       ON node_versions(author, status);
@@ -607,8 +610,12 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
       created_at TEXT NOT NULL,
       read_at TEXT
     );
-    CREATE INDEX IF NOT EXISTS idx_notifications_user
-      ON notifications(user_email, read_at, created_at);
+    -- Migration 113 parity: every query matches LOWER(user_email), and
+    -- approve clears a review's rows by subject_id (PO-1685).
+    DROP INDEX IF EXISTS idx_notifications_user;
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+      ON notifications(LOWER(user_email), read_at, created_at);
+    CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
 
     CREATE TABLE IF NOT EXISTS connectors (
       id TEXT PRIMARY KEY,
