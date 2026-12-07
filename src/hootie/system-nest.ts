@@ -112,13 +112,16 @@ export async function publishAs(nestId: string, nodeId: string, title: string, c
   return version;
 }
 
-/** Write a new working version (a draft on this governed nest). */
+/** Write a new working version: always a draft, whatever the nest's posture.
+ *  With self-approve on, an admin's edit would otherwise publish itself, and
+ *  "Save draft" would change live answers (PO-1675). publishAs approves
+ *  explicitly after this. */
 export async function writeVersion(nestId: string, nodeId: string, title: string, content: string, email: string, note: string): Promise<number> {
   const { updateNode } = await import("../nodes/service.js");
   if ((await getCurrentVersion(nestId, nodeId)) > 0) {
-    await updateNode(nestId, nodeId, { content, changeNote: note }, email);
+    await updateNode(nestId, nodeId, { content, changeNote: note }, email, { alwaysDraft: true });
   } else {
-    await createNode(nestId, { id: nodeId, title, content, type: "document" }, email, { creatorReviews: false });
+    await createNode(nestId, { id: nodeId, title, content, type: "document" }, email, { creatorReviews: false, alwaysDraft: true });
   }
   return (await getCurrentVersion(nestId, nodeId)) || 1;
 }
