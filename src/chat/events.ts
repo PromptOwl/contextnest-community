@@ -55,11 +55,13 @@ export interface StoredChatEvent {
 export interface ChatSubscriber {
   userId: string;
   deliver: (ev: StoredChatEvent) => void;
+  /** Ends this subscriber's stream: the newest stream wins at the cap. */
+  end?: () => void;
 }
 
 /** Events kept per nest for Last-Event-ID resume. */
 export const RING_SIZE = 500;
-/** Open streams one person may hold per nest. */
+/** Open streams one person may hold per nest; a new one past this ends the oldest. */
 export const MAX_STREAMS_PER_USER = 5;
 /** New stream connections one person may open per minute (per nest). */
 export const STREAM_CONNECT_BUDGET = { max: 60, windowMs: 60_000 };
@@ -150,9 +152,24 @@ export function _subscriberCount(nestId: string, userId?: string): number {
   return n;
 }
 
-/** May this person open one more stream on this nest right now? */
-export function mayOpenStream(nestId: string, userId: string): "ok" | "too_many" | "too_fast" {
-  if (_subscriberCount(nestId, userId) >= MAX_STREAMS_PER_USER) return "too_many";
+/**
+ * May this person open one more stream on this topic right now? Only the
+ * connect budget refuses. At the cap the newest stream wins: the oldest of
+ * this person's streams is ended to make room (PO-1680). Behind a proxy that
+ * hides hang-ups (Cloud Run) a stream the browser closed stays here until the
+ * request timeout; refusing new streams then locked people out for minutes.
+ */
+export function mayOpenStream(nestId: string, userId: string): "ok" | "too_fast" {
   if (!tryConsume(`chat-stream:${nestId}:${userId}`, STREAM_CONNECT_BUDGET)) return "too_fast";
+  const subs = subscribers.get(nestId);
+  if (subs) {
+    // A Set iterates in insertion order: oldest first.
+    const mine = [...subs].filter((s) => s.userId === userId);
+    while (mine.length >= MAX_STREAMS_PER_USER) {
+      const oldest = mine.shift()!;
+      subs.delete(oldest);
+      oldest.end?.();
+    }
+  }
   return "ok";
 }

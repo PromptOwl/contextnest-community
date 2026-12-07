@@ -103,8 +103,9 @@ async function subscribe(u: User, opts: { nest?: string; lastEventId?: string } 
   const headers: Record<string, string> = { Authorization: `Bearer ${u.apiKey}`, Accept: "text/event-stream" };
   if (opts.lastEventId) headers["Last-Event-ID"] = opts.lastEventId;
   const res: Response = await app.request(`/nests/${opts.nest ?? nestId}/chat/events`, { method: "GET", headers });
-  if (res.status !== 200) return { status: res.status, next: async () => null as Frame | null, close: async () => {}, raw: () => "" };
+  if (res.status !== 200) return { status: res.status, headers: res.headers, ended: () => true, next: async () => null as Frame | null, close: async () => {}, raw: () => "" };
   const reader = res.body!.getReader();
+  let serverEnded = false;
   const decoder = new TextDecoder();
   let buffer = "";
   let everything = "";
@@ -114,7 +115,10 @@ async function subscribe(u: User, opts: { nest?: string; lastEventId?: string } 
     try {
       while (!closed) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          serverEnded = true;
+          break;
+        }
         const text = decoder.decode(value, { stream: true });
         buffer += text;
         everything += text;
@@ -146,6 +150,9 @@ async function subscribe(u: User, opts: { nest?: string; lastEventId?: string } 
   })();
   return {
     status: res.status,
+    headers: res.headers,
+    /** The server ended the stream (not this client). */
+    ended: () => serverEnded,
     /** The next frame whose event matches (comments skipped), or null after `ms`. */
     next: async (match?: string, ms = 1500): Promise<Frame | null> => {
       const until = Date.now() + ms;
@@ -1022,22 +1029,52 @@ describe("AC-C2-14: GET /nests/:id/chat/events", () => {
     events._setHeartbeatMs(null);
   });
 
-  it("AC-C2-14 non-members 404; the sixth concurrent stream of one person is 429; a read-only key may listen", async () => {
+  it("AC-C2-14 non-members 404; a read-only key may listen", async () => {
     for (const u of [bob, stranger]) expect((await subscribe(u)).status, u.email).toBe(404);
-    const open5 = [];
-    for (let i = 0; i < 5; i++) {
-      const s = await subscribe(sam);
-      expect(s.status).toBe(200);
-      open5.push(s);
-    }
-    expect((await subscribe(sam)).status).toBe(429);
-    for (const s of open5) await s.close();
     const events: EventsModule = await import("../src/chat/events.js");
     await vi.waitFor(() => expect(events._subscriberCount(nestId, sam.userId)).toBe(0), { timeout: 2000, interval: 20 });
     const ro = await mintKey(rita, "ro-sse", { capability: "read", nest_id: nestId });
     const res = await app.request(`/nests/${nestId}/chat/events`, { headers: { Authorization: `Bearer ${ro}`, Accept: "text/event-stream" } });
     expect(res.status).toBe(200);
     await res.body!.cancel();
+  });
+
+  // PO-1680: behind Cloud Run a stream the browser closed stays open on the
+  // server for minutes, so a person who hid and showed a tab five times was
+  // refused (429) until the proxy timed the ghosts out. The newest stream
+  // wins: at the cap, the oldest of that person's streams is ended.
+  it("PO-1680 EX-1 EX-2 EX-4 at the cap the oldest stream of that person is ended and the new one is live", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const rita5 = [];
+    for (let i = 0; i < events.MAX_STREAMS_PER_USER; i++) rita5.push(await subscribe(rita));
+    const sam5 = [];
+    for (let i = 0; i < events.MAX_STREAMS_PER_USER; i++) {
+      const s = await subscribe(sam);
+      expect(s.status).toBe(200);
+      await s.next("hello");
+      sam5.push(s);
+    }
+    const sixth = await subscribe(sam);
+    expect(sixth.status).toBe(200);
+    expect((await sixth.next("hello"))?.event).toBe("hello");
+    await vi.waitFor(() => expect(sam5[0].ended()).toBe(true), { timeout: 2000, interval: 20 });
+    expect(sam5.slice(1).some((s) => s.ended())).toBe(false);
+    expect(events._subscriberCount(nestId, sam.userId)).toBe(events.MAX_STREAMS_PER_USER);
+    // EX-4: nobody else's stream is touched.
+    expect(rita5.some((s) => s.ended())).toBe(false);
+    expect(events._subscriberCount(nestId, rita.userId)).toBe(events.MAX_STREAMS_PER_USER);
+    // EX-2: the new stream hears the next event.
+    events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "t", message_id: "po1680" });
+    expect((await sixth.next("message.changed"))?.data).toMatchObject({ message_id: "po1680" });
+    for (const s of [...rita5, ...sam5, sixth]) await s.close();
+    await vi.waitFor(() => expect(events._subscriberCount(nestId, sam.userId)).toBe(0), { timeout: 2000, interval: 20 });
+  });
+
+  it("PO-1680 EX-5 tells proxies not to buffer or transform the stream", async () => {
+    const s = await subscribe(rita);
+    expect(s.headers.get("x-accel-buffering")).toBe("no");
+    expect(s.headers.get("cache-control")).toContain("no-transform");
+    await s.close();
   });
 });
 
