@@ -1,7 +1,7 @@
 /**
- * The runner (runner.ts): one way every Hootie turn reaches the model. A turn
- * that can propose and says it proposed when no tool was called is asked once
- * more; a helper's clock never runs past what its parent needs to answer.
+ * The runner (runner.ts): one way every Hootie turn reaches the model. An
+ * answer is never re-run because of its wording (PO-1720); a helper's clock
+ * never runs past what its parent needs to answer.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 
@@ -44,32 +44,31 @@ async function setup() {
       fenceTag: "f",
       signal: new AbortController().signal,
       stillAllowed: async () => true,
-      proposed: () => filed,
       sink: (ev) => void events.push(ev),
     });
   return { run, events, filed: () => filed };
 }
 
 describe("runTurn", () => {
-  it("a claim of a proposal with none made is retried once, and the retry makes it", async () => {
-    scripted = [{ text: "I've proposed reassigning it to Dana." }, { calls: [{ name: "propose_it", input: {} }] }, { text: "It's on the card." }];
-    const { run, events, filed } = await setup();
-    const out = await run();
-    expect(filed()).toBe(1);
-    expect(out.answer).toBe("It's on the card.");
-    expect(events.some((e) => e.type === "status" && e.tool === "check")).toBe(true);
-    expect(JSON.stringify(rounds[1].messages)).toContain("Nothing was proposed");
+  it("PO-1720: an ordinary answer that says \"proposed\" is left alone: one round, no retry, no card", async () => {
+    for (const said of ["Dana proposed the new pricing in March.", "I've proposed reassigning it to Dana.", "That is on the card the team printed."]) {
+      rounds = [];
+      scripted = [{ text: said }, { calls: [{ name: "propose_it", input: {} }] }, { text: "It's on the card." }];
+      const { run, events, filed } = await setup();
+      const out = await run();
+      expect(out.answer).toBe(said);
+      expect(rounds).toHaveLength(1);
+      expect(filed()).toBe(0);
+      expect(events.some((e) => e.type === "status")).toBe(false);
+      expect(JSON.stringify(rounds)).not.toContain("Nothing was proposed");
+    }
   });
-  it("no retry when the proposal was made, or nothing was claimed", async () => {
+  it("a proposal the model makes is one round of tools and one answer", async () => {
     scripted = [{ calls: [{ name: "propose_it", input: {} }] }, { text: "I've proposed it; it's on the card." }];
     const a = await setup();
-    await a.run();
+    expect((await a.run()).answer).toBe("I've proposed it; it's on the card.");
+    expect(a.filed()).toBe(1);
     expect(rounds).toHaveLength(2);
-    rounds = [];
-    scripted = [{ text: "Dana owns it already." }];
-    const b = await setup();
-    expect((await b.run()).answer).toBe("Dana owns it already.");
-    expect(rounds).toHaveLength(1);
   });
 });
 

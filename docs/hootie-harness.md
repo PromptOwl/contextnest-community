@@ -37,11 +37,11 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin,
-                    or editors/readers if the owner set hootie_use): read-only
-                    tools run, the rest are proposed
+                    or editors/readers if the owner set hootie_use): owner-marked
+                    reads run, the rest are proposed
   skills-provider.ts the nests' published `skill` documents, listed with the
                     MCP list op as the person, matched to the question by
-                    title, named in the prompt; use_skill reads one
+                    title, named in the prompt inside a data fence; use_skill reads one
   view-provider.ts  show_view: a view the turn's reads returned, inline as a
                     card drawn by the hosted view page (the view node's own
                     renderer), on the person's session
@@ -118,7 +118,8 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
   leads to still goes on the card.
 - **Nest tools** are the MCP servers an owner or admin connected in an
   agent's config. The owner decides who else may use each one from Hootie
-  (`hootie_use`), and the permission is checked again on every call.
+  (`hootie_use`): below admin that is only the tools the owner marked as
+  reads (`read_tools`), and it is checked again on every call and at Confirm.
 - **Cards** for a nest's own layouts are its views (dashboards, tables and
   boards bound to data, apps), shown with the renderer a view node already
   uses. No second template language.
@@ -232,6 +233,17 @@ systemFolder("tools" | "prompts" | …)     // every live document in a folder (
 systemPrompt(nodeId): Promise<{ text, version }>   // body only, cached by approved version
 ```
 
+The served set is exactly the approved documents plus the seeds, rebuilt
+by every `refreshSystemDocs()`: a document deleted from the nest is gone on
+the next turn (and its seed, if it had one, is back). To retire a seed,
+approve a version of it whose settings say `disabled: true`; `systemFolder`
+leaves such a document out. A tool document whose `name` is taken — by a
+tool a provider's code brings, or by an earlier document — is dropped and
+logged where the turn's tools are put together (`toolsFor`,
+`admitDocTools`). The system nest itself can't be deleted or archived
+(`nests/service.ts`), and a stored id that no longer names a nest is
+replaced by a new, seeded nest (`ensureSystemNest`).
+
 What Hootie is told and which tools it gets are documents in the system
 nest (created once, admin-owned, governed; kept out of the nest list and
 reached from Settings → Hootie → "Prompts and tools"). `seeds/_hootie-system/` in
@@ -259,7 +271,10 @@ lists, reads, writes and edits its files one at a time. Edit is an exact
 replace, so "add a due date column" changes one header line and a small
 change never rewrites the page. Every write goes on the one card; the card
 previews a page in the artifact draft sandbox (`ArtifactPreviewFrame`) with
-the table's rows; Confirm runs `context_create` / `context_update` as the
+the table's rows. The preview runs the page's script before anyone has
+pressed Confirm, so it carries the hosted artifact's policy
+(`src/shared/artifact-sandbox.ts`): an opaque origin, no network
+(`default-src 'none'`, `connect-src 'none'`), no popups. Confirm runs `context_create` / `context_update` as the
 person, and the view's result hands back a view card, so the app opens
 inline. Launching is existing ops bound by tool documents: `show_view`,
 `context_app_pin` (me / the team), `context_metacognition_list` and
@@ -313,8 +328,10 @@ HELPER_RESERVE_MS   // what a helper leaves its parent to answer (TaskKit.until)
   (the panel's thin-retrieval broadening);
 - the stopped-looking line when the budget or the clock ended the looking.
 
-A turn that can propose (`proposed`) and claims a proposal when none was made
-is asked once more to make it or take the claim back.
+An answer is never re-run for what it says. A retry for "said it proposed,
+proposed nothing" was removed (PO-1720): only the answer's wording could
+trigger it, so "Dana proposed the new pricing" did, and the second round
+could put a card in front of the person that nobody asked for.
 
 A helper's clock is the lesser of its own budget and the parent's `until`,
 so a helper never spends the time its parent needs to answer.
