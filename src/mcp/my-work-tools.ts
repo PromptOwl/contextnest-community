@@ -38,6 +38,10 @@ import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 /** What a call gets when it names no sections: everything but the person's
  *  unread-notification list and saved messages (plus the chat unread summary while chat is on). */
 const defaultSections = (): MyWorkSection[] => availableMyWorkSections().filter((s) => s !== "notifications" && s !== "saved");
+/** What the tool reads of a call's context: nothing else is needed, so a
+ *  caller with no engine (Hootie on Home) passes exactly this. */
+export type MyWorkContext = Pick<McpToolContext, "userId" | "userEmail" | "nestId" | "client" | "crossNest">;
+
 /** The sections the totals are built from. */
 const CORE_SECTIONS: MyWorkSection[] = ["mentions", "items", "assigned", "waiting", "notifications"];
 
@@ -138,7 +142,9 @@ export function myWorkText(w: MyWork, actingAs: string | null = null): string {
 export async function runMyWorkTool(
   _toolName: string,
   args: Record<string, any>,
-  ctx: McpToolContext,
+  /** What it reads of the call's context: who asks, in which nest (or,
+   *  with `crossNest`, across every nest they read), and as which agent. */
+  ctx: MyWorkContext,
 ): Promise<ToolResult> {
   let sections: MyWorkSection[];
   // `briefing` (PO-1654) is Home's briefing, built on My Work: asked for by
@@ -176,7 +182,7 @@ export async function runMyWorkTool(
  * without marking a visit or calling a model. A nest-scoped key sees its own
  * nest's lines only.
  */
-async function briefingSection(ctx: McpToolContext): Promise<ToolResult> {
+async function briefingSection(ctx: MyWorkContext): Promise<ToolResult> {
   const { buildBriefing, currentSince, briefingFacts, cachedSummary } = await import("../hootie/briefing.js");
   // A scoped key's briefing is built from its nest alone, so neither its
   // lines nor its key move with the person's other nests (PO-1709). The

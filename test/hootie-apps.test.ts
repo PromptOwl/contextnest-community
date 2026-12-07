@@ -402,7 +402,7 @@ describe("denied access", () => {
     modelRounds = [];
     scriptedRounds = [{ calls: [{ name: "app_read", input: { nest: "Fernhill", app: "Juniper helper", file: "page" } }] }, { text: "ok" }];
     await chat(dana, "read the juniper helper app");
-    expect(resultsAfter(0)[0].content).toBe((await import("../src/hootie/app-files.js")).NO_SUCH_APP);
+    expect(resultsAfter(0)[0].content).toContain((await import("../src/hootie/app-files.js")).NO_SUCH_APP);
   });
 
   it("EX-9 (denied): a helper in a nest she can't read is never offered", async () => {

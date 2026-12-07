@@ -164,8 +164,11 @@ describe("the confirm card", () => {
       />,
     );
     const frame = /<iframe[^>]*data-testid="hootie-confirm-preview"[^>]*>/.exec(html)?.[0] ?? "";
-    expect(frame).toContain('sandbox="allow-scripts allow-popups allow-modals"');
+    // PO-1700: no popups, and the page comes after the no-network policy.
+    expect(frame).toContain('sandbox="allow-scripts allow-modals"');
     expect(frame).not.toContain("allow-same-origin");
+    expect(frame).toContain("connect-src &#x27;none&#x27;");
+    expect(frame.indexOf("Content-Security-Policy")).toBeLessThan(frame.indexOf("Birch Ltd"));
     expect(frame).toContain("Birch Ltd");
   });
 });
