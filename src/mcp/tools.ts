@@ -1,3 +1,4 @@
+import { viewAppInfo, viewAppLine } from "../views/app-mode.js";
 import { isPersonaEmail } from "../metacognition/managed.js";
 import type {
   NestStorage,
@@ -505,6 +506,8 @@ export interface McpToolContext {
 export const MCP_READ_TOOLS = new Set<string>([
   // Server appearance (PO-1430): the navigation rail color.
   "context_appearance",
+  // App pins (PO-1613): listing the app tiles on Home or a nest's front.
+  "context_app_pins",
   // Surfaces read models (S2b): My pending, proposals, the commit audit, budget.
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.
@@ -3490,6 +3493,9 @@ async function runTool(
         lastEditLine,
         // Prose only, for the same reason (PO-1336).
         webUrl ? `**Web link (for people):** ${webUrl}` : null,
+        // App mode (prose only, like the lines above): whether the view has
+        // an app and how it opens; the author sets it with the view:app tag.
+        node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
