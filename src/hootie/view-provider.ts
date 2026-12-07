@@ -63,5 +63,4 @@ export function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = ()
 export const provider: Provider = {
   id: "view",
   tools: (ctx) => [showViewTool(ctx, (nest, id) => ctx.gathered.nodes.find((n) => n.nest_id === nest && n.id === id))],
-  promptLines: () => ["When the person asks to see a view (a dashboard, board, table or app; type view), show it with show_view instead of retelling it."],
 };

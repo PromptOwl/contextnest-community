@@ -26,6 +26,7 @@ import { Gathered, modelBlock, type GatheredNode } from "./retrieval.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
 import { systemPrompt } from "./system-nest.js";
+import { promptRules, type PromptRules } from "./prompt.js";
 
 /** How Hootie's own reads are attributed in the activity log. */
 export const HOOTIE_CLIENT: ClientMetadata = { agent: "hootie" };
@@ -97,6 +98,8 @@ export interface Assembled {
   question: string;
   /** The instruction layers (instructionLayers): the cached part and the person's own. */
   instructions: InstructionLayersOut;
+  /** The rule documents (prompt.ts promptRules). */
+  rules: PromptRules;
 }
 
 /**
@@ -152,8 +155,8 @@ export async function assemble(params: {
   }
 
   // The organization's, the nest's (always-include) and the person's layers.
-  const instructions = await instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview });
-  return { gathered, anchor, first, question, instructions };
+  const [instructions, rules] = await Promise.all([instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview }), promptRules()]);
+  return { gathered, anchor, first, question, instructions, rules };
 }
 
 /**

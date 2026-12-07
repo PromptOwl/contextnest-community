@@ -65,5 +65,4 @@ export function plateTool(ctx: RegistryContext): HootieTool {
 export const provider: Provider = {
   id: "plate",
   tools: (ctx) => [plateTool(ctx)],
-  promptLines: () => ["my_plate is this person's open tasks and what waits on their decision, the same list as their Home rail."],
 };

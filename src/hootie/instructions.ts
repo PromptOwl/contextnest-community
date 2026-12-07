@@ -32,7 +32,7 @@ import { getApprovedVersion, getVersions, getCurrentVersion } from "../governanc
 import { submitForReview, approve } from "../governance/review-service.js";
 import { NotFoundError, ValidationError } from "../shared/errors.js";
 import { standingBlockFor, type StandingDocument } from "../governance/always-include-service.js";
-import { ensureSystemNest, pendingReview, publishAs, systemNestId, textAt, writeVersion, PROMPT_SEEDS } from "./system-nest.js";
+import { ensureSystemNest, pendingReview, publishAs, systemNestId, textAt, writeVersion, SEEDS } from "./system-nest.js";
 
 export const ORG_NODE = "nodes/instructions/organization";
 /** A person's layer: their user id is the node's only identity. */
@@ -309,7 +309,7 @@ export function renderLayers(
   layers: InstructionLayer[],
   standing: string,
   /** The preamble: the approved `prompts/instruction-layers` document (system-nest.ts). */
-  preamble: string = PROMPT_SEEDS["nodes/prompts/instruction-layers"].content,
+  preamble: string = SEEDS["nodes/prompts/instruction-layers"].content,
   budget = LAYERS_BUDGET_CHARS,
 ): RenderedLayers {
   const org = layers.find((l) => l.layer === "organization");

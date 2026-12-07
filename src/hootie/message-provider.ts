@@ -159,5 +159,4 @@ function sent(out: Awaited<ReturnType<typeof callAs>>): string | { text: string;
 export const provider: Provider = {
   id: "message",
   tools: (ctx) => [sendMessageTool(ctx)],
-  promptLines: () => ["send_message proposes a message from the person: a direct message, a channel post or a thread reply. Write messages the way the person would, in their voice, and only to the people they named."],
 };

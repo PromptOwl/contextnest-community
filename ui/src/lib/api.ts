@@ -5345,6 +5345,8 @@ export interface InstructionLayerState {
   live: { version: number; text: string; approved_by: string; approved_at: string } | null;
   draft: { version: number; text: string; author: string; at: string } | null;
   can_edit?: boolean;
+  /** Admins: Hootie's system nest (prompts, tools), kept out of the nest list. */
+  system_nest?: string;
 }
 
 export interface InstructionVersion {

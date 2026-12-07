@@ -253,7 +253,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
 
   const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
   const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
-  const { gathered, instructions } = ctx;
+  const { gathered, instructions, rules } = ctx;
   const turn = new TurnContext({ nestId, turnId: randomUUID(), caller: { userId, email: userEmail }, userText: question });
   for (const n of gathered.nodes) turn.allowNode(n.id, n.title);
   const fenceTag = dataFenceTag();
@@ -273,6 +273,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       blocks: gathered.blocks,
       instructions: instructions.text,
       personal: instructions.personal,
+      rules,
       tools: canSearch,
       toolLines: lines,
       fenceTag,

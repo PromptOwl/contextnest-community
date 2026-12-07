@@ -206,7 +206,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // ── Context, as the caller (context.ts) ──
   const ctx = await assemble({ principal, message, nodeId, preview });
   if (!ctx) return c.json({ error: "Node not found" }, 404);
-  const { gathered, anchor, first, question, instructions } = ctx;
+  const { gathered, anchor, first, question, instructions, rules } = ctx;
   // The turn: what the model may name (the server's own results, nothing
   // else) and what it may spend. Home looks across nests: the thorough
   // preset's reads.
@@ -264,6 +264,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       blocks: gathered.blocks,
       instructions: instructions.text,
       personal: instructions.personal,
+      rules,
       tools: canSearch,
       toolLines: lines,
       proposes: !!proposals,

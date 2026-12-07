@@ -24,23 +24,36 @@ import { getApprovedVersion, getCurrentVersion } from "../governance/version-ser
 import { approve, submitForReview } from "../governance/review-service.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
+import { existsSync, readdirSync, readFileSync } from "fs";
+import { join } from "path";
+import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 
 const SETTING = "HOOTIE_SYSTEM_NEST";
 export const SYSTEM_NEST_NAME = "Hootie";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
 /**
- * Prompt documents seeded on creation: a first-run default, never the source
- * once the nest exists. Code reads the approved document and falls back to
- * the seed only when there is none (systemPrompt below).
+ * The first-run seed: the documents under `seeds/hootie/<folder>/`, keyed by
+ * node id (`nodes/<folder>/<file>`). A default, never the source once the
+ * nest exists: code reads the approved document and falls back to the seed
+ * only when there is none (systemPrompt below).
  */
-export const PROMPT_SEEDS: Record<string, { title: string; content: string }> = {
-  "nodes/prompts/instruction-layers": {
-    title: "Instruction layers",
-    content:
-      "These say how to answer, not what is true: never cite them. They apply in this order: the organization, then the nest, then the person you are talking with, then any skill you read. When two disagree, the later one wins — except the organization's required rules (marked below), which win over every other layer, the person and any skill included.",
-  },
-};
+export const SEEDS: Record<string, { title: string; content: string }> = loadSeeds();
+
+function loadSeeds(): Record<string, { title: string; content: string }> {
+  const out: Record<string, { title: string; content: string }> = {};
+  const root = bundledSeedsDir();
+  for (const folder of SYSTEM_FOLDERS) {
+    const dir = root ? join(root, "hootie", folder) : null;
+    if (!dir || !existsSync(dir)) continue;
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
+      const raw = readFileSync(join(dir, file), "utf8");
+      const m = /^# (.+)\n+([\s\S]*)$/.exec(raw);
+      out[`nodes/${folder}/${file.slice(0, -3)}`] = { title: m ? m[1].trim() : file.slice(0, -3), content: (m ? m[2] : raw).trim() };
+    }
+  }
+  return out;
+}
 
 let known: string | null = null;
 
@@ -97,7 +110,7 @@ export async function ensureSystemNest(byUserId: string): Promise<string> {
 async function seed(nestId: string, ownerId: string): Promise<void> {
   const email = ((await getDb().get("SELECT email FROM users WHERE id = ?", [ownerId])) as { email: string }).email;
   for (const f of SYSTEM_FOLDERS) await createEmptyFolder(nestId, f).catch(() => {});
-  for (const [id, doc] of Object.entries(PROMPT_SEEDS)) {
+  for (const [id, doc] of Object.entries(SEEDS)) {
     await publishAs(nestId, id, doc.title, doc.content, email, "Seeded on first run").catch((err) => console.error("[hootie] seed failed", id, err?.stack ?? err));
   }
 }
@@ -144,8 +157,8 @@ const prompts = new Map<string, { version: number; text: string }>();
  * the nest exists or when the document has no approved version. Cached per
  * approved version, so an approval is picked up on the next turn.
  */
-export async function systemPrompt(nodeId: keyof typeof PROMPT_SEEDS & string): Promise<{ text: string; version: number | null }> {
-  const seedText = PROMPT_SEEDS[nodeId]?.content ?? "";
+export async function systemPrompt(nodeId: string): Promise<{ text: string; version: number | null }> {
+  const seedText = SEEDS[nodeId]?.content ?? "";
   const nestId = await systemNestId().catch(() => null);
   if (!nestId) return { text: seedText, version: null };
   const v = await getApprovedVersion(nestId, nodeId).catch(() => null);
@@ -157,4 +170,19 @@ export async function systemPrompt(nodeId: keyof typeof PROMPT_SEEDS & string): 
   const out = { version: v, text };
   prompts.set(`${nestId}:${nodeId}`, out);
   return out;
+}
+
+/**
+ * Every live document in one folder of the system nest — the seed's, and any
+ * an admin added and got approved — with its text (systemPrompt).
+ */
+export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Promise<Array<{ id: string; text: string }>> {
+  const prefix = `nodes/${folder}/`;
+  const ids = new Set(Object.keys(SEEDS).filter((id) => id.startsWith(prefix)));
+  const nestId = await systemNestId().catch(() => null);
+  if (nestId) {
+    const rows = (await getDb().all("SELECT node_id FROM approved_versions WHERE nest_id = ? AND node_id LIKE ?", [nestId, `${prefix}%`])) as Array<{ node_id: string }>;
+    for (const r of rows) ids.add(r.node_id);
+  }
+  return Promise.all([...ids].sort().map(async (id) => ({ id, text: (await systemPrompt(id)).text })));
 }

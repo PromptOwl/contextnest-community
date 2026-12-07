@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { nestPath } from "@/lib/nest-url";
 import { DiffViewer } from "./governance/DiffViewer";
 import { unifiedDiff } from "./governance/diff-util";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
@@ -102,6 +103,11 @@ export function HootieInstructions({ layer }: { layer: api.InstructionLayerName 
           </Button>
         )}
         <span className="flex-1" />
+        {layer === "organization" && state.system_nest && (
+          <a href={nestPath(state.system_nest)} className="text-xs text-muted-foreground underline hover:text-foreground" data-testid="hootie-system-nest-link">
+            Prompts and tools
+          </a>
+        )}
         <Button size="sm" variant="ghost" onClick={() => setPanel(panel === "try" ? "none" : "try")} aria-pressed={panel === "try"} data-testid={`hootie-instructions-${layer}-try`}>
           <Play className="mr-1 h-3.5 w-3.5" aria-hidden />
           Try it

@@ -53,6 +53,7 @@ import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { effectOf, propose, registerExecutor, type Proposals } from "./confirm.js";
 import { HOOTIE_CLIENT } from "./context.js";
+import { systemFolder } from "./system-nest.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
@@ -387,17 +388,6 @@ function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
   };
 }
 
-/** The reads offered as tools of their own; everything else via call_tool. */
-export const CORE_READS = [
-  "context_search",
-  "context_get",
-  "context_list",
-  "context_boards",
-  "context_board_items",
-  "context_stream",
-  "context_comments",
-];
-
 function listNestsTool(ctx: RegistryContext): HootieTool {
   return {
     name: "list_nests",
@@ -495,32 +485,28 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
   };
 }
 
-/** The writes offered as tools of their own (each proposes, never runs). */
-export const CORE_WRITES = ["context_create", "context_update", "context_comment"];
+/**
+ * The tools as documents (the system nest's tools/, seeds/hootie/tools): a
+ * document whose first line is `binds: mcp <op>` offers that op as a tool of
+ * its own — a read runs as the person, a write becomes a proposal. Every
+ * other op stays reachable through find_tools and call_tool.
+ */
+export async function boundOps(): Promise<string[]> {
+  const docs = await systemFolder("tools");
+  return docs.flatMap((d) => /^binds:\s*mcp\s+(\S+)/m.exec(d.text)?.[1] ?? []);
+}
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
-export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
-  const named = (names: string[]) => names.map((n) => entries.find((e) => e.name === n)).filter((e): e is RegistryEntry => !!e);
-  const core = named(CORE_READS).filter((e) => e.effect === "read");
-  const writes = ctx.proposals ? named(CORE_WRITES).filter((e) => e.effect === "write") : [];
+export function mcpTools(ctx: RegistryContext, ops: string[], entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
+  const bound = ops.map((n) => entries.find((e) => e.name === n)).filter((e): e is RegistryEntry => !!e);
+  const own = bound.filter((e) => e.effect === "read" || ctx.proposals);
   const callable = ctx.proposals ? entries : entries.filter((e) => e.effect === "read");
-  return [
-    listNestsTool(ctx),
-    ...core.map((e) => asTool(e, ctx)),
-    ...writes.map((e) => asTool(e, ctx)),
-    findToolsTool(entries, !!ctx.proposals),
-    callToolTool(callable, ctx),
-  ];
+  return [listNestsTool(ctx), ...own.map((e) => asTool(e, ctx)), findToolsTool(entries, !!ctx.proposals), callToolTool(callable, ctx)];
 }
 
 /** Home's MCP reads and writes. */
 export const provider: Provider = {
   id: "mcp",
-  tools: (ctx) => mcpTools(ctx),
-  promptLines: (ctx) => [
-    `If the documents below do not answer the question, look further before you answer, up to ${ctx.turn.budget.searches} searches and ${ctx.turn.budget.reads} reads: list_nests shows the nests; context_search (omit nest to search all of them), context_list, context_get, context_boards, context_board_items, context_stream and context_comments are the product's own tools, each taking a nest (id or exact name). For anything else the product can read (versions, relations, review queue, fields, channels, …) use find_tools, then call_tool.`,
-    "Name a document only by an id a document or tool result gave you, with the nest it came from.",
-    ...(ctx.proposals ? ["You can also propose changes: context_create, context_update and context_comment, and any other tool find_tools marks as writing, through call_tool."] : []),
-  ],
+  tools: async (ctx) => mcpTools(ctx, await boundOps()),
 };
