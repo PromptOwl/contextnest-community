@@ -27,6 +27,8 @@ providers (each returns HootieTool[] for one turn) ◄────────�
                     reads, find_tools / call_tool for every other read
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
+  external-provider.ts the MCP servers a nest's agents connected (owner/admin
+                    only): owner-marked reads run, the rest are proposed
   people.ts         find_people: a colleague by name, from the rosters the
                     person may @mention (the /mentionable gate); its own
                     "lookup" allowance, never a search. The people a question
@@ -94,7 +96,5 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
 
 ## Next (planned)
 
-- External tools: a provider over the MCP client that already exists
-  (`src/metacognition/mcp-client.ts`), writes behind the same confirm.
 - Nest skills, tools and cards: a provider reading `skill` nodes the person
   can read, and card templates rendered with the existing view renderers.
