@@ -140,6 +140,58 @@ describe("PO-1636 denied: GET /folders counts to the same member", () => {
   });
 });
 
+// Recording 04 (2026-12-07): Sam, an editor not in Fernhill's DM, still got an
+// EMPTY "Conversations" folder in the tree — there only because a DM exists.
+// A chat container folder the caller can read nothing in is left out
+// entirely, as if it did not exist; same for channels/.
+describe("PO-1636 denied: the folder tree does not name an empty chat folder", () => {
+  let quietId: string;
+  const paths = (folders: Array<{ path: string }>) => folders.map((f) => f.path);
+  const trees = async (u: User, nest: string): Promise<string[][]> => {
+    const out: string[][] = [];
+    for (const qs of ["/folders", "/folders?recursive=0", "/census"]) {
+      const r = await jsonRequest(app, "GET", `/nests/${nest}${qs}`, undefined, u.apiKey);
+      expect(r.status, `${qs} ${JSON.stringify(r.data)}`).toBe(200);
+      out.push(paths(qs === "/census" ? r.data.census.folders : r.data.folders));
+    }
+    return out;
+  };
+
+  beforeAll(async () => {
+    // A nest whose only chat is a DM and a private channel Wendy is in neither of.
+    quietId = (await jsonRequest(app, "POST", "/nests", { name: "Quiet" }, owner.apiKey)).data.nest.id;
+    for (const u of [alice, wendy]) {
+      const r = await jsonRequest(app, "POST", `/nests/${quietId}/collaborators`, { email: u.email, permission: "write" }, owner.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    }
+    expect((await jsonRequest(app, "POST", `/nests/${quietId}/nodes`, { title: "Notes", content: "# Notes" }, owner.apiKey)).status).toBe(201);
+    const ch = await jsonRequest(app, "POST", `/nests/${quietId}/channels`, { name: "hush", private: true, purpose: "Need to know" }, alice.apiKey);
+    expect(ch.status, JSON.stringify(ch.data)).toBeLessThan(300);
+    const dm = await jsonRequest(app, "POST", `/nests/${quietId}/conversations`, { members: [owner.email] }, alice.apiKey);
+    expect(dm.status, JSON.stringify(dm.data)).toBe(201);
+  }, 60_000);
+
+  it("/folders, /folders?recursive=0 and /census leave out conversations/ and channels/ for her", async () => {
+    for (const tree of await trees(wendy, quietId)) {
+      expect(tree).not.toContain("conversations");
+      expect(tree).not.toContain("channels");
+    }
+  });
+
+  it("in the first nest she keeps channels/ (she reads #general) but not conversations/", async () => {
+    for (const tree of await trees(wendy, nestId)) {
+      expect(tree).not.toContain("conversations");
+      expect(tree).toContain("channels");
+    }
+  });
+
+  it("their own member still gets both folders, everywhere", async () => {
+    for (const tree of await trees(alice, quietId)) {
+      expect(tree).toEqual(expect.arrayContaining(["conversations", "channels"]));
+    }
+  });
+});
+
 describe("PO-1636 denied: the structure compliance report to the same member", () => {
   // Rules a DM (a uuid file) and a channel (a plain name) both break.
   const RULES = {
