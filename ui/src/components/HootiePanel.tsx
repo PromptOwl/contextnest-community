@@ -819,9 +819,9 @@ export function AnswerBubble({
               key={n.id}
               type="button"
               onClick={() => onOpenNode(nestId, n.id)}
-              onPointerEnter={preloadDocumentPage}
-              onFocus={preloadDocumentPage}
-              onPointerDown={() => prefetch(nestId, n.id)}
+              onPointerEnter={() => prefetch.warm(nestId)}
+              onFocus={() => prefetch.warm(nestId)}
+              onPointerDown={() => prefetch.press(nestId, n.id)}
               className="inline-flex max-w-full items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
               title={n.id}
             >
