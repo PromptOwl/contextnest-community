@@ -79,6 +79,12 @@ export async function orgScope(
       if (permissionLevel(await resolveNestPermission(c.id, viewerUserId)) >= permissionLevel("admin")) ids.push(c.id);
     }
   }
+  // A private channel's own nest (PO-1555) is in no org-wide view of anyone
+  // who cannot read it, a server admin included (D-N1: name and size only).
+  if (config.AUTH_MODE !== "open") {
+    const { dropUnreadableChatNests } = await import("../chat/chat-nests.js");
+    ids = (await dropUnreadableChatNests(viewerUserId, ids.map((id) => ({ id })))).map((n) => n.id);
+  }
   if (opts.keyNestScope) ids = ids.filter((id) => id === opts.keyNestScope);
   if (opts.onlyNest) ids = ids.filter((id) => id === opts.onlyNest);
   return { viewerUserId, nestIds: ids, detailNests: opts.readOnlyKey ? new Set() : new Set(ids) };

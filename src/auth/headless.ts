@@ -293,6 +293,11 @@ export async function setNestHeadless(
     | { visibility: string }
     | undefined;
   if (!nest) return { ok: false, status: 404, error: "Nest not found" };
+  if (enabled) {
+    const { chatNestOf, containerLabel } = await import("../chat/chat-nests.js");
+    const link = await chatNestOf(nestId);
+    if (link) return { ok: false, status: 409, error: `This nest belongs to the private channel ${containerLabel(link)}. Only the channel's members read it, so it cannot be published API-only.` };
+  }
   if (enabled && nest.visibility !== "private") {
     return {
       ok: false,

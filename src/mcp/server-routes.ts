@@ -71,6 +71,14 @@ import {
 import { toolAnnotations, toolTitle } from "./annotations.js";
 import { STREAM_TOOL, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { NEST_PIN_TOOL, NEST_PIN_TOOL_DEFINITION, nestPinToolResult } from "./nest-pin-tool.js";
+import {
+  APP_PIN_TOOL,
+  APP_PINS_TOOL,
+  APP_PIN_TOOL_DEFINITIONS,
+  appPinToolResult,
+  appPinsToolResult,
+} from "./app-pin-tools.js";
+import { resolveNestAccess } from "../shared/access.js";
 import { SERVICE_VERSION } from "../shared/version.js";
 import { DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/service.js";
 import { suffixOf } from "../db/sql.js";
@@ -94,6 +102,7 @@ import { nestWebUrl } from "../shared/web-links.js";
 const SERVER_WRITE_TOOLS = new Set([
   "nest_create",
   NEST_PIN_TOOL,
+  APP_PIN_TOOL,
   "context_onboarding_update",
   "context_distill",
   "context_create",
@@ -421,6 +430,8 @@ export const SERVER_TOOL_DEFINITIONS = [
   },
   // Pin a nest for the caller (PO-1441); nest_index is the list side.
   NEST_PIN_TOOL_DEFINITION,
+  // App tiles on Home and a nest's front (PO-1613).
+  ...APP_PIN_TOOL_DEFINITIONS,
   ...SERVER_NEST_TOOLS.map((name) => {
     const tool = TOOL_DEFINITIONS.find((t) => t.name === name);
     if (!tool) throw new Error(`server-level tool ${name} has no per-nest definition`);
@@ -464,6 +475,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   "context_boards",
   "context_board_items",
   STREAM_TOOL,
+  APP_PINS_TOOL,
 ]);
 
 /** Exported so a test can assert every defined tool is classified. */
@@ -611,6 +623,25 @@ async function handleServerToolCall(
         return nest && (await canRead(nest.id, userId)) ? nest : null;
       },
     });
+  }
+
+  if (toolName === APP_PINS_TOOL || toolName === APP_PIN_TOOL) {
+    const ctx = {
+      userId,
+      userEmail,
+      nestScope,
+      baseUrl,
+      // A nest the caller reaches at all: a member, or a document/folder grant
+      // (the pins read filter then narrows it to the views they can read).
+      resolveNest: async (ref: string) => {
+        const nest = await resolveNestRef(ref, userId);
+        if (!nest) return null;
+        if (config.AUTH_MODE === "open") return nest;
+        const access = await resolveNestAccess(nest.id, userId);
+        return access.exists && (access.permission !== "none" || access.hasGrant) ? nest : null;
+      },
+    };
+    return toolName === APP_PINS_TOOL ? appPinsToolResult(args ?? {}, ctx) : appPinToolResult(args ?? {}, ctx);
   }
 
   // ─── The document stream across nests (po-1214) ────────────────────────
@@ -1037,6 +1068,7 @@ Streamable HTTP, stateless. Two endpoints:
     \`context_task_log\` (log what you did on a task: working / done / blocked),
     \`context_bulk_update\` (one change over up to 100 nodes)
   - Yours: \`nest_pin\` (pin or unpin a nest for yourself; \`nest_index\` shows \`pinned\`)
+  - Apps (pins switch on): \`context_app_pins\` (your Home apps, or a nest's app tiles), \`context_app_pin\` (pin a view that is an app to your Home or a nest's front)
   - Feed: \`context_stream\` (every document version across your nests, people and agents)
   - First run: \`context_onboarding\`, \`context_onboarding_update\`, \`context_distill\` (fill a nest from a public site or repo), \`context_recipes\` (what a new nest can start from; pass an id to \`nest_create\`)
   - Control room (workflow plane on): \`context_agent_ledger_org\`, \`context_agent_rollups_org\`
