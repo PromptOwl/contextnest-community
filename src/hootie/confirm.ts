@@ -139,7 +139,7 @@ export async function confirmBatch(params: {
   strong: boolean;
   /** Asked per action just before it runs: is its nest still one this
    *  person may use? No: it doesn't run. */
-  stillInScope: (nestId: string | null) => boolean;
+  stillInScope: (nestId: string | null) => Promise<boolean>;
   now?: number;
 }): Promise<ConfirmOutcome> {
   sweep(params.now);
@@ -159,7 +159,7 @@ export async function confirmBatch(params: {
     for (const [k, v] of Object.entries(a.edits ?? {})) {
       if (editable.has(k) && typeof v === "string") args[k] = v;
     }
-    if (!params.stillInScope(p.action.nest_id)) {
+    if (!(await params.stillInScope(p.action.nest_id))) {
       results.push({ id: p.action.id, ok: false, text: GONE });
       continue;
     }

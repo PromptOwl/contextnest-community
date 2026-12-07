@@ -23,7 +23,6 @@ interface AnswerParams {
   /** A gateway (LiteLLM, PromptOwl) speaking /v1/messages; null = Anthropic. */
   baseUrl?: string | null;
   system: string;
-  turns: ModelTurn[];
   signal?: AbortSignal;
 }
 
@@ -56,7 +55,7 @@ export interface RoundResult {
   assistant: unknown[];
 }
 
-export interface RoundParams extends Omit<AnswerParams, "turns"> {
+export interface RoundParams extends AnswerParams {
   messages: ModelMessage[];
   /** Offered to the model; none → a plain request. */
   tools?: ToolSpec[];
@@ -85,13 +84,6 @@ export class ToolsRejectedError extends Error {
     super("The model refused a request with tools.");
     this.name = "ToolsRejectedError";
   }
-}
-
-/**
- * Stream the assistant's answer as text chunks — one plain round, no tools.
- */
-export async function* streamAnswer(params: AnswerParams): AsyncGenerator<string> {
-  yield* streamRound({ ...params, messages: params.turns });
 }
 
 /**

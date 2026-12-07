@@ -11,7 +11,7 @@
 import type { HootieTool } from "./tools.js";
 import { NO_SUCH_NEST, NOT_ALLOWED_NODE, type RegistryContext } from "./mcp-provider.js";
 import { nestNodeKey } from "./turn.js";
-import type { ReadableNest } from "./scope.js";
+import type { ReadableNest } from "./principal.js";
 
 /** A document read for the turn before the first round (retrieval), by Home key. */
 export type GatheredLookup = (nestId: string, id: string) => { id: string; title: string; type?: string | null } | undefined;
@@ -19,7 +19,7 @@ export type GatheredLookup = (nestId: string, id: string) => { id: string; title
 export function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = () => undefined): HootieTool {
   const find = (input: unknown): { refused: string } | { nest: ReadableNest; node: { id: string; title: string; type?: string | null }; app: boolean } => {
     const i = (input ?? {}) as { nest?: unknown; id?: unknown; app?: unknown };
-    const nest = ctx.scope.resolveNest(i.nest);
+    const nest = ctx.principal.resolveNest(i.nest);
     if (!nest) return { refused: NO_SUCH_NEST };
     if (typeof i.id !== "string" || !ctx.turn.allowedInNest(nest.id, i.id)) return { refused: NOT_ALLOWED_NODE };
     const seen = ctx.seen.get(nestNodeKey(nest.id, i.id)) ?? gathered(nest.id, i.id);

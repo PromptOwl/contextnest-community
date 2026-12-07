@@ -14,7 +14,6 @@ import type { Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { tryConsume } from "../shared/rate-limit.js";
-import { requestBaseUrl } from "../shared/base-url.js";
 import { notASession } from "./session-only.js";
 
 /** Confirms one person may send per window: a click, not an API. */
@@ -41,19 +40,15 @@ export async function confirmRoute(c: Context<AuthEnv>) {
     approve.push({ id: o.id, ...(edits ? { edits } : {}) });
   }
 
-  const [{ confirmBatch }, { resolveHomeScope }, { resolveCallerEmail }] = await Promise.all([
-    import("./confirm.js"),
-    import("./scope.js"),
-    import("../governance/access-guard.js"),
-  ]);
-  // The nests this person may use NOW, not when the card was drawn.
-  const scope = await resolveHomeScope(userId, await resolveCallerEmail(userId), requestBaseUrl(c.req.url));
+  const [{ confirmBatch }, { canStillAsk }] = await Promise.all([import("./confirm.js"), import("./access.js")]);
+  // Each action's nest, asked live right before it runs: not the whole
+  // index, and not as it was when the card was drawn.
   const outcome = await confirmBatch({
     userId,
     batch: body.batch,
     approve,
     strong: body.strong === true,
-    stillInScope: (nestId) => nestId === null || scope.nests.has(nestId),
+    stillInScope: async (nestId) => nestId === null || (await canStillAsk(nestId, userId).catch(() => false)),
   });
   if (outcome.status === "expired") return c.json({ error: "This card has expired. Ask Hootie again.", reason: "expired" }, 404);
   if (outcome.status === "needs_strong") return c.json({ error: "This removes something or changes who can see it: confirm it a second time.", reason: "confirm_strong" }, 409);

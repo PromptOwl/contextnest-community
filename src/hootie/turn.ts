@@ -179,6 +179,14 @@ export function stoppedLine(ctx: TurnContext): string {
   return `I stopped looking after ${plural(ctx.used.search, "search", "searches")} and ${plural(ctx.used.read, "read", "reads")}.`;
 }
 
+/**
+ * Questions one person may ask per window, across ALL nests and surfaces —
+ * the budget guards one server-wide key, so it is keyed per user. Each is a
+ * paid external call: a looping client must hit a ceiling, invisible to
+ * someone working through a topic.
+ */
+export const CHAT_BUDGET = { max: 30, windowMs: 5 * 60_000 };
+
 /** Time the answer itself gets after the looking budget (§3.12). */
 export const ANSWER_GRACE_MS = 30_000;
 

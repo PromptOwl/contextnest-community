@@ -20,6 +20,7 @@ import { getCurrentVersion, hasUnsealedDraft } from "../governance/version-servi
 import { AppError } from "../shared/errors.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { HOOTIE_HANDLE } from "./reserved.js";
+import { NODE_ID_SHAPE } from "../shared/node-id.js";
 import type { PendingProposal, ProposalKind } from "./proposal-tools.js";
 
 /** The card's `proposal` as stored and as the timeline shows it. */
@@ -45,8 +46,6 @@ export interface ProposalView {
   decided_at?: string | null;
 }
 
-/** A node id as the server mints them (hootie/routes.ts isNodeIdShaped). */
-const NODE_ID_SHAPE = /^nodes(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
 
 export async function fileProposal(params: {
   nestId: string;

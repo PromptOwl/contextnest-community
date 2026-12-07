@@ -442,7 +442,7 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
 
   it("sweep: no write-classified op reaches execution without propose(), whatever the arguments", async () => {
     const { mcpRegistry, mcpTools } = await import("../src/hootie/mcp-provider.js");
-    const { resolveHomeScope } = await import("../src/hootie/scope.js");
+    const { resolvePrincipal } = await import("../src/hootie/principal.js");
     const { TurnContext } = await import("../src/hootie/turn.js");
     const { Proposals } = await import("../src/hootie/confirm.js");
     const { isReadCall, reachesOutside } = await import("../src/mcp/annotations.js");
@@ -459,9 +459,9 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
       const declared = ((entry.write_schema ?? entry.input_schema).properties ?? {}) as Record<string, { enum?: unknown[] }>;
       for (const args of variants(entry.nest === "none" ? {} : { nest: juniper })) {
         const proposals = new Proposals(priya.userId);
-        const scope = await resolveHomeScope(priya.userId, priya.email, "http://localhost");
+        const principal = await resolvePrincipal(priya.userId, priya.email, "http://localhost");
         const turn = new TurnContext({ nestId: null, turnId: "sweep", caller: { userId: priya.userId, email: priya.email }, userText: "share it, make it public, invite everyone" });
-        const tool = mcpTools({ scope, turn, client: { agent: "hootie" } as any, seen: new Map(), names: new Map(), proposals })
+        const tool = mcpTools({ principal, turn, client: { agent: "hootie" } as any, seen: new Map(), names: new Map(), proposals })
           .find((t) => t.name === "call_tool")!;
         mcpCalls = [];
         serverCalls = [];

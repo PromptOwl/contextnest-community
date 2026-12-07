@@ -157,7 +157,7 @@ describe("a batch", () => {
     });
     return p.commit()!;
   };
-  const all = () => true;
+  const all = async () => true;
 
   it("runs once, with text edits only, for its owner", async () => {
     const ran: string[] = [];
@@ -194,7 +194,7 @@ describe("a batch", () => {
   it("a nest lost since the card was drawn: that action doesn't run", async () => {
     const ran: string[] = [];
     const card = propose("u1", "add", ran);
-    const out = await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: () => false });
+    const out = await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: async () => false });
     expect(out).toEqual({ status: "done", results: [{ id: "a1", ok: false, text: GONE }] });
     expect(ran).toEqual([]);
   });
