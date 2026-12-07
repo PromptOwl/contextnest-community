@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { decisionRows, decisionTarget, dueLabel, pinnedNestRows, railTasks, RAIL_EMPTY } from "./home-rail";
+import { readFileSync } from "node:fs";
+import { decisionRows, dueLabel, pinnedNestRows, railTasks, RAIL_EMPTY } from "./home-rail";
 
 // PO-1628 (One nest shape, story 4): the Home rail's pure logic.
 
@@ -36,52 +37,50 @@ describe("EX-30: railTasks keeps open tasks, due first, each with its nest", () 
   });
 });
 
-describe("decisionRows: reviews, requests and external edits as one list", () => {
-  const review = { type: "review", nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/notes", title: "Account notes", requested_by: "dana@fernhill.test", requested_at: "2026-12-04T08:00:00Z", priority: "normal" } as any;
-  const external = { type: "external", nest_id: "n2", nest_name: "Juniper rollout", node_id: "nodes/sop", title: "Onboarding SOP", suggestion_id: "s1", source: "external", detected_by: "system", detected_at: "2026-12-04T09:00:00Z" } as any;
+describe("decisionRows: what the server says waits on me, as rail rows (red team 2026-12-07)", () => {
+  // One row of My Work's `decisions` section: a nest's Stream item plus its nest.
+  const review = { id: "review:r1", kind: "review", nest_id: "n1", nest_name: "Fernhill", document_id: "nodes/notes", title: "Account notes", by: "dana@fernhill.test", by_name: null, at: "2026-12-04T08:00:00Z" } as any;
+  const edit = { id: "edit:s1", kind: "external_edit", nest_id: "n2", nest_name: "Juniper rollout", document_id: "nodes/sop", title: "Onboarding SOP", by: "system", by_name: null, at: "2026-12-04T09:00:00Z", suggestion_id: "s1" } as any;
   it("labels each kind and says where it came from, newest first", () => {
-    const rows = decisionRows([review], [external]);
+    const rows = decisionRows([review, edit]);
     expect(rows.map((r) => [r.kind, r.title, r.sub])).toEqual([
-      ["external", "Onboarding SOP", "Made outside the app · Juniper rollout"],
+      ["external_edit", "Onboarding SOP", "Made outside the app · Juniper rollout"],
       ["review", "Account notes", "Draft · from dana@fernhill.test · Fernhill"],
     ]);
+    expect(rows[0]).toMatchObject({ key: "n2:edit:s1", nest_id: "n2", node_id: "nodes/sop" });
   });
   it("names deletion and access requests", () => {
-    const rows = decisionRows(
-      [
-        { ...review, type: "deletion", title: "Old page", requested_at: "2026-12-03T00:00:00Z" },
-        { ...review, type: "access", title: "Pricing", requested_at: "2026-12-02T00:00:00Z" },
-      ],
-      [],
-    );
+    const rows = decisionRows([
+      { ...review, id: "deletion:d1", kind: "deletion", title: "Old page", at: "2026-12-03T00:00:00Z" },
+      { ...review, id: "access:a1", kind: "access", title: "Pricing", at: "2026-12-02T00:00:00Z" },
+    ]);
     expect(rows.map((r) => r.sub)).toEqual([
       "Delete request · from dana@fernhill.test · Fernhill",
       "Access request · from dana@fernhill.test · Fernhill",
     ]);
   });
   it("follow-up 2026-12-05: names the requester by display name, the email only when they set none (PO-1640)", () => {
-    const rows = decisionRows([{ ...review, requested_by_name: "Dana Ortiz" }, { ...review, title: "Other", requested_by_name: null, requested_at: "2026-12-03T00:00:00Z" }], []);
+    const rows = decisionRows([{ ...review, by_name: "Dana Ortiz" }, { ...review, id: "review:r2", title: "Other", at: "2026-12-03T00:00:00Z" }]);
     expect(rows.map((r) => r.sub)).toEqual(["Draft · from Dana Ortiz · Fernhill", "Draft · from dana@fernhill.test · Fernhill"]);
   });
   it("orders SQL and ISO timestamps as instants", () => {
-    const rows = decisionRows([{ ...review, requested_at: "2026-12-04 10:00:00" }], [{ ...external, detected_at: "2026-12-04T09:00:00.000Z" }]);
-    expect(rows.map((r) => r.kind)).toEqual(["review", "external"]);
+    const rows = decisionRows([{ ...review, at: "2026-12-04 10:00:00" }, { ...edit, at: "2026-12-04T09:00:00.000Z" }]);
+    expect(rows.map((r) => r.kind)).toEqual(["review", "external_edit"]);
   });
   it("handles a missing section", () => {
-    expect(decisionRows(undefined, undefined)).toEqual([]);
+    expect(decisionRows(undefined)).toEqual([]);
   });
 });
 
-describe("decisionTarget: a decision opens its nest's Stream", () => {
-  const row = (kind: string) => ({ kind, nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/x" }) as any;
-  it("opens the Stream when the nest has one", () => {
-    expect(decisionTarget(row("review"), true)).toEqual({ to: "nest-tab", tab: "stream" });
-    expect(decisionTarget(row("external"), true)).toEqual({ to: "nest-tab", tab: "stream" });
+describe("a decision opens its nest's Stream, on every server", () => {
+  const rail = readFileSync(new URL("../components/HomeRail.tsx", import.meta.url), "utf8");
+  it("the rail no longer asks whether the cross-nest stream experiment is on", () => {
+    expect(rail).not.toMatch(/docStreamEnabled/);
+    expect(rail).toMatch(/openNestTab\?\.\(d\.nest_id, d\.nest_name, "stream"\)/);
   });
-  it("without a Stream, opens where the decision is made today", () => {
-    expect(decisionTarget(row("external"), false)).toEqual({ to: "nest-tab", tab: "external-edits" });
-    expect(decisionTarget(row("review"), false)).toEqual({ to: "review-pane" });
-    expect(decisionTarget(row("access"), false)).toEqual({ to: "review-pane" });
+  it("the rail reads one list: My Work's decisions section", () => {
+    const api = readFileSync(new URL("./api.ts", import.meta.url), "utf8");
+    expect(api).toMatch(/\/me\/work\?sections=assigned,decisions/);
   });
 });
 

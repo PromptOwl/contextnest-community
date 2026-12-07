@@ -55,7 +55,7 @@ describe("EX-20: the rail shows My tasks, Needs your decision, Apps, Pinned nest
     const html = renderToStaticMarkup(
       <HomeRailView
         {...base}
-        decisions={[{ key: "k", kind: "external", nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/sop", title: "sops/customer-onboarding", sub: "Made outside the app · Fernhill", at: "x" }]}
+        decisions={[{ key: "k", kind: "external_edit", nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/sop", title: "sops/customer-onboarding", sub: "Made outside the app · Fernhill", at: "x" }]}
       />,
     );
     expect(html).toContain("sops/customer-onboarding");
