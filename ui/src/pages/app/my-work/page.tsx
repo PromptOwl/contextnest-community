@@ -1271,7 +1271,7 @@ export default function MyWorkPage() {
         <ReasonDialog
           open
           onOpenChange={(o) => !o && setDenyAccessTarget(null)}
-          title={`Deny ${denyAccessTarget.requested_by}'s request?`}
+          title={`Deny ${requesterName(denyAccessTarget)}'s request?`}
           description={`They asked to edit "${denyAccessTarget.title}"${denyAccessTarget.reason ? `: "${denyAccessTarget.reason}"` : ""}. They keep the access they have now and are told your answer.`}
           label="Note to them (optional)"
           optionalReason
@@ -1293,7 +1293,7 @@ export default function MyWorkPage() {
                 ? `Archive "${deletionTarget.title}"?`
                 : `Delete "${deletionTarget.title}"?`
           }
-          description={`${deletionTarget.requested_by} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
+          description={`${requesterName(deletionTarget)} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
               ? isArchiveAsk(deletionTarget)
                 ? "The nest stays where it is; your note is the record, and the requester is notified."
                 : "The document stays; your note is the record, and the requester is notified."

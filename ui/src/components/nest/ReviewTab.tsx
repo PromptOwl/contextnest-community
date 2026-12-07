@@ -12,6 +12,7 @@ import { Loader2, Send, Trash2 } from "lucide-react";
 import * as api from "../../lib/api";
 import { keys, reads } from "../../lib/queries";
 import { BULK_REVIEW_LIMIT } from "../../lib/constants";
+import { displayNameFor } from "../../lib/person-name";
 import { FEED_PAGE, useFeedComments } from "./feed-query";
 import { ReviewQueue, ReviewPane, ReasonDialog, type ReviewRequest } from "../governance";
 import { displayedChangeOrder, nextReviewNodeId, skipReviewNodeId } from "../../lib/review-pane";
@@ -323,7 +324,7 @@ export function ReviewTab({
                     )}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {r.requestedBy} — &ldquo;{r.reason}&rdquo;
+                    {displayNameFor(r.requestedBy, roster?.people)} — &ldquo;{r.reason}&rdquo;
                   </span>
                 </button>
                 <Button
