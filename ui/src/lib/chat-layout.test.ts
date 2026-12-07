@@ -3,7 +3,7 @@
  * launcher's placement and gate, one side panel at a time, the jump pill.
  */
 import { describe, expect, it } from "vitest";
-import { RAIL_COLUMN_MIN, THREAD_BESIDE_MIN, jumpPill, launcherShown, paneLayout } from "./chat-layout";
+import { RAIL_COLUMN_MIN, THREAD_BESIDE_MIN, chatHomeLayout, jumpPill, launcherShown, paneLayout } from "./chat-layout";
 import { nextSidePanel } from "./side-panel";
 
 describe("AC-C3-05 / AC-C3-10 pane layout", () => {
@@ -48,5 +48,28 @@ describe("AC-C3-03 jump to latest", () => {
     expect(jumpPill(400, 0)).toEqual({ shown: true, label: "Jump to latest" });
     expect(jumpPill(400, 1)).toEqual({ shown: true, label: "1 new message" });
     expect(jumpPill(400, 4)).toEqual({ shown: true, label: "4 new messages" });
+  });
+});
+
+// PO-1628 red-team fix (2026-12-07): Home at 390 px drew the places list over
+// the conversation's title and the rail under everything (y=734); at 1024 the
+// conversation was 185 px wide between the list and the rail.
+describe("Home and Chat: where the places list and the Home rail go", () => {
+  it("Home on a phone: the list and the rail are both behind a button, the conversation has the screen", () => {
+    expect(chatHomeLayout(390, true)).toEqual({ places: "sheet", rail: "sheet" });
+    expect(chatHomeLayout(800, true)).toEqual({ places: "sheet", rail: "sheet" });
+  });
+  it("Home at 1024: the rail is beside the conversation, the list still behind its button", () => {
+    expect(chatHomeLayout(1024, true)).toEqual({ places: "sheet", rail: "beside" });
+    expect(chatHomeLayout(1279, true)).toEqual({ places: "sheet", rail: "beside" });
+  });
+  it("Home from 1280: list, conversation and rail side by side (mock frame 1)", () => {
+    expect(chatHomeLayout(1280, true)).toEqual({ places: "inline", rail: "beside" });
+    expect(chatHomeLayout(1440, true)).toEqual({ places: "inline", rail: "beside" });
+  });
+  it("Chat has no rail, and its list follows the channel list's own rule", () => {
+    for (const w of [390, 767, 768, 1024, 1440]) {
+      expect(chatHomeLayout(w, false)).toEqual({ places: paneLayout(w).sidebar, rail: "none" });
+    }
   });
 });
