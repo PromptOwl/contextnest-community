@@ -43,7 +43,7 @@ import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
-import { toolTitle } from "../mcp/annotations.js";
+import { changesAccess, isReadCall, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import type { HootieTool, ToolOutput } from "./tools.js";
@@ -51,7 +51,7 @@ import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
-import { ACCESS_NOT_ASKED, askedForAccess, changesAccess, effectOf, type Proposals } from "./confirm.js";
+import { ACCESS_NOT_ASKED, askedForAccess, effectOf, type Proposals } from "./confirm.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 
@@ -116,7 +116,7 @@ export function mcpRegistry(): RegistryEntry[] {
 }
 
 /** The node-id arguments the allowlist checks. */
-const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
+const NODE_ARGS = ["id", "node_id", "node", "ids", "parent", "target"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** What the provider acts with: the turn's principal, never more. */
@@ -213,6 +213,13 @@ export function admitCall(
   }
   const args: Record<string, unknown> = { ...((input as Record<string, unknown>) ?? {}) };
   delete args.client;
+  // Only what the tool's schema declares (H1): the handlers ignore a key
+  // they don't know, so an undeclared one could only be there to steer
+  // something else — this provider, a card, a later check.
+  const declared = { ...((entry.input_schema.properties ?? {}) as object), ...((entry.write_schema?.properties ?? {}) as object) };
+  if (Object.keys(args).some((key) => key !== "nest" && !Object.hasOwn(declared, key))) {
+    return { refused: `Not run: ${entry.name} takes only these arguments: ${Object.keys(declared).join(", ") || "none"}.` };
+  }
   let nest: ReadableNest | null = null;
   if (entry.nest === "none") {
     delete args.nest;
@@ -226,6 +233,8 @@ export function admitCall(
     delete args.nest;
   }
   for (const key of NODE_ARGS) {
+    // A folder is a path, not a document the server hands over.
+    if (key === "target" && args.target_type === "folder") continue;
     const v = args[key];
     const values = Array.isArray(v) ? v : [v];
     for (const one of values) {
@@ -247,13 +256,7 @@ export async function callAs(
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
   if (isMyWorkTool(name) && !nest) {
     // Across every nest, as GET /me/work answers it.
-    return runMyWorkTool(name, args, {
-      userId: ctx.principal.userId,
-      userEmail: ctx.principal.email,
-      nestId: "",
-      crossNest: true,
-      client,
-    } as unknown as Parameters<typeof runMyWorkTool>[2]);
+    return runMyWorkTool(name, args, { userId: ctx.principal.userId, nestId: "", crossNest: true, client });
   }
   return handleServerToolCall(
       name,
@@ -375,21 +378,23 @@ export async function proposeEntry(
 /** Run a read now; send a write (or a dual tool's writing action) to the
  *  person for confirmation. */
 async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>, nest: ReadableNest | null, ctx: RegistryContext): Promise<ToolOutput> {
-  // A managing tool's `list` action only lists; the read-only gate can't
-  // tell its actions apart, so it runs as the person's own call. Any other
-  // action of a writing tool is a proposal.
-  if (entry.effect === "write" && lists(args)) return runEntry(entry, args, nest, ctx, "write");
-  if (entry.effect === "write") return proposeEntry(entry, args, nest, ctx);
+  // A write-scoped op runs now only when the classification table calls
+  // this call a read: a read-only op the read-only gate keeps from keys, or
+  // a managing tool's declared read action (`list`). Its handler wants the
+  // person's full credential, so it runs as their own call. An argument
+  // alone never decides it (H1); every other call of a writing tool is a
+  // proposal.
+  if (entry.effect === "write") return runsNow(entry, args) ? runEntry(entry, args, nest, ctx, "write") : proposeEntry(entry, args, nest, ctx);
   const out = await runEntry(entry, args, nest, ctx);
   if (entry.write_schema && refusedAsRead(out)) return proposeEntry(entry, args, nest, ctx);
   return out;
 }
 
-const lists = (args: Record<string, unknown>) => args.action === "list";
+const runsNow = (entry: RegistryEntry, args: Record<string, unknown>) => entry.effect === "read" || isReadCall(entry.name, args);
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {
-  return `${entry.effect === "write" && !lists(args) ? "Proposed: " : ""}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
+  return `${runsNow(entry, args) ? "" : "Proposed: "}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
 }
 
 /** One registry entry as a tool the model calls directly. */
