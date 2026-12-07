@@ -164,3 +164,8 @@ export const ANSWER_GRACE_MS = 30_000;
 export const turnDeadline = {
   ms: (budget: Budget): number => budget.wallClockMs + ANSWER_GRACE_MS,
 };
+
+/** The longest any turn can run, whatever its effort. A message still marked
+ *  as being written after this was cut off (the process died): it is not
+ *  being written any more (PO-1703). */
+export const LONGEST_TURN_MS = Math.max(...Object.values(EFFORT_PRESETS).map((b) => b.wallClockMs)) + ANSWER_GRACE_MS;

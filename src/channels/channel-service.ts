@@ -84,6 +84,8 @@ import { proposalStatuses } from "../agents/proposals.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
 import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
+import { dbTimeMs } from "../shared/db-time.js";
+import { LONGEST_TURN_MS } from "../hootie/turn.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
 
@@ -603,7 +605,7 @@ export interface ChannelMessage {
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
  *  them. Only the server writes these keys (message-meta callerSafeClient). */
-export function conversationMarks(client: Record<string, unknown> | undefined): Partial<ChannelMessage> {
+export function conversationMarks(client: Record<string, unknown> | undefined, createdAt?: string): Partial<ChannelMessage> {
   if (!client) return {};
   const out: Partial<ChannelMessage> = {};
   if (client.model_answer === true) {
@@ -612,7 +614,10 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     out.citations = Array.isArray(client.citations)
       ? client.citations.filter((c): c is { id: string; title: string } => !!c && typeof c === "object" && typeof (c as any).id === "string")
       : [];
-    if (client.streaming === true) out.streaming = true;
+    // Derived, not only stored (PO-1703): the mark is cleared when the turn
+    // settles, so one left on a message older than any turn can run is from
+    // a process that died mid-answer.
+    if (client.streaming === true && Date.now() - dbTimeMs(createdAt) <= LONGEST_TURN_MS) out.streaming = true;
   }
   for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update"] as const) {
     const v = client[key];
@@ -756,7 +761,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const client = clients[i] as ClientMetadata | undefined;
       const { actor, name } = await namedActor(row.author, client, names);
       // A tombstone keeps no model text, citations or card.
-      const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
+      const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined), row.created_at);
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
       // The nest agent's suggestion card (PO-1551): who decided, by name, and

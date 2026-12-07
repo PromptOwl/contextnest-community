@@ -272,3 +272,23 @@ describe("PO-1702: the model is never handed Hootie's own working line", () => {
     expect(hootieOf(await readThread(alice, threadId))).toHaveLength(1);
   });
 });
+
+describe("PO-1703: a reply cut off by a crash does not stay \"writing\" forever", () => {
+  it("a stored streaming mark older than the longest turn is not served; a fresh one is", async () => {
+    const r = await post(alice, "@hootie pricing?");
+    await ask.settleNestAsks();
+    const threadId = r.data.thread.id;
+    const h = hootieOf(await readThread(alice, threadId))[0];
+    // The process died mid-turn: the mark was never cleared.
+    const db = (await import("../src/db/client.js")).getDb();
+    const row = (await db.get("SELECT client_json FROM annotation_comments WHERE id = ?", [h.id])) as { client_json: string };
+    const crashed = JSON.stringify({ ...JSON.parse(row.client_json), streaming: true });
+    await db.run("UPDATE annotation_comments SET client_json = ? WHERE id = ?", [crashed, h.id]);
+    expect(hootieOf(await readThread(alice, threadId))[0].streaming).toBe(true);
+    const old = new Date(Date.now() - 10 * 60_000).toISOString().replace("T", " ").replace("Z", "");
+    await db.run("UPDATE annotation_comments SET created_at = ? WHERE id = ?", [old, h.id]);
+    const after = hootieOf(await readThread(alice, threadId))[0];
+    expect(after.streaming).toBeUndefined();
+    expect(after.model_answer).toBe(true);
+  });
+});
