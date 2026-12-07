@@ -133,6 +133,8 @@ export async function createPublish(params: {
   expiresAt?: string | null;
   createdBy: string;
 }): Promise<PublishRow> {
+  // A channel's own nest (PO-1555): no public page out of it.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(params.nestId);
   const { nestId, mode, createdBy } = params;
   const nodeId = (params.nodeId || "").trim();
   if (!MODES.includes(mode)) {
@@ -242,6 +244,7 @@ export async function publishDocumentLink(input: {
   request: PublishRequest;
 }): Promise<{ row: PublishRow; link: string }> {
   const { nestId } = input;
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // A JSON body of literal `null` must be a 400, not a TypeError 500.
   const body: PublishRequest = input.request ?? {};
   // Same rule as PATCH and MCP: a string "false" must not leave the strip on.

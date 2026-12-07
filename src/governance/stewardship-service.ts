@@ -299,6 +299,9 @@ export async function createStewardRecord(params: {
   if (params.users.length === 0) {
     throw new Error("At least one user is required");
   }
+  // A channel's own nest (PO-1555): its readers are the channel's members, so
+  // no steward row either (review R4).
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(params.nestId);
 
   // Pick the right target column for the scope.
   let nodePattern: string | undefined;

@@ -43,6 +43,9 @@ class CollaboratorsPage {
     // ── Visibility ─────────────────────────────────────────────────────────
     this.visibilitySelect = page.getByRole('combobox', { name: 'Nest visibility' });
     this.visibilityDialog = page.getByRole('alertdialog');
+    // The menu beside the nest's name in the page header (PO-1559).
+    this.headerVisibility = page.getByTestId('nest-visibility-header');
+    this.headerVisibilityOption = (tier) => page.getByTestId(`nest-visibility-option-${tier}`);
 
     // ── API-only access ────────────────────────────────────────────────────
     this.headlessPanel = page.getByTestId('headless-access-panel');

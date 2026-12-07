@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-034
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-037
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -674,5 +674,81 @@ test.describe('Collaborators', () => {
       await expect(outsider.page.page.getByText(DOC_TITLE).first()).toBeVisible(WRITE);
       await expect(outsider.page.page.getByText(DRAFT_TITLE)).toHaveCount(0);
     }
+  });
+
+  // ── The visibility menu beside the nest's name (PO-1559) ───────────────────
+
+  test('CN-COLLAB-035: Verify that changing visibility from the menu beside the name changes its label, and Public asks for the same confirmation (PO-1559 EX-2)', async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-change');
+    const health = await (await primary_user.page.request.get('/health')).json();
+
+    await owner.page.gotoNest(owner.nest.id);
+    await expect(owner.page.headerVisibility).toHaveText(/Private/, WRITE);
+
+    // A shared deployment offers team sharing in place of Organization.
+    if (!health.shared_deployment) {
+      await owner.page.headerVisibility.click();
+      await owner.page.headerVisibilityOption('org').click();
+      await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+      await expect(owner.page.headerVisibility).toHaveText(/Organization/);
+    }
+
+    await owner.page.headerVisibility.click();
+    await owner.page.headerVisibilityOption('public').click();
+    await expect(owner.page.visibilityDialog).toContainText('Make this nest public?');
+    await owner.page.visibilityDialog.getByRole('button', { name: 'Make public' }).click();
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('public');
+    await expect(owner.page.headerVisibility).toHaveText(/Public/);
+  });
+
+  test('CN-COLLAB-036: Verify that when only server admins may widen visibility, a non-admin owner sees those choices off with the reason (PO-1559 EX-4)', async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-capped');
+    const page = primary_user.page;
+    // The server policy and the caller's admin flag cannot be arranged from a
+    // shared test account, so both answers are rewritten at the network.
+    const health = async (route) => {
+      const body = await (await route.fetch()).json().catch(() => ({}));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...body, nest_public_visibility: 'admins', nest_org_visibility: 'admins' }) });
+    };
+    const adminStatus = async (route) => {
+      const body = await (await route.fetch()).json().catch(() => ({}));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...body, me: { ...(body?.me ?? {}), is_admin: false } }) });
+    };
+    const onHealth = (url) => url.pathname === '/health';
+    const onAdminStatus = (url) => url.pathname === '/auth/admin-status';
+    await page.route(onHealth, health);
+    await page.route(onAdminStatus, adminStatus);
+    cleanups.push(() => page.unroute(onAdminStatus, adminStatus));
+    cleanups.push(() => page.unroute(onHealth, health));
+
+    await owner.page.gotoNest(owner.nest.id);
+    await owner.page.headerVisibility.click();
+    const pub = owner.page.headerVisibilityOption('public');
+    await expect(pub).toHaveAttribute('aria-disabled', 'true');
+    await expect(pub).toContainText('Only a server admin can make nests public on this server.');
+    // A shared deployment offers team sharing in place of Organization.
+    const { shared_deployment } = await (await page.request.get('/health')).json();
+    if (!shared_deployment) {
+      const org = owner.page.headerVisibilityOption('org');
+      await expect(org).toHaveAttribute('aria-disabled', 'true');
+      await expect(org).toContainText('Only a server admin can make nests organization-wide on this server.');
+    }
+    await page.keyboard.press('Escape');
+    expect(await owner.api.visibility(owner.nest.id)).toBe('private');
+  });
+
+  test('CN-COLLAB-037: Verify that a 60-character name at 390 px keeps the menu beside it with no sideways scroll (PO-1559 EX-6)', async ({ primary_user, commonFunction }) => {
+    // AUTO_<8>-<6>- is 21 characters, so a 39-character suffix makes 60, no spaces.
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-narrow'.padEnd(39, 'x'));
+    expect(owner.nest.name).toHaveLength(60);
+    const page = primary_user.page;
+    const before = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    cleanups.push(() => page.setViewportSize(before));
+
+    await owner.page.gotoNest(owner.nest.id);
+    await expect(page.getByRole('textbox', { name: 'Nest name' })).toHaveValue(owner.nest.name, WRITE);
+    await expect(owner.page.headerVisibility).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   });
 });
