@@ -110,7 +110,8 @@ async function build(
         (d) => d.frontmatter.status !== "rejected" && isChannelDoc(d) && !hasTag(d, ARCHIVED_TAG),
       );
       channelIds = (await filterAccessible(nestId, userId, email, docs)).map((d) => d.id);
-    } catch {
+    } catch (err) {
+      console.warn(`[chat] unread: channel list failed for nest ${nestId}`, err);
       channelIds = [];
     }
     const convIds = [...(await memberContainers(nestId, userId))].filter(isConversationId);

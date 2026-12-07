@@ -21,9 +21,20 @@ vi.mock("../src/governance/mention-notify.js", async (importOriginal) => {
   };
 });
 
-import { setupTestEnv, createTestApp, registerUser, jsonRequest, settleSeals } from "./helpers.js";
+const indexReads = vi.hoisted(() => ({ channels: 0 }));
+vi.mock("../src/nodes/node-index.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/nodes/node-index.js")>();
+  return {
+    ...real,
+    readIndexedNodes: async (...args: Parameters<typeof real.readIndexedNodes>) => {
+      if (args[1]?.folder === "channels") indexReads.channels++;
+      return real.readIndexedNodes(...args);
+    },
+  };
+});
+
+import { setupTestEnv, createTestApp, registerUser, jsonRequest, settleSeals, resetAuthRateLimit } from "./helpers.js";
 import { getDb } from "../src/db/client.js";
-import { engineCache } from "../src/nodes/engine.js";
 import { listNotifications } from "../src/governance/notify-service.js";
 
 let env: ReturnType<typeof setupTestEnv>;
@@ -31,6 +42,7 @@ let app: any;
 let owner: { apiKey: string; email: string; userId: string };
 let member: { apiKey: string; email: string };
 let grantee: { apiKey: string; email: string; userId: string };
+let reader: { apiKey: string; email: string; userId: string };
 let nestId: string;
 const docs: string[] = [];
 const enc = encodeURIComponent;
@@ -49,6 +61,8 @@ beforeAll(async () => {
   owner = await registerUser(app, "hot-owner@example.com", "Owner");
   member = await registerUser(app, "hot-member@example.com", "Member");
   grantee = await registerUser(app, "hot-grantee@example.com", "Grantee");
+  await resetAuthRateLimit();
+  reader = await registerUser(app, "hot-reader@example.com", "Reader");
   nestId = (await jsonRequest(app, "POST", "/nests", { name: "Hot path" }, owner.apiKey)).data.nest.id;
   await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: member.email, permission: "write" }, owner.apiKey);
   for (let i = 0; i < 12; i++) {
@@ -100,12 +114,53 @@ describe("chat unread lists channels without crawling the nest", () => {
     const { _resetUnreadCache, chatUnreadSummary } = await import("../src/chat/unread.js");
     await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/archive`, {}, owner.apiKey);
     _resetUnreadCache();
-    const { storage } = await engineCache.get(nestId);
-    const crawl = vi.spyOn(storage, "discoverDocuments");
+    indexReads.channels = 0;
     const data = await chatUnreadSummary({ userId: owner.userId, email: owner.email });
     const mine = data.nests.find((n: any) => n.nest_id === nestId);
     expect(mine.channels.map((c: any) => c.id)).toEqual(["nodes/channels/general"]);
-    expect(crawl).not.toHaveBeenCalled();
-    crawl.mockRestore();
+    // Read from node_index's channels/ folder (on development: a crawl).
+    expect(indexReads.channels).toBeGreaterThan(0);
   });
 });
+
+describe("the rows kept are exactly the per-document rule's", () => {
+  // A public nest under review: a public reader reaches it by visibility and
+  // may open approved documents only. Same rows as canOpenNode per row.
+  let pubNest: string;
+  const approved: string[] = [];
+  const drafts: string[] = [];
+
+  beforeAll(async () => {
+    const made = await jsonRequest(app, "POST", "/nests", { name: "Public handbook" }, owner.apiKey);
+    expect(made.status, JSON.stringify(made.data)).toBeLessThan(300);
+    pubNest = made.data.nest.id;
+    for (let i = 0; i < 4; i++) {
+      approved.push((await jsonRequest(app, "POST", `/nests/${pubNest}/nodes`, { title: `Page ${i}`, content: `# Page ${i}\n` }, owner.apiKey)).data.node.id);
+    }
+    expect((await jsonRequest(app, "PATCH", `/nests/${pubNest}/settings`, { stewardship_enabled: true }, owner.apiKey)).status).toBeLessThan(300);
+    for (let i = 0; i < 3; i++) {
+      const res = await jsonRequest(app, "POST", `/nests/${pubNest}/nodes`, { title: `Draft ${i}`, content: `# Draft ${i}\n`, status: "draft" }, owner.apiKey);
+      expect(res.status, JSON.stringify(res.data)).toBeLessThan(300);
+      drafts.push(res.data.node.id);
+    }
+    expect((await jsonRequest(app, "PATCH", `/nests/${pubNest}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    for (const d of [...approved, ...drafts]) {
+      await getDb().run(
+        "INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at) VALUES (?, ?, ?, 'comment', ?, 'commented', ?)",
+        [randomUUID(), pubNest, reader.email, d, new Date().toISOString()],
+      );
+    }
+    await settleSeals();
+  }, 120_000);
+
+  it("a public reader keeps the rows about approved documents and loses the drafts, as canOpenNode decides", async () => {
+    const { canOpenNode } = await import("../src/governance/mention-notify.js");
+    const userId = reader.userId;
+    const expected: string[] = [];
+    for (const d of [...approved, ...drafts]) if (await canOpenNode(pubNest, d, userId, reader.email)) expected.push(d);
+    const got = (await listNotifications(reader.email, { unreadOnly: true, limit: 50 })).filter((r) => r.nest_id === pubNest).map((r) => r.node_id);
+    expect(new Set(got)).toEqual(new Set(expected));
+    expect(new Set(got)).toEqual(new Set(approved));
+  });
+});
+

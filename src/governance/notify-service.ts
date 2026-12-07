@@ -338,10 +338,13 @@ const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
  * — and its document, when it names one — is still open to this person, so
  * an inbox never repeats what a nest they can't read said.
  */
-// One access check per nest for the page's documents (filterAccessible, the
-// list form of canReadNode), not one canOpenNode per document: that loop was
-// about 1,000 queries per My Work read on a busy inbox (PO-1687). A page can
-// still come back short when most of the scan is dropped.
+// One batch access check per nest for the page's documents (filterAccessible,
+// the list form of canReadNode), not one canOpenNode per document: that loop
+// was about 1,000 queries per My Work read on a busy inbox (PO-1687). The batch
+// check can be stricter than canOpenNode (a visibility-only reader's own draft
+// or write-shared document), so whatever it leaves out is re-checked one by
+// one with canOpenNode: the rows kept are exactly the per-document rule's.
+// A page can still come back short when most of the scan is dropped.
 async function readableNotifications(userEmail: string, rows: Notification[]): Promise<Notification[]> {
   if (rows.length === 0) return rows;
   const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [userEmail])) as { id: string } | undefined;
@@ -349,26 +352,36 @@ async function readableNotifications(userEmail: string, rows: Notification[]): P
   const { resolveNestAccess } = await import("../shared/access.js");
   const { canOpenNode } = await import("./mention-notify.js");
   const { filterAccessible } = await import("./access-guard.js");
-  const readable = new Set<string>();
+  const aboutNode = (r: Notification) => !!r.node_id && NODE_KINDS.has(r.kind);
+  const nodesByNest = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const ids = nodesByNest.get(r.nest_id) ?? new Set<string>();
+    if (aboutNode(r)) ids.add(r.node_id!);
+    nodesByNest.set(r.nest_id, ids);
+  }
   const key = (nestId: string, nodeId: string) => `${nestId}\u0000${nodeId}`;
-  for (const nestId of new Set(rows.map((r) => r.nest_id))) {
+  const readable = new Set<string>();
+  for (const [nestId, ids] of nodesByNest) {
     const a = await resolveNestAccess(nestId, user.id).catch(() => null);
     // A nest that no longer exists keeps its rows ("… was deleted"): there
     // is nothing left in it to reveal.
     if (!a || (a.exists && a.permission === "none" && !a.hasGrant)) continue;
     readable.add(key(nestId, ""));
-    const nodeIds = [...new Set(rows.filter((r) => r.nest_id === nestId && r.node_id && NODE_KINDS.has(r.kind)).map((r) => r.node_id!))];
-    if (nodeIds.length === 0) continue;
-    // A grant holder with no nest permission reaches only their shares:
-    // canOpenNode's grant path, per document (a short list by nature).
-    const open = a.permission === "none"
-      ? (await Promise.all(nodeIds.map(async (id) => ((await canOpenNode(nestId, id, user.id, userEmail).catch(() => false)) ? id : null)))).filter((id): id is string => id !== null)
-      : (await filterAccessible(nestId, user.id, userEmail, nodeIds.map((id) => ({ id }))).catch(() => [])).map((n) => n.id);
-    for (const id of open) readable.add(key(nestId, id));
+    if (ids.size === 0) continue;
+    const nodeIds = [...ids];
+    const batch = a.permission === "none"
+      ? []
+      : await filterAccessible(nestId, user.id, userEmail, nodeIds.map((id) => ({ id }))).catch((err) => {
+          console.warn(`[inbox] batch access check failed for nest ${nestId}; checking one by one`, err);
+          return [] as Array<{ id: string }>;
+        });
+    for (const n of batch) readable.add(key(nestId, n.id));
+    for (const id of nodeIds) {
+      if (readable.has(key(nestId, id))) continue;
+      if (await canOpenNode(nestId, id, user.id, userEmail).catch(() => false)) readable.add(key(nestId, id));
+    }
   }
-  return rows.filter((r) =>
-    readable.has(key(r.nest_id, "")) && (!(r.node_id && NODE_KINDS.has(r.kind)) || readable.has(key(r.nest_id, r.node_id))),
-  );
+  return rows.filter((r) => readable.has(key(r.nest_id, "")) && (!aboutNode(r) || readable.has(key(r.nest_id, r.node_id!))));
 }
 
 export async function markNotificationsRead(
