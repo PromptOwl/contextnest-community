@@ -723,8 +723,10 @@ test.describe('Collaborators', () => {
     const pub = owner.page.headerVisibilityOption('public');
     await expect(pub).toHaveAttribute('aria-disabled', 'true');
     await expect(pub).toContainText('Only a server admin can make nests public on this server.');
-    const org = owner.page.headerVisibilityOption('org');
-    if (await org.count()) {
+    // A shared deployment offers team sharing in place of Organization.
+    const { shared_deployment } = await (await page.request.get('/health')).json();
+    if (!shared_deployment) {
+      const org = owner.page.headerVisibilityOption('org');
       await expect(org).toHaveAttribute('aria-disabled', 'true');
       await expect(org).toContainText('Only a server admin can make nests organization-wide on this server.');
     }

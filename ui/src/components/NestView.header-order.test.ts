@@ -19,6 +19,8 @@ describe("po-1559 nest header order", () => {
 
   it("EX-1: the visibility control is in the badges beside the name, not in the action row", () => {
     expect(badges).toContain("<NestHeaderVisibility");
+    // EX-5: the control waits for the first nest read, not a refetch.
+    expect(badges).toContain("ready={!initialLoad}");
     expect(actionRow).not.toContain("<NestVisibilityControl");
     expect(actionRow).not.toContain("<NestHeaderVisibility");
   });

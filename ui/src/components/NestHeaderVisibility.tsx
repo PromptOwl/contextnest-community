@@ -46,6 +46,7 @@ export function NestHeaderVisibility({
 }) {
   if (!ready) return null;
   if (canManage) return <>{menu}</>;
+  // An unknown tier reads as Private on purpose: the most restrictive wording.
   const l = LABEL[visibility] ?? LABEL.private;
   const Icon = l.icon;
   return (
