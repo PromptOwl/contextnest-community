@@ -91,15 +91,15 @@ describe("unescapeMathSpans", () => {
   });
 });
 
-// PO-1651: the remark-math / pandoc rule for single-dollar inline math. The
-// opening `$` is not followed by a space or digit; the closing `$` is not
-// preceded by a space and not followed by a digit.
+// PO-1651: the rule for single-dollar inline math. Currency is told by
+// whitespace just inside either dollar, or a digit right after the closing
+// one. A digit after the OPENING dollar is not a signal: `$2x + 3$` is math.
 describe("currency rule (PO-1651)", () => {
   it("EX-1 drops the span in '$100 per person (was $80)'", () => {
     expect(mathNodes("Client dinners up to $100 per person (was $80).")).toEqual([]);
   });
 
-  it("EX-3 drops a span whose opening $ is followed by a digit", () => {
+  it("EX-3 drops '$100perperson$80' (closing $ followed by a digit)", () => {
     expect(mathNodes("Up to $100perperson$80 now.")).toEqual([]);
   });
 
@@ -128,5 +128,35 @@ describe("editor round-trip shape (PO-1651)", () => {
     // TipTap has no math node: a `$$` block comes back as one paragraph,
     // padded inside the fences. It must still typeset in the Preview.
     expect(mathNodes("$$ \\int_0^1 x^2 dx $$")).toEqual(["\\int_0^1 x^2 dx"]);
+  });
+});
+
+// Red team 2026-12-07: the leading-digit rule turned real math into text.
+describe("inline math that starts with a digit (PO-1651 fix)", () => {
+  // Plain loops, not it.each: vitest reads `$name` in an each-title as a field.
+  for (const value of ["2x + 3", "0 < x < 1", "1/2", "10^{-3}"]) {
+    it(`typesets ${value} between single dollars`, () => {
+      expect(mathNodes(`So $${value}$ holds.`)).toEqual([value]);
+    });
+  }
+
+  it("unescapes editor escapes inside digit-led math", () => {
+    expect(unescapeMathSpans("$2x\\_1 + 3$")).toBe("$2x_1 + 3$");
+  });
+
+  const prices = [
+    "Costs $5 and $10 today.",
+    "Client dinners up to $100 per person (was $80).",
+    "Up to $100perperson$80 now.",
+    "From $1,200 to $3,000 a month.",
+    "Tickets are $5-$10 at the door.",
+    "Lunch $12, dinner $30, taxi $8.50.",
+    "A single $20 bill.",
+  ];
+  prices.forEach((md, i) => {
+    it(`still reads price sentence ${i + 1} as text`, () => {
+      expect(mathNodes(md)).toEqual([]);
+      expect(unescapeMathSpans(md)).toBe(md);
+    });
   });
 });

@@ -23,7 +23,7 @@ describe("DocumentViewer math vs currency", () => {
     expect(textOf(html)).toContain("Costs $5 and $10 today.");
   });
 
-  it("EX-3 leaves '$100perperson$80' alone (opening $ followed by a digit)", () => {
+  it("EX-3 leaves '$100perperson$80' alone (closing $ followed by a digit)", () => {
     const html = render("Up to $100perperson$80 now.");
     expect(html).not.toContain("katex");
     expect(textOf(html)).toContain("Up to $100perperson$80 now.");
@@ -41,5 +41,16 @@ describe("DocumentViewer math vs currency", () => {
   it("EX-5 still typesets $$ display math", () => {
     const html = render("$$\n\\int_0^1 x^2 dx\n$$");
     expect(html).toContain("katex-display");
+  });
+
+  it("typesets inline math that starts with a digit", () => {
+    const html = render("Solve $2x + 3$, where $0 < x < 1$, half is $1/2$ and tiny is $10^{-3}$.");
+    expect(html.match(/class="katex"/g)?.length).toBe(4);
+  });
+
+  it("leaves '$1,200 to $3,000' alone", () => {
+    const html = render("From $1,200 to $3,000 a month.");
+    expect(html).not.toContain("katex");
+    expect(textOf(html)).toContain("From $1,200 to $3,000 a month.");
   });
 });
