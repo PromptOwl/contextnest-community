@@ -29,7 +29,7 @@ import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -2734,13 +2734,7 @@ export function createApp(): Hono<AuthEnv> {
   // with scope "user".
   app.get("/me/apps", async (c) => {
     if (!config.EXPERIMENTAL_DOC_PINS) {
-      return c.json(
-        {
-          error:
-            "Pins are an experimental feature that is not enabled on this server. A superadmin can turn them on in Settings (EXPERIMENTAL_DOC_PINS).",
-        },
-        404,
-      );
+      return c.json({ error: DOC_PINS_OFF }, 404);
     }
     const userId = c.get("userId");
     if (!(await licensedReadsAllowed())) {

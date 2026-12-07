@@ -13,16 +13,12 @@ export function appHref(nestId: string, nodeId: string): string {
 }
 
 /**
- * App pins become tiles (pinned for everyone first, in the steward's order,
- * then my own; one tile per view). Every other pin stays a chip in Pinned.
+ * The nest front's tiles are the apps pinned for everyone, in the steward's
+ * order. My own app pins live on Home, so they are neither tiles nor chips
+ * here. Every other pin stays a chip in Pinned.
  */
 export function splitAppPins(pins: DocPins): { apps: DocPin[]; rest: DocPins } {
-  const seen = new Set<string>();
-  const apps = [...pins.editorial, ...pins.personal].filter((p) => {
-    if (p.app !== true || seen.has(p.node_id)) return false;
-    seen.add(p.node_id);
-    return true;
-  });
+  const apps = pins.editorial.filter((p) => p.app === true);
   return {
     apps,
     rest: {

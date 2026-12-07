@@ -237,6 +237,33 @@ describe("PO-1613 pin an app to Home or to a nest", () => {
     expect(w.isError).toBe(true);
   });
 
+  it("a nest-scoped key lists only the Home apps of its own nest", async () => {
+    const other = (await jsonRequest(app, "POST", "/nests", { name: "Oakridge" }, priya.apiKey)).data.nest.id as string;
+    const mkIn = async (body: Record<string, unknown>) => {
+      const r = await jsonRequest(app, "POST", `/nests/${other}/nodes`, body, priya.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBe(201);
+      return r.data.node.id as string;
+    };
+    const art = await mkIn({ title: "Oak app", type: "artifact", content: ART_HTML });
+    const oakId = await mkIn({ title: "Oak board", type: "view", content: "Oak.", view: { blocks: [{ id: "h", html: { ref: art } }] } });
+    expect((await pin(priya, leadsId, "user")).status).toBe(201);
+    const oakPin = await jsonRequest(app, "POST", `/nests/${other}/pins`, { node_id: oakId, scope: "user" }, priya.apiKey);
+    expect(oakPin.status).toBe(201);
+    try {
+      const all = await call(priya.apiKey, "context_app_pins");
+      expect(all.data.home.map((a: any) => a.node_id).sort()).toEqual([leadsId, oakId].sort());
+
+      const scoped = await jsonRequest(app, "POST", "/auth/keys", { label: "fernhill-only", nest_id: nestId, capability: "read" }, priya.apiKey);
+      expect(scoped.status).toBeLessThan(300);
+      const mine = await call(scoped.data.api_key, "context_app_pins");
+      expect(mine.data.home.map((a: any) => a.node_id)).toEqual([leadsId]);
+      expect(mine.text).not.toContain("Oak board");
+    } finally {
+      await unpin(priya, leadsId, "user");
+      await jsonRequest(app, "DELETE", `/nests/${other}/pins?node_id=${encodeURIComponent(oakId)}&scope=user`, undefined, priya.apiKey);
+    }
+  });
+
   it("EX-11 (hidden): someone with no access gets nothing from the nest", async () => {
     expect((await homeApps(sal)).data.apps).toEqual([]);
     const r = await call(sal.apiKey, "context_app_pin", { nest: nestId, node: pipelineId, target: "home" });

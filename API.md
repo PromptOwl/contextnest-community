@@ -450,7 +450,7 @@ Pins live in `node_pins` (migration 071). A deleted document takes its pins with
 ```json
 { "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/pipeline-board", "title": "Pipeline board", "pinned_at": "…" }] }
 ```
-A view you can no longer read (a revoked grant, a removed share) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home apps; `nest`: that nest's app tiles you can see; offered to read-only keys) and `context_app_pin` `{ nest, node, target: "home" | "nest", pinned? }` (a view that is not an app is refused; `target: "nest"` needs the same curators as `scope: "nest"`).
+A view you can no longer read (a revoked grant, a removed share) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home apps; `nest`: the app tiles pinned to that nest's front for everyone, that you can see; offered to read-only keys) and `context_app_pin` `{ nest, node, target: "home" | "nest", pinned? }` (a view that is not an app is refused; `target: "nest"` needs the same curators as `scope: "nest"`).
 
 ### GET `/nests/:nestId/settings`
 ```json
