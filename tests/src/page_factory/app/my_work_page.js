@@ -135,7 +135,9 @@ class MyWorkPage {
         const url = new URL(res.url());
         // The page's own read — the rail badge asks for `?limit=1`, the chat
         // sidebar for `?sections=mentions`.
+        // Only after the navigation commits: a refetch from the page we leave dies with it.
         return (
+          new URL(this.page.url()).pathname === '/my-work' &&
           url.pathname === '/me/work' &&
           !url.searchParams.has('limit') &&
           !url.searchParams.has('sections')
