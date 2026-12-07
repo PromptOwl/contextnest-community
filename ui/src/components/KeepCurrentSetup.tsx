@@ -27,6 +27,7 @@ import {
   updateNode,
   updateSchedule,
   type AgentStats,
+  type ApiError,
   type MetacognitionTrace,
   type Schedule,
 } from "../lib/api";
@@ -35,6 +36,7 @@ import {
   CADENCE_MINUTES,
   cadenceOf,
   changeInstructions,
+  instructionsStateOf,
   setUpKeepCurrent,
   statusLines,
   type Cadence,
@@ -56,9 +58,15 @@ const EFFORTS: Effort[] = ["light", "standard", "thorough"];
 export function keepCurrentOps(nestId: string): KeepCurrentOps {
   return {
     createAgentDoc: async (title, content) => {
-      const r = (await createNode(nestId, { title, content, type: "agent", folder: "agents" })) as any;
-      const node = r?.node ?? r;
-      return { id: node.id, status: node.status };
+      try {
+        const r = (await createNode(nestId, { title, content, type: "agent", folder: "agents" })) as any;
+        const node = r?.node ?? r;
+        return { id: node.id, status: node.status };
+      } catch (e) {
+        // The node id comes from the name: a 409 means the name is taken.
+        if ((e as ApiError)?.status === 409) throw new Error(`An agent or document named "${title}" already exists in agents/. Pick another name.`);
+        throw e;
+      }
     },
     updateAgentDoc: async (id, content) => {
       const r = (await updateNode(nestId, id, { content, changeNote: "New instructions" })) as any;
@@ -112,8 +120,8 @@ function CadencePicker({ value, onChange, name }: { value: Cadence | "custom"; o
 export function KeepCurrentStatus({ lines, stats }: { lines: string[]; stats: Pick<AgentStats, "window_days" | "est_cost_usd" | "tokens"> & { runs: { total: number } } | null }) {
   return (
     <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm space-y-1" data-testid="keep-current-status">
-      {lines.map((l) => (
-        <p key={l}>{l}</p>
+      {lines.map((l, i) => (
+        <p key={i}>{l}</p>
       ))}
       {stats && (
         <p className="text-muted-foreground" data-testid="keep-current-cost">
@@ -252,7 +260,14 @@ export function KeepCurrentSetup({
     async (nodeId: string) => {
       const [node, approved, approvers, schedules, runs, st] = await Promise.all([
         getNode(nestId, nodeId).then((r) => r.node),
-        getNode(nestId, nodeId, true).then(() => true).catch(() => false),
+        // Only a 404 means "no approved version"; any other failure is shown.
+        getNode(nestId, nodeId, true).then(
+          () => true,
+          (e: ApiError) => {
+            if (e?.status === 404) return false;
+            throw e;
+          },
+        ),
         getNodeApprovers(nestId, nodeId).then((r) => r.approvers.map((a) => a.name || a.email)).catch(() => [] as string[]),
         listSchedules(nestId).catch(() => [] as Schedule[]),
         listRuns(nestId, nodeId, 1).catch(() => []),
@@ -261,8 +276,7 @@ export function KeepCurrentSetup({
       setName(node?.title ?? nodeId);
       setText(String(node?.content ?? ""));
       setSavedText(String(node?.content ?? ""));
-      const live = node?.status === "approved" || node?.status === "published";
-      setInstructions(live ? "approved" : "in_review");
+      setInstructions(instructionsStateOf(node?.status));
       setHasApproved(approved);
       setReviewers(approvers);
       setSchedule(schedules.find((s) => s.agent_node === nodeId) ?? null);
@@ -317,6 +331,8 @@ export function KeepCurrentSetup({
                 const r = await setUpKeepCurrent(keepCurrentOps(nestId), input);
                 setId(r.nodeId);
                 onSaved(r.nodeId);
+                // The document exists either way; a half-done set-up says so on the agent's view.
+                if (r.problem) throw new Error(r.problem);
               })
             }
             disabled={!!busy || !input.name.trim() || !input.instructions.trim() || (!input.readAll && input.read.length === 0)}
@@ -330,6 +346,7 @@ export function KeepCurrentSetup({
     );
   }
 
+  const unchanged = text.trim() === savedText.trim();
   const cadence = schedule ? cadenceOf(schedule.every_minutes) : "off";
   const setCadence = (next: Cadence) =>
     act("cadence", async () => {
@@ -367,17 +384,19 @@ export function KeepCurrentSetup({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!!busy || text.trim() === savedText.trim() || !text.trim()}
+                disabled={!!busy || !text.trim() || (unchanged && instructions !== "draft")}
                 onClick={() =>
                   act("text", async () => {
-                    setInstructions(await changeInstructions(keepCurrentOps(nestId), id, text));
+                    // An unsent draft with no edit: just send it for review.
+                    if (unchanged) await keepCurrentOps(nestId).submitForReview(id);
+                    else setInstructions(await changeInstructions(keepCurrentOps(nestId), id, text));
                     await load(id);
                   })
                 }
                 data-testid="keep-current-save-instructions"
               >
                 {busy === "text" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                Save new instructions
+                {unchanged && instructions === "draft" ? "Send for review" : "Save new instructions"}
               </Button>
             </div>
           </Section>

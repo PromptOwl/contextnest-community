@@ -5,6 +5,7 @@ import {
   CADENCE_MINUTES,
   cadenceOf,
   changeInstructions,
+  instructionsStateOf,
   keepCurrentConfig,
   setUpKeepCurrent,
   statusLines,
@@ -56,7 +57,37 @@ describe("po-1558 setUpKeepCurrent", () => {
       "config nodes/agents/competitor-watch Competitor watch read=competitors propose=* enabled=true",
       `schedule nodes/agents/competitor-watch every ${CADENCE_MINUTES.weekly}`,
     ]);
-    expect(r).toEqual({ nodeId: "nodes/agents/competitor-watch", instructions: "in_review" });
+    expect(r).toEqual({ nodeId: "nodes/agents/competitor-watch", instructions: "in_review", problem: null });
+  });
+
+  it("a failure after the document exists returns its id and the problem, so a retry makes no second document", async () => {
+    const f = fakeOps("draft");
+    f.ops.saveConfig = async () => {
+      throw new Error("model key missing");
+    };
+    const r = await setUpKeepCurrent(f.ops, INPUT);
+    expect(r.nodeId).toBe("nodes/agents/competitor-watch");
+    expect(r.instructions).toBe("in_review");
+    expect(r.problem).toMatch(/created, but the set-up did not finish \(model key missing\).*More settings/);
+    expect(f.calls.filter((c) => c.startsWith("create"))).toHaveLength(1);
+  });
+
+  it("a failed submit leaves the document a draft, and says so", async () => {
+    const f = fakeOps("draft");
+    f.ops.submitForReview = async () => {
+      throw new Error("offline");
+    };
+    const r = await setUpKeepCurrent(f.ops, INPUT);
+    expect(r.instructions).toBe("draft");
+    expect(r.problem).toMatch(/offline/);
+  });
+
+  it("a failure before the document exists still throws", async () => {
+    const f = fakeOps();
+    f.ops.createAgentDoc = async () => {
+      throw new Error('An agent or document named "Competitor watch" already exists in agents/. Pick another name.');
+    };
+    await expect(setUpKeepCurrent(f.ops, INPUT)).rejects.toThrow(/already exists/);
   });
 
   it("EX-1: on a nest with no review, the document is approved at once and nothing is submitted", async () => {
@@ -147,5 +178,29 @@ describe("po-1558 statusLines", () => {
 
   it("not scheduled", () => {
     expect(statusLines({ ...base, schedule: null }).join("\n")).toMatch(/Not scheduled/);
+  });
+
+  it("a draft is not called waiting for approval: nothing was submitted", () => {
+    const l = statusLines({ ...base, instructions: "draft", hasApproved: false }).join("\n");
+    expect(l).not.toMatch(/Waiting for approval/);
+    expect(l).toMatch(/not sent for review yet/);
+    expect(l).toMatch(/runs are skipped until then/i);
+  });
+
+  it("rejected instructions say so; the approved text keeps running", () => {
+    const l = statusLines({ ...base, instructions: "rejected", hasApproved: true }).join("\n");
+    expect(l).toMatch(/A reviewer rejected the latest instructions/);
+    expect(l).toMatch(/approved instructions run until then/i);
+  });
+
+  it("maps each document status to what the screen says", () => {
+    expect(["approved", "published", "pending_review", "draft", "rejected", undefined].map(instructionsStateOf)).toEqual([
+      "approved",
+      "approved",
+      "in_review",
+      "draft",
+      "rejected",
+      "in_review",
+    ]);
   });
 });

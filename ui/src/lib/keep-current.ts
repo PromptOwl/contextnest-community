@@ -7,8 +7,7 @@
  * The logic lives here, apart from the component, so it can be tested.
  */
 import type { MetacognitionAgentConfig } from "./api";
-import { PRESETS, type Effort } from "./metacognition-form";
-import { EMPTY_NOTIFY, toNotifyConfig } from "../components/MetacognitionNotifySection";
+import { EMPTY_NOTIFY, PRESETS, toNotifyConfig, type Effort } from "./metacognition-form";
 
 export type Cadence = "off" | "hourly" | "daily" | "weekly";
 
@@ -48,10 +47,18 @@ export interface KeepCurrentOps {
   createSchedule: (id: string, everyMinutes: number) => Promise<void>;
 }
 
-export type InstructionsState = "approved" | "in_review";
+/** draft = not sent for review (submitting failed); rejected = a reviewer said no. */
+export type InstructionsState = "approved" | "in_review" | "draft" | "rejected";
 
 /** A new version that is not live yet: the server leaves it a draft when review is on. */
 const needsReview = (status: string) => status === "draft" || status === "rejected";
+
+/** The document status, as the screen tells it. */
+export function instructionsStateOf(status: string | undefined): InstructionsState {
+  if (status === "approved" || status === "published") return "approved";
+  if (status === "draft" || status === "rejected") return status;
+  return "in_review";
+}
 
 export function keepCurrentConfig(input: KeepCurrentInput): MetacognitionAgentConfig & { enabled: boolean } {
   return {
@@ -66,22 +73,33 @@ export function keepCurrentConfig(input: KeepCurrentInput): MetacognitionAgentCo
   };
 }
 
-export async function setUpKeepCurrent(ops: KeepCurrentOps, input: KeepCurrentInput): Promise<{ nodeId: string; instructions: InstructionsState }> {
+/**
+ * Once the document exists, a later failure does not throw: it comes back as
+ * `problem` with the node id, so the screen moves to the agent and a retry
+ * never makes a second document.
+ */
+export async function setUpKeepCurrent(
+  ops: KeepCurrentOps,
+  input: KeepCurrentInput,
+): Promise<{ nodeId: string; instructions: InstructionsState; problem: string | null }> {
   const name = input.name.trim();
   const text = input.instructions.trim();
   if (!name) throw new Error("Give the agent a name.");
   if (!text) throw new Error("Say what it should keep current: the instructions are empty.");
   const doc = await ops.createAgentDoc(name, text);
-  let instructions: InstructionsState = "approved";
-  if (needsReview(doc.status)) {
-    await ops.submitForReview(doc.id);
-    instructions = "in_review";
-  } else if (doc.status === "pending_review") {
-    instructions = "in_review";
+  let instructions = instructionsStateOf(doc.status);
+  try {
+    if (needsReview(doc.status)) {
+      await ops.submitForReview(doc.id);
+      instructions = "in_review";
+    }
+    await ops.saveConfig(doc.id, keepCurrentConfig({ ...input, name }));
+    if (input.cadence !== "off") await ops.createSchedule(doc.id, CADENCE_MINUTES[input.cadence]);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : "unknown error";
+    return { nodeId: doc.id, instructions, problem: `The agent was created, but the set-up did not finish (${why}). Open More settings to finish it.` };
   }
-  await ops.saveConfig(doc.id, keepCurrentConfig({ ...input, name }));
-  if (input.cadence !== "off") await ops.createSchedule(doc.id, CADENCE_MINUTES[input.cadence]);
-  return { nodeId: doc.id, instructions };
+  return { nodeId: doc.id, instructions, problem: null };
 }
 
 /** New instructions: saved, then submitted. The approved text runs until they are approved. */
@@ -118,12 +136,17 @@ export function nextRunText(iso: string, timeZone?: string, locale = "en-US"): s
 export function statusLines(s: StatusInput): string[] {
   const out: string[] = [];
   const by = s.reviewers.length ? s.reviewers.join(", ") : "the nest owner";
+  const meanwhile = s.hasApproved ? "The approved instructions run until then." : "Scheduled runs are skipped until then.";
   if (s.instructions === "in_review") {
     out.push(
       s.hasApproved
-        ? `The new instructions wait for approval by ${by}. The approved instructions run until then.`
-        : `Waiting for approval by ${by}. Scheduled runs are skipped until then.`,
+        ? `The new instructions wait for approval by ${by}. ${meanwhile}`
+        : `Waiting for approval by ${by}. ${meanwhile}`,
     );
+  } else if (s.instructions === "draft") {
+    out.push(`The instructions are not sent for review yet. Select Send for review. ${meanwhile}`);
+  } else if (s.instructions === "rejected") {
+    out.push(`A reviewer rejected the latest instructions. Change them and save to send them again. ${meanwhile}`);
   }
   if (!s.schedule) out.push("Not scheduled. It runs only when you select Run now.");
   else if (!s.schedule.enabled) out.push("Paused. It does not run and costs nothing until you resume it.");

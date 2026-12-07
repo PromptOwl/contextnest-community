@@ -189,7 +189,9 @@ export function MetacognitionPanel({
             const all = await listMetacognitionAgents(nestId).catch(() => agents);
             const a = all.find((x) => x.node_id === nodeId);
             setSetup(null);
+            // No settings saved yet (a set-up that stopped halfway): the full form finishes it.
             if (a) setDraft({ form: formFromConfig(a.node_id, a.enabled, a), isNew: false });
+            else setDraft({ form: emptyForm(nodeId, agentDocs.find((d) => d.id === nodeId)?.title ?? nodeId), isNew: true });
             void load();
           }}
         />
