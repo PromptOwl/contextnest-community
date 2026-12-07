@@ -2682,9 +2682,11 @@ export async function cancelReview(nestId: string, nodeId: string) {
   );
 }
 
-export async function getReviewQueue(nestId: string, status = "pending") {
+/** The nest's review queue, or with `nodeId` that one document's request. */
+export async function getReviewQueue(nestId: string, status = "pending", nodeId?: string) {
+  const node = nodeId ? `&node=${encodeURIComponent(nodeId)}` : "";
   return request<{ requests: any[]; total: number }>(
-    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}`,
+    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}${node}`,
   );
 }
 

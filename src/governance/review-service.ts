@@ -947,6 +947,8 @@ export async function getReviewQueue(params: {
   requestedByEmail?: string;
   /** Only requests filed at this priority (My Work's urgent count). */
   priority?: ReviewRequestPriority;
+  /** Only this document's requests (the review pane reading the one it shows). */
+  nodeId?: string;
   limit?: number;
   offset?: number;
 }): Promise<{ requests: ReviewRequest[]; total: number }> {
@@ -989,6 +991,11 @@ export async function getReviewQueue(params: {
   if (params.priority) {
     whereClauses.push("priority = ?");
     args.push(params.priority);
+  }
+
+  if (params.nodeId) {
+    whereClauses.push("node_id = ?");
+    args.push(params.nodeId);
   }
 
   const where =

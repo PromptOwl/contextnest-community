@@ -1,6 +1,6 @@
 /**
  * The review pane inside My Work. It is the same ReviewPane the nest's Review
- * Queue uses, fed by the same review-queue read, so a change looks and decides
+ * Queue uses, fed by the same review-queue read (for this one document), so a change looks and decides
  * the same from either door. The nest comes from the row, so this works across
  * nests.
  */
@@ -37,7 +37,9 @@ export function MyWorkReviewPane({
   /** Replaces the decision: your own submission has Withdraw instead. */
   panel?: ReactNode;
 }) {
-  const queue = useQuery(reads.reviewQueue(nestId));
+  // This document's request only: a page of the nest's queue (priority order)
+  // may not hold it once more than 50 are pending (PO-1686).
+  const queue = useQuery(reads.reviewQueue(nestId, "pending", nodeId));
   const settings = useNestSettings(nestId);
   const request = (queue.data?.requests as ReviewRequest[] | undefined)?.find(
     (r) => r.nodeId === nodeId,
