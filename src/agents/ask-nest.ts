@@ -57,7 +57,7 @@ import { deserializeClient, type ClientMetadata } from "../shared/client-metadat
 import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
 import { Gathered } from "../hootie/retrieval.js";
-import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
+import { runAgent, dataFenceTag, AccessLostError, type AgentEvent } from "../hootie/agent.js";
 import { canStillAsk } from "../hootie/access.js";
 import { hootieTools } from "../hootie/tools.js";
 import { TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
@@ -74,6 +74,8 @@ import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
 import { hootieAnswersInChannels } from "./hootie-in-channels.js";
 import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
 import { fileProposal, type ProposalView } from "./proposals.js";
+import { emitChatEvent } from "../chat/events.js";
+import { ThreadAnswer, markAnswered, wasAnswered } from "./thread-answer.js";
 
 /** How Hootie's reads and messages are attributed. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
@@ -271,7 +273,14 @@ interface TurnOutcome {
  * the nest mid-turn; every other failure becomes `failed: true` with the
  * reason as the answer.
  */
-async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal): Promise<TurnOutcome> {
+async function runTurn(
+  caller: AskCaller,
+  question: string,
+  conversation: string,
+  signal: AbortSignal,
+  /** Each loop event as it happens: the thread's live answer (PO-1661). */
+  onEvent?: (ev: AgentEvent) => void,
+): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
   const baseCredential = resolveModelCredential();
   if (!baseCredential) throw new NoModelKeyError();
@@ -339,6 +348,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       if (signal.aborted) return;
       if (ev.type === "status") answer = "";
       else answer += ev.text;
+      onEvent?.(ev);
     }
   };
   const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
@@ -391,15 +401,33 @@ export async function postHootieMessage(params: {
   speaker?: Speaker;
 }): Promise<{ thread_id: string; message_id: string }> {
   const { nestId, nodeId, threadId, askedBy, body, speaker } = params;
-  const author = speaker?.email ?? HOOTIE_HANDLE;
-  const client = speaker
-    ? ({ model_answer: true, for: askedBy, nest_agent: true, ...params.extra } as unknown as ClientMetadata)
-    : hootieMessageClient(askedBy, params.extra);
+  const { author, client } = answerAuthor(askedBy, speaker, params.extra);
   const thread = threadId
     ? await addComment(nestId, nodeId, threadId, author, body, client)
     : await createThread(nestId, nodeId, { body, anchor: null }, author, client);
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
-  return { thread_id: thread.id, message_id: justWritten(thread, author) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
+  const messageId = justWritten(thread, author) ?? thread.comments[thread.comments.length - 1]?.id ?? "";
+  // The live pointer an open chat screen pulls on (PO-1661): without it the
+  // message waited for the screen's slow poll (about 60 s).
+  emitChatEvent(nestId, {
+    type: "message.new",
+    conversation: nodeId,
+    thread_id: thread.id,
+    message_id: messageId,
+    reply: !!threadId,
+    author: author.toLowerCase(),
+    author_name: speaker?.name ?? effectiveHootieBrand().name,
+    agent: speaker ? null : HOOTIE_HANDLE,
+  });
+  return { thread_id: thread.id, message_id: messageId };
+}
+
+/** Who a Hootie message is authored as, and its stored attribution: Hootie,
+ *  or the nest agent answering as itself (marked `nest_agent`, server-only). */
+function answerAuthor(askedBy: string, speaker: Speaker | undefined, extra: Record<string, unknown> = {}): { author: string; client: ClientMetadata } {
+  return speaker
+    ? { author: speaker.email, client: { model_answer: true, for: askedBy, nest_agent: true, ...extra } as unknown as ClientMetadata }
+    : { author: HOOTIE_HANDLE, client: hootieMessageClient(askedBy, extra) };
 }
 
 /** The "I couldn't answer" line, bounded. */
@@ -491,9 +519,33 @@ async function answerAndMaybePost(
   const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(new TurnContext({ nestId: caller.nestId, turnId: "", caller: { userId: caller.userId, email: caller.userEmail }, userText: "" }).budget));
   (timer as { unref?: () => void }).unref?.();
   const work = AbortSignal.any([signal, deadline.signal]);
+  // Posting: the reply is in the thread at once, and the answer streams into
+  // it (thread-answer.ts, PO-1661).
+  let live: ThreadAnswer | null = null;
   try {
+    // The thread as people wrote it, read BEFORE the working reply goes in:
+    // the model is never handed Hootie's own "Looking in the nest…" (PO-1702).
     const conversation = place.threadId ? await threadContext(caller.nestId, place.threadId, askingCommentId) : "";
-    const outcome = await runTurn(caller, question, conversation, work);
+    if (post) {
+      const { author, client } = answerAuthor(caller.userEmail, place.speaker);
+      live = await ThreadAnswer.open({
+        nestId: caller.nestId,
+        nodeId: place.nodeId,
+        threadId: place.threadId,
+        author,
+        client: client as Record<string, unknown>,
+        askedBy: caller.userEmail,
+        authorName: place.speaker?.name ?? effectiveHootieBrand().name,
+      });
+    }
+    const stream = live;
+    const outcome = await runTurn(
+      caller,
+      question,
+      conversation,
+      work,
+      stream ? (ev) => (ev.type === "text" ? stream.text(ev.text) : ev.type === "status" ? stream.status() : undefined) : undefined,
+    );
     const cited = outcome.cited.map((n) => ({ id: n.id, title: n.title }));
     const body = outcome.failed ? couldNotAnswer(outcome.answer) : inertAnswer(outcome.answer.trim() || "(no answer)");
     let posted: AskResult["posted"] = null;
@@ -502,20 +554,13 @@ async function answerAndMaybePost(
       // Removed from the nest while the model answered: nothing is posted for
       // them, and nothing of what was retrieved for them lands in the thread.
       if (!(await canStillAsk(caller.nestId, caller.userId).catch(() => false))) throw new AccessLostError();
-      const first = await postHootieMessage({
-        nestId: caller.nestId,
-        nodeId: place.nodeId,
-        threadId: place.threadId,
-        askedBy: caller.userEmail,
-        body,
-        ...(place.speaker ? { speaker: place.speaker } : {}),
-        extra: {
-          citations: cited,
-          trail: JSON.stringify(outcome.trail),
-          // The ledger line for an answer from the fallback (po-1419).
-          ...(outcome.model_route ? { model_route: outcome.model_route.note } : {}),
-        },
+      const first = await live!.settle(body, {
+        citations: cited,
+        trail: JSON.stringify(outcome.trail),
+        // The ledger line for an answer from the fallback (po-1419).
+        ...(outcome.model_route ? { model_route: outcome.model_route.note } : {}),
       });
+      live = null;
       const threadId = first.thread_id;
       const proposalMessageIds: string[] = [];
       for (const p of outcome.proposals) {
@@ -550,6 +595,18 @@ async function answerAndMaybePost(
       }));
     }
     return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail };
+  } catch (err) {
+    // The working reply never stays "Looking in the nest…": removed when the
+    // asker lost the nest (nothing retrieved for them stays), else it says why.
+    if (live) {
+      if (err instanceof AccessLostError) await live.remove().catch(() => {});
+      else {
+        const reason = err instanceof AppError ? err.message : "something went wrong.";
+        await live.settle(couldNotAnswer(reason)).catch(() => {});
+        markAnswered(err);
+      }
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -622,6 +679,7 @@ export function triggerHootieForMessage(params: {
     } catch (err) {
       if (err instanceof AccessLostError) return;
       console.error("[ask-nest] turn failed", nestId, threadId, err);
+      if (wasAnswered(err)) return;
       const reason = err instanceof AppError ? err.message : "something went wrong.";
       await postHootieMessage({ nestId, nodeId, threadId, askedBy: authorEmail, body: couldNotAnswer(reason), ...(place.speaker ? { speaker: place.speaker } : {}) }).catch(() => {});
     } finally {

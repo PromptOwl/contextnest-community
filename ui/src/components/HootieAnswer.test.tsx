@@ -58,3 +58,19 @@ describe("HootieAnswerMarkdown — nothing fetched, nothing clickable unless cit
     expect(html("[[Secret]]", [plan, secret])).toContain("hootie-citation");
   });
 });
+
+describe("PO-1661 EX-2: a streaming answer never flashes raw markdown", () => {
+  const streaming = (content: string) =>
+    renderToStaticMarkup(<HootieAnswerMarkdown content={content} cited={undefined} nestId="n1" onOpenNode={() => {}} />);
+  it("EX-2 an open ** and an unfinished [[link mid-stream render as bold text, no raw markers", () => {
+    const h = streaming("**CFO dinner — [[Travel");
+    expect(h).toContain("<strong>CFO dinner —</strong>");
+    expect(h).not.toContain("**");
+    expect(h).not.toContain("[[");
+  });
+  it("EX-2 the finished answer (citations known) renders exactly as written", () => {
+    const h = html("**Plan** in [[Q3 Plan]]");
+    expect(h).toContain("<strong>Plan</strong>");
+    expect(h).toContain("hootie-citation");
+  });
+});

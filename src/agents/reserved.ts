@@ -38,6 +38,8 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   // Cold start in channels (PO-1549): the nest agent's messages and its first message.
   "nest_agent",
   "opener",
+  // A Hootie answer still being written (PO-1661).
+  "streaming",
 ]);
 
 /** A caller-supplied attribution with a reserved `agent` dropped (node writes

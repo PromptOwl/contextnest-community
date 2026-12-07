@@ -68,7 +68,9 @@ export type ChatEffect =
   | { kind: "pull" }
   | { kind: "bump"; key: string }
   | { kind: "zero"; key: string }
-  | { kind: "reread"; key: string; thread: string }
+  /** `stream`: a Hootie answer being written (PO-1661) — only the open
+   *  thread re-reads; the final change re-reads the timeline too. */
+  | { kind: "reread"; key: string; thread: string; stream?: true }
   | { kind: "refetch"; what: "channels" | "conversations" | "members" }
   | { kind: "typing"; key: string; who: string }
   | { kind: "presence"; email: string; active: boolean; agent: string | null; status: string | null }
@@ -95,7 +97,8 @@ export function chatEffects(e: ChatEvent, ctx: { me: string | null; openKey: str
     case "message.changed": {
       const d = e.data as Extract<ChatEvent, { event: "message.changed" }>["data"];
       const key = keyOfContainerId(d.conversation);
-      return key ? [{ kind: "reread", key, thread: d.thread_id }] : [{ kind: "none" }];
+      if (!key) return [{ kind: "none" }];
+      return [d.change === "stream" ? { kind: "reread", key, thread: d.thread_id, stream: true } : { kind: "reread", key, thread: d.thread_id }];
     }
     case "read.marked": {
       const key = keyOfContainerId((e.data as { conversation: string }).conversation);

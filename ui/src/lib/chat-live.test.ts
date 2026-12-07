@@ -48,6 +48,10 @@ describe("AC-C3-12 live events", () => {
   it("a change re-reads its thread; a mark from another tab zeroes; lists refetch", () => {
     expect(chatEffects({ event: "message.changed", data: { conversation: "nodes/channels/ops", thread_id: "t1", message_id: "m" } }, ctx)).toEqual([{ kind: "reread", key: "ops", thread: "t1" }]);
     expect(chatEffects({ event: "read.marked", data: { conversation: "nodes/channels/ops" } }, ctx)).toEqual([{ kind: "zero", key: "ops" }]);
+    // PO-1661: a streamed Hootie write re-reads the open thread only.
+    expect(chatEffects({ event: "message.changed", data: { conversation: "nodes/channels/ops", thread_id: "t1", message_id: "m", change: "stream" } }, ctx)).toEqual([
+      { kind: "reread", key: "ops", thread: "t1", stream: true },
+    ]);
     expect(chatEffects({ event: "channel.created", data: { conversation: "nodes/channels/x", name: "x" } }, ctx)).toEqual([{ kind: "refetch", what: "channels" }]);
     expect(chatEffects({ event: "conversation.created", data: { conversation: "nodes/conversations/abc", kind: "dm", by: "a@x" } }, ctx)).toEqual([{ kind: "refetch", what: "conversations" }]);
     expect(chatEffects({ event: "reset", data: { reason: "buffer" } }, ctx)).toEqual([{ kind: "reset" }]);
