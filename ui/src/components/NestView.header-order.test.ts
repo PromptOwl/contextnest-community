@@ -5,7 +5,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const src = readFileSync(new URL("./NestView.tsx", import.meta.url), "utf8");
+// CRLF on a Windows checkout would hide the "\n      >\n" split below.
+const src = readFileSync(new URL("./NestView.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const header = src.slice(src.indexOf("<NestPageHeader"), src.indexOf("</NestPageHeader>"));
 const badges = header.slice(header.indexOf("badges={"), header.indexOf("\n      >\n"));
 const actionRow = header.slice(header.indexOf("\n      >\n"));
