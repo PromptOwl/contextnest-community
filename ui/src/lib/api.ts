@@ -4568,6 +4568,13 @@ export async function getMyWork(opts?: {
   }>(`/me/work${qs ? `?${qs}` : ""}`);
 }
 
+/** What browser alerts watch (PO-1542): my open mentions and unread inbox
+ *  rows in one read, `GET /me/work?sections=mentions,notifications`. */
+export async function getMyAlertFeed() {
+  const q = new URLSearchParams({ sections: "mentions,notifications", limit: "50" });
+  return request<{ mentions?: MentionItem[]; notifications?: WatcherNotification[] }>(`/me/work?${q.toString()}`);
+}
+
 /** Only my open mentions (the chat sidebar's section and its badge), one
  *  cheap read: `GET /me/work?sections=mentions` (PO-1200). */
 export async function getMyMentions(opts?: { limit?: number }) {
