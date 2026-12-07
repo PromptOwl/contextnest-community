@@ -66,6 +66,9 @@ export interface HelperRun {
 export interface TaskKit {
   /** The turn's tools, built for the given context (a helper's child turn). */
   toolsFor: (ctx: RegistryContext) => HootieTool[] | Promise<HootieTool[]>;
+  /** When the parent turn needs its time back (ms since epoch): a helper's
+   *  clock never runs past it, so the parent can still answer. */
+  until?: number;
   /** The turn's loop (agent.ts runAgent with the turn's model route). */
   run: (p: { system: string; turns: ModelTurn[]; tools: HootieTool[]; turn: TurnContext; signal: AbortSignal }) => AsyncGenerator<AgentEvent>;
   /** Optional: watch helper runs (start, each step, end). */
@@ -191,7 +194,7 @@ export function taskTool(ctx: RegistryContext, subagents: Subagent[], kit: TaskK
         }
       };
       report();
-      const clock = AbortSignal.any([signal, AbortSignal.timeout(budget.wallClockMs)]);
+      const clock = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1_000, Math.min(budget.wallClockMs, (kit.until ?? Infinity) - Date.now())))]);
       let answer = "";
       try {
         for await (const ev of kit.run({ system, turns: [{ role: "user", content: f.prompt }], tools, turn, signal: clock })) {

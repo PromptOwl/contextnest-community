@@ -289,3 +289,32 @@ turn's loop on its model route) and an optional `onRun(run: HelperRun)`,
 called on start, after each step and at the end with
 `{ run_id, parent_turn_id, user_id, agent, started_at, steps[], status,
 result }`. Show a run only to its `user_id`.
+
+## runner.ts: how every turn reaches the model (step 4)
+
+Home and a nest's panel (`routes.ts`), a conversation thread and MCP ask
+(`agents/ask-nest.ts`), and a helper's child turn (`task-provider.ts`) all go
+through one module. Each caller keeps only what it does with the events: its
+sink.
+
+```ts
+hootieRoute(): Promise<{ picked; route: ModelRoute } | null>   // the one model setup (po-1419 fallback)
+loop(hr, { system, cacheBreak?, turns, tools, turn, fenceTag, signal, stillAllowed }): AsyncGenerator<AgentEvent>
+runTurn(hr, { prompt(canSearch), turns, tools, turn, fenceTag, signal, stillAllowed,
+              sink(ev), refused?(), again?(answer), proposed?(), timedOut?() }): Promise<{ answer; toolsRefused }>
+HELPER_RESERVE_MS   // what a helper leaves its parent to answer (TaskKit.until)
+```
+
+`runTurn` runs the rounds every caller had its own copy of:
+- tools first;
+- without tools when the model or its gateway refuses them (`refused` looks
+  further first);
+- again without tools when `again` says the first answer should be re-done
+  (the panel's thin-retrieval broadening);
+- the stopped-looking line when the budget or the clock ended the looking.
+
+A turn that can propose (`proposed`) and claims a proposal when none was made
+is asked once more to make it or take the claim back.
+
+A helper's clock is the lesser of its own budget and the parent's `until`,
+so a helper never spends the time its parent needs to answer.
