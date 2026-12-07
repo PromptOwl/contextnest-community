@@ -205,16 +205,36 @@ export function HomeRailView(p: HomeRailViewProps) {
   );
 }
 
+/** The rail's one read of the viewer's work: their tasks and what waits on
+ *  their decision. The rail and its count both draw from it. */
+function useRailWork() {
+  const work = useQuery(reads.homeRail());
+  const tasks = railTasks(work.data?.assigned);
+  const decisions = decisionRows(work.data?.items, work.data?.external);
+  return { work, tasks, decisions };
+}
+
+/** How much waits in the rail (tasks and decisions), for the button that
+ *  opens it where the rail is a sheet. Nothing while there is nothing. */
+export function HomeRailCount() {
+  const { tasks, decisions } = useRailWork();
+  const n = tasks.length + decisions.length;
+  if (!n) return null;
+  return (
+    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground" data-testid="home-rail-count">
+      {n}
+    </span>
+  );
+}
+
 export function HomeRail() {
   const nav = useAppNav();
   const qc = useQueryClient();
   const { docStreamEnabled, docPinsEnabled } = useAuth();
-  const work = useQuery(reads.homeRail());
+  const { work, tasks, decisions } = useRailWork();
   const homePins = useQuery({ ...reads.homeApps(), enabled: docPinsEnabled });
   const nests = useQuery(reads.nestList());
   const chat = useChatSummary();
-  const tasks = railTasks(work.data?.assigned);
-  const decisions = decisionRows(work.data?.items, work.data?.external);
   const pinned = pinnedNestRows(nests.data?.nests ?? [], chat.data, decisions);
   const nestRow = (id: string) => (nests.data?.nests ?? []).find((n: any) => n.id === id) as any;
   const [markingDone, setMarkingDone] = useState<string | null>(null);

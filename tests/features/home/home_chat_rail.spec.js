@@ -55,6 +55,33 @@ test.describe('Home — Chat plus a rail', () => {
     await expect(page.getByTestId('home-rail')).toBeVisible(SLOW);
   });
 
+  test('CN-HOME-004: on a phone the conversation has the screen; the list and the rail open from their buttons', async ({ primary_user }) => {
+    await primary_user.initialize();
+    const page = primary_user.page;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await expect(page.getByTestId('home')).toBeVisible(SLOW);
+    // Neither the places list nor the rail is drawn in the page (red team
+    // 2026-12-07: the list covered the title, the rail began at y=734).
+    await expect(page.getByTestId('one-chat-list')).toHaveCount(0);
+    await expect(page.getByTestId('home-rail')).toHaveCount(0);
+    const top = await page.locator('[data-testid="one-chat"] main, [data-testid="chat-page"]').first().boundingBox();
+    expect(top.y).toBeLessThan(160);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    // The rail is one tap away, starting at the top of its sheet.
+    await page.getByTestId('home-open-rail').click();
+    const tasks = page.getByTestId('home-rail-sheet').getByTestId('home-rail-tasks');
+    await expect(tasks).toBeVisible();
+    expect((await tasks.boundingBox()).y).toBeLessThan(100);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('home-rail-sheet')).toHaveCount(0);
+    // At 1024 the rail is beside a conversation at least 400 px wide.
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await expect(page.getByTestId('home-rail')).toBeVisible();
+    const conv = await page.locator('[data-testid="one-chat"] main, [data-testid="chat-page"]').first().boundingBox();
+    expect(conv.width).toBeGreaterThanOrEqual(400);
+  });
+
   test('CN-HOME-003 (EX-31): a task in My tasks opens its card on that nest\'s Board', async ({ primary_user, commonFunction }) => {
     test.slow();
     await primary_user.initialize();
