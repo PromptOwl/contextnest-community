@@ -523,6 +523,9 @@ async function answerAndMaybePost(
   // it (thread-answer.ts, PO-1661).
   let live: ThreadAnswer | null = null;
   try {
+    // The thread as people wrote it, read BEFORE the working reply goes in:
+    // the model is never handed Hootie's own "Looking in the nest…" (PO-1702).
+    const conversation = place.threadId ? await threadContext(caller.nestId, place.threadId, askingCommentId) : "";
     if (post) {
       const { author, client } = answerAuthor(caller.userEmail, place.speaker);
       live = await ThreadAnswer.open({
@@ -535,7 +538,6 @@ async function answerAndMaybePost(
         authorName: place.speaker?.name ?? effectiveHootieBrand().name,
       });
     }
-    const conversation = place.threadId ? await threadContext(caller.nestId, place.threadId, askingCommentId) : "";
     const stream = live;
     const outcome = await runTurn(
       caller,

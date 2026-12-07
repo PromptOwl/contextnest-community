@@ -38,11 +38,14 @@ let chunks: Array<string | number> = [];
 let scriptedError: unknown = null;
 let beforeRound: ((n: number) => Promise<void>) | null = null;
 let rounds = 0;
+/** What each model round was handed (system prompt and messages), as text. */
+let handed: string[] = [];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 beforeAll(() => {
   vi.doMock("../src/hootie/model.js", () => ({
-    streamRound: async function* () {
+    streamRound: async function* (...args: unknown[]) {
+      handed.push(JSON.stringify(args));
       const n = ++rounds;
       if (beforeRound) await beforeRound(n);
       if (scriptedError) {
@@ -132,6 +135,7 @@ beforeEach(() => {
   scriptedError = null;
   beforeRound = null;
   rounds = 0;
+  handed = [];
 });
 afterEach(async () => {
   await ask.settleNestAsks();
@@ -254,5 +258,17 @@ describe("PO-1661 EX-6: the asker loses the nest mid-answer", () => {
     await ask.settleNestAsks();
     expect(hootieOf(await readThread(owner, r.data.thread.id))).toHaveLength(0);
     await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: rita.email, permission: "read" }, owner.apiKey);
+  });
+});
+
+describe("PO-1702: the model is never handed Hootie's own working line", () => {
+  it("the thread is read before the working reply is posted", async () => {
+    const r = await post(alice, "@hootie where is the offsite?");
+    const threadId = r.data.thread.id;
+    await ask.settleNestAsks();
+    expect(handed.length).toBeGreaterThan(0);
+    for (const h of handed) expect(h).not.toContain("Looking in the nest");
+    // The working reply was still there for people (PO-1661 EX-1 holds).
+    expect(hootieOf(await readThread(alice, threadId))).toHaveLength(1);
   });
 });
