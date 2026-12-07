@@ -64,10 +64,11 @@ describe("PO-1650 fix: the picker never writes a reserved word or an agent's han
     expect(mentionHandle(roster[3], roster)).toBe("channel@x.test");
   });
   it("an agent's handle is never written for a person", () => {
-    const roster = [...people, { email: "scout@fernhill.test", name: "Scout" }, { email: "rex@fernhill.test", name: "Scout" }];
-    expect(mentionHandle(roster[2], roster, ["Scout"])).toBe("scout@fernhill.test");
-    expect(mentionHandle(roster[3], roster, ["scout"])).toBe("rex");
+    const roster = [...people, { email: "scout@fernhill.test", name: "Scout Finch" }, { email: "rex@fernhill.test", name: "Scout" }];
     expect(mentionHandle(roster[2], roster.slice(0, 3))).toBe("scout");
+    expect(mentionHandle(roster[2], roster.slice(0, 3), ["Scout"])).toBe("(Scout Finch)");
+    expect(mentionHandle(roster[3], [...people, roster[3]], ["scout"])).toBe("rex");
+    expect(mentionHandle({ email: "rex@fernhill.test", name: "Scout" }, [...people, { email: "rex@other.test", name: "Rex" }, roster[3]], ["scout"])).toBe("rex@fernhill.test");
   });
   it("the picker hands the roster's agent handles to mentionHandle", () => {
     const src = readFileSync(fileURLToPath(new URL("./MentionTextarea.tsx", import.meta.url)), "utf8");
