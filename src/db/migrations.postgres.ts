@@ -135,7 +135,7 @@ export const HISTORICAL_MIGRATIONS = [
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
   "107_hootie_home",
-  "108_hootie_batches",
+  "111_hootie_batches",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1624,7 +1624,7 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
   );
 
-  // Migration 108 parity: Hootie's confirm cards (F8).
+  // Migration 111 parity: Hootie's confirm cards (F8).
   await db.exec(`
     CREATE TABLE IF NOT EXISTS hootie_batches (
       id TEXT PRIMARY KEY,

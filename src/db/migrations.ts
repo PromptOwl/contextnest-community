@@ -2919,9 +2919,12 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("107_hootie_home");
   }
 
-  // 108: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  // 111: Hootie's confirm cards (F8): a proposal is data, so a batch survives
   //   a restart and confirms on any instance until it expires.
-  if (!hasMigration("108_hootie_batches")) {
+  //   Was "108_hootie_batches" on preview builds; renumbered to sit after the
+  //   107-110 ids other open PRs take. The DDL is IF NOT EXISTS, so a
+  //   database that already ran it under the old id re-runs it harmlessly.
+  if (!hasMigration("111_hootie_batches")) {
     db.exec(`
     CREATE TABLE IF NOT EXISTS hootie_batches (
       id TEXT PRIMARY KEY,
@@ -2931,7 +2934,7 @@ export function runMigrations(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
     `);
-    recordMigration("108_hootie_batches");
+    recordMigration("111_hootie_batches");
   }
 }
 
