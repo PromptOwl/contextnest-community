@@ -80,10 +80,28 @@ let heartbeatOverride: number | null = null;
  *  buffer (security review, resource exhaustion). */
 const EPHEMERAL = new Set<string>(["typing", "presence"]);
 
+/** Called with every event emitted on a nest's topic (never a person's). */
+const nestListeners = new Set<(ev: StoredChatEvent) => void>();
+
+/** Hear every nest chat event, in process. Used by me/work-events.ts to turn
+ *  "this container changed" into "these people's chat counts changed". */
+export function onNestChatEvent(listener: (ev: StoredChatEvent) => void): void {
+  nestListeners.add(listener);
+}
+
 export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: string } = {}): StoredChatEvent {
   const id = latestEventId(nestId) + 1;
   seqs.set(nestId, id);
   const stored: StoredChatEvent = { id, nestId, at: Date.now(), event, ...(opts.only ? { only: opts.only } : {}) };
+  if (!nestId.startsWith(PERSON_TOPIC)) {
+    for (const hear of nestListeners) {
+      try {
+        hear(stored);
+      } catch {
+        /* a listener never fails the write that emitted */
+      }
+    }
+  }
   if (!EPHEMERAL.has(String(event.type))) {
     let ring = rings.get(nestId);
     if (!ring) rings.set(nestId, (ring = []));
@@ -109,14 +127,15 @@ export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: s
  * it, and anything that changes what waits on that person emits to it. Nest
  * ids are UUIDs, so this key can never collide with a nest's.
  */
+const PERSON_TOPIC = "~person:";
 export function personTopic(userId: string): string {
-  return `~person:${userId}`;
+  return `${PERSON_TOPIC}${userId}`;
 }
 
 /** Everyone with a personal stream open right now (on this instance). */
 export function connectedPeople(): string[] {
   const out: string[] = [];
-  for (const [topic, subs] of subscribers) if (topic.startsWith("~person:") && subs.size > 0) out.push(topic.slice("~person:".length));
+  for (const [topic, subs] of subscribers) if (topic.startsWith(PERSON_TOPIC) && subs.size > 0) out.push(topic.slice(PERSON_TOPIC.length));
   return out;
 }
 

@@ -11,7 +11,6 @@
  *
  * Both best-effort: a failure never fails the post.
  */
-import { announceConversationMessage } from "../me/work-events.js";
 import { getDb } from "../db/client.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { writerHandlesOf } from "../channels/message-meta.js";
@@ -66,8 +65,6 @@ export async function afterPostedMessage(params: {
       author_name: names?.name?.trim() || authorEmail,
       agent: writerHandlesOf(row?.client_json)[0] ?? null,
     });
-    // A DM or group message changes its members' unread counts (PO-1681).
-    void announceConversationMessage(nestId, nodeId, authorEmail);
     await notifyAllSubscribers({ nestId, nodeId, authorEmail, authorClientJson: row?.client_json ?? null });
   } catch (err) {
     console.error("[chat] post hook failed", nestId, nodeId, err);

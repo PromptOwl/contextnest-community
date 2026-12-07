@@ -1,69 +1,51 @@
 /**
- * Live My Work and chat counts (PO-1681): one `GET /me/events` stream per
- * browser, not per tab. The tab holding a Web Lock opens it and passes each
- * signal to the other tabs on a BroadcastChannel; when that tab closes,
- * another takes the lock and the stream. Every tab re-reads the count
- * queries (lib/work-events.ts). Without Web Locks each tab opens its own.
+ * Live My Work and chat counts (PO-1681): wires lib/work-events.ts (which
+ * says when a tab re-reads its counts, and why) to the browser: the
+ * `GET /me/events` stream, Web Locks, a BroadcastChannel to this person's
+ * other tabs, a timer, and the query cache.
  */
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as api from "../lib/api";
 import { runEventStream } from "../lib/event-stream";
-import { coalesce, keysFor } from "../lib/work-events";
+import { coalesce, keysFor, startWorkSignals } from "../lib/work-events";
 
 /** At most one re-read per signal per this long, per tab. */
 const COALESCE_MS = 1_000;
 
-export function useWorkEvents(me: string | null | undefined): void {
+/**
+ * `active`: the app is showing counts (signed in, or AUTH_MODE=open).
+ * `me`: the signed-in person, null when nobody is.
+ */
+export function useWorkEvents(active: boolean, me: string | null | undefined): void {
   const qc = useQueryClient();
   useEffect(() => {
-    if (!me) return;
-    const name = `cn-work-events:${me.toLowerCase()}`;
+    if (!active) return;
     const apply = coalesce((signal) => {
       for (const queryKey of keysFor(signal)) void qc.invalidateQueries({ queryKey });
     }, COALESCE_MS);
-    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(name) : null;
+    const channel = me && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`cn-work-events:${me.toLowerCase()}`) : null;
     if (channel) channel.onmessage = (e) => typeof e.data === "string" && apply(e.data);
-    const signal = (s: string) => {
-      apply(s);
-      channel?.postMessage(s);
-    };
-
-    let stop = () => {};
-    const lead = () => {
-      let opens = 0;
-      stop = runEventStream(api.meEventsUrl(), {
-        // The first open finds the counts just read; a later one may have missed events.
-        onOpen: () => {
-          if (opens++ > 0) signal("reconnect");
-        },
-        onFrame: (f) => signal(f.event),
-      });
-    };
-
-    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-    if (!locks) {
-      lead();
-      return () => {
-        stop();
-        channel?.close();
-      };
-    }
-    const abort = new AbortController();
-    let release: (() => void) | null = null;
-    locks
-      .request(name, { signal: abort.signal }, () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-          lead();
-        }),
-      )
-      .catch(() => undefined);
+    const stop = startWorkSignals({
+      me: me ?? null,
+      apply,
+      openStream: (h) => runEventStream(api.meEventsUrl(), { onOpen: h.onOpen, onFrame: (f) => h.onFrame(f.event) }),
+      locks: typeof navigator !== "undefined" ? navigator.locks : undefined,
+      broadcast: (s) => channel?.postMessage(s),
+      every: (fn, ms) => {
+        const t = setInterval(fn, ms);
+        return () => clearInterval(t);
+      },
+      visible: () => document.visibilityState === "visible",
+      onVisible: (fn) => {
+        const on = () => document.visibilityState === "visible" && fn();
+        document.addEventListener("visibilitychange", on);
+        return () => document.removeEventListener("visibilitychange", on);
+      },
+    });
     return () => {
-      abort.abort();
       stop();
-      release?.();
       channel?.close();
     };
-  }, [me, qc]);
+  }, [active, me, qc]);
 }

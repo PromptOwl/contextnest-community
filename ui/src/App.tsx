@@ -1086,7 +1086,7 @@ export default function App() {
   // navigation My Work uses; nothing alerts for what is open and in focus.
   const appNavRef = useRef<AppNav | null>(null);
   // One event path for every count that shows what waits on me (PO-1681).
-  useWorkEvents(adminStatus?.me?.email ?? null);
+  useWorkEvents(authenticated || authMode === "open", adminStatus?.me?.email ?? null);
   const alertCount = useBrowserAlerts({
     me: adminStatus?.me?.email ?? null,
     open: (t) => {
