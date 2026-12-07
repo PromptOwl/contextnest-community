@@ -76,8 +76,12 @@ export async function schedulerTick(now: number = Date.now()): Promise<string[]>
       // A metacognition agent is executed by this server: its run is created
       // already claimed (so no poll-mode runner takes it) and started below.
       // One at a time per agent — a run still going skips this firing.
-      const serverRun =
-        config.FEATURE_METACOGNITION && !!(await getAgent(s.nest_id, s.agent_node))?.enabled;
+      const agent = config.FEATURE_METACOGNITION ? await getAgent(s.nest_id, s.agent_node) : null;
+      // A paused agent does not fire (PO-1731): the run would be created
+      // unclaimed, nothing would ever run it, and fifty of them fill the
+      // nest's cap above. The schedule's clock and count stay where they are.
+      if (agent && !agent.enabled) continue;
+      const serverRun = !!agent;
       if (serverRun) {
         const busy = await db.get(
           `SELECT id FROM runs WHERE nest_id = ? AND agent_node = ? AND status = 'running' AND claimed_by = ?`,
