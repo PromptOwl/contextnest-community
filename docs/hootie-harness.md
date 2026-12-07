@@ -143,7 +143,10 @@ lists, reads, writes and edits its files one at a time. Edit is an exact
 replace, so "add a due date column" changes one header line and a small
 change never rewrites the page. Every write goes on the one card; the card
 previews a page in the artifact draft sandbox (`ArtifactPreviewFrame`) with
-the table's rows; Confirm runs `context_create` / `context_update` as the
+the table's rows. The preview runs the page's script before anyone has
+pressed Confirm, so it carries the hosted artifact's policy
+(`src/shared/artifact-sandbox.ts`): an opaque origin, no network
+(`default-src 'none'`, `connect-src 'none'`), no popups. Confirm runs `context_create` / `context_update` as the
 person, and the view's result hands back a view card, so the app opens
 inline. Launching is existing ops bound by tool documents: `show_view`,
 `context_app_pin` (me / the team), `context_metacognition_list` and
