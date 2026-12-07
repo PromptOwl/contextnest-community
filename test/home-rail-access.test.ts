@@ -180,8 +180,7 @@ describe("Needs your decision: what the caller may decide (the `decisions` secti
   });
 
   it("the old `external` section is gone: one list, not two", async () => {
-    const w = await must(get("/me/work?sections=external", priya), 200);
-    expect(w).not.toHaveProperty("external");
+    await must(get("/me/work?sections=external", priya), 400);
   });
 });
 

@@ -604,6 +604,47 @@ export async function waitingOn(opts: { nestId: string; userId: string; userEmai
   return (await pendingFor(await viewerOf(opts))).items.filter((p) => p.can_decide);
 }
 
+/** One thing waiting on a person, with the nest it is in (My Work's `decisions`). */
+export type WaitingAcrossItem = WaitingItem & { nest_id: string; nest_name: string };
+const WAITING_ACROSS_MAX = 100;
+
+/**
+ * What waits on this person in every nest given (the nests they can read, by
+ * name): `waitingOn` per nest, so a nest's rows here are exactly what its
+ * Stream counts. Only nests with something pending are read, found with one
+ * query per table. Newest first, capped at 100.
+ */
+export async function waitingOnAcross(opts: {
+  userId: string;
+  userEmail: string;
+  nestName: Map<string, string>;
+}): Promise<WaitingAcrossItem[]> {
+  const nestIds = [...opts.nestName.keys()];
+  if (nestIds.length === 0 || !opts.userEmail) return [];
+  const marks = nestIds.map(() => "?").join(",");
+  const db = getDb();
+  const busy = new Set<string>();
+  for (const sql of [
+    `SELECT DISTINCT nest_id FROM review_requests WHERE status = 'pending' AND nest_id IN (${marks})`,
+    `SELECT DISTINCT nest_id FROM node_suggestions WHERE nest_id IN (${marks})`,
+    `SELECT DISTINCT nest_id FROM deletion_requests WHERE status = 'pending' AND nest_id IN (${marks})`,
+    `SELECT DISTINCT nest_id FROM access_requests WHERE status = 'pending' AND nest_id IN (${marks})`,
+  ]) {
+    for (const r of (await db.all(sql, nestIds)) as Array<{ nest_id: string }>) busy.add(r.nest_id);
+  }
+  const out: WaitingAcrossItem[] = [];
+  for (const nestId of nestIds) {
+    if (!busy.has(nestId)) continue;
+    const items = await waitingOn({ nestId, userId: opts.userId, userEmail: opts.userEmail }).catch((err) => {
+      console.error("[decisions] what waits failed", nestId, err);
+      return [] as WaitingItem[];
+    });
+    for (const i of items) out.push({ ...i, nest_id: nestId, nest_name: opts.nestName.get(nestId) ?? nestId });
+  }
+  out.sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
+  return out.slice(0, WAITING_ACROSS_MAX);
+}
+
 /** Display names and agent-ness for a set of people (personas, then accounts). */
 async function namesOf(people: Array<string | null | undefined>) {
   const names = await personaNames(people);

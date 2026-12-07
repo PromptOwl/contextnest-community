@@ -4648,16 +4648,19 @@ export async function markMentionDone(threadId: string) {
 }
 
 /**
- * The Home rail (PO-1628): My tasks (`assigned`), Needs your decision
- * (`items` + `external`). The same read as MCP context_my_work with those
- * sections; every row is one the caller may read and decide.
+ * The Home rail (PO-1628): My tasks (`assigned`) and Needs your decision
+ * (`decisions`: for each nest, exactly what its Stream counts as waiting on
+ * you). The same read as MCP context_my_work with those sections.
  */
+export interface HomeDecision extends Omit<NestStreamDecision, "changes" | "more_changes"> {
+  nest_id: string;
+  nest_name: string;
+}
 export async function getHomeRail() {
   return request<{
-    items: WorkItem[];
     assigned: AssignedItem[];
-    external: import("./home-rail").ExternalDecision[];
-  }>("/me/work?sections=assigned,items,external&limit=100");
+    decisions: HomeDecision[];
+  }>("/me/work?sections=assigned,decisions&limit=100");
 }
 
 export async function getMyWork(opts?: {

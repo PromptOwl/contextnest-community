@@ -3,7 +3,7 @@
  * bottom: My tasks, Needs your decision, Apps, Pinned nests.
  *
  * My tasks and Needs your decision are one read, `GET /me/work?sections=
- * assigned,items,external` (MCP: context_my_work with the same sections), so
+ * assigned,decisions` (MCP: context_my_work with the same sections), so
  * every row is one the viewer may read and decide. Apps are the Home app pins
  * (HomeApps). Pinned nests are the viewer's nest pins from `GET /nests`, each
  * with its unread chat ("N new") and the decisions above that sit in it
@@ -17,7 +17,6 @@ import { toast } from "sonner";
 import { FileText, GitBranch, KeyRound, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import * as api from "../lib/api";
-import { useAuth } from "../auth/AuthContext";
 import { useAppNav } from "../lib/app-nav";
 import { keys, reads } from "../lib/queries";
 import { markDoneTags } from "../lib/my-work-tasks";
@@ -25,7 +24,6 @@ import { localToday } from "../lib/board-tasks";
 import { stageNamespace } from "../lib/task-details";
 import {
   decisionRows,
-  decisionTarget,
   dueLabel,
   pinnedNestRows,
   railTasks,
@@ -44,7 +42,7 @@ const DUE_TONE = {
   later: "bg-muted text-muted-foreground",
 } as const;
 
-const KIND_ICON = { review: FileText, external: GitBranch, deletion: Trash2, access: KeyRound } as const;
+const KIND_ICON = { review: FileText, external_edit: GitBranch, deletion: Trash2, access: KeyRound } as const;
 
 /** A nest's square in Pinned nests: its initial on one of a few calm colors. */
 const NEST_SWATCHES = ["bg-teal-700", "bg-violet-600", "bg-orange-700", "bg-sky-700", "bg-rose-700", "bg-emerald-700"];
@@ -186,7 +184,7 @@ export function HomeRailView(p: HomeRailViewProps) {
 function useRailWork() {
   const work = useQuery(reads.homeRail());
   const tasks = railTasks(work.data?.assigned);
-  const decisions = decisionRows(work.data?.items, work.data?.external);
+  const decisions = decisionRows(work.data?.decisions);
   return { work, tasks, decisions };
 }
 
@@ -206,7 +204,6 @@ export function HomeRailCount() {
 export function HomeRail() {
   const nav = useAppNav();
   const qc = useQueryClient();
-  const { docStreamEnabled } = useAuth();
   const { work, tasks, decisions } = useRailWork();
   const nests = useQuery(reads.nestList());
   const chat = useChatSummary();
@@ -234,11 +231,8 @@ export function HomeRail() {
     }
   };
 
-  const openDecision = (d: DecisionRow) => {
-    const target = decisionTarget(d, docStreamEnabled);
-    if (target.to === "nest-tab") nav.openNestTab?.(d.nest_id, d.nest_name, target.tab);
-    else nav.openReviewPane(d.nest_id, d.nest_name, d.node_id);
-  };
+  // Every decision is made in its nest's Stream, on every server.
+  const openDecision = (d: DecisionRow) => nav.openNestTab?.(d.nest_id, d.nest_name, "stream");
 
   return (
     <HomeRailView
