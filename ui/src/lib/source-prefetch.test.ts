@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 vi.mock("../components/DocumentEditor", () => ({ DocumentEditor: () => null }));
-import { PREFETCH_FRESH_MS, prefetchSource, prefetchedNode } from "./source-prefetch";
+import { PREFETCH_FRESH_MS, prefetchSource, prefetchedNode, warmSource } from "./source-prefetch";
 import { keys } from "./queries";
 
 const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
@@ -17,8 +17,17 @@ describe("PO-1662 source prefetch", () => {
     const prefetchQuery = vi.fn(async () => undefined);
     prefetchSource({ prefetchQuery } as any, "n1", "nodes/travel");
     const asked = prefetchQuery.mock.calls.map((c: any[]) => c[0]);
-    expect(asked.map((o: any) => o.queryKey)).toEqual([keys.node("n1", "nodes/travel"), keys.census("n1")]);
-    expect(asked[0].staleTime).toBe(PREFETCH_FRESH_MS);
+    expect(asked.map((o: any) => o.queryKey)).toEqual([keys.census("n1"), keys.node("n1", "nodes/travel")]);
+    expect(asked[1].staleTime).toBe(PREFETCH_FRESH_MS);
+  });
+
+  // The census is the nest's listing (GET /census records nothing in the
+  // access log); the document is the read that is logged.
+  it("resting on a source warms the nest census and the page's code, never the document", () => {
+    const prefetchQuery = vi.fn(async () => undefined);
+    warmSource({ prefetchQuery } as any, "n1");
+    expect(prefetchQuery.mock.calls.map((c: any[]) => c[0].queryKey)).toEqual([keys.census("n1")]);
+    expect(() => warmSource(undefined, "n1")).not.toThrow();
   });
 
   it("EX-2 without a query client only the page's code is fetched (nothing else changes)", () => {
@@ -38,11 +47,10 @@ describe("PO-1662 source prefetch", () => {
     const answer = src("components/HootieAnswer.tsx");
     const panel = src("components/HootiePanel.tsx");
     for (const file of [answer, panel]) {
-      expect(file).not.toMatch(/onPointerEnter=\{\(\) => prefetch\(/);
-      expect(file).not.toMatch(/onFocus=\{\(\) => prefetch\(/);
-      expect(file).toMatch(/onPointerEnter=\{preloadDocumentPage\}/);
-      expect(file).toMatch(/onFocus=\{preloadDocumentPage\}/);
-      expect(file).toMatch(/onPointerDown=\{\(\) => prefetch\(/);
+      expect(file).toMatch(/onPointerEnter=\{\(\) => prefetch\.warm\(nestId\)\}/);
+      expect(file).toMatch(/onFocus=\{\(\) => prefetch\.warm\(nestId\)\}/);
+      expect(file).toMatch(/onPointerDown=\{\(\) => prefetch\.press\(nestId, /);
+      expect(file.match(/prefetch\.press\(/g)?.length).toBe(1);
     }
     expect(panel).toMatch(/if \(hasSources\) void preloadDocumentPage\(\)/);
   });
