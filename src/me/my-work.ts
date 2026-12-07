@@ -446,6 +446,15 @@ export async function buildMyWork(params: {
       ]);
   const urgentReviewsTotal = urgentApprovable - urgentMine;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
+  // The count's own totals (PO-1679), worked out before `cap`: the badge reads
+  // a limit=1 answer, which carries one row per section. An "assigned you"
+  // notice about a task already counted as open is not counted again.
+  const openAssigned = assigned.filter((a) => !a.done);
+  const openTaskKeys = new Set(openAssigned.map((a) => `${a.nest_id}\u0000${a.node_id}`));
+  const notificationsUnreadTotal = notifications.filter(
+    (n: { nest_id: string; kind: string; subject_id?: string | null; node_id?: string | null }) =>
+      !(n.kind === "assigned" && openTaskKeys.has(`${n.nest_id}\u0000${n.node_id ?? n.subject_id ?? ""}`)),
+  ).length;
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
   const chat =
     config.TEAM_CHAT_ENABLED && want("chat")
@@ -468,6 +477,11 @@ export async function buildMyWork(params: {
     mentions,
     waiting_on_me_total: waitingOnMeTotal,
     urgent_reviews_total: urgentReviewsTotal,
+    /** Every open task assigned to the caller, however many `assigned` shows. */
+    assigned_open_total: openAssigned.length,
+    /** Unread notices, however many `notifications` shows, less "assigned
+     *  you" notices about a task counted in assigned_open_total. */
+    notifications_unread_total: notificationsUnreadTotal,
     pagination: {
       total: reviewTotal + requestsShown,
       limit,
