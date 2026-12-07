@@ -5,13 +5,16 @@
  * seed's folder name appears in src/surfaces/**.
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import { parseManifest, assertSeedSize, decideItem, seedHash, folderNames, SeedInvalidError, SEED_MAX_NODES } from "../src/surfaces/services/seed-format.js";
 import { categoryHit } from "../src/surfaces/core/filters.js";
 
 const SEEDS = join(process.cwd(), "seeds");
-const bundled = () => readdirSync(SEEDS).filter((d) => statSync(join(SEEDS, d)).isDirectory());
+// A seed is a folder with a seed.md, as bundledSeedIds() reads them; other
+// folders under seeds/ (hootie-system: the Hootie system nest's tool and
+// prompt documents) are not seeds.
+const bundled = () => readdirSync(SEEDS).filter((d) => statSync(join(SEEDS, d)).isDirectory() && existsSync(join(SEEDS, d, "seed.md")));
 const manifestOf = (id: string) => readFileSync(join(SEEDS, id, "seed.md"), "utf8");
 const base = (over = "") => `---
 id: t1
