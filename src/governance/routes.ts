@@ -16,7 +16,8 @@ import { config } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import {
   orgContributorRequesters,
-  ownsWorkingDraft,
+  submitReviewVerdict,
+  credentialMayContribute,
 } from "./org-contribution.js";
 import {
   ValidationError,
@@ -1145,16 +1146,22 @@ governanceNodeRoutes.post("/:nodeId{.+}/submit-review", async (c) => {
 
   const userEmail = await getUserEmail(c);
 
-  // A visibility-only reader — an org contributor (CU-wdqcq05rz6), or anyone
-  // else reaching the nest only because it is 'org'/'public' — may send only
-  // their OWN draft to review. This route is admitted at read tier (reviewers
-  // need it), so without this a reader could push anyone's draft into the
-  // queue under their own name.
-  if (
-    (await isPublicReader(nestId, c.get("userId"))) &&
-    !(await ownsWorkingDraft(nestId, nodeId, userEmail))
-  ) {
-    throw new NotFoundError(`Node not found: ${nodeId}`);
+  // This route is admitted at read tier, so the edit question is asked here,
+  // before submitForReview writes anything: the same one context_submit_review
+  // asks (PO-1721). A reader could otherwise push anyone's draft into the
+  // queue under their own name, and flip a rejected file back to "in review".
+  // A document the caller can't read answers as one with nothing to review,
+  // which is what a document that doesn't exist answers above.
+  const verdict = await submitReviewVerdict({
+    nestId,
+    nodeId,
+    userId: c.get("userId"),
+    userEmail,
+    contributorCredential: credentialMayContribute(c),
+  });
+  if (!verdict.allowed) {
+    if (verdict.hidden) throw new ValidationError("Node has no versions to review");
+    throw new ForbiddenError(`You don't have permission to submit this document for review: ${verdict.reason}`);
   }
 
   let request;

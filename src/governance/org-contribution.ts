@@ -31,6 +31,7 @@ import {
 } from "../shared/errors.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { canReadNode } from "./access-guard.js";
+import { canUserEdit } from "./stewardship-service.js";
 import * as versions from "./version-service.js";
 import { getPendingReview, submitForReview } from "./review-service.js";
 import type { ReviewRequest } from "./types.js";
@@ -157,6 +158,36 @@ async function assertWithinLimits(
       `You have ${MAX_OPEN_CONTRIBUTIONS} suggestions waiting in this nest. Once a reviewer decides some of them you can suggest more.`,
     );
   }
+}
+
+/**
+ * May this caller send this document to review? The one question REST
+ * (`POST …/submit-review`) and MCP (`context_submit_review`) both ask, before
+ * anything is written (PO-1721): submitting is an edit-level action, so the
+ * caller can edit the document, or is an org contributor sending their own
+ * draft on a credential that may contribute. `hidden` means the caller can't
+ * read the document at all: answer as for one that doesn't exist.
+ */
+export async function submitReviewVerdict(p: {
+  nestId: string;
+  nodeId: string;
+  userId: string;
+  userEmail: string;
+  /** credentialMayContribute (REST) / ctx.contributorCredential (MCP). */
+  contributorCredential: boolean;
+}): Promise<{ allowed: true } | { allowed: false; hidden: boolean; reason: string }> {
+  if (!(await canReadNode(p.nestId, p.nodeId, p.userId, p.userEmail))) {
+    return { allowed: false, hidden: true, reason: "not found" };
+  }
+  const edit = await canUserEdit(p.nestId, p.nodeId, p.userEmail);
+  if (edit.allowed) return { allowed: true };
+  if (
+    (await isOrgContribution(p.nestId, p.userId, p.contributorCredential)) &&
+    (await ownsWorkingDraft(p.nestId, p.nodeId, p.userEmail))
+  ) {
+    return { allowed: true };
+  }
+  return { allowed: false, hidden: false, reason: edit.reason };
 }
 
 /** The newest version row is an unreviewed one (draft, pending or rejected)

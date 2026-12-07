@@ -1626,7 +1626,7 @@ Who besides the caller could approve the caller's submission of this document �
 ```json
 { "note": "ready for review", "priority": "low" | "normal" | "high" | "urgent" }
 ```
-Sets node status → `pending_review`. UI locks editing. A caller who reaches the nest only through its visibility (`org` or `public`, an org contributor included) may submit only their **own** draft; anything else is `404`.
+Sets node status → `pending_review`. UI locks editing. Submitting is an edit-level action, asked before anything is written and the same over MCP (`context_submit_review`): the caller can edit the document, or is an org contributor sending their **own** draft. Anyone else, a viewer included, is `403` and nothing changes. A document the caller can't read answers `400` like one that doesn't exist.
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve`
 ```json

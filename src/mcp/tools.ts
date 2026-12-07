@@ -52,7 +52,7 @@ import {
   assertNotPushGated,
   contributeDocument,
   isOrgContribution,
-  ownsWorkingDraft,
+  submitReviewVerdict,
   proposeEdit,
 } from "../governance/org-contribution.js";
 import { listBoards } from "../nests/board-service.js";
@@ -5223,15 +5223,17 @@ async function runTool(
       const node = resolved;
       const nodeLabel = args.title || args.id;
 
-      // Defense-in-depth: submitting a draft for review is an edit-level
-      // action — gate it with the same per-node edit check.
-      const submitCheck = await stewardship.canUserEdit(ctx.nestId, node.id, userEmail);
-      // An org contributor (CU-wdqcq05rz6) may send their OWN draft to review.
-      const ownContribution =
-        !submitCheck.allowed &&
-        (await isOrgContribution(ctx.nestId, userId, ctx.contributorCredential === true)) &&
-        (await ownsWorkingDraft(ctx.nestId, node.id, userEmail));
-      if (!submitCheck.allowed && !ownContribution) {
+      // Submitting is an edit-level action: the one question the REST route
+      // asks too (an editor, or an org contributor's own draft), before
+      // submitForReview writes anything.
+      const submitCheck = await submitReviewVerdict({
+        nestId: ctx.nestId,
+        nodeId: node.id,
+        userId,
+        userEmail,
+        contributorCredential: ctx.contributorCredential === true,
+      });
+      if (!submitCheck.allowed) {
         return toolError(
           `You don't have permission to submit "${nodeLabel}" for review: ${submitCheck.reason}`,
           "UNAUTHORIZED_ACTION",
