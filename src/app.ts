@@ -76,6 +76,7 @@ import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
 import { hootieRoutes, homeHootieRoutes } from "./hootie/routes.js";
 import { instructionsRoutes as hootieInstructionsRoutes } from "./hootie/instructions-routes.js";
+import { briefingRoute } from "./hootie/briefing-routes.js";
 import { verifyModelKey } from "./hootie/model.js";
 import {
   HOOTIE_BRAND_FIELDS,
@@ -1107,6 +1108,8 @@ export function createApp(): Hono<AuthEnv> {
     // retried once on PromptOwl's gateway. Default on; it acts only when the
     // licence has a gateway (model_fallback_available).
     model_fallback_promptowl: config.MODEL_FALLBACK_PROMPTOWL,
+    // PO-1654: Hootie speaks first on Home, by default.
+    hootie_proactive: config.HOOTIE_PROACTIVE,
     model_fallback_available: !!getModelGateway(),
     subagent_runs_enabled: config.FEATURE_SUBAGENT_RUNS,
     metacognition_enabled: config.FEATURE_METACOGNITION,
@@ -1496,6 +1499,11 @@ export function createApp(): Hono<AuthEnv> {
         name: "HOOTIE_ENABLED",
         value: body.hootie_enabled ? "true" : "false",
       });
+    }
+    // PO-1654: Hootie speaks first on Home unless a person turns it off.
+    if ("hootie_proactive" in body) {
+      if (typeof body.hootie_proactive !== "boolean") addError("hootie_proactive", "Must be true or false.");
+      else pending.push({ name: "HOOTIE_PROACTIVE", value: body.hootie_proactive ? "true" : "false" });
     }
     if ("model_fallback_promptowl" in body) {
       if (typeof body.model_fallback_promptowl !== "boolean") addError("model_fallback_promptowl", "Must be true or false.");
@@ -2569,6 +2577,8 @@ export function createApp(): Hono<AuthEnv> {
   app.route("/hootie", homeHootieRoutes);
   // Hootie's organization and personal instruction layers (PO-1656).
   app.route("/hootie", hootieInstructionsRoutes);
+  // Home's briefing (PO-1654): what changed and what waits, at Home open.
+  app.post("/hootie/briefing", briefingRoute);
 
   app.use("/me/*", flexAuthMiddleware);
   // Saved messages and cross-nest message search (PO-1196); each 404s while

@@ -231,6 +231,14 @@ export function systemDocNow(rel: string): SystemDoc {
   return docs.get(id) ?? parseDoc(SEEDS[id]?.content ?? "");
 }
 
+/** One wording from a card document's settings:
+ *  `words("cards/briefing", "why", "review", { who })`, `{name}` filled
+ *  from `vars` (a missing one stays empty). */
+export function words(rel: string, group: string, key: string, vars: Record<string, string | number | null | undefined> = {}): string {
+  const g = systemDocNow(rel).meta[group] as Record<string, unknown> | undefined;
+  return String(g?.[key] ?? "").replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? ""));
+}
+
 /**
  * Read every Hootie document: one query for the approved versions, and a
  * rebuild only for a version not read before. What is served afterwards is
