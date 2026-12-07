@@ -36,6 +36,28 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   view-provider.ts  show_view: a view the turn's reads returned, inline as a
                     card drawn by the hosted view page (the view node's own
                     renderer), on the person's session
+  tool-docs.ts      tools, helpers and prompt lines as DOCUMENTS: reads the
+                    Hootie system nest's seed (seeds/hootie-system/tools,
+                    agents, prompts) and binds each tool document to an MCP op
+                    (`mcp:<op>`) or a primitive (`primitive:<name>`). A
+                    document never widens: permission is the bound op's, a
+                    write stays a write. Temporary loader until the system
+                    nest's own loader lands; the format stays
+  app-files.ts      the app primitives that read: app_files, app_read (an app
+                    is a folder apps/<name>/: data = table, page = HTML,
+                    view = binds them, tagged view:app), found by name with
+                    the person's reads and the view's "App files" line
+  app-provider.ts   the app primitives that write: app_write (create/replace a
+                    file), app_edit (exact-string replace, applied again at
+                    Confirm). One gate + one propose step; a page carries a
+                    live preview; creating the view shows the app inline
+  task-provider.ts  task: hand work to a helper as a CHILD TURN (own
+                    TurnContext, budget, clock, parentTurnId), fresh
+                    conversation, the helper's tools only, depth 1, writes on
+                    the parent's one card. Helpers are documents: the system
+                    seed's agents/ and a nest's published agent/skill
+                    documents tagged `subagent`. Run record (HelperRun: run
+                    id, parent turn, steps, result) to `kit.onRun`
   people.ts         find_people: a colleague by name, from the rosters the
                     person may @mention (the /mentionable gate); its own
                     "lookup" allowance, never a search. The people a question
@@ -113,3 +135,41 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
 - **Cards** for a nest's own layouts are its views (dashboards, tables and
   boards bound to data, apps), shown with the renderer a view node already
   uses. No second template language.
+
+## Apps, launching and helpers (PO-1653)
+
+Like a coding agent in a project folder: an app is a folder, and Hootie
+lists, reads, writes and edits its files one at a time. Edit is an exact
+replace, so "add a due date column" changes one header line and a small
+change never rewrites the page. Every write goes on the one card; the card
+previews a page in the artifact draft sandbox (`ArtifactPreviewFrame`) with
+the table's rows; Confirm runs `context_create` / `context_update` as the
+person, and the view's result hands back a view card, so the app opens
+inline. Launching is existing ops bound by tool documents: `show_view`,
+`context_app_pin` (me / the team), `context_metacognition_list` and
+`context_metacognition_run` (Setup's keep-current agents, owner or admin;
+running is a write, so it is proposed). Skills and runnables are not run
+here: the server doesn't execute them (an outside runner does), so there is
+no endpoint to bind.
+
+In a nest with review on, each file written is sent to the reviewers
+(`context_submit_review`, as an MCP agent would), and a file with a newer
+version waiting for review (rows the app added, say) is not changed from
+the approved text: Hootie says so instead of dropping that version. An
+owner-only list the server's annotations call a read
+(`context_metacognition_list`) runs at once for an owner or admin; anyone
+else gets the owner-only answer before it runs.
+
+What is a document, not code: the seven tool definitions (names,
+descriptions, schemas, bindings), the App builder helper's instructions, and
+the apps prompt lines. What stays in code: the four app primitives, the task
+runner (a child turn), the loader.
+
+### Hooking into helper runs
+
+`taskProvider.load(ctx, systemHelpers, kit)` takes a `TaskKit`:
+`toolsFor(ctx)` (the turn's tools for a child context), `run(...)` (the
+turn's loop on its model route) and an optional `onRun(run: HelperRun)`,
+called on start, after each step and at the end with
+`{ run_id, parent_turn_id, user_id, agent, started_at, steps[], status,
+result }`. Show a run only to its `user_id`.
