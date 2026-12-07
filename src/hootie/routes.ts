@@ -59,7 +59,7 @@ import type { RegistryContext } from "./mcp-provider.js";
  * module has finished loading, so neither side sees the other half-built.
  */
 export const homeModules = async () => {
-  const [scope, registry, plate, message, confirm, external, skills, view, people] = await Promise.all([
+  const [scope, registry, plate, message, confirm, external, skills, view, people, apps, task, docs] = await Promise.all([
     import("./scope.js"),
     import("./mcp-provider.js"),
     import("./plate-provider.js"),
@@ -69,6 +69,9 @@ export const homeModules = async () => {
     import("./skills-provider.js"),
     import("./view-provider.js"),
     import("./people.js"),
+    import("./app-provider.js"),
+    import("./task-provider.js"),
+    import("./tool-docs.js"),
   ]);
   return {
     resolveHomeScope: scope.resolveHomeScope,
@@ -82,6 +85,12 @@ export const homeModules = async () => {
     useSkillTool: skills.useSkillTool,
     showViewTool: view.showViewTool,
     people,
+    mcpRegistry: registry.mcpRegistry,
+    appPrimitives: apps.appPrimitives,
+    taskProvider: task.taskProvider,
+    systemDocs: docs.systemDocs,
+    docTools: docs.docTools,
+    docPromptLines: docs.docPromptLines,
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
@@ -396,7 +405,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   let homeExtra: string[] = [];
   let proposals: InstanceType<Awaited<ReturnType<typeof homeModules>>["Proposals"]> | null = null;
   if (home) {
-    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools, findSkills, skillLines, useSkillTool, showViewTool } = await homeModules();
+    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools, findSkills, skillLines, useSkillTool, showViewTool, mcpRegistry, appPrimitives, taskProvider, systemDocs, docTools, docPromptLines } =
+      await homeModules();
+    // Tools, helpers and prompt lines that are documents (tool-docs.ts).
+    const docs = await systemDocs();
     // Writes never run in the turn: each becomes a proposal, and the turn's
     // proposals reach the person as one card (confirm.ts).
     proposals = new Proposals(userId);
@@ -415,20 +427,32 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       // question about sharing.
       request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => (typeof t.content === "string" ? t.content : "")), message].join("\n"),
     };
-    tools = [
-      ...mcpTools(registry),
-      plateTool(registry),
+    // The turn's tools for a context: this turn's, or a helper's child turn.
+    const toolsFor = (ctx: RegistryContext): HootieTool[] => [
+      ...mcpTools(ctx),
+      plateTool(ctx),
       homePeople!.peopleTool(colleagues!, home),
-      ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
+      ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(ctx)] : []),
       // The connections belong to the nests' agents: offered while agents are on.
-      ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
-      showViewTool(registry, (nest, id) => gathered.nodes.find((n) => n.nest_id === nest && n.id === id)),
+      ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(ctx) : []),
+      showViewTool(ctx, (nest, id) => gathered.nodes.find((n) => n.nest_id === nest && n.id === id)),
+      // Tool documents, bound to MCP ops or to the app primitives.
+      ...docTools(docs.tools, ctx, mcpRegistry(), appPrimitives(ctx)),
     ];
+    tools = toolsFor(registry);
+    homeExtra = docPromptLines(docs.prompts, tools);
     const skills = await findSkills(registry);
     if (skills.length) {
       tools.push(useSkillTool(registry, skills));
-      homeExtra = skillLines(skills, question);
+      homeExtra.push(...skillLines(skills, question));
     }
+    // Helpers run as child turns of this one, on its model route (task-provider.ts).
+    const task = taskProvider.load(registry, skills, docs.helpers, {
+      toolsFor,
+      run: (p) => runAgent({ apiKey: credential.apiKey, model: callModel, baseUrl: credential.baseUrl, route, ...p, fenceTag, stillAllowed }),
+    });
+    tools.push(...task.tools);
+    homeExtra.push(...task.lines);
   } else {
     // Someone who reaches the nest only through document or folder shares has
     // no board surface over REST or MCP, so none here (security r1 F4).

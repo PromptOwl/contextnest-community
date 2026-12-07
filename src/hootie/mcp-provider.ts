@@ -29,7 +29,7 @@
  * executor.
  */
 import { config } from "../config.js";
-import { MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
+import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
   SERVER_TOOL_DEFINITIONS,
@@ -66,6 +66,9 @@ export interface RegistryEntry {
   nest: "required" | "optional" | "none";
   /** A read with writing actions too: the full schema, for proposing them. */
   write_schema?: Record<string, unknown>;
+  /** A write-scoped op the server's annotations call a read (an owner-only
+   *  list): it runs now, as the person, like a managing tool's list action. */
+  lists?: true;
 }
 
 const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
@@ -312,6 +315,13 @@ const READER_WRITES = new Set([
 export const readOnlyHere = (nest: ReadableNest) =>
   `${nest.name} is read-only for this person: only its owner, an admin or an editor can change it. Say so, and offer to ask one for access (context_request_access, which you can propose).`;
 
+/** Owner/admin-only tools (MCP_ADMIN_TOOLS), said before anything is
+ *  proposed to someone who doesn't run the nest: fixed copy. */
+export const ownerOnlyHere = (nest: ReadableNest) =>
+  `In ${nest.name} only its owner or an admin can do that. Say so, and offer to ask one (a message, which you can propose).`;
+
+const MANAGES = new Set(["owner", "admin"]);
+
 /**
  * A write the model asked for, as a proposal: the card's rows come from its
  * arguments, a document's text change shows before and after, and Confirm
@@ -325,6 +335,7 @@ export async function proposeEntry(
 ): Promise<ToolOutput> {
   if (!ctx.proposals) return { content: `${entry.name} writes; writing is not available here. Tell the person what you would change.`, isError: true };
   if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
+  if (nest && MCP_ADMIN_TOOLS.has(entry.name) && !MANAGES.has(nest.permission)) return { content: ownerOnlyHere(nest), isError: true };
   if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
   const titleOf = (id: string) =>
     (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.scope.nests.get(id)?.name ?? null;
@@ -378,22 +389,24 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
   // A managing tool's `list` action only lists; the read-only gate can't
   // tell its actions apart, so it runs as the person's own call. Any other
   // action of a writing tool is a proposal.
-  if (entry.effect === "write" && lists(args)) return runEntry(entry, args, nest, ctx, "write");
+  if (nest && MCP_ADMIN_TOOLS.has(entry.name) && !MANAGES.has(nest.permission)) return { content: ownerOnlyHere(nest), isError: true };
+  if (entry.effect === "write" && lists(entry, args)) return runEntry(entry, args, nest, ctx, "write");
   if (entry.effect === "write") return proposeEntry(entry, args, nest, ctx);
   const out = await runEntry(entry, args, nest, ctx);
   if (entry.write_schema && refusedAsRead(out)) return proposeEntry(entry, args, nest, ctx);
   return out;
 }
 
-const lists = (args: Record<string, unknown>) => args.action === "list";
+const lists = (entry: RegistryEntry, args: Record<string, unknown>) => entry.lists === true || args.action === "list";
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {
-  return `${entry.effect === "write" && !lists(args) ? "Proposed: " : ""}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
+  return `${entry.effect === "write" && !lists(entry, args) ? "Proposed: " : ""}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
 }
 
-/** One registry entry as a tool the model calls directly. */
-function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
+/** One registry entry as a tool the model calls directly (tool documents
+ *  bound to an MCP op use it too, tool-docs.ts). */
+export function mcpEntryTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
   return {
     name: entry.name,
     kind: entry.name === "context_search" || entry.name === "context_query" ? "search" : "read",
@@ -526,6 +539,7 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
 /** The writes offered as tools of their own (each proposes, never runs). */
 export const CORE_WRITES = ["context_create", "context_update", "context_comment"];
 
+
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
 export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
@@ -535,8 +549,8 @@ export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpReg
   const callable = ctx.proposals ? entries : entries.filter((e) => e.effect === "read");
   return [
     listNestsTool(ctx),
-    ...core.map((e) => asTool(e, ctx)),
-    ...writes.map((e) => asTool(e, ctx)),
+    ...core.map((e) => mcpEntryTool(e, ctx)),
+    ...writes.map((e) => mcpEntryTool(e, ctx)),
     findToolsTool(entries, !!ctx.proposals),
     callToolTool(callable, ctx),
   ];

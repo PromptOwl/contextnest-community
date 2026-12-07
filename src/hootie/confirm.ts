@@ -80,7 +80,9 @@ export function effectOf(name: string, args: Record<string, unknown> = {}): Conf
 export const asksTwice = (a: Pick<ConfirmAction, "effect">): boolean => a.effect === "remove" || a.effect === "access";
 
 /** What one confirmed action does when it runs. */
-export type Execute = (args: Record<string, unknown>) => Promise<ConfirmResult["text"] | { text: string; isError: true }>;
+export type Execute = (
+  args: Record<string, unknown>,
+) => Promise<ConfirmResult["text"] | { text: string; isError: true } | { text: string; card: NonNullable<ConfirmResult["card"]> }>;
 
 interface Pending {
   action: ConfirmAction;
@@ -184,7 +186,13 @@ export async function confirmBatch(params: {
     }
     try {
       const out = await p.execute(args);
-      results.push(typeof out === "string" ? { id: p.action.id, ok: true, text: out } : { id: p.action.id, ok: false, text: out.text });
+      results.push(
+        typeof out === "string"
+          ? { id: p.action.id, ok: true, text: out }
+          : "card" in out
+            ? { id: p.action.id, ok: true, text: out.text, card: out.card }
+            : { id: p.action.id, ok: false, text: out.text },
+      );
     } catch (err) {
       console.error("[hootie] a confirmed action failed", err);
       results.push({ id: p.action.id, ok: false, text: "That didn't go through. Nothing else was changed by it." });
