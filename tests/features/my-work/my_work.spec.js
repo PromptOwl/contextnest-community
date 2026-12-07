@@ -128,7 +128,9 @@ async function withAuthor(primary_user, secondary_user, commonFunction) {
  *  their email only when they set none. Read from the same /me/work row. */
 async function requesterLabel(page, nodeId) {
   const res = await page.request.get('/me/work');
-  const row = ((await res.json()).items ?? []).find((i) => i.node_id === nodeId);
+  const items = (await res.json()).items ?? [];
+  // The row for this document; for a dialog about a folder or a nest, any row the same person asked for.
+  const row = items.find((i) => i.node_id === nodeId) ?? items.find((i) => i.requested_by === secondaryRole.email);
   return (row?.requested_by_name || row?.requested_by || secondaryRole.email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -765,7 +767,7 @@ test.describe('My Work', () => {
       const deleteDialog = myWork.reasonDialog(`Delete "${honoured}"?`);
       await expect(deleteDialog).toBeVisible();
       await expect(deleteDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${honouredReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${honouredReason}"\\.`)
       );
       await expect(deleteDialog).toContainText('It cannot be undone.');
       await expect(myWork.reasonInput).toHaveCount(0);
@@ -788,7 +790,7 @@ test.describe('My Work', () => {
       const rejectDialog = myWork.reasonDialog('Reject this deletion request');
       await expect(rejectDialog).toBeVisible();
       await expect(rejectDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${refusedReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${refusedReason}"\\.`)
       );
       await expect(rejectDialog).toContainText('The document stays');
       await expect(myWork.reasonLabel).toHaveText('Why are you rejecting?');
@@ -1247,7 +1249,7 @@ test.describe('My Work', () => {
       const rejectDialog = myWork.reasonDialog('Reject this archive request');
       await expect(rejectDialog).toBeVisible();
       await expect(rejectDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${refusedReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${refusedReason}"\\.`)
       );
       await expect(rejectDialog).toContainText('The nest stays where it is');
       await expect(myWork.reasonConfirm).toBeDisabled();
@@ -1273,7 +1275,7 @@ test.describe('My Work', () => {
       const archiveDialog = myWork.reasonDialog(`Archive "${nest.name}"?`);
       await expect(archiveDialog).toBeVisible();
       await expect(archiveDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${honouredReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${honouredReason}"\\.`)
       );
       await expect(archiveDialog).toContainText(
         'The nest goes read-only and leaves the dashboard; nothing is deleted and you can restore it.'
