@@ -94,7 +94,7 @@ const KIND_WORD: Record<Exclude<DecisionKind, "external">, string> = {
 };
 
 /** Needs your decision: reviews, deletion and access requests, and external
- *  edits, as one list, newest first. */
+ *  edits, as one list, newest first (`newestWaitingFirst`). */
 export function decisionRows(items: WorkItem[] | undefined, external: ExternalDecision[] | undefined): DecisionRow[] {
   const rows: DecisionRow[] = [
     ...(items ?? []).map((i) => ({
@@ -119,13 +119,31 @@ export function decisionRows(items: WorkItem[] | undefined, external: ExternalDe
       at: e.detected_at,
     })),
   ];
-  // Reviews carry SQL timestamps ("2026-12-04 08:00:00", UTC), external
-  // edits ISO ones: compare as instants, not strings.
-  const ms = (s: string) => {
-    const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`);
-    return Number.isNaN(t) ? 0 : t;
-  };
-  return rows.sort((a, b) => ms(b.at) - ms(a.at));
+  return rows.sort(newestWaitingFirst);
+}
+
+/** Reviews carry SQL timestamps ("2026-12-04 08:00:00", UTC), external
+ *  edits ISO ones: compared as instants, not strings. */
+function instant(s: string): number {
+  const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`);
+  return Number.isNaN(t) ? 0 : t;
+}
+
+const TITLE_ORDER = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
+/**
+ * The order of what waits on a decision: newest first. SQL stamps a request
+ * to the second, so a batch submitted together shares one; inside a second
+ * the title decides, descending with numbers compared as numbers, so a
+ * numbered batch reads 54, 53 … 01 like the rest of the list (it read 45,
+ * 46, 47 … before: recording 07, 2026-12-07). The key last, so the order
+ * never depends on the order the rows arrived in.
+ */
+export function newestWaitingFirst(
+  a: { at: string; title: string; key: string },
+  b: { at: string; title: string; key: string },
+): number {
+  return instant(b.at) - instant(a.at) || TITLE_ORDER.compare(b.title, a.title) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 export type DecisionTarget = { to: "nest-tab"; tab: "stream" | "external-edits" } | { to: "review-pane" };
