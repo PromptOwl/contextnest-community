@@ -35,7 +35,7 @@ sharingRoutes.get("/collaborators", async (c) => {
   const db = getDb();
   const nestId = c.req.param("nestId")!;
   const collabs = (await db.all(
-    `SELECT nc.*, u.email, u.name,
+    `SELECT nc.*, u.email, u.name, u.created_at AS user_created_at,
             CASE WHEN EXISTS (SELECT 1 FROM system_accounts sa WHERE sa.user_id = nc.user_id)
                  THEN 'system' ELSE 'human' END AS principal_kind
        FROM nest_collaborators nc
