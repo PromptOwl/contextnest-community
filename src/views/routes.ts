@@ -58,7 +58,7 @@ import {
   writeTargets,
   type WriteFrames,
 } from "./write.js";
-import { renderViewPage, type LinkResolver } from "./render.js";
+import { renderViewAppPage, renderViewPage, type LinkResolver } from "./render.js";
 import { callerRefResolver } from "../tables/refs.js";
 import { documentWebPath } from "../shared/web-links.js";
 import {
@@ -307,17 +307,29 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
     if (!f) return "";
     return `${q ? "&" : "?"}wt=${f.token}&av=${artifactVersions[blockId]}`;
   };
+  const frameUrl = (blockId: string) =>
+    `/nests/${encodeURIComponent(s.nestId)}/nodes/${pathOf(s.viewId)}/view/blocks/${encodeURIComponent(blockId)}/hosted${q}${writeQuery(blockId)}`;
+  // App mode: just the view's app (its first html block), edge to edge. A
+  // view with no app falls through to the full page below.
+  const appHtml =
+    c.req.query("mode") === "app"
+      ? renderViewAppPage({
+          title: s.layout.title,
+          blocks,
+          frameUrl,
+          ...(writes ? { writeConfigJson: writeConfigJson(writeFrames) } : {}),
+        })
+      : null;
   // The resolver scans the whole nest; build it only when something will link.
   const links =
     s.layout.body.includes("[[") ||
     blocks.some((b) => b.ok && (b.kind === "list" || (b.kind === "md" && b.text.includes("[["))));
-  const html = renderViewPage({
+  const html = appHtml ?? renderViewPage({
     title: s.layout.title,
     intro: s.layout.body,
     blocks,
     resolveLink: links ? await viewerLinkResolver(s.nestId, s.viewer) : undefined,
-    frameUrl: (blockId) =>
-      `/nests/${encodeURIComponent(s.nestId)}/nodes/${pathOf(s.viewId)}/view/blocks/${encodeURIComponent(blockId)}/hosted${q}${writeQuery(blockId)}`,
+    frameUrl,
     truncated: !!s.layout.meta && s.layout.meta.blocks.length > CAPS.MAX_BLOCKS,
     invalidLayout: !s.layout.meta,
     ...(writes ? { writeConfigJson: writeConfigJson(writeFrames) } : {}),
@@ -335,7 +347,7 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
     userId: s.viewer.userId,
     userEmail: s.viewer.email,
     ...(s.served != null ? { versions: { [s.viewId]: s.served } } : {}),
-    detail: "view page",
+    detail: appHtml ? "view page (app)" : "view page",
   });
   return c.html(html);
 });

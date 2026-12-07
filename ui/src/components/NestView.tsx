@@ -4,6 +4,7 @@
  */
 import { Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { NestVisibilityControl } from "./NestVisibilityControl";
+import { NestHeaderVisibility } from "./NestHeaderVisibility";
 import { lazyChunk } from "../lib/lazy-chunk";
 import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
@@ -1543,12 +1544,20 @@ export function NestView({
         onBack={onBack}
         title={
           canManage ? (
-            // A floor on the name's width so the header's chips wrap under it
-            // on a phone instead of truncating it to one letter.
-            // The field is as wide as the name, so the view switch sits right
-            // after it (PO-1627); a long name stops at 24rem and truncates.
-            <div className="min-w-0 max-w-full">
-              <div className="flex items-center gap-1">
+            // The input is as wide as the name, so the visibility menu sits
+            // right beside it (PO-1559): an invisible copy of the text sizes
+            // the grid cell both share. A long name truncates instead of
+            // pushing the menu off a phone screen. Keep the copy's font,
+            // padding and border classes the same as the input's. The view
+            // switch (PO-1627) sits right after it; past 24rem the name truncates.
+            <div className="min-w-[11rem] flex-1 sm:min-w-0 sm:max-w-[24rem] sm:flex-initial">
+              <div className="-ml-1 grid grid-cols-[minmax(0,max-content)] items-center">
+                <span
+                  aria-hidden
+                  className="invisible col-start-1 row-start-1 overflow-hidden whitespace-pre border-b border-transparent px-1 text-xl font-semibold"
+                >
+                  {editableName || " "}
+                </span>
                 <input
                   value={editableName}
                   onChange={(e) => {
@@ -1571,9 +1580,11 @@ export function NestView({
                     }
                   }}
                   aria-label="Nest name"
+                  // size=1: the input's own width never widens the cell;
+                  // the invisible copy of the name sets it.
+                  size={1}
                   title="Click to rename — saved automatically"
-                  style={{ width: `calc(${Math.max(4, editableName.length)}ch + 0.75rem)` }}
-                  className="max-w-[min(24rem,calc(100vw-6rem))] min-w-0 truncate text-xl font-semibold bg-transparent outline-none border-b border-transparent hover:border-border focus:border-primary px-1 -ml-1 rounded-sm"
+                  className="col-start-1 row-start-1 w-full min-w-0 truncate text-xl font-semibold bg-transparent outline-none border-b border-transparent hover:border-border focus:border-primary px-1 rounded-sm"
                 />
               </div>
               {renameError && (
@@ -1599,38 +1610,50 @@ export function NestView({
         }
         badges={
           <>
+            {/* Who can see this nest, right after its name (PO-1559, Misha
+              2026-11-24): the menu for the owner or an admin, a label for
+              everyone else (private included) and on an archived nest.
+              Gated on !initialLoad (not `loading`, which flips on every
+              background refetch) so the "private" default never flashes. */}
+            <NestHeaderVisibility
+              ready={!initialLoad}
+              canManage={canManage}
+              visibility={visibility}
+              menu={
+                <NestVisibilityControl
+                  nestId={nestId}
+                  variant="header"
+                  // Team sharing lives on the Collaborators tab, whose add
+                  // control opens on Team on a shared deployment.
+                  onShareWithTeam={() => setActiveTab("collaborators")}
+                  onChanged={fetchData}
+                  onError={(m) => {
+                    if (m) toast.error(m);
+                  }}
+                />
+              }
+            />
+            {/* Rename opens the name + description dialog; the name input
+              still edits inline. */}
+            {canManage && !initialLoad && (
+              <button
+                type="button"
+                onClick={() => {
+                  // Flush a pending inline rename first so the dialog primes
+                  // from the latest text instead of racing the debounce.
+                  flushRename();
+                  setShowRename(true);
+                }}
+                className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                title="Rename nest"
+                aria-label="Rename nest"
+                data-testid="nest-rename"
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+            )}
             {/* Pin this nest to the top of the rail (PO-1441). */}
             <NestPinButton nestId={nestId} variant="header" />
-            {/* Visibility — a read-only badge for everyone who can't manage
-              the nest (owner/admin get the menu in the action row). Gated on !initialLoad (not `loading`,
-              which flips on every background refetch too — see its
-              definition above) so the header never flashes the "private"
-              default before the real value lands from fetchData. */}
-            {!initialLoad && !canManage && (
-              visibility !== "private" && (
-                <Badge
-                  variant="outline"
-                  // Green for public, blue for org — same pairing the dashboard
-                  // card badge uses, so the two tiers never read as one colour.
-                  className={`shrink-0 gap-1 ${visibility === "public"
-                    ? "border-green-200 bg-green-50 text-green-700"
-                    : "border-blue-200 bg-blue-50 text-blue-700"
-                    }`}
-                  title={
-                    visibility === "public"
-                      ? "Anyone with the URL can read this nest"
-                      : "Everyone signed in to this deployment can read this nest"
-                  }
-                >
-                  {visibility === "public" ? (
-                    <Globe className="h-3 w-3" />
-                  ) : (
-                    <Building2 className="h-3 w-3" />
-                  )}
-                  {visibility === "public" ? "Public" : "Organization"}
-                </Badge>
-              )
-            )}
             {/* Reader mode's switch lives in Settings and the ⋯ menu. While it
               is on, a quiet badge says so — public readers then get the
               docs view, which the owner should not have to open a menu to
@@ -1693,43 +1716,6 @@ export function NestView({
           </>
         }
       >
-        {/* Rename and visibility, first in the action row (owner/admin).
-            Rename opens the name + description dialog; the name input still
-            edits inline. Visibility: all three tiers, the acknowledgements
-            and the server's admins-only caps. !initialLoad (not `loading`,
-            which flips on every background refetch): the description has
-            landed, the "private" default never flashes, and the row does not
-            jump on a refetch. */}
-        {canManage && !initialLoad && (
-          <button
-            type="button"
-            onClick={() => {
-              // Flush a pending inline rename first so the dialog primes
-              // from the latest text instead of racing the debounce.
-              flushRename();
-              setShowRename(true);
-            }}
-            className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-            title="Rename nest"
-            aria-label="Rename nest"
-            data-testid="nest-rename"
-          >
-            <Pencil className="h-4 w-4" />
-          </button>
-        )}
-        {canManage && !initialLoad && (
-          <NestVisibilityControl
-            nestId={nestId}
-            variant="header"
-            // Team sharing lives on the Collaborators tab, whose add
-            // control opens on Team on a shared deployment.
-            onShareWithTeam={() => setActiveTab("collaborators")}
-            onChanged={fetchData}
-            onError={(m) => {
-              if (m) toast.error(m);
-            }}
-          />
-        )}
         {/* Connect (external clients) and Add-with-AI (seed content) are
               distinct first-class actions — Connect wires tools, Add-with-AI
               generates context into the nest. */}

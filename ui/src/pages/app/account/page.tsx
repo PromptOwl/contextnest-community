@@ -8,6 +8,7 @@ import { Shield, UserRound } from "lucide-react";
 import { useAuth } from "../../../auth/AuthContext";
 import { updateProfile } from "../../../lib/api";
 import { ChangePasswordDialog } from "../../../components/ChangePasswordDialog";
+import { BrowserAlertsSetting } from "../../../components/BrowserAlertsSetting";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -115,6 +116,8 @@ export default function AccountPage() {
       >
         <span className="tracking-widest text-muted-foreground" aria-hidden>••••••••••••</span>
       </Row>
+
+      <BrowserAlertsSetting />
 
       <ChangePasswordDialog open={showPassword} onClose={() => setShowPassword(false)} />
     </div>
