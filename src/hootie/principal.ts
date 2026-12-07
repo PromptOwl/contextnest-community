@@ -15,6 +15,7 @@ import type { IndexedNest } from "../mcp/server-routes.js";
 import { getNest } from "../nests/service.js";
 import { nestChatEnabled } from "../chat/settings.js";
 import { isNestMember } from "../channels/channel-service.js";
+import { canOpenNode } from "../governance/mention-notify.js";
 
 export interface ReadableNest {
   id: string;
@@ -67,6 +68,27 @@ export class Principal {
       console.error("[hootie] access re-check failed; ending the turn", nestId, err);
       return false;
     }
+  }
+
+  /**
+   * May this person open THIS page, now? Asked right before a read that
+   * names a page: the nest re-check passes anyone who still holds some
+   * share, so a share on this one page revoked mid-question would otherwise
+   * still read. Open mode has no per-person access. A failed check is a no.
+   */
+  async mayOpen(nestId: string, nodeId: string): Promise<boolean> {
+    if (config.AUTH_MODE === "open") return true;
+    if (!this.nests.has(nestId)) return false;
+    return canOpenNode(nestId, nodeId, this.userId, this.email).catch((err) => {
+      console.error("[hootie] page access check failed; refusing the read", nestId, err);
+      return false;
+    });
+  }
+
+  /** Reaches the nest only through document or folder shares (no board
+   *  surface, as over REST). */
+  grantOnly(nestId: string): boolean {
+    return config.AUTH_MODE !== "open" && this.nests.get(nestId)?.permission === "none";
   }
 
   /** Live, not the turn-start snapshot. */

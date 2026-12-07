@@ -14,7 +14,7 @@
  * document, it can't widen what Hootie may read, and any change it leads to
  * still goes to the person's confirm card.
  */
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { callAs, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";

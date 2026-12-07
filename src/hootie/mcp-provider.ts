@@ -29,7 +29,8 @@
  * executor.
  */
 import { config } from "../config.js";
-import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
+import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, handleToolCall, type ToolResult } from "../mcp/tools.js";
+import { engineCache } from "../nodes/engine.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
   SERVER_TOOL_DEFINITIONS,
@@ -46,16 +47,18 @@ import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
 import { toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
-import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./tools.js";
+import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./agent.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
-import { nestNodeKey, type TurnContext } from "./turn.js";
+import { admitInNest, nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { effectOf, manages, ownerOnlyHere, propose, registerExecutor, type Proposals } from "./confirm.js";
 import { HOOTIE_CLIENT } from "./context.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
+import { defuseFence, type Gathered } from "./retrieval.js";
+import { resolveContext } from "../nodes/context-service.js";
 
 /** One MCP tool as Hootie sees it. */
 export interface RegistryEntry {
@@ -123,6 +126,20 @@ export function mcpRegistry(): RegistryEntry[] {
 /** The node-id arguments the allowlist checks. */
 const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
+/** The arguments a document may also be named in by its exact title. */
+const TITLE_ARGS = new Set(["id", "node_id", "node"]);
+/** The arguments that name a page an op opens. */
+const PAGE_ARGS = ["id", "node_id", "node"];
+/** Fixed copy for a page this person may not open now. */
+const UNAVAILABLE = "That isn't available to this person.";
+/** The board surface: closed to someone who reaches a nest only through
+ *  shares, as over REST (security r1 F4). */
+const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
+
+/** Whether this turn offers a registry tool at all. */
+export function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
+  return !(BOARD_OPS.has(entry.name) && ctx.principal.nestId !== null && ctx.principal.grantOnly(ctx.principal.nestId));
+}
 
 /** What the provider acts with: the turn's principal, never more. */
 export interface RegistryContext {
@@ -140,6 +157,8 @@ export interface RegistryContext {
   /** What the person asked this turn (and just before), for the checks
    *  that depend on it: an access change only when they asked for one. */
   request?: string;
+  /** What was read before round one (context.ts): a search says what is new. */
+  gathered?: Gathered;
 }
 
 /** An email → the person's name, from the people this person can @mention;
@@ -154,7 +173,7 @@ export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "princi
 /** Fixed copy: never echoes the nest or id that was asked for. */
 export const NO_SUCH_NEST = "No nest you can read has that name or id. list_nests shows them.";
 export const NOT_ALLOWED_NODE =
-  "Not allowed: name a document only by an id a document or tool result gave you in this conversation, in the same nest.";
+  "Not allowed: name a document only by an id or exact title a document or tool result gave you in this conversation, in the same nest.";
 const MAX_RESULT_CHARS = 16_000;
 
 /** One node a server read handed this person, in `nest`: the model may name
@@ -218,6 +237,14 @@ export function admitCall(
   }
   const args: Record<string, unknown> = { ...((input as Record<string, unknown>) ?? {}) };
   delete args.client;
+  // The schema's own bounds, before anything runs: no prototype keys, and a
+  // value from the allowed set where the schema names one.
+  const props = (entry.input_schema.properties ?? {}) as Record<string, { enum?: unknown[] } | undefined>;
+  for (const [key, value] of Object.entries(args)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") return { refused: "Invalid input." };
+    const allowed = Object.hasOwn(props, key) ? props[key]?.enum : undefined;
+    if (Array.isArray(allowed) && !allowed.includes(value)) return { refused: `${key} must be one of: ${allowed.join(", ")}.` };
+  }
   let nest: ReadableNest | null = null;
   if (entry.nest === "none") {
     delete args.nest;
@@ -225,13 +252,36 @@ export function admitCall(
     nest = ctx.principal.resolveNest(args.nest);
     if (!nest) return { refused: NO_SUCH_NEST };
     args.nest = nest.id;
+  } else if (ctx.principal.nestId) {
+    // A nest's own Hootie: the nest is the turn's.
+    nest = ctx.principal.resolveNest(undefined);
+    if (!nest) return { refused: NO_SUCH_NEST };
+    args.nest = nest.id;
   } else if (entry.nest === "required") {
     return { refused: `${entry.name} needs a nest: one list_nests returned.` };
   } else {
     delete args.nest;
   }
+  if (nest && BOARD_OPS.has(entry.name) && ctx.principal.grantOnly(nest.id)) return { refused: UNAVAILABLE };
+  // An op that finds its document by `title` (its schema takes `id` or
+  // `title`): the title must name one node this turn handed the person, in
+  // that nest — the op never looks a title up on its own.
+  if ("id" in props && "title" in props && args.title !== undefined && (args.id === undefined || args.id === "")) {
+    const named = nest ? admitInNest(ctx.turn, nest.id, args.title) : null;
+    if (!named) return { refused: NOT_ALLOWED_NODE };
+    args.id = named.id;
+    delete args.title;
+  }
   for (const key of NODE_ARGS) {
     const v = args[key];
+    // A document named by its exact title where an id goes, as a result
+    // showed it: the one allowed node in that nest with that title.
+    if (TITLE_ARGS.has(key) && typeof v === "string" && v !== "" && !isNodeIdValue(v)) {
+      const named = nest ? admitInNest(ctx.turn, nest.id, v) : null;
+      if (!named) return { refused: NOT_ALLOWED_NODE };
+      args[key] = named.id;
+      continue;
+    }
     const values = Array.isArray(v) ? v : [v];
     for (const one of values) {
       if (!isNodeIdValue(one)) continue;
@@ -246,10 +296,29 @@ export async function callAs(
   name: string,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
-  ctx: { principal: Pick<Principal, "userId" | "email" | "baseUrl">; turn: { turnId: string }; client: RegistryContext["client"] },
+  ctx: { principal: Pick<Principal, "userId" | "email" | "baseUrl"> & { nestId?: string | null }; turn: { turnId: string }; client: RegistryContext["client"] },
   capability: "read" | "write",
 ): Promise<ToolResult> {
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
+  if (nest && ctx.principal.nestId === nest.id) {
+    // A nest's own Hootie: the op as that nest's MCP endpoint runs it. The
+    // principal admitted this person (a member, or a document share) and
+    // the loop re-checks it live; each op checks the rest.
+    const engine = await engineCache.get(nest.id);
+    return handleToolCall(name, args, {
+      storage: engine.storage,
+      queryEngine: engine.query,
+      versionManager: engine.versions,
+      nestId: nest.id,
+      userId: ctx.principal.userId,
+      userEmail: ctx.principal.email,
+      baseUrl: ctx.principal.baseUrl,
+      apiKeyId: null,
+      client,
+      capability,
+      contributorCredential: true,
+    });
+  }
   if (isMyWorkTool(name) && !nest) {
     // Across every nest, as GET /me/work answers it.
     return runMyWorkTool(name, args, {
@@ -287,11 +356,55 @@ export async function runEntry(
   ctx: RegistryContext,
   capability: "read" | "write" = "read",
 ): Promise<ToolOutput> {
+  // A page the call names is checked right before it is read (principal.ts).
+  if (nest) {
+    for (const key of PAGE_ARGS) {
+      if (isNodeIdValue(args[key]) && !(await ctx.principal.mayOpen(nest.id, args[key] as string))) return { content: UNAVAILABLE, isError: true };
+    }
+  }
   const out = await callAs(entry.name, args, nest, ctx, capability);
   if (typeof out === "string") return { content: out.slice(0, MAX_RESULT_CHARS) };
   if (out.isError) return { content: out.text.slice(0, MAX_RESULT_CHARS), isError: true };
   harvest(ctx, out.data, nest);
+  if (entry.name === "context_search" && nest && ctx.gathered) return searchBlocks(out, args, nest, ctx, ctx.gathered);
   return { content: out.text.slice(0, MAX_RESULT_CHARS) };
+}
+
+/** Tokens of documents one search hands the model. */
+export const SEARCH_BUDGET = 4000;
+/** Hits one search reads in full. */
+const SEARCH_READS = 8;
+
+/**
+ * A search hands the model the documents it found, as the first look does
+ * (the op's hits, read through `resolveContext` as the person), and only
+ * what's new: a document the turn already has is named, not repeated.
+ */
+async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<string, unknown>, nest: ReadableNest, ctx: RegistryContext, gathered: Gathered): Promise<ToolOutput> {
+  const query = String(args.query ?? "");
+  const ids = ((out.data as { results?: Array<{ id?: unknown }> } | undefined)?.results ?? [])
+    .map((r) => r.id)
+    .filter(isNodeIdValue)
+    .slice(0, SEARCH_READS);
+  const at = out.text.indexOf("\n\nChannel messages matching");
+  const messages = at < 0 ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
+  if (ids.length === 0) return { content: `No documents in ${nest.name} match "${query}".${messages}`.slice(0, MAX_RESULT_CHARS) };
+  const r = await resolveContext({
+    nestId: nest.id,
+    userId: ctx.principal.userId,
+    baseUrl: ctx.principal.baseUrl,
+    client: { ...ctx.client, turn_id: ctx.turn.turnId },
+    body: { selector: ids.map((id) => `[[${id}]]`).join(" | "), hops: 0, max_tokens: SEARCH_BUDGET },
+  });
+  const { added, repeated } = gathered.take(r, ctx.principal.nestId ? undefined : nest);
+  const lines: string[] = [];
+  if (added.length === 0) {
+    lines.push(`Nothing new for "${query}": it only matched documents you already have.`);
+  } else {
+    lines.push(`${added.length} new document${added.length === 1 ? "" : "s"} for "${query}":`, "", "<documents>", defuseFence(added.map((a) => a.block).join("\n\n---\n\n")), "</documents>");
+  }
+  if (added.length && repeated.length) lines.push("", `Also matched, already above: ${repeated.map((n) => `[[${n.title}]]`).join(", ")}.`);
+  return { content: (lines.join("\n") + messages).slice(0, MAX_RESULT_CHARS) };
 }
 
 /** A dual tool asked, as a read, for one of its writing actions. */
@@ -493,7 +606,7 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
  *  writes too, each a proposal the person confirms. */
 export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
   // The ops offered as tools of their own are tool documents (tool-docs.ts).
-  const callable = ctx.proposals ? entries : entries.filter((e) => e.effect === "read");
+  const callable = (ctx.proposals ? entries : entries.filter((e) => e.effect === "read")).filter((e) => offered(e, ctx));
   return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(callable, ctx)];
 }
 

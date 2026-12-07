@@ -7,10 +7,9 @@
  */
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute } from "../shared/model-route.js";
-import { runAgent, type AgentEvent } from "./agent.js";
+import { runAgent, type AgentEvent, type HootieTool } from "./agent.js";
 import { ToolsRejectedError, type ModelTurn } from "./model.js";
 import { stoppedLine, type TurnContext } from "./turn.js";
-import type { HootieTool } from "./tools.js";
 
 /** The turn's model: the admin's pick, on an own key where they added one. */
 export interface HootieRoute {

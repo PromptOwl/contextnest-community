@@ -5219,7 +5219,7 @@ export function confirmHootie(body: {
 }
 
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
- *  (`search_nest`, `get_node`, `board_items`, …) or `broaden` (the server's
+ *  (`context_search`, `context_get`, `call_tool`, …) or `broaden` (the server's
  *  own broader search). `text` is a server template; `node`, when present,
  *  is the document the line names. */
 export interface HootieStatus {

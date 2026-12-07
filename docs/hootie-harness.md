@@ -23,9 +23,9 @@ agent loop (agent.ts)        model rounds ↔ tool calls; knows no tool, │
 stream: meta, status, delta, card, done                                │
                                                                        │
 providers (each returns HootieTool[] for one turn) ◄────────────────────┘
-  tools.ts          a nest's eight reads (search_nest, get_node, …)
   mcp-provider.ts   the MCP registry, generated: list_nests, and find_tools /
-                    call_tool for every op no document binds
+                    call_tool for every op no document binds. Home and a
+                    nest's panel alike: in one nest, `nest` defaults to it
   tool-docs.ts      ("docs") tools as DOCUMENTS in the system nest's tools/:
                     each binds an MCP op (`mcp:<op>`) or an app primitive
                     (`primitive:<name>`); a document never widens
@@ -319,33 +319,31 @@ is asked once more to make it or take the claim back.
 A helper's clock is the lesser of its own budget and the parent's `until`,
 so a helper never spends the time its parent needs to answer.
 
-## Next: one tool stack (F2) and metacognition on the loop (F5)
+## One tool stack (F2)
+
+A nest's panel and a channel's @hootie run on Home's providers with a
+one-nest principal: the `mcp` provider and the tool documents, reads only
+(no `proposals` in the panel; a channel's writes are proposals on the one
+card). There is one allowlist (`allowNestNodes`) and one status copy (the
+tool's title and the nest's name). What the old eight tools did that the
+ops don't, the provider does once for every surface:
+
+- `admitCall`: `nest` defaults to the turn's nest; a document named by its
+  exact title (in `id`, `node_id`, `node`, or an op's `title` lookup) is the
+  one allowed node with that title in that nest, else refused; schema enums
+  and prototype keys are checked before anything runs.
+- `runEntry`: a page the call names is checked right before it is read
+  (`principal.mayOpen`, the per-page share check); `context_search` hands
+  the model the hits as documents through `Gathered.take`, only what's new.
+- `callAs`: in a nest's own turn the op runs as that nest's MCP endpoint
+  runs it, so someone who reaches the nest through a document share reads
+  what the share gives; the board ops are not offered to them
+  (`principal.grantOnly`).
+
+## Next: metacognition on the loop (F5)
 
 Not built yet. This is the plan, so whoever picks it up starts from the code
 as it now stands.
-
-**F2: a nest's panel runs on Home's providers.** The cost is about 600 lines
-deleted and about 60 added.
-1. The panel already resolves a one-nest principal
-   (`resolvePrincipal(…, { nestId })`). Turn on the `mcp` and `docs`
-   providers when `principal.nestId` is set, without `proposals`. The panel
-   gets reads only until it renders the confirm card; the @mention card is
-   filed after the turn and is unaffected.
-2. In `admitCall`, default `nest` when the principal has exactly one nest. A
-   `{title}` resolves against `allowNestNodes` in that nest, which carries
-   over the panel's title admission.
-3. Keep `search_nest`'s "only what's new": when the op is `context_search`,
-   pass its results through `Gathered.take` in `runEntry`. This is one branch.
-4. Delete `tools.ts` (553 lines), `status.ts`, the `nest` provider and its
-   `tools-nest` prompt document, and `turn.ts`'s `allowNodes`,
-   `allowBoards`, `admitNodeId`, `admitNodeRef` and `admitBoard`. Then the
-   `seen` cast in `routes.ts` goes too.
-5. Port the tests. `hootie-read-tools.test.ts` becomes admitCall/runEntry
-   cases. `hootie-chat`, `hootie-model`, `agents-c7` and `model-fallback`
-   script `context_search` / `context_get` in place of `search_nest` /
-   `get_node`, about 40 calls. The status lines become the MCP provider's.
-6. Verify that the panel's answers still cite only what the person read,
-   and check the existence-oracle rule for status lines (security r1 F1).
 
 **F5: metacognition on the one loop.** The cost is about 400–600 lines
 saved, and the blast radius is higher.

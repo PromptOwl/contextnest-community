@@ -19,9 +19,9 @@
  * no tool.
  */
 import { systemFolder } from "./system-nest.js";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { TOOL_CLASSIFICATION } from "../mcp/annotations.js";
-import { mcpEntryTool, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
+import { mcpEntryTool, offered, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
 
 export interface ToolDoc {
   name: string;
@@ -91,7 +91,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
     const [kind, target] = [d.binds_to.slice(0, d.binds_to.indexOf(":")), d.binds_to.slice(d.binds_to.indexOf(":") + 1)];
     if (kind === "mcp") {
       const entry = byOp.get(target);
-      if (!entry) continue;
+      if (!entry || !offered(entry, ctx)) continue;
       // Never wider than the server says: a document can make a read
       // propose; a read-only document on a write-scoped op runs it now only
       // when the server's own annotations call it a read (an owner-only
@@ -109,6 +109,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
         console.error(`[hootie] tool ${d.name}: writes must match its primitive ${target}`);
         continue;
       }
+      if (p.writes && !ctx.proposals) continue;
       out.push({ name: d.name, description: d.description, input_schema: d.input_schema ?? { type: "object", properties: {} }, ...p });
     }
   }

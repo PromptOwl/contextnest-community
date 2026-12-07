@@ -12,7 +12,7 @@
  * a proposal (confirm.ts).
  */
 import { config } from "../../config.js";
-import type { HootieTool } from "../tools.js";
+import type { HootieTool } from "../agent.js";
 import type { RegistryContext } from "../mcp-provider.js";
 import type { Gathered } from "../retrieval.js";
 import type { TaskKit } from "../task-provider.js";
@@ -42,7 +42,7 @@ const home = (ctx: ProviderContext) => ctx.principal.nestId === null;
 /** Loaded on first use: the MCP registry's modules reach back into the
  *  conversation path, so nothing here is imported at module load. */
 async function load(): Promise<Provider[]> {
-  const [mcp, plate, people, message, external, view, skills, nest, docs, apps, task] = await Promise.all([
+  const [mcp, plate, people, message, external, view, skills, docs, apps, task] = await Promise.all([
     import("../mcp-provider.js"),
     import("../plate-provider.js"),
     import("../people.js"),
@@ -50,7 +50,6 @@ async function load(): Promise<Provider[]> {
     import("../external-provider.js"),
     import("../view-provider.js"),
     import("../skills-provider.js"),
-    import("../tools.js"),
     import("../tool-docs.js"),
     import("../app-provider.js"),
     import("../task-provider.js"),
@@ -58,7 +57,6 @@ async function load(): Promise<Provider[]> {
   // Tools that are documents (tool-docs.ts), bound to MCP ops or the app primitives.
   const docTools: Provider = {
     id: "docs",
-    enabled: home,
     tools: async (ctx) => docs.docTools((await docs.systemDocs()).tools, ctx, mcp.mcpRegistry(), apps.appPrimitives(ctx)),
   };
   // Helpers: the task tool, each helper a child turn of this one.
@@ -80,9 +78,10 @@ async function load(): Promise<Provider[]> {
     tools: async (ctx) => (await helpers(ctx)).tools,
     promptLines: async (ctx) => (await helpers(ctx)).lines,
   };
+  // A nest's own panel and its conversations get the same MCP tools and
+  // tool documents as Home, scoped to that one nest (principal.ts).
   return [
-    nest.provider,
-    { ...mcp.provider, enabled: home },
+    mcp.provider,
     { ...plate.provider, enabled: home },
     { ...people.provider, enabled: home },
     { ...message.provider, enabled: (ctx) => home(ctx) && config.TEAM_CHAT_ENABLED },

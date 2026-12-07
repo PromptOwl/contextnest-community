@@ -25,7 +25,7 @@ import type { McpServerConfig } from "../metacognition/config.js";
 import { mcpTokenFrom } from "../metacognition/tools.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { permissionLevel } from "../shared/access.js";
-import type { HootieTool, ToolOutput } from "./tools.js";
+import type { HootieTool, ToolOutput } from "./agent.js";
 import { nameOfPerson, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";
