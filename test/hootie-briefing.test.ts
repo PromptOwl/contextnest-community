@@ -392,3 +392,48 @@ describe("PO-1709 (L6): a nest-scoped key's briefing is built from that nest alo
     expect((await scoped()).key).not.toBe(before.key);
   });
 });
+
+describe("PO-1710 (L7): Later takes only a line on the person's briefing, a few at a time", () => {
+  it("(denied) a made-up line id, or a real one under another nest, stores nothing", async () => {
+    await resetVisits();
+    const { data } = await briefing(priya);
+    const line = data.waiting.find((l: any) => l.node_id === taskId);
+    expect((await briefing(priya, { snooze: { nest_id: fernhill, line_id: "made-up" } })).status).toBe(404);
+    expect((await briefing(priya, { snooze: { nest_id: fernhill, line_id: "x".repeat(600) } })).status).toBe(404);
+    expect((await briefing(priya, { snooze: { nest_id: juniper, line_id: line.id } })).status).toBe(404);
+    expect(await snoozeRows(priya.userId)).toEqual([]);
+    expect((await briefing(priya, { snooze: { nest_id: fernhill, line_id: line.id } })).status).toBe(200);
+    expect(await snoozeRows(priya.userId)).toEqual([{ nest_id: fernhill, ref: line.id }]);
+  });
+
+  it("is rate-limited", async () => {
+    const { SNOOZE_BUDGET } = await import("../src/hootie/briefing-routes.js");
+    let last = 0;
+    for (let i = 0; i <= SNOOZE_BUDGET.max; i++) last = (await briefing(priya, { snooze: { nest_id: fernhill, line_id: `made-up-${i}` } })).status;
+    expect(last).toBe(429);
+    const { _reset } = await import("../src/shared/rate-limit.js");
+    _reset();
+  });
+});
+
+describe("PO-1711: Later and the on/off switch are not a visit", () => {
+  it("the window and the stored visit stay where they were", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    await resetVisits();
+    const b = (await briefing(priya)).data;
+    const seen = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const prev = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+    await getDb().run("UPDATE user_onboarding SET home_seen_at = ?, home_prev_seen_at = ? WHERE user_id = ?", [seen, prev, priya.userId]);
+    const visit = async () => (await getDb().get("SELECT home_seen_at, home_prev_seen_at FROM user_onboarding WHERE user_id = ?", [priya.userId])) as { home_seen_at: string; home_prev_seen_at: string };
+    const later = await briefing(priya, { snooze: { nest_id: b.waiting[0].nest_id, line_id: b.waiting[0].id } });
+    expect(later.status).toBe(200);
+    expect(later.data.since).toBe(prev);
+    expect(await visit()).toEqual({ home_seen_at: seen, home_prev_seen_at: prev });
+    await briefing(priya, { proactive: false });
+    const on = await briefing(priya, { proactive: true });
+    expect(on.data.since).toBe(prev);
+    expect(await visit()).toEqual({ home_seen_at: seen, home_prev_seen_at: prev });
+    // A plain open after the gap is a new visit, as before.
+    expect((await briefing(priya)).data.since).toBe(seen);
+  });
+});
