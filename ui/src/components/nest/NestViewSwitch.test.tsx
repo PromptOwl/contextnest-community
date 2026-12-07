@@ -40,4 +40,9 @@ describe("the nest view switch", () => {
     const html = renderToStaticMarkup(<NestViewSwitch value="documents" chatAvailable streamCount={2} onSelect={noop} />);
     expect(html).toMatch(/data-testid="nest-view-stream-count"[^>]*>2</);
   });
+
+  it("Red team: Given someone who reads the nest only through a share grant, then no Stream (the server gives them none)", () => {
+    const html = renderToStaticMarkup(<NestViewSwitch value="documents" chatAvailable={false} streamAvailable={false} onSelect={noop} />);
+    expect(tabs(html)).toEqual(["documents"]);
+  });
 });

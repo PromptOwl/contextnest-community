@@ -14,6 +14,7 @@ import {
   nestOpeningTab,
   nestOpensOn,
   nestSetupAllowed,
+  nestStreamAllowed,
   nestTabFromParam,
   nestTabOpening,
   nestTabTarget,
@@ -232,5 +233,19 @@ describe("Red team 2026-12-07: a tag chip, folder crumb or search opens Document
   it("Given nothing named (no tab, no tags, empty folder and search), then nothing: the nest lands where its owner picked", () => {
     expect(nestOpeningTab({})).toBeUndefined();
     expect(nestOpeningTab({ tab: null, tags: [], folder: "", search: "" })).toBeUndefined();
+  });
+});
+
+describe("Red team 2026-12-07: a share-grant-only reader has no Stream", () => {
+  it("Given someone who reads the nest only through a share grant, then Stream is not offered", () => {
+    expect(nestStreamAllowed({ grantOnly: true, isReaderView: false })).toBe(false);
+  });
+  it("Given a member (a read-only one too), then Stream is offered; never in the reader view", () => {
+    expect(nestStreamAllowed({ grantOnly: false, isReaderView: false })).toBe(true);
+    expect(nestStreamAllowed({ grantOnly: false, isReaderView: true })).toBe(false);
+  });
+  it("Given a nest that opens on Stream and a viewer with no Stream, then it lands on Documents", () => {
+    expect(nestLandingView("stream", true, false)).toBe("documents");
+    expect(nestLandingView("stream", true, true)).toBe("stream");
   });
 });

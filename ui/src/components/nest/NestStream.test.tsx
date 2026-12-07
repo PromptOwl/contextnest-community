@@ -56,8 +56,19 @@ const outside = (over: Partial<NestStreamDecision> = {}): NestStreamDecision =>
 
 function render(filter: StreamFilter, page: Partial<NestStreamPage>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const full: NestStreamPage = { filter, needs_decision: 0, pending: [], decided: [], activity: [], ...page };
-  qc.setQueryData(keys.nestStreamPage(NEST, filter), full);
+  const full: NestStreamPage = {
+    filter,
+    needs_decision: 0,
+    pending: [],
+    pending_total: page.pending?.length ?? 0,
+    pending_offset: 0,
+    decided: [],
+    activity: [],
+    activity_next_offset: null,
+    ...page,
+  };
+  // The Stream reads in pages (an infinite query): seed its first.
+  qc.setQueryData(keys.nestStreamPage(NEST, filter), { pages: [full], pageParams: [{ offset: 0, pendingOffset: 0 }] });
   qc.setQueryData(keys.nestDecisionCount(NEST), { needs_decision: full.needs_decision });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
@@ -129,5 +140,45 @@ describe("the nest's Stream", () => {
     expect(html).toMatch(/Priya Raman.*reassigned.*Update the incident escalation SOP.*to Dana Okafor/);
     expect(html).not.toMatch(/published/);
     expect(html).not.toContain("@fernhill");
+  });
+
+  it("Red team: a deletion request the viewer decides is an item like a draft, with Delete and Reject", () => {
+    const html = render("needs", {
+      needs_decision: 1,
+      pending: [draft({ id: "deletion:d1", kind: "deletion", request_id: "d1", target_type: "document", title: "Old pricing", note: "Out of date", changes: [] })],
+    });
+    expect(count(html, "nest-stream-pending")).toBe(1);
+    expect(html).toContain("Deletion request");
+    expect(html).toContain("Old pricing");
+    expect(html).toContain("Out of date");
+    expect(count(html, "nest-stream-delete")).toBe(1);
+    expect(count(html, "nest-stream-reject")).toBe(1);
+    expect(count(html, "nest-stream-edit")).toBe(0);
+  });
+
+  it("Red team: an access request the viewer decides is an item with Give access and Decline", () => {
+    const html = render("needs", {
+      needs_decision: 1,
+      pending: [draft({ id: "access:a1", kind: "access", request_id: "a1", target_type: "node", level: "write", by_name: "Vic", title: "Customer Onboarding", note: "fixing typos", changes: [] })],
+    });
+    expect(html).toContain("Access request");
+    expect(html).toMatch(/Vic asks to edit/);
+    expect(html).toContain("fixing typos");
+    expect(count(html, "nest-stream-accept")).toBe(1);
+    expect(html).toContain("Give access");
+    expect(count(html, "nest-stream-reject")).toBe(1);
+  });
+
+  it("Red team: the filters are one row that scrolls sideways, never three wrapped rows", () => {
+    const html = render("everything", {});
+    const row = html.match(/<div role="tablist"[^>]*>/)![0];
+    expect(row).toContain("overflow-x-auto");
+    expect(row).not.toContain("flex-wrap");
+  });
+
+  it("Red team: when more waits than the page holds, or more changes follow, it offers Show more", () => {
+    expect(count(render("needs", { needs_decision: 60, pending: [draft()], pending_total: 60 }), "nest-stream-more")).toBe(1);
+    expect(count(render("everything", { activity_next_offset: 30 }), "nest-stream-more")).toBe(1);
+    expect(count(render("everything", { pending: [draft()] }), "nest-stream-more")).toBe(0);
   });
 });
