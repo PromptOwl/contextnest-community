@@ -11,6 +11,7 @@
  * oracle). Every read still runs through the gated service or MCP op as the
  * person, which checks again on its own.
  */
+import { systemNestId } from "./system-nest.js";
 import { buildNestIndex, type IndexedNest } from "../mcp/server-routes.js";
 import { canStillAsk } from "./access.js";
 
@@ -54,9 +55,10 @@ export class HomeScope {
 }
 
 export async function resolveHomeScope(userId: string, email: string, baseUrl: string): Promise<HomeScope> {
-  const index = await buildNestIndex(userId, null);
+  const [index, system] = await Promise.all([buildNestIndex(userId, null), systemNestId().catch(() => null)]);
   const kept = await Promise.all(
-    index.map(async (n) => ((await canStillAsk(n.id, userId).catch(() => false)) ? n : null)),
+    // Hootie's own system nest is what frames answers, never a source (PO-1656).
+    index.map(async (n) => (n.id !== system && (await canStillAsk(n.id, userId).catch(() => false)) ? n : null)),
   );
   return new HomeScope(
     userId,

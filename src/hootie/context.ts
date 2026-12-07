@@ -18,6 +18,9 @@ import { resolveContext, approxTokens } from "../nodes/context-service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { modelBlock, type Gathered, type GatheredNode } from "./retrieval.js";
 import type { HomeScope, ReadableNest } from "./scope.js";
+import { standingBlockFor } from "../governance/always-include-service.js";
+import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
+import { systemPrompt } from "./system-nest.js";
 
 export const MAX_NESTS = 12;
 /** Tokens for the whole first retrieval across nests. */
@@ -70,4 +73,49 @@ export async function retrieveAcrossNests(params: {
     }
   }
   return { searched };
+}
+
+/**
+ * The instruction step of context assembly (PO-1656): the layers that frame
+ * this person's turn — the organization's, the nest's always-include
+ * documents (when the turn is in one nest), the person's own — resolved
+ * once, rendered once, inside their budget (instructions.ts). A skill the
+ * model reads mid-turn is the last layer and arrives through its tool.
+ * Never throws: a layer that can't be read is left out, and a failure keeps
+ * at least the nest's standing block, as before.
+ */
+export async function instructionLayers(params: {
+  userId: string;
+  userEmail: string;
+  nestId: string | null;
+  preview?: LayerPreview | null;
+}): Promise<InstructionLayersOut> {
+  try {
+    const [{ layers, standing }, preamble] = await Promise.all([resolveLayers(params), systemPrompt("nodes/prompts/instruction-layers")]);
+    const { shared, personal } = renderLayers(layers, standing, preamble.text);
+    return { layers, text: shared, personal, cacheKey: cacheKeyOf(layers, preamble.version) };
+  } catch (err) {
+    console.error("[hootie] instruction layers unavailable", err);
+    if (!params.nestId) return { layers: [], text: "", personal: "", cacheKey: "none" };
+    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail });
+    return { layers: [], text: renderLayers([], text).shared, personal: "", cacheKey: "standing-only" };
+  }
+}
+
+/**
+ * The instruction layers of one turn, split at the prompt-cache breakpoint.
+ * `text` is everything before it (the layering preamble, the organization,
+ * the nest, the required rules): the same for every person in a nest until a
+ * document gets a new version. `personal` (the person's layer) goes after it.
+ * `cacheKey` names the document versions `text` was built from.
+ */
+export interface InstructionLayersOut {
+  layers: InstructionLayer[];
+  text: string;
+  personal: string;
+  cacheKey: string;
+}
+
+function cacheKeyOf(layers: InstructionLayer[], preambleVersion: number | null): string {
+  return [`prompt@${preambleVersion ?? "seed"}`, ...layers.filter((l) => l.layer !== "person").map((l) => `${l.layer}:${l.node_id}@${l.version ?? "draft"}`)].join("|");
 }

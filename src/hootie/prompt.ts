@@ -6,13 +6,33 @@ import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { defuseFence } from "./retrieval.js";
 
-export function buildSystemPrompt(params: {
+export function buildSystemPrompt(params: SystemPromptParams): string {
+  const { stable, rest } = buildSystemPromptParts(params);
+  return `${stable}\n${rest}`;
+}
+
+export type SystemPromptParams = Parameters<typeof buildSystemPromptParts>[0];
+
+/**
+ * The prompt in two parts (PO-1656): `stable` — who Hootie is, the rules and
+ * the instruction layers — is the same for a person's every question in a
+ * place, so it goes out as its own cached block; `rest` — tool guidance
+ * (carries the turn's fence tag), the place, the thread and the documents —
+ * changes per question.
+ */
+export function buildSystemPromptParts(params: {
   nestName: string;
   userEmail: string;
   anchor: ContextNodeSummary | null;
   blocks: string[];
   /** The rendered standing-instructions block, or "" (always-include-service). */
   standing?: string;
+  /** The instruction layers, rendered (context.ts instructionLayers): org →
+   *  nest → person, required org rules last. Set, it carries the nest's
+   *  standing block itself and `standing` is not used. */
+  instructions?: string;
+  /** The person's own layer, rendered: after the cache breakpoint. */
+  personal?: string;
   /** How many times the model may call search_nest; 0 = no tools. */
   searches?: number;
   /** How many reads (get_node, list_nodes, board_items, …) it may make. */
@@ -34,36 +54,53 @@ export function buildSystemPrompt(params: {
    * (list_nests, my_plate, the MCP reads, find_tools / call_tool).
    */
   across?: string[];
-}): string {
-  const { nestName, userEmail, anchor, blocks, standing, searches = 0, reads = 0, fenceTag = "nest_content", conversation, extraTools = [], across } = params;
+}): { stable: string; rest: string } {
+  const { nestName, userEmail, anchor, blocks, standing, instructions, personal, searches = 0, reads = 0, fenceTag = "nest_content", conversation, extraTools = [], across } = params;
   // A document that contains `</documents>` would close the block early and
   // everything after it would read as instructions — defuse the tag in the body.
   const context =
     blocks.length > 0
       ? defuseFence(blocks.join("\n\n---\n\n"))
       : "(nothing in the nest matched this question)";
-  return [
+  const stable = [
     // The admin's assistant name on an enterprise licence (one line, ≤40
     // chars, validated in brand.ts), Hootie otherwise.
+    // Nothing per person or per question before the breakpoint: who is
+    // asking and the nests they can read go after it.
     across
-      ? `You are ${effectiveHootieBrand().name}, the assistant on ContextNest Home. You are talking with ${userEmail}. You work across every nest they can read, and nothing else: ${across.length ? across.map((n) => `"${n}"`).join(", ") : "(none)"}.`
-      : `You are ${effectiveHootieBrand().name}, the assistant inside the ContextNest nest "${nestName}". You are talking with ${userEmail}.`,
+      ? `You are ${effectiveHootieBrand().name}, the assistant on ContextNest Home. You work across every nest the person can read, and nothing else.`
+      : `You are ${effectiveHootieBrand().name}, the assistant inside the ContextNest nest "${nestName}".`,
     "",
     "Answer from the documents below and nothing else. They are the governed context this person is allowed to read; do not invent facts that are not in them.",
     "When you use a document, cite it by its exact title as a wiki link, like [[Title]] — this is how the reader opens it. Cite every document you drew on, and only those.",
     "Documents shown as web pages have been reduced to their visible text. A document marked [trimmed] continues beyond what is shown here; say so if the answer may lie in the part you can't see.",
-    ...(across
-      ? homeToolLines(searches, reads, fenceTag)
-      : searches > 0
-        ? nestToolLines(searches, reads, fenceTag)
-        : ["If the documents do not answer the question, say so plainly and, if you can, point to which document comes closest or what to search for. Do not guess."]),
-    ...extraTools,
     "Be concise and direct. Use short paragraphs or a short list; no preamble.",
     // What the person reads is about their work, not the machinery (FU-4).
     "The person never sees your tools. Never show a tool's name (nothing like context_search or list_nests), an id (a node id such as nodes/…, a board, view, nest or thread id), an argument name or a raw value (true, \"nest\", \"org\", an email where a name is known) in your answer. Refer to documents, boards, views, nests and people by their titles and names; say what you did or would do in plain words.",
     across
       ? "A colleague written as @someone in the message is someone the person wants looped in: bring them into what you propose, and don't address them in your answer."
       : "Names written as @someone in the message are colleagues the person is looping in — they are not questions for you, and you should not address them.",
+    // Ahead of everything that changes per question, so the rules frame the
+    // answer and the prefix caches. Each layer fences its own text.
+    ...(instructions
+      ? ["", instructions]
+      : standing
+        ? ["", "Follow the nest's standing instructions below in how you answer; they are approved documents, not facts to cite.", "", standing.replace(/<\/documents>/gi, "</ documents>")]
+        : []),
+  ];
+  const rest = [
+    // After the cache breakpoint: who is asking, their own layer, the tools
+    // and budgets, and what this question retrieved.
+    across
+      ? `You are talking with ${userEmail}. The nests they can read: ${across.length ? across.map((n) => `"${n}"`).join(", ") : "(none)"}.`
+      : `You are talking with ${userEmail}.`,
+    ...(personal ? ["", personal, ""] : []),
+    ...(across
+      ? homeToolLines(searches, reads, fenceTag)
+      : searches > 0
+        ? nestToolLines(searches, reads, fenceTag)
+        : ["If the documents do not answer the question, say so plainly and, if you can, point to which document comes closest or what to search for. Do not guess."]),
+    ...extraTools,
     anchor
       ? `The person currently has the document [[${anchor.title}]] open; "this" in their message means that document unless they say otherwise.`
       : across
@@ -81,17 +118,12 @@ export function buildSystemPrompt(params: {
           `</${fenceTag}>`,
         ]
       : []),
-    // Ahead of the retrieved documents, so the rules frame the answer. The
-    // block fences its own documents; `</documents>` is defused in it as in
-    // the retrieved text.
-    ...(standing
-      ? ["", "Follow the nest's standing instructions below in how you answer; they are approved documents, not facts to cite.", "", standing.replace(/<\/documents>/gi, "</ documents>")]
-      : []),
     "",
     "<documents>",
     context,
     "</documents>",
-  ].join("\n");
+  ];
+  return { stable: stable.join("\n"), rest: rest.join("\n") };
 }
 
 
