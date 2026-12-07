@@ -116,7 +116,7 @@ export async function fanOutPostedMessage(params: {
 
   const author = authorEmail.toLowerCase();
   const mentions = posted.mentions;
-  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel }).catch(() => [[]]))[0] ?? []) {
+  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel, viewer: { userId: params.authorUserId, email: authorEmail } }).catch(() => [[]]))[0] ?? []) {
     if (m.everyone) {
       mentions.push({ name: m.name, kind: "everyone", reached });
       continue;

@@ -69,7 +69,7 @@ export type ChatEffect =
   | { kind: "bump"; key: string }
   | { kind: "zero"; key: string }
   | { kind: "reread"; key: string; thread: string }
-  | { kind: "refetch"; what: "channels" | "conversations" | "members" }
+  | { kind: "refetch"; what: "channels" | "conversations" | "members" | "agents" }
   | { kind: "typing"; key: string; who: string }
   | { kind: "presence"; email: string; active: boolean; agent: string | null; status: string | null }
   | { kind: "closed"; key: string }
@@ -129,6 +129,9 @@ export function chatEffects(e: ChatEvent, ctx: { me: string | null; openKey: str
     }
     case "reset":
       return [{ kind: "reset" }];
+    // An agent run started, took a step or ended (agents/runs.ts): the working line and Stop follow it live.
+    case "agent.run":
+      return [{ kind: "refetch", what: "agents" }];
     default:
       return [{ kind: "none" }];
   }

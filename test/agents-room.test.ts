@@ -187,6 +187,18 @@ describe("EX-2: several agents on one task hand off, with their steps on the thr
   });
 });
 
+describe("PO-1655 fix: the mention check knows Hootie the way the wake path does", () => {
+  it("tagging @hootie and a nest agent reports both as agents that were woken: no \"matched nobody\"", async () => {
+    scripted = [{ text: "On it." }, { text: "Plan drafted." }];
+    const r = await post(alice, "@hootie @deal-desk go through every open deal");
+    expect(r.data.mentions).toEqual([
+      expect.objectContaining({ name: "hootie", kind: "agent", wake: "sent" }),
+      expect.objectContaining({ name: "deal-desk", kind: "agent", wake: "sent" }),
+    ]);
+    await thread(alice, r.data.thread.id);
+  });
+});
+
 describe("EX-3: Stop", () => {
   it("EX-3 a person stops the lead: nothing more is posted and the rest of the crew doesn't start", async () => {
     let id = "";

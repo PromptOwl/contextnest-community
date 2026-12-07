@@ -28,7 +28,7 @@ import { listNestPeople, findDirectoryPerson, type NestPerson } from "../nests/p
 import { extractMentions, resolveMention } from "../shared/mentions.js";
 import { deserializeClient, parseClientMetadata, type ClientMetadata } from "../shared/client-metadata.js";
 import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
-import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
+import { HOOTIE_ALIASES, HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
 import { hiredAgentHandles } from "../agents/principals.js";
@@ -159,8 +159,8 @@ export interface KnownAgent {
   /** An @mention of it sends a wake-up POST. False: it finds the mention in
    *  its own `context_my_work`. */
   wakeable: boolean;
-  /** "nest": a published agent document that answers in-house (Agents room,
-   *  PO-1655; agents/nest-agents.ts). Absent: an outside agent. */
+  /** "nest": answers in-house: Hootie, or a published agent document (Agents
+   *  room, PO-1655; agents/nest-agents.ts). Absent: an outside agent. */
   kind?: "nest";
 }
 
@@ -246,7 +246,7 @@ export interface ResolvedMention {
 export async function resolveBodyMentions(
   nestId: string,
   bodies: string[],
-  opts: { broadcast?: boolean } = {},
+  opts: { broadcast?: boolean; viewer?: { userId: string; email: string } } = {},
 ): Promise<ResolvedMention[][]> {
   // Each name costs a lookup; nobody tags this many people in one message.
   const names = bodies.map((b) => extractMentions(b || "").slice(0, MAX_NAMES_PER_BODY));
@@ -270,8 +270,13 @@ export async function resolveBodyMentions(
         row.push({ name, person });
         continue;
       }
+      // Hootie answers in-house, like a nest agent (agents/crew.ts, the wake path).
+      if (HOOTIE_ALIASES.has(normHandle(name))) {
+        row.push({ name, agent: { handle: HOOTIE_HANDLE, wakeable: true, kind: "nest" } });
+        continue;
+      }
       agents ??= new Map(
-        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)))).map(
+        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)), opts.viewer)).map(
           (a) => [a.handle, a],
         ),
       );
