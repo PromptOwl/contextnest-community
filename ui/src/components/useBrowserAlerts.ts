@@ -1,15 +1,9 @@
 /**
- * Browser plumbing for browser alerts (PO-1542, phase A). The rules are in
- * lib/browser-alerts.ts; this file connects them to `Notification`,
- * localStorage and the app's navigation.
- *
- * While alerts are on and allowed, one read every 30 s (also in a background
- * tab) of what the app already shows: open mentions, unread inbox rows and
- * chat unread counts. No model is called. When a conversation's unread count
- * goes up, its nest's conversation list is read once to name the sender.
+ * Browser alerts plumbing (PO-1542, phase A): wires lib/browser-alerts.ts to
+ * `Notification`, localStorage and navigation. Polls every 30 s while on.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../lib/api";
 import {
   AlertCenter,
@@ -29,6 +23,8 @@ import { keys, reads } from "../lib/queries";
 
 const FEED_MS = 30_000;
 const CHANGED = "cn-alerts-changed";
+// Held until closed: Chrome can garbage-collect an unreferenced Notification and drop its onclick.
+const openAlerts = new Set<Notification>();
 
 function browserStore(): AlertStore {
   return {
@@ -119,6 +115,7 @@ export function useBrowserAlerts(params: {
   const onRef = useRef(on);
   onRef.current = on;
 
+  const qc = useQueryClient();
   const prefs = useQuery({ ...reads.chatPreferences(), enabled: on, retry: false });
 
   const center = useMemo(
@@ -128,6 +125,8 @@ export function useBrowserAlerts(params: {
         show: ({ title, body, tag, onClick }) => {
           try {
             const n = new Notification(title, { body, tag });
+            openAlerts.add(n);
+            n.onclose = () => openAlerts.delete(n);
             n.onclick = () => {
               onClick();
               setUnseen(0);
@@ -144,8 +143,8 @@ export function useBrowserAlerts(params: {
         isViewing: (t) => latest.current.isViewing(t),
         prefs: undefined,
       }),
-    // One center per signed-in person: a switch starts over.
-    [me],
+    // New center per person and per turn-on: its first read claims what came in while off.
+    [me, on],
   );
 
   useEffect(() => {
@@ -155,7 +154,7 @@ export function useBrowserAlerts(params: {
   const feed = useQuery({
     queryKey: [...keys.me, "alert-feed", me ?? ""],
     queryFn: async (): Promise<AlertFeed> => {
-      const [work, chat] = await Promise.all([api.getMyAlertFeed(), api.getChatUnread().catch(() => null)]);
+      const [work, chat] = await Promise.all([api.getMyAlertFeed(), qc.fetchQuery(reads.chatUnread()).catch(() => null)]);
       const conversations: ConversationUnread[] = [];
       for (const n of chat?.nests ?? []) {
         for (const c of n.conversations) conversations.push({ nestId: n.nest_id, nestName: n.nest_name, id: c.id, unread: c.unread });

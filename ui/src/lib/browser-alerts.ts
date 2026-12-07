@@ -1,20 +1,6 @@
 /**
- * Browser alerts (PO-1542, One chat 11, phase A): a system notification when
- * someone mentions me, sends me a direct message, or an approval waits on me,
- * while a ContextNest tab is open (on screen or not).
- *
- * The rules live here as plain code so they test without a browser; the hook
- * (`useBrowserAlerts`) wires them to `Notification`, localStorage and the app's
- * navigation. Nothing here asks the browser for permission on its own: only
- * `turnOnAlerts`, called from a Turn on click, does (EX-1).
- *
- * The data is what the app already reads: the open mentions and the unread
- * inbox rows from `/me/work`, and the unread counts from `/me/chat/unread`.
- * The server already drops what the person can no longer open (EX-8) and
- * leaves muted people out of the inbox; the mute is applied here as well for
- * mentions and direct messages, which the server lists even when muted.
- *
- * An alert names the sender and the place, never the message text.
+ * Browser alert rules (PO-1542, phase A), browser-free so they unit-test.
+ * Only `turnOnAlerts` asks for permission (EX-1). Alerts never carry message text.
  */
 import type { ChatPreferences, ConversationView, MentionItem, WatcherNotification } from "./api";
 import { keyOfConversationId, levelFor } from "./chat-live";
@@ -282,7 +268,7 @@ export class AlertCenter {
     if (!this.deps.isOn()) return;
     if (a.nodeId && this.muted(a.target.nestId, a.nodeId)) return;
     if (this.deps.isFocused() && this.deps.isViewing(a.target)) return;
-    this.unseen++;
+    if (!this.deps.isFocused()) this.unseen++;
     this.deps.show({
       title: a.title,
       body: a.body,

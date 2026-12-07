@@ -207,6 +207,8 @@ describe("what alerts", () => {
     c.process(feed());
     c.process(feed({ mentions: [mention()] }));
     expect(shown).toHaveLength(1);
+    // The person is in the tab, so no "(N)" in the title.
+    expect(c.unseen).toBe(0);
   });
 
   it("EX-6: a post with no mention in a muted channel gives no alert", () => {
@@ -297,24 +299,28 @@ describe("what alerts", () => {
   });
 
   it("EX-11: with alerts off, a mention gives no browser alert and turning on later does not replay it", () => {
-    let on = false;
+    // The hook reads nothing while off, and builds a new center on turn-on.
+    const store = memoryStore();
     const n = fakeNotifications();
-    const c = new AlertCenter({
-      store: memoryStore(),
-      show: n.show,
-      open: vi.fn(),
-      focusWindow: vi.fn(),
-      isOn: () => on,
-      isFocused: () => false,
-      isViewing: () => false,
-      prefs: undefined,
-    });
-    c.process(feed());
-    c.process(feed({ mentions: [mention()] }));
+    const make = () =>
+      new AlertCenter({
+        store,
+        show: n.show,
+        open: vi.fn(),
+        focusWindow: vi.fn(),
+        isOn: () => true,
+        isFocused: () => false,
+        isViewing: () => false,
+        prefs: undefined,
+      });
+    const before = make();
+    before.process(feed());
+    // Off: the mention arrives, no read happens. On: a fresh center starts.
+    const after = make();
+    after.process(feed({ mentions: [mention()] }));
     expect(n.shown).toHaveLength(0);
-    on = true;
-    c.process(feed({ mentions: [mention()] }));
-    expect(n.shown).toHaveLength(0);
+    after.process(feed({ mentions: [mention(), mention({ comment_id: "c-new" })] }));
+    expect(n.shown).toHaveLength(1);
   });
 
   it("approvals waiting on me alert from the inbox row; chat mention rows are left to the Mentions section", () => {
