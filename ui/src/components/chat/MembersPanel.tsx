@@ -6,9 +6,19 @@
  */
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, Lock, UserPlus } from "lucide-react";
+import { Loader2, Lock, UserMinus, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import * as api from "../../lib/api";
 import { memberRows, memberSpec, membersSummary, type MemberRow } from "../../lib/chat-harness";
 import { reads } from "../../lib/queries";
@@ -17,7 +27,7 @@ import { ChatSheet, SheetClose } from "./ChatSheet";
 import { MemberAvatar, PeoplePicker, pickKey, type Candidate } from "./Presence";
 import { ErrorState } from "./States";
 
-function MemberList({ rows, testId }: { rows: MemberRow[]; testId: string }) {
+function MemberList({ rows, testId, onRemove }: { rows: MemberRow[]; testId: string; onRemove?: (r: MemberRow) => void }) {
   return (
     <ul data-testid={testId}>
       {rows.map((r) => (
@@ -30,6 +40,11 @@ function MemberList({ rows, testId }: { rows: MemberRow[]; testId: string }) {
             </span>
             <span className="block truncate text-xs text-muted-foreground">{r.kind === "agent" ? "Agent" : r.online ? "Around now" : r.email}</span>
           </span>
+          {onRemove && r.kind === "person" && !r.you && r.email && (
+            <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => onRemove(r)} aria-label={`Remove ${r.label}`} data-testid="member-remove">
+              <UserMinus className="h-3.5 w-3.5" aria-hidden />
+            </Button>
+          )}
         </li>
       ))}
     </ul>
@@ -46,6 +61,7 @@ export function MembersPanel({
   people,
   agents,
   onAdd,
+  onRemove,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -55,8 +71,11 @@ export function MembersPanel({
   online: ReadonlySet<string>;
   people: MentionMember[];
   agents: api.AgentHandle[];
-  /** Rejects with the server's message. */
-  onAdd: (member: string) => Promise<void>;
+  /** Rejects with the server's message. `confirmNest`: the people were told the
+   *  channel keeps its own nest (PO-1555). */
+  onAdd: (member: string, confirmNest?: boolean) => Promise<void>;
+  /** Set for a nest owner or admin on a channel (PO-1555 EX-2). Rejects with the server's message. */
+  onRemove?: (email: string) => Promise<void>;
 }) {
   const conv = channel.conversation;
   const members = useQuery({
@@ -75,17 +94,23 @@ export function MembersPanel({
   // A dm is two people by definition; the server refuses to grow one.
   const canAdd = !channel.archived && channel.can_post && conv?.kind !== "dm";
 
-  const add = async () => {
+  // PO-1555 EX-3: a channel that keeps its own nest says so, and what the
+  // person will read, before anyone is added. The server's text is shown.
+  const [notice, setNotice] = useState<string | null>(null);
+  const add = async (confirmNest = false) => {
     if (!picked.length) return;
     setBusy(true);
     try {
-      for (const c of picked) await onAdd(memberSpec(c));
+      for (const c of picked) await onAdd(memberSpec(c), confirmNest);
       toast.success(picked.length === 1 ? "Added" : `Added ${picked.length}`);
       setPicked([]);
       setAdding(false);
+      setNotice(null);
       await members.refetch();
     } catch (e) {
-      toast.error((e as Error | undefined)?.message || "Could not add them");
+      const err = e as (Error & { status?: number; body?: { code?: string } }) | undefined;
+      if (err?.status === 409 && err.body?.code === "nest_notice") setNotice(err.message);
+      else toast.error(err?.message || "Could not add them");
     } finally {
       setBusy(false);
     }
@@ -111,6 +136,12 @@ export function MembersPanel({
             )}
           </p>
         )}
+        {channel.nest && (
+          <p className="px-2 pb-3 text-xs text-muted-foreground" data-testid="members-nest-note">
+            This channel keeps its own nest, <a className="underline" href={`/nest/${channel.nest.id}`}>{channel.nest.name}</a>. Its readers are the people below.
+            Someone you add can read all of it, including what was saved before they joined.
+          </p>
+        )}
         {members.isError ? (
           <ErrorState title="Couldn't load the members" detail={(members.error as Error)?.message ?? null} onRetry={() => void members.refetch()} className="m-2" />
         ) : members.isLoading ? (
@@ -127,7 +158,18 @@ export function MembersPanel({
             <p className="px-2 pb-1 text-xs font-semibold text-muted-foreground">
               {membersSummary(rows, others)}
             </p>
-            <MemberList rows={rows} testId="member-list" />
+            <MemberList
+              rows={rows}
+              testId="member-list"
+              onRemove={
+                onRemove &&
+                ((r) =>
+                  void onRemove(r.email!).then(
+                    () => (toast.success(`Removed ${r.label}`), members.refetch()),
+                    (e) => toast.error(e?.message || "Could not remove them"),
+                  ))
+              }
+            />
             {others.length > 0 && (
               <>
                 <p className="px-2 pb-1 pt-3 text-xs font-semibold text-muted-foreground">Also have access ({others.length})</p>
@@ -160,6 +202,20 @@ export function MembersPanel({
           </div>
         )}
       </div>
+      <AlertDialog open={!!notice} onOpenChange={(o) => !o && setNotice(null)}>
+        <AlertDialogContent data-testid="nest-notice">
+          <AlertDialogHeader>
+            <AlertDialogTitle>This channel keeps its own nest</AlertDialogTitle>
+            <AlertDialogDescription>{notice} They are told the same when they are added.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void add(true)} data-testid="nest-notice-confirm">
+              Add them
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </ChatSheet>
   );
 }

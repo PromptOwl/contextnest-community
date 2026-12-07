@@ -336,11 +336,10 @@ describe("mention channels", () => {
   });
 });
 
-describe("mention invite (directory toggle on)", () => {
-  it("adds the outsider without the 'added as read' channel post", async () => {
-    // The mention notifies the person itself; a second "X added as read"
-    // post on top would announce the same event twice. Pinned so the raw
-    // insert in inviteMentioned stays deliberate rather than an omission.
+describe("mention of an outsider (directory toggle on, PO-1597)", () => {
+  it("adds nobody and posts nothing about them", async () => {
+    // A mention used to add the outsider as a read collaborator. It no
+    // longer changes membership, so the outsider is neither added nor named.
     process.env.PEOPLE_SUGGEST_ALL_USERS = "true";
     try {
       const outsider = await registerUser(app, "new@acme.com", "Newcomer");
@@ -365,8 +364,9 @@ describe("mention invite (directory toggle on)", () => {
       await new Promise((r) => setTimeout(r, 150));
 
       const bodies = postWebhook.mock.calls.map((c: any[]) => JSON.stringify(c[1]));
-      expect(bodies.some((b) => b.includes("Invite Doc") && b.includes(outsider.email))).toBe(true);
-      expect(bodies.some((b) => b.includes("added as"))).toBe(false);
+      expect(bodies.some((b) => b.includes(outsider.email))).toBe(false);
+      const { status } = await jsonRequest(app, "GET", `/nests/${inviteNest}`, undefined, outsider.apiKey);
+      expect(status).toBe(404);
     } finally {
       delete process.env.PEOPLE_SUGGEST_ALL_USERS;
     }
