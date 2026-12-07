@@ -3,7 +3,7 @@
  * nest's front.
  *
  *   context_app_pins  (read)   no `nest`: the caller's Home apps (GET /me/apps).
- *                              `nest`: that nest's app tiles the caller can see
+ *                              `nest`: the app tiles on that nest's front
  *                              (the `app: true` rows of GET /nests/:id/pins).
  *   context_app_pin   (write)  pin or unpin a view that is an app:
  *                              target "home" = a pin for me (scope "user"),
@@ -19,6 +19,7 @@ import { z } from "zod";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { config } from "../config.js";
 import {
+  DOC_PINS_OFF,
   isAppView,
   listHomeApps,
   listPins,
@@ -57,7 +58,7 @@ export const APP_PIN_TOOL_DEFINITIONS = [
     name: APP_PINS_TOOL,
     description:
       "List pinned apps (views whose layout has an html block; they open as the app). Without `nest`: the apps pinned to your Home, each with its nest. " +
-      "With `nest`: the app tiles on that nest's front plus your own pins there. Only views you can read are listed. Each item has a link that opens it as the app.",
+      "With `nest`: the app tiles pinned to that nest's front for everyone. Only views you can read are listed. Each item has a link that opens it as the app.",
     inputSchema: mcpInputSchema(AppPinsInput),
   },
   {
@@ -70,9 +71,6 @@ export const APP_PIN_TOOL_DEFINITIONS = [
 ];
 
 const failure = (message: string, code: string): ToolResult => ({ text: message, data: { code, message }, isError: true });
-
-const OFF =
-  "Pins are an experimental feature that is not enabled on this server. A superadmin can turn them on in Settings (EXPERIMENTAL_DOC_PINS).";
 
 export interface AppPinToolContext {
   userId: string;
@@ -90,13 +88,12 @@ const appLink = (baseUrl: string, nestId: string, nodeId: string) => {
 };
 
 export async function appPinsToolResult(args: Record<string, unknown>, ctx: AppPinToolContext): Promise<ToolResult> {
-  if (!config.EXPERIMENTAL_DOC_PINS) return failure(OFF, "DISABLED");
+  if (!config.EXPERIMENTAL_DOC_PINS) return failure(DOC_PINS_OFF, "DISABLED");
   const parsed = AppPinsInput.safeParse(args ?? {});
   if (!parsed.success) return failure("`nest` must be a nest id, name or slug.", "INVALID_INPUT");
 
   if (!parsed.data.nest) {
-    const home = (await listHomeApps(ctx.userId))
-      .filter((a) => !ctx.nestScope || a.nest_id === ctx.nestScope)
+    const home = (await listHomeApps(ctx.userId, ctx.nestScope))
       .map((a) => ({ ...a, link: appLink(ctx.baseUrl, a.nest_id, a.node_id) }));
     const text = home.length
       ? ["Apps pinned to your Home:", ...home.map((a) => `- ${a.title} (nest: ${a.nest_name}; id: ${a.node_id})${a.link ? ` ${a.link}` : ""}`)].join("\n")
@@ -108,27 +105,21 @@ export async function appPinsToolResult(args: Record<string, unknown>, ctx: AppP
   const nest = await ctx.resolveNest(ref);
   if (!nest || (ctx.nestScope && nest.id !== ctx.nestScope)) return failure(`Nest not found: ${ref}`, "NOT_FOUND");
   const pins = await listPins(nest.id, ctx.userId);
-  // One tile per view: pinned for everyone wins over my own pin of it.
-  const seen = new Set<string>();
-  const apps = [...pins.editorial, ...pins.personal]
-    .filter((p) => p.app && !seen.has(p.node_id) && seen.add(p.node_id))
-    .map((p) => ({
-      node_id: p.node_id,
-      title: p.title,
-      scope: p.scope,
-      link: appLink(ctx.baseUrl, nest.id, p.node_id),
-    }));
+  // The nest front holds pins for everyone only; my own app pins live on Home.
+  const apps = pins.editorial
+    .filter((p) => p.app)
+    .map((p) => ({ node_id: p.node_id, title: p.title, link: appLink(ctx.baseUrl, nest.id, p.node_id) }));
   const text = apps.length
     ? [
-        `Apps pinned in "${nest.name}":`,
-        ...apps.map((a) => `- ${a.title} (${a.scope === "nest" ? "nest front, for everyone" : "yours"}; id: ${a.node_id})${a.link ? ` ${a.link}` : ""}`),
+        `Apps pinned to the front of "${nest.name}":`,
+        ...apps.map((a) => `- ${a.title} (id: ${a.node_id})${a.link ? ` ${a.link}` : ""}`),
       ].join("\n")
-    : `No apps are pinned in "${nest.name}".`;
+    : `No apps are pinned to the front of "${nest.name}".`;
   return { text, data: { nest: { id: nest.id, name: nest.name }, apps, can_pin_nest: pins.can_pin_editorial } };
 }
 
 export async function appPinToolResult(args: Record<string, unknown>, ctx: AppPinToolContext): Promise<ToolResult> {
-  if (!config.EXPERIMENTAL_DOC_PINS) return failure(OFF, "DISABLED");
+  if (!config.EXPERIMENTAL_DOC_PINS) return failure(DOC_PINS_OFF, "DISABLED");
   const parsed = AppPinInput.safeParse(args ?? {});
   if (!parsed.success) {
     const field = String(parsed.error.issues[0]?.path[0] ?? "nest");

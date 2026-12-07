@@ -26,14 +26,14 @@ describe("appHref (EX-2, EX-3)", () => {
 });
 
 describe("splitAppPins (EX-1, EX-7)", () => {
-  it("app pins become tiles; every other pin stays a chip, order kept", () => {
+  it("apps pinned for everyone become tiles; my own app pins stay on Home; other pins stay chips", () => {
     const pins: DocPins = {
       editorial: [p("a", "nest", true), p("doc", "nest", false), p("b", "nest", true)],
       personal: [p("c", "user", true), p("notes", "user", false)],
       can_pin_editorial: true,
     };
     const { apps, rest } = splitAppPins(pins);
-    expect(apps.map((x) => x.node_id)).toEqual(["a", "b", "c"]);
+    expect(apps.map((x) => x.node_id)).toEqual(["a", "b"]);
     expect(rest.editorial.map((x) => x.node_id)).toEqual(["doc"]);
     expect(rest.personal.map((x) => x.node_id)).toEqual(["notes"]);
     expect(rest.can_pin_editorial).toBe(true);
