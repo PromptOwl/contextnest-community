@@ -62,6 +62,7 @@ import {
   DEFAULT_SETUP_SECTION,
   SETUP_SECTION_LABELS,
   nestLandingView,
+  nestOpeningTab,
   nestSetupAllowed,
   nestTabOpening,
   nestViewMenuItems,
@@ -506,16 +507,19 @@ export function NestView({
   // One nest shape (PO-1627): the tabs are Documents and Stream (two of the
   // three views; Chat is its own page) and Setup, which the header's Setup
   // button opens. A retired slug opens what replaced it (lib/nest-tabs).
-  const [activeTab, setActiveTabState] = useState(() => nestTabOpening(initialTab).tab);
-  const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(initialTab).fieldsOpen);
+  // The tab this opening names: its ?tab=, or Documents when it carries a
+  // Documents filter (a tag chip, a folder crumb, a search).
+  const openingTab = nestOpeningTab({ tab: initialTab, tags: initialTags, folder: initialFolder, search: initialSearch });
+  const [activeTab, setActiveTabState] = useState(() => nestTabOpening(openingTab).tab);
+  const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(openingTab).fieldsOpen);
   const [setupSection, setSetupSectionState] = useState<SetupSection>(
-    () => setupSectionFromParam(nestTabOpening(initialTab).section) ?? setupSectionFromParam(initialSection) ?? DEFAULT_SETUP_SECTION,
+    () => setupSectionFromParam(nestTabOpening(openingTab).section) ?? setupSectionFromParam(initialSection) ?? DEFAULT_SETUP_SECTION,
   );
   // Stream's filter (PO-1629), mirrored to ?section= on the stream tab. Null
   // until one is chosen: Stream then opens on Needs your decision when
   // anything waits on this viewer, else on Everything.
   const [streamFilter, setStreamFilterState] = useState<StreamFilter | null>(() => {
-    const opening = nestTabOpening(initialTab);
+    const opening = nestTabOpening(openingTab);
     return opening.tab === "stream" ? (streamFilterFromParam(opening.section) ?? streamFilterFromParam(initialSection) ?? null) : null;
   });
   // The view Setup's Done goes back to.
@@ -523,7 +527,7 @@ export function NestView({
   // Opened with no view named: it lands on the view its owner picked, once
   // GET /nests/:id has said which (below). Until then the content waits, so
   // Documents never flashes before Chat or Stream.
-  const [landed, setLanded] = useState(() => !!initialTab);
+  const [landed, setLanded] = useState(() => !!openingTab);
   // Wrapper so every tab change mirrors into ?tab= via App.
   const setActiveTab = (raw: string, section?: string) => {
     const opening = nestTabOpening(raw);
@@ -547,8 +551,8 @@ export function NestView({
   const setSetupSection = (section: SetupSection) => setActiveTab("setup", section);
   // Follow tab changes made outside the tab strip (sidebar, breadcrumb, back/forward).
   useEffect(() => {
-    if (!initialTab) return;
-    const opening = nestTabOpening(initialTab);
+    if (!openingTab) return;
+    const opening = nestTabOpening(openingTab);
     setActiveTabState(opening.tab);
     setLanded(true);
     const section = setupSectionFromParam(opening.section) ?? setupSectionFromParam(initialSection);
@@ -560,11 +564,11 @@ export function NestView({
       // on Documents so closing it leaves no stale ?tab=fields.
       setFieldsOpen(true);
       onTabChange?.(opening.tab);
-    } else if (opening.tab !== initialTab) {
+    } else if (initialTab && opening.tab !== initialTab) {
       // A retired slug (?tab=settings): write what it opened instead.
       onTabChange?.(opening.tab, opening.tab === "setup" ? section ?? setupSection : filter);
     }
-  }, [initialTab, initialSection]);
+  }, [openingTab, initialSection]);
   // List or grid for Documents, persisted per browser (a reading preference,
   // not a nest setting). The switch is in the ⋯ menu.
   const [viewMode, setViewMode] = useState<"list" | "cards">(() => {

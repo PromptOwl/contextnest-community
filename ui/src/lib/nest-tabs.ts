@@ -34,6 +34,22 @@ export function nestLandingView(opensOn: unknown, chatAvailable: boolean): NestV
 }
 
 /**
+ * The tab an opening names. A ?tab= slug wins. An opening that carries a
+ * Documents filter (a tag chip, a folder crumb, a search) names Documents, so
+ * it never lands on the Chat or Stream the owner picked and drops its filter.
+ * Undefined: nothing named, the nest lands on its `opens_on`.
+ */
+export function nestOpeningTab(o: {
+  tab?: string | null;
+  tags?: string[] | null;
+  folder?: string | null;
+  search?: string | null;
+}): string | undefined {
+  if (o.tab) return o.tab;
+  return o.tags?.length || o.folder || o.search ? DEFAULT_NEST_TAB : undefined;
+}
+
+/**
  * Who gets Setup (PO-1627): people who can change the nest. A read-only member
  * gets the three views and no Setup (EX-6); so does someone who reads the nest
  * only through a share grant.
