@@ -221,15 +221,43 @@ async function overLimit(nestId: string, threadId: string, handle: string): Prom
   // Wake-ups only (a mention or a dm): the panel's test events have their own
   // limit and must not use up an agent's allowance.
   const perThread = (await db.get(
-    "SELECT CAST(COUNT(*) AS INTEGER) AS n FROM agent_wake_deliveries WHERE thread_id = ? AND handle = ? AND created_at >= ? AND event IN ('agent.mention', 'agent.dm')",
+    "SELECT CAST(COUNT(*) AS INTEGER) AS n FROM agent_wake_deliveries WHERE thread_id = ? AND handle = ? AND created_at >= ? AND event IN ('agent.mention', 'agent.dm', 'agent.relay')",
     [threadId, handle, new Date(now - WAKE_THREAD_WINDOW_MS).toISOString()],
   )) as { n: number | string } | undefined;
   if (Number(perThread?.n ?? 0) >= WAKE_PER_THREAD_LIMIT) return true;
   const perHandle = (await db.get(
-    "SELECT CAST(COUNT(*) AS INTEGER) AS n FROM agent_wake_deliveries WHERE nest_id = ? AND handle = ? AND created_at >= ? AND event IN ('agent.mention', 'agent.dm')",
+    "SELECT CAST(COUNT(*) AS INTEGER) AS n FROM agent_wake_deliveries WHERE nest_id = ? AND handle = ? AND created_at >= ? AND event IN ('agent.mention', 'agent.dm', 'agent.relay')",
     [nestId, handle, new Date(now - WAKE_HANDLE_WINDOW_MS).toISOString()],
   )) as { n: number | string } | undefined;
   return Number(perHandle?.n ?? 0) >= WAKE_PER_HANDLE_LIMIT;
+}
+
+// ─── In-house relays (Agents room, PO-1655) ────────────────────────────
+
+/** An in-house agent taking its turn in a crew task (agents/crew.ts). */
+export const AGENT_RELAY_EVENT = "agent.relay";
+
+/**
+ * May `handle` take another turn in this thread now? The same fence as a
+ * wake-up — per thread per window, per handle per nest per hour — and relays
+ * count against it, so in-house agents handing work around stop where outside
+ * agents tagging each other stop ("paused: back-and-forth limit").
+ */
+export async function relayHeld(nestId: string, threadId: string, handle: string): Promise<boolean> {
+  return overLimit(nestId, threadId, normHandle(handle));
+}
+
+/** Record one relay turn (counted by the fence above). Nothing is POSTed. */
+export async function recordRelay(p: { nestId: string; nodeId: string; threadId: string; commentId: string; handle: string }): Promise<void> {
+  const key = createHash("sha256").update(`agent-relay:v1:${p.nestId}:${p.commentId}:${normHandle(p.handle)}:${randomUUID()}`).digest("hex").slice(0, 40);
+  await getDb()
+    .run(
+      `INSERT INTO agent_wake_deliveries
+         (idempotency_key, nest_id, handle, node_id, thread_id, comment_id, status, created_at, attempts, finished_at, event)
+       VALUES (?, ?, ?, ?, ?, ?, 'sent', ?, 0, ?, ?)`,
+      [key, p.nestId, normHandle(p.handle), p.nodeId, p.threadId, p.commentId, new Date().toISOString(), new Date().toISOString(), AGENT_RELAY_EVENT],
+    )
+    .catch((err) => console.warn("[agent-wake] relay not recorded", err?.message ?? err));
 }
 
 // ─── Delivery ───────────────────────────────────────────────────────────

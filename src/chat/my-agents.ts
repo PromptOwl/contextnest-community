@@ -86,29 +86,7 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
     [email, ...ids],
   )) as Array<{ thread_id: string; body: string; created_at: string; client_json: string; nest_id: string; node_id: string }>;
 
-  const readable = new Map<string, Promise<boolean>>();
-  const chatHere = new Map<string, Promise<boolean>>();
-  const canRead = (nestId: string, nodeId: string) => {
-    const key = `${nestId}\u0000${nodeId}`;
-    let p = readable.get(key);
-    if (!p) {
-      p = (async () => {
-        if (isChannelId(nodeId) || isConversationId(nodeId)) {
-          let on = chatHere.get(nestId);
-          if (!on) {
-            on = (async () => (await nestChatEnabled(nestId)) && (await isNestMember(nestId, userId)))();
-            chatHere.set(nestId, on);
-          }
-          if (!(await on)) return false;
-          const verdict = await containerReadVerdict(nestId, nodeId, userId);
-          if (verdict !== null) return verdict;
-        }
-        return canOpenNode(nestId, nodeId, userId, email);
-      })().catch(() => false);
-      readable.set(key, p);
-    }
-    return p;
-  };
+  const canRead = readChecker(userId, email);
 
   const threads = new Map<string, MyAgentThread>();
   for (const r of rows) {
@@ -163,4 +141,36 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
   }
   out.agents = [...byHandle.values()];
   return out;
+}
+
+/**
+ * Can this person read the thread on (nest, node) now? Memoised per call
+ * site. A channel or conversation needs chat on and nest membership, then its
+ * own membership verdict; anything else is the node rule. Shared with the
+ * Agents room feed (agents-room.ts), so both lists drop the same rows.
+ */
+export function readChecker(userId: string, email: string): (nestId: string, nodeId: string) => Promise<boolean> {
+  const readable = new Map<string, Promise<boolean>>();
+  const chatHere = new Map<string, Promise<boolean>>();
+  return (nestId: string, nodeId: string) => {
+    const key = `${nestId}\u0000${nodeId}`;
+    let p = readable.get(key);
+    if (!p) {
+      p = (async () => {
+        if (isChannelId(nodeId) || isConversationId(nodeId)) {
+          let on = chatHere.get(nestId);
+          if (!on) {
+            on = (async () => (await nestChatEnabled(nestId)) && (await isNestMember(nestId, userId)))();
+            chatHere.set(nestId, on);
+          }
+          if (!(await on)) return false;
+          const verdict = await containerReadVerdict(nestId, nodeId, userId);
+          if (verdict !== null) return verdict;
+        }
+        return canOpenNode(nestId, nodeId, userId, email);
+      })().catch(() => false);
+      readable.set(key, p);
+    }
+    return p;
+  };
 }

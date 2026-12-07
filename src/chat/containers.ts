@@ -326,7 +326,7 @@ function onTheNest(p: NestPerson | undefined): p is NestPerson & { userId: strin
  * and known agent handles. Refuses (400) a spec that matches neither — without
  * echoing who it might have been — and a set that is not a list.
  */
-export async function resolveMemberSpecs(nestId: string, raw: unknown): Promise<ResolvedMembers> {
+export async function resolveMemberSpecs(nestId: string, raw: unknown, viewer?: { userId: string; email: string }): Promise<ResolvedMembers> {
   if (!Array.isArray(raw)) throw new ValidationError("members must be a list of people (name or email) and agents (@handle).");
   if (raw.length > MAX_CONVERSATION_MEMBERS) throw new ValidationError(`A conversation has at most ${MAX_CONVERSATION_MEMBERS} members.`);
   const roster = await listNestPeople(nestId);
@@ -342,7 +342,7 @@ export async function resolveMemberSpecs(nestId: string, raw: unknown): Promise<
       people.set(person.email.toLowerCase(), { email: person.email.toLowerCase(), userId: person.userId, name: person.name });
       continue;
     }
-    agents ??= new Map((await knownAgents(nestId)).map((a) => [a.handle, true]));
+    agents ??= new Map((await knownAgents(nestId, undefined, viewer)).map((a) => [a.handle, true]));
     const h = normHandle(bare);
     if (agents.has(h)) {
       handles.add(h);

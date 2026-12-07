@@ -5,10 +5,14 @@
  * so a post in the conversation and a reply in the thread behave the same.
  */
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark, BookmarkCheck, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../../auth/AuthContext";
+import * as api from "../../lib/api";
 import type { ChannelMessage, ChannelPost, ChannelSummary, PostedMention } from "../../lib/api";
+import { reads } from "../../lib/queries";
+import { AgentSteps, PausedNote, ProposalLine, WorkingLine } from "./AgentWork";
 import { mentionNotice } from "../../lib/channels";
 import { messageFeatures } from "../../lib/chat-harness";
 import { broadcastNotice, canDelete, canEdit } from "../../lib/chat-messages";
@@ -32,7 +36,7 @@ export function noticeMentions(outcomes: PostedMention[] | undefined) {
   if (reach) toast.success(reach);
 }
 
-export function useMessageExtras(input: { channel: ChannelSummary | null; actions: ChannelsData["actions"]; permission: string | null | undefined }) {
+export function useMessageExtras(input: { channel: ChannelSummary | null; actions: ChannelsData["actions"]; permission: string | null | undefined; nestId?: string }) {
   const { adminStatus } = useAuth();
   const me = adminStatus?.me?.email ?? null;
   const [editing, setEditing] = useState<string | null>(null);
@@ -42,6 +46,19 @@ export function useMessageExtras(input: { channel: ChannelSummary | null; action
   const canWrite = !!channel?.can_post;
   // A conversation has none of the C1 message routes yet (they 404 there).
   const on = messageFeatures(channel).messageActions;
+  // Agents at work in this nest's threads (Agents room, PO-1655): polled
+  // fast while one works, slowly otherwise.
+  const qc = useQueryClient();
+  const work = useQuery({
+    ...reads.nestAgentWork(input.nestId ?? ""),
+    enabled: !!input.nestId && !!channel,
+    refetchInterval: (q) => ((q.state.data?.room?.threads ?? []).some((t) => t.status === "working") ? 2_000 : 15_000),
+  });
+  const working = useMemo(() => {
+    const m = new Map<string, api.AgentWork[]>();
+    for (const t of work.data?.room?.threads ?? []) if (t.status === "working") m.set(t.thread_id, t.runs);
+    return m;
+  }, [work.data]);
 
   const extraActions = useCallback(
     (m: AnyMessage): MessageAction[] => {
@@ -67,8 +84,28 @@ export function useMessageExtras(input: { channel: ChannelSummary | null; action
   );
 
   const renderUnder = useCallback(
-    (m: AnyMessage): ReactNode =>
-      on && (
+    (m: AnyMessage): ReactNode => (
+      <>
+        <AgentSteps steps={m.steps} />
+        <PausedNote handles={m.wake_paused} />
+        {m.proposal && input.nestId && canWrite && <ProposalLine nestId={input.nestId} proposal={m.proposal} />}
+        {working.has(m.id) && input.nestId && (
+          <WorkingLine
+            work={working.get(m.id)!}
+            canStop={canWrite}
+            onStop={async () => {
+              await api.stopAgents(input.nestId!, m.id);
+              await qc.invalidateQueries({ queryKey: reads.nestAgentWork(input.nestId!).queryKey });
+            }}
+          />
+        )}
+        {on && renderReactions(m)}
+      </>
+    ),
+    [on, canWrite, actions, pickerFor, working, input.nestId, qc],
+  );
+
+  const renderReactions = (m: AnyMessage): ReactNode => (
       <>
         <ReactionBar reactions={m.reactions} canReact={canWrite} onToggle={(emoji) => void actions.react(m, emoji).catch(fail("Could not react"))} />
         {pickerFor === m.id && (
@@ -83,8 +120,6 @@ export function useMessageExtras(input: { channel: ChannelSummary | null; action
           />
         )}
       </>
-      ),
-    [on, canWrite, actions, pickerFor],
   );
 
   const rowProps = useCallback(

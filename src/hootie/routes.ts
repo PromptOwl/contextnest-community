@@ -241,7 +241,14 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     gathered,
     // Helpers run as child turns of this one, on its model route (task-provider.ts).
     ...(home
-      ? { helper: { run: (p) => loop(hr, { ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }), until: Date.now() + turnDeadline.ms(turn.budget) - HELPER_RESERVE_MS } satisfies ProviderContext["helper"] }
+      ? {
+          helper: {
+            run: (p) => loop(hr, { ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }),
+            until: Date.now() + turnDeadline.ms(turn.budget) - HELPER_RESERVE_MS,
+            // The Agents room's one run registry sees every helper run (PO-1655).
+            onRun: (r) => void import("../agents/runs.js").then((m) => m.agentRuns.report(r)).catch(() => undefined),
+          } satisfies ProviderContext["helper"],
+        }
       : {}),
   });
   // The colleagues the message names, resolved before the first round so

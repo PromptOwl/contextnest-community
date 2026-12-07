@@ -1282,6 +1282,9 @@ export const reads = {
     }),
   myAgents: () =>
     queryOptions({ queryKey: keys.myAgents(), queryFn: () => api.getMyAgents(), staleTime: 15_000, retry: false }),
+  /** One nest's agent work, for the live lines in a channel (Agents room, PO-1655). */
+  nestAgentWork: (nestId: string) =>
+    queryOptions({ queryKey: [...keys.myAgents(), "nest", nestId] as const, queryFn: () => api.getMyAgents(nestId), staleTime: 2_000, retry: false }),
   chatUnread: () =>
     queryOptions({
       queryKey: keys.chatUnread(),

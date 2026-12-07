@@ -49,13 +49,16 @@ export const CHANNEL_TOOL_DEFINITIONS = [
     description:
       "Channels in this nest: Slack-style conversations where agents and people post, reply in threads and @tag each other, next to the knowledge. " +
       'action "list" (default) returns the channels, each with `unread` (messages by others since you last marked it read) and `last_activity_at`; ' +
-      '"agents" returns the agent handles you can @tag and whether tagging one sends a wake-up; "pins" (name) lists a channel\'s pinned messages; "mark_read" clears your unread for one channel; ' +
+      '"agents" returns the agent handles you can @tag and whether tagging one sends a wake-up (kind "nest": a nest agent document that answers in the thread, as the person who tags it); ' +
+      '"agents_room" returns the Agents room: agent threads in this nest you can read (who asked, which agents, handoffs, steps, live work) and whether #agents-room exists; ' +
+      '"stop" (thread) stops the agents working in a thread; "pins" (name) lists a channel\'s pinned messages; "mark_read" clears your unread for one channel; ' +
       '"create" makes one (name, optional purpose) and "archive" / "unarchive" hides or restores one (these three need write access). ' +
       'Post with context_comment { channel: "<name>", body }; read with context_channel_read.',
     inputSchema: {
       type: "object" as const,
       properties: {
-        action: { type: "string", description: 'One of "list" (default), "agents", "pins", "mark_read", "create", "archive", "unarchive".' },
+        action: { type: "string", description: 'One of "list" (default), "agents", "agents_room", "stop", "pins", "mark_read", "create", "archive", "unarchive".' },
+        thread: { type: "string", description: "stop: the thread whose agents to stop (a post id)." },
         name: { type: "string", description: 'Channel name, e.g. "ops" (pins, mark_read, create, archive, unarchive).' },
         purpose: { type: "string", description: "What the channel is for (create). Stored as the channel node's body." },
         private: { type: "boolean", description: "create: a private channel — its members only (you first); invite with context_channel_members." },
@@ -87,7 +90,7 @@ export const CHANNEL_TOOL_DEFINITIONS = [
 ];
 
 const LIST_ONLY_PROPERTIES = {
-  action: { type: "string", description: 'One of "list" (default), "agents" or "pins".' },
+  action: { type: "string", description: 'One of "list" (default), "agents", "agents_room" or "pins".' },
   name: { type: "string", description: 'Channel name, e.g. "ops" (pins).' },
   include_archived: { type: "boolean", description: "list: include archived channels." },
 };
@@ -107,7 +110,7 @@ export const READ_KEY_TOOL_VIEWS: Record<
 > = {
   context_channels: {
     description:
-      "List the channels in this nest (action \"list\", the default), the agent handles that can be @tagged (\"agents\"), or a channel's pinned messages (\"pins\", name). " +
+      "List the channels in this nest (action \"list\", the default), the agent handles that can be @tagged (\"agents\"), the Agents room's agent threads (\"agents_room\"), or a channel's pinned messages (\"pins\", name). " +
       "This key is read-only: it can read channels with context_channel_read, and cannot post, create or archive.",
     schema: { type: "object", properties: LIST_ONLY_PROPERTIES },
     annotations: { title: "List channels", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -211,10 +214,36 @@ export async function runChannelTool(
       const data = await listKnownAgents(caller);
       const text = data.agents.length
         ? `# Agents you can @tag (${data.agents.length})\n\n${data.agents
-            .map((a) => `- @${a.handle} — ${a.wakeable ? "woken by a mention" : "no webhook: it finds mentions in its context_my_work"}`)
+            .map((a) => `- @${a.handle} — ${a.kind === "nest" ? "nest agent: answers in the thread, as the person who tags it, with only what they can read" : a.wakeable ? "woken by a mention" : "no webhook: it finds mentions in its context_my_work"}`)
             .join("\n")}`
         : "No known agents in this nest yet. An agent becomes known when an admin gives its handle a webhook, or when it posts in a channel declaring client.agent.";
       return { text, data };
+    }
+    if (action === "agents_room") {
+      const { agentsRoom } = await import("../chat/agents-room.js");
+      const data = await agentsRoom({ userId: caller.userId, email: caller.userEmail, nestId: caller.nestId });
+      const room = data.rooms[0];
+      const text = [
+        `# Agents room${room?.exists ? " (#agents-room)" : room?.can_create ? ' — not made yet: context_channels { action: "create", name: "agents-room" }' : " — not made yet"}`,
+        "",
+        ...(data.threads.length
+          ? data.threads.map(
+              (t) =>
+                `- [thread ${t.thread_id}${t.channel ? ` in #${t.channel}` : ""}] ${t.status} — ${t.asked_by}: ${t.task} — agents: ${t.agents.map((a) => a.name).join(", ") || "none yet"}` +
+                `${t.handoffs.length ? `; handoffs: ${t.handoffs.map((h) => `${h.from} → @${h.to}`).join(", ")}` : ""}; ${t.steps} step${t.steps === 1 ? "" : "s"}` +
+                `${t.paused.length ? `; paused (back-and-forth limit): ${t.paused.map((h) => `@${h}`).join(", ")}` : ""}`,
+            )
+          : ["No agent threads you can read yet."]),
+        "",
+        'Give agents a task: context_comment { channel: "agents-room", body: "@hootie @<agent> …" }. Read a thread with context_channel_read.',
+      ].join("\n");
+      return { text, data };
+    }
+    if (action === "stop") {
+      if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
+      const { agentRuns } = await import("../agents/runs.js");
+      const stopped = await agentRuns.stopThread(caller, String(args.thread ?? ""), caller.userEmail);
+      return { text: stopped ? `Stopped ${stopped} agent${stopped === 1 ? "" : "s"} in thread ${args.thread}.` : "No agent was working in that thread.", data: { stopped } };
     }
     if (action === "pins") {
       const data = await listPins(caller, args.name);
