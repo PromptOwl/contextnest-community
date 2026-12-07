@@ -11,7 +11,9 @@
  *
  *   /nests/:nestId/channels                 channelMembershipRoutes (beside channels/routes.ts)
  *     GET  /:name/members                   → { channel, private, members }
- *     POST /:name/members { member }        → { channel, private, members }    (writers or channel members)
+ *     POST /:name/members { member, confirm_nest? } → { channel, private, members } (writers or channel members;
+ *                                             409 nest_notice first when the channel keeps its own nest, PO-1555)
+ *     POST /:name/remove { member }         → { channel, private, members }    (owner/admin, PO-1555)
  *     POST /:name/join                      → { channel }                      (public channels)
  *     POST /:name/leave                     → { left: true, channel }
  *     POST /:name/private { private }       → { channel }                      (owner/admin)
@@ -55,7 +57,7 @@ import {
   markConversationRead,
   readConversation,
 } from "./conversations.js";
-import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, setChannelPrivate } from "./members.js";
+import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "./members.js";
 import { getNestChatSettings, nestChatEnabled, setNestChat } from "./settings.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS, typing } from "./presence.js";
 import { canReadContainer, getPreferences, setPreference } from "./preferences.js";
@@ -132,7 +134,11 @@ conversationRoutes.post("/:cid/members", async (c) => {
 channelMembershipRoutes.get("/:name/members", async (c) => c.json(await listChannelMembers(await caller(c), param(c, "name"))));
 channelMembershipRoutes.post("/:name/members", async (c) => {
   const body = await jsonObject(c);
-  return c.json(await inviteChannelMember(await caller(c), param(c, "name"), body.member));
+  return c.json(await inviteChannelMember(await caller(c), param(c, "name"), body.member, { confirmNest: body.confirm_nest }));
+});
+channelMembershipRoutes.post("/:name/remove", async (c) => {
+  const body = await jsonObject(c);
+  return c.json(await removeChannelMember(await caller(c), param(c, "name"), body.member));
 });
 channelMembershipRoutes.post("/:name/join", async (c) => c.json(await joinChannel(await caller(c), param(c, "name"))));
 channelMembershipRoutes.post("/:name/leave", async (c) => c.json(await leaveChannel(await caller(c), param(c, "name"))));

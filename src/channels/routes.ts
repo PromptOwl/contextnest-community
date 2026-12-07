@@ -86,7 +86,7 @@ channelRoutes.post("/", async (c) => {
   const who = await caller(c);
   const result = await createChannel(
     { ...who, client: attributeRequest(c, body.client) },
-    { name: body.name, purpose: body.purpose, private: body.private },
+    { name: body.name, purpose: body.purpose, private: body.private, own_nest: body.own_nest },
   );
   return c.json(result, 201);
 });

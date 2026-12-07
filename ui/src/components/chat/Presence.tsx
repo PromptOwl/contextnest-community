@@ -5,7 +5,7 @@
  * a searchable list of the nest's people and agents to pick from.
  */
 import { useMemo, useState } from "react";
-import { Bot, Check, Search, Users } from "lucide-react";
+import { Bot, Check, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentHandle, ConversationView } from "../../lib/api";
 import { dmPeer } from "../../lib/chat-harness";
@@ -155,6 +155,23 @@ export function PeoplePicker({
         )}
       </div>
     </div>
+  );
+}
+
+/** The picked people and agents as removable chips, above a `PeoplePicker`. */
+export function PickedChips({ picked, onToggle, label }: { picked: readonly Candidate[]; onToggle: (c: Candidate) => void; label: string }) {
+  if (!picked.length) return null;
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label={label}>
+      {picked.map((c) => (
+        <li key={pickKey(c)} className="flex h-7 items-center gap-1 rounded-md border bg-muted/40 pl-2 pr-1 text-sm">
+          <span className="max-w-[12rem] truncate">{pickLabel(c)}</span>
+          <button type="button" onClick={() => onToggle(c)} aria-label={`Remove ${pickLabel(c)}`} className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
+            <X className="h-3 w-3" aria-hidden />
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

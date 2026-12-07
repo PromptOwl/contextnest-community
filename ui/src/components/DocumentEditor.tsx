@@ -158,7 +158,9 @@ import { TaskActivityTimeline } from "./TaskActivityTimeline";
 import { relatedDocs } from "../lib/related";
 import { copyTextWithToast } from "../lib/clipboard";
 import { CopyButton } from "@/components/ui/copy-button";
-import { ViewNodePage } from "./ViewNodePage";
+import { cn } from "@/lib/utils";
+import { ViewAppFullScreen, ViewAppPanel, ViewModeControls, ViewNodePage, useViewAppMode } from "./ViewNodePage";
+import { hasAppDefaultTag, toggleAppDefaultTag } from "../lib/view-app-mode";
 import { ViewBlocksEditor } from "./ViewBlocksEditor";
 import { VIEW_SEED_BLOCK, viewJson, type ViewMeta } from "../lib/view-blocks";
 import { unlinkedMentions } from "../lib/unlinked-mentions";
@@ -536,6 +538,8 @@ export function DocumentEditor({
   // The `view:` block of a type: view node (null for other types, and for
   // read-only callers, whom the server withholds it from). Other keys ride along.
   const [viewMeta, setViewMeta] = useState<ViewMeta | null>(null);
+  // App mode (two booleans every reader of a view gets from the node read).
+  const [viewApp, setViewApp] = useState<{ available: boolean; default: boolean } | null>(null);
   const loadedViewRef = useRef("");
   // Bumped after each save so the preview frame reloads the saved layout.
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -1198,6 +1202,7 @@ export function DocumentEditor({
       const loadedView = node?.type === "view" && node?.view ? (node.view as ViewMeta) : null;
       setViewMeta(loadedView);
       loadedViewRef.current = loadedView ? viewJson(loadedView) : "";
+      setViewApp(node?.type === "view" && node?.view_app ? (node.view_app as { available: boolean; default: boolean }) : null);
       setPdfMeta(node?.type === "pdf" && node?.pdf ? (node.pdf as api.PdfMeta) : null);
       const loadedSchedule =
         node?.schedule == null ? "" : String(node.schedule);
@@ -2526,6 +2531,22 @@ export function DocumentEditor({
   // Artifact nodes are hosted HTML, not markdown — render the sandboxed
   // viewer + annotation surface instead of the editor. Gated on a loaded node
   // so all hooks above still run unconditionally (rules-of-hooks).
+  // App mode for a view with an app (an html block). Writers see their own
+  // draft: the app exists when the block list they are editing has an html
+  // block, and the default follows the tags they are editing.
+  const viewHasApp =
+    effectiveType === "view" &&
+    !isNew &&
+    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
+  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
+  const viewApp_ = useViewAppMode({
+    nestId,
+    nodeId,
+    userEmail: adminStatus?.me?.email ?? null,
+    available: viewHasApp && !loading,
+    authorDefault: viewAppDefault,
+  });
+
   if (!isNew && !loading && nodeType === ARTIFACT_NODE_TYPE) {
     return (
       <>
@@ -2782,7 +2803,9 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} />}
+          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
+          {/* A view with an app: Page | App, and Full screen. */}
+          <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing
               also leaves comment mode, or the rail would reopen itself. */}
           {!isNew && (
@@ -2980,9 +3003,30 @@ export function DocumentEditor({
         </div>
       </div>
 
+      {/* App mode: just the view's app under the top bar; the document,
+          its blocks and the layout stay mounted (unsaved edits survive) but
+          out of sight. */}
+      {viewApp_.showApp && (
+        <ViewAppPanel
+          nestId={nestId}
+          nodeId={nodeId}
+          title={title}
+          version={viewMeta ? baseVersion : null}
+          reloadKey={`${baseVersion ?? ""}-${previewNonce}`}
+        />
+      )}
+      {viewApp_.fullScreen && (
+        <ViewAppFullScreen
+          nestId={nestId}
+          nodeId={nodeId}
+          title={title}
+          version={viewMeta ? baseVersion : null}
+          onClose={viewApp_.closeFullScreen}
+        />
+      )}
       {/* Body: a reading-width column (the document) with the comments rail
           beside it when open. */}
-      <div className="flex flex-1 flex-col items-stretch lg:flex-row lg:items-start">
+      <div className={cn("flex flex-1 flex-col items-stretch lg:flex-row lg:items-start", viewApp_.showApp && "hidden")}>
         {/* The column is at least a window tall so the action bar sits at the
             window bottom on a short document too (mt-auto), and sticks there
             while a long one scrolls under it. 7rem = app header + top bar. */}
@@ -4405,6 +4449,15 @@ export function DocumentEditor({
                             title={title}
                             version={viewMeta ? baseVersion : null}
                             reloadKey={`${baseVersion ?? ""}-${previewNonce}`}
+                            appDefault={viewAppDefault}
+                            onAppDefaultChange={
+                              viewHasApp && viewMeta && !viewReadOnly
+                                ? (on) => {
+                                    setTags((t) => toggleAppDefaultTag(t, on));
+                                    setTouched(true);
+                                  }
+                                : undefined
+                            }
                           />
                         )}
                       </div>

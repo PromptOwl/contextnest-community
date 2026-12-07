@@ -73,6 +73,8 @@ export const keys = {
   // Experimental document pins (CU-wdqcq02crw). Under keys.nodes so every
   // document write (rename, move, delete) drops the strip with the listing.
   docPins: (nestId: string) => [...keys.nodes(nestId), "pins"] as const,
+  /** My Home apps (PO-1613) — every nest's personal app pins. */
+  homeApps: () => ["me", "apps"] as const,
   stewards: (nestId: string) => [...keys.nest(nestId), "stewards"] as const,
   collaborators: (nestId: string) =>
     [...keys.nest(nestId), "collaborators"] as const,
@@ -506,7 +508,7 @@ const NEST_WRITE_SCOPES: Array<{
   // changes, so this deliberately does NOT drop keys.nest(n).
   // Document pins (CU-wdqcq02crw) — BEFORE the nest-pin rule below, whose
   // `/pin` is a prefix of `/pins`.
-  { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n)] },
+  { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
   { match: /^\/pin/, affects: () => [keys.nestList()] },
 ];
 
@@ -931,6 +933,12 @@ export const reads = {
     queryOptions({
       queryKey: keys.peopleSuggest(q),
       queryFn: () => api.suggestPeople(q),
+      staleTime: STALE.reference,
+    }),
+  homeApps: () =>
+    queryOptions({
+      queryKey: keys.homeApps(),
+      queryFn: () => api.getHomeApps(),
       staleTime: STALE.reference,
     }),
   docPins: (nestId: string) =>
