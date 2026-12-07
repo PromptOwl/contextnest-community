@@ -1315,8 +1315,8 @@ export const reads = {
       queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
       queryFn: () => api.getMyWork(opts),
       staleTime: STALE.governance,
-      // No timer: /me/events re-reads it the moment something changes
-      // (components/useWorkEvents.ts, PO-1681).
+      // No timer of its own: lib/work-events.ts says when to re-read it
+      // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
       refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {

@@ -17,7 +17,7 @@ export function useChatSummary() {
   return useQuery({
     ...reads.chatUnread(),
     enabled: agentStreamEnabled && (authenticated || authMode === "open"),
-    // No timer: /me/events re-reads it when a DM arrives (PO-1681).
+    // No timer of its own: lib/work-events.ts says when to re-read it (PO-1681).
     retry: false,
   });
 }
