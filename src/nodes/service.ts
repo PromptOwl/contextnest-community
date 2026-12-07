@@ -79,7 +79,7 @@ import {
   resolveCallerEmail,
   filterAccessible,
   canReadNode,
-  readsWholeNest,
+  wholeNestRead,
   ownDraftIds,
 } from "../governance/access-guard.js";
 import { isPublicReader } from "../shared/access.js";
@@ -1604,12 +1604,14 @@ export async function listNestFolders(
   if (opts.folder !== undefined) assertSafeFolder(opts.folder);
   await ensureNodeIndex(nestId);
   const counts = new Map<string, number>();
-  const narrowed =
-    opts.caller !== undefined &&
-    !(await readsWholeNest(nestId, opts.caller.userId, opts.caller.userEmail));
-  const folderCounts = narrowed
-    ? await readableFolderCounts(nestId, opts.caller!.userId, opts.caller!.userEmail)
-    : await indexedFolderCounts(nestId);
+  const whole = opts.caller ? await wholeNestRead(nestId, opts.caller.userId, opts.caller.userEmail) : null;
+  const narrowed = opts.caller !== undefined && !whole;
+  // Counted over what the caller can read — also for a member who reads every
+  // document but is not in some DM or private channel (PO-1636).
+  const folderCounts =
+    narrowed || whole?.hiddenChat.size
+      ? await readableFolderCounts(nestId, opts.caller!.userId, opts.caller!.userEmail)
+      : await indexedFolderCounts(nestId);
   // Directories first, so a folder holding nothing is still a folder; the
   // mirror's counts below win wherever it knows the folder. Not for a narrowed
   // caller: an empty or wholly-restricted folder says nothing they may read.
@@ -1726,10 +1728,10 @@ export async function nestCensus(
   // only for a caller who reads every document. For anyone narrowed (a public
   // reader, a scoped steward) the walk would name folders that hold only what
   // they cannot open, so their tree is the folders of `visible` alone; same
-  // rule as listNestFolders, and the same readsWholeNest predicate, so a
+  // rule as listNestFolders, and the same wholeNestRead predicate, so a
   // narrowed caller who happens to reach every existing document still gets the
   // same tree here as from /folders.
-  if (await readsWholeNest(nestId, userId, userEmail)) {
+  if (await wholeNestRead(nestId, userId, userEmail)) {
     for (const path of await vaultFolderPaths(nestId)) paths.add(path);
   }
   // Same roll-up the folders endpoint uses — the two describe the same tree

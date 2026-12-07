@@ -296,19 +296,48 @@ export async function canRequestDeletion(params: {
   return (await resolveNodeGrant(nestId, userId, nodeId)) === "write";
 }
 
+/** What a caller who reads every document in the nest still may not read. */
+export interface WholeNestRead {
+  /** Chat containers (conversations, private channels; every channel for a
+   *  server admin never added to the nest) this caller is not in. Reading
+   *  every document is not reading every chat: a whole-nest view drops these,
+   *  from its rows and from its counts. Empty in a nest with no chat. */
+  hiddenChat: Set<string>;
+}
+
 /**
- * True when the caller can read every document in the nest — the cases where
- * `filterAccessible` returns its input untouched, answered without listing the
- * nest. False means "possibly narrowed", not "narrowed": callers fall back to
- * `filterAccessible` for the exact set. Lets whole-nest views (folder tree,
- * comment counts) stay cheap for members and narrow only for restricted
- * callers. Keep in step with `filterAccessible` below.
+ * Non-null when the caller can read every DOCUMENT in the nest — the cases
+ * where `filterAccessible` keeps every document — answered without listing
+ * the nest. null means "possibly narrowed", not "narrowed": callers fall back
+ * to `filterAccessible` for the exact set. Lets whole-nest views (folder tree,
+ * comment counts, the stream, the bundle export) stay cheap for members.
+ *
+ * The answer carries `hiddenChat`, the one thing `filterAccessible` still
+ * drops for such a caller, so a view that skips the filter cannot skip the
+ * chat member rule with it (PO-1636: comment counts, the bundle export and
+ * folder counts did). Keep in step with `filterAccessible` below.
  */
-export async function readsWholeNest(
+export async function wholeNestRead(
   nestId: string,
   userId: string,
   userEmail: string,
-): Promise<boolean> {
+): Promise<WholeNestRead | null> {
+  if (!(await readsEveryDocument(nestId, userId, userEmail))) return null;
+  // Only the chat containers are run past the guard: one small indexed query,
+  // and nothing more in a nest that has no chat.
+  const chat = (await getDb().all(
+    `SELECT node_id AS id FROM node_index
+      WHERE nest_id = ? AND (node_id LIKE 'nodes/conversations/%' OR node_id LIKE 'nodes/channels/%')`,
+    [nestId],
+  )) as Array<{ id: string }>;
+  if (chat.length === 0) return { hiddenChat: new Set() };
+  const readable = new Set((await filterAccessible(nestId, userId, userEmail, chat)).map((n) => n.id));
+  return { hiddenChat: new Set(chat.map((n) => n.id).filter((id) => !readable.has(id))) };
+}
+
+/** Not exported: on its own this is the shortcut that skipped the chat member
+ *  rule. Ask `wholeNestRead`. */
+async function readsEveryDocument(nestId: string, userId: string, userEmail: string): Promise<boolean> {
   if (await isPublicReader(nestId, userId)) return false;
   if (!(await isStewardshipEnabled(nestId))) {
     if ((await listUserGrants(nestId, userId)).length === 0) return true;
@@ -416,7 +445,7 @@ export async function readableDeletionRequests<
   const whole =
     documents.length < requests.length &&
     requests.some((r) => r.targetType !== "document") &&
-    (await readsWholeNest(nestId, userId, userEmail));
+    (await wholeNestRead(nestId, userId, userEmail)) !== null;
   return requests.filter((r) =>
     r.targetType === "document" ? readable.has(r.nodeId) : whole,
   );

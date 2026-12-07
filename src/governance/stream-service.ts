@@ -34,7 +34,7 @@
 
 import { getDb } from "../db/client.js";
 import type { SqlParam } from "../db/adapter.js";
-import { filterAccessible, readsWholeNest } from "./access-guard.js";
+import { filterAccessible, wholeNestRead } from "./access-guard.js";
 import { jsonTextValues } from "../db/sql.js";
 import { isPublicReader } from "../shared/access.js";
 import { ensureNodeIndex } from "../nodes/node-index.js";
@@ -253,20 +253,11 @@ async function scopeFor(
   // The common case — a member who reads the whole nest — needs no document
   // list at all: the version rows' join to node_index already limits the
   // stream to documents that exist.
-  if (await readsWholeNest(nestId, userId, userEmail)) {
+  const whole = await wholeNestRead(nestId, userId, userEmail);
+  if (whole) {
     // Reading every document is not reading every chat: a DM or a private
-    // channel belongs to its members (PO-1629 follow-up). Only the chat
-    // containers are run past the guard, so a member still costs one small
-    // query.
-    const chat = (await getDb().all(
-      `SELECT node_id AS id FROM node_index
-        WHERE nest_id = ? AND (node_id LIKE 'nodes/conversations/%' OR node_id LIKE 'nodes/channels/%')`,
-      [nestId],
-    )) as Array<{ id: string }>;
-    if (chat.length === 0) return { nestId, nodeIds: null, publicOnly: false };
-    const readable = new Set((await filterAccessible(nestId, userId, userEmail, chat)).map((n) => n.id));
-    const excludeIds = chat.map((n) => n.id).filter((id) => !readable.has(id));
-    return { nestId, nodeIds: null, publicOnly: false, ...(excludeIds.length ? { excludeIds } : {}) };
+    // channel belongs to its members (PO-1636).
+    return { nestId, nodeIds: null, publicOnly: false, ...(whole.hiddenChat.size ? { excludeIds: [...whole.hiddenChat] } : {}) };
   }
   const rows = (await getDb().all(
     "SELECT node_id AS id FROM node_index WHERE nest_id = ?",
