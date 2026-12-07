@@ -35,7 +35,12 @@ export async function insertNotification(
   if (row.nestId) {
     const { sealedNest } = await import("../surfaces/sealed.js");
     const sealed = await sealedNest(row.nestId);
-    if (sealed && sealed.ownerEmail.toLowerCase() !== email) return;
+    if (sealed?.chat) {
+      // A channel's own nest (PO-1555): only someone who can read it now.
+      const { resolveNestAccess } = await import("../shared/access.js");
+      const u = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+      if (!u || (await resolveNestAccess(row.nestId, u.id)).permission === "none") return;
+    } else if (sealed && sealed.ownerEmail.toLowerCase() !== email) return;
   }
   await getDb().run(
     `INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at)

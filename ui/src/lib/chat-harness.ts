@@ -63,6 +63,8 @@ export interface NewChannelInput {
   purpose: string;
   /** Members only from the first call: never public for a moment. */
   isPrivate: boolean;
+  /** PO-1555: private, with a nest of its own. Needs `isPrivate`. */
+  ownNest?: boolean;
   /** Who to invite, as `memberSpec` names them. Used only when private. */
   members: readonly string[];
 }
@@ -75,17 +77,18 @@ export interface NewChannelInput {
  */
 export async function createChannelWithMembers<C extends { name: string }>(
   ops: {
-    create: (name: string, purpose: string, isPrivate: boolean) => Promise<C>;
-    invite: (channel: string, member: string) => Promise<unknown>;
+    create: (name: string, purpose: string, isPrivate: boolean, ownNest?: boolean) => Promise<C>;
+    invite: (channel: string, member: string, confirmNest?: boolean) => Promise<unknown>;
   },
   input: NewChannelInput,
 ): Promise<{ channel: C; notAdded: { member: string; reason: string }[] }> {
-  const channel = await ops.create(input.name, input.purpose, input.isPrivate);
+  const channel = await ops.create(input.name, input.purpose, input.isPrivate, input.ownNest);
   const notAdded: { member: string; reason: string }[] = [];
   if (input.isPrivate) {
     for (const member of input.members) {
       try {
-        await ops.invite(channel.name, member);
+        // A brand-new channel nest holds nothing yet, so the "sees what was saved before" notice is moot.
+        await ops.invite(channel.name, member, input.ownNest);
       } catch (e) {
         notAdded.push({ member, reason: (e as Error | undefined)?.message || "Could not add them" });
       }

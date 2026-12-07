@@ -3218,6 +3218,8 @@ export interface ChannelSummary {
   private?: boolean;
   /** The caller is on its member list: creator, joined or invited (C2). */
   member?: boolean;
+  /** The channel's own nest (PO-1555): what its members save lands there, and only they read it. */
+  nest?: { id: string; name: string } | null;
   /** Set when this row is a conversation read as a channel (C2): its kind
    *  and members, for the header. */
   conversation?: ConversationView;
@@ -3438,7 +3440,7 @@ export async function listChannels(nestId: string, opts: { archived?: boolean } 
   return request<ChannelList>(`/nests/${nestId}/channels${opts.archived ? "?archived=1" : ""}`);
 }
 
-export async function createChannel(nestId: string, input: { name: string; purpose?: string; private?: boolean }) {
+export async function createChannel(nestId: string, input: { name: string; purpose?: string; private?: boolean; own_nest?: boolean }) {
   return request<{ channel: ChannelSummary }>(`/nests/${nestId}/channels`, {
     method: "POST",
     body: JSON.stringify(input),
@@ -3670,8 +3672,13 @@ export async function listChannelMembers(nestId: string, name: string) {
   return request<ChannelMembers>(`${channelPath(nestId, name)}/members`);
 }
 
-export async function inviteChannelMember(nestId: string, name: string, member: string) {
-  return request<ChannelMembers>(`${channelPath(nestId, name)}/members`, { method: "POST", body: JSON.stringify({ member }) });
+/** `confirmNest`: the person was told the channel keeps its own nest (PO-1555). Without it, such a
+ *  channel answers 409 `nest_notice` with the text to show, and adds nobody. */
+export async function inviteChannelMember(nestId: string, name: string, member: string, confirmNest = false) {
+  return request<ChannelMembers>(`${channelPath(nestId, name)}/members`, {
+    method: "POST",
+    body: JSON.stringify({ member, ...(confirmNest ? { confirm_nest: true } : {}) }),
+  });
 }
 
 export async function joinChannel(nestId: string, name: string) {
@@ -3680,6 +3687,11 @@ export async function joinChannel(nestId: string, name: string) {
 
 export async function leaveChannel(nestId: string, name: string) {
   return request<{ left: true; channel: ChannelSummary }>(`${channelPath(nestId, name)}/leave`, { method: "POST", body: "{}" });
+}
+
+/** Remove a person from a channel (PO-1555 EX-2). Nest owner or admin. */
+export async function removeChannelMember(nestId: string, name: string, member: string) {
+  return request<unknown>(`${channelPath(nestId, name)}/remove`, { method: "POST", body: JSON.stringify({ member }) });
 }
 
 export async function setChannelPrivate(nestId: string, name: string, isPrivate: boolean) {

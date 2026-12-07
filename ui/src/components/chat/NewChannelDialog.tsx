@@ -1,10 +1,10 @@
 /**
- * "New channel": a small form in a dialog, on every width. It asks who can
- * see the channel (PO-1612): everyone in the nest, or private with the
- * people picked here. A private channel is private from the create call.
+ * "New channel": a small form in a dialog, on every width. Who can read it is
+ * one of three choices, each saying what it means (PO-1555); a private one
+ * takes its members here and is private from the create call (PO-1612).
  */
 import { useState } from "react";
-import { AlertCircle, Globe, Loader2, Lock } from "lucide-react";
+import { AlertCircle, FolderLock, Globe, Loader2, Lock } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,27 +16,50 @@ import { memberSpec, type NewChannelInput } from "../../lib/chat-harness";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
 import { PeoplePicker, PickedChips, pickKey, type Candidate } from "./Presence";
 
+export type ChannelAccess = "nest" | "private" | "own_nest";
+
 /** What the server accepts: 1-63 lowercase letters, digits and dashes. */
 const asChannelName = (typed: string) =>
   typed.toLowerCase().replace(/^#+/, "").replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]/g, "").slice(0, 63);
 
-const AUDIENCES = [
-  { private: false, label: "Everyone in the nest", detail: "Anyone added to this nest can find, read and join it.", icon: Globe, testId: "new-channel-public" },
-  { private: true, label: "Private", detail: "Only you and the people you add can find or read it.", icon: Lock, testId: "new-channel-private" },
-] as const;
+/** The three ways a channel can be read, and what each means. */
+const AUDIENCES: ReadonlyArray<{ value: ChannelAccess; label: string; detail: string; icon: typeof Globe; testId: string }> = [
+  {
+    value: "nest",
+    label: "Everyone in the nest",
+    detail: "Everyone added to this nest can read and post. What you save goes into this nest.",
+    icon: Globe,
+    testId: "new-channel-public",
+  },
+  {
+    value: "private",
+    label: "Private",
+    detail: "Only you and the people you add can find or read it. What you save goes into this nest, where everyone in it can read it.",
+    icon: Lock,
+    testId: "new-channel-private",
+  },
+  {
+    value: "own_nest",
+    label: "Private, with its own nest",
+    detail:
+      "Only the people you add can read the channel, and what you save goes into a new nest of its own. Its readers are always the channel's members: someone you remove loses it at once.",
+    icon: FolderLock,
+    testId: "new-channel-own-nest",
+  },
+];
 
 /** Who can see the channel, and, when private, who is in it. */
 export function ChannelAudienceFields({
-  isPrivate,
-  onPrivateChange,
+  access,
+  onAccessChange,
   picked,
   onToggle,
   people,
   agents,
   me,
 }: {
-  isPrivate: boolean;
-  onPrivateChange: (next: boolean) => void;
+  access: ChannelAccess;
+  onAccessChange: (next: ChannelAccess) => void;
   picked: readonly Candidate[];
   onToggle: (c: Candidate) => void;
   people: MentionMember[];
@@ -48,9 +71,9 @@ export function ChannelAudienceFields({
       <div className="space-y-1.5">
         <Label id="new-channel-audience-label">Who can see it</Label>
         {/* Native radios: one Tab stop, arrow keys move between the cards. */}
-        <div role="radiogroup" aria-labelledby="new-channel-audience-label" className="grid gap-2 sm:grid-cols-2">
+        <div role="radiogroup" aria-labelledby="new-channel-audience-label" className="grid gap-2">
           {AUDIENCES.map((a) => {
-            const on = a.private === isPrivate;
+            const on = a.value === access;
             const Icon = a.icon;
             return (
               <label
@@ -65,7 +88,7 @@ export function ChannelAudienceFields({
                   name="new-channel-audience"
                   className="sr-only"
                   checked={on}
-                  onChange={() => onPrivateChange(a.private)}
+                  onChange={() => onAccessChange(a.value)}
                   data-testid={a.testId}
                 />
                 <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", on ? "text-foreground" : "text-muted-foreground")} aria-hidden />
@@ -78,11 +101,11 @@ export function ChannelAudienceFields({
           })}
         </div>
       </div>
-      {isPrivate && (
+      {access !== "nest" && (
         <div className="space-y-1.5" data-testid="new-channel-members">
           <Label>Add people (optional)</Label>
           <PickedChips picked={picked} onToggle={onToggle} label="Members" />
-          <PeoplePicker people={people} agents={agents} me={me} picked={picked} onToggle={onToggle} testId="new-channel-picker" />
+          <PeoplePicker people={people} agents={access === "own_nest" ? [] : agents} me={me} picked={picked} onToggle={onToggle} testId="new-channel-picker" />
         </div>
       )}
     </div>
@@ -99,7 +122,7 @@ export function NewChannelDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Rejects with the server's message (name taken, reserved name). */
+  /** Rejects with the server's message (name taken, reserved name, no nest allowed). */
   onCreate: (input: NewChannelInput) => Promise<void>;
   /** Who can be added to a private channel: people added to the nest, and agents. */
   people?: MentionMember[];
@@ -108,7 +131,7 @@ export function NewChannelDialog({
 }) {
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
-  const [isPrivate, setIsPrivate] = useState(false);
+  const [access, setAccess] = useState<ChannelAccess>("nest");
   const [picked, setPicked] = useState<Candidate[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,7 +139,7 @@ export function NewChannelDialog({
   const reset = () => {
     setName("");
     setPurpose("");
-    setIsPrivate(false);
+    setAccess("nest");
     setPicked([]);
     setError(null);
   };
@@ -134,7 +157,7 @@ export function NewChannelDialog({
     setError(null);
     try {
       // createChannelWithMembers drops `members` for a public channel (EX-8).
-      await onCreate({ name, purpose: purpose.trim(), isPrivate, members: picked.map(memberSpec) });
+      await onCreate({ name, purpose: purpose.trim(), isPrivate: access !== "nest", ownNest: access === "own_nest", members: picked.map(memberSpec) });
       reset();
       onOpenChange(false);
     } catch (e: any) {
@@ -183,7 +206,7 @@ export function NewChannelDialog({
                 data-testid="new-channel-purpose"
               />
             </div>
-            <ChannelAudienceFields isPrivate={isPrivate} onPrivateChange={setIsPrivate} picked={picked} onToggle={toggle} people={people} agents={agents} me={me} />
+            <ChannelAudienceFields access={access} onAccessChange={setAccess} picked={picked} onToggle={toggle} people={people} agents={agents} me={me} />
             {error && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
@@ -197,7 +220,7 @@ export function NewChannelDialog({
             </Button>
             <Button type="submit" disabled={busy || !name} data-testid="new-channel-create">
               {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              {isPrivate ? "Create private channel" : "Create channel"}
+              {access !== "nest" ? "Create private channel" : "Create channel"}
             </Button>
           </DialogFooter>
         </form>

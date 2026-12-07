@@ -73,4 +73,17 @@ describe("po-1612 createChannelWithMembers", () => {
     await expect(createChannelWithMembers(ops, { name: "leads", purpose: "", isPrivate: true, members: ["alex@fernhill.test"] })).rejects.toThrow(/already exists/);
     expect(calls).toEqual([]);
   });
+
+  it("PO-1555: private with its own nest creates the nest in the same call and confirms each invite", async () => {
+    const seen: unknown[][] = [];
+    const ops = {
+      create: async (...a: [string, string, boolean, boolean?]) => (seen.push(["create", ...a]), { name: a[0] }),
+      invite: async (...a: [string, string, boolean?]) => void seen.push(["invite", ...a]),
+    };
+    await createChannelWithMembers(ops, { name: "leads", purpose: "", isPrivate: true, ownNest: true, members: ["alex@fernhill.test"] });
+    expect(seen).toEqual([
+      ["create", "leads", "", true, true],
+      ["invite", "leads", "alex@fernhill.test", true],
+    ]);
+  });
 });

@@ -497,7 +497,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         me={me?.email ?? null}
         onCreate={async (input) => {
           const { channel: created, notAdded } = await createChannelWithMembers(
-            { create: actions.create, invite: (name, member) => api.inviteChannelMember(nestId, name, member) },
+            { create: actions.create, invite: (name, member, confirmNest) => api.inviteChannelMember(nestId, name, member, confirmNest) },
             input,
           );
           select(created.name);
@@ -529,10 +529,18 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           online={data.live.online}
           people={data.roster.people}
           agents={data.roster.agents}
-          onAdd={async (member) => {
-            await actions.addMember(member);
+          onAdd={async (member, confirmNest) => {
+            await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });
           }}
+          onRemove={
+            nestAdmin && !channel.conversation
+              ? async (email) => {
+                  await api.removeChannelMember(nestId, channel.name, email);
+                  await qc.invalidateQueries({ queryKey: keys.channelList(nestId) });
+                }
+              : undefined
+          }
         />
       )}
       <ReasonDialog
