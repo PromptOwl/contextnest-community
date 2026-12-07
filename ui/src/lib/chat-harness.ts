@@ -56,6 +56,44 @@ export function memberSpec(m: { kind: "person"; email: string } | { kind: "agent
   return m.kind === "agent" ? `@${m.handle}` : m.email;
 }
 
+// ─── New channel (PO-1612) ───────────────────────────────────────────────
+
+export interface NewChannelInput {
+  name: string;
+  purpose: string;
+  /** Members only from the first call: never public for a moment. */
+  isPrivate: boolean;
+  /** Who to invite, as `memberSpec` names them. Used only when private. */
+  members: readonly string[];
+}
+
+/**
+ * Make a channel, then invite the people picked for a private one. The
+ * channel is private in the create call itself, so nobody else can see it
+ * between the two steps. An invite that fails does not undo the channel:
+ * it is named in `notAdded` with the server's reason.
+ */
+export async function createChannelWithMembers<C extends { name: string }>(
+  ops: {
+    create: (name: string, purpose: string, isPrivate: boolean) => Promise<C>;
+    invite: (channel: string, member: string) => Promise<unknown>;
+  },
+  input: NewChannelInput,
+): Promise<{ channel: C; notAdded: { member: string; reason: string }[] }> {
+  const channel = await ops.create(input.name, input.purpose, input.isPrivate);
+  const notAdded: { member: string; reason: string }[] = [];
+  if (input.isPrivate) {
+    for (const member of input.members) {
+      try {
+        await ops.invite(channel.name, member);
+      } catch (e) {
+        notAdded.push({ member, reason: (e as Error | undefined)?.message || "Could not add them" });
+      }
+    }
+  }
+  return { channel, notAdded };
+}
+
 // ─── Members panel ───────────────────────────────────────────────────────
 
 export interface MemberRow {
