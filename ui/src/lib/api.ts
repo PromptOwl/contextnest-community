@@ -5209,7 +5209,7 @@ export interface HootieNode {
 }
 
 export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard } from "../../../src/hootie/cards";
-export type { Briefing, BriefLine, NextStep } from "../../../src/hootie/briefing-types";
+export type { Briefing, BriefLine, NextStep, NodeRef } from "../../../src/hootie/briefing-types";
 
 /**
  * Home opened (POST /hootie/briefing, PO-1654): what changed since the last
@@ -5270,6 +5270,8 @@ export async function chatWithHootie(
     history?: HootieTurn[];
     /** "Try it" (PO-1656): answer with this draft layer instead of the live one. */
     preview?: { layer: "organization" | "person"; text: string };
+    /** Home: the document a chip or Reassign is about, by id (PO-1706). */
+    ref?: import("../../../src/hootie/briefing-types").NodeRef;
   },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;

@@ -58,6 +58,7 @@ import { resolvePrincipal } from "./principal.js";
 import { notASession } from "./session-only.js";
 import { CHAT_BUDGET, EFFORT_PRESETS, TurnContext, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
 import { isNodeIdShaped } from "../shared/node-id.js";
+import { nextSteps, parseRef, REF_NOTE } from "./next-steps.js";
 import { inertAnswer } from "./inert.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -94,6 +95,8 @@ interface ChatBody {
   history?: unknown;
   /** "Try it" (PO-1656): a draft layer to answer with instead of the live one. */
   preview?: unknown;
+  /** Home: the document a step (a chip, Reassign) is about (next-steps.ts). */
+  ref?: unknown;
 }
 
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
@@ -164,6 +167,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   if (nodeId !== null && (!nestId || !isNodeIdShaped(nodeId))) {
     return c.json({ error: "Node not found" }, 404);
   }
+  // A step's document (PO-1706): Home's, by id. Anything else is not a
+  // document, as above.
+  const ref = parseRef(body.ref);
+  if (ref === null || (ref && nestId)) return c.json({ error: "Node not found" }, 404);
   const history = normalizeHistory(body.history);
   if (history === null) {
     return c.json(
@@ -194,7 +201,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const home = nestId ? null : principal;
 
   // ── Context, as the caller (context.ts) ──
-  const ctx = await assemble({ principal, message, nodeId, preview });
+  const ctx = await assemble({ principal, message, nodeId, preview, subject: ref ? { nestId: ref.nest_id, nodeId: ref.node_id } : null });
   if (!ctx) return c.json({ error: "Node not found" }, 404);
   const { gathered, anchor, first, question, instructions, rules } = ctx;
   // The turn: what the model may name (the server's own results, nothing
@@ -259,7 +266,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       tools: canSearch,
       toolLines: lines,
       proposes: !!proposals,
-      notes: named,
+      notes: ref ? [...named, REF_NOTE] : named,
       fenceTag,
       ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
     });
@@ -429,7 +436,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
     // Home: up to three follow-ups as chips (next-steps.ts, PO-1654).
     const next = home && people && colleagues
-      ? (await import("./next-steps.js")).nextSteps({ cited, named: people.namedIn(message, await colleagues()), scope: home, tools: new Set(tools.map((t) => t.name)), proposed: !!confirmCard })
+      ? nextSteps({ cited, named: people.namedIn(message, await colleagues()), scope: home, tools: new Set(tools.map((t) => t.name)), proposed: !!confirmCard })
       : [];
 
     await stream.writeSSE({

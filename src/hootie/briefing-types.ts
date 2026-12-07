@@ -1,6 +1,7 @@
 /**
- * Home's briefing (PO-1654, One nest shape EX-21/EX-22): types only,
- * import-free — the panel imports this module as-is, like cards.ts.
+ * Home's briefing (PO-1654, One nest shape EX-21/EX-22): types, and the
+ * fixed words a step sends. Import-free — the panel imports this module
+ * as-is, like cards.ts.
  *
  * A briefing is facts, never prose: every line came out of a read made as the
  * person (My Work, the inbox, the document Stream), says where it is, why it
@@ -60,12 +61,46 @@ export interface Briefing {
   summary: string | null;
 }
 
+/** What a step (a chip, the briefing's Reassign) asks Hootie to do with a document. */
+export const STEP_ACTIONS = ["assign", "reassign", "pin", "make_task"] as const;
+export type StepAction = (typeof STEP_ACTIONS)[number];
+
+/**
+ * The document a step is about, by id (PO-1706). A step is sent as the
+ * person's own message, and a title is someone else's words, so the title
+ * never travels in the text: the reference does, and the server reads the
+ * document as the person and hands it to the model as data (routes.ts).
+ */
+export interface NodeRef {
+  action: StepAction;
+  nest_id: string;
+  node_id: string;
+}
+
+/** The words a step sends: fixed copy, the document as "this", a person by
+ *  their email. The one place they are written (chips and Reassign). */
+export function stepAsk(action: StepAction, to?: string): string {
+  switch (action) {
+    case "assign":
+      return `Assign this task to ${to}.`;
+    case "reassign":
+      return `Reassign this task to ${to}.`;
+    case "pin":
+      return "Pin this view for the whole team.";
+    case "make_task":
+      return `Make a task from this document${to ? ` for ${to}` : ""}.`;
+  }
+}
+
 /** A follow-up Hootie offers after a Home answer (chips). `ask` is sent to
- *  Hootie as the person's next message; a change it leads to is proposed on
- *  the confirm card like any other. */
+ *  Hootie as the person's next message, with `ref` when it is about a
+ *  document; a change it leads to is proposed on the confirm card like any
+ *  other. */
 export interface NextStep {
   label: string;
   ask: string;
+  /** The document `ask` calls "this". */
+  ref?: NodeRef;
   /** The tool the step leads to (shown nowhere; tests and telemetry). */
   tool: string;
 }

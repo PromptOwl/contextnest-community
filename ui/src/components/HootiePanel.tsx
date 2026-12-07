@@ -43,7 +43,7 @@ import {
   type NextStep,
 } from "@/lib/api";
 import { HootieCard } from "./HootieCard";
-import { HomeBriefing, HomeNudges } from "./HootieBriefing";
+import { HomeBriefing, HomeNudges, type StepAbout } from "./HootieBriefing";
 import { useSidePanel } from "@/lib/side-panel";
 import { MentionTextarea } from "./MentionTextarea";
 import { useChatSummary } from "./chat/ChatEntry";
@@ -81,6 +81,9 @@ interface Message {
   id: number;
   role: "user" | "assistant";
   content: string;
+  /** User only: the document a chip or Reassign was about. Shown under the
+   *  message; never sent as text (PO-1706). */
+  about?: string;
   /** Assistant only: documents the answer cites, in order. */
   cited?: HootieNode[];
   /** Assistant only: still streaming in. */
@@ -306,7 +309,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   };
 
   // `text` sends a suggestion chip as-is; otherwise the draft goes.
-  const send = useCallback(async (text?: string) => {
+  const send = useCallback(async (text?: string, about?: StepAbout) => {
     const message = (text ?? draft).trim();
     if (!message || busy || (!scope && !across)) return;
     const nestId = scope?.nestId ?? null;
@@ -320,7 +323,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const answerId = nextId.current++;
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: "user", content: message },
+      { id: userId, role: "user", content: message, ...(about ? { about: about.title } : {}) },
       { id: answerId, role: "assistant", content: "", pending: true },
     ]);
     setDraft("");
@@ -333,7 +336,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     try {
       await chatWithHootie(
         nestId,
-        { message, node_id: nodeId, history },
+        { message, node_id: nodeId, history, ...(about && !nestId ? { ref: about.ref } : {}) },
         {
           delta: (text) =>
             setMessages((prev) =>
@@ -503,7 +506,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                     the person turned it off, the usual welcome. */}
                 {home && !scope && (
                   <div className={cn(briefed.on && "mb-4")}>
-                    <HomeBriefing name={name} logo={logo} onAsk={(q) => void send(q)} onOpenNode={onOpenNode} onState={setBriefed} />
+                    <HomeBriefing name={name} logo={logo} onAsk={(q, about) => void send(q, about)} onOpenNode={onOpenNode} onState={setBriefed} />
                   </div>
                 )}
                 {messages.length === 0 && !(home && !scope && briefed.on !== false) && (
@@ -529,6 +532,11 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                       {m.role === "user" ? (
                         <div className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary px-3.5 py-2 text-sm text-primary-foreground shadow-sm">
                           {m.content}
+                          {m.about && (
+                            <span className="mt-0.5 block truncate text-[11px] opacity-80" data-testid="hootie-user-about">
+                              {m.about}
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <div className="flex items-start gap-2">
@@ -541,7 +549,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                               message={m}
                               nestId={scope?.nestId ?? ""}
                               onOpenNode={onOpenNode}
-                              onAsk={busy ? undefined : (q) => void send(q)}
+                              onAsk={busy ? undefined : (q, about) => void send(q, about)}
                             />
                           </div>
                         </div>
@@ -790,6 +798,10 @@ export function HootieLiveRegion({ line }: { line: string }) {
   );
 }
 
+/** A chip's document: its reference, and its title from what the answer cited. */
+export const stepAbout = (s: NextStep, cited: HootieNode[] = []): StepAbout | undefined =>
+  s.ref && { ref: s.ref, title: cited.find((n) => n.id === s.ref!.node_id && n.nest_id === s.ref!.nest_id)?.title ?? "" };
+
 export function AnswerBubble({
   name,
   message,
@@ -801,8 +813,9 @@ export function AnswerBubble({
   message: Message;
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
-  /** Sends a next-step chip as the person's next message. */
-  onAsk?: (text: string) => void;
+  /** Sends a next-step chip as the person's next message, with the id of
+   *  the document it is about. */
+  onAsk?: (text: string, about?: StepAbout) => void;
 }) {
   // A row a card already shows needs no second chip under the answer.
   const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned, ...c.items, ...c.external].map((r) => `${r.nest_id}:${r.node_id}`) : c.kind === "view" ? [`${c.nest_id}:${c.node_id}`] : [])));
@@ -878,7 +891,7 @@ export function AnswerBubble({
             <button
               key={s.label}
               type="button"
-              onClick={() => onAsk(s.ask)}
+              onClick={() => onAsk(s.ask, stepAbout(s, message.cited))}
               className="rounded-full border border-primary/25 bg-background px-2.5 py-0.5 text-xs text-primary hover:bg-primary/5"
             >
               {s.label}

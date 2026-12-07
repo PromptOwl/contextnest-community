@@ -6,11 +6,17 @@
  * which uses the tools it already has, and anything that writes lands on the
  * one confirm card like every other change. A chip is offered only when its
  * tool was in this turn and the nest is one the person may change (a reader
- * gets no "Assign" chip in a nest they only read). Everything it names came
- * out of this turn's reads as the person: cited documents, colleagues they can
- * @mention.
+ * gets no "Assign" chip in a nest they only read). Everything it is about
+ * came out of this turn's reads as the person: cited documents, colleagues
+ * they can @mention.
+ *
+ * A chip never carries a title or a display name in what it sends (PO-1706):
+ * those are other people's words, and the chip is sent as the person's own
+ * message. It says "this task" and carries the document's id (`ref`); a
+ * colleague is their email.
  */
-import type { NextStep } from "./briefing-types.js";
+import { isNodeIdShaped } from "../shared/node-id.js";
+import { STEP_ACTIONS, stepAsk, type NextStep, type NodeRef, type StepAction } from "./briefing-types.js";
 import type { Principal } from "./principal.js";
 import type { Colleague } from "./people.js";
 
@@ -43,19 +49,39 @@ export function nextSteps(p: NextStepInput): NextStep[] {
   const view = p.cited.find((n) => n.type === "view" && writable(n.nest_id));
   const doc = p.cited.find((n) => n.type !== "task" && n.type !== "view" && writable(n.nest_id));
 
+  const ref = (action: StepAction, n: { id: string; nest_id?: string }): NodeRef => ({ action, nest_id: n.nest_id!, node_id: n.id });
+
   if (task && p.tools.has("context_update")) {
     const who = p.named.find((c) => inNest(c, task.nest_id));
-    if (who) add({ label: `Assign to ${first(who.name, who.email)}`, ask: `Assign “${task.title}” to ${who.name ?? who.email}.`, tool: "context_update" });
+    if (who) add({ label: `Assign to ${first(who.name, who.email)}`, ask: stepAsk("assign", who.email), ref: ref("assign", task), tool: "context_update" });
   }
   const someone = p.named[0];
   if (someone && p.tools.has("send_message")) {
-    add({ label: "Draft the reply", ask: `Draft a message to ${someone.name ?? someone.email} about this.`, tool: "send_message" });
+    add({ label: "Draft the reply", ask: `Draft a message to ${someone.email} about this.`, tool: "send_message" });
   }
   if (view && p.tools.has("call_tool")) {
-    add({ label: "Pin for the team", ask: `Pin “${view.title}” for the whole team.`, tool: "context_app_pin" });
+    add({ label: "Pin for the team", ask: stepAsk("pin"), ref: ref("pin", view), tool: "context_app_pin" });
   }
   if (doc && p.tools.has("context_create")) {
-    add({ label: "Make it a task", ask: `Make a task from “${doc.title}”${someone ? ` for ${someone.name ?? someone.email}` : ""}.`, tool: "context_create" });
+    add({ label: "Make it a task", ask: stepAsk("make_task", someone?.email), ref: ref("make_task", doc), tool: "context_create" });
   }
   return out;
 }
+
+/**
+ * A step's reference as the chat request carries it: undefined when there is
+ * none, null when it is not one (an unknown action, an id that isn't
+ * id-shaped). The node id goes into a selector, so it must BE an id.
+ */
+export function parseRef(v: unknown): NodeRef | null | undefined {
+  if (v === undefined) return undefined;
+  const o = v as { action?: unknown; nest_id?: unknown; node_id?: unknown } | null;
+  if (!o || typeof o !== "object" || typeof o.nest_id !== "string" || !o.nest_id || typeof o.node_id !== "string") return null;
+  if (!STEP_ACTIONS.includes(o.action as StepAction) || !isNodeIdShaped(o.node_id)) return null;
+  return { action: o.action as StepAction, nest_id: o.nest_id, node_id: o.node_id };
+}
+
+/** What the model is told about a step's document. Fixed copy: no title
+ *  and no id (an id is made from the title). The document is first below. */
+export const REF_NOTE =
+  'The person pressed a button about one document: the first one in the documents below. "This task", "this view", "this document" or "this" in their message means that document and no other; name it to a tool by the id on its "Id:" line.';

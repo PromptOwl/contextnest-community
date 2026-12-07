@@ -3,8 +3,8 @@
  * frame 1): the paragraph, then one card of what waits on you and what
  * changed since your last visit. Every line opens its source, says why it is
  * yours, and carries its action: Decide (a decision), Reassign (a task: asks
- * Hootie, so the change lands on the one confirm card), Later (snooze until
- * tomorrow).
+ * Hootie about the task by its id, so the change lands on the one confirm
+ * card), Later (snooze until tomorrow).
  *
  * The lines come from POST /hootie/briefing (src/hootie/briefing.ts), built
  * from the person's own reads; the wording of each line is a document in the
@@ -19,7 +19,8 @@ import { Clock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { openBriefing, type Briefing, type BriefLine, type HootieNode } from "@/lib/api";
+import { openBriefing, type Briefing, type BriefLine, type HootieNode, type NodeRef } from "@/lib/api";
+import { stepAsk } from "../../../src/hootie/briefing-types";
 import { reads } from "@/lib/queries";
 import { decisionRows, railTasks } from "@/lib/home-rail";
 import type { DecisionRow } from "@/lib/home-rail";
@@ -42,6 +43,17 @@ export const decisionRowOf = (l: BriefLine): DecisionRow => ({
   title: l.title,
   sub: l.why,
   at: l.at ?? "",
+});
+
+/** The document a step is about: its id goes to Hootie, its title only to
+ *  the person's own screen (PO-1706). */
+export type StepAbout = { ref: NodeRef; title: string };
+
+/** Reassign as the person's message: fixed words and the task's id. The
+ *  title is someone else's text, so it is never part of what is sent. */
+export const reassignAsk = (l: BriefLine, to: Colleague): { text: string; about: StepAbout } => ({
+  text: stepAsk("reassign", to.email),
+  about: { ref: { action: "reassign", nest_id: l.nest_id, node_id: l.node_id }, title: l.title },
 });
 
 export interface BriefingViewProps {
@@ -171,7 +183,7 @@ export function HomeBriefing({
 }: {
   name: string;
   logo: string;
-  onAsk: (text: string) => void;
+  onAsk: (text: string, about?: StepAbout) => void;
   onOpenNode: (nestId: string, nodeId: string) => void;
   onState: (s: { on: boolean | null; known: Set<string> }) => void;
 }) {
@@ -212,7 +224,10 @@ export function HomeBriefing({
       onOpenNode={onOpenNode}
       onOpen={(l) => (l.kind === "decision" || l.kind === "external" ? open.openDecision(decisionRowOf(l)) : l.kind === "task" ? open.openTask(l) : onOpenNode(l.nest_id, l.node_id))}
       onDecide={(l) => open.openDecision(decisionRowOf(l))}
-      onReassign={(l, c) => onAsk(`Reassign “${l.title}” in ${l.nest_name} to ${c.name ?? c.email}.`)}
+      onReassign={(l, c) => {
+        const r = reassignAsk(l, c);
+        onAsk(r.text, r.about);
+      }}
       onSnooze={(l) => void openBriefing({ snooze: { nest_id: l.nest_id, line_id: l.id } }).then(apply).catch(() => undefined)}
       onTurnOff={() => void openBriefing({ proactive: false }).then(apply).catch(() => undefined)}
     />
