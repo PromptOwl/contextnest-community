@@ -18,6 +18,8 @@ import { dataFenceTag } from "./agent.js";
 import type { HootieTool } from "./tools.js";
 import { callAs, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
+import { acrossNests } from "./context.js";
+import type { Provider, ProviderContext } from "./providers/index.js";
 
 export interface NestSkill {
   nest: ReadableNest;
@@ -26,25 +28,21 @@ export interface NestSkill {
   description: string | null;
 }
 
-const MAX_NESTS = 12;
 const MAX_SKILLS = 40;
 /** Skills named in the prompt as likely fits. */
 export const SHOWN = 5;
 
 /** The published skills in the person's nests, as the list op returns them. */
 export async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
-  const nests = ctx.principal.ranked().filter((n) => n.document_count !== 0).slice(0, MAX_NESTS);
-  const lists = await Promise.all(
-    nests.map(async (nest) => {
+  const lists = await acrossNests(ctx.principal, async (nest) => {
       const out = await callAs("context_list", { nest: nest.id, type: "skill", status: "published", limit: 50 }, nest, ctx, "read").catch(() => null);
       if (!out || typeof out === "string" || out.isError) return [];
       const docs = ((out.data as { documents?: unknown[] })?.documents ?? []) as Array<{ id?: unknown; title?: unknown; description?: unknown; type?: unknown; status?: unknown }>;
       return docs
         .filter((d) => d.type === "skill" && d.status === "published" && typeof d.id === "string" && typeof d.title === "string")
         .map((d) => ({ nest, id: d.id as string, title: d.title as string, description: typeof d.description === "string" ? d.description : null }));
-    }),
-  );
-  return lists.flat().slice(0, MAX_SKILLS);
+  });
+  return lists.flatMap((l) => l.value).slice(0, MAX_SKILLS);
 }
 
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
@@ -130,3 +128,20 @@ export function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieT
     },
   };
 }
+
+/** One listing per turn, shared by the tool and the prompt lines. */
+const listed = new WeakMap<ProviderContext, Promise<NestSkill[]>>();
+const skillsOf = (ctx: ProviderContext) => {
+  let p = listed.get(ctx);
+  if (!p) listed.set(ctx, (p = findSkills(ctx)));
+  return p;
+};
+
+export const provider: Provider = {
+  id: "skills",
+  tools: async (ctx) => {
+    const skills = await skillsOf(ctx);
+    return skills.length ? [useSkillTool(ctx, skills)] : [];
+  },
+  promptLines: async (ctx) => skillLines(await skillsOf(ctx), ctx.question),
+};

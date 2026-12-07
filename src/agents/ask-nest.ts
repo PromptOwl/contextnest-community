@@ -44,22 +44,20 @@ import { getDb } from "../db/client.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
-import { resolveContext, type ContextNodeSummary } from "../nodes/context-service.js";
-import { standingBlockFor } from "../governance/always-include-service.js";
+import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { extractMentions, stripMentions } from "../shared/mentions.js";
 import { tryConsume } from "../shared/rate-limit.js";
-import { getNest } from "../nests/service.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
-import { Gathered } from "../hootie/retrieval.js";
 import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
 import { resolvePrincipal } from "../hootie/principal.js";
 import { canStillAsk } from "../hootie/access.js";
-import { hootieTools } from "../hootie/tools.js";
+import { PROVIDERS, toolsFor, type ProviderContext } from "../hootie/providers/index.js";
+import { assemble } from "../hootie/context.js";
 import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
 import { buildSystemPrompt } from "../hootie/prompt.js";
 import { inertAnswer } from "../hootie/inert.js";
@@ -71,13 +69,11 @@ import { displayNames, namedActor } from "../channels/message-meta.js";
 import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
-import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
+import { proposalProvider, type PendingProposal } from "./proposal-tools.js";
 import { fileProposal, type ProposalView } from "./proposals.js";
 
 /** How Hootie's reads and messages are attributed. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
-/** Retrieval budget for the question (tokens), as the panel's. */
-const CONTEXT_BUDGET = 6000;
 /** Thread messages quoted to the model, newest MAX_THREAD_MESSAGES. */
 export const MAX_THREAD_MESSAGES = 30;
 /** Each quoted message is cut to this many characters … */
@@ -255,36 +251,31 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   // One route for the turn: Hootie's fallback to PromptOwl's gateway (po-1419).
   const route = new ModelRoute(credential, callModel, own ? { fallbackModel: gatewayModel } : {});
 
-  const gathered = new Gathered();
+  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
+  const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
+  const { gathered, standing } = ctx;
   const turn = new TurnContext({ nestId, turnId: randomUUID(), caller: { userId, email: userEmail }, userText: question });
-  const first = await resolveContext({ nestId, userId, baseUrl, client: HOOTIE_CLIENT, body: { prompt: question, max_tokens: CONTEXT_BUDGET } });
-  gathered.take(first);
   for (const n of gathered.nodes) turn.allowNode(n.id, n.title);
-
-  const nest = await getNest(nestId);
-  const { text: standing } = await standingBlockFor(nestId, { userId, userEmail });
   const fenceTag = dataFenceTag();
   const seen = new Map<string, ContextNodeSummary>();
-  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
-  const grantOnly = principal.nests.get(nestId)?.permission === "none";
   const proposals: PendingProposal[] = [];
-  const tools = [
-    ...hootieTools({ nestId, userId, userEmail, baseUrl, client: HOOTIE_CLIENT, gathered, turn, seen, grantOnly }),
-    ...proposalTools({ turn, proposals, max: MAX_PROPOSALS_PER_TURN }),
-  ];
+  const all = await PROVIDERS();
+  const { tools, lines } = await toolsFor(
+    { principal, turn, client: HOOTIE_CLIENT, seen: seen as ProviderContext["seen"], message: question, question, gathered },
+    [...all, proposalProvider(proposals, MAX_PROPOSALS_PER_TURN)],
+  );
   const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id))];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({
-      nestName: nest?.name ?? "this nest",
+      nestName: principal.nests.get(nestId)?.name ?? "this nest",
       userEmail,
       anchor: null,
       blocks: gathered.blocks,
       standing,
-      searches: canSearch ? turn.budget.searches : 0,
-      reads: canSearch ? turn.budget.reads : 0,
+      tools: canSearch,
+      toolLines: lines,
       fenceTag,
       conversation,
-      extraTools: canSearch ? PROPOSAL_PROMPT_LINES : [],
     });
   const stillAllowed = () => principal.stillAllowed();
   trackEvent("hootie.ask_nest", { nestId, context_nodes: gathered.nodes.length, in_thread: conversation.length > 0 });
