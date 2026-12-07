@@ -3266,6 +3266,9 @@ export interface ChannelMessage {
   deleted?: boolean;
   deleted_at?: string | null;
   deleted_by?: "author" | "moderator" | null;
+  /** A Hootie answer that proposed changes: the one confirm card, open until
+   *  the asker confirms, cancels or it expires. `card` only for the asker. */
+  confirm?: { open: boolean; count: number; card: import("../../../src/hootie/cards").ConfirmCard | null };
 }
 
 /** A message from the "what is new" read: which thread it belongs to. */

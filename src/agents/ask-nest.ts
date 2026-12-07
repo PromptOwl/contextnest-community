@@ -20,13 +20,15 @@
  * it is harmless in any renderer. It fans out to nobody: no notification, no
  * mention row, no wake-up, no further Hootie turn.
  *
- * A turn never writes. When the model wants to (propose_* tools,
- * proposal-tools.ts), the turn records a proposal and posts a card for a
- * writer to approve (proposals.ts).
+ * A turn never writes. A write the model wants is a proposal through
+ * `propose()` (confirm.ts), the same as on Home: the turn's proposals are
+ * stored as one batch, bound to the asker, and the answer carries the one
+ * confirm card. Only the asker sees the card and confirms it (POST
+ * /hootie/confirm, as themselves); everyone else sees that it waits.
  *
  * Bounded: the Hootie chat budget per asker (CHAT_BUDGET), the turn's own
- * search/read budget and wall-clock deadline (turn.ts), at most
- * MAX_PROPOSALS_PER_TURN proposals. Abortable: every turn has an
+ * search/read budget and wall-clock deadline (turn.ts), one card's worth of
+ * proposals (confirm.ts MAX_ACTIONS). Abortable: every turn has an
  * AbortController, tracked in `inFlight` (settleNestAsks awaits them;
  * abortNestAsks stops them). Never silent: a failure is posted as a short
  * agent message — "I couldn't answer: <reason>" — except when the asker lost
@@ -71,8 +73,8 @@ import { displayNames, namedActor } from "../channels/message-meta.js";
 import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
-import { proposalProvider, type PendingProposal } from "./proposal-tools.js";
-import { fileProposal, type ProposalView } from "./proposals.js";
+import { Proposals } from "../hootie/confirm.js";
+import type { ConfirmAction } from "../hootie/cards.js";
 
 /** How Hootie's reads and messages are attributed. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
@@ -84,8 +86,6 @@ const MAX_THREAD_MESSAGE_CHARS = 1000;
 const MAX_THREAD_CHARS = 8000;
 /** The longest question a conversation turn takes (the panel's cap). */
 const MAX_QUESTION_CHARS = 4000;
-/** Proposal cards one turn may post. */
-export const MAX_PROPOSALS_PER_TURN = 5;
 /** Turns in flight at once, per nest and server-wide (security review r2
  *  F12): the per-person budget bounds one asker, this bounds a team. */
 export const MAX_INFLIGHT_PER_NEST = 4;
@@ -124,12 +124,22 @@ export interface AskInput {
   post?: boolean;
 }
 
+/** A change the turn proposed, as the card lists it. */
+export interface AskProposal {
+  title: string;
+  nest: string | null;
+  effect: ConfirmAction["effect"];
+  /** on_card: on the answer's confirm card, for the asker to confirm.
+   *  unfiled: the answer wasn't posted, so there is no card. */
+  status: "on_card" | "unfiled";
+}
+
 export interface AskResult {
   answer: string;
   cited: Array<{ id: string; title: string }>;
-  proposals: ProposalView[];
+  proposals: AskProposal[];
   /** Where the answer landed, or null when `post` was false. */
-  posted: { node_id: string; channel: string | null; thread_id: string; message_id: string; proposal_message_ids: string[] } | null;
+  posted: { node_id: string; channel: string | null; thread_id: string; message_id: string } | null;
   trail: { searches: number; reads: number; stopped: boolean };
 }
 
@@ -227,7 +237,7 @@ async function threadContext(nestId: string, threadId: string, excludeCommentId:
 interface TurnOutcome {
   answer: string;
   cited: ContextNodeSummary[];
-  proposals: PendingProposal[];
+  proposals: Proposals;
   trail: { searches: number; reads: number; stopped: boolean };
   /** The turn ended in a model or tool failure: `answer` is the short reason. */
   failed: boolean;
@@ -236,8 +246,8 @@ interface TurnOutcome {
 }
 
 /**
- * One Hootie turn as the caller: retrieval, the tool loop (reads plus the
- * propose_* tools), citations. Throws AccessLostError when the caller lost
+ * One Hootie turn as the caller: retrieval, the tool loop (the nest's tools;
+ * writes become proposals), citations. Throws AccessLostError when the caller lost
  * the nest mid-turn; every other failure becomes `failed: true` with the
  * reason as the answer.
  */
@@ -255,12 +265,9 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   for (const n of gathered.nodes) turn.allowInNest(nestId, n.id, n.title);
   const fenceTag = dataFenceTag();
   const seen: ProviderContext["seen"] = new Map();
-  const proposals: PendingProposal[] = [];
-  const all = await PROVIDERS();
-  const { tools, lines } = await toolsFor(
-    { principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered },
-    [...all, proposalProvider(proposals, MAX_PROPOSALS_PER_TURN)],
-  );
+  // Writes are proposals on the one card, bound to the asker (confirm.ts).
+  const proposals = new Proposals(userId);
+  const { tools, lines } = await toolsFor({ principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered, proposals, request: question });
   const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id)).map(oneNest)];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({
@@ -273,6 +280,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       rules,
       tools: canSearch,
       toolLines: lines,
+      proposes: true,
       fenceTag,
       conversation,
     });
@@ -294,7 +302,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       stillAllowed,
       // The thread's clock is the caller's signal: running out ends the looking.
       timedOut: () => signal.aborted,
-      proposed: () => proposals.length,
+      proposed: () => proposals.size,
       sink: (ev) => {
         if (ev.type === "status") answer = "";
         else if (ev.type === "text") answer += ev.text;
@@ -309,7 +317,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     }
     const text = err instanceof ModelRefusedError ? err.message : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
     console.error("[ask-nest] model call failed", nestId, err);
-    return { answer: text, cited: [], proposals: [], trail: trail(), failed: true };
+    return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true };
   }
   return { answer, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false, ...route.trace() };
 }
@@ -438,11 +446,15 @@ async function answerAndMaybePost(
     const cited = outcome.cited.map((n) => ({ id: n.id, title: n.title }));
     const body = outcome.failed ? couldNotAnswer(outcome.answer) : inertAnswer(outcome.answer.trim() || "(no answer)");
     let posted: AskResult["posted"] = null;
-    let proposals: ProposalView[] = [];
+    const proposed = outcome.proposals.actions.map((x) => ({ title: x.title, nest: x.nest_name, effect: x.effect }));
+    let status: AskProposal["status"] = "unfiled";
     if (post) {
       // Removed from the nest while the model answered: nothing is posted for
       // them, and nothing of what was retrieved for them lands in the thread.
       if (!(await canStillAsk(caller.nestId, caller.userId).catch(() => false))) throw new AccessLostError();
+      // The turn's proposals, stored as one batch for the asker: the answer
+      // carries its card. Not posted: nothing is stored.
+      const card = await outcome.proposals.commit();
       const first = await postHootieMessage({
         nestId: caller.nestId,
         nodeId: place.nodeId,
@@ -454,41 +466,13 @@ async function answerAndMaybePost(
           trail: JSON.stringify(outcome.trail),
           // The ledger line for an answer from the fallback (po-1419).
           ...(outcome.model_route ? { model_route: outcome.model_route.note } : {}),
+          ...(card ? { confirm: card } : {}),
         },
       });
-      const threadId = first.thread_id;
-      const proposalMessageIds: string[] = [];
-      for (const p of outcome.proposals) {
-        // The write Hootie wanted, as a draft for review authored by hootie
-        // (proposals.ts), then its card in the thread.
-        const filed = await fileProposal({ nestId: caller.nestId, nodeId: place.nodeId, threadId, channel: place.channel, askedBy: caller.userEmail, baseUrl: caller.baseUrl, pending: p });
-        const card = await postHootieMessage({
-          nestId: caller.nestId,
-          nodeId: place.nodeId,
-          threadId,
-          askedBy: caller.userEmail,
-          body: inertAnswer(`Proposal — ${p.preview}`),
-          extra: { proposal: filed },
-        });
-        proposals.push({ ...filed, message_id: card.message_id });
-        proposalMessageIds.push(card.message_id);
-      }
-      posted = { node_id: place.nodeId, channel: place.channel, thread_id: threadId, message_id: first.message_id, proposal_message_ids: proposalMessageIds };
-    } else {
-      // Not posted: nothing is filed either — a proposal is only ever a draft
-      // WITH its card. The caller sees what would be proposed.
-      proposals = outcome.proposals.map((p) => ({
-        kind: p.kind,
-        node_id: typeof p.target.node_id === "string" ? p.target.node_id : null,
-        version: null,
-        review_id: null,
-        title: String(p.target.title ?? ""),
-        preview: p.preview,
-        status: "unfiled",
-        reason: null,
-        message_id: null,
-      }));
+      if (card) status = "on_card";
+      posted = { node_id: place.nodeId, channel: place.channel, thread_id: first.thread_id, message_id: first.message_id };
     }
+    const proposals = proposed.map((x) => ({ ...x, status }));
     return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail };
   } finally {
     clearTimeout(timer);
@@ -571,15 +555,13 @@ export function askText(r: AskResult): string {
   if (r.proposals.length) {
     lines.push(
       "",
-      `${name} proposed ${r.proposals.length} write${r.proposals.length === 1 ? "" : "s"} (nothing was written):`,
+      `${name} proposed ${r.proposals.length} change${r.proposals.length === 1 ? "" : "s"} (nothing was written):`,
       ...r.proposals.map(
         (p) =>
-          `- ${p.kind}: ${p.preview.split("\n")[0]}${
-            p.review_id
-              ? ` — draft ${p.node_id} v${p.version} in the review queue (${p.status}); a writer approves with context_approve or rejects with context_reject`
-              : p.status === "failed"
-                ? ` — not filed: ${p.reason}`
-                : " (not posted, so not filed; pass post: true to post it as a card)"
+          `- ${p.title}${p.nest ? ` in ${p.nest}` : ""}${
+            p.status === "on_card"
+              ? " — on the confirm card in the thread; the person who asked confirms it in the app"
+              : " (not posted, so no card; pass post: true to post the answer with its card)"
           }`,
       ),
     );

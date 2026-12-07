@@ -128,6 +128,11 @@ const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 /** The arguments a document may also be named in by its exact title. */
 const TITLE_ARGS = new Set(["id", "node_id", "node"]);
+const CHANNELS_FOLDER = "folder: channels is where channels live; put documents elsewhere.";
+const isChannelsFolder = (folder: string): boolean => {
+  const f = folder.trim().toLowerCase().replace(/^\/+/, "").replace(/^nodes\//, "");
+  return f === "channels" || f.startsWith("channels/");
+};
 /** The arguments that name a page an op opens. */
 const PAGE_ARGS = ["id", "node_id", "node"];
 /** Fixed copy for a page this person may not open now. */
@@ -263,6 +268,9 @@ export function admitCall(
     delete args.nest;
   }
   if (nest && BOARD_OPS.has(entry.name) && ctx.principal.grantOnly(nest.id)) return { refused: UNAVAILABLE };
+  // Channels live under nodes/channels/: Hootie never files a document there,
+  // so nothing it writes can take a channel's name (SEC-C7-11).
+  if (typeof args.folder === "string" && isChannelsFolder(args.folder)) return { refused: CHANNELS_FOLDER };
   // An op that finds its document by `title` (its schema takes `id` or
   // `title`): the title must name one node this turn handed the person, in
   // that nest — the op never looks a title up on its own.
