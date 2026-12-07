@@ -128,6 +128,9 @@ const NODE_ARGS = ["id", "node_id", "node", "ids", "parent"];
 const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 /** The arguments a document may also be named in by its exact title. */
 const TITLE_ARGS = new Set(["id", "node_id", "node"]);
+/** The tools whose `title` names something new. On every other tool a
+ *  `title` finds a document, so it is checked (a new tool is, by default). */
+const TITLE_IS_NEW = new Set(["context_create", "context_upload", "context_propose", "context_promote_thread", "context_remember"]);
 /** The arguments that name a page an op opens. */
 const PAGE_ARGS = ["id", "node_id", "node"];
 /** Fixed copy for a page this person may not open now. */
@@ -269,14 +272,21 @@ export function admitCall(
     delete args.nest;
   }
   if (nest && BOARD_OPS.has(entry.name) && ctx.principal.grantOnly(nest.id)) return { refused: UNAVAILABLE };
-  // An op that finds its document by `title` (its schema takes `id` or
-  // `title`): the title must name one node this turn handed the person, in
-  // that nest — the op never looks a title up on its own.
-  if ("id" in props && "title" in props && args.title !== undefined && (args.id === undefined || args.id === "")) {
+  // An op that finds its document by `title` — every op that takes one,
+  // except the few whose title names something new: the title must name one
+  // node this turn handed the person, in that nest. The op never looks a
+  // title up on its own (PO-1737: also the ops with no `id`, like
+  // context_approve).
+  if ("title" in props && !TITLE_IS_NEW.has(entry.name) && args.title !== undefined && args.title !== "" && (args.id === undefined || args.id === "")) {
     const named = nest ? admitInNest(ctx.turn, nest.id, args.title) : null;
     if (!named) return { refused: SEARCH_FIRST, soft: true };
-    args.id = named.id;
-    delete args.title;
+    if ("id" in props) {
+      args.id = named.id;
+      delete args.title;
+    } else {
+      // No `id` to put it in: the title, as the server gave it.
+      args.title = named.title;
+    }
   }
   for (const key of NODE_ARGS) {
     const v = args[key];
@@ -596,7 +606,9 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
     },
     validate: (input) => {
       const c = check(input);
-      return "refused" in c ? c.refused! : null;
+      // As for a tool of its own: a soft refusal is a result the model can
+      // act on, in run().
+      return "refused" in c && !("soft" in c && c.soft) ? c.refused! : null;
     },
     status: (input) => {
       const c = check(input);

@@ -350,6 +350,44 @@ describe("H-B12: a managing tool's list action is a read", () => {
   });
 });
 
+describe("PO-1737: a title finds only a document this turn was handed, on every tool that takes one", () => {
+  it("context_approve / context_reject / context_stewards by a title nothing returned: nothing is read or proposed", async () => {
+    scriptedRounds = [
+      {
+        calls: [
+          { name: "call_tool", input: { tool: "context_approve", arguments: { nest: juniper, title: TERMS_TITLE } } },
+          { name: "call_tool", input: { tool: "context_reject", arguments: { nest: juniper, title: TERMS_TITLE, note: "no" } } },
+          { name: "call_tool", input: { tool: "context_stewards", arguments: { nest: juniper, title: TERMS_TITLE } } },
+        ],
+      },
+      { text: "ok" },
+    ];
+    // Nothing in the request finds the document.
+    const { events } = await chat(priya, "do it");
+    const results = resultsAfter(0);
+    expect(results.map((r: any) => String(r.content))).toEqual(Array(3).fill(expect.stringContaining("Search for it first")));
+    expect(mcpCalls.filter((c) => ["context_approve", "context_reject", "context_stewards"].includes(c.tool))).toEqual([]);
+    expect(confirmCard(events)).toEqual([]);
+  });
+
+  it("after a search handed it, the same call is admitted; a new document's title is never checked", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "context_search", input: { nest: juniper, query: TERMS_TITLE } }] },
+      {
+        calls: [
+          { name: "call_tool", input: { tool: "context_stewards", arguments: { nest: juniper, title: TERMS_TITLE.toLowerCase() } } },
+          { name: "context_create", input: { nest: juniper, title: "A brand new title", content: "x" } },
+        ],
+      },
+      { text: "ok" },
+    ];
+    const { events } = await chat(priya, "who reviews the renewal terms? and add a note");
+    // The title as the server gave it, not as the model typed it.
+    expect(mcpCalls.find((c) => c.tool === "context_stewards")?.args.title).toBe(TERMS_TITLE);
+    expect(confirmCard(events)[0].actions.map((a: any) => a.tool)).toEqual(["context_create"]);
+  });
+});
+
 describe("H-B9: a change to a document's text shows before and after", () => {
   it("context_update's card carries the diff", async () => {
     scriptedRounds = [
