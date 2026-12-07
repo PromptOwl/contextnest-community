@@ -503,7 +503,10 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           select(created.name);
           if (notAdded.length) {
             toast.error(`#${created.name} was made, but ${notAdded.length === 1 ? "one person was" : `${notAdded.length} people were`} not added`, {
-              description: notAdded.map((n) => `${n.member}: ${n.reason}`).join("\n"),
+              // Name, not the raw spec; "; " because the toast drops newlines.
+              description: notAdded
+                .map((n) => `${data.roster.people.find((p) => p.email === n.member)?.name || n.member}: ${n.reason}`)
+                .join("; "),
             });
           }
         }}

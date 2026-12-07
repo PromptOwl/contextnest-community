@@ -4,7 +4,7 @@
  * people picked here. A private channel is private from the create call.
  */
 import { useState } from "react";
-import { AlertCircle, Globe, Loader2, Lock, X } from "lucide-react";
+import { AlertCircle, Globe, Loader2, Lock } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import type { AgentHandle } from "../../lib/api";
 import { memberSpec, type NewChannelInput } from "../../lib/chat-harness";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
-import { PeoplePicker, pickKey, pickLabel, type Candidate } from "./Presence";
+import { PeoplePicker, PickedChips, pickKey, type Candidate } from "./Presence";
 
 /** What the server accepts: 1-63 lowercase letters, digits and dashes. */
 const asChannelName = (typed: string) =>
@@ -47,29 +47,33 @@ export function ChannelAudienceFields({
     <div className="space-y-3">
       <div className="space-y-1.5">
         <Label id="new-channel-audience-label">Who can see it</Label>
+        {/* Native radios: one Tab stop, arrow keys move between the cards. */}
         <div role="radiogroup" aria-labelledby="new-channel-audience-label" className="grid gap-2 sm:grid-cols-2">
           {AUDIENCES.map((a) => {
             const on = a.private === isPrivate;
             const Icon = a.icon;
             return (
-              <button
+              <label
                 key={a.testId}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                onClick={() => onPrivateChange(a.private)}
-                data-testid={a.testId}
                 className={cn(
-                  "flex items-start gap-2 rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
                   on ? "border-foreground/40 bg-muted/60" : "hover:bg-muted/40",
                 )}
               >
+                <input
+                  type="radio"
+                  name="new-channel-audience"
+                  className="sr-only"
+                  checked={on}
+                  onChange={() => onPrivateChange(a.private)}
+                  data-testid={a.testId}
+                />
                 <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", on ? "text-foreground" : "text-muted-foreground")} aria-hidden />
                 <span className="flex flex-col">
                   <span className="text-sm font-medium">{a.label}</span>
                   <span className="text-xs text-muted-foreground">{a.detail}</span>
                 </span>
-              </button>
+              </label>
             );
           })}
         </div>
@@ -77,21 +81,8 @@ export function ChannelAudienceFields({
       {isPrivate && (
         <div className="space-y-1.5" data-testid="new-channel-members">
           <Label>Add people (optional)</Label>
-          {picked.length > 0 && (
-            <ul className="flex flex-wrap gap-1.5" aria-label="Members">
-              {picked.map((c) => (
-                <li key={pickKey(c)} className="flex h-7 items-center gap-1 rounded-md border bg-muted/40 pl-2 pr-1 text-sm">
-                  <span className="max-w-[12rem] truncate">{pickLabel(c)}</span>
-                  <button type="button" onClick={() => onToggle(c)} aria-label={`Remove ${pickLabel(c)}`} className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
-                    <X className="h-3 w-3" aria-hidden />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="max-h-48 overflow-y-auto">
-            <PeoplePicker people={people} agents={agents} me={me} picked={picked} onToggle={onToggle} testId="new-channel-picker" />
-          </div>
+          <PickedChips picked={picked} onToggle={onToggle} label="Members" />
+          <PeoplePicker people={people} agents={agents} me={me} picked={picked} onToggle={onToggle} testId="new-channel-picker" />
         </div>
       )}
     </div>
@@ -142,7 +133,8 @@ export function NewChannelDialog({
     setBusy(true);
     setError(null);
     try {
-      await onCreate({ name, purpose: purpose.trim(), isPrivate, members: isPrivate ? picked.map(memberSpec) : [] });
+      // createChannelWithMembers drops `members` for a public channel (EX-8).
+      await onCreate({ name, purpose: purpose.trim(), isPrivate, members: picked.map(memberSpec) });
       reset();
       onOpenChange(false);
     } catch (e: any) {
@@ -154,7 +146,7 @@ export function NewChannelDialog({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-[480px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[480px]">
         <form
           className="contents"
           onSubmit={(e) => {
