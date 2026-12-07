@@ -358,7 +358,8 @@ describe("PO-1737: a document named through `target` must be one the turn was ha
       { calls: [{ name: "call_tool", input: { tool: "context_grant", arguments: { nest: juniper, target_type: "document", target: termsId, email: sam.email, role: "read" } } }] },
       { text: "ok" },
     ];
-    const { events } = await chat(priya, "share the renewal terms with Sam");
+    // Nothing in the request finds the document, so the turn was never handed it.
+    const { events } = await chat(priya, "do it");
     expect(resultsAfter(0)[0].is_error).toBe(true);
     expect(String(resultsAfter(0)[0].content)).toContain("Not allowed");
     expect(confirmCard(events)).toEqual([]);
