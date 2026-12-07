@@ -1,0 +1,5 @@
+---
+"@promptowl/contextnest-community": minor
+---
+
+Approve always, on a short leash. A person who may approve can let the nest agent's new documents in one public channel be saved under their name without asking: from the suggestion card ("Approve always here") or the agent's panel, signed in to the app only. Never edits, never prime, always-included or governed documents, never private channels, at most `CHANNEL_APPROVE_ALWAYS_PER_HOUR` (default 5) an hour. Each save is checked by the server just before it happens, with the person's own approve rights at that moment; a failed check leaves the card for a person and says why. Each save is posted in the channel with Undo (archives it, history kept) and noted in My Work. It ends after 90 days, when the person leaves the channel or loses approve rights, or when two saves in a row are undone. Owners and admins see every one in nest settings, with Off. REST `/nests/:id/channels/:name/approve-always` and `/nests/:id/approve-always`; card decisions `approve_always` and `undo`; MCP `context_channel_watch` actions `approve_always`, `approve_always_off`.

@@ -431,6 +431,8 @@ export interface AdminSettings {
   experimental_agent_stream_enabled: boolean;
   /** The team chat harness (TEAM_CHAT_ENABLED, PO-1197). */
   team_chat_enabled: boolean;
+  /** Cold start story 2 (PO-1550, D3 PROPOSED): new public channels start with the nest agent on. */
+  channel_agent_default_on?: boolean;
   subagent_max_depth: number;
   subagent_max_children: number;
   trace_retention_days: number;
@@ -3268,6 +3270,179 @@ export interface ChannelMessage {
   deleted?: boolean;
   deleted_at?: string | null;
   deleted_by?: "author" | "moderator" | null;
+  // ── Cold start in channels (PO-1549) ──
+  /** Written by the nest agent: shown under its current name, marked as an agent. */
+  nest_agent?: true;
+  /** The channel's first message, as this reader may see it. */
+  opener?: ChannelOpener;
+  /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
+  proposal?: ChannelSuggestion;
+}
+
+/** The nest agent's suggestion card (cold start story 3, PO-1551). */
+export interface ChannelSuggestion {
+  kind: "new" | "edit" | string;
+  node_id: string;
+  title: string;
+  preview?: string;
+  folder?: string;
+  tags?: string[];
+  diff?: Array<{ op: "-" | "+"; text: string }>;
+  base_version?: number | null;
+  sources?: { message_ids: string[]; authors: string[]; from: string | null; to: string | null };
+  /** Live, from the review request: pending | approved | rejected | cancelled. */
+  status: string;
+  decided_by?: string | null;
+  decided_by_name?: string | null;
+  decided_at?: string | null;
+  asked_by?: string;
+  asked_by_name?: string | null;
+  withdrawn?: "dismissed" | "source_deleted";
+  error?: string;
+  /** May THIS reader decide it (a person who can edit; never a viewer or an agent). */
+  can_decide?: boolean;
+  // ── Approve always (story 4, PO-1552) ──
+  /** Saved by Approve always: under whose approval and when. */
+  auto?: { by: string; at: string; version?: number | null };
+  auto_by_name?: string | null;
+  /** Undone: archived, its history kept. */
+  undone?: { by: string; at: string };
+  /** May THIS reader Undo it (the holder or an owner/admin, within a day). */
+  can_undo?: boolean;
+  /** Is "Approve always" offered to THIS reader on this card. */
+  can_approve_always?: boolean;
+  /** Approve always was on, but this one asks: why. */
+  auto_note?: string;
+}
+
+/** Approve always in one channel (story 4, PO-1552). */
+export interface ApproveAlwaysView {
+  channel: string;
+  on: boolean;
+  mine: boolean;
+  holder_name: string | null;
+  since: string | null;
+  expires_at: string | null;
+  can_turn_on: boolean;
+  can_turn_off: boolean;
+  refusal: string | null;
+  saved_last_hour: number;
+  limit_per_hour: number;
+  days: number;
+}
+
+export async function getApproveAlways(nestId: string, channel: string) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`);
+}
+
+/** On: a person signed in to the app who may approve. Off: the holder, an owner or admin. */
+export async function setApproveAlways(nestId: string, channel: string, enabled: boolean) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export interface ApproveAlwaysEntry {
+  user_name: string;
+  user_email: string;
+  channel: string;
+  since: string;
+  expires_at: string;
+}
+
+/** Every Approve always in the nest (owner or admin), or your own. */
+export async function listApproveAlways(nestId: string) {
+  return request<{ approve_always: ApproveAlwaysEntry[]; all: boolean }>(`/nests/${nestId}/approve-always`);
+}
+
+/** Decide a suggestion card: approve, edit first (with the full text), or not worth saving. */
+export type CardDecision = "approve" | "edit" | "dismiss" | "approve_always" | "undo";
+
+export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: CardDecision, content?: string, confirm?: boolean) {
+  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed" | "undone"; node_id: string }>(
+    `/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/card`,
+    { method: "POST", body: JSON.stringify({ decision, ...(content === undefined ? {} : { content }), ...(confirm ? { confirm: true } : {}) }) },
+  );
+}
+
+/** One document the first message names (only ones every member can read). */
+export interface ChannelOpenerDoc {
+  id: string;
+  title: string;
+  status: "approved" | "in_review";
+  owner: string | null;
+}
+
+/** A channel's first message from the nest agent (PO-1549). */
+export interface ChannelOpener {
+  state: "found" | "empty" | "error";
+  channel: string;
+  nest: string;
+  docs: ChannelOpenerDoc[];
+  /** Tapped into the composer, never sent for the person. */
+  questions: Array<{ text: string; doc_id: string | null }>;
+  /** The watch is active now: only then does it say it will suggest. */
+  listening: boolean;
+  agent_name: string;
+}
+
+/** "Try again" on a first message that could not look (PO-1549, EX-9). */
+export async function retryChannelOpener(nestId: string, channel: string, messageId: string) {
+  return request<{ opener: unknown }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/opener`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+// ─── The channel's agent (cold start story 2, PO-1550) ──────────────────
+
+export interface ChannelWatchView {
+  channel: string;
+  enabled: boolean;
+  mode: "quiet" | "asks";
+  agent: { node_id: string; name: string };
+  active: boolean;
+  inactive_reason: string | null;
+  last_run: { at: string; ran: boolean; proposals: number } | null;
+  state: "listening" | "off" | "cannot_run";
+  off_by: string | null;
+  off_at: string | null;
+  on_since: string | null;
+  pays: "own" | "promptowl" | null;
+  nest_agent: boolean;
+}
+
+export interface ChannelWatchState {
+  watch: ChannelWatchView | null;
+  agent_name: string;
+  permissions: { can_turn_off: boolean; can_turn_on: boolean; can_rename: boolean };
+}
+
+export interface NestAgentName {
+  name: string;
+  default_name: string;
+  named: boolean;
+  handle: string;
+  previous_handles: string[];
+  history: Array<{ name: string; previous: string; by: string; at: string }>;
+  can_rename: boolean;
+}
+
+export async function getChannelWatch(nestId: string, channel: string) {
+  return request<ChannelWatchState>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/watch`);
+}
+
+/** Turn the channel's agent on or off. Off: any member (D4, PROPOSED). On: owner or admin. */
+export async function setChannelWatchEnabled(nestId: string, channel: string, enabled: boolean) {
+  return request<{ watch: ChannelWatchView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/watch`, {
+    method: "PUT",
+    body: JSON.stringify(enabled ? { enabled: true, mode: "asks" } : { enabled: false }),
+  });
+}
+
+export async function renameNestAgent(nestId: string, name: string) {
+  return request<{ nest_agent: NestAgentName }>(`/nests/${nestId}/nest-agent`, { method: "PUT", body: JSON.stringify({ name }) });
 }
 
 /** A message from the "what is new" read: which thread it belongs to. */

@@ -999,7 +999,7 @@ async function writeChannel(nestId: string, m: SeedManifest, origin: string, ema
   if (p.decision !== "create") return "unchanged"; // a channel has nothing to upgrade
   const { createChannel } = await import("../../channels/channel-service.js");
   try {
-    await createChannel({ nestId, userId: actorUserId, userEmail: email, client: { agent: "surfaces-seed" } }, { name: ch.name, purpose: ch.purpose });
+    await createChannel({ nestId, userId: actorUserId, userEmail: email, client: { agent: "surfaces-seed" } }, { name: ch.name, purpose: ch.purpose }, { opener: false });
   } catch (err) {
     if (err instanceof ConflictError) return "kept_human_edit"; // made by a person meanwhile
     throw err;
