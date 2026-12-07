@@ -27,7 +27,7 @@ import {
   X,
 } from "lucide-react";
 import * as api from "../../lib/api";
-import { reads, useNodeStewards } from "../../lib/queries";
+import { keys, reads, useNodeStewards } from "../../lib/queries";
 import { decideWikiLinkAction } from "../../lib/wiki-preview";
 import { parseServerDate } from "@/lib/dates";
 import {
@@ -63,7 +63,9 @@ interface ReviewPaneProps {
   primeTags: string[];
   /** Always-include documents are prime too. */
   alwaysIncludeTags?: string[];
-  onApprove: (note?: string) => Promise<void>;
+  /** `baseVersion`: the version of the body this pane is showing; pass it to
+   *  api.approveNode so a newer save is refused, not published unread. */
+  onApprove: (note: string | undefined, baseVersion: number | undefined) => Promise<void>;
   onRequestChanges: (note: string) => Promise<void>;
   /** Decline for good (reason required). Omit to hide Reject. */
   onReject?: (note: string) => Promise<void>;
@@ -190,11 +192,16 @@ export function ReviewPane({
     setProcessing(true);
     setError(null);
     try {
-      if (kind === "approve") await onApprove(note.trim() || undefined);
+      if (kind === "approve") await onApprove(note.trim() || undefined, node?.version);
       else if (kind === "reject" && onReject) await onReject(note.trim());
       else await onRequestChanges(note.trim());
     } catch (e) {
       setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      // A refused decision is the moment to re-read: when the author saved
+      // since this pane loaded, it now shows their new changes and Approve
+      // carries the new version (PO-1736).
+      void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
+      void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
     } finally {
       setProcessing(false);
     }

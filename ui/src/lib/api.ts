@@ -2888,14 +2888,21 @@ export async function submitForReview(
   });
 }
 
+/**
+ * Approve publishes the document's current version. `baseVersion` is the
+ * version the reviewer was shown: if the author saved since, the server
+ * answers 409 (`code: "version_changed"`) instead of publishing text nobody
+ * read (PO-1736). Every screen with an Approve sends the version it shows.
+ */
 export async function approveNode(
   nestId: string,
   nodeId: string,
   note?: string,
+  baseVersion?: number,
 ) {
   return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
     method: "POST",
-    body: JSON.stringify({ note }),
+    body: JSON.stringify({ note, baseVersion }),
   });
 }
 
@@ -2934,6 +2941,8 @@ export async function bulkReview(
   action: "approve" | "reject",
   nodeIds: string[],
   note?: string,
+  /** Approve: the version of each document the list showed (see approveNode). */
+  baseVersions?: Record<string, number>,
 ): Promise<{
   succeeded: number;
   failed: number;
@@ -2941,7 +2950,7 @@ export async function bulkReview(
 }> {
   return request(`/nests/${nestId}/review-queue/bulk`, {
     method: "POST",
-    body: JSON.stringify({ action, nodeIds, note }),
+    body: JSON.stringify({ action, nodeIds, note, baseVersions }),
   });
 }
 
@@ -4725,13 +4734,6 @@ export async function discardDraft(nestId: string, nodeId: string) {
   );
   clearDraft(nestId, nodeId);
   return res;
-}
-
-export async function approveReview(nestId: string, nodeId: string, note?: string) {
-  return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ note }),
-  });
 }
 
 export async function rejectReview(

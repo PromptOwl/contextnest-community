@@ -10,7 +10,7 @@ import { getDb } from "../db/client.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
-import { ConflictError, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { CodedError, ConflictError, ReviewRefusal, ValidationError } from "../shared/errors.js";
 import { assertDeletionRequestable } from "../structure/writes.js";
 import {
   notifyReviewRequested,
@@ -300,8 +300,22 @@ export async function approve(params: {
   withEdits?: boolean;
   /** The API key the decision came on (null: a session). Tells an agent's own key from its hirer's login. */
   deciderKeyId?: string | null;
+  /** The version the reviewer was shown. Approve publishes the current
+   *  version, so a different one is refused: nobody read it (PO-1736). */
+  baseVersion?: number;
 }): Promise<ReviewRequest> {
   return withWriteStats(params.nestId, "approve", () => approveInner(params));
+}
+
+/**
+ * Why an approval of `seen` is refused when the document is now at `current`:
+ * the author may revise a pending submission, and approve publishes whatever
+ * is current, so approving an older version would publish text the reviewer
+ * never read. One message for approve, bulk approve and MCP (PO-1736).
+ */
+export function versionChangedSince(seen: number | undefined, current: number): string | null {
+  if (seen === undefined || seen === current) return null;
+  return `This document changed since you opened it (you were shown v${seen}, it is now v${current}). Read the new changes, then approve.`;
 }
 
 async function approveInner(params: Parameters<typeof approve>[0]): Promise<ReviewRequest> {
@@ -346,6 +360,11 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
         throw new ReviewRefusal(check.reason);
       }
     }
+
+    // After the permission checks, so a caller who may not approve learns
+    // nothing about the document's versions.
+    const changed = versionChangedSince(params.baseVersion, version);
+    if (changed) throw new CodedError(409, changed, "version_changed", { current_version: version });
 
     // Publish FIRST, then record: a document the engine will not publish must
     // not be recorded as approved (same as bulk approve). The engine publish
@@ -430,6 +449,8 @@ export async function approveMany(params: {
   baseUrl?: string;
   client?: ClientMetadata;
   deciderKeyId?: string | null;
+  /** The version the reviewer was shown, per document (see approve's baseVersion). */
+  baseVersions?: Record<string, number>;
 }): Promise<Array<{ nodeId: string; ok: boolean; error?: string }>> {
   const ids = [...new Set(params.nodeIds)];
   const outcome = new Map<string, string | null>(); // null = approved
@@ -460,7 +481,11 @@ export async function approveMany(params: {
         const verdict = verdicts.get(id);
         if (!pendingByNode.has(id)) outcome.set(id, "No pending review for this node");
         else if (!verdict?.allowed) outcome.set(id, verdict?.reason ?? "Not allowed");
-        else eligible.push(id);
+        else {
+          const changed = versionChangedSince(params.baseVersions?.[id], currentVersions.get(id) ?? 0);
+          if (changed) outcome.set(id, changed);
+          else eligible.push(id);
+        }
       }
       if (eligible.length === 0) return;
 
