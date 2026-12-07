@@ -1444,6 +1444,8 @@ export interface DocPin {
   position: number;
   pinned_by: string | null;
   pinned_at: string;
+  /** A view that is an app (PO-1613): shown as a tile, opens as the app. */
+  app?: boolean;
 }
 export interface DocPins {
   /** Pinned for everyone, in the steward's order. */
@@ -1465,6 +1467,17 @@ export async function pinDoc(nestId: string, nodeId: string, scope: DocPinScope)
 export async function unpinDoc(nestId: string, nodeId: string, scope: DocPinScope) {
   const q = new URLSearchParams({ node_id: nodeId, scope });
   return request<{ unpinned: boolean }>(`/nests/${nestId}/pins?${q}`, { method: "DELETE" });
+}
+/** One app pinned to my Home (PO-1613). */
+export interface HomeApp {
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  pinned_at: string;
+}
+export async function getHomeApps() {
+  return request<{ apps: HomeApp[] }>("/me/apps");
 }
 export async function reorderDocPins(nestId: string, nodeIds: string[]) {
   return request<DocPins>(`/nests/${nestId}/pins/order`, {
@@ -3051,8 +3064,12 @@ export function hostedArtifactUrl(
  * folder share grant is matched against the path under /nodes/, so only the
  * full id lets a grantee open a view shared with them.
  */
-export function viewPageUrl(nestId: string, nodeId: string, version?: number | null): string {
-  const qs = version != null ? `?v=${encodeURIComponent(String(version))}` : "";
+export function viewPageUrl(nestId: string, nodeId: string, version?: number | null, mode?: "page" | "app"): string {
+  const params: string[] = [];
+  if (version != null) params.push(`v=${encodeURIComponent(String(version))}`);
+  // App mode: only the view's app (its first html block), edge to edge.
+  if (mode === "app") params.push("mode=app");
+  const qs = params.length ? `?${params.join("&")}` : "";
   return `${API_BASE}/nests/${nestId}/nodes/${nodeId}/view/hosted${qs}`;
 }
 
@@ -3201,6 +3218,8 @@ export interface ChannelSummary {
   private?: boolean;
   /** The caller is on its member list: creator, joined or invited (C2). */
   member?: boolean;
+  /** The channel's own nest (PO-1555): what its members save lands there, and only they read it. */
+  nest?: { id: string; name: string } | null;
   /** Set when this row is a conversation read as a channel (C2): its kind
    *  and members, for the header. */
   conversation?: ConversationView;
@@ -3421,7 +3440,7 @@ export async function listChannels(nestId: string, opts: { archived?: boolean } 
   return request<ChannelList>(`/nests/${nestId}/channels${opts.archived ? "?archived=1" : ""}`);
 }
 
-export async function createChannel(nestId: string, input: { name: string; purpose?: string }) {
+export async function createChannel(nestId: string, input: { name: string; purpose?: string; private?: boolean; own_nest?: boolean }) {
   return request<{ channel: ChannelSummary }>(`/nests/${nestId}/channels`, {
     method: "POST",
     body: JSON.stringify(input),
@@ -3653,8 +3672,13 @@ export async function listChannelMembers(nestId: string, name: string) {
   return request<ChannelMembers>(`${channelPath(nestId, name)}/members`);
 }
 
-export async function inviteChannelMember(nestId: string, name: string, member: string) {
-  return request<ChannelMembers>(`${channelPath(nestId, name)}/members`, { method: "POST", body: JSON.stringify({ member }) });
+/** `confirmNest`: the person was told the channel keeps its own nest (PO-1555). Without it, such a
+ *  channel answers 409 `nest_notice` with the text to show, and adds nobody. */
+export async function inviteChannelMember(nestId: string, name: string, member: string, confirmNest = false) {
+  return request<ChannelMembers>(`${channelPath(nestId, name)}/members`, {
+    method: "POST",
+    body: JSON.stringify({ member, ...(confirmNest ? { confirm_nest: true } : {}) }),
+  });
 }
 
 export async function joinChannel(nestId: string, name: string) {
@@ -3663,6 +3687,11 @@ export async function joinChannel(nestId: string, name: string) {
 
 export async function leaveChannel(nestId: string, name: string) {
   return request<{ left: true; channel: ChannelSummary }>(`${channelPath(nestId, name)}/leave`, { method: "POST", body: "{}" });
+}
+
+/** Remove a person from a channel (PO-1555 EX-2). Nest owner or admin. */
+export async function removeChannelMember(nestId: string, name: string, member: string) {
+  return request<unknown>(`${channelPath(nestId, name)}/remove`, { method: "POST", body: JSON.stringify({ member }) });
 }
 
 export async function setChannelPrivate(nestId: string, name: string, isPrivate: boolean) {
@@ -4567,6 +4596,13 @@ export async function getMyWork(opts?: {
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
   }>(`/me/work${qs ? `?${qs}` : ""}`);
+}
+
+/** What browser alerts watch (PO-1542): my open mentions and unread inbox
+ *  rows in one read, `GET /me/work?sections=mentions,notifications`. */
+export async function getMyAlertFeed() {
+  const q = new URLSearchParams({ sections: "mentions,notifications", limit: "50" });
+  return request<{ mentions?: MentionItem[]; notifications?: WatcherNotification[] }>(`/me/work?${q.toString()}`);
 }
 
 /** Only my open mentions (the chat sidebar's section and its badge), one

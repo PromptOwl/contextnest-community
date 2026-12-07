@@ -79,3 +79,16 @@ jobs:
           # or https://code.claude.com/docs/en/cli-reference for available options
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr checks:*)"'
 
+      # The action sets its `conclusion` output only after Claude has run. When it skips itself
+      # (for example because this file differs from the copy on the default branch), it exits
+      # successfully with no `conclusion`, and the check would show green with no review.
+      # This plain run step is not subject to the action's validation, so it always runs.
+      # It runs only when the action step succeeded: an action failure is already red on its own.
+      - name: Fail if the review did not run
+        if: success() && steps.claude-review.outputs.conclusion == ''
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          echo "::error title=Claude review skipped::The Claude review did not run, so this check is red. The action skips itself when .github/workflows/claude-code-review.yml on this branch differs from the copy on the default branch (${DEFAULT_BRANCH}). See the 'Skipping action due to workflow validation' warning in the 'Run Claude Code Review' step. Fix: sync .github/workflows/claude-code-review.yml to ${DEFAULT_BRANCH}, then re-run this check. See REVIEW.md, 'Red claude-review: review skipped'."
+          exit 1
+
