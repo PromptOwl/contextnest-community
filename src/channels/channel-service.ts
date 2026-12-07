@@ -81,6 +81,9 @@ import { isConversationId, isPrivateChannel, isContainerMember, memberContainers
 import { conversationPostRefusal } from "../chat/conversations.js";
 import { recordChannelCreator } from "../chat/members.js";
 import { proposalStatuses } from "../agents/proposals.js";
+// Cold start in channels (PO-1549): the nest agent's first message.
+import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
+import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -459,6 +462,8 @@ export async function listChannels(
 export async function createChannel(
   caller: Caller & { client?: ClientMetadata },
   input: { name: unknown; purpose?: unknown; private?: unknown; own_nest?: unknown },
+  /** `opener: false`: no first message from the nest agent (a recipe seeds its own). */
+  opts: { opener?: boolean } = {},
 ): Promise<{ channel: ChannelView }> {
   const name = parseChannelName(input.name);
   if (input.own_nest !== undefined && input.own_nest !== null && typeof input.own_nest !== "boolean") {
@@ -525,6 +530,11 @@ export async function createChannel(
   await recordChannelCreator(caller.nestId, id, caller);
   if (ownNest) await syncContainerNest(caller.nestId, id);
   emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: isPrivate });
+  // Cold start (PO-1549): the nest agent's first message, once, at creation.
+  // Best effort: the channel works whatever happens there.
+  // Story 2 (PO-1550, decision D3 PROPOSED): on by default where the server admin allows it.
+  await applyDefaultWatch(caller.nestId, id, name, isPrivate);
+  if (config.CHANNEL_OPENER && opts.opener !== false) await postOpener(caller.nestId, id, name, purpose);
   return { channel: (await getReadableChannel(caller, name)).view };
 }
 
@@ -634,6 +644,11 @@ export interface ChannelMessage {
   handoff?: Record<string, unknown>;
   /** An accept / done on a handoff, posted by whoever took it. */
   handoff_update?: Record<string, unknown>;
+  // ── Cold start in channels (PO-1549) ──
+  /** Written by the nest agent (server-set; never a person's message). */
+  nest_agent?: true;
+  /** The channel's first message, as THIS reader may see it. */
+  opener?: OpenerView;
 }
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
@@ -652,6 +667,7 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     const v = client[key];
     if (v && typeof v === "object" && !Array.isArray(v)) out[key] = v as Record<string, unknown>;
   }
+  if (client.nest_agent === true) out.nest_agent = true;
   return out;
 }
 
@@ -753,6 +769,14 @@ async function openingsFor(
  * Rows → messages, in one pass per concern: display names, the actor seam,
  * which @names resolved, and the reader's artifact cards. Same order out as in.
  */
+/** May this reader decide a suggestion card: a person with write access, never an agent (PO-1551). */
+async function readerMayDecide(caller: Caller): Promise<boolean> {
+  const { agentPrincipalOf } = await import("../agents/principals.js");
+  if (await agentPrincipalOf(caller.userId)) return false;
+  const access = await resolveNestAccess(caller.nestId, caller.userId).catch(() => null);
+  return !!access && isChatMember(access) && ["write", "admin", "owner"].includes(access.permission);
+}
+
 async function toMessages(caller: Caller, channelName: string, rows: CommentRow[]): Promise<ChannelMessage[]> {
   if (rows.length === 0) return [];
   // A tombstone has no text to resolve names or cards from.
@@ -769,6 +793,13 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
     messageExtras(caller, channelName, rows),
     proposalStatuses(caller.nestId, reviewIds),
   ]);
+  // The first message (PO-1549) is rebuilt for this reader: only documents
+  // they can open, and the listening line only while the watch is active.
+  let listening: Promise<boolean> | null = null;
+  let canDecide: Promise<boolean> | null = null;
+  let offered: Promise<boolean> | null = null;
+  const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
+    openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
     rows.map(async (row, i) => {
       const client = clients[i] as ClientMetadata | undefined;
@@ -777,12 +808,30 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
+      // The nest agent's suggestion card (PO-1551): who decided, by name, and
+      // whether THIS reader may decide it (a person who can write; EX-4, EX-20).
+      if (marks.proposal && marks.nest_agent) {
+        marks.proposal = {
+          ...marks.proposal,
+          decided_by_name: marks.proposal.decided_by ? ((await displayNames([String(marks.proposal.decided_by)])).get(String(marks.proposal.decided_by).toLowerCase()) ?? null) : null,
+          asked_by_name: marks.proposal.asked_by ? ((await displayNames([String(marks.proposal.asked_by)])).get(String(marks.proposal.asked_by).toLowerCase()) ?? null) : null,
+          can_decide: await (canDecide ??= readerMayDecide(caller)),
+        };
+        // Story 4 (PO-1552): saved by Approve always (with Undo for whom it may), or offered.
+        const { readerAutoFields, approveAlwaysOffered } = await import("./approve-always.js");
+        Object.assign(
+          marks.proposal,
+          await readerAutoFields(caller, marks.proposal as any, () => (offered ??= approveAlwaysOffered(caller, channelIdFor(channelName)).catch(() => false))),
+        );
+      }
+      const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
+      if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
       return {
         id: row.id,
         author: row.author,
         author_name: name,
         actor,
-        body: bodies[i],
+        body: marks.opener ? openerText(marks.opener) : bodies[i],
         created_at: row.created_at,
         cards: cards[i],
         // Model text names nobody: an @name in an answer is not a mention
