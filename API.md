@@ -1638,6 +1638,8 @@ Sets node status → `pending_review`. UI locks editing. A caller who reaches th
 
 Response: `{ "review": { "id": "...", "status": "approved", ... } }`.
 
+A document has one pending review at a time (`submit-review` refuses a second). If two exist anyway (two server instances racing, or rows from an older build), a decision — approve, bulk approve, reject, `cancel-review` — resolves the newest and closes every other pending request of that document as `cancelled`, `resolved_by: "system:superseded"`, with a `resolution_note` naming the request that was decided, so none is left in the queue.
+
 ### POST `/nests/:nestId/nodes/:nodeId/approve-with-edits`
 ```json
 { "content": "fixed text", "title": "…", "tags": ["…"], "changeNote": "…", "note": "Approved with reviewer edits", "baseVersion": 3 }
