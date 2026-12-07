@@ -2905,6 +2905,24 @@ export function runMigrations(db: Database.Database): void {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");
   }
+
+  // 111: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  //   Was 108_hootie_batches on preview builds; renumbered to sit after the
+  //   107-110 ids other open PRs take. The DDL is IF NOT EXISTS, so a
+  //   database that already ran it under the old id re-runs it harmlessly.
+  if (!hasMigration("111_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("111_hootie_batches");
+  }
 }
 
 /**

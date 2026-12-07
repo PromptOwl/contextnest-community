@@ -13,12 +13,18 @@
  * (a delete/remove/revoke/leave tool or action) or changes who can see
  * something (the table's `access`) asks twice. What the card says is present.ts.
  *
- * Proposals live in this process's memory for BATCH_TTL_MS and are bound to
- * the person who was shown them. On a multi-instance deployment a Confirm
- * must reach the instance that proposed it (the same limit as Hootie's
- * rate-limit window); a lost batch answers "expired" and nothing runs.
+ * `propose()` is the ONE write gate: every provider files its writes
+ * through it, and it owns every check (writing not offered here, a
+ * read-only nest, an access change nobody asked for, a full card) and the
+ * effect. A proposal is data — the executor that runs it on Confirm is
+ * named, not captured — so a batch is stored in the database
+ * (`hootie_batches`) for BATCH_TTL_MS, bound to the person: a restart or a
+ * second instance confirms it the same.
  */
 import { randomUUID } from "crypto";
+import { getDb } from "../db/client.js";
+import type { ReadableNest } from "./principal.js";
+import type { ToolOutput } from "./tools.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../mcp/annotations.js";
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 
@@ -58,20 +64,114 @@ export function effectOf(name: string, args: Record<string, unknown> = {}): Conf
 /** An action Confirm asks about twice: it removes something or changes who can see it. */
 export const asksTwice = (a: Pick<ConfirmAction, "effect">): boolean => a.effect === "remove" || a.effect === "access";
 
-/** What one confirmed action does when it runs. */
-export type Execute = (args: Record<string, unknown>) => Promise<ConfirmResult["text"] | { text: string; isError: true }>;
+// ─── Executors: what runs a confirmed action ────────────────────────────
+
+/** Who a confirmed action runs as: the person, on their own session. */
+export interface Who {
+  userId: string;
+  email: string;
+  baseUrl: string;
+}
+
+/** Runs one confirmed action as the person. `ref` is what the proposer stored for it. */
+export type Executor = (
+  args: Record<string, unknown>,
+  at: {
+    who: Who;
+    tool: string;
+    nestId: string | null;
+    ref: Record<string, unknown>;
+    batch: string;
+    /** What this Confirm's earlier actions changed (an executor's own keys). */
+    touched: Set<string>;
+  },
+) => Promise<ConfirmResult["text"] | { text: string; isError: true }>;
+
+const executors = new Map<string, Executor>();
+
+/** A provider names how its proposals run; Confirm looks the name up. */
+export function registerExecutor(run: string, execute: Executor): void {
+  executors.set(run, execute);
+}
+
+// ─── The gate ───────────────────────────────────────────────────────────
+
+/** What someone who only reads a nest may still ask for there (EX-35): to
+ *  talk, to ask for access or a deletion, their own pins and preferences. */
+const READER_WRITES = new Set([
+  "context_comment",
+  "context_request_access",
+  "context_request_deletion",
+  "context_conversations",
+  "context_message",
+  "context_chat_preferences",
+  "context_presence",
+  "nest_pin",
+  "context_app_pin",
+]);
+
+/** EX-35, said before anything is proposed: fixed copy, naming only a nest
+ *  the person can read. */
+export const readOnlyHere = (nest: { name: string }) =>
+  `${nest.name} is read-only for this person: only its owner, an admin or an editor can change it. Say so, and offer to ask one for access (context_request_access, which you can propose).`;
+
+export const CARD_FULL = "Too many changes for one card. Propose the rest after the person confirms these.";
+
+export interface Proposal {
+  /** The tool as the card and the policy know it (an MCP tool, send_message, an outside tool). */
+  tool: string;
+  args: Record<string, unknown>;
+  nest: Pick<ReadableNest, "id" | "name" | "permission"> | null;
+  title: string;
+  fields: ConfirmAction["fields"];
+  recipients?: string[];
+  diff?: ConfirmAction["diff"];
+  caution?: string;
+  /** Overrides the policy's effect (an outside tool's own annotations). */
+  effect?: ConfirmAction["effect"];
+  /** The executor (registerExecutor) and what it needs besides the args. Default "mcp". */
+  run?: string;
+  ref?: Record<string, unknown>;
+  /** A reader may ask for this whatever the tool (a message they may send). */
+  readerMay?: boolean;
+}
+
+/**
+ * The one write gate. Every check a write needs before it reaches the card,
+ * in one place, with fixed copy back to the model. Nothing runs now.
+ */
+export function propose(
+  ctx: { proposals?: Proposals | null; request?: string; turn: { userText: string } },
+  p: Proposal,
+): ToolOutput {
+  if (!ctx.proposals) return { content: `${p.tool} writes; writing is not available here. Tell the person what you would change.`, isError: true };
+  if (p.nest && p.nest.permission === "read" && !p.readerMay && !READER_WRITES.has(p.tool)) return { content: readOnlyHere(p.nest), isError: true };
+  if (changesAccess(p.tool, p.args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
+  const line = ctx.proposals.add(
+    {
+      tool: p.tool,
+      title: p.title,
+      nest_id: p.nest?.id ?? null,
+      nest_name: p.nest?.name ?? null,
+      effect: p.effect ?? effectOf(p.tool, p.args),
+      fields: p.fields,
+      ...(p.caution ? { caution: p.caution } : {}),
+      ...(p.recipients ? { recipients: p.recipients } : {}),
+      ...(p.diff ? { diff: p.diff } : {}),
+    },
+    p.args,
+    { run: p.run ?? "mcp", ref: p.ref ?? {} },
+  );
+  return line ? { content: line } : { content: CARD_FULL, isError: true };
+}
+
+// ─── Batches ────────────────────────────────────────────────────────────
 
 interface Pending {
   action: ConfirmAction;
   args: Record<string, unknown>;
-  execute: Execute;
-}
-
-interface Batch {
-  userId: string;
-  expires: number;
-  strong: boolean;
-  items: Map<string, Pending>;
+  run: string;
+  ref: Record<string, unknown>;
 }
 
 /** Fixed copy for a nest the person lost between proposal and Confirm. */
@@ -80,11 +180,6 @@ export const GONE = "Not done: that nest is no longer one you can use.";
 export const BATCH_TTL_MS = 30 * 60_000;
 export const MAX_ACTIONS = 20;
 const MAX_BATCHES_PER_USER = 20;
-const batches = new Map<string, Batch>();
-
-function sweep(now = Date.now()): void {
-  for (const [id, b] of batches) if (b.expires <= now) batches.delete(id);
-}
 
 /** One turn's proposals: added as the model calls write tools, stored and
  *  turned into a card when the turn ends. */
@@ -97,24 +192,26 @@ export class Proposals {
   }
 
   /** Returns the line the model sees, or null when the batch is full. */
-  add(action: Omit<ConfirmAction, "id">, args: Record<string, unknown>, execute: Execute): string | null {
+  add(action: Omit<ConfirmAction, "id">, args: Record<string, unknown>, exec: { run: string; ref?: Record<string, unknown> }): string | null {
     if (this.items.length >= MAX_ACTIONS) return null;
     const id = `a${this.items.length + 1}`;
-    this.items.push({ action: { ...action, id }, args, execute });
+    this.items.push({ action: { ...action, id }, args, run: exec.run, ref: exec.ref ?? {} });
     const where = action.nest_name ? ` in ${action.nest_name}` : "";
     return `Proposed: ${action.title}${where}. Nothing has changed yet: it runs only when the person presses Confirm on the card. Say what you proposed; never say it is done.`;
   }
 
   /** Store the batch and return its card, or null when nothing was proposed. */
-  commit(now = Date.now()): ConfirmCard | null {
+  async commit(now = Date.now()): Promise<ConfirmCard | null> {
     if (this.items.length === 0) return null;
-    sweep(now);
-    const mine = [...batches.entries()].filter(([, b]) => b.userId === this.userId);
-    for (const [id] of mine.slice(0, Math.max(0, mine.length - MAX_BATCHES_PER_USER + 1))) batches.delete(id);
+    const db = getDb();
+    await db.run("DELETE FROM hootie_batches WHERE expires_at <= ?", [now]);
+    // The oldest beyond the per-person cap go, so one person can't pile them up.
+    const mine = (await db.all("SELECT id FROM hootie_batches WHERE user_id = ? ORDER BY expires_at DESC", [this.userId])) as Array<{ id: string }>;
+    for (const { id } of mine.slice(MAX_BATCHES_PER_USER - 1)) await db.run("DELETE FROM hootie_batches WHERE id = ?", [id]);
     const batch = randomUUID();
     const strong = this.items.some((p) => asksTwice(p.action));
     const expires = now + BATCH_TTL_MS;
-    batches.set(batch, { userId: this.userId, expires, strong, items: new Map(this.items.map((p) => [p.action.id, p])) });
+    await db.run("INSERT INTO hootie_batches (id, user_id, expires_at, items_json) VALUES (?, ?, ?, ?)", [batch, this.userId, expires, JSON.stringify(this.items)]);
     return { kind: "confirm", batch, actions: this.items.map((p) => p.action), strong, expires_at: new Date(expires).toISOString() };
   }
 }
@@ -132,7 +229,7 @@ export type ConfirmOutcome =
  * batch stays for the real answer.
  */
 export async function confirmBatch(params: {
-  userId: string;
+  who: Who;
   batch: string;
   /** Approved action ids, each with any edited text fields. Empty: cancel. */
   approve: Array<{ id: string; edits?: Record<string, unknown> }>;
@@ -142,17 +239,23 @@ export async function confirmBatch(params: {
   stillInScope: (nestId: string | null) => Promise<boolean>;
   now?: number;
 }): Promise<ConfirmOutcome> {
-  sweep(params.now);
-  const b = batches.get(params.batch);
+  const db = getDb();
+  const row = (await db.get("SELECT user_id, expires_at, items_json FROM hootie_batches WHERE id = ?", [params.batch])) as
+    | { user_id: string; expires_at: number; items_json: string }
+    | undefined;
   // Someone else's batch reads exactly like a lost one.
-  if (!b || b.userId !== params.userId) return { status: "expired" };
+  if (!row || row.user_id !== params.who.userId || Number(row.expires_at) <= (params.now ?? Date.now())) return { status: "expired" };
+  const items = new Map((JSON.parse(row.items_json) as Pending[]).map((p) => [p.action.id, p]));
   // Each action once, however often the request names it.
   const once = [...new Map(params.approve.map((a) => [a.id, a])).values()];
-  const chosen = once.map((a) => ({ a, p: b.items.get(a.id) })).filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p);
+  const chosen = once.map((a) => ({ a, p: items.get(a.id) })).filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p);
   if (chosen.some(({ p }) => asksTwice(p.action)) && !params.strong) return { status: "needs_strong" };
-  batches.delete(params.batch);
+  // Final: only the request that deletes the row runs it.
+  const gone = await db.run("DELETE FROM hootie_batches WHERE id = ?", [params.batch]);
+  if (!gone.changes) return { status: "expired" };
   if (chosen.length === 0) return { status: "cancelled" };
   const results: ConfirmResult[] = [];
+  const touched = new Set<string>();
   for (const { a, p } of chosen) {
     const args = { ...p.args };
     const editable = new Set(p.action.fields.filter((f) => f.editable).map((f) => f.key));
@@ -163,8 +266,10 @@ export async function confirmBatch(params: {
       results.push({ id: p.action.id, ok: false, text: GONE });
       continue;
     }
+    const execute = executors.get(p.run);
     try {
-      const out = await p.execute(args);
+      if (!execute) throw new Error(`no executor ${p.run}`);
+      const out = await execute(args, { who: params.who, tool: p.action.tool, nestId: p.action.nest_id, ref: p.ref, batch: params.batch, touched });
       results.push(typeof out === "string" ? { id: p.action.id, ok: true, text: out } : { id: p.action.id, ok: false, text: out.text });
     } catch (err) {
       console.error("[hootie] a confirmed action failed", err);
@@ -174,7 +279,7 @@ export async function confirmBatch(params: {
   return { status: "done", results };
 }
 
-/** Tests: forget every batch. */
-export function resetProposalsForTests(): void {
-  batches.clear();
+/** Tests: forget every stored batch. */
+export async function resetProposalsForTests(): Promise<void> {
+  await getDb().run("DELETE FROM hootie_batches");
 }

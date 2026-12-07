@@ -15,6 +15,8 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { notASession } from "./session-only.js";
+import { resolveCallerEmail } from "../governance/access-guard.js";
+import { requestBaseUrl } from "../shared/base-url.js";
 
 /** Confirms one person may send per window: a click, not an API. */
 export const CONFIRM_BUDGET = { max: 60, windowMs: 5 * 60_000 };
@@ -40,11 +42,12 @@ export async function confirmRoute(c: Context<AuthEnv>) {
     approve.push({ id: o.id, ...(edits ? { edits } : {}) });
   }
 
-  const [{ confirmBatch }, { canStillAsk }] = await Promise.all([import("./confirm.js"), import("./access.js")]);
+  // The providers register how their proposals run.
+  const [{ confirmBatch }, { canStillAsk }] = await Promise.all([import("./confirm.js"), import("./access.js"), import("./providers/index.js").then((p) => p.PROVIDERS())]);
   // Each action's nest, asked live right before it runs: not the whole
   // index, and not as it was when the card was drawn.
   const outcome = await confirmBatch({
-    userId,
+    who: { userId, email: await resolveCallerEmail(userId), baseUrl: requestBaseUrl(c.req.url) },
     batch: body.batch,
     approve,
     strong: body.strong === true,
