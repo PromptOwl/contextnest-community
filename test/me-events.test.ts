@@ -159,3 +159,128 @@ describe("PO-1681 GET /me/events", () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe("PO-1681 red-team fixes", () => {
+  const enc = encodeURIComponent;
+  const unread = async (u: User) => (await jsonRequest(app, "GET", "/me/chat/unread", undefined, u.apiKey)).data;
+  const convUnread = (data: any, cid: string): number =>
+    data.nests.flatMap((x: any) => x.conversations).find((x: any) => x.id === cid)?.unread ?? 0;
+  const chanUnread = (data: any, name: string): number | undefined =>
+    data.nests.flatMap((x: any) => x.channels).find((x: any) => x.name === name)?.unread;
+  const post = (id: string, body: string, u: User) => jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(id)}/annotations`, { body }, u.apiKey);
+  let cid: string;
+
+  it("FIX-1 a DM right after a count read is counted: chat.changed drops the person's cached count", async () => {
+    cid = (await jsonRequest(app, "POST", `/nests/${nestId}/conversations`, { members: [priya.email] }, dana.apiKey)).data.conversation.id;
+    const p = await listen(priya);
+    await p.next("hello");
+    const before = convUnread(await unread(priya), cid); // the count is now cached for 30 s
+    p.clear();
+    expect((await post(cid, "one more", dana)).status).toBe(201);
+    expect(await p.next("chat.changed")).not.toBeNull();
+    expect(convUnread(await unread(priya), cid)).toBe(before + 1);
+    await p.close();
+  });
+
+  it("FIX-1 marking a conversation read drops the count at once, and tells my other tabs", async () => {
+    const p = await listen(priya);
+    await p.next("hello");
+    expect(convUnread(await unread(priya), cid)).toBeGreaterThan(0);
+    p.clear();
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/conversations/${enc(cid)}/read`, {}, priya.apiKey)).status).toBe(200);
+    expect(convUnread(await unread(priya), cid)).toBe(0);
+    expect(await p.next("chat.changed")).not.toBeNull();
+    await p.close();
+  });
+
+  it("FIX-2 a channel post says chat.changed to connected readers, and the count moves; a private channel only to its members", async () => {
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "general-live" }, dana.apiKey)).status).toBeLessThan(300);
+    const priv = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "need-to-know", private: true }, dana.apiKey);
+    expect(priv.status).toBeLessThan(300);
+    const p = await listen(priya);
+    const r = await listen(rita);
+    await p.next("hello");
+    await r.next("hello");
+    await tick(700); // let the channel.created bursts end
+    const before = chanUnread(await unread(priya), "general-live") ?? 0;
+    p.clear();
+    r.clear();
+    expect((await post("nodes/channels/general-live", "hello all", dana)).status).toBe(201);
+    expect((await p.next("chat.changed"))?.data).toEqual({ type: "chat.changed" });
+    expect(await r.next("chat.changed")).not.toBeNull();
+    expect(chanUnread(await unread(priya), "general-live")).toBe(before + 1);
+    await tick(700);
+    p.clear();
+    r.clear();
+    expect((await post("nodes/channels/need-to-know", "for members", dana)).status).toBe(201);
+    expect(await p.next("chat.changed", 700)).toBeNull();
+    expect(await r.next("chat.changed", 100)).toBeNull();
+    for (const s of [p.raw(), r.raw()]) {
+      expect(s).not.toContain("general-live");
+      expect(s).not.toContain("need-to-know");
+    }
+    await p.close();
+    await r.close();
+  });
+
+  it("FIX-2 being added to a private channel, chat switched off or on, and joining the nest all say chat.changed", async () => {
+    const r = await listen(rita);
+    await r.next("hello");
+    await tick(700);
+    r.clear();
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/need-to-know/members`, { member: rita.email }, dana.apiKey)).status).toBeLessThan(300);
+    expect(await r.next("chat.changed")).not.toBeNull();
+    expect(chanUnread(await unread(rita), "need-to-know")).toBeDefined();
+
+    await tick(700);
+    r.clear();
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/chat/settings`, { chat: false }, priya.apiKey)).status).toBe(200);
+    expect(await r.next("chat.changed")).not.toBeNull();
+    expect((await unread(rita)).nests.some((x: any) => x.nest_id === nestId)).toBe(false);
+    await tick(700);
+    r.clear();
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/chat/settings`, { chat: true }, priya.apiKey)).status).toBe(200);
+    expect(await r.next("chat.changed")).not.toBeNull();
+    expect((await unread(rita)).nests.some((x: any) => x.nest_id === nestId)).toBe(true);
+    await r.close();
+
+    await resetAuthRateLimit();
+    const zoe = await registerUser(app, "zoe@fernhill.test", "Zoe");
+    const z = await listen(zoe);
+    await z.next("hello");
+    expect((await unread(zoe)).nests.some((x: any) => x.nest_id === nestId)).toBe(false);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: zoe.email, permission: "read" }, priya.apiKey)).status).toBeLessThan(300);
+    expect(await z.next("chat.changed")).not.toBeNull();
+    expect((await unread(zoe)).nests.some((x: any) => x.nest_id === nestId)).toBe(true);
+    await z.close();
+  });
+
+  it("FIX-6 a bulk approve is one burst: one signal at once, then at most one per 500 ms while it lasts (was two per document)", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const id = await draft();
+      expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${id}/submit-review`, {}, dana.apiKey)).status).toBeLessThan(300);
+      ids.push(id);
+    }
+    await tick(700);
+    const d = await listen(dana);
+    const p = await listen(priya);
+    await d.next("hello");
+    await p.next("hello");
+    const started = Date.now();
+    const bulk = await jsonRequest(app, "POST", `/nests/${nestId}/review-queue/bulk`, { nodeIds: ids, action: "approve" }, priya.apiKey);
+    expect(bulk.status, JSON.stringify(bulk.data)).toBe(200);
+    // The leading signal, one per window the burst spans, and the trailing one.
+    const most = 2 + Math.floor((Date.now() - started) / 500);
+    await tick(1200);
+    const count = (l: Awaited<ReturnType<typeof listen>>) => l.clear().filter((f) => f.event === "work.changed").length;
+    const [toDana, toPriya] = [count(d), count(p)];
+    expect(toDana).toBeGreaterThanOrEqual(1);
+    expect(toDana).toBeLessThanOrEqual(most);
+    expect(toPriya).toBeLessThanOrEqual(most);
+    // Eight documents were sixteen signals each before; a burst this short is far fewer.
+    expect(most).toBeLessThan(8);
+    await d.close();
+    await p.close();
+  });
+});

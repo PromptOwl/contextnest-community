@@ -1118,7 +1118,8 @@ describe("AC-C2-15: GET /me/chat/unread and the chat section of My Work", () => 
   });
 
   it("concurrent polls share one build instead of each starting their own", async () => {
-    const { chatUnreadSummary, _resetUnreadCache } = await import("../src/chat/unread.js");
+    const { chatUnreadSummary } = await import("../src/chat/unread.js");
+    const { _resetUnreadCache } = await import("../src/chat/unread-cache.js");
     _resetUnreadCache();
     const p = { userId: sam.userId, email: sam.email };
     const [a, b] = await Promise.all([chatUnreadSummary(p), chatUnreadSummary(p)]);

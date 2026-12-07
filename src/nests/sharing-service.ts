@@ -165,6 +165,8 @@ export async function addCollaborator(params: {
     [collabId, nestId, userId, params.permission, granterId],
   );
   await yieldAgentNameTo(nestId, userId);
+  // The nest's chat is theirs now (PO-1681).
+  (await import("../me/work-events.js")).announceWork(userId, "chat");
   // Back on this nest, a person's private-channel memberships count again,
   // and those channels' own nests follow (PO-1555).
   await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
