@@ -418,7 +418,7 @@ describe("H1 allowlist (AC-H1-02, MN4-a)", () => {
     const { events } = await chat(ed, "look it up");
     const [refused] = resultsAfter(0);
     expect(refused.is_error).toBe(true);
-    expect(refused.content).toBe(SEARCH_FIRST);
+    expect(refused.content).toContain(SEARCH_FIRST);
     // Not read, and the search after it runs.
     expect(mcpCalls.filter((c) => c.tool === "context_get")).toEqual([]);
     expect(mcpCalls.some((c) => c.tool === "context_search")).toBe(true);
