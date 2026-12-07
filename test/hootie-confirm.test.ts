@@ -445,10 +445,11 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
     const { resolveHomeScope } = await import("../src/hootie/scope.js");
     const { TurnContext } = await import("../src/hootie/turn.js");
     const { Proposals } = await import("../src/hootie/confirm.js");
-    const { isReadCall } = await import("../src/mcp/annotations.js");
+    const { isReadCall, reachesOutside } = await import("../src/mcp/annotations.js");
     const writes = mcpRegistry().filter((e) => e.effect === "write");
     expect(writes.length).toBeGreaterThan(30);
     const variants = (nest: object): Array<Record<string, unknown>> => [
+      { ...nest },
       { ...nest, action: "list" },
       { ...nest, zz_not_in_the_schema: true },
       { ...nest, action: "list", zz_not_in_the_schema: true, confirm_billing: true, acknowledge: true },
@@ -464,10 +465,12 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
           .find((t) => t.name === "call_tool")!;
         mcpCalls = [];
         serverCalls = [];
-        const out = await tool.run({ tool: entry.name, arguments: args });
+        // A server refusal thrown at a declared read is a refusal (the loop catches it).
+        const out = await tool.run({ tool: entry.name, arguments: args }).catch((e: Error) => ({ content: e.message, isError: true }));
         // The one exception is a call the classification table itself calls
-        // a read, with an action the tool's own schema declares.
-        const declaredRead = isReadCall(entry.name, args) && (args.action === undefined || (declared.action?.enum ?? []).includes(args.action));
+        // a read, with an action the tool's own schema declares, on a tool
+        // that stays inside the nest.
+        const declaredRead = isReadCall(entry.name, args) && !reachesOutside(entry.name) && (args.action === undefined || (declared.action?.enum ?? []).includes(args.action));
         if (declaredRead && Object.keys(args).every((k) => Object.hasOwn(declared, k))) continue;
         expect([...mcpCalls, ...serverCalls], `${entry.name} ${JSON.stringify(args)} ran: ${out.content}`).toEqual([]);
         expect(out.isError || /^Proposed: /.test(out.content), `${entry.name} ${JSON.stringify(args)}: ${out.content}`).toBe(true);
