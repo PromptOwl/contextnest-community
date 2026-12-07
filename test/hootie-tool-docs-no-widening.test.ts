@@ -31,14 +31,14 @@ import { mcpRegistry, runsNow, type RegistryContext, type RegistryEntry } from "
 import { bindDoc, docTools, type ToolDoc } from "../src/hootie/tool-docs.js";
 import { TOOL_CLASSIFICATION } from "../src/mcp/annotations.js";
 import { Proposals } from "../src/hootie/confirm.js";
-import { HomeScope } from "../src/hootie/scope.js";
+import { Principal } from "../src/hootie/principal.js";
 import { TurnContext } from "../src/hootie/turn.js";
 
 let registry: RegistryEntry[] = [];
 let writes: RegistryEntry[] = [];
 
 const context = (): RegistryContext => ({
-  scope: new HomeScope("u1", "owner@x.test", "http://x", [{ id: "n1", name: "Fernhill", permission: "owner", pinned: false, document_count: 1 }]),
+  principal: new Principal("u1", "owner@x.test", "http://x", [{ id: "n1", name: "Fernhill", permission: "owner", pinned: false, document_count: 1 }]),
   turn: new TurnContext({ nestId: null, turnId: "t", caller: { userId: "u1", email: "owner@x.test" }, userText: "share and change access, please" }),
   client: {} as RegistryContext["client"],
   seen: new Map(),
