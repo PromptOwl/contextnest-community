@@ -57,6 +57,22 @@ function check(input: unknown, ctx: RegistryContext): Checked {
   return { nest, to: i.to as string[] | undefined, channel: i.channel as string | undefined, thread: i.thread as string | undefined, body: i.body };
 }
 
+/**
+ * A full name written after @ ("@Dana Okafor") as the chat reads it: the
+ * chat takes one word after @, so "@Dana Okafor" would show the chip and then
+ * " Okafor" again. A known person's full name becomes "@(Dana Okafor)", the
+ * form the chat resolves whole. Anything else is left as written.
+ */
+export function keepFullNames(text: string, names: Array<string | null | undefined>): string {
+  const full = [...new Set(names.map((n) => n?.trim()).filter((n): n is string => !!n && /\s/.test(n)))].sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const name of full) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    out = out.replace(new RegExp(`(^|\\s)@${esc}(?![\\w.-])`, "gi"), (_m, pre: string) => `${pre}@(${name})`);
+  }
+  return out;
+}
+
 const mentionsIn = (body: string) => [...body.matchAll(MENTION)].map((m) => `@${m[2]}`);
 
 export function sendMessageTool(ctx: RegistryContext): HootieTool {
@@ -120,6 +136,10 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
       const nameOf = await nameOfPerson(ctx);
       const mentions = mentionsIn(body).map((m) => `@${nameOf(m.slice(1)) ?? m.slice(1)}`);
       if (mentions.length) recipients.push(`Mentions: ${mentions.join(", ")}`);
+      // The full names this person can @mention, kept with the stored action so
+      // the executor sends "@Dana Okafor" whole (PO-1671), edits included.
+      const names = ((await ctx.people?.().catch(() => [])) ?? []).map((p) => p.name).filter((n): n is string => !!n && /\s/.test(n));
+      if (names.length) args.mention_names = names;
       return propose(ctx, {
         tool: "send_message",
         args,
@@ -139,7 +159,7 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
 registerExecutor("message", async (confirmed, at) => {
   const nest = { id: at.nestId! } as ReadableNest;
   const as = { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT };
-  const text = String(confirmed.body);
+  const text = keepFullNames(String(confirmed.body), Array.isArray(confirmed.mention_names) ? (confirmed.mention_names as string[]) : []);
   if (Array.isArray(confirmed.to)) {
     const conv = await callAs("context_conversations", { nest: nest.id, action: "create", members: confirmed.to }, nest, as, "write");
     if (typeof conv === "string" || conv.isError) return { text: typeof conv === "string" ? conv : conv.text, isError: true };
