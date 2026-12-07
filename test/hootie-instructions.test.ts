@@ -163,6 +163,24 @@ describe("Hootie's governed instructions", () => {
     expect(hist.data.versions[0].state).toBe("live");
   });
 
+  it("D-1/D-2 (PO-1675): with self-approve on in the Hootie nest, Save is still a draft and only Publish makes it live", async () => {
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const sys = await systemNestId();
+    expect((await jsonRequest(app, "PATCH", `/nests/${sys}/settings`, { allow_self_approve: true }, priya.apiKey)).status).toBe(200);
+    try {
+      const before = (await req(priya, "GET", "/hootie/instructions")).data.organization.live;
+      const saved = await req(priya, "PUT", "/hootie/instructions/organization", { text: `${before.text}\n\nD1-MARK: drafts stay drafts.` });
+      expect(saved.status).toBe(200);
+      expect(saved.data.organization.live.version).toBe(before.version);
+      expect(saved.data.organization.draft?.text).toContain("D1-MARK");
+      const pub = await req(priya, "POST", "/hootie/instructions/organization/publish");
+      expect(pub.data.organization.live.text).toContain("D1-MARK");
+      expect(pub.data.organization.draft).toBeNull();
+    } finally {
+      await jsonRequest(app, "PATCH", `/nests/${sys}/settings`, { allow_self_approve: false }, priya.apiKey);
+    }
+  });
+
   it("EX-3: a person's instructions are live at once, for them only", async () => {
     const r = await req(dana, "PUT", "/hootie/instructions/me", { text: "PERSON-RULE: Call me Dana." });
     expect(r.status).toBe(200);
