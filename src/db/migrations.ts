@@ -2930,7 +2930,7 @@ export function runMigrations(db: Database.Database): void {
   //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
   //   one cached summary paragraph with the key of the facts it was written
   //   from (served only while the facts hash to the same key).
-  //   Was "107_hootie_home" on preview builds; renumbered to sit after the
+  //   Was 107_hootie_home on preview builds; renumbered to sit after the
   //   107-111 ids other open PRs take. A column a preview database already
   //   has (it ran the old id) is skipped, so it migrates again cleanly.
   if (!hasMigration("112_hootie_home")) {
