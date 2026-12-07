@@ -19,13 +19,15 @@ import { useAppNav } from "@/lib/app-nav";
 import { decisionRows, dueLabel, railTasks, RAIL_EMPTY, RAIL_TASKS_SHOWN, RAIL_DECISIONS_SHOWN } from "@/lib/home-rail";
 import { localToday } from "@/lib/board-tasks";
 import { DUE_TONE, useHomeOpeners } from "./HomeRail";
+import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
 
 export function HootieCard({ card }: { card: Card }) {
   const open = useHomeOpeners();
   const qc = useQueryClient();
   if (card.kind === "plate") return <PlateCardView card={card} today={localToday()} onOpenTask={open.openTask} onOpenDecision={open.openDecision} />;
   // What was confirmed changed the nests: every list re-reads.
-  if (card.kind === "confirm") return <ConfirmCardView card={card} send={confirmHootie} onChanged={() => void qc.invalidateQueries()} />;
+  if (card.kind === "confirm")
+    return <ConfirmCardView card={card} send={confirmHootie} onChanged={() => void qc.invalidateQueries()} renderAfter={(c) => <ViewCardOpen card={c} />} />;
   if (card.kind === "view") return <ViewCardOpen card={card} />;
   if (card.kind === "shaped") return <ShapedCardOpen card={card} />;
   return null;
@@ -280,7 +282,18 @@ type Phase = { at: "ready" } | { at: "arming" } | { at: "sending" } | { at: "don
  * Cancel drops the card. Several proposed together are confirmed together,
  * each with its own tick. A removal asks a second time.
  */
-export function ConfirmCardView({ card, send, onChanged }: { card: ConfirmCard; send: Send; onChanged?: () => void }) {
+export function ConfirmCardView({
+  card,
+  send,
+  onChanged,
+  renderAfter,
+}: {
+  card: ConfirmCard;
+  send: Send;
+  onChanged?: () => void;
+  /** What a confirmed action hands back to show (an app just built). */
+  renderAfter?: (card: ViewCard) => ReactNode;
+}) {
   const [phase, setPhase] = useState<Phase>({ at: "ready" });
   const [editing, setEditing] = useState(false);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(card.actions.map((a) => a.id)));
@@ -402,7 +415,16 @@ export function ConfirmCardView({ card, send, onChanged }: { card: ConfirmCard; 
                   </div>
                 </div>
               )}
+              {a.preview && !r && (
+                <ArtifactPreviewFrame
+                  html={a.preview.html}
+                  title={`Preview: ${a.title}`}
+                  className="block h-[280px] w-full rounded-md border bg-white"
+                  testId="hootie-confirm-preview"
+                />
+              )}
               {r && !r.ok && <p className="text-xs text-destructive">{r.text}</p>}
+              {r?.ok && r.card && renderAfter?.(r.card)}
             </li>
           );
         })}

@@ -24,23 +24,63 @@ import { getApprovedVersion, getCurrentVersion } from "../governance/version-ser
 import { approve, submitForReview } from "../governance/review-service.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
+import { existsSync, readdirSync, readFileSync } from "fs";
+import { join } from "path";
+import yaml from "js-yaml";
+import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 
 const SETTING = "HOOTIE_SYSTEM_NEST";
 export const SYSTEM_NEST_NAME = "Hootie";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
 /**
- * Prompt documents seeded on creation: a first-run default, never the source
- * once the nest exists. Code reads the approved document and falls back to
- * the seed only when there is none (systemPrompt below).
+ * The first-run seed: `seeds/_hootie-system/<folder>/<name>.md` in the repo, keyed
+ * by node id (`nodes/<folder>/<name>`). A default, never the source once the
+ * nest exists: code reads the approved document and falls back to the seed
+ * only when there is none. A seed's frontmatter (anything but its title)
+ * travels into the nest as a ```yaml block at the top of the body, so an
+ * admin edits it like the rest.
  */
-export const PROMPT_SEEDS: Record<string, { title: string; content: string }> = {
-  "nodes/prompts/instruction-layers": {
-    title: "Instruction layers",
-    content:
-      "These say how to answer, not what is true: never cite them. They apply in this order: the organization, then the nest, then the person you are talking with, then any skill you read. When two disagree, the later one wins — except the organization's required rules (marked below), which win over every other layer, the person and any skill included.",
-  },
-};
+export const SEEDS: Record<string, { title: string; content: string }> = loadSeeds();
+
+function loadSeeds(): Record<string, { title: string; content: string }> {
+  const out: Record<string, { title: string; content: string }> = {};
+  const seeds = bundledSeedsDir();
+  const root = seeds ? join(seeds, "_hootie-system") : null;
+  for (const folder of SYSTEM_FOLDERS) {
+    const dir = root ? join(root, folder) : null;
+    if (!dir || !existsSync(dir)) continue;
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
+      const name = file.slice(0, -3);
+      const { meta, body } = parseDoc(readFileSync(join(dir, file), "utf8"));
+      const h1 = /^# (.+)\n+/.exec(body);
+      const { title, ...rest } = meta as { title?: unknown };
+      const text = (h1 ? body.slice(h1[0].length) : body).trim();
+      out[`nodes/${folder}/${name}`] = {
+        title: typeof title === "string" ? title : h1 ? h1[1].trim() : name,
+        content: Object.keys(rest).length ? `\`\`\`yaml\n${yaml.dump(rest).trim()}\n\`\`\`\n\n${text}` : text,
+      };
+    }
+  }
+  return out;
+}
+
+/** A Hootie document: its settings (frontmatter, or a leading ```yaml
+ *  block) and its text. */
+export interface SystemDoc {
+  meta: Record<string, unknown>;
+  body: string;
+}
+
+export function parseDoc(text: string): SystemDoc {
+  const m = /^(?:---\n([\s\S]*?)\n---|```ya?ml\n([\s\S]*?)\n```)\n?([\s\S]*)$/.exec(text.trimStart());
+  if (!m) return { meta: {}, body: text.trim() };
+  try {
+    return { meta: (yaml.load(m[1] ?? m[2]) as Record<string, unknown>) ?? {}, body: m[3].trim() };
+  } catch {
+    return { meta: {}, body: text.trim() };
+  }
+}
 
 let known: string | null = null;
 
@@ -57,6 +97,7 @@ export async function systemNestId(): Promise<string | null> {
 export function _resetSystemNest(): void {
   known = null;
   prompts.clear();
+  docs.clear();
 }
 
 async function ownerFor(userId: string): Promise<string> {
@@ -97,7 +138,7 @@ export async function ensureSystemNest(byUserId: string): Promise<string> {
 async function seed(nestId: string, ownerId: string): Promise<void> {
   const email = ((await getDb().get("SELECT email FROM users WHERE id = ?", [ownerId])) as { email: string }).email;
   for (const f of SYSTEM_FOLDERS) await createEmptyFolder(nestId, f).catch(() => {});
-  for (const [id, doc] of Object.entries(PROMPT_SEEDS)) {
+  for (const [id, doc] of Object.entries(SEEDS)) {
     await publishAs(nestId, id, doc.title, doc.content, email, "Seeded on first run").catch((err) => console.error("[hootie] seed failed", id, err?.stack ?? err));
   }
 }
@@ -144,8 +185,58 @@ const prompts = new Map<string, { version: number; text: string }>();
  * the nest exists or when the document has no approved version. Cached per
  * approved version, so an approval is picked up on the next turn.
  */
-export async function systemPrompt(nodeId: keyof typeof PROMPT_SEEDS & string): Promise<{ text: string; version: number | null }> {
-  const seedText = PROMPT_SEEDS[nodeId]?.content ?? "";
+export async function systemPrompt(nodeId: string): Promise<{ text: string; version: number | null }> {
+  const { text, version } = await rawDoc(nodeId);
+  const doc = parseDoc(text);
+  docs.set(nodeId, doc);
+  return { text: doc.body, version };
+}
+
+/** The last-read version of every document a turn asked for (refreshSystemDocs). */
+const docs = new Map<string, SystemDoc>();
+
+const nodeIdOf = (rel: string) => (rel.startsWith("nodes/") ? rel : `nodes/${rel}`);
+
+/**
+ * THE way to read a Hootie document: its approved version in the system
+ * nest, else the seed. `rel` is its path ("cards/briefing" or
+ * "nodes/cards/briefing").
+ */
+export async function systemDoc(rel: string): Promise<SystemDoc | null> {
+  const { text, version } = await rawDoc(nodeIdOf(rel));
+  if (!text && version == null) return null;
+  await systemPrompt(nodeIdOf(rel));
+  return docs.get(nodeIdOf(rel))!;
+}
+
+/**
+ * The same, synchronously, for code that renders mid-turn: the version read
+ * by the last `refreshSystemDocs()` (each turn calls it first), else the seed.
+ */
+export function systemDocNow(rel: string): SystemDoc {
+  const id = nodeIdOf(rel);
+  return docs.get(id) ?? parseDoc(SEEDS[id]?.content ?? "");
+}
+
+/** Read every Hootie document: one query for the approved versions, and a
+ *  rebuild only for a version not read before. */
+export async function refreshSystemDocs(): Promise<void> {
+  const nestId = await systemNestId().catch(() => null);
+  const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
+  const live = new Map(approved.map((r) => [r.node_id, r.approved_version]));
+  await Promise.all(
+    [...new Set([...Object.keys(SEEDS), ...live.keys()])].map(async (id) => {
+      const v = live.get(id);
+      const hit = nestId ? prompts.get(`${nestId}:${id}`) : undefined;
+      if (v == null) docs.set(id, parseDoc(SEEDS[id]?.content ?? ""));
+      else if (hit?.version === v) docs.set(id, parseDoc(hit.text));
+      else await systemPrompt(id);
+    }),
+  );
+}
+
+async function rawDoc(nodeId: string): Promise<{ text: string; version: number | null }> {
+  const seedText = SEEDS[nodeId]?.content ?? "";
   const nestId = await systemNestId().catch(() => null);
   if (!nestId) return { text: seedText, version: null };
   const v = await getApprovedVersion(nestId, nodeId).catch(() => null);
@@ -157,4 +248,19 @@ export async function systemPrompt(nodeId: keyof typeof PROMPT_SEEDS & string): 
   const out = { version: v, text };
   prompts.set(`${nestId}:${nodeId}`, out);
   return out;
+}
+
+/**
+ * Every live document in one folder of the system nest — the seed's, and any
+ * an admin added and got approved — as this turn's refreshSystemDocs() read
+ * them (read now if nothing was read yet).
+ */
+export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Promise<Array<{ id: string; title: string } & SystemDoc>> {
+  if (docs.size === 0) await refreshSystemDocs();
+  const prefix = `nodes/${folder}/`;
+  return [...docs.entries()]
+    .filter(([id]) => id.startsWith(prefix))
+    .sort(([a], [b]) => a.localeCompare(b))
+    // The title: a ```yaml `title`, else the seed's, else the file name.
+    .map(([id, d]) => ({ id, title: typeof d.meta.title === "string" ? d.meta.title : (SEEDS[id]?.title ?? id.slice(prefix.length)), ...d }));
 }

@@ -63,3 +63,14 @@ export function folderOfId(id: string): string {
   const slash = rel.lastIndexOf("/");
   return slash > 0 ? rel.slice(0, slash) : "";
 }
+
+/**
+ * A well-formed node id: `nodes/` then one or more slug segments. Every id
+ * this server mints is of this shape (see nodes/service.ts); a whitelist,
+ * not a blacklist of known-bad characters.
+ */
+export const NODE_ID_SHAPE = /^nodes(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
+
+export function isNodeIdShaped(id: string): boolean {
+  return id.length <= 512 && NODE_ID_SHAPE.test(id);
+}

@@ -3268,6 +3268,9 @@ export interface ChannelMessage {
   deleted?: boolean;
   deleted_at?: string | null;
   deleted_by?: "author" | "moderator" | null;
+  /** A Hootie answer that proposed changes: the one confirm card, open until
+   *  the asker confirms, cancels or it expires. `card` only for the asker. */
+  confirm?: { open: boolean; count: number; card: import("../../../src/hootie/cards").ConfirmCard | null };
 }
 
 /** A message from the "what is new" read: which thread it belongs to. */
@@ -5220,18 +5223,8 @@ export function confirmHootie(body: {
   return request("/hootie/confirm", { method: "POST", body: JSON.stringify(body) });
 }
 
-export type HootieMention =
-  | {
-      status: "posted";
-      node_id: string;
-      node_title: string;
-      thread_id: string;
-      notified: number;
-    }
-  | { status: "undeliverable"; reason: "no_anchor" | "channel" | "post_failed" };
-
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
- *  (`search_nest`, `get_node`, `board_items`, …) or `broaden` (the server's
+ *  (`context_search`, `context_get`, `call_tool`, …) or `broaden` (the server's
  *  own broader search). `text` is a server template; `node`, when present,
  *  is the document the line names. */
 export interface HootieStatus {
@@ -5278,7 +5271,6 @@ export async function chatWithHootie(
     done?: (d: {
       answer: string;
       cited: HootieNode[];
-      mention: HootieMention | null;
       answer_only?: HootieAnswerOnly | null;
       trail?: { searches: number; reads: number; broadened: boolean };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
@@ -5360,6 +5352,8 @@ export interface InstructionLayerState {
   live: { version: number; text: string; approved_by: string; approved_at: string } | null;
   draft: { version: number; text: string; author: string; at: string } | null;
   can_edit?: boolean;
+  /** Admins: Hootie's system nest (prompts, tools), kept out of the nest list. */
+  system_nest?: string;
 }
 
 export interface InstructionVersion {

@@ -20,13 +20,15 @@
  * it is harmless in any renderer. It fans out to nobody: no notification, no
  * mention row, no wake-up, no further Hootie turn.
  *
- * A turn never writes. When the model wants to (propose_* tools,
- * proposal-tools.ts), the turn records a proposal and posts a card for a
- * writer to approve (proposals.ts).
+ * A turn never writes. A write the model wants is a proposal through
+ * `propose()` (confirm.ts), the same as on Home: the turn's proposals are
+ * stored as one batch, bound to the asker, and the answer carries the one
+ * confirm card. Only the asker sees the card and confirms it (POST
+ * /hootie/confirm, as themselves); everyone else sees that it waits.
  *
  * Bounded: the Hootie chat budget per asker (CHAT_BUDGET), the turn's own
- * search/read budget and wall-clock deadline (turn.ts), at most
- * MAX_PROPOSALS_PER_TURN proposals. Abortable: every turn has an
+ * search/read budget and wall-clock deadline (turn.ts), one card's worth of
+ * proposals (confirm.ts MAX_ACTIONS). Abortable: every turn has an
  * AbortController, tracked in `inFlight` (settleNestAsks awaits them;
  * abortNestAsks stops them). Never silent: a failure is posted as a short
  * agent message — "I couldn't answer: <reason>" — except when the asker lost
@@ -42,31 +44,30 @@ import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { hasEntitlement } from "../auth/entitlements.js";
-import { resolveModelCredential, hootieModel, resolveGatewayModel, ownModelRoute } from "../shared/model-credential.js";
-import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
-import { resolveContext, type ContextNodeSummary } from "../nodes/context-service.js";
-import { instructionLayers } from "../hootie/context.js";
-import { shapedCard } from "../hootie/shaped.js";
-import type { ShapedCard } from "../hootie/cards.js";
-import { resolveNestPermission } from "../shared/access.js";
+import { hootieModel, resolveModelCredential } from "../shared/model-credential.js";
+import type { ModelRouteTrace } from "../shared/model-route.js";
+import { hootieRoute, runTurn as runRounds } from "../hootie/runner.js";
+import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { extractMentions, stripMentions } from "../shared/mentions.js";
 import { tryConsume } from "../shared/rate-limit.js";
-import { getNest } from "../nests/service.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
-import { Gathered } from "../hootie/retrieval.js";
-import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
+import { dataFenceTag, AccessLostError } from "../hootie/agent.js";
+import { resolvePrincipal } from "../hootie/principal.js";
 import { canStillAsk } from "../hootie/access.js";
-import { hootieTools } from "../hootie/tools.js";
-import { TurnContext, callCap, stoppedLine, turnDeadline } from "../hootie/turn.js";
-import { CHAT_BUDGET } from "../hootie/routes.js";
-import { buildSystemPromptParts } from "../hootie/prompt.js";
+import { PROVIDERS, toolsFor, type ProviderContext } from "../hootie/providers/index.js";
+import { assemble } from "../hootie/context.js";
+import { shapedCard } from "../hootie/shaped.js";
+import type { ShapedCard } from "../hootie/cards.js";
+import { oneNest } from "../hootie/retrieval.js";
+import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
+import { buildSystemPrompt } from "../hootie/prompt.js";
 import { inertAnswer } from "../hootie/inert.js";
-import { describeModelError, ModelRefusedError, ToolsRejectedError } from "../hootie/model.js";
+import { describeModelError, ModelRefusedError } from "../hootie/model.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { channelNameOf, isChannelNode } from "../channels/channel-node.js";
 import { channelPostRefusal, getReadableChannel, isNestMember } from "../channels/channel-service.js";
@@ -74,13 +75,11 @@ import { displayNames, namedActor } from "../channels/message-meta.js";
 import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
-import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
-import { fileProposal, type ProposalView } from "./proposals.js";
+import { Proposals } from "../hootie/confirm.js";
+import type { ConfirmAction } from "../hootie/cards.js";
 
 /** How Hootie's reads and messages are attributed. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
-/** Retrieval budget for the question (tokens), as the panel's. */
-const CONTEXT_BUDGET = 6000;
 /** Thread messages quoted to the model, newest MAX_THREAD_MESSAGES. */
 export const MAX_THREAD_MESSAGES = 30;
 /** Each quoted message is cut to this many characters … */
@@ -89,8 +88,6 @@ const MAX_THREAD_MESSAGE_CHARS = 1000;
 const MAX_THREAD_CHARS = 8000;
 /** The longest question a conversation turn takes (the panel's cap). */
 const MAX_QUESTION_CHARS = 4000;
-/** Proposal cards one turn may post. */
-export const MAX_PROPOSALS_PER_TURN = 5;
 /** Turns in flight at once, per nest and server-wide (security review r2
  *  F12): the per-person budget bounds one asker, this bounds a team. */
 export const MAX_INFLIGHT_PER_NEST = 4;
@@ -129,12 +126,22 @@ export interface AskInput {
   post?: boolean;
 }
 
+/** A change the turn proposed, as the card lists it. */
+export interface AskProposal {
+  title: string;
+  nest: string | null;
+  effect: ConfirmAction["effect"];
+  /** on_card: on the answer's confirm card, for the asker to confirm.
+   *  unfiled: the answer wasn't posted, so there is no card. */
+  status: "on_card" | "unfiled";
+}
+
 export interface AskResult {
   answer: string;
   cited: Array<{ id: string; title: string }>;
-  proposals: ProposalView[];
+  proposals: AskProposal[];
   /** Where the answer landed, or null when `post` was false. */
-  posted: { node_id: string; channel: string | null; thread_id: string; message_id: string; proposal_message_ids: string[] } | null;
+  posted: { node_id: string; channel: string | null; thread_id: string; message_id: string } | null;
   trail: { searches: number; reads: number; stopped: boolean };
   /** What shaped the answer (PO-1657). */
   shaped?: ShapedCard;
@@ -234,7 +241,7 @@ async function threadContext(nestId: string, threadId: string, excludeCommentId:
 interface TurnOutcome {
   answer: string;
   cited: ContextNodeSummary[];
-  proposals: PendingProposal[];
+  proposals: Proposals;
   trail: { searches: number; reads: number; stopped: boolean };
   /** The turn ended in a model or tool failure: `answer` is the short reason. */
   failed: boolean;
@@ -245,97 +252,71 @@ interface TurnOutcome {
 }
 
 /**
- * One Hootie turn as the caller: retrieval, the tool loop (reads plus the
- * propose_* tools), citations. Throws AccessLostError when the caller lost
+ * One Hootie turn as the caller: retrieval, the tool loop (the nest's tools;
+ * writes become proposals), citations. Throws AccessLostError when the caller lost
  * the nest mid-turn; every other failure becomes `failed: true` with the
  * reason as the answer.
  */
 async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
-  const baseCredential = resolveModelCredential();
-  if (!baseCredential) throw new NoModelKeyError();
-  const picked = hootieModel(baseCredential);
-  const gatewayModel = await resolveGatewayModel(baseCredential, picked);
-  const own = baseCredential.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
-  const credential = own?.credential ?? baseCredential;
-  const callModel = own?.model ?? gatewayModel;
-  // One route for the turn: Hootie's fallback to PromptOwl's gateway (po-1419).
-  const route = new ModelRoute(credential, callModel, own ? { fallbackModel: gatewayModel } : {});
+  // The turn's model (runner.ts): Hootie's fallback to PromptOwl's gateway (po-1419).
+  const hr = await hootieRoute();
+  if (!hr) throw new NoModelKeyError();
+  const { route } = hr;
 
-  const gathered = new Gathered();
+  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
+  const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
+  const { gathered, instructions, rules } = ctx;
   const turn = new TurnContext({ nestId, turnId: randomUUID(), caller: { userId, email: userEmail }, userText: question });
-  const first = await resolveContext({ nestId, userId, baseUrl, client: HOOTIE_CLIENT, body: { prompt: question, max_tokens: CONTEXT_BUDGET } });
-  gathered.take(first);
-  for (const n of gathered.nodes) turn.allowNode(n.id, n.title);
-
-  const nest = await getNest(nestId);
-  // The asker's layers: the organization's, this nest's, their own (PO-1656).
-  const { text: instructions, personal, layers } = await instructionLayers({ userId, userEmail, nestId });
-  turn.layers = layers;
+  for (const n of gathered.nodes) turn.allowInNest(nestId, n.id, n.title);
+  // The turn record "What shaped this answer" is built from (PO-1657).
+  turn.layers = instructions.layers;
   const fenceTag = dataFenceTag();
-  const seen = new Map<string, ContextNodeSummary>();
-  const grantOnly = (await resolveNestPermission(nestId, userId)) === "none";
-  const proposals: PendingProposal[] = [];
-  const tools = [
-    ...hootieTools({ nestId, userId, userEmail, baseUrl, client: HOOTIE_CLIENT, gathered, turn, seen, grantOnly }),
-    ...proposalTools({ turn, proposals, max: MAX_PROPOSALS_PER_TURN }),
-  ];
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id))];
+  const seen: ProviderContext["seen"] = new Map();
+  // Writes are proposals on the one card, bound to the asker (confirm.ts).
+  const proposals = new Proposals(userId);
+  const { tools, lines } = await toolsFor({ principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered, proposals, request: question });
+  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id)).map(oneNest)];
   const promptFor = (canSearch: boolean) =>
-    buildSystemPromptParts({
-      nestName: nest?.name ?? "this nest",
+    buildSystemPrompt({
+      nestName: principal.nests.get(nestId)?.name ?? "this nest",
       userEmail,
       anchor: null,
       blocks: gathered.blocks,
-      instructions,
-      personal,
-      searches: canSearch ? turn.budget.searches : 0,
-      reads: canSearch ? turn.budget.reads : 0,
+      instructions: instructions.text,
+      personal: instructions.personal,
+      rules,
+      tools: canSearch,
+      toolLines: lines,
+      proposes: true,
       fenceTag,
       conversation,
-      extraTools: canSearch ? PROPOSAL_PROMPT_LINES : [],
     });
-  const stillAllowed = () =>
-    canStillAsk(nestId, userId).catch((err) => {
-      console.error("[ask-nest] access re-check failed; ending the turn", nestId, err);
-      return false;
-    });
+  const stillAllowed = () => principal.stillAllowed();
   trackEvent("hootie.ask_nest", { nestId, context_nodes: gathered.nodes.length, in_thread: conversation.length > 0 });
 
   let answer = "";
-  const respond = async (canSearch: boolean) => {
-    for await (const ev of runAgent({
-      apiKey: credential.apiKey,
-      model: callModel,
-      baseUrl: credential.baseUrl,
-      route,
-      ...systemOf(promptFor(canSearch)),
+  const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
+  try {
+    // The rounds (runner.ts); the reply is posted whole, so the sink only
+    // keeps the text (for a cut-short turn's partial answer).
+    const out = await runRounds(hr, {
+      prompt: promptFor,
       turns: [{ role: "user", content: question }],
-      tools: canSearch ? tools : [],
-      maxCalls: callCap(turn.budget),
+      tools,
       turn,
       fenceTag,
       signal,
       stillAllowed,
-    })) {
-      if (signal.aborted) return;
-      if (ev.type === "status") answer = "";
-      else if (ev.type === "text") answer += ev.text;
-    }
-  };
-  const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
-  try {
-    try {
-      await respond(true);
-    } catch (err) {
-      if (!(err instanceof ToolsRejectedError)) throw err;
-      answer = "";
-      if (!signal.aborted) await respond(false);
-    }
-    if (signal.aborted && !turn.exhausted) {
-      turn.exhausted = true;
-    }
-    if (turn.exhausted) answer += `${answer.trim() ? "\n\n" : ""}${stoppedLine(turn)}`;
+      // The thread's clock is the caller's signal: running out ends the looking.
+      timedOut: () => signal.aborted,
+      proposed: () => proposals.size,
+      sink: (ev) => {
+        if (ev.type === "status") answer = "";
+        else if (ev.type === "text") answer += ev.text;
+      },
+    });
+    answer = out.answer;
   } catch (err) {
     if (err instanceof AccessLostError) throw err;
     if (signal.aborted) {
@@ -344,10 +325,10 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     }
     const text = err instanceof ModelRefusedError ? err.message : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
     console.error("[ask-nest] model call failed", nestId, err);
-    return { answer: text, cited: [], proposals: [], trail: trail(), failed: true };
+    return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true };
   }
   const cited = citedNodes(answer, citable());
-  const shaped = await shapedCard({ turn, cited, nestId, nestName: nest?.name ?? null });
+  const shaped = await shapedCard({ turn, cited, nestId, nestName: principal.nests.get(nestId)?.name ?? null });
   return { answer, cited, proposals, trail: trail(), failed: false, shaped, ...route.trace() };
 }
 
@@ -379,9 +360,6 @@ export async function postHootieMessage(params: {
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
   return { thread_id: thread.id, message_id: justWritten(thread, HOOTIE_HANDLE) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
 }
-
-/** A prompt's parts as the loop takes them: the whole, and where its cached prefix ends. */
-const systemOf = ({ stable, rest }: { stable: string; rest: string }) => ({ system: `${stable}\n${rest}`, cacheBreak: stable.length + 1 });
 
 /** The "I couldn't answer" line, bounded. */
 export function couldNotAnswer(reason: string): string {
@@ -478,11 +456,15 @@ async function answerAndMaybePost(
     const cited = outcome.cited.map((n) => ({ id: n.id, title: n.title }));
     const body = outcome.failed ? couldNotAnswer(outcome.answer) : inertAnswer(outcome.answer.trim() || "(no answer)");
     let posted: AskResult["posted"] = null;
-    let proposals: ProposalView[] = [];
+    const proposed = outcome.proposals.actions.map((x) => ({ title: x.title, nest: x.nest_name, effect: x.effect }));
+    let status: AskProposal["status"] = "unfiled";
     if (post) {
       // Removed from the nest while the model answered: nothing is posted for
       // them, and nothing of what was retrieved for them lands in the thread.
       if (!(await canStillAsk(caller.nestId, caller.userId).catch(() => false))) throw new AccessLostError();
+      // The turn's proposals, stored as one batch for the asker: the answer
+      // carries its card. Not posted: nothing is stored.
+      const card = await outcome.proposals.commit();
       const first = await postHootieMessage({
         nestId: caller.nestId,
         nodeId: place.nodeId,
@@ -497,41 +479,13 @@ async function answerAndMaybePost(
           ...(outcome.shaped ? { shaped: { ...outcome.shaped, layers: outcome.shaped.layers.filter((l) => l.layer !== "person") } } : {}),
           // The ledger line for an answer from the fallback (po-1419).
           ...(outcome.model_route ? { model_route: outcome.model_route.note } : {}),
+          ...(card ? { confirm: card } : {}),
         },
       });
-      const threadId = first.thread_id;
-      const proposalMessageIds: string[] = [];
-      for (const p of outcome.proposals) {
-        // The write Hootie wanted, as a draft for review authored by hootie
-        // (proposals.ts), then its card in the thread.
-        const filed = await fileProposal({ nestId: caller.nestId, nodeId: place.nodeId, threadId, channel: place.channel, askedBy: caller.userEmail, baseUrl: caller.baseUrl, pending: p });
-        const card = await postHootieMessage({
-          nestId: caller.nestId,
-          nodeId: place.nodeId,
-          threadId,
-          askedBy: caller.userEmail,
-          body: inertAnswer(`Proposal — ${p.preview}`),
-          extra: { proposal: filed },
-        });
-        proposals.push({ ...filed, message_id: card.message_id });
-        proposalMessageIds.push(card.message_id);
-      }
-      posted = { node_id: place.nodeId, channel: place.channel, thread_id: threadId, message_id: first.message_id, proposal_message_ids: proposalMessageIds };
-    } else {
-      // Not posted: nothing is filed either — a proposal is only ever a draft
-      // WITH its card. The caller sees what would be proposed.
-      proposals = outcome.proposals.map((p) => ({
-        kind: p.kind,
-        node_id: typeof p.target.node_id === "string" ? p.target.node_id : null,
-        version: null,
-        review_id: null,
-        title: String(p.target.title ?? ""),
-        preview: p.preview,
-        status: "unfiled",
-        reason: null,
-        message_id: null,
-      }));
+      if (card) status = "on_card";
+      posted = { node_id: place.nodeId, channel: place.channel, thread_id: first.thread_id, message_id: first.message_id };
     }
+    const proposals = proposed.map((x) => ({ ...x, status }));
     return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail, ...(outcome.shaped ? { shaped: outcome.shaped } : {}) };
   } finally {
     clearTimeout(timer);
@@ -614,15 +568,13 @@ export function askText(r: AskResult): string {
   if (r.proposals.length) {
     lines.push(
       "",
-      `${name} proposed ${r.proposals.length} write${r.proposals.length === 1 ? "" : "s"} (nothing was written):`,
+      `${name} proposed ${r.proposals.length} change${r.proposals.length === 1 ? "" : "s"} (nothing was written):`,
       ...r.proposals.map(
         (p) =>
-          `- ${p.kind}: ${p.preview.split("\n")[0]}${
-            p.review_id
-              ? ` — draft ${p.node_id} v${p.version} in the review queue (${p.status}); a writer approves with context_approve or rejects with context_reject`
-              : p.status === "failed"
-                ? ` — not filed: ${p.reason}`
-                : " (not posted, so not filed; pass post: true to post it as a card)"
+          `- ${p.title}${p.nest ? ` in ${p.nest}` : ""}${
+            p.status === "on_card"
+              ? " — on the confirm card in the thread; the person who asked confirms it in the app"
+              : " (not posted, so no card; pass post: true to post the answer with its card)"
           }`,
       ),
     );

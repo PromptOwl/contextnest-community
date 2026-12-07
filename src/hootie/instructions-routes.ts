@@ -17,6 +17,7 @@
  * holding Priya's key reads and proposes what Priya could — the MCP tool
  * `context_hootie_instructions` is this module's twin.
  */
+import { systemNestId } from "./system-nest.js";
 import { Hono, type Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
@@ -61,9 +62,10 @@ function orgView(state: LayerState, admin: boolean) {
 
 /** What applies to the caller, for the panel, Settings and the MCP tool. */
 export async function instructionsFor(userId: string, admin: boolean) {
-  const [org, mine] = await Promise.all([readLayer(ORG_NODE), readLayer(personNode(userId))]);
+  const [org, mine, system] = await Promise.all([readLayer(ORG_NODE), readLayer(personNode(userId)), admin ? systemNestId().catch(() => null) : null]);
   return {
-    organization: orgView(org, admin),
+    // The system nest is out of the nest list: admins reach it from here.
+    organization: { ...orgView(org, admin), ...(system ? { system_nest: system } : {}) },
     person: { node_id: mine.node_id, live: mine.live, draft: mine.draft },
     limits: LIMITS,
     precedence: ["organization", "nest", "person", "skill"],

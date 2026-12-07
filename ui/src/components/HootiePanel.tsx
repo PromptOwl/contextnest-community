@@ -8,9 +8,9 @@
  * and cite documents as chips that open them. The composer keeps real
  * Hootie's conventions — `@` loops a colleague in, `/` switches the nest.
  *
- * Tagging someone is a real delivery, not decoration: the server posts the
- * exchange as a comment on the anchor document and notifies them the way a
- * comment mention does. The panel says where it landed.
+ * Tagging someone in a nest proposes the exchange as a comment on the
+ * anchor document, on the confirm card; Confirm posts it and notifies them
+ * the way a comment mention does.
  *
  * Always mounted (below the app shell) so the conversation survives closing
  * the panel and moving between pages; it resets only when the nest changes,
@@ -37,7 +37,6 @@ import { reads } from "@/lib/queries";
 import {
   chatWithHootie,
   type HootieAnswerOnly,
-  type HootieMention,
   type HootieNode,
   type HootieTurn,
   type HootieCard as HootieCardData,
@@ -82,8 +81,6 @@ interface Message {
   content: string;
   /** Assistant only: documents the answer cites, in order. */
   cited?: HootieNode[];
-  /** Assistant only: what happened to the @mentions in the question. */
-  mention?: HootieMention | null;
   /** Assistant only: still streaming in. */
   pending?: boolean;
   /** Assistant only: what Hootie is doing before the answer (a search). */
@@ -351,7 +348,6 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
             patch({
               content: d.answer,
               cited: d.cited,
-              mention: d.mention,
               answerOnly: d.answer_only ?? null,
               fallbackNote: d.model_fallback?.note ?? null,
               pending: false,
@@ -859,9 +855,6 @@ export function AnswerBubble({
           ))}
         </div>
       )}
-      {message.mention && (
-        <MentionOutcome name={name} outcome={message.mention} nestId={nestId} onOpenNode={onOpenNode} />
-      )}
       {/* PO-1657: what shaped it — last, one quiet line until clicked. */}
       {message.cards?.filter((c) => c.kind === "shaped").map((card, i) => <HootieCard key={`shaped-${i}`} card={card} />)}
       {/* po-1419: quiet, not an error: the answer is good, it came another way. */}
@@ -874,41 +867,3 @@ export function AnswerBubble({
   );
 }
 
-function MentionOutcome({
-  name,
-  outcome,
-  nestId,
-  onOpenNode,
-}: {
-  name: string;
-  outcome: HootieMention;
-  nestId: string;
-  onOpenNode: (nestId: string, nodeId: string) => void;
-}) {
-  if (outcome.status === "posted") {
-    return (
-      <p className="mt-1.5 text-[11px] text-muted-foreground" data-testid="hootie-mention-posted">
-        Posted as a comment on{" "}
-        <button
-          type="button"
-          className="underline hover:text-foreground"
-          onClick={() => onOpenNode(nestId, outcome.node_id)}
-        >
-          {outcome.node_title}
-        </button>
-        {outcome.notified > 0
-          ? ` · ${outcome.notified} ${outcome.notified === 1 ? "person" : "people"} notified`
-          : " · nobody new to notify"}
-      </p>
-    );
-  }
-  return (
-    <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-400" data-testid="hootie-mention-undeliverable">
-      {outcome.reason === "no_anchor"
-        ? `Couldn't tag anyone: there's no document to attach this to. Open one, or ask something ${name} can cite.`
-        : outcome.reason === "channel"
-          ? `Couldn't tag anyone: ${name} doesn't post into channels. Post there yourself, or ask from a document.`
-          : "Couldn't post the comment — the mention wasn't delivered."}
-    </p>
-  );
-}

@@ -11,7 +11,9 @@ import { parseManifest, assertSeedSize, decideItem, seedHash, folderNames, SeedI
 import { categoryHit } from "../src/surfaces/core/filters.js";
 
 const SEEDS = join(process.cwd(), "seeds");
-const bundled = () => readdirSync(SEEDS).filter((d) => statSync(join(SEEDS, d)).isDirectory());
+// The seed service's own rule (listBundledSeeds): a folder starting with "_"
+// is not a recipe (seeds/_hootie-system holds Hootie's system documents).
+const bundled = () => readdirSync(SEEDS).filter((d) => /^[a-z0-9]/.test(d) && statSync(join(SEEDS, d)).isDirectory());
 const manifestOf = (id: string) => readFileSync(join(SEEDS, id, "seed.md"), "utf8");
 const base = (over = "") => `---
 id: t1

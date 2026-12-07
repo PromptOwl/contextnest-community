@@ -33,6 +33,7 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "citations",
   "proposal",
   "proposal_outcome",
+  "confirm",
   "handoff",
   "handoff_update",
   // PO-1657: "What shaped this answer" on a Hootie answer.

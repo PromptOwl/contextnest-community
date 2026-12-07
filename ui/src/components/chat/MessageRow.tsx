@@ -20,6 +20,7 @@ import { formatServerDate, relTime } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
 import { HootieCard } from "../HootieCard";
 import { Avatar, MessageBody } from "./MessageBody";
+import { ChannelConfirm } from "./ChannelConfirm";
 
 export interface MessageAction {
   id: string;
@@ -133,6 +134,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
           </>
         )}
         {!deleted && <ArtifactCards cards={message.cards} />}
+        {!deleted && message.confirm && <ChannelConfirm confirm={message.confirm} askedBy={who.onBehalfOf} />}
         {!deleted && message.shaped?.kind === "shaped" && <HootieCard card={message.shaped} />}
         {!deleted && children}
         {post && (resolved || (post.promoted?.length ?? 0) > 0) && (
