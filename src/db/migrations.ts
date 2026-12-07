@@ -2906,9 +2906,9 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("106_surface_max_auto_judges");
   }
 
-  // 107: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  // 108: Hootie's confirm cards (F8): a proposal is data, so a batch survives
   //   a restart and confirms on any instance until it expires.
-  if (!hasMigration("107_hootie_batches")) {
+  if (!hasMigration("108_hootie_batches")) {
     db.exec(`
     CREATE TABLE IF NOT EXISTS hootie_batches (
       id TEXT PRIMARY KEY,
@@ -2918,7 +2918,7 @@ export function runMigrations(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
     `);
-    recordMigration("107_hootie_batches");
+    recordMigration("108_hootie_batches");
   }
 }
 
