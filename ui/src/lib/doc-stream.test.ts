@@ -27,7 +27,7 @@ describe("doc stream filters", () => {
 });
 
 // ── po-1214: the stream as a feed ────────────────────────────────────────────
-import { postAction, postIdentity, initialsOf, newPostCount, compactTime, activeFilterCount } from "./doc-stream";
+import { postAction, postDetail, postIdentity, initialsOf, newPostCount, compactTime, activeFilterCount } from "./doc-stream";
 
 const item = (over: Record<string, unknown> = {}) =>
   ({
@@ -192,5 +192,40 @@ describe("a post reviewed in place says what the server stores (po-1375)", () =>
 
   it("Given a request for changes, Then status and kind are rejected", () => {
     expect(reviewedPatch(inReview, "rejected")).toMatchObject({ status: "rejected", kind: "rejected", review: null });
+  });
+});
+
+describe("a task field change reads as what it is (PO-1648)", () => {
+  const fields = (f: unknown[]) => item({ kind: "fields", version: 2, fields: f });
+  it("EX-1: Given a reassignment, Then it reads reassigned <title> to <name>", () => {
+    expect(postAction(fields([{ field: "assignee", from: null, to: "Dana Okafor" }]))).toBe("assigned");
+    expect(postAction(fields([{ field: "assignee", from: "Sam Lee", to: "Dana Okafor" }]))).toBe("reassigned");
+    expect(postDetail(fields([{ field: "assignee", from: "Sam Lee", to: "Dana Okafor" }]))).toBe("to Dana Okafor");
+  });
+  it("EX-2: Given the assignee cleared, Then it reads unassigned <title>", () => {
+    expect(postAction(fields([{ field: "assignee", from: "Dana Okafor", to: null }]))).toBe("unassigned");
+    expect(postDetail(fields([{ field: "assignee", from: "Dana Okafor", to: null }]))).toBeNull();
+  });
+  it("EX-3: Given a due date, Then it reads changed the due date of <title> to Dec 10", () => {
+    expect(postAction(fields([{ field: "due", from: null, to: "2026-12-10" }]))).toBe("changed the due date of");
+    expect(postDetail(fields([{ field: "due", from: null, to: "2026-12-10" }]))).toBe("to Dec 10");
+    expect(postAction(fields([{ field: "due", from: "2026-12-10", to: null }]))).toBe("removed the due date of");
+  });
+  it("EX-4: Given a priority, Then it reads set the priority of <title> to high", () => {
+    expect(postAction(fields([{ field: "priority", from: null, to: "high" }]))).toBe("set the priority of");
+    expect(postDetail(fields([{ field: "priority", from: null, to: "high" }]))).toBe("to high");
+  });
+  it("Given several fields at once, Then it reads updated <title> with each change", () => {
+    const f = fields([{ field: "assignee", from: null, to: "Dana Okafor" }, { field: "due", from: null, to: "2026-12-10" }]);
+    expect(postAction(f)).toBe("updated");
+    expect(postDetail(f)).toBe("(assignee Dana Okafor, due Dec 10)");
+  });
+  it("Given a field change a public reader can't see the value of, Then it reads updated with no detail", () => {
+    expect(postAction(fields([]))).toBe("updated");
+    expect(postDetail(fields([]))).toBeNull();
+  });
+  it("Given any other kind, Then there is no detail and the verbs are unchanged", () => {
+    expect(postDetail(item({ kind: "published", version: 3 }))).toBeNull();
+    expect(postAction(item({ kind: "published", version: 3 }))).toBe("published");
   });
 });

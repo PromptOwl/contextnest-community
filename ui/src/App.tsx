@@ -129,8 +129,8 @@ type View =
       tab?: string;
       /** Setup's open section (tab "setup"), mirrored to ?section=. */
       section?: string;
-      /** Open this change in the Review tab's side pane on arrival. Used with
-       *  tab: "review". The pane itself owns ?review= once it is open. */
+      /** A ?review=<node> link: NestView opens that document, where the
+       *  draft is reviewed (the Review tab is Stream now, PO-1629). */
       initialReview?: string;
       /** Stamp from the top bar's New document button. NestView opens its dialog on a new value. */
       newDocRequest?: number;
@@ -233,6 +233,9 @@ type View =
       readerMode?: boolean;
       /** Nest is archived — opened from the Archived section, read-only. */
       isArchived?: boolean;
+      /** The card to bring into view and mark: a task opened from Home's
+       *  My tasks (PO-1628 EX-31). */
+      focusCard?: string;
     }
   | {
       /** Nest-scoped activity trace (owner/nest-admin) — ActivityTracePage
@@ -832,12 +835,11 @@ export default function App() {
       // Documents, so a copied link opens what they were looking at.
       if (view.tab) params.set("tab", view.tab);
       else params.delete("tab");
-      if (view.tab === "setup" && view.section) params.set("section", view.section);
+      // Setup's section, or Stream's filter (PO-1629).
+      if ((view.tab === "setup" || view.tab === "stream") && view.section) params.set("section", view.section);
       else params.delete("section");
-      // ?review= (the change open in the review pane) only means something
-      // where the review queue is: Stream (PO-1627); NestView writes it, App
-      // drops it everywhere else.
-      if (view.tab !== "review" && view.tab !== "stream") params.delete("review");
+      // ?review=<node> opens that document (NestView); it is not kept.
+      params.delete("review");
     } else if (
       // Nest views ride in the path (/nest/<id>/<segment>) — the registry
       // page owns its segment; trace is the one non-registry sub-page.
@@ -1203,7 +1205,28 @@ export default function App() {
           .catch(() => ({ isOwner: false, isAnonOwned: false }))
           .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
       },
+      // Home rail (PO-1628): a decision opens its nest's Stream; a task its
+      // card on that nest's Board (EX-31). The cached nest read says whether
+      // the caller owns the nest.
+      openPage: (tab) => setView({ page: "dashboard", tab }),
+      openNestTab: (nestId, nestName, tab) => {
+        void qc
+          .fetchQuery(reads.nest(nestId))
+          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+          .catch(() => ({ isOwner: false, isAnonOwned: false }))
+          .then((caps) => setView({ page: "nest", nestId, nestName, ...caps, tab }));
+      },
+      openTask: (nestId, nestName, nodeId) => {
+        void qc
+          .fetchQuery(reads.nest(nestId))
+          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+          .catch(() => ({ isOwner: false, isAnonOwned: false }))
+          .then((caps) => setView({ page: "board", nestId, nestName, ...caps, focusCard: nodeId }));
+      },
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
+      // The nest's New dialog, as the top bar's New document opens it (PO-1615).
+      openNewDocument: (nestId, nestName, isOwner) =>
+        setView({ page: "nest", nestId, nestName, isOwner, isAnonOwned: false, tab: "documents", newDocRequest: Date.now() }),
     }),
     [setView, qc],
   );
@@ -1238,17 +1261,6 @@ export default function App() {
       // The activity log is a Setup section now (PO-1627).
       tab: "setup",
       section: "activity",
-    });
-  }, [view, setView]);
-
-  // The review queue is My Work now. A link to a nest's Review tab (an old
-  // bookmark, an email, a Slack message) lands there with the change open.
-  useEffect(() => {
-    if (view.page !== "nest" || view.tab !== "review") return;
-    setView({
-      page: "dashboard",
-      tab: "my-work",
-      ...(view.initialReview ? { openReview: { nestId: view.nestId, nodeId: view.initialReview } } : {}),
     });
   }, [view, setView]);
 
@@ -1870,9 +1882,7 @@ export default function App() {
                 isOwner={"isOwner" in view ? !!view.isOwner : false}
                 activeView={
                   view.page === "nest"
-                    ? view.tab === "review" || view.tab === "external-edits"
-                      ? view.tab
-                      : DEFAULT_NEST_TAB
+                    ? DEFAULT_NEST_TAB
                     : view.page === "document"
                       ? null
                       : nestPageForView(view.page)?.id ?? null
@@ -2178,7 +2188,6 @@ export default function App() {
                 isAnonOwned: view.isAnonOwned,
                 initialFolder: opts?.folder,
                 initialThreadId: opts?.thread,
-                returnTo: view.tab === "review" ? view : undefined,
               })
             }
             onOpenTrace={() =>
@@ -2422,6 +2431,7 @@ export default function App() {
             openFolder: (folder: string) =>
               setView({ page: "nest", nestId: v.nestId, nestName: v.nestName, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, initialFolder: folder, tab: "documents" }),
             folder: v.page === "structure" ? v.folder : undefined,
+            focusCard: v.page === "board" ? v.focusCard : undefined,
             channel: v.page === "channels" ? v.channel : undefined,
             thread: v.page === "channels" ? v.thread : undefined,
             // Not a guarded navigation (the page holds no unsaved document),

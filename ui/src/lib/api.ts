@@ -3950,16 +3950,91 @@ export interface ExternalEditVerdict {
   source?: string;
 }
 
-export async function listExternalEdits(nestId: string, refresh = false) {
-  const qs = refresh ? "?refresh=true" : "";
-  return request<{ entries: ExternalEditEntry[]; total: number }>(
-    `/nests/${nestId}/external-edits${qs}`,
-  );
+// ─── The nest's Stream (PO-1629) ─────────────────────────────────────────
+
+export interface NestStreamChange {
+  op: "+" | "-";
+  text: string;
 }
 
-/** Pending external edits, as a number — the badge read. */
-export async function countExternalEdits(nestId: string) {
-  return request<{ total: number }>(`/nests/${nestId}/external-edits?count=1`);
+/** A draft in review, an edit made outside the app, or a deletion or access
+ *  request the viewer decides (GET /nests/:id/stream). */
+export interface NestStreamDecision {
+  id: string;
+  kind: "review" | "external_edit" | "deletion" | "access";
+  /** The document; on a request, the target `target_type` names. */
+  document_id: string;
+  /** Requests only: "document" | "node", "folder", "nest" or "nest_archive". */
+  target_type?: string;
+  /** Requests only: the request to resolve. */
+  request_id?: string;
+  /** Access requests only. */
+  level?: "read" | "write";
+  title: string;
+  type: string;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  note: string | null;
+  source: string | null;
+  version: number | null;
+  suggestion_id: string | null;
+  changes: NestStreamChange[];
+  more_changes: number;
+  can_decide: boolean;
+  decided: null | { status: "approved" | "rejected"; by: string | null; by_name: string | null; at: string; note: string | null };
+}
+
+export interface NestStreamActivity {
+  id: string;
+  document_id: string;
+  title: string;
+  type: string;
+  kind: StreamKind;
+  status: string;
+  version: number;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  summary: string;
+  /** On a `fields` row (PO-1648): what a task field change set. */
+  fields?: StreamItem["fields"];
+}
+
+export interface NestStreamPage {
+  filter: string;
+  needs_decision: number;
+  pending: NestStreamDecision[];
+  /** Everything pending under the filter; `pending` is one page of it. */
+  pending_total: number;
+  pending_offset: number;
+  decided: NestStreamDecision[];
+  activity: NestStreamActivity[];
+  /** Where the next page of changes starts, or null when there is none. */
+  activity_next_offset: number | null;
+}
+
+/** Where a page of the Stream starts in each of its two lists; null: that
+ *  list is read to its end, ask for none of it. */
+export interface NestStreamCursor {
+  offset: number | null;
+  pendingOffset: number | null;
+}
+
+export async function getNestStream(nestId: string, filter: string, cursor: NestStreamCursor = { offset: 0, pendingOffset: 0 }) {
+  const qs = new URLSearchParams({ filter });
+  if (cursor.offset === null) qs.set("limit", "0");
+  else if (cursor.offset > 0) qs.set("offset", String(cursor.offset));
+  if (cursor.pendingOffset === null) qs.set("pending_limit", "0");
+  else if (cursor.pendingOffset > 0) qs.set("pending_offset", String(cursor.pendingOffset));
+  return request<NestStreamPage>(`/nests/${nestId}/stream?${qs}`);
+}
+
+/** What waits on the caller's decision in this nest: the Stream badge. */
+export async function countNestDecisions(nestId: string) {
+  return request<{ needs_decision: number }>(`/nests/${nestId}/stream?count=1`);
 }
 
 export async function scanExternalEdits(nestId: string) {
@@ -4497,6 +4572,8 @@ export interface WorkItem {
   node_id: string;
   title: string;
   requested_by: string;
+  /** The requester's display name; null when they set none (PO-1640). */
+  requested_by_name?: string | null;
   requested_at: string;
   priority?: string;
   /** Review items: the version under review. */
@@ -4596,6 +4673,22 @@ export async function markMentionDone(threadId: string) {
   );
 }
 
+/**
+ * The Home rail (PO-1628): My tasks (`assigned`) and Needs your decision
+ * (`decisions`: for each nest, exactly what its Stream counts as waiting on
+ * you). The same read as MCP context_my_work with those sections.
+ */
+export interface HomeDecision extends Omit<NestStreamDecision, "changes" | "more_changes"> {
+  nest_id: string;
+  nest_name: string;
+}
+export async function getHomeRail() {
+  return request<{
+    assigned: AssignedItem[];
+    decisions: HomeDecision[];
+  }>("/me/work?sections=assigned,decisions&limit=100");
+}
+
 export async function getMyWork(opts?: {
   limit?: number;
   offset?: number;
@@ -4676,7 +4769,7 @@ export async function getMyDrafts(opts?: {
 
 // ── Experimental: cross-nest document stream (GET /me/stream) ──────────────
 
-export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
+export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
   /** Stable key: `${nestId}:${nodeId}@${version}`. */
@@ -4706,6 +4799,9 @@ export interface StreamItem {
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a `fields` post (PO-1648): what a task field change set, the assignee
+   *  by display name. */
+  fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
   rejection?: { by: string; note: string | null } | null;
 }

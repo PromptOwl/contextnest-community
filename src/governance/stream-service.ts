@@ -34,7 +34,7 @@
 
 import { getDb } from "../db/client.js";
 import type { SqlParam } from "../db/adapter.js";
-import { filterAccessible, readsWholeNest } from "./access-guard.js";
+import { filterAccessible, wholeNestRead } from "./access-guard.js";
 import { jsonTextValues } from "../db/sql.js";
 import { isPublicReader } from "../shared/access.js";
 import { ensureNodeIndex } from "../nodes/node-index.js";
@@ -43,8 +43,13 @@ import { canUserApproveMany } from "./stewardship-service.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { isAutoPublishStamp } from "../nodes/service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
+import { taskFieldsOf } from "../nodes/task-fields.js";
+import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
 
-export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
+/** `fields`: a later version of a task that left its title and body alone —
+ *  a reassignment, a due date, a priority, or a save that changed none of
+ *  them (PO-1648). */
+export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
   /** Stable key: `${nestId}:${nodeId}@${version}`. */
@@ -80,6 +85,9 @@ export interface StreamItem {
    *  caller reads the nest only publicly. */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a `fields` version: what changed, the assignee by display name.
+   *  A public reader gets no assignee. null on every other kind. */
+  fields?: StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why (PO-1493). null
    *  otherwise, and for public readers. */
   rejection?: { by: string; note: string | null } | null;
@@ -118,9 +126,15 @@ export interface StreamFilters {
   nest?: string[];
   tag?: string[];
   type?: string[];
+  /** Every type but these (a nest's Stream "Documents" filter: not an app or table). */
+  typeNot?: string[];
   author?: string[];
   /** Lower bound on the version's timestamp, "YYYY-MM-DD HH:MM:SS" (UTC). */
   since?: string;
+  /** Documents only: no chat container (a conversation under
+   *  nodes/conversations/, a #channel under nodes/channels/). A nest's Stream
+   *  asks for this (PO-1629): a DM is not a document. */
+  documentsOnly?: boolean;
   /** "agent": versions whose write named an agent (`client.agent`);
    *  "human": versions that named none (po-1214). */
   source?: "agent" | "human";
@@ -152,6 +166,10 @@ interface NestScope {
   nestId: string;
   /** null = every document in the nest. */
   nodeIds: string[] | null;
+  /** Left out of a whole-nest scope: the private channels and conversations
+   *  this caller is not in (C2), or every chat container for a server admin
+   *  never added to the nest — what filterAccessible drops. */
+  excludeIds?: string[];
   /** Public reader: approved/published versions only, no authors. */
   publicOnly: boolean;
 }
@@ -198,6 +216,13 @@ export function summarize(body: string, title?: string): string {
  * unindexed scan over the filtered rows, bounded by the since-window and the
  * nest scope; revisit with a stored flag if node_versions grows large.
  */
+/** Not a chat container: a conversation, or a #channel-tagged direct child of
+ *  nodes/channels/ (a plain document filed under channels/ stays). */
+const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
+  AND NOT (v.node_id LIKE 'nodes/channels/%' AND v.node_id NOT LIKE 'nodes/channels/%/%'
+    AND EXISTS (SELECT 1 FROM node_tag_index ct
+                 WHERE ct.nest_id = v.nest_id AND ct.node_id = v.node_id AND ct.tag_name = 'channel')))`;
+
 export const AGENT_SQL = `(v.client_json LIKE '%"agent":"%' AND v.client_json NOT LIKE '%"agent":""%')`;
 
 /** A stored client block as a post shows it: `agent` is a name, so a
@@ -238,8 +263,11 @@ async function scopeFor(
   // The common case — a member who reads the whole nest — needs no document
   // list at all: the version rows' join to node_index already limits the
   // stream to documents that exist.
-  if (await readsWholeNest(nestId, userId, userEmail)) {
-    return { nestId, nodeIds: null, publicOnly: false };
+  const whole = await wholeNestRead(nestId, userId, userEmail);
+  if (whole) {
+    // Reading every document is not reading every chat: a DM or a private
+    // channel belongs to its members (PO-1636).
+    return { nestId, nodeIds: null, publicOnly: false, ...(whole.hiddenChat.size ? { excludeIds: [...whole.hiddenChat] } : {}) };
   }
   const rows = (await getDb().all(
     "SELECT node_id AS id FROM node_index WHERE nest_id = ?",
@@ -274,6 +302,10 @@ function scopeClause(scopes: NestScope[]): { sql: string; params: SqlParam[] } {
     if (s.nodeIds) {
       p += ` AND v.node_id IN (${jsonTextValues(db)})`;
       params.push(JSON.stringify(s.nodeIds));
+    }
+    if (s.excludeIds?.length) {
+      p += ` AND v.node_id NOT IN (${jsonTextValues(db)})`;
+      params.push(JSON.stringify(s.excludeIds));
     }
     if (s.publicOnly) p += " AND v.status IN ('approved', 'published')";
     parts.push(`(${p})`);
@@ -338,6 +370,7 @@ export async function getDocStream(params: {
   const authors = (f.author ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean);
   const tags = (f.tag ?? []).map(normalizeTag).filter(Boolean);
   const types = (f.type ?? []).map((t) => t.trim()).filter(Boolean);
+  const typesNot = (f.typeNot ?? []).map((t) => t.trim()).filter(Boolean);
 
   // What the caller may see over `scopeList`, inside the since-window.
   const visible = (scopeList: NestScope[]) => {
@@ -348,6 +381,7 @@ export async function getDocStream(params: {
       where.push("v.created_at >= ?");
       params.push(f.since);
     }
+    if (f.documentsOnly) where.push(DOCUMENTS_ONLY_SQL);
     return { where, params };
   };
   // Facet counts run over exactly this; the page and total add the filters.
@@ -356,7 +390,7 @@ export async function getDocStream(params: {
   // `source` reads the write's attribution, which a public reader never sees
   // (no author, no client) — so, like the author facet, it runs over member
   // scopes only and is never an oracle for an agent's name.
-  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || !!f.source;
+  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || typesNot.length > 0 || !!f.source;
   const { where, params: whereParams } = visible(memberFacetFiltered ? memberScopes : scopes);
   if (f.nest?.length) {
     where.push(`v.nest_id IN (${f.nest.map(() => "?").join(",")})`);
@@ -365,6 +399,10 @@ export async function getDocStream(params: {
   if (types.length) {
     where.push(`ni.type IN (${types.map(() => "?").join(",")})`);
     whereParams.push(...types);
+  }
+  if (typesNot.length) {
+    where.push(`ni.type NOT IN (${typesNot.map(() => "?").join(",")})`);
+    whereParams.push(...typesNot);
   }
   if (authors.length) {
     // Emails are stored lowercased; LOWER() keeps a legacy mixed-case row
@@ -506,6 +544,41 @@ export async function getDocStream(params: {
       return null;
     }
   });
+  // A later version that went live with only its task fields changed is a
+  // reassignment (or a due date, a priority), not a publication (PO-1648):
+  // compare it with the version before. Only versions that carry task fields
+  // (or were a task's) cost the extra read.
+  const fieldChanges = await mapLimit(rows.map((r, idx) => ({ r, idx })), SUMMARY_CONCURRENCY, async ({ r, idx }) => {
+    const version = Number(r.version);
+    const read = versionsRead[idx];
+    if (!read || !params.readVersion || version <= 1) return null;
+    const kind = kindOf(version, r.status, approved.has(`${r.nest_id}\u0000${r.node_id}@${version}`));
+    if (kind !== "published" && kind !== "updated") return null;
+    if (r.status === "pending_review") return null;
+    const cur = taskFieldsOf((read.frontmatter ?? {}).metadata);
+    if (r.type !== "task" && !cur.assignee && !cur.due && !cur.priority && !cur.parent) return null;
+    let prev: Awaited<ReturnType<NonNullable<typeof params.readVersion>>> = null;
+    try {
+      prev = await params.readVersion(r.nest_id, r.node_id, version - 1);
+    } catch {
+      return null;
+    }
+    if (!prev) return null;
+    return taskFieldChange(prev, read);
+  });
+  const emails = new Set<string>();
+  for (const c of fieldChanges) for (const f of c ?? []) if (f.field === "assignee") for (const v of [f.from, f.to]) if (v) emails.add(v.toLowerCase());
+  const names = new Map<string, string>();
+  if (emails.size) {
+    const list = [...emails];
+    const nameRows = (await db.all(
+      `SELECT email, name FROM users WHERE LOWER(email) IN (${list.map(() => "?").join(",")})`,
+      list,
+    )) as Array<{ email: string; name: string | null }>;
+    for (const u of nameRows) if (u.name?.trim()) names.set(u.email.toLowerCase(), u.name.trim());
+  }
+  const personName = (email: string | null) => (email ? names.get(email.toLowerCase()) ?? email.split("@")[0] : null);
+
   const items: StreamItem[] = rows.map((r, idx) => {
     const version = Number(r.version);
     const k = `${r.nest_id}\u0000${r.node_id}`;
@@ -542,7 +615,15 @@ export async function getDocStream(params: {
       at: r.created_at,
       summary: summarize(read?.body ?? "", title),
       commentCount: isPublic ? null : commentMap.get(k) ?? 0,
-      kind: kindOf(version, r.status, approved.has(`${k}@${version}`)),
+      ...(() => {
+        const changes = fieldChanges[idx];
+        if (!changes) return { kind: kindOf(version, r.status, approved.has(`${k}@${version}`)), fields: null };
+        // Names, never emails; a public reader gets no assignee at all.
+        const shown: StreamFieldChange[] = changes
+          .filter((c) => !(isPublic && c.field === "assignee"))
+          .map((c) => (c.field === "assignee" ? { ...c, from: personName(c.from), to: personName(c.to) } : c));
+        return { kind: "fields" as const, fields: shown };
+      })(),
       rejection:
         isPublic || !r.rejected_by ? null : { by: r.rejected_by, note: r.rejection_note?.trim() || null },
     };
@@ -637,4 +718,39 @@ async function facetCounts(
     type: facet(typeRows),
     author: facet(authorRows),
   };
+}
+
+const SHOWN_FIELDS: StreamField[] = ["assignee", "due", "priority"];
+
+/**
+ * What a version changed in a task's fields, when that is ALL it changed:
+ * the same title and body as the version before. The list holds the
+ * assignee / due / priority changes; it is empty for a version that changed
+ * none of them (a parent, tags, a no-op save). Null for any content change
+ * (EX-5: a content edit stays a content change). Values are raw here — the
+ * assignee an email — and the caller turns them into names.
+ */
+export function taskFieldChange(
+  prev: { body: string; frontmatter?: Record<string, unknown> },
+  cur: { body: string; frontmatter?: Record<string, unknown> },
+): StreamFieldChange[] | null {
+  const pf = prev.frontmatter ?? {};
+  const cf = cur.frontmatter ?? {};
+  if ((prev.body ?? "").trim() !== (cur.body ?? "").trim()) return null;
+  if (String(pf.title ?? "") !== String(cf.title ?? "")) return null;
+  const a = taskFieldsOf(pf.metadata);
+  const b = taskFieldsOf(cf.metadata);
+  const norm = (f: "assignee" | "due" | "priority" | "parent", v: string | undefined) =>
+    v === undefined ? null : f === "assignee" ? v.toLowerCase() : v;
+  const changes: StreamFieldChange[] = [];
+  for (const f of SHOWN_FIELDS) {
+    const from = norm(f, a[f]);
+    const to = norm(f, b[f]);
+    if (from !== to) changes.push({ field: f, from, to });
+  }
+  // Same title and body with nothing listed — a new parent, tags, or a save
+  // that changed nothing — is still not a publication: it reads "updated"
+  // (an empty list). A parent is listed by no name (it is a document, and
+  // its title is the tree view's business).
+  return changes;
 }

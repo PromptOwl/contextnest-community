@@ -643,6 +643,15 @@ describe("doc stream: license gate (license module NOT mocked)", () => {
     expect(await res.json()).toEqual(feedBody);
   });
 
+  it("503s the nest's Stream (GET /nests/:id/stream) with that same body: it holds the review queue and the feed (red team 2026-12-07)", async () => {
+    const feedBody = await (await app.request("/nests/some-nest/feed")).json();
+    for (const qs of ["", "?filter=needs", "?count=1"]) {
+      const res = await app.request(`/nests/some-nest/stream${qs}`);
+      expect(res.status, qs).toBe(503);
+      expect(await res.json()).toEqual(feedBody);
+    }
+  });
+
   it("still 404s when the switch is off, licensed or not", async () => {
     delete process.env.EXPERIMENTAL_DOC_STREAM;
     const res = await app.request("/me/stream");

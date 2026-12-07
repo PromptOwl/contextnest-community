@@ -162,11 +162,12 @@ class NestsPage {
   // ── Navigation ──────────────────────────────────────────────────────────
 
   /**
-   * Navigate to the nests dashboard (authenticated root)
+   * Navigate to All nests, the nest list (PO-1628: Home at / is Chat plus a
+   * rail; the list is its own page).
    */
   async goto() {
-    logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to nests dashboard`);
-    await this.page.goto('/');
+    logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to All nests`);
+    await this.page.goto('/all-nests');
     await this.pageTitle.waitFor({ state: 'visible' });
     logger.info('Nests dashboard loaded');
   }

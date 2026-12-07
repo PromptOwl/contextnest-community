@@ -23,14 +23,16 @@ interface Props {
   value: NestViewKey | null;
   /** Chat is offered only to someone who has the nest's chat (a member, chat on). */
   chatAvailable: boolean;
+  /** Stream is not offered to a share-grant-only reader (nestStreamAllowed). */
+  streamAvailable?: boolean;
   /** Items waiting on this viewer's decision; 0 shows no badge. */
   streamCount?: number;
   onSelect: (view: NestViewKey) => void;
   className?: string;
 }
 
-export function NestViewSwitch({ value, chatAvailable, streamCount = 0, onSelect, className }: Props) {
-  const views = NEST_VIEW_KEYS.filter((v) => v !== "chat" || chatAvailable);
+export function NestViewSwitch({ value, chatAvailable, streamAvailable = true, streamCount = 0, onSelect, className }: Props) {
+  const views = NEST_VIEW_KEYS.filter((v) => (v !== "chat" || chatAvailable) && (v !== "stream" || streamAvailable));
   return (
     <div
       role="tablist"

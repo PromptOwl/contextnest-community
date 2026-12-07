@@ -23,6 +23,7 @@ import {
   canReadNode,
   canRequestDeletion,
   filterAccessible,
+  wholeNestRead,
   readableDeletionRequests,
   seesOwnDraft,
   versionHistoryScope,
@@ -165,6 +166,7 @@ import { nestChatEnabled } from "../chat/settings.js";
 import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
+import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
@@ -546,6 +548,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_review_queue",
   "context_my_drafts",
   "context_stream",
+  // The nest's Stream (PO-1629): what waits on a decision, decisions, changes.
+  "context_nest_stream",
   // My Work (PO-1180): the caller's own queue, read-only.
   "context_my_work",
   // The nest's Setup page (PO-1635): a read; gates inside (viewer refused).
@@ -3157,7 +3161,11 @@ async function runTool(
         .join("\n\n");
       // Say so when governance is hiding things, rather than quietly reporting
       // a smaller vault than the one that exists.
-      const withheld = total - visible.length;
+      // …but a DM or a private channel the caller is not in is not counted:
+      // for a member who reads every document that number would be exactly
+      // how many such chats the nest holds (PO-1636).
+      const whole = await wholeNestRead(nestId, ctx.userId, userEmail);
+      const withheld = total - visible.length - (whole?.hiddenChat.size ?? 0);
       const note = withheld > 0 ? `\n_${withheld} node(s) not visible to you._\n` : "";
       return `# Vault Overview\n**Total nodes:** ${visible.length}\n${note}\n## Types\n${fmt(types)}\n\n## Tags\n${fmt(tags)}\n\n## All Nodes\n\n${nodeList}`;
     }
@@ -5623,6 +5631,10 @@ async function runTool(
       // Where the nest opens (PO-1627): always registered (mcp/routes.ts).
       if (toolName === OPENS_ON_TOOL) {
         return runOpensOnTool(args, ctx);
+      }
+      // The nest's Stream (PO-1629): always registered (mcp/routes.ts).
+      if (isNestStreamTool(toolName)) {
+        return runNestStreamTool(toolName, args, ctx);
       }
       // The nest's Setup page, read (PO-1635): always registered.
       if (toolName === NEST_SETUP_TOOL) {
