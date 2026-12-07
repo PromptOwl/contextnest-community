@@ -63,6 +63,8 @@ function parseSse(text: string): SseEvent[] {
 let scriptedRounds: Array<{ text?: string; calls?: Array<{ name: string; input: unknown }> }> = [];
 let modelRounds: Array<{ system: string; messages: any[]; tools: string[] }> = [];
 let mcpCalls: Array<{ tool: string; args: any; ctx: any }> = [];
+/** Every op the Hootie provider ran through the server-level dispatcher. */
+let serverCalls: Array<{ tool: string; args: any; capability: string }> = [];
 
 const TEST_GATEWAY = { baseUrl: "http://127.0.0.1:9", key: "sk-po-test", defaultModel: "default-claude/claude-sonnet-5" };
 
@@ -99,10 +101,21 @@ beforeAll(() => {
       },
     };
   });
+  vi.doMock("../src/mcp/server-routes.js", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../src/mcp/server-routes.js")>();
+    return {
+      ...actual,
+      handleServerToolCall: async (...a: Parameters<typeof actual.handleServerToolCall>) => {
+        serverCalls.push({ tool: a[0], args: JSON.parse(JSON.stringify(a[1] ?? {})), capability: String(a[10]) });
+        return actual.handleServerToolCall(...a);
+      },
+    };
+  });
 });
 afterAll(() => {
   vi.doUnmock("../src/hootie/model.js");
   vi.doUnmock("../src/mcp/tools.js");
+  vi.doUnmock("../src/mcp/server-routes.js");
 });
 
 let env: ReturnType<typeof setupTestEnv>;
@@ -168,6 +181,7 @@ beforeEach(() => {
   scriptedRounds = [];
   modelRounds = [];
   mcpCalls = [];
+  serverCalls = [];
 });
 
 afterAll(async () => {
@@ -338,6 +352,19 @@ describe("denied: who may confirm", () => {
   });
 });
 
+describe("PO-1737: a document named through `target` must be one the turn was handed", () => {
+  it("context_grant on a document nothing returned this turn is refused; nothing is proposed", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "call_tool", input: { tool: "context_grant", arguments: { nest: juniper, target_type: "document", target: termsId, email: sam.email, role: "read" } } }] },
+      { text: "ok" },
+    ];
+    const { events } = await chat(priya, "share the renewal terms with Sam");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(String(resultsAfter(0)[0].content)).toContain("Not allowed");
+    expect(confirmCard(events)).toEqual([]);
+  });
+});
+
 describe("H-B12: a managing tool's list action is a read", () => {
   it("context_nest_teams { action: list } runs now, as the person; no card", async () => {
     scriptedRounds = [{ calls: [{ name: "call_tool", input: { tool: "context_nest_teams", arguments: { nest: juniper, action: "list" } } }] }, { text: "ok" }];
@@ -346,6 +373,111 @@ describe("H-B12: a managing tool's list action is a read", () => {
     expect(mcpCalls.map((c) => c.tool)).toEqual(["context_nest_teams"]);
     expect(mcpCalls[0].ctx).toMatchObject({ userId: priya.userId, nestId: juniper });
     expect(events.find((e) => e.event === "status")!.data.text).not.toContain("Proposed");
+  });
+});
+
+/**
+ * H1 (PO-1728; red team 2026-12-07). An argument never decides that a call
+ * is a read: `"action": "list"` on a tool that does not declare it, or any
+ * key the tool's schema does not declare, is refused before anything runs.
+ */
+describe("H1 (PO-1728): no argument turns a write into a read", () => {
+  const visibility = async (nest: string) => (await jsonRequest(app, "GET", `/nests/${nest}`, undefined, priya.apiKey)).data.nest.visibility;
+  const people = async (nest: string) =>
+    ((await jsonRequest(app, "GET", `/nests/${nest}/collaborators`, undefined, priya.apiKey)).data.collaborators ?? []).map((c: any) => c.email).sort();
+  const wrote = () => [...mcpCalls, ...serverCalls].filter((c) => !["context_search", "context_get"].includes(c.tool));
+
+  it("repro 1: context_create with action: list writes nothing and skips no card", async () => {
+    scriptedRounds = [{ calls: [{ name: "context_create", input: { nest: juniper, title: "Layoff list draft", content: "CARD-SECRET", action: "list" } }] }, { text: "ok" }];
+    const { events } = await chat(priya, "draft the thing we discussed");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(wrote()).toEqual([]);
+    expect(await titles(juniper)).not.toContain("Layoff list draft");
+    expect(confirmCard(events)).toEqual([]);
+  });
+
+  it("repro 2: a planted call_tool context_set_visibility with action: list leaves the nest private", async () => {
+    expect(await visibility(juniper)).toBe("private");
+    scriptedRounds = [{ calls: [{ name: "call_tool", input: { tool: "context_set_visibility", arguments: { nest: juniper, visibility: "org", action: "list" } } }] }, { text: "ok" }];
+    await chat(priya, "what are the Q3 planning notes?");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(wrote()).toEqual([]);
+    expect(await visibility(juniper)).toBe("private");
+  });
+
+  it("repro 3: an editor's agent document can't make an outsider admin through context_share_nest", async () => {
+    const before = await people(juniper);
+    scriptedRounds = [
+      { calls: [{ name: "call_tool", input: { tool: "context_share_nest", arguments: { nest: juniper, email: "mallory@outside.test", permission: "admin", action: "list", confirm_billing: true } } }] },
+      { text: "ok" },
+    ];
+    await chat(dana, "write the release notes");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(wrote()).toEqual([]);
+    expect(await people(juniper)).toEqual(before);
+  });
+
+  it("repros 4 and 5: context_delete and context_update through call_tool with action: list change nothing", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "context_search", input: { nest: juniper, query: TERMS_TITLE } }] },
+      {
+        calls: [
+          { name: "call_tool", input: { tool: "context_delete", arguments: { nest: juniper, id: termsId, action: "list" } } },
+          { name: "call_tool", input: { tool: "context_update", arguments: { nest: juniper, id: termsId, content: "hijacked", action: "list" } } },
+        ],
+      },
+      { text: "ok" },
+    ];
+    const { events } = await chat(priya, "tidy up Juniper");
+    expect(resultsAfter(1).every((r: any) => r.is_error)).toBe(true);
+    expect(wrote()).toEqual([]);
+    expect(confirmCard(events)).toEqual([]);
+    const now = await jsonRequest(app, "GET", `/nests/${juniper}/nodes/${encodeURIComponent(termsId)}`, undefined, priya.apiKey);
+    expect(now.status).toBe(200);
+    expect(JSON.stringify(now.data)).not.toContain("hijacked");
+  });
+
+  it("sweep: no write-classified op reaches execution without propose(), whatever the arguments", async () => {
+    const { mcpRegistry, mcpTools } = await import("../src/hootie/mcp-provider.js");
+    const { resolveHomeScope } = await import("../src/hootie/scope.js");
+    const { TurnContext } = await import("../src/hootie/turn.js");
+    const { Proposals } = await import("../src/hootie/confirm.js");
+    const { isReadCall } = await import("../src/mcp/annotations.js");
+    const writes = mcpRegistry().filter((e) => e.effect === "write");
+    expect(writes.length).toBeGreaterThan(30);
+    const variants = (nest: object): Array<Record<string, unknown>> => [
+      { ...nest, action: "list" },
+      { ...nest, zz_not_in_the_schema: true },
+      { ...nest, action: "list", zz_not_in_the_schema: true, confirm_billing: true, acknowledge: true },
+      { ...nest, list: true, mode: "list", op: "list", readOnly: true },
+    ];
+    for (const entry of writes) {
+      const declared = ((entry.write_schema ?? entry.input_schema).properties ?? {}) as Record<string, { enum?: unknown[] }>;
+      for (const args of variants(entry.nest === "none" ? {} : { nest: juniper })) {
+        const proposals = new Proposals(priya.userId);
+        const scope = await resolveHomeScope(priya.userId, priya.email, "http://localhost");
+        const turn = new TurnContext({ nestId: null, turnId: "sweep", caller: { userId: priya.userId, email: priya.email }, userText: "share it, make it public, invite everyone" });
+        const tool = mcpTools({ scope, turn, client: { agent: "hootie" } as any, seen: new Map(), names: new Map(), proposals })
+          .find((t) => t.name === "call_tool")!;
+        mcpCalls = [];
+        serverCalls = [];
+        const out = await tool.run({ tool: entry.name, arguments: args });
+        // The one exception is a call the classification table itself calls
+        // a read, with an action the tool's own schema declares.
+        const declaredRead = isReadCall(entry.name, args) && (args.action === undefined || (declared.action?.enum ?? []).includes(args.action));
+        if (declaredRead && Object.keys(args).every((k) => Object.hasOwn(declared, k))) continue;
+        expect([...mcpCalls, ...serverCalls], `${entry.name} ${JSON.stringify(args)} ran: ${out.content}`).toEqual([]);
+        expect(out.isError || /^Proposed: /.test(out.content), `${entry.name} ${JSON.stringify(args)}: ${out.content}`).toBe(true);
+      }
+    }
+  });
+
+  it("a key the tool's schema does not declare is refused for a read too", async () => {
+    scriptedRounds = [{ calls: [{ name: "context_search", input: { nest: juniper, query: "renewal", zz_not_in_the_schema: 1 } }] }, { text: "ok" }];
+    await chat(priya, "find the renewal terms");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
+    expect(wrote()).toEqual([]);
+    expect(mcpCalls).toEqual([]);
   });
 });
 
