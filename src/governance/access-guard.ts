@@ -296,6 +296,21 @@ export async function canRequestDeletion(params: {
   return (await resolveNodeGrant(nestId, userId, nodeId)) === "write";
 }
 
+/** The folders chat containers live in (`nodes/conversations/<uuid>`,
+ *  `nodes/channels/<name>`). */
+const CHAT_FOLDERS = ["conversations", "channels"] as const;
+
+/**
+ * True for a chat container folder or anything under it. Such a folder is
+ * named to a caller only by a chat they can read in it, never as an empty
+ * folder: an empty "conversations" folder tells a member who is in no DM that
+ * a DM exists (PO-1636, recording 04). Whole-nest folder trees (/folders,
+ * /census) drop these from the directory walk.
+ */
+export function isChatFolder(path: string): boolean {
+  return CHAT_FOLDERS.some((f) => path === f || path.startsWith(`${f}/`));
+}
+
 /** What a caller who reads every document in the nest still may not read. */
 export interface WholeNestRead {
   /** Chat containers (conversations, private channels; every channel for a
@@ -327,8 +342,8 @@ export async function wholeNestRead(
   // and nothing more in a nest that has no chat.
   const chat = (await getDb().all(
     `SELECT node_id AS id FROM node_index
-      WHERE nest_id = ? AND (node_id LIKE 'nodes/conversations/%' OR node_id LIKE 'nodes/channels/%')`,
-    [nestId],
+      WHERE nest_id = ? AND (${CHAT_FOLDERS.map(() => "node_id LIKE ?").join(" OR ")})`,
+    [nestId, ...CHAT_FOLDERS.map((f) => `nodes/${f}/%`)],
   )) as Array<{ id: string }>;
   if (chat.length === 0) return { hiddenChat: new Set() };
   const readable = new Set((await filterAccessible(nestId, userId, userEmail, chat)).map((n) => n.id));
