@@ -145,6 +145,20 @@ describe("PO-1555 review: no way into a channel's nest but the channel", () => {
     expect(JSON.stringify(list.data)).not.toMatch(/"status":"approved"/);
   });
 
+  it("R8: a channel nest's owner who becomes a viewer in the parent reads the nest but cannot write", async () => {
+    await resetAuthRateLimit();
+    const olga = await registerUser(app, "olga@fernhill.test", "Olga Owner");
+    await resetAuthRateLimit();
+    expect((await post(priya, `/nests/${fern}/collaborators`, { email: olga.email, permission: "write" })).status).toBeLessThan(300);
+    const r = await post(olga, `/nests/${fern}/channels`, { name: "olga", private: true, own_nest: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    const own = r.data.channel.nest.id as string;
+    const row = ((await get(priya, `/nests/${fern}/collaborators`)).data.collaborators as Array<{ id: string; email: string }>).find((c) => c.email === olga.email)!;
+    expect((await jsonRequest(app, "PATCH", `/nests/${fern}/collaborators/${row.id}`, { permission: "read" }, priya.apiKey)).status).toBe(200);
+    expect((await get(olga, `/nests/${own}`)).status).toBe(200);
+    expect((await post(olga, `/nests/${own}/nodes`, { title: "After Demotion", content: "x" })).status).toBe(403);
+  });
+
   it("R7: removing by a name two members share is refused; their email works", async () => {
     await resetAuthRateLimit();
     const t1 = await registerUser(app, "sam.one@fernhill.test", "Sam Twin");

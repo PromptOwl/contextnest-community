@@ -527,7 +527,8 @@ async function resolveChatNestAccess(
   if (!live?.member || !live.priv) return refuse();
 
   const tier: NestPermission = PERMISSION_LEVELS[parent.rawPermission] >= PERMISSION_LEVELS.write ? "write" : "read";
-  const permission: NestPermission = stored === "owner" ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
+  // The owner too is capped at the parent tier: a viewer there only reads here.
+  const permission: NestPermission = stored === "owner" && tier === "write" ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
   return {
     ...closed,
     permission,

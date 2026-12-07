@@ -1133,7 +1133,7 @@ The whole nest's sharing roster, annotated with the grantee's email.
 
 Moving a document carries its **document** grants to the new id; deleting it drops them. **Folder** grants pin to a path, so a moved document leaves one share and joins another. Grants do not travel in a nest export bundle.
 
-Agent equivalent: the `context_grant` MCP tool takes the same four fields in one call (see §MCP and `/llms.txt`). In the UI: **Share this document** on a document's ⋯ menu, and the share icon on a folder row in the nest view.
+Agent equivalent: the `context_grant` MCP tool takes the same four fields in one call (see §MCP and `/llms.txt`). A document grant on a conversation or a private channel is refused (`409`) on every path, approved access requests included: chat membership changes only through the chat routes (PO-1555). In the UI: **Share this document** on a document's ⋯ menu, and the share icon on a folder row in the nest view.
 
 ### Access requests (when a write is refused)
 

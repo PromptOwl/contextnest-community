@@ -98,7 +98,8 @@ export function containerLabel(link: Pick<ChatNestLink, "container_id" | "kind">
  * steward, visibility, headless keys, a public page (a team share is refused as for any private nest). One line says why.
  */
 export async function assertMembershipFollowsChannel(nestId: string): Promise<void> {
-  const link = await chatNestOf(nestId).catch(() => null);
+  // No catch: a failed lookup must refuse, not let the add through.
+  const link = await chatNestOf(nestId);
   if (!link) return;
   const where = containerLabel(link);
   throw new ForbiddenError(
@@ -180,8 +181,10 @@ export async function syncChatNest(link: ChatNestLink): Promise<boolean> {
     if (next) {
       const taken = await db.get("SELECT 1 AS x FROM nests WHERE user_id = ? AND slug = ? AND id <> ?", [next, nest.slug, link.nest_id]);
       const slug = taken ? `${nest.slug}-${link.nest_id.slice(0, 8)}` : nest.slug;
-      await db.run("UPDATE nests SET user_id = ?, slug = ? WHERE id = ?", [next, slug, link.nest_id]);
-      await db.run("DELETE FROM nest_collaborators WHERE nest_id = ? AND user_id = ?", [link.nest_id, next]);
+      await db.transaction(async (tx) => {
+        await tx.run("UPDATE nests SET user_id = ?, slug = ? WHERE id = ?", [next, slug, link.nest_id]);
+        await tx.run("DELETE FROM nest_collaborators WHERE nest_id = ? AND user_id = ?", [link.nest_id, next]);
+      });
       owner = next;
     }
 
