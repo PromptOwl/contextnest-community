@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { DatabaseAdapter } from "./adapter.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl.js";
@@ -135,12 +136,118 @@ export const HISTORICAL_MIGRATIONS = [
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
   "107_container_nests",
+  "113_review_path_indexes",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
 const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id"];
 
+/**
+ * Indexes added to a table that can already hold millions of rows.
+ *
+ * A plain CREATE INDEX blocks every write to its table for the whole build,
+ * and inside a multi-statement `db.exec` (one implicit transaction) the lock
+ * is held until the last statement of that block. So an index for a table that
+ * is already populated in the field goes here, not in the DDL blocks: it is
+ * built with CREATE INDEX CONCURRENTLY, one statement per round trip, outside
+ * any transaction, and writes carry on during the build.
+ *
+ * `replaces` names an older index the new one supersedes. It is dropped only
+ * once the new one is valid, so a query always has one of the two.
+ */
+interface OnlineIndex {
+  name: string;
+  /** `table(columns)`, as it follows ON in CREATE INDEX. */
+  on: string;
+  replaces?: string;
+}
+
+const ONLINE_INDEXES: OnlineIndex[] = [
+  // Migration 113 parity (PO-1685): the document stream pages newest-first;
+  // every notifications query matches LOWER(user_email); approve clears a
+  // review's rows by subject_id.
+  { name: "idx_versions_created", on: "node_versions(created_at, id)" },
+  {
+    name: "idx_notifications_user_lower",
+    on: "notifications(LOWER(user_email), read_at, created_at)",
+    replaces: "idx_notifications_user",
+  },
+  { name: "idx_notifications_subject", on: "notifications(subject_id)" },
+];
+
+type IndexState = "absent" | "invalid" | "valid";
+
+/** Resolved through the search_path, like the unqualified DDL in this file. */
+async function indexState(db: DatabaseAdapter, name: string): Promise<IndexState> {
+  const row = (await db.get(
+    "SELECT indisvalid AS valid FROM pg_index WHERE indexrelid = to_regclass(?::text)",
+    [name],
+  )) as { valid?: boolean } | undefined;
+  if (!row) return "absent";
+  return row.valid ? "valid" : "invalid";
+}
+
+/**
+ * Bring every online index to "valid", driven by the catalogue rather than a
+ * migration id: the id is seeded before the build, and a build can be cut
+ * short. An interrupted concurrent build leaves an INVALID index under the
+ * same name, which IF NOT EXISTS would accept as done, so that is dropped and
+ * built again. On an up-to-date database this is catalogue reads only.
+ *
+ * Must be called with `db` itself, never a transaction's querier.
+ */
+async function buildOnlineIndexes(db: DatabaseAdapter): Promise<void> {
+  for (const index of ONLINE_INDEXES) {
+    let state = await indexState(db, index.name);
+    if (state === "invalid") {
+      await db.exec(`DROP INDEX CONCURRENTLY IF EXISTS ${index.name}`);
+      state = "absent";
+    }
+    if (state === "absent") {
+      await db.exec(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${index.name} ON ${index.on}`);
+    }
+    if (
+      index.replaces &&
+      (await indexState(db, index.name)) === "valid" &&
+      (await indexState(db, index.replaces)) !== "absent"
+    ) {
+      await db.exec(`DROP INDEX CONCURRENTLY IF EXISTS ${index.replaces}`);
+    }
+  }
+}
+
+/** Any constant will do; it only has to be the same on every instance. */
+const MIGRATION_LOCK_KEY = 1130_1685;
+const MIGRATION_LOCK_POLL_MS = 250;
+
+/**
+ * One instance migrates at a time. Instances that boot together (a rolling
+ * deploy, replicaCount > 1) queue on a Postgres advisory lock; the ones that
+ * waited then find the schema current and change nothing. Without it a second
+ * instance would see the first one's half-built online index as an INVALID
+ * leftover and drop it.
+ *
+ * The lock lives on one connection held open for the run; the migration's own
+ * statements go through the pool, so DB_POOL_MAX must be at least 2.
+ *
+ * It is polled, not waited on. A session blocked inside pg_advisory_xact_lock
+ * holds a snapshot while it waits, and a concurrent index build waits for
+ * every older snapshot to go away: the builder and the waiter would then wait
+ * on each other for ever. Between polls, and while it holds the lock, the
+ * connection holds no snapshot.
+ */
 export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> {
+  await db.transaction(async (lock) => {
+    // No bound parameter: a parameterised query leaves its portal, and with it
+    // a snapshot, open on this connection until the transaction ends.
+    const tryLock = () =>
+      lock.get<{ locked: boolean }>(`SELECT pg_try_advisory_xact_lock(${MIGRATION_LOCK_KEY}) AS locked`);
+    while (!(await tryLock())?.locked) await sleep(MIGRATION_LOCK_POLL_MS);
+    await migrate(db);
+  });
+}
+
+async function migrate(db: DatabaseAdapter): Promise<void> {
   await db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -607,8 +714,7 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
       created_at TEXT NOT NULL,
       read_at TEXT
     );
-    CREATE INDEX IF NOT EXISTS idx_notifications_user
-      ON notifications(user_email, read_at, created_at);
+    -- The notifications indexes are in ONLINE_INDEXES (migration 113).
 
     CREATE TABLE IF NOT EXISTS connectors (
       id TEXT PRIMARY KEY,
@@ -1641,4 +1747,7 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     "UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'",
     [ANON_USER_ID],
   );
+
+  // Last: every table exists by now, and nothing above waits on these.
+  await buildOnlineIndexes(db);
 }
