@@ -13,9 +13,9 @@
  *                     the same admission and confirm path as every MCP call
  *   primitive:<name>  an executor a provider exports (the app file ops)
  * `writes: true` sends it through the confirm card. A document can never
- * widen anything: permission is the person's on the bound op, an op the
- * server's annotations call a write stays a write whatever the document
- * says, and an op the server doesn't offer (a feature switched off) makes
+ * widen anything (bindDoc): permission is the person's on the bound op, an
+ * op the server's annotations call a write stays a write whatever the
+ * document says, and an op the server doesn't offer (a feature switched off) makes
  * no tool.
  */
 import { readdirSync, readFileSync } from "fs";
@@ -116,6 +116,20 @@ export function resetSystemDocsForTests(): void {
 }
 
 /**
+ * A document's op, never wider than the server says. A document can make a
+ * read propose. A read-only document on a write-scoped op runs it now only
+ * when the server's own table (TOOL_CLASSIFICATION) calls the op a read
+ * that stays inside the nest (an owner-only list; the op still checks owner
+ * or admin). Anything else proposes: a write whatever the document says,
+ * and a read that reaches outside the nest.
+ */
+export function bindDoc(d: Pick<ToolDoc, "writes">, entry: RegistryEntry): RegistryEntry {
+  if (entry.effect === "read") return d.writes ? { ...entry, effect: "write" } : entry;
+  const cls = TOOL_CLASSIFICATION[entry.name];
+  return !d.writes && cls?.readOnlyHint === true && cls.openWorldHint === false ? { ...entry, lists: true } : entry;
+}
+
+/**
  * The tools the documents define, for one turn: each bound to its MCP op or
  * primitive. A document whose binding is missing makes no tool.
  */
@@ -127,14 +141,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
     if (kind === "mcp") {
       const entry = byOp.get(target);
       if (!entry) continue;
-      // Never wider than the server says: a document can make a read
-      // propose; a read-only document on a write-scoped op runs it now only
-      // when the server's own annotations call it a read (an owner-only
-      // list; the op still checks owner or admin). Anything else proposes.
-      const bound: RegistryEntry =
-        d.writes && entry.effect === "read" ? { ...entry, effect: "write" }
-        : !d.writes && entry.effect === "write" && TOOL_CLASSIFICATION[target]?.readOnlyHint ? { ...entry, lists: true }
-        : entry;
+      const bound = bindDoc(d, entry);
       if (bound.effect === "write" && !bound.lists && !ctx.proposals) continue;
       out.push({ ...mcpEntryTool(bound, ctx), name: d.name === target ? target : d.name, description: d.description, ...(d.input_schema ? { input_schema: d.input_schema } : {}) });
     } else if (kind === "primitive") {
