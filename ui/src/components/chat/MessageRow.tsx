@@ -18,6 +18,7 @@ import { threadSummary, timeLabel } from "../../lib/chat-grouping";
 import { tombstoneLine } from "../../lib/chat-messages";
 import { formatServerDate, relTime } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
+import { HootieCard } from "../HootieCard";
 import { Avatar, MessageBody } from "./MessageBody";
 import { ChannelConfirm } from "./ChannelConfirm";
 
@@ -134,6 +135,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
         )}
         {!deleted && <ArtifactCards cards={message.cards} />}
         {!deleted && message.confirm && <ChannelConfirm confirm={message.confirm} askedBy={who.onBehalfOf} />}
+        {!deleted && message.shaped?.kind === "shaped" && <HootieCard card={message.shaped} />}
         {!deleted && children}
         {post && (resolved || (post.promoted?.length ?? 0) > 0) && (
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">

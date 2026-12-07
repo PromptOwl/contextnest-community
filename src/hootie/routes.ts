@@ -49,6 +49,7 @@ import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
 import { registerExecutor } from "./confirm.js";
 import { previewFrom } from "./instructions.js";
+import { shapedCard } from "./shaped.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import type { RegistryContext } from "./mcp-provider.js";
 
@@ -211,6 +212,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     for (const n of gathered.nodes) turn.allowInNest(n.nest_id ?? nestId!, n.id, n.title);
   };
   allowGathered();
+  // The turn record "What shaped this answer" is built from (PO-1657).
+  turn.layers = instructions.layers;
 
   // Tool results are fenced under a tag no document can know (security r1 F6).
   const fenceTag = dataFenceTag();
@@ -426,6 +429,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // person still has the session that asked.
     const confirmCard = card && (await stillAllowed()) ? await card.commit() : null;
     if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
+    // What shaped the answer (PO-1657): built from the turn record, sent
+    // with `done`; the panel draws it with the card renderer, closed.
+    const nestName = nestId ? (principal.nests.get(nestId)?.name ?? null) : null;
+    const shaped = await shapedCard({ turn, cited, nestId, nestName, anchorId: anchor?.id ?? null, nestNameOf: (id) => home?.ranked().find((n) => n.id === id)?.name ?? null });
 
     await stream.writeSSE({
       event: "done",
@@ -440,6 +447,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         // po-1419: answered on PromptOwl's gateway because the own key
         // failed. A quiet note in the answer's meta, not an error.
         model_fallback: route.fallback ? fallbackMeta(route.fallback) : null,
+        shaped,
       }),
     });
     } finally {
