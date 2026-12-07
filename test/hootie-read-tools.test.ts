@@ -407,6 +407,44 @@ describe("H1 allowlist (AC-H1-02, MN4-a)", () => {
     expectNoHiddenTrace(text);
   });
 
+  it("T-1 (PO-1674): a title not handed yet is not read, and the turn keeps its tools so the model can search for it", async () => {
+    const { SEARCH_FIRST } = await import("../src/hootie/mcp-provider.js");
+    scriptedRounds = [
+      { calls: [{ name: "context_get", input: { nest: "Project November", title: "Pilot Plan" } }] },
+      { calls: [{ name: "context_search", input: { nest: "Project November", query: "Pilot Plan" } }] },
+      { text: "Found it." },
+    ];
+    // Ed, a public reader like Priya (her own chats are budgeted for the suites below).
+    const { events } = await chat(ed, "look it up");
+    const [refused] = resultsAfter(0);
+    expect(refused.is_error).toBe(true);
+    expect(refused.content).toBe(SEARCH_FIRST);
+    // Not read, and the search after it runs.
+    expect(mcpCalls.filter((c) => c.tool === "context_get")).toEqual([]);
+    expect(mcpCalls.some((c) => c.tool === "context_search")).toBe(true);
+    expect(modelRounds[1].toolChoice).toBe("auto");
+    expect(done(events).answer_only).not.toBe("rejected_call");
+    expect(done(events).answer).toContain("Found it.");
+  });
+
+  it("T-2 (PO-1674): a hidden draft's title and a title that doesn't exist get the same words, and nothing of the draft", async () => {
+    scriptedRounds = [
+      { calls: [
+        { name: "context_get", input: { nest: "Project November", title: HIDDEN_TITLE } },
+        { name: "context_get", input: { nest: "Project November", title: "No Such Document Anywhere" } },
+      ] },
+      { text: "ok" },
+    ];
+    const { text } = await chat(ed, "look it up");
+    const [hidden, missing] = resultsAfter(0);
+    expect(mcpCalls.filter((c) => c.tool === "context_get")).toEqual([]);
+    expect(hidden.is_error && missing.is_error).toBe(true);
+    expect(hidden.content).toBe(missing.content);
+    expect(hidden.content).not.toContain(HIDDEN_TITLE);
+    // The stream carries nothing of the draft beyond the model's own call.
+    expectNoHiddenTrace(text.replaceAll(HIDDEN_TITLE, ""));
+  });
+
   it("a board named without listing runs the op as the person: board ids are not node ids, and the op shows only her rows", async () => {
     scriptedRounds = [{ calls: [{ name: "context_board_items", input: { board: boardId } }] }, { text: "ok" }];
     const { text } = await chat(priya, "what's on the board?");
