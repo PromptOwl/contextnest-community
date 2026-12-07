@@ -115,6 +115,24 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
   return out;
 }
 
+/**
+ * The document tools a turn keeps: one per name, and never a name a tool
+ * the code provides already has (`taken`). A document that reuses a name is
+ * dropped and logged, so it can neither shadow a built-in tool nor hand the
+ * model two tools with one name.
+ */
+export function admitDocTools<T extends { name: string }>(tools: T[], taken: ReadonlySet<string>): T[] {
+  const seen = new Set(taken);
+  return tools.filter((t) => {
+    if (seen.has(t.name)) {
+      console.error(`[hootie] tool ${t.name} (document) dropped: the name is taken`);
+      return false;
+    }
+    seen.add(t.name);
+    return true;
+  });
+}
+
 /** The prompt lines whose tools this turn has, `{placeholders}` filled. */
 export function docPromptLines(prompts: PromptDoc[], tools: HootieTool[], vars: Record<string, string | number> = {}): string[] {
   const have = new Set(tools.map((t) => t.name));
