@@ -104,15 +104,19 @@ describe("PO-1636 denied: GET /export?format=bundle to the same member", () => {
     const dmSlug = dmId.split("/").pop()!;
     expect(names.filter((n) => n.includes(dmSlug))).toEqual([]);
     expect(names.filter((n) => n.includes("channels/secret"))).toEqual([]);
-    const all = Object.values(files).join("\n");
-    expect(all).not.toContain(dmId);
-    expect(all).not.toContain("Olivia Owner, Alice Example");
-    expect(all).not.toContain("Need to know");
+    for (const leak of [dmId, dmSlug, "Olivia Owner, Alice Example", "Need to know", "channels/secret"]) {
+      expect(names.filter((n) => files[n].includes(leak)), leak).toEqual([]);
+    }
     // What she may read still travels, with its history.
     expect(names).toContain(`${PLAN}.md`);
     expect(names).toContain(`${GENERAL}.md`);
     expect(names.some((n) => n.includes(".versions") && n.includes("launch-plan"))).toBe(true);
-  });
+    // And it still imports.
+    const imp = await jsonRequest(app, "POST", "/nests/import", { name: "Copy", files: names.map((path) => ({ path, content: files[path] })) }, wendy.apiKey);
+    expect(imp.status, JSON.stringify(imp.data)).toBe(201);
+    const list = await jsonRequest(app, "GET", `/nests/${imp.data.nest.id}/nodes`, undefined, wendy.apiKey);
+    expect(list.data.nodes.map((n: { id: string }) => n.id)).toContain(PLAN);
+  }, 60_000);
 
   it("their own member still exports both", async () => {
     const names = Object.keys(await bundle(alice, "&includeDrafts=1"));
@@ -133,5 +137,43 @@ describe("PO-1636 denied: GET /folders counts to the same member", () => {
     const r = await get(alice, "/folders");
     expect(folderCount(r.data.folders, "conversations")).toBe(1);
     expect(folderCount(r.data.folders, "channels")).toBe(2);
+  });
+});
+
+describe("PO-1636 denied: the structure compliance report to the same member", () => {
+  // Rules a DM (a uuid file) and a channel (a plain name) both break.
+  const RULES = {
+    structure: { enforce: false, closed: false },
+    folders: { conversations: { file_name: "{date}-{slug}" }, channels: { file_name: "{date}-{slug}" } },
+  };
+  const reports = async (u: User): Promise<string[][]> => {
+    const read = await get(u, "/structure?report=1");
+    expect(read.status, JSON.stringify(read.data)).toBe(200);
+    const check = await jsonRequest(app, "POST", `/nests/${nestId}/structure/check`, { report: true }, u.apiKey);
+    expect(check.status, JSON.stringify(check.data)).toBe(200);
+    return [read.data.violations, check.data.report.violations].map((vs) => vs.map((v: { path: string }) => v.path));
+  };
+
+  it("names neither the DM nor the private channel, in the report or in the count a save returns", async () => {
+    const put = await jsonRequest(app, "PUT", `/nests/${nestId}/structure`, RULES, owner.apiKey);
+    expect(put.status, JSON.stringify(put.data)).toBe(200);
+    const dmPath = dmId.replace(/^nodes\//, "");
+    for (const paths of await reports(wendy)) {
+      expect(paths).toContain("channels/general");
+      expect(paths).not.toContain(dmPath);
+      expect(paths).not.toContain("channels/secret");
+    }
+    // Olivia is in the DM, not in #secret: her count is her report's.
+    const [mine] = await reports(owner);
+    expect(mine).toContain(dmPath);
+    expect(mine).not.toContain("channels/secret");
+    const again = await jsonRequest(app, "PUT", `/nests/${nestId}/structure`, RULES, owner.apiKey);
+    expect(again.data.violations).toBe(mine.length);
+  });
+
+  it("their own member still sees both", async () => {
+    for (const paths of await reports(alice)) {
+      expect(paths).toEqual(expect.arrayContaining([dmId.replace(/^nodes\//, ""), "channels/secret", "channels/general"]));
+    }
   });
 });
