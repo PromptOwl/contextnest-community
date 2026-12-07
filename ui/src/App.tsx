@@ -2414,6 +2414,11 @@ export default function App() {
       )}
 
       </div>
+      {/* Hootie and the chat launcher sit outside every page, so they get the
+          app's navigation here: a card in an answer or a channel message (What
+          shaped this answer, a view) opens its document through it. Without
+          it, an answer in a nest's panel threw (no AppNavProvider). */}
+      <AppNavProvider value={appNav}>
       {/* Hootie: always mounted below the shell so the conversation outlives
           the page it started on. Hidden by the server flag inside. */}
       {(authenticated || authMode === "open") && (
@@ -2450,6 +2455,7 @@ export default function App() {
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
         />
       )}
+      </AppNavProvider>
       {showConnect && "nestId" in view && (
         <ConnectModal
           isOpen
