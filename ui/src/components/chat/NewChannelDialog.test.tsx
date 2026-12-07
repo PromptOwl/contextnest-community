@@ -12,9 +12,9 @@ const people: MentionMember[] = [
 ];
 const agents: AgentHandle[] = [{ handle: "scribe", wakeable: false }];
 
-const html = (isPrivate: boolean, picked: Candidate[] = []) =>
+const html = (isPrivate: boolean, picked: Candidate[] = [], access: "nest" | "private" | "own_nest" = isPrivate ? "private" : "nest") =>
   renderToStaticMarkup(
-    <ChannelAudienceFields access={isPrivate ? "private" : "nest"} onAccessChange={() => {}} picked={picked} onToggle={() => {}} people={people} agents={agents} me="priya@fernhill.test" />,
+    <ChannelAudienceFields access={access} onAccessChange={() => {}} picked={picked} onToggle={() => {}} people={people} agents={agents} me="priya@fernhill.test" />,
   );
 
 /** The radio input for one card, as rendered. */
@@ -44,5 +44,13 @@ describe("po-1612 ChannelAudienceFields", () => {
   it("EX-3: a picked person shows as a chip that can be removed", () => {
     const h = html(true, [{ kind: "person", email: "alex@fernhill.test", name: "Alex" }]);
     expect(h).toContain('aria-label="Remove Alex"');
+  });
+
+  it("PO-1555: Private, with its own nest shows the picker without agents, which do not join that nest", () => {
+    const h = html(true, [], "own_nest");
+    expect(radio(h, "new-channel-own-nest")).toContain("checked");
+    expect(h).toContain('data-testid="new-channel-members"');
+    expect(h).toContain("Alex");
+    expect(h).not.toContain("scribe");
   });
 });

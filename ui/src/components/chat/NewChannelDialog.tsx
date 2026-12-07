@@ -26,7 +26,7 @@ const asChannelName = (typed: string) =>
 const AUDIENCES: ReadonlyArray<{ value: ChannelAccess; label: string; detail: string; icon: typeof Globe; testId: string }> = [
   {
     value: "nest",
-    label: "Everyone in this nest",
+    label: "Everyone in the nest",
     detail: "Everyone added to this nest can read and post. What you save goes into this nest.",
     icon: Globe,
     testId: "new-channel-public",
@@ -34,7 +34,7 @@ const AUDIENCES: ReadonlyArray<{ value: ChannelAccess; label: string; detail: st
   {
     value: "private",
     label: "Private",
-    detail: "Only the people you add can read the channel. What you save goes into this nest, where everyone in it can read it.",
+    detail: "Only you and the people you add can find or read it. What you save goes into this nest, where everyone in it can read it.",
     icon: Lock,
     testId: "new-channel-private",
   },
@@ -105,7 +105,7 @@ export function ChannelAudienceFields({
         <div className="space-y-1.5" data-testid="new-channel-members">
           <Label>Add people (optional)</Label>
           <PickedChips picked={picked} onToggle={onToggle} label="Members" />
-          <PeoplePicker people={people} agents={agents} me={me} picked={picked} onToggle={onToggle} testId="new-channel-picker" />
+          <PeoplePicker people={people} agents={access === "own_nest" ? [] : agents} me={me} picked={picked} onToggle={onToggle} testId="new-channel-picker" />
         </div>
       )}
     </div>

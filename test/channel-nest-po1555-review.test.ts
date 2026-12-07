@@ -123,4 +123,41 @@ describe("PO-1555 review: no way into a channel's nest but the channel", () => {
     expect(m.text).not.toMatch(/^Assigned/);
     expect((await get(sal, `/nests/${stew}`)).status).toBe(404);
   });
+
+  it("R5: a team cannot be shared with a channel's own nest", async () => {
+    const r = await post(alex, `/nests/${fern}/channels`, { name: "teamless", private: true, own_nest: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    const team = await post(alex, "/teams", { name: "Leads Team" });
+    expect(team.status, JSON.stringify(team.data)).toBeLessThan(300);
+    const share = await post(alex, `/nests/${r.data.channel.nest.id}/teams`, { team_id: team.data.team.id });
+    expect(share.status, JSON.stringify(share.data)).toBe(403);
+  });
+
+  it("R6: approving an access request on a private channel is refused and the request stays pending", async () => {
+    expect((await post(alex, `/nests/${fern}/channels`, { name: "ask", private: true })).status).toBe(201);
+    expect((await post(alex, `/nests/${fern}/channels/ask/members`, { member: sal.email })).status).toBeLessThan(300);
+    const ask = await post(sal, `/nests/${fern}/access-requests`, { target_type: "node", target_id: "nodes/channels/ask", level: "write" });
+    expect(ask.status, JSON.stringify(ask.data)).toBe(201);
+    const ok = await post(priya, `/nests/${fern}/access-requests/${ask.data.request.id}/approve`);
+    expect(ok.status, JSON.stringify(ok.data)).toBe(409);
+    const list = await get(priya, `/nests/${fern}/access-requests`);
+    expect(JSON.stringify(list.data)).toContain(ask.data.request.id);
+    expect(JSON.stringify(list.data)).not.toMatch(/"status":"approved"/);
+  });
+
+  it("R7: removing by a name two members share is refused; their email works", async () => {
+    await resetAuthRateLimit();
+    const t1 = await registerUser(app, "sam.one@fernhill.test", "Sam Twin");
+    await resetAuthRateLimit();
+    const t2 = await registerUser(app, "sam.two@fernhill.test", "Sam Twin");
+    await resetAuthRateLimit();
+    for (const t of [t1, t2]) expect((await post(priya, `/nests/${fern}/collaborators`, { email: t.email, permission: "read" })).status).toBeLessThan(300);
+    expect((await post(priya, `/nests/${fern}/channels`, { name: "twins", private: true })).status).toBe(201);
+    for (const t of [t1, t2]) expect((await post(priya, `/nests/${fern}/channels/twins/members`, { member: t.email })).status).toBeLessThan(300);
+    expect((await post(priya, `/nests/${fern}/channels/twins/remove`, { member: "Sam Twin" })).status).toBe(400);
+    expect((await post(priya, `/nests/${fern}/channels/twins/remove`, { member: t2.email })).status).toBeLessThan(300);
+    const left = JSON.stringify((await get(priya, `/nests/${fern}/channels/twins/members`)).data);
+    expect(left).toContain(t1.email);
+    expect(left).not.toContain(t2.email);
+  });
 });

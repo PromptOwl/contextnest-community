@@ -42,7 +42,7 @@ import type { ContextNode } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
 import { engineCache } from "../nodes/engine.js";
-import { createNode, updateNode } from "../nodes/service.js";
+import { createNode, deleteNode, updateNode } from "../nodes/service.js";
 import { filterAccessible } from "../governance/access-guard.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { canCreateInNest, canUserEdit } from "../governance/stewardship-service.js";
@@ -511,14 +511,19 @@ export async function createChannel(
     },
     caller.userEmail,
   );
+  // A nest that fails late (a limit race, a DB error) takes the channel with it (EX-11).
+  if (ownNest) {
+    try {
+      await createChannelNest(caller.nestId, id, name, caller);
+    } catch (err) {
+      await deleteNode(caller.nestId, id, caller.userEmail).catch(() => {});
+      throw err;
+    }
+  }
   // The creator joins their channel (C2): a read share on the node. A private
   // one is theirs alone until they invite someone.
   await recordChannelCreator(caller.nestId, id, caller);
-  if (ownNest) {
-    const link = await createChannelNest(caller.nestId, id, name, caller);
-    await syncContainerNest(caller.nestId, id);
-    void link;
-  }
+  if (ownNest) await syncContainerNest(caller.nestId, id);
   emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: isPrivate });
   return { channel: (await getReadableChannel(caller, name)).view };
 }

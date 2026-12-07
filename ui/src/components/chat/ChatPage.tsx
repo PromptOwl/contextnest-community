@@ -533,6 +533,14 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
             await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });
           }}
+          onRemove={
+            nestAdmin && !channel.conversation
+              ? async (email) => {
+                  await api.removeChannelMember(nestId, channel.name, email);
+                  await qc.invalidateQueries({ queryKey: keys.channelList(nestId) });
+                }
+              : undefined
+          }
         />
       )}
       <ReasonDialog

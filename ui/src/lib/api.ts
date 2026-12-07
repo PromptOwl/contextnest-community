@@ -3689,6 +3689,11 @@ export async function leaveChannel(nestId: string, name: string) {
   return request<{ left: true; channel: ChannelSummary }>(`${channelPath(nestId, name)}/leave`, { method: "POST", body: "{}" });
 }
 
+/** Remove a person from a channel (PO-1555 EX-2). Nest owner or admin. */
+export async function removeChannelMember(nestId: string, name: string, member: string) {
+  return request<unknown>(`${channelPath(nestId, name)}/remove`, { method: "POST", body: JSON.stringify({ member }) });
+}
+
 export async function setChannelPrivate(nestId: string, name: string, isPrivate: boolean) {
   return request<{ channel: ChannelSummary }>(`${channelPath(nestId, name)}/private`, { method: "POST", body: JSON.stringify({ private: isPrivate }) });
 }
