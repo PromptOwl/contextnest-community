@@ -6,7 +6,7 @@
  *
  *   context_conversations      list (default) | create | find | leave | add
  *   context_conversation_read  a conversation's timeline, one thread, or what is new since
- *   context_channel_members    list (default) | invite | join | leave | set_private
+ *   context_channel_members    list (default) | invite | remove | join | leave | set_private
  *   context_chat_preferences   get (default) | set
  *   context_presence           list (default) | set
  *
@@ -37,7 +37,7 @@ import {
   readConversation,
   type ConversationView,
 } from "../chat/conversations.js";
-import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, setChannelPrivate } from "../chat/members.js";
+import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "../chat/members.js";
 import { getPreferences, setPreference } from "../chat/preferences.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS } from "../chat/presence.js";
 import { nestChatEnabled } from "../chat/settings.js";
@@ -89,15 +89,22 @@ export const CHAT_TOOL_DEFINITIONS = [
       'action "list" (default) returns the members and whether the channel is private; ' +
       '"invite" adds a `member` (a person added to the nest, or an agent @handle) — for the nest\'s writers and the channel\'s members; ' +
       '"join" joins a public channel; "leave" leaves one; ' +
-      '"set_private" with `private: true|false` makes it members-only or public again (nest owner/admin). ' +
+      '"set_private" with `private: true|false` makes it members-only or public again (nest owner/admin); ' +
+      '"remove" takes a `member` out (nest owner/admin). A channel that keeps its own nest (PO-1555): its nest\'s readers are its members, ' +
+      "so invite needs `confirm_nest: true` after the person is told, and remove takes them out of the nest at once. " +
       "A private channel does not exist for non-members. Create one with context_channels { action: \"create\", name, private: true }.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        action: { type: "string", description: 'One of "list" (default), "invite", "join", "leave", "set_private".' },
+        action: { type: "string", description: 'One of "list" (default), "invite", "remove", "join", "leave", "set_private".' },
         channel: { type: "string", description: 'The channel: its name ("ops"), "#ops" or its node id.' },
         member: { type: "string", description: "invite: who — a name, an email or an @handle." },
         private: { type: "boolean", description: "set_private: true for members-only, false for public." },
+        confirm_nest: {
+          type: "boolean",
+          description:
+            "invite: true once the person has been told the channel keeps its own nest and that its past is visible to them. Without it, inviting to such a channel answers the notice (code nest_notice) and adds nobody.",
+        },
       },
       required: ["channel"],
     },
@@ -252,7 +259,11 @@ export async function runChatTool(toolName: string, args: Record<string, any>, c
       }
       if (readOnly) return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
       if (action === "invite") {
-        const data = await inviteChannelMember(caller, args.channel, args.member);
+        const data = await inviteChannelMember(caller, args.channel, args.member, { confirmNest: args.confirm_nest });
+        return { text: `${data.channel} now has ${data.members.length} member${data.members.length === 1 ? "" : "s"}.`, data };
+      }
+      if (action === "remove") {
+        const data = await removeChannelMember(caller, args.channel, args.member);
         return { text: `${data.channel} now has ${data.members.length} member${data.members.length === 1 ? "" : "s"}.`, data };
       }
       if (action === "join") {
@@ -267,7 +278,7 @@ export async function runChatTool(toolName: string, args: Record<string, any>, c
         const data = await setChannelPrivate(caller, args.channel, args.private);
         return { text: `${data.channel.title} is now ${data.channel.private ? "private (members only)" : "public"}.`, data };
       }
-      return toolError(`Unknown action "${action}" — use list, invite, join, leave or set_private.`, "VALIDATION_FAILED");
+      return toolError(`Unknown action "${action}" — use list, invite, remove, join, leave or set_private.`, "VALIDATION_FAILED");
     }
 
     if (toolName === "context_chat_preferences") {

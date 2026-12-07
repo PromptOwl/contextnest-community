@@ -2162,6 +2162,13 @@ export async function createNode(
   userEmail: string,
   opts: WriteOptions = {},
 ): Promise<NodeMutationResult> {
+  // A node saved from a thread of a private channel that keeps its own nest
+  // goes into that nest only (PO-1555 EX-12): remember, an agent's proposal,
+  // anything that names the thread as its source.
+  if (input.sourceThread) {
+    const { assertNotSavedOutsideChannelNest } = await import("../chat/chat-nests.js");
+    await assertNotSavedOutsideChannelNest(nestId, input.sourceThread.node_id);
+  }
   const generatedId = !input.id && !slugify(input.title);
   for (let attempt = 0; ; attempt++) {
     try {
