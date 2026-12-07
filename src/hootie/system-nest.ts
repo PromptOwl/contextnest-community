@@ -231,14 +231,20 @@ export function systemDocNow(rel: string): SystemDoc {
   return docs.get(id) ?? parseDoc(SEEDS[id]?.content ?? "");
 }
 
-/** Read every Hootie document: one query for the approved versions, and a
- *  rebuild only for a version not read before. */
+/**
+ * Read every Hootie document: one query for the approved versions, and a
+ * rebuild only for a version not read before. What is served afterwards is
+ * exactly the approved documents plus the seeds: a document deleted from the
+ * nest is gone from the next turn (its seed, if it had one, is back).
+ */
 export async function refreshSystemDocs(): Promise<void> {
   const nestId = await systemNestId().catch(() => null);
   const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
   const live = new Map(approved.map((r) => [r.node_id, r.approved_version]));
+  const ids = new Set([...Object.keys(SEEDS), ...live.keys()]);
+  for (const id of [...docs.keys()]) if (!ids.has(id)) docs.delete(id);
   await Promise.all(
-    [...new Set([...Object.keys(SEEDS), ...live.keys()])].map(async (id) => {
+    [...ids].map(async (id) => {
       const v = live.get(id);
       const hit = nestId ? prompts.get(`${nestId}:${id}`) : undefined;
       if (v == null) docs.set(id, parseDoc(SEEDS[id]?.content ?? ""));
@@ -266,13 +272,15 @@ async function rawDoc(nodeId: string): Promise<{ text: string; version: number |
 /**
  * Every live document in one folder of the system nest — the seed's, and any
  * an admin added and got approved — as this turn's refreshSystemDocs() read
- * them (read now if nothing was read yet).
+ * them (read now if nothing was read yet). A document whose settings say
+ * `disabled: true` is left out: that is how an admin retires a seed (approve
+ * a version of it that says so), since deleting it brings the seed back.
  */
 export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Promise<Array<{ id: string; title: string } & SystemDoc>> {
   if (docs.size === 0) await refreshSystemDocs();
   const prefix = `nodes/${folder}/`;
   return [...docs.entries()]
-    .filter(([id]) => id.startsWith(prefix))
+    .filter(([id, d]) => id.startsWith(prefix) && d.meta.disabled !== true)
     .sort(([a], [b]) => a.localeCompare(b))
     // The title: a ```yaml `title`, else the seed's, else the file name.
     .map(([id, d]) => ({ id, title: typeof d.meta.title === "string" ? d.meta.title : (SEEDS[id]?.title ?? id.slice(prefix.length)), ...d }));

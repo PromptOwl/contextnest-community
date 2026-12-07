@@ -232,6 +232,17 @@ systemFolder("tools" | "prompts" | …)     // every live document in a folder (
 systemPrompt(nodeId): Promise<{ text, version }>   // body only, cached by approved version
 ```
 
+The served set is exactly the approved documents plus the seeds, rebuilt
+by every `refreshSystemDocs()`: a document deleted from the nest is gone on
+the next turn (and its seed, if it had one, is back). To retire a seed,
+approve a version of it whose settings say `disabled: true`; `systemFolder`
+leaves such a document out. A tool document whose `name` is taken — by a
+tool a provider's code brings, or by an earlier document — is dropped and
+logged where the turn's tools are put together (`toolsFor`,
+`admitDocTools`). The system nest itself can't be deleted or archived
+(`nests/service.ts`), and a stored id that no longer names a nest is
+replaced by a new, seeded nest (`ensureSystemNest`).
+
 What Hootie is told and which tools it gets are documents in the system
 nest (created once, admin-owned, governed; kept out of the nest list and
 reached from Settings → Hootie → "Prompts and tools"). `seeds/_hootie-system/` in

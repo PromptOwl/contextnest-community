@@ -37,6 +37,9 @@ export interface Provider {
   promptLines?(ctx: ProviderContext): string[] | Promise<string[]>;
 }
 
+/** The provider whose tools are documents (tool-docs.ts). */
+const DOCS = "docs";
+
 const home = (ctx: ProviderContext) => ctx.principal.nestId === null;
 
 /** Loaded on first use: the MCP registry's modules reach back into the
@@ -57,7 +60,7 @@ async function load(): Promise<Provider[]> {
   ]);
   // Tools that are documents (tool-docs.ts), bound to MCP ops or the app primitives.
   const docTools: Provider = {
-    id: "docs",
+    id: DOCS,
     enabled: home,
     tools: async (ctx) => docs.docTools((await docs.systemDocs()).tools, ctx, mcp.mcpRegistry(), apps.appPrimitives(ctx)),
   };
@@ -112,11 +115,15 @@ export async function toolsFor(
   list?: Provider[],
 ): Promise<{ tools: HootieTool[]; lines: string[] }> {
   const on = (list ?? (await PROVIDERS())).filter((p) => p.enabled?.(ctx) ?? true);
-  const tools = (await Promise.all(on.map((p) => p.tools(ctx)))).flat();
+  const { admitDocTools, docPromptLines, systemDocs } = await import("../tool-docs.js");
+  const each = await Promise.all(on.map(async (p) => ({ id: p.id, tools: await p.tools(ctx) })));
+  // A tool document never takes a name a provider's own tool has, or one an
+  // earlier document took.
+  const taken = new Set(each.filter((e) => e.id !== DOCS).flatMap((e) => e.tools.map((t) => t.name)));
+  const tools = each.flatMap((e) => (e.id === DOCS ? admitDocTools(e.tools, taken) : e.tools));
   // The lines are documents (prompts/ with `requires`: added when the turn
   // has those tools), filled with this turn's budget; a provider may add
   // lines it computes (skills, helpers).
-  const { docPromptLines, systemDocs } = await import("../tool-docs.js");
   const vars = { searches: ctx.turn.budget.searches, reads: ctx.turn.budget.reads };
   const own = (await Promise.all(on.map(async (p) => (await p.promptLines?.(ctx)) ?? []))).flat();
   return { tools, lines: [...docPromptLines((await systemDocs()).prompts, tools, vars), ...own] };
