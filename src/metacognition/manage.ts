@@ -40,9 +40,14 @@ export function assertMetacognitionEnabled(): void {
   if (!metacognitionEnabled()) throw new NotFoundError(NOT_ENABLED);
 }
 
+/** Who runs a nest's metacognition agents: its owner and admins. */
+export function managesMetacognition(perm: NestPermission | null | undefined): boolean {
+  return perm === "owner" || perm === "admin";
+}
+
 /** Owner or admin on the nest, or refuse. */
 export function requireMetacognitionAdmin(perm: NestPermission | null | undefined): void {
-  if (perm !== "owner" && perm !== "admin") throw new ForbiddenError(ADMIN_ONLY);
+  if (!managesMetacognition(perm)) throw new ForbiddenError(ADMIN_ONLY);
 }
 
 /**
