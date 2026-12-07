@@ -16,8 +16,8 @@
  * the posted answer keeps its steps. Every turn after the first is counted
  * by the same back-and-forth fence as an outside agent's wake-up
  * (agent-wake.ts relayHeld); when it holds, the agent is shown paused and the
- * message says so. Writes stay proposals (proposal-tools.ts): the person's
- * review decides them.
+ * message says so. Writes stay proposals on the one confirm card
+ * (confirm.ts): the person who asked confirms them.
  *
  * Nothing here is a second turn driver, confirm flow or mention path: it
  * orders calls to the one channel turn.

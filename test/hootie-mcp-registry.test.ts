@@ -8,10 +8,10 @@ import { describe, it, expect } from "vitest";
 // Load order as in the app: the MCP tools module before the endpoints that
 // build on its definitions (server-routes ↔ tools is a cycle).
 import "../src/app.js";
-import { mcpRegistry, admitCall, NO_SUCH_NEST, NOT_ALLOWED_NODE, CORE_READS } from "../src/hootie/mcp-provider.js";
+import { mcpRegistry, admitCall, NO_SUCH_NEST, NOT_ALLOWED_NODE } from "../src/hootie/mcp-provider.js";
 import { SERVER_TOOL_DEFINITIONS } from "../src/mcp/server-routes.js";
 import { nestToolDefinitions } from "../src/mcp/routes.js";
-import { HomeScope } from "../src/hootie/scope.js";
+import { Principal } from "../src/hootie/principal.js";
 import { TurnContext } from "../src/hootie/turn.js";
 
 describe("mcpRegistry", () => {
@@ -43,13 +43,17 @@ describe("mcpRegistry", () => {
     expect(byName.get("nest_index")!.nest).toBe("none");
   });
 
-  it("the core reads all exist in the registry", () => {
-    for (const n of CORE_READS) if (n !== "context_stream") expect(byName.get(n)?.effect, n).toBe("read"); // the stream is behind its switch
+  it("every tool document binds an op the registry has", async () => {
+    const { systemDocs } = await import("../src/hootie/tool-docs.js");
+    const ops = (await systemDocs()).tools.flatMap((d) => (d.binds_to.startsWith("mcp:") ? [d.binds_to.slice(4)] : []));
+    expect(ops).toEqual(expect.arrayContaining(["context_search", "context_update"]));
+    // The stream and the keep-current agents are behind their switches.
+    for (const n of ops) if (!/^context_(stream|metacognition_)/.test(n)) expect(byName.get(n), n).toBeTruthy();
   });
 });
 
 describe("admitCall — must-never 4 across nests", () => {
-  const scope = new HomeScope("u1", "p@x.test", "http://x", [
+  const principal = new Principal("u1", "p@x.test", "http://x", [
     { id: "n-jun", name: "Juniper rollout", permission: "write", pinned: false, document_count: 3 },
   ]);
   const turn = new TurnContext({ nestId: null, turnId: "t", caller: { userId: "u1", email: "p@x.test" }, userText: "q" });
@@ -57,20 +61,20 @@ describe("admitCall — must-never 4 across nests", () => {
   const versions = mcpRegistry().find((e) => e.name === "context_versions")!;
 
   it("resolves a nest by id or exact name to its id", () => {
-    expect(admitCall(versions, { nest: "juniper ROLLOUT", id: "nodes/terms" }, { scope, turn })).toMatchObject({ args: { nest: "n-jun" } });
-    expect(admitCall(versions, { nest: "n-jun", id: "nodes/terms" }, { scope, turn })).toMatchObject({ args: { nest: "n-jun" } });
+    expect(admitCall(versions, { nest: "juniper ROLLOUT", id: "nodes/terms" }, { principal, turn })).toMatchObject({ args: { nest: "n-jun" } });
+    expect(admitCall(versions, { nest: "n-jun", id: "nodes/terms" }, { principal, turn })).toMatchObject({ args: { nest: "n-jun" } });
   });
 
   it("a nest outside the scope reads as one that doesn't exist", () => {
-    expect(admitCall(versions, { nest: "n-fern", id: "nodes/terms" }, { scope, turn })).toEqual({ refused: NO_SUCH_NEST });
-    expect(admitCall(versions, { nest: "Fernhill", id: "nodes/terms" }, { scope, turn })).toEqual({ refused: NO_SUCH_NEST });
+    expect(admitCall(versions, { nest: "n-fern", id: "nodes/terms" }, { principal, turn })).toEqual({ refused: NO_SUCH_NEST });
+    expect(admitCall(versions, { nest: "Fernhill", id: "nodes/terms" }, { principal, turn })).toEqual({ refused: NO_SUCH_NEST });
   });
 
   it("a node id must be one the turn returned, in that nest", () => {
-    expect(admitCall(versions, { nest: "n-jun", id: "nodes/secret" }, { scope, turn })).toEqual({ refused: NOT_ALLOWED_NODE });
+    expect(admitCall(versions, { nest: "n-jun", id: "nodes/secret" }, { principal, turn })).toEqual({ refused: NOT_ALLOWED_NODE });
   });
 
   it("a required nest can't be left out", () => {
-    expect("refused" in admitCall(versions, { id: "nodes/terms" }, { scope, turn })).toBe(true);
+    expect("refused" in admitCall(versions, { id: "nodes/terms" }, { principal, turn })).toBe(true);
   });
 });

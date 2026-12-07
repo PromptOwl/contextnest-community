@@ -67,6 +67,7 @@ nodes:
   - { id: seeds/operations/instructions, target: context }
   - { id: seeds/operations/method/how-to-map-operations, target: method/how-to-map-operations }
   - { id: seeds/operations/method/source-and-privacy-rules, target: method/source-and-privacy-rules }
+  - { id: seeds/operations/build-an-app, target: build-an-app }
 ---
 The `operations` recipe. A nest made from it has folders for processes,
 handoffs, systems, bottlenecks and automation, the mapping method and its

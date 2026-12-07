@@ -145,9 +145,9 @@ describe("EX-6, EX-7 (denied)", () => {
 });
 
 describe("tool documents bind to ops the server has", () => {
-  it("every mcp: binding in seeds/hootie-system/tools names a registered tool, and writes go through the card", async () => {
+  it("every mcp: binding in seeds/_hootie-system/tools names a registered tool, and writes go through the card", async () => {
     const { TOOL_CLASSIFICATION } = await import("../src/mcp/annotations.js");
-    const dir = join(__dirname, "..", "seeds", "hootie-system", "tools");
+    const dir = join(__dirname, "..", "seeds", "_hootie-system", "tools");
     const docs = readdirSync(dir).filter((n) => n.endsWith(".md"));
     expect(docs.length).toBeGreaterThan(0);
     for (const n of docs) {

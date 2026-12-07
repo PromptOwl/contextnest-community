@@ -33,6 +33,7 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "citations",
   "proposal",
   "proposal_outcome",
+  "confirm",
   "handoff",
   "handoff_update",
   // Agents room (PO-1655): an agent run's trace, its run id, the agent's

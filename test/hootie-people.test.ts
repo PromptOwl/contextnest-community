@@ -255,11 +255,11 @@ describe("FU-2: @ on Home", () => {
     expect(keyed.status).toBe(403);
   });
 
-  it("a tag on Home is part of the request, never an error: no mention outcome, the person is resolved for the model", async () => {
+  it("a tag on Home is part of the request, never an error: no mention card, the person is resolved for the model", async () => {
     scriptedRounds = [{ text: "I can message her about it." }];
     const { events } = await chat(priya, "@dana@fernhill.test can you look at the SOP?");
     const done = events.find((e) => e.event === "done")!.data;
-    expect(done.mention).toBeNull();
+    expect(done).not.toHaveProperty("mention");
     expect(modelRounds[0].system).toContain("Dana Okafor");
     expect(modelRounds[0].system).toMatch(/tagged/i);
   });

@@ -14,36 +14,42 @@
  * document, it can't widen what Hootie may read, and any change it leads to
  * still goes to the person's confirm card.
  */
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { callAs, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
-import type { ReadableNest } from "./scope.js";
+import type { ReadableNest } from "./principal.js";
+import { acrossNests } from "./context.js";
+import type { Provider, ProviderContext } from "./providers/index.js";
 
 export interface NestSkill {
   nest: ReadableNest;
   id: string;
   title: string;
   description: string | null;
+  /** Its tags, as listed (a `subagent` tag makes it a helper too, task-provider.ts). */
+  tags: string[];
 }
 
-const MAX_NESTS = 12;
 const MAX_SKILLS = 40;
 /** Skills named in the prompt as likely fits. */
 export const SHOWN = 5;
 
 /** The published skills in the person's nests, as the list op returns them. */
 export async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
-  const nests = ctx.scope.ranked().filter((n) => n.document_count !== 0).slice(0, MAX_NESTS);
-  const lists = await Promise.all(
-    nests.map(async (nest) => {
+  const lists = await acrossNests(ctx.principal, async (nest) => {
       const out = await callAs("context_list", { nest: nest.id, type: "skill", status: "published", limit: 50 }, nest, ctx, "read").catch(() => null);
       if (!out || typeof out === "string" || out.isError) return [];
-      const docs = ((out.data as { documents?: unknown[] })?.documents ?? []) as Array<{ id?: unknown; title?: unknown; description?: unknown; type?: unknown; status?: unknown }>;
+      const docs = ((out.data as { documents?: unknown[] })?.documents ?? []) as Array<{ id?: unknown; title?: unknown; description?: unknown; type?: unknown; status?: unknown; tags?: unknown }>;
       return docs
         .filter((d) => d.type === "skill" && d.status === "published" && typeof d.id === "string" && typeof d.title === "string")
-        .map((d) => ({ nest, id: d.id as string, title: d.title as string, description: typeof d.description === "string" ? d.description : null }));
-    }),
-  );
-  return lists.flat().slice(0, MAX_SKILLS);
+        .map((d) => ({
+          nest,
+          id: d.id as string,
+          title: d.title as string,
+          description: typeof d.description === "string" ? d.description : null,
+          tags: Array.isArray(d.tags) ? d.tags.filter((t): t is string => typeof t === "string") : [],
+        }));
+  });
+  return lists.flatMap((l) => l.value).slice(0, MAX_SKILLS);
 }
 
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
@@ -76,7 +82,7 @@ export function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieT
   for (const s of skills) remember(ctx, s.nest, s.id, s.title, "skill");
   const find = (input: unknown): { refused: string } | { skill: NestSkill } => {
     const i = (input ?? {}) as { nest?: unknown; id?: unknown };
-    const nest = ctx.scope.resolveNest(i.nest);
+    const nest = ctx.principal.resolveNest(i.nest);
     if (!nest) return { refused: NO_SUCH_NEST };
     const skill = skills.find((s) => s.nest.id === nest.id && s.id === i.id);
     if (!skill || !ctx.turn.allowedInNest(nest.id, skill.id)) return { refused: NOT_ALLOWED_NODE };
@@ -109,3 +115,20 @@ export function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieT
     },
   };
 }
+
+/** One listing per turn, shared by the tool and the prompt lines. */
+const listed = new WeakMap<ProviderContext, Promise<NestSkill[]>>();
+const skillsOf = (ctx: ProviderContext) => {
+  let p = listed.get(ctx);
+  if (!p) listed.set(ctx, (p = findSkills(ctx)));
+  return p;
+};
+
+export const provider: Provider = {
+  id: "skills",
+  tools: async (ctx) => {
+    const skills = await skillsOf(ctx);
+    return skills.length ? [useSkillTool(ctx, skills)] : [];
+  },
+  promptLines: async (ctx) => skillLines(await skillsOf(ctx), ctx.question),
+};

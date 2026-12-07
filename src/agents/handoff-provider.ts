@@ -9,8 +9,8 @@
  * agent next. So an agent never reaches an agent the person didn't name, and
  * a handed-off agent gets no hand_off (depth 1).
  */
-import type { HootieTool, ToolOutput } from "../hootie/tools.js";
-import { systemDoc } from "./system-docs.js";
+import type { HootieTool, ToolOutput } from "../hootie/agent.js";
+import { systemDoc } from "../hootie/system-nest.js";
 
 export const HAND_OFF_TOOL = "hand_off";
 export const MAX_BRIEF = 1000;
@@ -27,7 +27,8 @@ export interface RecordedHandoff {
 
 /**
  * The tool and its prompt line, from the system documents
- * (seeds/hootie-system/tools/hand_off.md, prompts/hand_off.md). The code
+ * (seeds/_hootie-system/tools/hand_off.md, prompts/hand_off.md; the
+ * system nest's approved version once there is one). The code
  * supplies only the executor and the crew's handles; no document, no tool.
  */
 export async function handoffProvider(p: { targets: CrewTarget[]; out: RecordedHandoff[] }): Promise<{ tools: HootieTool[]; lines: string[] }> {

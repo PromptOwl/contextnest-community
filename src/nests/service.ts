@@ -896,7 +896,8 @@ export async function listNests(
  opts: { archived?: boolean } = {},
 ): Promise<Nest[]> {
   const db = getDb();
-  const scope = opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY;
+  // Hootie's system nest is reached from Settings → Hootie, never the list.
+  const scope = `${opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY} AND id NOT IN (SELECT value FROM server_settings WHERE key = 'HOOTIE_SYSTEM_NEST' AND value IS NOT NULL)`;
   const orderBy = opts.archived ? "archived_at DESC" : "created_at DESC";
   // Own rows + (for admin/open) all anon-owned. Public discovery is
   // listPublicNests; route layer dedupes by id.

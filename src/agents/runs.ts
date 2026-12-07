@@ -23,19 +23,20 @@
  * Events: `agent.run { conversation, run, status }` on the chat bus, pointers
  * only; the client re-reads runs under its own access.
  *
- * ONE run registry. The canonical run record is `HelperRun` below, the
- * shape Hootie's task tool (hootie-apps, task-provider.ts) already builds:
+ * ONE run registry. The canonical run record is `HelperRun`, the shape
+ * Hootie's task tool (task-provider.ts) builds:
  * run id, parent, the agent, steps, status, result. This module is where
  * live runs are kept; nothing else keeps them:
  *   - channel turns (ask-nest.ts, crew.ts) start one here and get a handle;
  *   - the task tool's helper runs come in through its own hook,
- *     `kit.onRun = agentRuns.report` (one line when it merges; its local
- *     `HelperRun` type then imports this one);
+ *     `TaskKit.onRun` (hootie/routes.ts passes `agentRuns.report`), with
+ *     its record, `HelperRun` (task-provider.ts);
  *   - the room (chat/agents-room.ts), REST and MCP only read `list()`.
  * Persisted runs (the workflow plane's `runs` + `run_steps`, the Control
  * room's) are a different lifetime and are not copied here.
  */
 import { randomUUID } from "node:crypto";
+import type { HelperRun } from "../hootie/task-provider.js";
 import { getDb } from "../db/client.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { NotFoundError } from "../shared/errors.js";
@@ -251,19 +252,6 @@ async function stopThread(who: RunViewer, threadId: string, byName: string): Pro
 
 // ─── Helper runs: the task tool reports its record here ────────────────
 
-/** The run record (canonical; hootie-apps task-provider.ts builds exactly this). Shown only to `user_id`. */
-export interface HelperRun {
-  run_id: string;
-  /** The turn that started it. */
-  parent_turn_id: string;
-  user_id: string;
-  /** nest_id / id null: a built-in (system) helper. */
-  agent: { nest_id: string | null; nest_name: string | null; id: string | null; title: string };
-  started_at: string;
-  steps: Array<{ tool: string; text: string; at: string }>;
-  status: "running" | "done" | "failed";
-  result: string | null;
-}
 
 /**
  * The task tool's `onRun` hook: called on start, each step and the end with
