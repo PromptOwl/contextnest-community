@@ -25,7 +25,7 @@ export interface ProviderContext extends RegistryContext {
   /** What was read before the first round (context.ts). */
   gathered: Gathered;
   /** How a helper's child turn runs (task-provider.ts): set where helpers may run. */
-  helper?: Pick<TaskKit, "run" | "onRun">;
+  helper?: Pick<TaskKit, "run" | "onRun" | "until">;
 }
 
 export interface Provider {

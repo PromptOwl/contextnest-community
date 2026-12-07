@@ -38,8 +38,8 @@ import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isChannelNode } from "../channels/channel-service.js";
 import { config } from "../config.js";
-import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
-import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
+import { hootieModel } from "../shared/model-credential.js";
+import type { ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
@@ -52,7 +52,8 @@ import { previewFrom } from "./instructions.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import type { RegistryContext } from "./mcp-provider.js";
 
-import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
+import { dataFenceTag, AccessLostError } from "./agent.js";
+import { HELPER_RESERVE_MS, hootieRoute, loop, runTurn } from "./runner.js";
 import { resolvePrincipal } from "./principal.js";
 import { notASession } from "./session-only.js";
 import { CHAT_BUDGET, EFFORT_PRESETS, TurnContext, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
@@ -69,7 +70,6 @@ import {
   describeModelError,
   type ModelTurn,
   ModelRefusedError,
-  ToolsRejectedError,
 } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { buildSystemPrompt } from "./prompt.js";
@@ -121,8 +121,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       403,
     );
   }
-  const baseCredential = resolveModelCredential();
-  if (!baseCredential) {
+  // The turn's model (runner.ts): an own key that fails for billing, auth,
+  // rate limit or an outage is asked again on PromptOwl's gateway (po-1419).
+  const hr = await hootieRoute();
+  if (!hr) {
     return c.json(
       {
         error: hasEntitlement("byok")
@@ -133,19 +135,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       503,
     );
   }
-  // Stored as a plain name; on PromptOwl's gateway the team prefix goes on here.
-  const picked = hootieModel(baseCredential);
-  const gatewayModel = await resolveGatewayModel(baseCredential, picked);
-  // With byok, a provider the admin added their own key for runs on that key.
-  // Only on PromptOwl's gateway: the server's own gateway keeps every call.
-  const own = baseCredential.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
-  const credential = own?.credential ?? baseCredential;
-  const callModel = own?.model ?? gatewayModel;
-  console.log(`[hootie] model=${picked} call=${callModel} ${credentialLabel(credential)}`);
-  // The turn's route: an own key that fails for billing, auth, rate limit or
-  // an outage is asked again on PromptOwl's gateway (po-1419). An own-provider
-  // call falls back to the team model it was renamed from.
-  const route = new ModelRoute(credential, callModel, own ? { fallbackModel: gatewayModel } : {});
+  const { route } = hr;
 
   let body: ChatBody;
   try {
@@ -254,7 +244,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     gathered,
     // Helpers run as child turns of this one, on its model route (task-provider.ts).
     ...(home
-      ? { helper: { run: (p) => runAgent({ apiKey: credential.apiKey, model: callModel, baseUrl: credential.baseUrl, route, ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }) } satisfies ProviderContext["helper"] }
+      ? { helper: { run: (p) => loop(hr, { ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }), until: Date.now() + turnDeadline.ms(turn.budget) - HELPER_RESERVE_MS } satisfies ProviderContext["helper"] }
       : {}),
   });
   // The colleagues the message names, resolved before the first round so
@@ -325,85 +315,58 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       answer = "";
       await stream.writeSSE({ event: "status", data: JSON.stringify({ tool, text, ...(node ? { node } : {}) }) });
     };
-    const respond = async (canSearch: boolean) => {
-      for await (const ev of runAgent({
-        apiKey: credential.apiKey,
-        model: callModel,
-        baseUrl: credential.baseUrl,
-        route,
-        ...promptFor(canSearch),
+    try {
+      // The rounds (runner.ts): the stream is the sink.
+      const out = await runTurn(hr, {
+        prompt: promptFor,
         turns,
-        tools: canSearch ? tools : [],
+        tools,
         turn,
         fenceTag,
         signal: work,
         stillAllowed,
-      })) {
-        if (work.aborted) return;
-        if (ev.type === "status") {
-          await status(ev.tool, ev.text, ev.node);
-        } else if (ev.type === "card") {
-          await stream.writeSSE({ event: "card", data: JSON.stringify(ev.card) });
-        } else {
-          answer += ev.text;
-          await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: ev.text }) });
-        }
-      }
-    };
-    try {
-      try {
-        await respond(true);
-        if (turn.rejectedCall) answerOnly = "rejected_call";
+        timedOut,
+        sink: async (ev) => {
+          if (cancel.signal.aborted) return;
+          if (ev.type === "status") await status(ev.tool, ev.text, ev.node);
+          else if (ev.type === "card") await stream.writeSSE({ event: "card", data: JSON.stringify(ev.card) });
+          else {
+            answer += ev.text;
+            await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: ev.text }) });
+          }
+        },
+        // This model (or its gateway) won't take tools: look further
+        // ourselves when the first retrieval was weak, then answer without.
+        refused: async () => {
+          answerOnly = "tools_refused";
+          if (nestId && question && isWeakRetrieval(first) && !work.aborted) {
+            if (!(await stillAllowed())) throw new AccessLostError();
+            await status("broaden", "Searching the nest more broadly");
+            await broaden({ principal, question, first, gathered });
+            broadened = true;
+            allowGathered();
+          }
+          answer = "";
+        },
         // Searched before saying no (§3.2, AC-H1-05): a thin first pass the
         // model answered without looking further, and without citing
         // anything, gets the deterministic broadening before the answer
         // stands. Re-answered only when it found something new. Not for a
         // question about an open document: that document is the context.
-        if (
-          !work.aborted &&
-          nestId &&
-          !anchor &&
-          question &&
-          isWeakRetrieval(first) &&
-          turn.used.search + turn.used.read === 0 &&
-          citedNodes(answer, citable()).length === 0
-        ) {
+        again: async (first_answer) => {
+          if (work.aborted || !nestId || anchor || !question || !isWeakRetrieval(first) || turn.used.search + turn.used.read > 0 || citedNodes(first_answer, citable()).length > 0) return false;
           const before = gathered.nodes.length;
           await broaden({ principal, question, first, gathered });
           broadened = true;
           allowGathered();
-          if (cancel.signal.aborted) return;
-          if (gathered.nodes.length > before && !work.aborted) {
-            await status("broaden", "First pass was thin. Searched again more broadly");
-            await respond(false);
-          }
-        }
-      } catch (err) {
-        if (!(err instanceof ToolsRejectedError)) throw err;
-        // This model (or its gateway) won't take tools: look further
-        // ourselves when the first retrieval was weak, then answer without.
-        answerOnly = "tools_refused";
-        if (cancel.signal.aborted) return;
-        if (nestId && question && isWeakRetrieval(first) && !work.aborted) {
-          if (!(await stillAllowed())) throw new AccessLostError();
-          await status("broaden", "Searching the nest more broadly");
-          await broaden({ principal, question, first, gathered });
-          broadened = true;
-          allowGathered();
-        }
-        if (cancel.signal.aborted) return;
-        if (!work.aborted) {
-          answer = "";
-          await respond(false);
-        }
-      }
-      if (timedOut()) turn.exhausted = true;
-      // A call refused for budget or time ended the looking: say so (§3.12).
-      if (turn.exhausted && !cancel.signal.aborted) {
-        const line = `${answer.trim() ? "\n\n" : ""}${stoppedLine(turn)}`;
-        answer += line;
-        await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
-      }
+          if (gathered.nodes.length <= before || work.aborted) return false;
+          await status("broaden", "First pass was thin. Searched again more broadly");
+          return true;
+        },
+      });
+      if (cancel.signal.aborted) return;
+      answer = out.answer;
+      if (!out.toolsRefused && turn.rejectedCall) answerOnly = "rejected_call";
     } catch (err) {
       // Our own cancellation surfaces as an abort error from the SDK: nothing
       // to report, and nobody to report it to.
