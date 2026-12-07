@@ -16,6 +16,7 @@ import { setupTestEnv, createTestApp, registerUser, jsonRequest, settleSeals } f
 import { engineCache } from "../src/nodes/engine.js";
 import { buildDocContext, buildTitleMap, titleForNode } from "../src/governance/title-resolver.js";
 import { getDb } from "../src/db/client.js";
+import { deletionTargetTitle } from "../src/governance/review-service.js";
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -68,6 +69,26 @@ describe("buildTitleMap", () => {
     await getDb().run("UPDATE node_index SET status = 'published' WHERE nest_id = ? AND node_id = ?", [nestId, ids[2]]);
   });
 
+  it("keeps an untitled document in the map, with an empty title", async () => {
+    // The map doubles as an existence check (My Drafts filters on .has()), so
+    // an untitled document must still be a key; readers fall back to the id.
+    await getDb().run("UPDATE node_index SET title = '' WHERE nest_id = ? AND node_id = ?", [nestId, ids[0]]);
+    try {
+      const titles = await buildTitleMap(nestId);
+      expect(titles.has(ids[0])).toBe(true);
+      expect(titles.get(ids[0])).toBe("");
+      expect((await buildTitleMap(nestId, [ids[0]])).has(ids[0])).toBe(true);
+      // No reader shows the empty title: each falls back to the id or slug.
+      expect(await titleForNode(nestId, ids[0])).toBe(ids[0].split("/").pop());
+      expect((await buildDocContext(nestId, ids[0])).docTitle).toBe(ids[0]);
+      expect(await deletionTargetTitle({ nestId, nodeId: ids[0], targetType: "document" }, titles)).toBe(
+        ids[0].split("/").pop(),
+      );
+    } finally {
+      await getDb().run("UPDATE node_index SET title = 'Alpha plan' WHERE nest_id = ? AND node_id = ?", [nestId, ids[0]]);
+    }
+  });
+
   it("rebuilds a stale index from disk before answering (an out-of-band edit)", async () => {
     const file = join(env.dataDir, "nests", nestId, `${ids[0]}.md`);
     const { storage } = await engineCache.get(nestId);
@@ -81,11 +102,5 @@ describe("buildTitleMap", () => {
   it("answers past the 500-id chunk a single statement can bind", async () => {
     const many = [...Array.from({ length: 600 }, (_, i) => `nodes/missing-${i}`), ids[2]];
     expect((await buildTitleMap(nestId, many)).get(ids[2])).toBe("Gamma log");
-  });
-
-  it("leaves an untitled document out, as the crawl did", async () => {
-    await getDb().run("UPDATE node_index SET title = '' WHERE nest_id = ? AND node_id = ?", [nestId, ids[1]]);
-    const titles = await buildTitleMap(nestId, [ids[1]]);
-    expect(titles.has(ids[1])).toBe(false);
   });
 });

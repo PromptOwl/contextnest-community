@@ -1051,7 +1051,7 @@ export async function getReviewQueue(params: {
   }
   requests = requests.map((r) => ({
     ...r,
-    title: titleMapsByNest.get(r.nestId)?.get(r.nodeId),
+    title: titleMapsByNest.get(r.nestId)?.get(r.nodeId) || undefined,
   }));
 
   return { requests, total };
@@ -1132,7 +1132,7 @@ export async function deletionTargetTitle(
   if (request.targetType === "folder") return prettyFolderPath(request.nodeId);
   if (isNestTarget(request.targetType)) return await nestName(request.nestId);
   return (
-    titles?.get(request.nodeId) ??
+    titles?.get(request.nodeId) ||
     (await titleForNode(request.nestId, request.nodeId))
   );
 }
