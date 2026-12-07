@@ -103,8 +103,9 @@ async function subscribe(u: User, opts: { nest?: string; lastEventId?: string } 
   const headers: Record<string, string> = { Authorization: `Bearer ${u.apiKey}`, Accept: "text/event-stream" };
   if (opts.lastEventId) headers["Last-Event-ID"] = opts.lastEventId;
   const res: Response = await app.request(`/nests/${opts.nest ?? nestId}/chat/events`, { method: "GET", headers });
-  if (res.status !== 200) return { status: res.status, next: async () => null as Frame | null, close: async () => {}, raw: () => "" };
+  if (res.status !== 200) return { status: res.status, headers: res.headers, ended: () => true, next: async () => null as Frame | null, close: async () => {}, raw: () => "" };
   const reader = res.body!.getReader();
+  let serverEnded = false;
   const decoder = new TextDecoder();
   let buffer = "";
   let everything = "";
@@ -114,7 +115,10 @@ async function subscribe(u: User, opts: { nest?: string; lastEventId?: string } 
     try {
       while (!closed) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          serverEnded = true;
+          break;
+        }
         const text = decoder.decode(value, { stream: true });
         buffer += text;
         everything += text;
@@ -146,6 +150,9 @@ async function subscribe(u: User, opts: { nest?: string; lastEventId?: string } 
   })();
   return {
     status: res.status,
+    headers: res.headers,
+    /** The server ended the stream (not this client). */
+    ended: () => serverEnded,
     /** The next frame whose event matches (comments skipped), or null after `ms`. */
     next: async (match?: string, ms = 1500): Promise<Frame | null> => {
       const until = Date.now() + ms;
@@ -1022,22 +1029,52 @@ describe("AC-C2-14: GET /nests/:id/chat/events", () => {
     events._setHeartbeatMs(null);
   });
 
-  it("AC-C2-14 non-members 404; the sixth concurrent stream of one person is 429; a read-only key may listen", async () => {
+  it("AC-C2-14 non-members 404; a read-only key may listen", async () => {
     for (const u of [bob, stranger]) expect((await subscribe(u)).status, u.email).toBe(404);
-    const open5 = [];
-    for (let i = 0; i < 5; i++) {
-      const s = await subscribe(sam);
-      expect(s.status).toBe(200);
-      open5.push(s);
-    }
-    expect((await subscribe(sam)).status).toBe(429);
-    for (const s of open5) await s.close();
     const events: EventsModule = await import("../src/chat/events.js");
     await vi.waitFor(() => expect(events._subscriberCount(nestId, sam.userId)).toBe(0), { timeout: 2000, interval: 20 });
     const ro = await mintKey(rita, "ro-sse", { capability: "read", nest_id: nestId });
     const res = await app.request(`/nests/${nestId}/chat/events`, { headers: { Authorization: `Bearer ${ro}`, Accept: "text/event-stream" } });
     expect(res.status).toBe(200);
     await res.body!.cancel();
+  });
+
+  // PO-1680: behind Cloud Run a stream the browser closed stays open on the
+  // server for minutes, so a person who hid and showed a tab five times was
+  // refused (429) until the proxy timed the ghosts out. The newest stream
+  // wins: at the cap, the oldest of that person's streams is ended.
+  it("PO-1680 EX-1 EX-2 EX-4 at the cap the oldest stream of that person is ended and the new one is live", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const rita5 = [];
+    for (let i = 0; i < events.MAX_STREAMS_PER_USER; i++) rita5.push(await subscribe(rita));
+    const sam5 = [];
+    for (let i = 0; i < events.MAX_STREAMS_PER_USER; i++) {
+      const s = await subscribe(sam);
+      expect(s.status).toBe(200);
+      await s.next("hello");
+      sam5.push(s);
+    }
+    const sixth = await subscribe(sam);
+    expect(sixth.status).toBe(200);
+    expect((await sixth.next("hello"))?.event).toBe("hello");
+    await vi.waitFor(() => expect(sam5[0].ended()).toBe(true), { timeout: 2000, interval: 20 });
+    expect(sam5.slice(1).some((s) => s.ended())).toBe(false);
+    expect(events._subscriberCount(nestId, sam.userId)).toBe(events.MAX_STREAMS_PER_USER);
+    // EX-4: nobody else's stream is touched.
+    expect(rita5.some((s) => s.ended())).toBe(false);
+    expect(events._subscriberCount(nestId, rita.userId)).toBe(events.MAX_STREAMS_PER_USER);
+    // EX-2: the new stream hears the next event.
+    events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "t", message_id: "po1680" });
+    expect((await sixth.next("message.changed"))?.data).toMatchObject({ message_id: "po1680" });
+    for (const s of [...rita5, ...sam5, sixth]) await s.close();
+    await vi.waitFor(() => expect(events._subscriberCount(nestId, sam.userId)).toBe(0), { timeout: 2000, interval: 20 });
+  });
+
+  it("PO-1680 EX-5 tells proxies not to buffer or transform the stream", async () => {
+    const s = await subscribe(rita);
+    expect(s.headers.get("x-accel-buffering")).toBe("no");
+    expect(s.headers.get("cache-control")).toContain("no-transform");
+    await s.close();
   });
 });
 
@@ -1081,7 +1118,8 @@ describe("AC-C2-15: GET /me/chat/unread and the chat section of My Work", () => 
   });
 
   it("concurrent polls share one build instead of each starting their own", async () => {
-    const { chatUnreadSummary, _resetUnreadCache } = await import("../src/chat/unread.js");
+    const { chatUnreadSummary } = await import("../src/chat/unread.js");
+    const { _resetUnreadCache } = await import("../src/chat/unread-cache.js");
     _resetUnreadCache();
     const p = { userId: sam.userId, email: sam.email };
     const [a, b] = await Promise.all([chatUnreadSummary(p), chatUnreadSummary(p)]);
@@ -1409,5 +1447,74 @@ describe("SEC-C2: C1 message features honour the nest's chat setting and a conta
     expect(r.data.mentions).toEqual([{ name: "channel", kind: "everyone", reached: 1 }]);
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/huddle/members`, { member: sam.email }, alice.apiKey)).status).toBe(200);
     expect((await work(sam, "?sections=mentions")).mentions.map((m: any) => m.thread_id)).not.toContain(r.data.thread.id);
+  });
+});
+
+// Red team 2026-12-07 (PO-1727, PO-1729): the shared stream helper.
+describe("event streams: ids count one topic only, and a stream ends with the key that opened it", () => {
+  it("PO-1727 EX-2 activity in another nest moves neither the hello id nor the event ids of this nest's stream", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const first = await subscribe(rita);
+    const h1 = Number((await first.next("hello"))?.id);
+    await first.close();
+    for (let i = 0; i < 7; i++) events.emitChatEvent(secondNestId, { type: "message.changed", conversation: GENERAL, thread_id: "elsewhere", message_id: `e${i}` });
+    const again = await subscribe(rita);
+    expect(Number((await again.next("hello"))?.id)).toBe(h1);
+    events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "here", message_id: "h" });
+    expect(Number((await again.next("message.changed"))?.id)).toBe(h1 + 1);
+    await again.close();
+  });
+
+  it("PO-1727 EX-3 resume by Last-Event-ID still replays this nest's events, and only those", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const s = await subscribe(rita);
+    const hello = await s.next("hello");
+    await s.close();
+    events.emitChatEvent(secondNestId, { type: "message.changed", conversation: GENERAL, thread_id: "elsewhere", message_id: "x" });
+    events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "resume", message_id: "r1" });
+    const back = await subscribe(rita, { lastEventId: hello!.id! });
+    const replayed = await back.next("message.changed");
+    expect(replayed?.data).toMatchObject({ thread_id: "resume" });
+    expect(await back.next("message.changed", 150)).toBeNull();
+    await back.close();
+  });
+
+  it("PO-1729 EX-1 a stream opened with an API key ends when the key is deleted, and nothing is written after", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const { getDb } = await import("../src/db/client.js");
+    const { hashApiKey } = await import("../src/auth/keys.js");
+    const key = await mintKey(rita, "sse-revoked");
+    events._setHeartbeatMs(50);
+    try {
+      const s = await subscribe({ ...rita, apiKey: key });
+      expect(s.status).toBe(200);
+      await s.next("hello");
+      events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "before", message_id: "b" });
+      expect((await s.next("message.changed"))?.data).toMatchObject({ thread_id: "before" });
+      await getDb().run("DELETE FROM api_keys WHERE key_hash = ?", [hashApiKey(key)]);
+      events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "after", message_id: "a" });
+      await vi.waitFor(() => expect(s.ended()).toBe(true), { timeout: 2000, interval: 20 });
+      expect(s.raw()).not.toContain('"after"');
+      await s.close();
+    } finally {
+      events._setHeartbeatMs(null);
+    }
+  });
+
+  it("PO-1729 EX-3 a stream opened with a key that still exists keeps delivering across heartbeats", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const key = await mintKey(rita, "sse-live");
+    events._setHeartbeatMs(50);
+    try {
+      const s = await subscribe({ ...rita, apiKey: key });
+      await s.next("hello");
+      await tick(160);
+      events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "still", message_id: "s" });
+      expect((await s.next("message.changed"))?.data).toMatchObject({ thread_id: "still" });
+      expect(s.ended()).toBe(false);
+      await s.close();
+    } finally {
+      events._setHeartbeatMs(null);
+    }
   });
 });
