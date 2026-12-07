@@ -44,7 +44,7 @@ describe("mcpRegistry", () => {
   });
 
   it("every tool document binds an op the registry has", async () => {
-    for (const n of await boundOps()) if (n !== "context_stream") expect(byName.get(n), n).toBeTruthy(); // the stream is behind its switch
+    for (const { op: n } of await boundOps()) if (n !== "context_stream") expect(byName.get(n), n).toBeTruthy(); // the stream is behind its switch
   });
 });
 

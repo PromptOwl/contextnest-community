@@ -25,7 +25,7 @@ import { approve, submitForReview } from "../governance/review-service.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
 import { existsSync, readdirSync, readFileSync } from "fs";
-import { dirname, join } from "path";
+import { join } from "path";
 import yaml from "js-yaml";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 
@@ -34,7 +34,7 @@ export const SYSTEM_NEST_NAME = "Hootie";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
 /**
- * The first-run seed: `system/hootie/<folder>/<name>.md` in the repo, keyed
+ * The first-run seed: `seeds/hootie-system/<folder>/<name>.md` in the repo, keyed
  * by node id (`nodes/<folder>/<name>`). A default, never the source once the
  * nest exists: code reads the approved document and falls back to the seed
  * only when there is none. A seed's frontmatter (anything but its title)
@@ -46,7 +46,7 @@ export const SEEDS: Record<string, { title: string; content: string }> = loadSee
 function loadSeeds(): Record<string, { title: string; content: string }> {
   const out: Record<string, { title: string; content: string }> = {};
   const seeds = bundledSeedsDir();
-  const root = seeds ? join(dirname(seeds), "system", "hootie") : null;
+  const root = seeds ? join(seeds, "hootie-system") : null;
   for (const folder of SYSTEM_FOLDERS) {
     const dir = root ? join(root, folder) : null;
     if (!dir || !existsSync(dir)) continue;
@@ -202,7 +202,9 @@ const nodeIdOf = (rel: string) => (rel.startsWith("nodes/") ? rel : `nodes/${rel
  * nest, else the seed. `rel` is its path ("cards/briefing" or
  * "nodes/cards/briefing").
  */
-export async function systemDoc(rel: string): Promise<SystemDoc> {
+export async function systemDoc(rel: string): Promise<SystemDoc | null> {
+  const { text, version } = await rawDoc(nodeIdOf(rel));
+  if (!text && version == null) return null;
   await systemPrompt(nodeIdOf(rel));
   return docs.get(nodeIdOf(rel))!;
 }
@@ -260,5 +262,5 @@ export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Pro
     const rows = (await getDb().all("SELECT node_id FROM approved_versions WHERE nest_id = ? AND node_id LIKE ?", [nestId, `${prefix}%`])) as Array<{ node_id: string }>;
     for (const r of rows) ids.add(r.node_id);
   }
-  return Promise.all([...ids].sort().map(async (id) => ({ id, ...(await systemDoc(id)) })));
+  return Promise.all([...ids].sort().map(async (id) => ({ id, ...((await systemDoc(id)) ?? { meta: {}, body: "" }) })));
 }

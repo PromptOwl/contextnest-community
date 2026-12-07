@@ -1,6 +1,6 @@
 /**
  * The one loader for Hootie's own documents (system-nest.ts): the seed in
- * system/hootie/ until the system nest has an approved version, then the
+ * seeds/hootie-system/ until the system nest has an approved version, then the
  * approved version — prompts, rule documents and tools alike. The system
  * nest stays out of the nest list.
  */
@@ -32,20 +32,20 @@ describe("Hootie's documents come from the system nest", () => {
     const { boundOps } = await import("../src/hootie/mcp-provider.js");
     await sys.refreshSystemDocs();
     expect(promptRules().answering.join(" ")).toMatch(/cite it by its exact title/);
-    expect(await boundOps()).toEqual(expect.arrayContaining(["context_search", "context_update"]));
+    expect((await boundOps()).map((b) => b.op)).toEqual(expect.arrayContaining(["context_search", "context_update"]));
     expect(sys.systemDocNow("prompts/tools-mcp").body).toContain("{searches}");
   });
 
   it("an approved edit wins on the next turn; a new tool document adds a tool; the nest is not listed", async () => {
     const nestId = await sys.ensureSystemNest(priya.userId!);
     await sys.publishAs(nestId, "nodes/prompts/answering", "How Hootie answers", "EDITED-RULE: answer in haiku.", priya.email, "test");
-    await sys.publishAs(nestId, "nodes/tools/context_versions", "context_versions", "```yaml\nbinds: mcp context_versions\n```\n\nA document's history.", priya.email, "test");
+    await sys.publishAs(nestId, "nodes/tools/context_versions", "context_versions", "```yaml\nname: context_versions\nbinds_to: mcp:context_versions\n```\n\nA document's history, every version.", priya.email, "test");
     await sys.refreshSystemDocs();
     const { promptRules, buildSystemPrompt } = await import("../src/hootie/prompt.js");
     expect(promptRules().answering).toEqual(["EDITED-RULE: answer in haiku."]);
     expect(buildSystemPrompt({ nestName: "N", userEmail: "p@x.test", anchor: null, blocks: [] }).system).toContain("EDITED-RULE");
     const { boundOps } = await import("../src/hootie/mcp-provider.js");
-    expect(await boundOps()).toContain("context_versions");
+    expect(await boundOps()).toContainEqual({ op: "context_versions", description: "A document's history, every version." });
     const list = await jsonRequest(app, "GET", "/nests", undefined, priya.apiKey);
     expect(JSON.stringify(list.data)).not.toContain(nestId);
   });

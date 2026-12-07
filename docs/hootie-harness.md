@@ -226,7 +226,7 @@ systemPrompt(nodeId): Promise<{ text, version }>   // body only, cached by appro
 
 What Hootie is told and which tools it gets are documents in the system
 nest (created once, admin-owned, governed; kept out of the nest list and
-reached from Settings → Hootie → "Prompts and tools"). `system/hootie/` in
+reached from Settings → Hootie → "Prompts and tools"). `seeds/hootie-system/` in
 the repo is only the first-run seed, and the fallback for a document with no
 approved version.
 

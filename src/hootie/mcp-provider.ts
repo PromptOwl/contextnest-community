@@ -486,20 +486,27 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
 }
 
 /**
- * The tools as documents (the system nest's tools/, seeds/hootie/tools): a
- * document whose settings say `binds: mcp <op>` offers that op as a tool of
- * its own — a read runs as the person, a write becomes a proposal. Every
- * other op stays reachable through find_tools and call_tool.
+ * The tools as documents (the system nest's tools/, seeds/hootie-system):
+ * `binds_to: mcp:<op>` offers that op as a tool of its own — a read runs as
+ * the person, a write becomes a proposal (the server's annotations decide;
+ * `writes` can't make a write a read). The body, when there is one, is the
+ * description the model reads. Every other op stays reachable through
+ * find_tools and call_tool.
  */
-export async function boundOps(): Promise<string[]> {
-  const docs = await systemFolder("tools");
-  return docs.flatMap((d) => /^mcp\s+(\S+)$/.exec(String(d.meta.binds ?? "").trim())?.[1] ?? []);
+export async function boundOps(): Promise<Array<{ op: string; description: string | null }>> {
+  return (await systemFolder("tools")).flatMap((d) => {
+    const op = /^mcp:(\S+)$/.exec(String(d.meta.binds_to ?? "").trim())?.[1];
+    return op ? [{ op, description: d.body || null }] : [];
+  });
 }
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
-export function mcpTools(ctx: RegistryContext, ops: string[], entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
-  const bound = ops.map((n) => entries.find((e) => e.name === n)).filter((e): e is RegistryEntry => !!e);
+export function mcpTools(ctx: RegistryContext, ops: Array<{ op: string; description: string | null }>, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
+  const bound = ops.flatMap(({ op, description }) => {
+    const e = entries.find((x) => x.name === op);
+    return e ? [description ? { ...e, description } : e] : [];
+  });
   const own = bound.filter((e) => e.effect === "read" || ctx.proposals);
   const callable = ctx.proposals ? entries : entries.filter((e) => e.effect === "read");
   return [listNestsTool(ctx), ...own.map((e) => asTool(e, ctx)), findToolsTool(entries, !!ctx.proposals), callToolTool(callable, ctx)];

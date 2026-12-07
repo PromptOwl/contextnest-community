@@ -9,10 +9,12 @@ document has no approved version.
 - `prompts/` — what Hootie is told. `{searches}`, `{reads}` and `{fence}` are
   filled in per turn. `tools-<provider>.md` holds the lines one tool provider
   adds when its tools are offered.
-- `tools/` — tools as documents. `binds: mcp <op>` in the settings offers
-  that MCP op as a tool of its own (reads run as the person; writes become
-  proposals on the confirm card). The text is for people; the model reads the
-  op's own description.
+- `tools/` — tools as documents (the hootie-apps format): `name`,
+  `binds_to: mcp:<op>` (or `primitive:<name>`, an executor a provider
+  exports), `writes: true` for a write (it goes through the confirm card).
+  The body is the description the model reads; empty, the op's own
+  description is used. A document never widens anything: the op runs as the
+  person, and an op the server calls a write stays a write.
 
 Frontmatter (other than `title`) becomes a ```yaml block at the top of the
 document in the nest. `system-nest.ts` reads both: `systemDoc(rel)` (async)
