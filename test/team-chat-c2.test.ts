@@ -1448,3 +1448,72 @@ describe("SEC-C2: C1 message features honour the nest's chat setting and a conta
     expect((await work(sam, "?sections=mentions")).mentions.map((m: any) => m.thread_id)).not.toContain(r.data.thread.id);
   });
 });
+
+// Red team 2026-12-07 (PO-1727, PO-1729): the shared stream helper.
+describe("event streams: ids count one topic only, and a stream ends with the key that opened it", () => {
+  it("PO-1727 EX-2 activity in another nest moves neither the hello id nor the event ids of this nest's stream", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const first = await subscribe(rita);
+    const h1 = Number((await first.next("hello"))?.id);
+    await first.close();
+    for (let i = 0; i < 7; i++) events.emitChatEvent(secondNestId, { type: "message.changed", conversation: GENERAL, thread_id: "elsewhere", message_id: `e${i}` });
+    const again = await subscribe(rita);
+    expect(Number((await again.next("hello"))?.id)).toBe(h1);
+    events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "here", message_id: "h" });
+    expect(Number((await again.next("message.changed"))?.id)).toBe(h1 + 1);
+    await again.close();
+  });
+
+  it("PO-1727 EX-3 resume by Last-Event-ID still replays this nest's events, and only those", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const s = await subscribe(rita);
+    const hello = await s.next("hello");
+    await s.close();
+    events.emitChatEvent(secondNestId, { type: "message.changed", conversation: GENERAL, thread_id: "elsewhere", message_id: "x" });
+    events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "resume", message_id: "r1" });
+    const back = await subscribe(rita, { lastEventId: hello!.id! });
+    const replayed = await back.next("message.changed");
+    expect(replayed?.data).toMatchObject({ thread_id: "resume" });
+    expect(await back.next("message.changed", 150)).toBeNull();
+    await back.close();
+  });
+
+  it("PO-1729 EX-1 a stream opened with an API key ends when the key is deleted, and nothing is written after", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const { getDb } = await import("../src/db/client.js");
+    const { hashApiKey } = await import("../src/auth/keys.js");
+    const key = await mintKey(rita, "sse-revoked");
+    events._setHeartbeatMs(50);
+    try {
+      const s = await subscribe({ ...rita, apiKey: key });
+      expect(s.status).toBe(200);
+      await s.next("hello");
+      events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "before", message_id: "b" });
+      expect((await s.next("message.changed"))?.data).toMatchObject({ thread_id: "before" });
+      await getDb().run("DELETE FROM api_keys WHERE key_hash = ?", [hashApiKey(key)]);
+      events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "after", message_id: "a" });
+      await vi.waitFor(() => expect(s.ended()).toBe(true), { timeout: 2000, interval: 20 });
+      expect(s.raw()).not.toContain('"after"');
+      await s.close();
+    } finally {
+      events._setHeartbeatMs(null);
+    }
+  });
+
+  it("PO-1729 EX-3 a stream opened with a key that still exists keeps delivering across heartbeats", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const key = await mintKey(rita, "sse-live");
+    events._setHeartbeatMs(50);
+    try {
+      const s = await subscribe({ ...rita, apiKey: key });
+      await s.next("hello");
+      await tick(160);
+      events.emitChatEvent(nestId, { type: "message.changed", conversation: GENERAL, thread_id: "still", message_id: "s" });
+      expect((await s.next("message.changed"))?.data).toMatchObject({ thread_id: "still" });
+      expect(s.ended()).toBe(false);
+      await s.close();
+    } finally {
+      events._setHeartbeatMs(null);
+    }
+  });
+});

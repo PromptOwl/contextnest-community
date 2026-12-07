@@ -3406,7 +3406,7 @@ Levels: `all` (every message by someone else in the container drops an inbox row
 - **POST** `/typing` `{ "conversation": "<channel node id or conversation id>" }` → `{ "ok": true }` — fans a `typing` event out to the stream's subscribers who can see that container; nothing is stored; a container the caller can't read → `404`.
 
 #### Live events — `GET /nests/:nestId/chat/events` (`text/event-stream`)
-Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `event: <type>` / `data: <json>`; a `: ping` comment every 20 s. First frame: `hello { nest_id, resume }`. Types and data:
+Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `event: <type>` / `data: <json>`; a `: ping` comment every 20 s. Ids count this stream's topic (the nest) only, never the whole server. The stream ends when the session or the API key that opened it is gone (checked every ping and before every event). First frame: `hello { nest_id, resume }`. Types and data:
 
 | event | data |
 |---|---|
