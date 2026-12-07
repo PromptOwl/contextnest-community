@@ -13,12 +13,11 @@ import { keys } from "./queries";
 const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
 
 describe("PO-1662 source prefetch", () => {
-  it("EX-1 resting on a source fetches the document and the nest census, through the page's own reads", () => {
+  it("EX-1 pressing a source fetches the document and the nest census, through the page's own reads", () => {
     const prefetchQuery = vi.fn(async () => undefined);
     prefetchSource({ prefetchQuery } as any, "n1", "nodes/travel");
     const asked = prefetchQuery.mock.calls.map((c: any[]) => c[0]);
     expect(asked.map((o: any) => o.queryKey)).toEqual([keys.node("n1", "nodes/travel"), keys.census("n1")]);
-    // Fresh for a short while, so the read view takes it as is.
     expect(asked[0].staleTime).toBe(PREFETCH_FRESH_MS);
   });
 
@@ -32,15 +31,28 @@ describe("PO-1662 source prefetch", () => {
     expect(typeof opts.queryFn).toBe("function");
   });
 
-  it("EX-1 every source chip warms on pointer, focus and press; an answer with sources loads the page's code", () => {
+  // Red team 2026-12-07: GET /nodes/:id writes a "read" row in the access log
+  // (test/agent-read-logging.test.ts), so a hover that fetched the document
+  // logged a read nobody made. Resting on a chip may load code, never data.
+  it("resting on or tabbing to a source reads no document: only a press does", () => {
     const answer = src("components/HootieAnswer.tsx");
     const panel = src("components/HootiePanel.tsx");
     for (const file of [answer, panel]) {
-      expect(file).toMatch(/onPointerEnter=\{\(\) => prefetch\(/);
-      expect(file).toMatch(/onFocus=\{\(\) => prefetch\(/);
+      expect(file).not.toMatch(/onPointerEnter=\{\(\) => prefetch\(/);
+      expect(file).not.toMatch(/onFocus=\{\(\) => prefetch\(/);
+      expect(file).toMatch(/onPointerEnter=\{preloadDocumentPage\}/);
+      expect(file).toMatch(/onFocus=\{preloadDocumentPage\}/);
       expect(file).toMatch(/onPointerDown=\{\(\) => prefetch\(/);
     }
     expect(panel).toMatch(/if \(hasSources\) void preloadDocumentPage\(\)/);
+  });
+
+  it("preloading the page's code asks the server for no document", async () => {
+    const { preloadDocumentPage } = await import("./source-prefetch");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    await preloadDocumentPage();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 
   it("EX-1 the read view takes the prefetched copy; the editor still starts from server truth", () => {
@@ -48,9 +60,12 @@ describe("PO-1662 source prefetch", () => {
     expect(editor).toContain("qc.fetchQuery(startInRead ? prefetchedNode(nestId, nodeId) : reads.node(nestId, nodeId))");
   });
 
-  it("EX-1 no loading line flashes for a load that is quick", () => {
+  it("EX-1 no loading line flashes for a quick load of a source; every other open shows it at once, as before", () => {
     const editor = src("components/DocumentEditor.tsx");
     expect(editor).toMatch(/setTimeout\(\(\) => setSlowLoad\(true\), 200\)/);
-    expect(editor).toMatch(/\{slowLoad && \(/);
+    expect(editor).toContain("const showLoadingLine = !startInRead || slowLoad;");
+    expect(editor).toMatch(/\{showLoadingLine && \(/);
+    expect(editor).not.toMatch(/\{slowLoad && \(/);
+    expect(editor).not.toMatch(/slowLoad \? "Loading…"/);
   });
 });
