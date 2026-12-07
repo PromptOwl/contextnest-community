@@ -35,8 +35,7 @@ describe("migration 113_review_path_indexes", () => {
       `SELECT id FROM notifications n WHERE LOWER(n.user_email) = LOWER(?) AND n.read_at IS NULL ORDER BY n.created_at DESC LIMIT 200`,
       ["Someone@Example.com"],
     );
-    expect(p).toContain("idx_notifications_user_lower");
-    expect(p).not.toMatch(/SCAN (TABLE )?n(otifications)?\b(?! USING)/);
+    expect(p).toContain("USING INDEX idx_notifications_user_lower");
   });
 
   it("EX-1: mark-all-read uses the same index", async () => {
@@ -57,6 +56,9 @@ describe("migration 113_review_path_indexes", () => {
 
   it("EX-3: the stream's newest-first page walks the created_at index", async () => {
     const p = await plan(
+      // Unfiltered newest-first. With a nest filter and no statistics,
+      // SQLite's planner prefers idx_versions_node and sorts; Postgres walks
+      // idx_versions_created backwards on the real query (audit EXPLAIN).
       `SELECT v.id FROM node_versions v JOIN node_index ni ON ni.nest_id = v.nest_id AND ni.node_id = v.node_id
         ORDER BY v.created_at DESC, v.id DESC LIMIT 20`,
       [],
