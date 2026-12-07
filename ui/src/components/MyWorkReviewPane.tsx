@@ -1,8 +1,8 @@
 /**
  * The review pane inside My Work. It is the same ReviewPane the nest's Review
- * Queue uses, fed by the same review-queue read (for this one document), so a change looks and decides
- * the same from either door. The nest comes from the row, so this works across
- * nests.
+ * Queue uses, fed by the same review-queue read (narrowed to this document),
+ * so a change looks and decides the same from either door. The nest comes
+ * from the row, so this works across nests.
  */
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";

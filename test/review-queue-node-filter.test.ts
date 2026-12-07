@@ -29,8 +29,9 @@ beforeAll(async () => {
     ids.push(res.data.node.id);
   }
   await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: "author@nodefilter.test", permission: "write" }, owner.apiKey);
-  await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true, allow_self_approve: true, visibility: "public" }, owner.apiKey);
-  await jsonRequest(app, "PATCH", `/nests/${nestId}`, { visibility: "public" }, owner.apiKey);
+  await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true, allow_self_approve: true }, owner.apiKey);
+  const vis = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey);
+  expect(vis.status).toBe(200);
   // The first 55 are urgent, the last five normal: a normal one sorts past the first page of 50.
   for (let i = 0; i < 60; i++) {
     await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${ids[i]}`, { content: `# Doc ${i}\n\nedited\n` }, author.apiKey);
@@ -67,7 +68,16 @@ describe("review-queue ?node=", () => {
   });
 
   it("EX-3: a public reader cannot read someone else's request by naming the node", async () => {
-    const { data } = await jsonRequest(app, "GET", `/nests/${nestId}/review-queue?node=${encodeURIComponent(ids[57])}`, undefined, outsider.apiKey);
-    expect(data.requests ?? []).toEqual([]);
+    // The outsider really is a public reader: the nest opens for them.
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, outsider.apiKey)).status).toBe(200);
+    const { status, data } = await jsonRequest(app, "GET", `/nests/${nestId}/review-queue?node=${encodeURIComponent(ids[57])}`, undefined, outsider.apiKey);
+    expect(status).toBe(200);
+    expect(data.requests).toEqual([]);
+    expect(data.total).toBe(0);
+  });
+
+  it("EX-5: an empty node filter is no filter (the nest queue)", async () => {
+    const { data } = await jsonRequest(app, "GET", `/nests/${nestId}/review-queue?node=`, undefined, owner.apiKey);
+    expect(data.requests).toHaveLength(50);
   });
 });
