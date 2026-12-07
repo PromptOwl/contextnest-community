@@ -1057,7 +1057,8 @@ export function NestView({
       await api.approveNode(nestId, nodeId, note, baseVersion);
     } catch (err: any) {
       console.error("[NestView] approveNode failed", nestId, nodeId, err);
-      throw new Error(err?.message || "Approve failed");
+      // The server's own error when it has words: the pane reads its code.
+      throw err?.message ? err : new Error("Approve failed");
     }
     toast.success("Approved and published");
     // Drop the row now; reconcileSoon below reconciles in the background.

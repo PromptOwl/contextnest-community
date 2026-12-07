@@ -197,11 +197,14 @@ export function ReviewPane({
       else await onRequestChanges(note.trim());
     } catch (e) {
       setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
-      // A refused decision is the moment to re-read: when the author saved
-      // since this pane loaded, it now shows their new changes and Approve
-      // carries the new version (PO-1736).
-      void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
-      void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
+      // The author saved since this pane loaded (PO-1736): re-read the
+      // document and its request, so the pane shows the new changes and the
+      // next Approve carries the new version. Any other refusal leaves the
+      // pane as it is, with the server's words beside the button.
+      if ((e as api.ApiError)?.body?.code === "version_changed") {
+        void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
+        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
+      }
     } finally {
       setProcessing(false);
     }
