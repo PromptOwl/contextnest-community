@@ -95,10 +95,11 @@ export function containerLabel(link: Pick<ChatNestLink, "container_id" | "kind">
 /**
  * Refuse any change to who can reach a channel nest that does not go through
  * the channel (EX-5): adding or removing a collaborator, a share grant, a
- * team, visibility, headless keys, a public page. One line says why.
+ * steward, visibility, headless keys, a public page (a team share is refused as for any private nest). One line says why.
  */
 export async function assertMembershipFollowsChannel(nestId: string): Promise<void> {
-  const link = await chatNestOf(nestId).catch(() => null);
+  // No catch: a failed lookup must refuse, not let the add through.
+  const link = await chatNestOf(nestId);
   if (!link) return;
   const where = containerLabel(link);
   throw new ForbiddenError(
@@ -173,14 +174,17 @@ export async function syncChatNest(link: ChatNestLink): Promise<boolean> {
     }
     if (chatNestTestHooks.failSyncAfterRemovals) throw new Error("injected sync failure after removals");
 
-    // 2. The owner left and others remain: the member who joined first owns it.
+    // 2. The owner left and others remain: the first member to join who may own
+    //    one more nest owns it. None may: the old owner keeps the row, which opens nothing.
     let owner = nest.user_id;
-    if (!want.has(owner) && desired.length > 0) {
-      const next = desired[0].userId;
+    const next = want.has(owner) ? undefined : await firstWhoMayOwn(desired);
+    if (next) {
       const taken = await db.get("SELECT 1 AS x FROM nests WHERE user_id = ? AND slug = ? AND id <> ?", [next, nest.slug, link.nest_id]);
       const slug = taken ? `${nest.slug}-${link.nest_id.slice(0, 8)}` : nest.slug;
-      await db.run("UPDATE nests SET user_id = ?, slug = ? WHERE id = ?", [next, slug, link.nest_id]);
-      await db.run("DELETE FROM nest_collaborators WHERE nest_id = ? AND user_id = ?", [link.nest_id, next]);
+      await db.transaction(async (tx) => {
+        await tx.run("UPDATE nests SET user_id = ?, slug = ? WHERE id = ?", [next, slug, link.nest_id]);
+        await tx.run("DELETE FROM nest_collaborators WHERE nest_id = ? AND user_id = ?", [link.nest_id, next]);
+      });
       owner = next;
     }
 
@@ -216,6 +220,15 @@ export async function syncChatNest(link: ChatNestLink): Promise<boolean> {
   }
 }
 
+async function firstWhoMayOwn(desired: Array<{ userId: string }>): Promise<string | undefined> {
+  const { assertCanCreateNest } = await import("../nests/service.js");
+  for (const d of desired) {
+    if (config.AUTH_MODE === "open") return d.userId;
+    if (await assertCanCreateNest(d.userId).then(() => true, () => false)) return d.userId;
+  }
+  return undefined;
+}
+
 /** Sync the nest of one container, if it has one. */
 export async function syncContainerNest(parentNestId: string, containerId: string): Promise<void> {
   const link = await chatNestForContainer(parentNestId, containerId);
@@ -226,12 +239,6 @@ export async function syncContainerNest(parentNestId: string, containerId: strin
 export async function syncChatNestsOfParent(parentNestId: string): Promise<void> {
   const rows = (await getDb().all("SELECT * FROM container_nests WHERE parent_nest_id = ?", [parentNestId]).catch(() => [])) as ChatNestLink[];
   for (const link of rows) await syncChatNest(link);
-}
-
-/** Finish a sync that failed earlier (a member opened the channel). */
-export async function resyncIfPending(parentNestId: string, containerId: string): Promise<void> {
-  const link = await chatNestForContainer(parentNestId, containerId);
-  if (link && link.sync_pending) await syncChatNest(link);
 }
 
 /**

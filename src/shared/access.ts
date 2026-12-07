@@ -549,8 +549,9 @@ async function resolveChatNestAccess(
     }
     if (pair?.status !== "on" || !bothHere) tier = "read";
   }
-  const permission: NestPermission =
-    stored === "owner" && (row.chat_kind !== "dm" || tier === "write") ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
+  // The owner too is capped at the tier: a viewer there (or a one-on-one
+  // without both people's yes) only reads here.
+  const permission: NestPermission = stored === "owner" && tier === "write" ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
   return {
     ...closed,
     permission,

@@ -285,45 +285,10 @@ export async function promoteThread(
     };
   }
 
-  const comments = (await db.all(
-    `SELECT id, author, body, created_at, client_json FROM annotation_comments
-      WHERE thread_id = ? ORDER BY created_at ASC, id ASC`,
-    [threadId],
-  )) as Array<{ id: string; author: string; body: string; created_at: string; client_json: string | null }>;
-
-  const title = (typeof input.title === "string" && input.title.trim()
-    ? input.title.trim()
-    : deriveTitle(comments[0]?.body ?? "", kind)
-  ).slice(0, MAX_TITLE);
-
-  const names = await displayNames(comments.map((c) => c.author));
-  const quoted: string[] = [];
-  for (const c of comments.slice(0, MAX_QUOTED_MESSAGES)) {
-    const who = (await namedActor(c.author, deserializeClient(c.client_json), names)).actor;
-    quoted.push(`> **${who.label}** · ${readableTime(c.created_at)}\n${quote(c.body)}`);
-  }
-  const more = comments.length > MAX_QUOTED_MESSAGES ? `\n\n…and ${comments.length - MAX_QUOTED_MESSAGES} more message(s) in the thread.` : "";
-  const label = kind === "decision" ? "Decision" : "Task";
-  const content =
-    `${label} promoted from a thread on [[${row.node_id}]].\n\n` +
-    (summary ? `${summary}\n\n` : "") +
-    `## Thread\n\n${quoted.join("\n\n") || "_The thread has no messages._"}${more}\n`;
-
-  const folder = typeof input.folder === "string" && input.folder.trim() ? input.folder.trim() : kind === "decision" ? "decisions" : "tasks";
-  const created = await createNode(
-    nestId,
-    {
-      title,
-      content,
-      type: kind === "task" ? "task" : "document",
-      tags: kind === "decision" ? ["#decision"] : [],
-      folder,
-      sourceThread,
-      ...(caller.client ? { client: caller.client } : {}),
-    },
-    userEmail,
-    { notifyMentions: false },
-  );
+  const { title, spec } = await nodeFromThread(threadId, kind, input, summary, `promoted from a thread on [[${row.node_id}]]`);
+  const created = await createNode(nestId, { ...spec, sourceThread, ...(caller.client ? { client: caller.client } : {}) }, userEmail, {
+    notifyMentions: false,
+  });
   const node = created.node;
 
   // Best-effort graph edge back to where the conversation lives.
@@ -406,40 +371,11 @@ async function promoteIntoChannelNest(
       existing: true,
     };
   }
-  const db = getDb();
-  const comments = (await db.all(
-    `SELECT id, author, body, created_at, client_json FROM annotation_comments
-      WHERE thread_id = ? ORDER BY created_at ASC, id ASC`,
-    [row.id],
-  )) as Array<{ id: string; author: string; body: string; created_at: string; client_json: string | null }>;
-  const title = (typeof input.title === "string" && input.title.trim() ? input.title.trim() : deriveTitle(comments[0]?.body ?? "", kind)).slice(0, MAX_TITLE);
-  const names = await displayNames(comments.map((c) => c.author));
-  const quoted: string[] = [];
-  for (const c of comments.slice(0, MAX_QUOTED_MESSAGES)) {
-    const who = (await namedActor(c.author, deserializeClient(c.client_json), names)).actor;
-    quoted.push(`> **${who.label}** · ${readableTime(c.created_at)}\n${quote(c.body)}`);
-  }
-  const more = comments.length > MAX_QUOTED_MESSAGES ? `\n\n…and ${comments.length - MAX_QUOTED_MESSAGES} more message(s) in the thread.` : "";
-  const label = kind === "decision" ? "Decision" : "Task";
-  const content =
-    `${label} promoted from a thread in ${row.node_id.startsWith("nodes/conversations/") ? "your one-on-one conversation" : `the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}`}.\n\n` +
-    (summary ? `${summary}\n\n` : "") +
-    `## Thread\n\n${quoted.join("\n\n") || "_The thread has no messages._"}${more}\n`;
-  const folder = typeof input.folder === "string" && input.folder.trim() ? input.folder.trim() : kind === "decision" ? "decisions" : "tasks";
-  const created = await createNode(
-    target,
-    {
-      title,
-      content,
-      type: kind === "task" ? "task" : "document",
-      tags: kind === "decision" ? ["#decision"] : [],
-      folder,
-      sourceThread,
-      ...(caller.client ? { client: caller.client } : {}),
-    },
-    userEmail,
-    { notifyMentions: false },
-  );
+  const from = `promoted from a thread in ${row.node_id.startsWith("nodes/conversations/") ? "your one-on-one conversation" : `the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}`}`;
+  const { title, spec } = await nodeFromThread(row.id, kind, input, summary, from);
+  const created = await createNode(target, { ...spec, sourceThread, ...(caller.client ? { client: caller.client } : {}) }, userEmail, {
+    notifyMentions: false,
+  });
   const node = created.node;
   const thread = await addComment(
     nestId,
@@ -465,6 +401,30 @@ async function promoteIntoChannelNest(
     reply: { thread_id: row.id, comment_id: justWritten(thread, userEmail) },
     existing: false,
   };
+}
+
+/** The node a promote writes: its title, the thread quoted, its folder. `from` says where it came from. */
+async function nodeFromThread(threadId: string, kind: PromoteKind, input: { title?: unknown; folder?: unknown }, summary: string, from: string) {
+  const comments = (await getDb().all(
+    `SELECT id, author, body, created_at, client_json FROM annotation_comments
+      WHERE thread_id = ? ORDER BY created_at ASC, id ASC`,
+    [threadId],
+  )) as Array<{ id: string; author: string; body: string; created_at: string; client_json: string | null }>;
+  const title = (typeof input.title === "string" && input.title.trim() ? input.title.trim() : deriveTitle(comments[0]?.body ?? "", kind)).slice(0, MAX_TITLE);
+  const names = await displayNames(comments.map((c) => c.author));
+  const quoted: string[] = [];
+  for (const c of comments.slice(0, MAX_QUOTED_MESSAGES)) {
+    const who = (await namedActor(c.author, deserializeClient(c.client_json), names)).actor;
+    quoted.push(`> **${who.label}** · ${readableTime(c.created_at)}\n${quote(c.body)}`);
+  }
+  const more = comments.length > MAX_QUOTED_MESSAGES ? `\n\n…and ${comments.length - MAX_QUOTED_MESSAGES} more message(s) in the thread.` : "";
+  const content =
+    `${kind === "decision" ? "Decision" : "Task"} ${from}.\n\n` +
+    (summary ? `${summary}\n\n` : "") +
+    `## Thread\n\n${quoted.join("\n\n") || "_The thread has no messages._"}${more}\n`;
+  const folder = typeof input.folder === "string" && input.folder.trim() ? input.folder.trim() : kind === "decision" ? "decisions" : "tasks";
+  const spec = { title, content, type: kind === "task" ? "task" : "document", tags: kind === "decision" ? ["#decision"] : [], folder };
+  return { title, spec };
 }
 
 export function promoteText(r: PromoteResult): string {

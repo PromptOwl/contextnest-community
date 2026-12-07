@@ -192,7 +192,7 @@ sharingRoutes.get("/mentionable", async (c) => {
   // Name + email only: the picker shows a person and inserts their address.
   // `source` (owner/collaborator/team/steward/grant) stays out — how someone
   // got access is not the mention picker's business. Nest people only, never
-  // the server directory (PO-1228): a typed email still invites via findDirectoryPerson.
+  // the server directory (PO-1228). A typed email off the nest reaches nobody (PO-1597).
   return c.json({
     people: people.map((p) => ({ email: p.email, name: p.name, member: true })),
   });

@@ -31,7 +31,7 @@ import { listNestPeople } from "../nests/people-service.js";
 import { updateNode } from "../nodes/service.js";
 import { CodedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { insertNotification } from "../notify/inbox.js";
-import { chatNestForContainer, joinedNotice, nestNotice, syncChatNest } from "./chat-nests.js";
+import { chatNestForContainer, joinedNotice, nestNotice, syncContainerNest } from "./chat-nests.js";
 import { getReadableChannel, isNestMember, type ChannelView } from "../channels/channel-service.js";
 import { tagsOf } from "../channels/channel-node.js";
 import { emitChatEvent } from "./events.js";
@@ -132,7 +132,7 @@ export async function inviteChannelMember(
   for (const h of agents) if (await addAgentMember(caller.nestId, node.id, h, me)) added = `@${h}`;
   if (added) emitChatEvent(caller.nestId, { type: "membership.changed", conversation: node.id, action: "added", member: added, by: me });
   if (own && newPeople.length) {
-    await syncNestOf(caller.nestId, node.id);
+    await syncContainerNest(caller.nestId, node.id);
     for (const email of newPeople) {
       await insertNotification({ nestId: caller.nestId, userEmail: email, kind: "channel_nest", subjectId: node.id, message: joinedNotice(view.name, own.name) }).catch(
         (err) => console.warn("[chat-nests] joined notice not sent", err?.message ?? err),
@@ -140,12 +140,6 @@ export async function inviteChannelMember(
     }
   }
   return listChannelMembers(caller, node.id);
-}
-
-/** Bring the channel's own nest in line with its members (PO-1555); a no-op without one. */
-async function syncNestOf(nestId: string, nodeId: string): Promise<void> {
-  const link = await chatNestForContainer(nestId, nodeId);
-  if (link) await syncChatNest(link);
 }
 
 /**
@@ -160,11 +154,13 @@ export async function removeChannelMember(caller: Caller, rawName: unknown, memb
   if (typeof member !== "string" || !member.trim()) throw new ValidationError("member is required — a name or an email.");
   const spec = member.trim().replace(/^@/, "").toLowerCase();
   const people = await listPeople(caller.nestId, node.id);
-  const target = people.find((p) => p.email.toLowerCase() === spec || (p.name ?? "").trim().toLowerCase() === spec);
-  if (!target) throw new NotFoundError("That person is not a member of this channel.");
+  const hits = people.filter((p) => p.email.toLowerCase() === spec || (p.name ?? "").trim().toLowerCase() === spec);
+  if (!hits.length) throw new NotFoundError("That person is not a member of this channel.");
+  if (hits.length > 1) throw new ValidationError("More than one member has that name. Use their email.");
+  const target = hits[0];
   if (target.user_id === caller.userId) throw new ValidationError("To remove yourself, leave the channel.");
   await removePersonMember(caller.nestId, node.id, target.user_id);
-  await syncNestOf(caller.nestId, node.id);
+  await syncContainerNest(caller.nestId, node.id);
   const me = caller.userEmail.toLowerCase();
   emitChatEvent(caller.nestId, { type: "membership.changed", conversation: node.id, action: "removed", member: target.email, by: me });
   return listChannelMembers(caller, node.id);
@@ -192,7 +188,7 @@ export async function leaveChannel(caller: Caller, rawName: unknown): Promise<{ 
     }
   }
   await removePersonMember(caller.nestId, node.id, caller.userId);
-  await syncNestOf(caller.nestId, node.id);
+  await syncContainerNest(caller.nestId, node.id);
   emitChatEvent(caller.nestId, { type: "membership.changed", conversation: node.id, action: "left", member: me, by: me });
   return { left: true, channel: node.id };
 }
