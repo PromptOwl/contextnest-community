@@ -16,6 +16,15 @@ describe("po-1558 KeepCurrentFields", () => {
     expect(h).not.toContain('data-testid="keep-current-folder-competitors"');
   });
 
+  it("EX-1: weekly asks for the day and time (Monday 8:00 by default); hourly asks for neither", () => {
+    const h = renderToStaticMarkup(<KeepCurrentFields input={EMPTY_INPUT} onChange={() => {}} folders={[]} />);
+    expect(h).toContain('data-testid="keep-current-weekday"');
+    expect(h).toContain('data-testid="keep-current-time"');
+    expect([EMPTY_INPUT.weekday, EMPTY_INPUT.time]).toEqual([1, "08:00"]);
+    const hourly = renderToStaticMarkup(<KeepCurrentFields input={{ ...EMPTY_INPUT, cadence: "hourly" }} onChange={() => {}} folders={[]} />);
+    expect(hourly).not.toContain('data-testid="keep-current-time"');
+  });
+
   it("lists the nest's folders when it reads only some", () => {
     const h = renderToStaticMarkup(<KeepCurrentFields input={{ ...EMPTY_INPUT, readAll: false }} onChange={() => {}} folders={["competitors", "competitors/pricing"]} />);
     expect(h).toContain('data-testid="keep-current-folder-competitors/pricing"');

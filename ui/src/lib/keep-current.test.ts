@@ -7,6 +7,7 @@ import {
   changeInstructions,
   instructionsStateOf,
   keepCurrentConfig,
+  scheduleTiming,
   setUpKeepCurrent,
   statusLines,
   type KeepCurrentInput,
@@ -20,6 +21,8 @@ const INPUT: KeepCurrentInput = {
   read: ["competitors"],
   suggestEdits: true,
   cadence: "weekly",
+  time: "08:00",
+  weekday: 1,
   effort: "standard",
 };
 
@@ -40,8 +43,8 @@ function fakeOps(status = "draft") {
     saveConfig: async (id, config) => {
       calls.push(`config ${id} ${config.persona.name} read=${config.scope.read.join(",")} propose=${config.scope.propose.join(",")} enabled=${config.enabled}`);
     },
-    createSchedule: async (id, minutes) => {
-      calls.push(`schedule ${id} every ${minutes}`);
+    createSchedule: async (id, t) => {
+      calls.push(`schedule ${id} every ${t.every_minutes} at ${t.at_time} day ${t.weekday}`);
     },
   };
   return { ops, calls };
@@ -55,7 +58,7 @@ describe("po-1558 setUpKeepCurrent", () => {
       "create Competitor watch :: Check our competitors' pricing pages and suggest edits.",
       "submit nodes/agents/competitor-watch",
       "config nodes/agents/competitor-watch Competitor watch read=competitors propose=* enabled=true",
-      `schedule nodes/agents/competitor-watch every ${CADENCE_MINUTES.weekly}`,
+      `schedule nodes/agents/competitor-watch every ${CADENCE_MINUTES.weekly} at 08:00 day 1`,
     ]);
     expect(r).toEqual({ nodeId: "nodes/agents/competitor-watch", instructions: "in_review", problem: null });
   });
@@ -130,6 +133,12 @@ describe("po-1558 cadence", () => {
     expect(cadenceOf(null)).toBe("off");
     expect(cadenceOf(10080)).toBe("weekly");
     expect(cadenceOf(90)).toBe("custom");
+  });
+
+  it("EX-1 and EX-9: weekly and daily run at a time of day in her zone; hourly repeats", () => {
+    expect(scheduleTiming("weekly", "08:00", 1, "America/New_York")).toEqual({ every_minutes: 10080, at_time: "08:00", weekday: 1, time_zone: "America/New_York" });
+    expect(scheduleTiming("daily", "07:30", 1, "Asia/Kolkata")).toEqual({ every_minutes: 1440, at_time: "07:30", weekday: null, time_zone: "Asia/Kolkata" });
+    expect(scheduleTiming("hourly", "08:00", 1, "Asia/Kolkata")).toEqual({ every_minutes: 60, at_time: null, weekday: null, time_zone: null });
   });
 });
 

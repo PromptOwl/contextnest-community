@@ -4859,6 +4859,11 @@ export interface Schedule {
   id: string;
   agent_node: string;
   every_minutes: number;
+  /** A time of day ("HH:MM") in time_zone; null = every N minutes. */
+  at_time: string | null;
+  /** 0 = Sunday … 6 = Saturday; null = every day. */
+  weekday: number | null;
+  time_zone: string | null;
   enabled: boolean;
   last_run_at: string | null;
   next_due_at: string | null;
@@ -4868,6 +4873,13 @@ export interface Schedule {
   created_at: string;
 }
 
+export interface ScheduleTiming {
+  every_minutes: number;
+  at_time?: string | null;
+  weekday?: number | null;
+  time_zone?: string | null;
+}
+
 export async function listSchedules(nestId: string) {
   const r = await request<{ schedules: Schedule[] }>(`/nests/${nestId}/schedules`);
   return r.schedules;
@@ -4875,9 +4887,8 @@ export async function listSchedules(nestId: string) {
 
 export async function createSchedule(
   nestId: string,
-  body: {
+  body: ScheduleTiming & {
     agent_node: string;
-    every_minutes: number;
     enabled?: boolean;
     max_runs?: number | null;
   },
@@ -4892,7 +4903,7 @@ export async function createSchedule(
 export async function updateSchedule(
   nestId: string,
   id: string,
-  body: { every_minutes?: number; enabled?: boolean; max_runs?: number | null },
+  body: Partial<ScheduleTiming> & { enabled?: boolean; max_runs?: number | null },
 ) {
   const r = await request<{ schedule: Schedule }>(
     `/nests/${nestId}/schedules/${id}`,

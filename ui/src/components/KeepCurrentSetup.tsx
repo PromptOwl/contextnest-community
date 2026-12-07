@@ -33,10 +33,11 @@ import {
 } from "../lib/api";
 import {
   CADENCE_LABEL,
-  CADENCE_MINUTES,
+  WEEKDAYS,
   cadenceOf,
   changeInstructions,
   instructionsStateOf,
+  scheduleTiming,
   setUpKeepCurrent,
   statusLines,
   type Cadence,
@@ -78,8 +79,8 @@ export function keepCurrentOps(nestId: string): KeepCurrentOps {
     saveConfig: async (id, config) => {
       await saveMetacognitionAgent(nestId, id, config);
     },
-    createSchedule: async (id, minutes) => {
-      await createSchedule(nestId, { agent_node: id, every_minutes: minutes });
+    createSchedule: async (id, timing) => {
+      await createSchedule(nestId, { agent_node: id, ...timing });
     },
   };
 }
@@ -112,6 +113,55 @@ function CadencePicker({ value, onChange, name }: { value: Cadence | "custom"; o
         </Radio>
       ))}
       {value === "custom" && <span className="text-xs text-muted-foreground">A custom interval is set. Pick one to replace it.</span>}
+    </div>
+  );
+}
+
+/** Day and time for daily and weekly runs, in the viewer's time zone. */
+function WhenPicker({
+  cadence,
+  time,
+  weekday,
+  onChange,
+  disabled,
+}: {
+  cadence: Cadence | "custom";
+  time: string;
+  weekday: number;
+  onChange: (next: { time: string; weekday: number }) => void;
+  disabled?: boolean;
+}) {
+  if (cadence !== "daily" && cadence !== "weekly") return null;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
+      {cadence === "weekly" && (
+        <select
+          className="h-8 rounded-md border bg-background px-2"
+          value={weekday}
+          onChange={(e) => onChange({ time, weekday: Number(e.target.value) })}
+          disabled={disabled}
+          aria-label="Day"
+          data-testid="keep-current-weekday"
+        >
+          {WEEKDAYS.map((d, i) => (
+            <option key={d} value={i}>
+              {d}s
+            </option>
+          ))}
+        </select>
+      )}
+      <span>at</span>
+      <input
+        type="time"
+        className="h-8 rounded-md border bg-background px-2"
+        value={time}
+        onChange={(e) => e.target.value && onChange({ time: e.target.value, weekday })}
+        disabled={disabled}
+        aria-label="Time"
+        data-testid="keep-current-time"
+      />
+      <span className="text-xs text-muted-foreground">your time ({tz})</span>
     </div>
   );
 }
@@ -193,8 +243,9 @@ export function KeepCurrentFields({
           Only leave comments
         </Radio>
       </Section>
-      <Section title="How often?" hint="The first run starts when the instructions are approved and the schedule is due; then it repeats.">
+      <Section title="How often?" hint="Runs are skipped until the instructions are approved. Daily and weekly runs keep your local time when the clocks change.">
         <CadencePicker name="kc-cadence" value={input.cadence} onChange={(cadence) => set({ cadence })} />
+        <WhenPicker cadence={input.cadence} time={input.time} weekday={input.weekday} onChange={set} />
       </Section>
       <Section title="How much per run?">
         <div className="flex flex-wrap gap-x-4 gap-y-1.5">
@@ -217,6 +268,8 @@ export const EMPTY_INPUT: KeepCurrentInput = {
   read: [],
   suggestEdits: true,
   cadence: "weekly",
+  time: "08:00",
+  weekday: 1,
   effort: "standard",
 };
 
@@ -348,14 +401,16 @@ export function KeepCurrentSetup({
 
   const unchanged = text.trim() === savedText.trim();
   const cadence = schedule ? cadenceOf(schedule.every_minutes) : "off";
-  const setCadence = (next: Cadence) =>
+  const time = schedule?.at_time ?? "08:00";
+  const weekday = schedule?.weekday ?? 1;
+  const applyTiming = (next: Cadence, when = { time, weekday }) =>
     act("cadence", async () => {
       if (next === "off") {
         if (schedule) await deleteSchedule(nestId, schedule.id);
-      } else if (schedule) {
-        await updateSchedule(nestId, schedule.id, { every_minutes: CADENCE_MINUTES[next] });
       } else {
-        await createSchedule(nestId, { agent_node: id, every_minutes: CADENCE_MINUTES[next] });
+        const timing = scheduleTiming(next, when.time, when.weekday);
+        if (schedule) await updateSchedule(nestId, schedule.id, timing);
+        else await createSchedule(nestId, { agent_node: id, ...timing });
       }
       await load(id);
     });
@@ -401,7 +456,14 @@ export function KeepCurrentSetup({
             </div>
           </Section>
           <Section title="How often?">
-            <CadencePicker name={`kc-cadence-${id}`} value={cadence} onChange={setCadence} />
+            <CadencePicker name={`kc-cadence-${id}`} value={cadence} onChange={(c) => applyTiming(c)} />
+            <WhenPicker
+              cadence={cadence}
+              time={time}
+              weekday={weekday}
+              disabled={!!busy}
+              onChange={(when) => cadence !== "custom" && applyTiming(cadence, when)}
+            />
             {schedule && (
               <label className="flex items-center gap-2 pt-1 text-sm">
                 <Switch

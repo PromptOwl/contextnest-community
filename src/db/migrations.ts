@@ -2928,6 +2928,17 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("107_container_nests");
   }
+
+  // 108: a schedule at a time of day (PO-1558): "Mondays 8:00" in the
+  //   creator's zone. NULL at_time = the old every-N-minutes interval.
+  if (!hasMigration("108_schedule_time_of_day")) {
+    db.exec(`
+      ALTER TABLE schedules ADD COLUMN at_time TEXT;
+      ALTER TABLE schedules ADD COLUMN weekday INTEGER;
+      ALTER TABLE schedules ADD COLUMN time_zone TEXT;
+    `);
+    recordMigration("108_schedule_time_of_day");
+  }
 }
 
 /**

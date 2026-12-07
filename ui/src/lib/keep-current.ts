@@ -6,7 +6,7 @@
  * nest's rules require), the metacognition settings, and a schedule.
  * The logic lives here, apart from the component, so it can be tested.
  */
-import type { MetacognitionAgentConfig } from "./api";
+import type { MetacognitionAgentConfig, ScheduleTiming } from "./api";
 import { EMPTY_NOTIFY, PRESETS, toNotifyConfig, type Effort } from "./metacognition-form";
 
 export type Cadence = "off" | "hourly" | "daily" | "weekly";
@@ -27,6 +27,8 @@ export function cadenceOf(everyMinutes: number | null | undefined): Cadence | "c
   return hit ?? "custom";
 }
 
+export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
 export interface KeepCurrentInput {
   name: string;
   /** Plain words; they become the agent document's text. */
@@ -36,7 +38,25 @@ export interface KeepCurrentInput {
   /** Propose edits where it reads; off = comments only. */
   suggestEdits: boolean;
   cadence: Cadence;
+  /** "HH:MM" for daily and weekly runs, in the viewer's time zone. */
+  time: string;
+  /** 0 = Sunday … 6 = Saturday, for weekly runs. */
+  weekday: number;
   effort: Effort;
+}
+
+/**
+ * Daily and weekly runs happen at a time of day in the viewer's zone, so
+ * "Mondays 8:00" stays 8:00 across a daylight-saving change. Hourly repeats.
+ */
+export function scheduleTiming(cadence: Exclude<Cadence, "off">, time: string, weekday: number, timeZone?: string): ScheduleTiming {
+  if (cadence === "hourly") return { every_minutes: CADENCE_MINUTES.hourly, at_time: null, weekday: null, time_zone: null };
+  return {
+    every_minutes: CADENCE_MINUTES[cadence],
+    at_time: time,
+    weekday: cadence === "weekly" ? weekday : null,
+    time_zone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
 }
 
 export interface KeepCurrentOps {
@@ -44,7 +64,7 @@ export interface KeepCurrentOps {
   updateAgentDoc: (id: string, content: string) => Promise<{ status: string }>;
   submitForReview: (id: string) => Promise<void>;
   saveConfig: (id: string, config: MetacognitionAgentConfig & { enabled: boolean }) => Promise<void>;
-  createSchedule: (id: string, everyMinutes: number) => Promise<void>;
+  createSchedule: (id: string, timing: ScheduleTiming) => Promise<void>;
 }
 
 /** draft = not sent for review (submitting failed); rejected = a reviewer said no. */
@@ -94,7 +114,7 @@ export async function setUpKeepCurrent(
       instructions = "in_review";
     }
     await ops.saveConfig(doc.id, keepCurrentConfig({ ...input, name }));
-    if (input.cadence !== "off") await ops.createSchedule(doc.id, CADENCE_MINUTES[input.cadence]);
+    if (input.cadence !== "off") await ops.createSchedule(doc.id, scheduleTiming(input.cadence, input.time, input.weekday));
   } catch (e) {
     const why = e instanceof Error ? e.message : "unknown error";
     return { nodeId: doc.id, instructions, problem: `The agent was created, but the set-up did not finish (${why}). Open More settings to finish it.` };
