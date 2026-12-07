@@ -988,7 +988,7 @@ export function DocumentEditor({
     (async () => {
       try {
         const { census } = await qc.fetchQuery(reads.census(nestId));
-        if (!cancelled) setNestFolders(census.folders.map((f) => f.path));
+        if (!cancelled && census) setNestFolders(census.folders.map((f) => f.path));
       } catch {
         /* best-effort: the picker still offers document-derived folders */
       }
@@ -3676,6 +3676,7 @@ export function DocumentEditor({
                     people={roster?.people ?? []}
                     me={currentEmail}
                     canEdit={canEditContent && !isArchived}
+                    canInvite={(canShare || permission === "admin") && !isArchived}
                     onSaved={(n) => {
                       if (typeof n?.version === "number") setBaseVersion(n.version);
                       setAssignee(n?.assignee ?? undefined);

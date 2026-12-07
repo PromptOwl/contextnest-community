@@ -218,7 +218,6 @@ describe("AC-GRW-02: ?refresh=true rescans the disk only for callers who could r
       [pubNest, outsider, "never added, public"],
       [orgNest, outsider, "never added, org-visible"],
       [teamNest, viewer, "read-only collaborator"],
-      [teamNest, scoped, "steward of one document"],
     ] as const) {
       const before = await staged(nest);
       editOnDisk(nest, APPROVED, `typed after the last scan (${label})`);
@@ -341,8 +340,15 @@ describe("AC-GRW-05: a comment can't be left or resolved on a document the calle
 });
 
 describe("AC-GRW-06: people added to the nest read and write all of it, as before", () => {
-  it("AC-GRW-06 the owner, a writer, a read-only collaborator and a steward get the pending external edit and its text", async () => {
-    for (const u of [owner, writer, viewer, scoped]) {
+  it("AC-GRW-06 a steward of one document does not reach the nest-wide external edits or another document (po-1569)", async () => {
+    expect((await externalEdits(teamNest, scoped)).status).toBe(404);
+    expect((await externalEdits(teamNest, scoped, "?refresh=true&count=1")).status).toBe(404);
+    expect((await editDetail(teamNest, APPROVED, scoped)).status).toBe(404);
+    expect((await addComment(teamNest, DRAFT, scoped)).status).toBe(404);
+  });
+
+  it("AC-GRW-06 the owner, a writer and a read-only collaborator get the pending external edit and its text", async () => {
+    for (const u of [owner, writer, viewer]) {
       const list = await externalEdits(teamNest, u);
       expect(list.status, u.email).toBe(200);
       expect(list.data.entries.map((e: any) => e.document_id), u.email).toContain(APPROVED);
@@ -378,8 +384,8 @@ describe("AC-GRW-06: people added to the nest read and write all of it, as befor
     }
   });
 
-  it("AC-GRW-06 a read-only collaborator and a steward still comment on, and resolve comments on, an unapproved draft", async () => {
-    for (const u of [viewer, scoped]) {
+  it("AC-GRW-06 a read-only collaborator still comments on, and resolves comments on, an unapproved draft", async () => {
+    for (const u of [viewer]) {
       const made = await addComment(teamNest, DRAFT, u, `a question from ${u.email}`);
       expect(made.status, u.email).toBe(201);
       const done = await resolve(teamNest, DRAFT, u, made.data.comment.id);

@@ -222,7 +222,6 @@ describe("AC-EED-01: on a governed nest, only someone who may approve the docume
     ["a signed-in person never added to an org-visible nest", () => orgNest, PRICING, () => outsider, /only reviewers|not a steward/i],
     ["a read-only collaborator", () => teamNest, PRICING, () => viewer, /only reviewers/i],
     ["a write collaborator who is not a reviewer", () => teamNest, PRICING, () => writer, /only reviewers/i],
-    ["a reviewer of one other document", () => teamNest, PRICING, () => docReviewer, /only reviewers|not a steward/i],
     ["someone holding only a read share on the document", () => teamNest, SHARED, () => guest, /only reviewers|not a steward/i],
     ["the owner, while approvals go to assigned reviewers (self-approve off)", () => teamNest, PRICING, () => owner, /self-approve is off/i],
   ];
@@ -232,6 +231,12 @@ describe("AC-EED-01: on a governed nest, only someone who may approve the docume
       await expectRefused(nest(), node, who(), 403, message);
     });
   }
+
+  it("AC-EED-01 a reviewer of one other document can't open this one, and its decisions are not found (po-1569)", async () => {
+    // A document steward reads only its own document, like a share grantee.
+    expect((await get(`/nests/${teamNest}/nodes/${PRICING}`, docReviewer)).status).toBe(404);
+    await expectRefused(teamNest, PRICING, docReviewer, 404, /not found/i);
+  });
 
   it("AC-EED-01 the refusal is the one the version-review route gives the same person", async () => {
     const submitted = "nodes/style-guide";

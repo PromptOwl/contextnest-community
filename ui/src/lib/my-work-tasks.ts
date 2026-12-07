@@ -1,5 +1,27 @@
 import type { AssignedItem } from "./api";
 import { dueState, priorityRank } from "./board-tasks";
+import { currentStage, withStage } from "./task-details";
+
+/** The tags that put a task in the nest's done column: its stage swapped for
+ *  the done value, or the bare done tag when it has no stage. With several done
+ *  columns: `done` if there is one, else the first in stage order, else the first. */
+export function markDoneTags(
+  tags: readonly string[],
+  ns: string,
+  doneTags: readonly string[],
+  stageOrder: readonly string[] = [],
+): string[] {
+  const all = doneTags.map((t) => t.replace(/^#/, "").toLowerCase());
+  const value = (t: string) => t.slice(t.indexOf(":") + 1);
+  const done =
+    all.find((t) => value(t) === "done") ??
+    stageOrder.map((s) => all.find((t) => value(t) === s.toLowerCase())).find(Boolean) ??
+    all[0] ??
+    "done";
+  const i = done.indexOf(":");
+  if (i > 0) return withStage(tags, done.slice(0, i), done.slice(i + 1));
+  return currentStage(tags, ns) !== undefined ? withStage(tags, ns, done) : [...tags, done];
+}
 
 /**
  * Pure logic for the Tasks list on My Work: which task is open, which stage it

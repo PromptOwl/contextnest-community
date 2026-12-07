@@ -47,7 +47,7 @@ import { filterAccessible } from "../governance/access-guard.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { canCreateInNest, canUserEdit } from "../governance/stewardship-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
@@ -161,8 +161,7 @@ const CHANNEL_ARCHIVED: PostRefusal = { status: 409, error: "This channel is arc
  * only through its visibility (public, org) or only through a document share
  * is not.
  */
-const isMember = (access: { permission: string; isPublicReader: boolean }) =>
-  access.permission !== "none" && !access.isPublicReader;
+const isMember = isChatMember;
 
 /** Is this caller a person added to the nest? (Open mode: everyone is.) */
 export async function isNestMember(nestId: string, userId: string): Promise<boolean> {

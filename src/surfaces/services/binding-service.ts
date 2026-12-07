@@ -102,6 +102,7 @@ export const BOOT_CAS_ATTEMPTS = 5;
 
 /** Uniform "not found" for conversations the caller may not inspect (M5). */
 const CONVERSATION_NOT_FOUND = "Conversation not found.";
+const SLACK_BUSY = "Nest is making too many Slack calls for this workspace right now. Try again in a minute.";
 
 const nowIso = () => new Date().toISOString();
 
@@ -331,6 +332,8 @@ export interface BindInput {
  */
 async function assertMayInspect(actorUserId: string, ev: Evaluation): Promise<void> {
   if (await isOrgAdmin(actorUserId)) return;
+  // po-1599: Nest's own per-workspace Slack budget is full. That says nothing about the conversation.
+  if (!ev.members.known && ev.members.reason === "ratelimited") throw new ConflictError(SLACK_BUSY);
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;
@@ -396,7 +399,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   const { readers, install } = ev;
   const nest = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as { visibility: string } | undefined;
   const universe_cause = !readers.universe ? null : nest?.visibility === "public" ? "public" : nest?.visibility === "org" ? "shared_deployment" : "link";
-  if (!ev.members.known) return { absent_readers: [], members_not_readers: [], universe_cause };
+  if (!ev.members.known) return { absent_readers: [], members_not_readers: [], server_admins: [], universe_cause };
 
   const people = ev.mapped.filter((m) => !m.is_bot && !m.is_guest && !m.is_external);
   const present = new Set(people.map((m) => m.community_user_id).filter(Boolean));
@@ -409,7 +412,9 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     ...people.filter((m) => !m.community_user_id || (!readers.users.includes(m.community_user_id) && !readers.serverAdmins.includes(m.community_user_id))),
     ...bots,
   ].slice(0, PEOPLE_CAP);
-  const ids = [...absentIds, ...outsiders.map((m) => m.community_user_id)].filter((u): u is string => !!u && !u.includes(":"));
+  // Server admins count as readers (they can open the nest by link), so they never need adding: say so by name.
+  const adminIds = [...new Set(people.map((m) => m.community_user_id).filter((u): u is string => !!u && readers.serverAdmins.includes(u) && !readers.users.includes(u)))].slice(0, PEOPLE_CAP);
+  const ids = [...absentIds, ...adminIds, ...outsiders.map((m) => m.community_user_id)].filter((u): u is string => !!u && !u.includes(":"));
   const users = new Map(
     (ids.length
       ? ((await db.all(`SELECT id, name, email FROM users WHERE id IN (${ids.map(() => "?").join(",")})`, ids)) as Array<{ id: string; name: string | null; email: string }>)
@@ -460,7 +465,8 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     );
     absent_readers.push({ user_id: id, name: u?.name ?? null, email: u?.email ?? null, reason: known ? ("not_in_channel" as const) : ("no_slack_link" as const) });
   }
-  return { absent_readers, members_not_readers, universe_cause };
+  const server_admins = adminIds.map((id) => ({ user_id: id, name: users.get(id)?.name ?? null, email: users.get(id)?.email ?? null }));
+  return { absent_readers, members_not_readers, server_admins, universe_cause };
 }
 
 /** Create (or re-create a removed) binding. Refused (409) unless capture_ok. */
@@ -486,7 +492,13 @@ export async function createBinding(input: BindInput) {
   if (!ev.guard.capture_ok) {
     const dm = ev.conversation?.kind === "dm";
     throw new GuardRefusedError(
-      dm ? DM_REFUSED : !ev.guard.members_known ? "The conversation's members couldn't be read, so it can't be bound." : "This nest is readable by people or systems outside this conversation.",
+      dm
+        ? DM_REFUSED
+        : !ev.members.known && ev.members.reason === "warming"
+          ? "Nest is reading this workspace's member profiles. Try again in a few minutes."
+          : !ev.guard.members_known
+            ? "The conversation's members couldn't be read, so it can't be bound."
+            : "This nest is readable by people or systems outside this conversation.",
       ev.guard,
     );
   }
@@ -559,6 +571,45 @@ export async function createBinding(input: BindInput) {
   const row = await rowOrThrow(id);
   await recordBindingHistory(row, "started", input.reason?.trim().slice(0, 500) || null, input.actorUserId);
   return { binding: await bindingView(row), guard: ev.guard, disclosure: SERVER_ADMIN_DISCLOSURE };
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Tell the channel why Nest changed, so members (not only admins in the control room) see it.
+ * Counts only, never names: who reads the nest is not the channel's business. Best effort, capped at 5 s.
+ */
+async function tellChannel(row: BindingRow, kind: "paused" | "redacted"): Promise<void> {
+  if (row.conversation_kind === "dm") return;
+  let d: { readers_absent?: number; members_not_readers?: number } = {};
+  try {
+    d = JSON.parse(row.guard_detail || "{}");
+  } catch {}
+  const absent = Number(d.readers_absent ?? 0);
+  const outside = Number(d.members_not_readers ?? 0);
+  let text: string;
+  if (kind === "paused") {
+    text = !row.members_known
+      ? "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes."
+      : absent
+        ? `Nest paused saving notes from this channel. ${plural(absent, "person who can read the nest is", "people who can read the nest are")} not in this channel. A nest admin can add them here or remove them from the nest, then resume Nest in the control room.`
+        : "Nest paused saving notes from this channel because who can read the nest changed. A nest admin can review it and resume Nest in the control room.";
+  } else {
+    if (!outside) return;
+    text = `${plural(outside, "member of this channel can't", "members of this channel can't")} read the nest, so Nest cards here now hide nest text. A nest admin can give them access to the nest.`;
+  }
+  const install = await getInstall(row.install_id);
+  const connector = install ? getConnector(install.surface) : null;
+  if (!connector?.postNotice) return;
+  const { bindingRef } = await import("./card-service.js");
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([connector.postNotice(bindingRef(row), text), new Promise((_, rej) => (t = setTimeout(() => rej(new Error("timeout")), 5_000)))]);
+  } catch (err) {
+    logCaught("guard", err, { install: row.install_id, binding: row.id, call: `notice_${kind}` }, "warn");
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 async function pause(row: BindingRow, to: BindingStatus, reason: PauseReason, extra: Record<string, unknown> = {}): Promise<void> {
@@ -642,7 +693,7 @@ async function failClosed(row: BindingRow): Promise<void> {
  * guard_dirty is cleared only if no invalidation arrived since the re-check
  * started (dirty epoch, H2). A throw fails closed (M1).
  */
-export async function recheckBinding(id: string): Promise<BindingRow> {
+export async function recheckBinding(id: string, opts: { periodic?: boolean } = {}): Promise<BindingRow> {
   const row = await rowOrThrow(id);
   const now = nowIso();
   if (row.status === "removed") {
@@ -674,6 +725,22 @@ export async function recheckBinding(id: string): Promise<BindingRow> {
   } catch (err) {
     logCaught("guard", err, { binding: id, call: "recheck" }); // failing closed
     await failClosed(row);
+    return rowOrThrow(id);
+  }
+  // A periodic-only re-check (nothing changed) that Slack rate-limited (or the profile fill
+  // delays) keeps the last verdict and stays due, so the next round retries it. A real change still fails closed.
+  const busy = !ev.members.known && (ev.members.reason === "ratelimited" || ev.members.reason === "warming");
+  if (opts.periodic && busy) return row;
+  // po-1599: any other busy re-check (a new binding is written dirty) holds instead of pausing: capture and
+  // cards stop, the status stays active, guard_dirty stays set, and the next round restores the flags.
+  if (busy && row.status === "active") {
+    const held = await getDb().run(
+      "UPDATE surface_bindings SET capture_ok = 0, surface_ok = 0, version = version + 1, updated_at = ? WHERE id = ? AND status = 'active' AND version = ?",
+      [now, id, row.version],
+    );
+    if (held.changes && row.surface_ok) {
+      await runSurfaceOkLostHooks({ id: row.id, install_id: row.install_id, nest_id: row.nest_id, conversation_id: row.conversation_id });
+    }
     return rowOrThrow(id);
   }
   const next = nextStatusAfterGuard(row.status, ev.guard.capture_ok);
@@ -719,6 +786,9 @@ export async function recheckBinding(id: string): Promise<BindingRow> {
     await runSurfaceOkLostHooks({ id: row.id, install_id: row.install_id, nest_id: row.nest_id, conversation_id: row.conversation_id });
   }
   if (next.paused) await pause(updated, next.status, "guard");
+  // One channel message per change: the pause, else cards now hiding nest text.
+  if (next.paused) await tellChannel(updated, "paused");
+  else if (next.status === "active" && row.surface_ok && !ev.guard.surface_ok) await tellChannel(updated, "redacted");
   return updated;
 }
 
@@ -894,7 +964,7 @@ export async function bindingActivity(id: string, actorUserId: string) {
   for (const w of windows) {
     const n = Number(w.n);
     if (w.status !== "judged") waiting += n;
-    else if (w.verdict === "propose") judged.proposed += n;
+    else if (w.verdict === "proposed" || w.verdict === "forced") judged.proposed += n;
     else if (w.verdict && FAILED_VERDICTS.has(w.verdict)) judged.failed += n;
     else judged.nothing_kept += n;
   }

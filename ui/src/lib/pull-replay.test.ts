@@ -7,6 +7,7 @@ import {
   formatBytes,
   stepHowLabel,
   sizeBasis,
+  fitTargets,
   type PullLike,
 } from "./pull-replay";
 
@@ -112,5 +113,16 @@ describe("sizeBasis — what a pull's size measures", () => {
     expect(sizeBasis("context_resolve")).toMatch(/title and body/);
     expect(sizeBasis("context_get")).toMatch(/document bodies/);
     expect(sizeBasis(null)).toMatch(/document bodies/);
+  });
+});
+
+describe("fitTargets (po-1434)", () => {
+  const nodes = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  it("frames the replayed pull's documents", () => {
+    expect(fitTargets(nodes, new Set(["b", "c"]))).toEqual([{ id: "b" }, { id: "c" }]);
+  });
+  it("frames the whole graph with no replay, or when none of the pull is drawn", () => {
+    expect(fitTargets(nodes, null)).toBe(nodes);
+    expect(fitTargets(nodes, new Set(["gone"]))).toBe(nodes);
   });
 });

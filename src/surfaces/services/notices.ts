@@ -29,8 +29,8 @@ export interface NoticeInput {
 }
 
 /** Every server admin (license admin + superadmins): the org admins here. */
-export async function serverAdminUsers(): Promise<Array<{ id: string; email: string }>> {
-  const rows = (await getDb().all("SELECT id, email FROM users WHERE COALESCE(is_service, 0) = 0")) as Array<{ id: string; email: string }>;
+export async function serverAdminUsers(): Promise<Array<{ id: string; email: string; name: string | null }>> {
+  const rows = (await getDb().all("SELECT id, email, name FROM users WHERE COALESCE(is_service, 0) = 0")) as Array<{ id: string; email: string; name: string | null }>;
   return rows.filter((r) => !!r.email && (isLicenseAdminEmail(r.email) || isSuperAdmin(r.email)));
 }
 

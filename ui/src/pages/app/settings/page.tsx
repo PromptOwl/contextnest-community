@@ -59,6 +59,8 @@ import { useAuth } from "../../../auth/AuthContext";
 import { AgentConnectPanel } from "./AgentConnectPanel";
 import { LicensePanel } from "./LicensePanel";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
+import { NavColorField } from "./NavColorField";
+import hootieIcon from "../../../assets/hootie.svg";
 import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
@@ -104,6 +106,7 @@ const TABS: {
       "community_name",
       "public_base_url",
       "logo_url",
+      "nav_color",
       "manual_sign_in",
       "promptowl_sign_in_gate",
       "posthog_key",
@@ -131,6 +134,7 @@ const TABS: {
       "experimental_doc_stream_enabled",
       "experimental_doc_pins",
       "team_chat_enabled",
+      "agent_webhook_internal_hosts",
       "subagent_max_depth",
       "subagent_max_children",
       "promptowl_teams_enabled",
@@ -177,6 +181,7 @@ const TABS: {
       "surfaces_buffer_key",
       "surfaces_judge_model",
       "surfaces_quiet_minutes",
+      "surfaces_max_auto_judges",
       "surfaces_default_cap_usd",
       "surfaces_org_name",
       "surfaces_slack_self_serve",
@@ -190,6 +195,7 @@ const TABS: {
       "provider_keys",
       "anthropic_base_url",
       "anthropic_api_key",
+      "model_fallback_promptowl",
       "hootie_enabled",
       "hootie_model",
       "hootie_name",
@@ -990,6 +996,23 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
 
             <Card>
               <CardHeader>
+                <CardTitle className="text-base">Navigation color</CardTitle>
+                <CardDescription>
+                  The color of the left navigation, for everyone on this server.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <NavColorField
+                  value={draft.nav_color ?? ""}
+                  error={fieldErrors.nav_color}
+                  logoUrl={draft.logo_url || hootieIcon}
+                  onChange={(v) => set({ nav_color: v })}
+                />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Shield className="h-4 w-4 text-muted-foreground" />
                   Manual sign-in
@@ -1462,6 +1485,21 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     aria-label="Team chat"
                     data-testid="settings-team-chat-switch"
                   />
+                </div>
+                <div className="space-y-1.5 mt-4">
+                  <Label htmlFor="agent-internal-hosts">Internal agent runner hosts</Label>
+                  <TextField
+                    id="agent-internal-hosts"
+                    error={fieldErrors.agent_webhook_internal_hosts}
+                    value={draft.agent_webhook_internal_hosts ?? ""}
+                    placeholder="runner"
+                    onChange={(v) => set({ agent_webhook_internal_hosts: v })}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Host names on this server's own network that an agent webhook may target, comma separated
+                    (e.g. <code>runner</code> for <code>http://runner:8787/wake</code>). Every other private
+                    address stays blocked. Leave empty to allow public https targets only.
+                  </p>
                 </div>
               </CardContent>
             </Card>
@@ -2466,6 +2504,13 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                   </p>
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="surfaces-max-judges">Judge runs at once</Label>
+                  <TextField id="surfaces-max-judges" error={fieldErrors.surfaces_max_auto_judges} value={draft.surfaces_max_auto_judges == null ? "" : String(draft.surfaces_max_auto_judges)} placeholder="Default: 3" onChange={(v) => set({ surfaces_max_auto_judges: v })} />
+                  <p className="text-xs text-muted-foreground">
+                    Most automatic judge runs at the same time, across all servers. 1 to 20. More conversations wait for the next 1-minute round. 🧠 asks are never held back.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
                   <Label htmlFor="surfaces-cap">Monthly spend cap per nest (USD)</Label>
                   <TextField id="surfaces-cap" error={fieldErrors.surfaces_default_cap_usd} value={draft.surfaces_default_cap_usd == null ? "" : String(draft.surfaces_default_cap_usd)} placeholder="Default: 50" onChange={(v) => set({ surfaces_default_cap_usd: v })} />
                 </div>
@@ -2609,6 +2654,29 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                         Keep current key
                       </button>
                     )}
+                  </div>
+                  {/* po-1419: when an own key fails (out of credit, refused,
+                      rate-limited, down) the call is retried once on
+                      PromptOwl's gateway, on credits. Off for servers that
+                      must keep content off PromptOwl. */}
+                  <div className="flex items-start justify-between gap-4 border-t pt-4">
+                    <div className="space-y-1">
+                      <Label htmlFor="model-fallback-promptowl">Fall back to PromptOwl's gateway</Label>
+                      <p className="text-xs text-muted-foreground">
+                        When this gateway or a nest's own key fails (out of credit, key refused,
+                        rate-limited, or down), the call is retried once on PromptOwl's gateway and
+                        metered in credits. Your key never goes to PromptOwl. Turn this off if nest
+                        content must not leave your network.
+                        {settings?.model_fallback_available === false &&
+                          " This licence has no PromptOwl gateway, so there is nothing to fall back to."}
+                      </p>
+                    </div>
+                    <Switch
+                      id="model-fallback-promptowl"
+                      checked={draft.model_fallback_promptowl !== false}
+                      onCheckedChange={(v) => set({ model_fallback_promptowl: v })}
+                      data-testid="settings-model-fallback"
+                    />
                   </div>
                 </CardContent>
               </Card>

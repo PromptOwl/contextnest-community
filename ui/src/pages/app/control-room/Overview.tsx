@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 import { CircleAlert, Check, Gauge, Hash, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getColdStart, getLedger, getRollups, getSurfacesBudget, listSurfacesBindings, type CrColdStart } from "../../../lib/api";
+import { getColdStart, getLedger, getRollups, getSurfacesBudget, getSurfacesStatus, listSurfacesBindings, type CrColdStart, type SurfacesInstallRef } from "../../../lib/api";
 import {
   LOW_PRECISION,
   channelRows,
@@ -70,6 +70,9 @@ export function Overview({
     );
     return out.filter((b): b is BudgetLite => !!b);
   }, [nestId, tick, bindings.data]);
+
+  // Server admins only: other callers get no installs, so the card stays hidden.
+  const installs = useRead(() => getSurfacesStatus().then((s) => s.installs.filter((i) => i.metrics && i.status === "active")), [tick]);
 
   const loading = !day.data || !bindings.data;
   const err = day.error || bindings.error;
@@ -173,8 +176,47 @@ export function Overview({
         <ColdStartCard scope={scope} onSetup={onSetup} />
       </div>
       <ChannelsCard rows={channels} nestName={scope.nestName} />
+      {!!installs.data?.length && <WorkspacesCard installs={installs.data} nestName={scope.nestName} />}
       <RollupsCard scope={scope} onLedger={onLedger} />
     </div>
+  );
+}
+
+function WorkspacesCard({ installs, nestName }: { installs: SurfacesInstallRef[]; nestName: (id: string) => string }) {
+  return (
+    <Card data-testid="cr-workspaces">
+      <CardHead title="Slack workspaces" sub="Load per workspace. Slack calls and rate limits count from the last server restart." />
+      <div className="overflow-x-auto px-2 pb-3 pt-2 sm:px-3">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b text-left text-muted-foreground">
+              <th className="px-2 py-2 font-normal">Workspace</th>
+              <th className="px-2 py-2 text-right font-normal">Slack calls</th>
+              <th className="px-2 py-2 text-right font-normal">Rate limited (429)</th>
+              <th className="px-2 py-2 text-right font-normal">Paused channels</th>
+              <th className="px-2 py-2 text-right font-normal">Judge queue</th>
+              <th className="px-2 py-2 text-right font-normal">Judge time (median)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {installs.map((i) => {
+              const m = i.metrics!;
+              return (
+                <tr key={i.id} className="border-b last:border-b-0" data-testid="cr-workspace-row">
+                  <td className="px-2 py-2.5 font-medium">{i.home_nest_id ? nestName(i.home_nest_id) : i.id}</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums">{m.calls.toLocaleString()}</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums">{m.rate_limited.toLocaleString()}</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums">{m.paused_bindings}</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums">{m.judge_queue}</td>
+                  <td className="px-2 py-2.5 text-right tabular-nums">{m.judge_median_ms === null ? "–" : `${(m.judge_median_ms / 1000).toFixed(1)} s`}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className="mt-1.5 px-2 text-sm text-muted-foreground">Each paused channel and its cause show in the alerts at the top and in the Channels table.</p>
+      </div>
+    </Card>
   );
 }
 

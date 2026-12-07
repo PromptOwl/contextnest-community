@@ -35,10 +35,30 @@ The review workflow fetches each linked task into `.review-tasks/` before the re
 11. **Access table.** When the task has an access table, each `deny` and `hidden` cell needs a test. Name each cell with no test → 🔴 blocking. When the diff changes a route, MCP tool or query that returns user data and the task has no access table → 🔴 blocking with "No access table. See product-factory-standard section 2."
 12. **Screen-map impact.** When the diff changes a page, tab, menu or field location, the PR names the screen-map edit and the screen-area owner. Missing → 🔴 blocking.
 13. **Tests edited by the implementer.** When the diff edits a test that an example of the task maps to, ask for the reason. Report it; do not block.
-14. **Known red.** Run `gh pr checks <number>`. Every red e2e spec on the head SHA is listed under "Known red" in the PR body with a ticket. A red spec with no ticket → 🔴 blocking. A check that is still pending is not red: say it was pending.
+14. **Known red.** Run `gh pr checks <number>`. Every red e2e spec on the head SHA is listed under "Known red" in the PR body with a ticket (see [Known red](#known-red-a-red-e2e-on-a-pr) below). A red spec with no ticket → 🔴 blocking. A check that is still pending is not red: say it was pending.
 15. **Fresh read.** Review the diff and the task. Treat the PR Summary as a claim to check, not as evidence.
 
 Record the head SHA the review ran against in the review comment.
+
+## Known red: a red e2e on a PR
+
+A PR into `development` does not merge while the `e2e (PR build)` check is red. The one exception is when every failing spec is a known red.
+
+A failing spec is a known red when all of these are true:
+
+1. A ticket for the failure exists in the Engineering Ops nest. Its Status section says `known_red: true` and names the spec id (for example `CN-FIELD-002`) and the spec file.
+2. Taimur approved the ticket as known red. The ticket body gives his name and the date. Taimur keeps the known-red list.
+3. The PR body has a `## Known red` section. It lists each failing spec id with its ticket link. When e2e is green, the section says `None`.
+
+Rules for the reviewer:
+
+- e2e is red and the PR body has no `## Known red` section, or the section says `None` → 🔴 blocking.
+- e2e is red and the section lists specs without a ticket link → 🔴 blocking. Name the specs.
+- The reviewer does not decide that a failure is "flaky" or "unrelated". Only a known-red ticket makes a red spec mergeable.
+
+When the fix for a known red merges, set `known_red: false` on its ticket. From then on, that spec blocks again when it fails.
+
+Admin bypass: a repository admin can merge past a red e2e only for a release emergency. On the same day, the admin records the bypass on a ticket: the PR, the failing specs and the reason. A bypass for convenience is not permitted.
 
 ## Red claude-review: review skipped
 

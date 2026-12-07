@@ -60,6 +60,7 @@ import { isEmailConfigured } from "../notify/email.js";
 import { createInvitedUser } from "./invited-user.js";
 import { markEmailVerified } from "./email-verified.js";
 import { requestBaseUrl } from "../shared/base-url.js";
+import { isAgentPrincipalEmail, agentNamedOnNestsOf } from "../agents/principals.js";
 
 /** is_admin for user-facing payloads: license admin OR superadmin. */
 function isServerAdminEmail(email: string): boolean {
@@ -375,6 +376,8 @@ authRoutes.post("/register", async (c) => {
     }
     throw new ValidationError("Email already registered");
   }
+  // Reserved for hired agents' own identities (agents/principals.ts).
+  if (isAgentPrincipalEmail(email)) throw new ValidationError("That address is reserved for hired agents.");
 
   const userId = uuid();
   const passwordHash = await hashPassword(body.password);
@@ -1245,6 +1248,9 @@ authRoutes.patch("/profile", authMiddleware, async (c) => {
   if (typeof body.name !== "string") throw new ValidationError("name is required");
   const name = body.name.trim();
   if (name.length > 80) throw new ValidationError("name must be 80 characters or fewer");
+  // PO-1581: a person and an agent never share a name on a nest.
+  const agent = name ? await agentNamedOnNestsOf(userId, name) : null;
+  if (agent) throw new ValidationError(`"${name}" is the name of the agent @${agent.handle} on a nest you are in. Choose another name.`);
   await getDb().run("UPDATE users SET name = ? WHERE id = ?", [name || null, userId]);
   return c.json({ ok: true, name: name || null });
 });

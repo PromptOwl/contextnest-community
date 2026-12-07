@@ -316,6 +316,19 @@ describe("Slack connector (AC9, AC10)", () => {
     await jsonRequest(app, "POST", "/onboarding/reopen", {}, root.apiKey);
     const admin = await jsonRequest(app, "GET", "/onboarding", undefined, root.apiKey);
     expect(admin.data.connectors.slack.admin_settings_path).toBe("/settings");
+    expect(admin.data.connectors.slack.contacts).toEqual([]);
+  });
+
+  it("po-1571: Given a blocked non-admin, Then the tile names the server admins to ask, without emails on a shared deployment", async () => {
+    const user = await jsonRequest(app, "GET", "/onboarding", undefined, newbie.apiKey);
+    expect(user.data.connectors.slack.contacts).toEqual([{ name: "Root", email: "root@onboard.test" }]);
+    process.env.SHARED_DEPLOYMENT = "true";
+    try {
+      const shared = await jsonRequest(app, "GET", "/onboarding", undefined, newbie.apiKey);
+      expect(shared.data.connectors.slack.contacts).toEqual([{ name: "Root", email: null }]);
+    } finally {
+      delete process.env.SHARED_DEPLOYMENT;
+    }
   });
 
   it("refuses self-serve for a non-admin until the superadmin toggle is on", async () => {
@@ -332,6 +345,7 @@ describe("Slack connector (AC9, AC10)", () => {
     const state = await jsonRequest(app, "GET", "/onboarding", undefined, newbie.apiKey);
     expect(state.data.connectors.slack.configured).toBe(true);
     expect(state.data.connectors.slack.can_connect).toBe(false);
+    expect(state.data.connectors.slack.contacts).toEqual([{ name: "Root", email: "root@onboard.test" }]);
     const cookie = await login(app, newbie.email);
     const r = await app.request(`/surfaces/slack/hosted/oauth/self-serve?home_nest_id=${nestId}`, { headers: { Cookie: cookie } });
     expect(r.status).toBe(403);
@@ -354,7 +368,9 @@ describe("Slack connector (AC9, AC10)", () => {
   it("AC9: Given Slack is configured, When the user clicks Connect Slack, Then the OAuth install starts, and on return the screen shows Slack connected", async () => {
     const cookie = await login(app, newbie.email);
     const ready = await app.request("/onboarding", { headers: { Cookie: cookie } });
-    expect((await ready.json()).connectors.slack.can_connect).toBe(true);
+    const readySlack = (await ready.json()).connectors.slack;
+    expect(readySlack.can_connect).toBe(true);
+    expect(readySlack.contacts).toEqual([]);
     // The welcome screen's link.
     const start = await app.request(`/onboarding/slack/start?nest_id=${nestId}`, { headers: { Cookie: cookie } });
     expect(start.status).toBe(302);

@@ -316,6 +316,13 @@ test.describe('Community Dashboard', () => {
       await nestsPage.goto();
       await nestsPage.createNest(name, 'Created by CN-DASH-014');
 
+      // Then where its agents run (PO-1411): Local, Central lite, Central durable.
+      await expect(nestsPage.harnessDialog).toBeVisible();
+      for (const id of ['local', 'central-lite', 'central-durable']) {
+        await expect(nestsPage.harnessChoice(id)).toBeVisible();
+      }
+      await nestsPage.harnessSkip.click();
+
       // Straight into the new nest — the next thing anyone does is add a doc.
       await expect(page).toHaveURL(/\/nest\/[^/]+/, { timeout: 15000 });
 
@@ -812,8 +819,10 @@ test.describe('Community Dashboard', () => {
         await nestsPage.openNest(nest.name);
 
         const page = nestsPage.page;
+        // po-1243: the banner names the owner (their display name, which
+        // differs per server), not their address.
         await expect(page.getByTestId('nest-relation-banner')).toContainText(
-          `Shared by ${secondaryRole.email} · Viewer`
+          /Shared by \S.* · Viewer/
         );
         await expect(
           page.locator(`button[data-relation="shared"][title^="Open ${nest.name}"]`)

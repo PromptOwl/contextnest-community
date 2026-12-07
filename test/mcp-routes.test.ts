@@ -334,7 +334,7 @@ describe("MCP tools/call — context_comments", () => {
     expect(text).toMatch(/No comments on/);
   });
 
-  it("returns comments on an unapproved draft to collaborators; context_get still refuses body", async () => {
+  it("returns comments on an unapproved draft to collaborators; context_get serves the owner the draft", async () => {
     // Fresh nest with stewardship ON, so a newly created doc has no approved
     // version and is invisible to AI for public readers (same gate as context_get/context_export).
     const created = await jsonRequest(app, "POST", "/nests", {
@@ -360,14 +360,14 @@ describe("MCP tools/call — context_comments", () => {
     );
     expect([200, 201]).toContain(anno.status);
 
-    // Sanity: context_get already refuses this node.
+    // Never approved: the owner reads the draft by id (PO-1493).
     const got = await callTool(
       "context_get",
       { id: "nodes/secret-draft" },
       501,
       sid,
     );
-    expect(got).toMatch(/no approved version yet/i);
+    expect(got).toMatch(/Status:\*\* draft/);
 
     // With the updated policy, collaborators/stewards who can read the node
     // may read its comment threads over MCP even before approval. Public readers

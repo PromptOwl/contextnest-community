@@ -10,3 +10,4 @@ ui/node_modules/
 tests/.env/
 tests/test-results/
 tests/src/cookies_storage/
+load-report.json

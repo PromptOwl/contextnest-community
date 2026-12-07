@@ -78,7 +78,19 @@ export interface TaskRules {
    *  (urgent, high, medium, low). Tasks keep the key they were given, so
    *  removing a level never rewrites a task — it just stops being offered. */
   priorities: PriorityLevel[];
+  /** Display name and colour per stage key in `stage_order`. A rename changes
+   *  only the label: the key (the tag tasks carry) never changes. */
+  stage_styles: Record<string, StageStyle>;
 }
+
+export interface StageStyle {
+  label?: string;
+  color?: StageColor;
+}
+
+/** The colours a stage may take — the tones the UI draws (ui/src/lib/tones.ts). */
+export const STAGE_COLORS = ["red", "rose", "orange", "amber", "green", "emerald", "teal", "cyan", "sky", "indigo", "violet", "pink", "slate"] as const;
+export type StageColor = (typeof STAGE_COLORS)[number];
 
 export const NO_TASK_RULES: TaskRules = {
   exclusive_namespaces: [],
@@ -90,6 +102,7 @@ export const NO_TASK_RULES: TaskRules = {
   ticket_start_at: null,
   priorities: [],
   stage_order: [],
+  stage_styles: {},
 };
 
 const PREFIX_RE = /^[A-Z][A-Z0-9]{1,5}$/;
@@ -112,6 +125,17 @@ export function tagNamespace(tag: unknown): string | null {
   const bare = bareTag(tag);
   const i = bare.indexOf(":");
   return i > 0 && i < bare.length - 1 ? bare.slice(0, i) : null;
+}
+
+/** Every tag that means "done". A done column stores its bare key ("done"),
+ *  but on a board grouped by a namespace the tag itself is `stage:done`. */
+export function doneTagSet(doneTags: string[], namespaces: string[]): Set<string> {
+  const out = new Set(doneTags);
+  for (const t of doneTags) {
+    if (tagNamespace(t)) continue;
+    for (const ns of namespaces) out.add(`${ns}:${t}`);
+  }
+  return out;
 }
 
 /** Read stored settings. Anything malformed reads as "off" rather than
@@ -154,13 +178,14 @@ export function cleanTaskRules(raw: unknown, opts: { strict?: boolean } = {}): T
     "ticket_start_at",
     "priorities",
     "stage_order",
+    "stage_styles",
   ];
   const unknown = Object.keys(r).filter((k) => !known.includes(k));
   if (strict && unknown.length > 0) {
     bad(`task_rules has unknown field(s): ${unknown.join(", ")} — allowed: ${known.join(", ")}`);
   }
 
-  const out: TaskRules = { ...NO_TASK_RULES, surfaces: [] };
+  const out: TaskRules = { ...NO_TASK_RULES, surfaces: [], stage_styles: {} };
 
   if (r.exclusive_namespaces !== undefined) {
     if (!Array.isArray(r.exclusive_namespaces)) {
@@ -247,6 +272,33 @@ export function cleanTaskRules(raw: unknown, opts: { strict?: boolean } = {}): T
       }
       if (strict && r.stage_order.length > MAX_STAGES) bad(`task_rules.stage_order has more than ${MAX_STAGES} stages`);
       out.stage_order = [...seen].slice(0, MAX_STAGES);
+    }
+  }
+
+  if (r.stage_styles !== undefined && r.stage_styles !== null) {
+    if (typeof r.stage_styles !== "object" || Array.isArray(r.stage_styles)) {
+      if (strict) bad("task_rules.stage_styles must be an object of stage → {label, color}");
+    } else {
+      for (const [key, raw] of Object.entries(r.stage_styles as Record<string, unknown>)) {
+        const e = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        const label = typeof e.label === "string" ? e.label.trim() : "";
+        const color = typeof e.color === "string" ? e.color : "";
+        const problem = !out.stage_order.includes(key)
+          ? `task_rules.stage_styles: "${key}" is not one of the stages`
+          : label.length > 24
+            ? `stage "${key}": the name is at most 24 characters`
+            : color && !(STAGE_COLORS as readonly string[]).includes(color)
+              ? `stage "${key}": "${color}" is not one of the colours (${STAGE_COLORS.join(", ")})`
+              : null;
+        if (problem) {
+          if (strict) bad(problem);
+          continue;
+        }
+        const style: StageStyle = {};
+        if (label) style.label = label;
+        if (color) style.color = color as StageColor;
+        if (style.label || style.color) out.stage_styles[key] = style;
+      }
     }
   }
 

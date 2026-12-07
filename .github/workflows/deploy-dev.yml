@@ -112,6 +112,7 @@ jobs:
           PROMPTOWL_BYPASS_SECRET: '$(esc "$PROMPTOWL_BYPASS_SECRET")'
           PUBLIC_BASE_URL: 'https://community-nest-dev-619135602958.us-central1.run.app/'
           OFFICIAL_COMMUNITY_SSO_SECRET: '$(esc "$OFFICIAL_COMMUNITY_SSO_SECRET")'
+          SLACK_LOAD_TEST_ALLOWED: 'true'
           EOF
 
       # --- deploy (ps1: gcloud run deploy, identical flags) --------------------

@@ -20,6 +20,7 @@ import { isEmailish } from "../config.js";
 import { permissionLevel, type NestPermission } from "../shared/access.js";
 import type { NestCollaborator } from "../shared/types.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { agentPrincipalOf, yieldAgentNameTo } from "../agents/principals.js";
 
 const VALID_PERMISSIONS = ["read", "write", "admin"] as const;
 
@@ -100,6 +101,11 @@ export async function addCollaborator(params: {
       "That is a system, not a person. Add it to this nest from its system settings (POST /systems/:id/nests).",
     );
   }
+  // An agent principal joins its one nest only by being hired there
+  // (hire/service.ts), as an editor; never by invite, never elsewhere.
+  if (await agentPrincipalOf(userId)) {
+    throw new ValidationError("That is a hired agent, not a person. Agents join a nest by being hired there (POST /nests/:id/hire).");
+  }
 
   // The nest owner already has full access — never add them as a collaborator
   // (a redundant grant whose role would just shadow ownership). And whoever is
@@ -156,6 +162,7 @@ export async function addCollaborator(params: {
     "INSERT INTO nest_collaborators (id, nest_id, user_id, permission, granted_by) VALUES (?, ?, ?, ?, ?)",
     [collabId, nestId, userId, params.permission, granterId],
   );
+  await yieldAgentNameTo(nestId, userId);
 
   const shareNestName = await nestName(nestId);
   void notifyNestEvent(
