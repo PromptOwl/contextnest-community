@@ -2,7 +2,7 @@
  * Apps as folders (PO-1653): the four app primitives, file by file in
  * `apps/<name>/` (data = table, page = HTML, view = binds them, view:app).
  * Names, descriptions and schemas are tool documents
- * (seeds/hootie-system/tools/); docs/hootie-harness.md has the map.
+ * (seeds/_hootie-system/tools/); docs/hootie-harness.md has the map.
  *
  * No new write path: reads are context_get / context_list as the person, a
  * write is context_create / context_update as the person, run only on

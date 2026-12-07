@@ -158,7 +158,7 @@ beforeEach(() => {
 describe("tools, helpers and prompt lines are documents", () => {
   it("the system seed defines the app tools, the launch tools, the App builder and the apps prompt", async () => {
     const { readSystemDocs } = await import("../src/hootie/tool-docs.js");
-    const docs = readSystemDocs(`${process.cwd()}/seeds/hootie-system`);
+    const docs = readSystemDocs(`${process.cwd()}/seeds/_hootie-system`);
     expect(docs.tools.map((t) => t.name).sort()).toEqual(["app_edit", "app_files", "app_read", "app_write", "context_app_pin", "context_metacognition_list", "context_metacognition_run"]);
     expect(docs.tools.find((t) => t.name === "app_write")).toMatchObject({ binds_to: "primitive:app_write", writes: true });
     expect(docs.helpers).toEqual([expect.objectContaining({ title: "App builder", tools: ["app_files", "app_read", "app_write", "app_edit"], steps: 4 })]);

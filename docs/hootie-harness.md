@@ -37,7 +37,7 @@ providers (each returns HootieTool[] for one turn) ◄────────�
                     card drawn by the hosted view page (the view node's own
                     renderer), on the person's session
   tool-docs.ts      tools, helpers and prompt lines as DOCUMENTS: reads the
-                    Hootie system nest's seed (seeds/hootie-system/tools,
+                    Hootie system nest's seed (seeds/_hootie-system/tools,
                     agents, prompts) and binds each tool document to an MCP op
                     (`mcp:<op>`) or a primitive (`primitive:<name>`). A
                     document never widens: permission is the bound op's, a

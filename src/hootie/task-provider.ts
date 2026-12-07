@@ -7,7 +7,7 @@
  * light: an "app-builder" helper drafts a page while the turn only plans.
  *
  * What a helper is, is documents, not code: the system nest's agents/ (seed:
- * seeds/hootie-system/agents) and a nest's own published skills tagged
+ * seeds/_hootie-system/agents) and a nest's own published skills tagged
  * `subagent`, from the skills list the turn already made as the person (a
  * helper in a nest they can't read is never offered). Its
  * text is the helper's instructions, set apart in the system prompt as

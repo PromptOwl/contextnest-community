@@ -1,6 +1,6 @@
 # Hootie system nest (seed)
 
-First-run defaults for the Hootie system nest: tools, helper agents and prompt
+Not a recipe (the leading "_" keeps it out of the seed list). First-run defaults for the Hootie system nest: tools, helper agents and prompt
 lines as documents, not code. Until the system nest and its loader land, the
 server reads these files directly (src/hootie/tool-docs.ts).
 

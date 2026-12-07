@@ -5,7 +5,7 @@
  * An app this person can't read answers exactly like one that isn't there.
  *
  * Two primitives that only read, and run at once (their words are the
- * tool documents seeds/hootie-system/tools/app-files.md and app-read.md):
+ * tool documents seeds/_hootie-system/tools/app-files.md and app-read.md):
  *   app_files  a nest's apps, or one app's files
  *   app_read   one file's text: CSV, HTML or the layout
  */

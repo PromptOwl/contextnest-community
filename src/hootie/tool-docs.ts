@@ -2,7 +2,7 @@
  * Tools, helpers and prompt lines as documents (PO-1653), not code.
  *
  * A thin, TEMPORARY loader: it reads the Hootie system nest's first-run
- * defaults from `seeds/hootie-system/` (tools/, agents/, prompts/). When the
+ * defaults from `seeds/_hootie-system/` (tools/, agents/, prompts/). When the
  * system nest and its loader land, those documents live in that nest and
  * this module is replaced by it; the document format stays.
  *
@@ -106,7 +106,7 @@ export async function systemDocs(): Promise<SystemDocs> {
   if (cached) return cached;
   const { bundledSeedsDir } = await import("../surfaces/services/seed-service.js");
   const dir = bundledSeedsDir();
-  cached = dir ? readSystemDocs(join(dir, "hootie-system")) : { tools: [], helpers: [], prompts: [] };
+  cached = dir ? readSystemDocs(join(dir, "_hootie-system")) : { tools: [], helpers: [], prompts: [] };
   return cached;
 }
 
