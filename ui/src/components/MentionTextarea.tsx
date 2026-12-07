@@ -107,14 +107,16 @@ export const MentionTextarea = forwardRef<
   const me = useAuth().adminStatus?.me?.email?.toLowerCase();
   const results = useMemo<PickerItem[]>(() => {
     if (!trigger) return [];
+    const agentHandles = (agents ?? []).map((a) => a.handle);
     const people = matchMembers(
       members.filter((m) => m.email.toLowerCase() !== me),
       trigger.query,
     ).map((m) => ({
       key: m.email,
       // The short form that names exactly them, so the box reads like the
-      // posted message ("@sam", not "@sam@fernhill.test"; PO-1650).
-      insert: mentionHandle(m, members),
+      // posted message ("@sam", not "@sam@fernhill.test"; PO-1650), and never
+      // a reserved word or an agent's handle.
+      insert: mentionHandle(m, members, agentHandles),
       title: m.name || m.email.split("@")[0],
       detail: m.email,
       agent: false,
