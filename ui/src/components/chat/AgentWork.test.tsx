@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AgentSteps, PausedNote, WorkingLine, stepsLabel } from "./AgentWork";
 import { AgentsRoomPane, chain } from "./AgentsRoomPane";
 import { agentReads } from "./MembersPanel";
+import { KeepCurrentHealth, cadence, healthLine } from "./KeepCurrentHealth";
 import type { AgentThread, AgentsRoom } from "../../lib/api";
 
 const step = (text: string) => ({ tool: "search_nest", text, at: "2026-12-06T10:00:00Z" });
@@ -80,5 +81,24 @@ describe("EX-1, EX-9: the pane", () => {
     const html = renderToStaticMarkup(<AgentsRoomPane room={room} loading={false} error={false} onRetry={() => {}} scope="n2" onOpenThread={() => {}} onOpenRoom={() => {}} />);
     expect(html).not.toContain("Juniper");
     expect(html).not.toContain("Fernhill");
+  });
+});
+
+describe("PO-1666: keep-current agents in the room", () => {
+  const h = {
+    nest_id: "n1", nest_name: "Fernhill", running: 0, paused: 1, failing: 1, next_run_at: null, cost_usd_7d: 0.42, waiting: 3, starts_per_hour: 6,
+    agents: [{ node_id: "nodes/curator", name: "Curator", state: "failing" as const, last_run_at: null, next_run_at: null, every_minutes: 10080, last_error: "feed timed out", runs_7d: 1, cost_usd_7d: 0.42, waiting: 3, runs: [] }],
+  };
+  it("EX-1 one quiet line: zero counts left out, the agents one click away", () => {
+    expect(healthLine(h)).toBe("1 paused · 1 failing · nothing scheduled · $0.42 this week · 3 waiting for review");
+    const html = renderToStaticMarkup(<KeepCurrentHealth health={h} showNest={false} />);
+    expect(html).toContain("Keep-current agents");
+    expect(html).not.toContain("Curator");
+    expect(cadence(10080)).toBe("every week");
+    expect(cadence(null)).toBe("runs when started");
+  });
+  it("EX-6 the pane shows no header when the server sends none (not an owner or admin)", () => {
+    const html = renderToStaticMarkup(<AgentsRoomPane room={{ rooms: [], threads: [], runs: [], health: [] }} loading={false} error={false} onRetry={() => {}} scope="all" onOpenThread={() => {}} onOpenRoom={() => {}} />);
+    expect(html).not.toContain("Keep-current");
   });
 });

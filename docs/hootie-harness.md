@@ -407,6 +407,22 @@ is a second turn driver, confirm flow or mention path:
   `prompts/hand_off.md`, read with `systemDoc()` (system-nest.ts); the code
   is only the executor.
 
+## The Control room, live in the Agents room (PO-1666)
+
+For a nest's owners and admins, Chat > Agents opens with one line on the
+nest's keep-current (metacognition) agents: running, paused, failing, next
+run, cost this week, waiting for review (`chat/control-health.ts`). It is
+computed on read from the metacognition store, agent stats over `runs` +
+`run_steps`, the schedules rows and the ledger rollups; nothing is timed and
+no model is called. Acting is Hootie's tool documents over existing ops, each
+`writes: true`, so one proposal and one confirm card:
+`seeds/_hootie-system/tools/pause-agent.md` (`pause_agent`:
+context_metacognition_configure with only `enabled`, which switches a saved
+agent on or off and keeps its settings; a tool document's `input_schema` is
+also what reaches its op), `run-agent.md` (context_metacognition_run) and
+`schedule-agent.md` (context_metacognition_schedule, the MCP twin of
+/schedules for a metacognition agent).
+
 ## Next: metacognition on the loop (F5)
 
 Not built yet. This is the plan, so whoever picks it up starts from the code
@@ -427,5 +443,3 @@ saved, and the blast radius is higher.
      the way `propose()` is shared;
    - outside tools through one pooled MCP provider, which
      `external-provider` also uses.
-4. Pausing an agent: add an `enabled`-only path, because
-   `context_metacognition_configure` replaces every setting.

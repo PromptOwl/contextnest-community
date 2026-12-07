@@ -3793,10 +3793,40 @@ export interface AgentThread {
   last_at: string;
 }
 
+export interface KeepCurrentAgent {
+  node_id: string;
+  name: string;
+  state: "running" | "paused" | "failing" | "idle";
+  last_run_at: string | null;
+  next_run_at: string | null;
+  every_minutes: number | null;
+  last_error: string | null;
+  runs_7d: number;
+  cost_usd_7d: number;
+  waiting: number;
+  runs: Array<{ id: string; outcome: string; started_at: string; proposals: number; error: string | null; steps: string[] }>;
+}
+
+/** The Control room, live in the Agents room (PO-1666): only nests the person owns or administers. */
+export interface NestHealth {
+  nest_id: string;
+  nest_name: string;
+  running: number;
+  paused: number;
+  failing: number;
+  next_run_at: string | null;
+  cost_usd_7d: number;
+  waiting: number;
+  starts_per_hour: number;
+  agents: KeepCurrentAgent[];
+}
+
 export interface AgentsRoom {
   rooms: Array<{ nest_id: string; nest_name: string; exists: boolean; can_create: boolean }>;
   threads: AgentThread[];
   runs: AgentWork[];
+  /** Absent on an older server. */
+  health?: NestHealth[];
 }
 
 /** What the agents that write under my login have said (One chat 8), and the Agents room; `nest` narrows the room. */

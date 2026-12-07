@@ -28,6 +28,7 @@ import { parseAgentPrincipalEmail } from "../agents/principals.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { HOOTIE_HANDLE } from "../agents/reserved.js";
 import { agentRuns, type AgentRunView } from "../agents/runs.js";
+import { controlHealth, type NestHealth } from "./control-health.js";
 import { readChecker } from "./my-agents.js";
 import { isConversationId } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
@@ -77,6 +78,8 @@ export interface AgentsRoomView {
   threads: RoomThread[];
   /** My own runs with no thread (Hootie's subagents on Home), newest first. */
   runs: AgentRunView[];
+  /** The Control room, live (PO-1666): keep-current agents per nest; only nests I own or administer. */
+  health: NestHealth[];
 }
 
 const excerpt = (s: string) => {
@@ -86,7 +89,7 @@ const excerpt = (s: string) => {
 
 /** The room, the threads and the runs, across this person's nests or in one. */
 export async function agentsRoom(params: { userId: string; email: string; nestId?: string | null }): Promise<AgentsRoomView> {
-  const out: AgentsRoomView = { rooms: [], threads: [], runs: [] };
+  const out: AgentsRoomView = { rooms: [], threads: [], runs: [], health: [] };
   if (!config.TEAM_CHAT_ENABLED) return out;
   const { userId } = params;
   const email = params.email.toLowerCase();
@@ -102,6 +105,8 @@ export async function agentsRoom(params: { userId: string; email: string; nestId
   if (nests.size === 0) return out;
 
   for (const [id, name] of nests) {
+    const health = await controlHealth(id, name, { userId, email });
+    if (health?.agents.length) out.health.push(health);
     out.rooms.push({ nest_id: id, nest_name: name, exists: !!(await readChannelDoc(id, channelIdFor(AGENTS_ROOM))), can_create: await canCreateInNest(id, email).catch(() => false) });
   }
 

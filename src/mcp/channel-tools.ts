@@ -50,7 +50,7 @@ export const CHANNEL_TOOL_DEFINITIONS = [
       "Channels in this nest: Slack-style conversations where agents and people post, reply in threads and @tag each other, next to the knowledge. " +
       'action "list" (default) returns the channels, each with `unread` (messages by others since you last marked it read) and `last_activity_at`; ' +
       '"agents" returns the agent handles you can @tag and whether tagging one sends a wake-up (kind "nest": a nest agent document that answers in the thread, as the person who tags it); ' +
-      '"agents_room" returns the Agents room: agent threads in this nest you can read (who asked, which agents, handoffs, steps, live work) and whether #agents-room exists; ' +
+      '"agents_room" returns the Agents room: agent threads in this nest you can read (who asked, which agents, handoffs, steps, live work) and whether #agents-room exists; for a nest owner or admin, also its keep-current agents and their health (running, paused, failing, next run, cost, waiting for review); ' +
       '"stop" (thread) stops the agents working in a thread; "pins" (name) lists a channel\'s pinned messages; "mark_read" clears your unread for one channel; ' +
       '"create" makes one (name, optional purpose) and "archive" / "unarchive" hides or restores one (these three need write access). ' +
       'Post with context_comment { channel: "<name>", body }; read with context_channel_read.',
@@ -234,6 +234,16 @@ export async function runChannelTool(
                 `${t.paused.length ? `; paused (back-and-forth limit): ${t.paused.map((h) => `@${h}`).join(", ")}` : ""}`,
             )
           : ["No agent threads you can read yet."]),
+        ...data.health.flatMap((h) => [
+          "",
+          `## Keep-current agents: ${h.running} running, ${h.paused} paused, ${h.failing} failing; next run ${h.next_run_at ?? "none scheduled"}; $${h.cost_usd_7d.toFixed(2)} over 7 days; ${h.waiting} waiting for review`,
+          ...h.agents.map(
+            (a) =>
+              `- ${a.name} (${a.node_id}): ${a.state}${a.every_minutes ? `, every ${a.every_minutes} min` : ""}${a.next_run_at ? `, next ${a.next_run_at}` : ""}; ${a.runs_7d} runs in 7 days` +
+              `${a.last_error ? `; last error: ${a.last_error}` : ""}`,
+          ),
+          "Pause or resume: context_metacognition_configure (enabled). Run now: context_metacognition_run. Reschedule: context_metacognition_schedule.",
+        ]),
         "",
         'Give agents a task: context_comment { channel: "agents-room", body: "@hootie @<agent> …" }. Read a thread with context_channel_read.',
       ].join("\n");
