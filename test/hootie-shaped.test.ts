@@ -144,6 +144,16 @@ describe("What shaped this answer", () => {
     expect(raw).toBeTruthy();
   });
 
+  it("FIX-1657 EX-23: a skill handed over by retrieval and cited is named as the skill, once, without use_skill", async () => {
+    rounds = [{ text: "Find the order, then check the 30 days. [[Refund how-to]] and [[Refund policy]]" }];
+    const { shaped } = await shapedOf(dana, `/nests/${nestId}/chat`, "refund how-to: process a refund");
+    expect(shaped.skills).toEqual([expect.objectContaining({ title: "Refund how-to", nest_id: nestId, node_id: "nodes/refund-how-to" })]);
+    expect(shaped.skills[0].version).toBeGreaterThan(0);
+    expect(shaped.sources.map((s: any) => s.title)).toEqual(["Refund policy"]);
+    // What it did stays what it did: no use_skill call, no "Followed a skill".
+    expect(shaped.tools).not.toContain("Followed a skill");
+  });
+
   it("EX-27 (denied): nothing the asker can't read — no title, no count, no one else's layer", async () => {
     rounds = [{ text: "See [[Secret refund plan]] and [[Refund policy]]." }];
     const { shaped } = await shapedOf(vic, "/hootie/chat", "what is the refund policy?");

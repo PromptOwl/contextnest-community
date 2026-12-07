@@ -20,6 +20,8 @@ export const PERMISSION_NOTE = "Answered only from what you can read.";
 interface CitedNode {
   id: string;
   title: string;
+  /** The node's kind as the turn read it (a `skill` it cited is a skill it followed). */
+  type?: string;
   nest_id?: string;
   nest_name?: string;
 }
@@ -72,8 +74,19 @@ export async function shapedCard(params: {
     skills.push({ nest_id: nest, nest_name: nameOf(nest), node_id: id, title: turn.allowNestNodes.get(nestNodeKey(nest, id)) ?? id, version: (await approval(nest, id)).version });
   }
 
+  // A skill the answer cites is one it followed, even when retrieval handed
+  // it over and the model never needed use_skill (FIX-1657: with the real
+  // model that is the usual path). It is named once, as the skill.
+  for (const n of cited) {
+    if (n.type !== "skill") continue;
+    const nest = n.nest_id ?? nestId ?? "";
+    if (!nest || skills.some((s) => s.node_id === n.id && s.nest_id === nest)) continue;
+    skills.push({ nest_id: nest, nest_name: n.nest_name ?? nameOf(nest), node_id: n.id, title: n.title, version: (await approval(nest, n.id)).version });
+  }
+  const isSkill = (n: CitedNode) => skills.some((s) => s.node_id === n.id && s.nest_id === (n.nest_id ?? nestId ?? ""));
+
   const sources: ShapedCard["sources"] = await Promise.all(
-    cited.map(async (n) => {
+    cited.filter((n) => !isSkill(n)).map(async (n) => {
       const nest = n.nest_id ?? nestId ?? "";
       const a = await approval(nest, n.id);
       // What was read: the approved text, unless this is the open document
