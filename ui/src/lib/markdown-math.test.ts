@@ -140,6 +140,14 @@ describe("inline math that starts with a digit (PO-1651 fix)", () => {
     });
   }
 
+  it("restores < > & the editor wrote as entities inside math (found by the e2e run: $0 < x < 1$ in Preview)", () => {
+    expect(unescapeMathSpans("So $0 &lt; x &lt; 1$ holds.")).toBe("So $0 < x < 1$ holds.");
+    expect(unescapeMathSpans("$a &gt; b$ and $$p &amp; q$$")).toBe("$a > b$ and $$p & q$$");
+    // Prose keeps its entities; so does a price line.
+    expect(unescapeMathSpans("a &lt; b, costs $5 &lt; $10")).toBe("a &lt; b, costs $5 &lt; $10");
+    expect(mathNodes(unescapeMathSpans("So $0 &lt; x &lt; 1$ holds."))).toEqual(["0 < x < 1"]);
+  });
+
   it("unescapes editor escapes inside digit-led math", () => {
     expect(unescapeMathSpans("$2x\\_1 + 3$")).toBe("$2x_1 + 3$");
   });
