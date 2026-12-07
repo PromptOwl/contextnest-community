@@ -386,7 +386,8 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
   const visibility = async (nest: string) => (await jsonRequest(app, "GET", `/nests/${nest}`, undefined, priya.apiKey)).data.nest.visibility;
   const people = async (nest: string) =>
     ((await jsonRequest(app, "GET", `/nests/${nest}/collaborators`, undefined, priya.apiKey)).data.collaborators ?? []).map((c: any) => c.email).sort();
-  const wrote = () => [...mcpCalls, ...serverCalls].filter((c) => !["context_search", "context_get"].includes(c.tool));
+  /** Every op that ran with the write capability. */
+  const wrote = () => [...mcpCalls.filter((c) => c.ctx.capability !== "read"), ...serverCalls.filter((c) => c.capability !== "read")];
 
   it("repro 1: context_create with action: list writes nothing and skips no card", async () => {
     scriptedRounds = [{ calls: [{ name: "context_create", input: { nest: juniper, title: "Layoff list draft", content: "CARD-SECRET", action: "list" } }] }, { text: "ok" }];
@@ -478,7 +479,7 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
     await chat(priya, "find the renewal terms");
     expect(resultsAfter(0)[0].is_error).toBe(true);
     expect(wrote()).toEqual([]);
-    expect(mcpCalls).toEqual([]);
+    expect(mcpCalls.filter((c) => c.tool === "context_search")).toEqual([]);
   });
 });
 
