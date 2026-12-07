@@ -286,19 +286,7 @@ export function ReviewPane({
       : null;
 
   const notInReviewBlock = (
-    <div className="space-y-2" data-testid="review-pane-not-in-review">
-      <p className="text-sm font-semibold">Not waiting for review</p>
-      <p className="text-xs text-muted-foreground">{notInReviewText(node?.status, node?.version)}</p>
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-full"
-        onClick={() => onOpenDocument(nodeId)}
-        data-testid="review-pane-open-document"
-      >
-        <FileText className="mr-2 h-4 w-4" aria-hidden /> Open document
-      </Button>
-    </div>
+    <NotInReviewNotice status={node?.status} version={node?.version} onOpenDocument={() => onOpenDocument(nodeId)} />
   );
 
   const decision = notInReview ? notInReviewBlock : lockedReason ? (
@@ -757,6 +745,40 @@ function TableRowChanges({ before, after }: { before: string; after: string }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/**
+ * A change that is no longer in review: what happened and the one action that
+ * works. Shared by the review pane and My Work, so neither offers Approve on a
+ * review the server no longer has.
+ */
+export function NotInReviewNotice({
+  status,
+  version,
+  onOpenDocument,
+  onClose,
+}: {
+  status?: string | null;
+  version?: number | null;
+  onOpenDocument: () => void;
+  onClose?: () => void;
+}) {
+  return (
+    <div className="space-y-2" data-testid="review-pane-not-in-review">
+      <p className="text-sm font-semibold">Not waiting for review</p>
+      <p className="text-xs text-muted-foreground">{notInReviewText(status, version)}</p>
+      <div className="flex flex-col gap-2">
+        <Button variant="outline" size="sm" onClick={onOpenDocument} data-testid="review-pane-open-document">
+          <FileText className="mr-2 h-4 w-4" aria-hidden /> Open document
+        </Button>
+        {onClose && (
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
