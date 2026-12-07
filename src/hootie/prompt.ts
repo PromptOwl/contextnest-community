@@ -5,6 +5,7 @@
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { defuseFence } from "./retrieval.js";
+import { HOOTIE_APP_RECIPE } from "../views/app-recipe.js";
 import { systemDocNow } from "./system-nest.js";
 import { fill } from "./providers/index.js";
 
@@ -83,6 +84,9 @@ export function buildSystemPrompt(params: {
             : "If the documents do not answer the question, say so plainly and, if you can, point to which document comes closest or what to search for. Do not guess.",
         ]),
     ...notes,
+    // How to build an app (PO-1614): product steps, allowed without a
+    // document. On Home the app tools build it (their lines are documents).
+    ...(across ? [] : [HOOTIE_APP_RECIPE]),
     anchor
       ? `The person currently has the document [[${anchor.title}]] open; "this" in their message means that document unless they say otherwise.`
       : across

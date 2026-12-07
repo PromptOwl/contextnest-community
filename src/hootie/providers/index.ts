@@ -15,7 +15,7 @@ import { config } from "../../config.js";
 import type { HootieTool } from "../tools.js";
 import type { RegistryContext } from "../mcp-provider.js";
 import type { Gathered } from "../retrieval.js";
-import { systemDocNow } from "../system-nest.js";
+import type { TaskKit } from "../task-provider.js";
 
 export interface ProviderContext extends RegistryContext {
   /** What the person wrote, verbatim. */
@@ -24,6 +24,8 @@ export interface ProviderContext extends RegistryContext {
   question: string;
   /** What was read before the first round (context.ts). */
   gathered: Gathered;
+  /** How a helper's child turn runs (task-provider.ts): set where helpers may run. */
+  helper?: Pick<TaskKit, "run" | "onRun">;
 }
 
 export interface Provider {
@@ -40,7 +42,7 @@ const home = (ctx: ProviderContext) => ctx.principal.nestId === null;
 /** Loaded on first use: the MCP registry's modules reach back into the
  *  conversation path, so nothing here is imported at module load. */
 async function load(): Promise<Provider[]> {
-  const [mcp, plate, people, message, external, view, skills, nest] = await Promise.all([
+  const [mcp, plate, people, message, external, view, skills, nest, docs, apps, task] = await Promise.all([
     import("../mcp-provider.js"),
     import("../plate-provider.js"),
     import("../people.js"),
@@ -49,7 +51,35 @@ async function load(): Promise<Provider[]> {
     import("../view-provider.js"),
     import("../skills-provider.js"),
     import("../tools.js"),
+    import("../tool-docs.js"),
+    import("../app-provider.js"),
+    import("../task-provider.js"),
   ]);
+  // Tools that are documents (tool-docs.ts), bound to MCP ops or the app primitives.
+  const docTools: Provider = {
+    id: "docs",
+    enabled: home,
+    tools: async (ctx) => docs.docTools((await docs.systemDocs()).tools, ctx, mcp.mcpRegistry(), apps.appPrimitives(ctx)),
+  };
+  // Helpers: the task tool, each helper a child turn of this one.
+  const loaded = new WeakMap<ProviderContext, Promise<{ tools: HootieTool[]; lines: string[] }>>();
+  const helpers = (ctx: ProviderContext) => {
+    let hit = loaded.get(ctx);
+    if (!hit) {
+      hit = (async () => {
+        const [found, sys] = await Promise.all([skills.findSkills(ctx), docs.systemDocs()]);
+        return task.taskProvider.load(ctx, found, sys.helpers, { ...ctx.helper!, toolsFor: async (child) => (await toolsFor({ ...ctx, ...child })).tools });
+      })();
+      loaded.set(ctx, hit);
+    }
+    return hit;
+  };
+  const taskTools: Provider = {
+    id: "task",
+    enabled: (ctx) => home(ctx) && !!ctx.helper,
+    tools: async (ctx) => (await helpers(ctx)).tools,
+    promptLines: async (ctx) => (await helpers(ctx)).lines,
+  };
   return [
     nest.provider,
     { ...mcp.provider, enabled: home },
@@ -60,12 +90,9 @@ async function load(): Promise<Provider[]> {
     { ...external.provider, enabled: (ctx) => home(ctx) && config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION },
     { ...view.provider, enabled: home },
     { ...skills.provider, enabled: home },
+    docTools,
+    taskTools,
   ];
-}
-
-/** A prompt document's lines, its {placeholders} filled. "" → none. */
-export function promptLines(nodeId: string, vars: Record<string, string | number> = {}): string[] {
-  return fill(systemDocNow(nodeId).body, vars);
 }
 
 export function fill(text: string, vars: Record<string, string | number>): string[] {
@@ -86,9 +113,11 @@ export async function toolsFor(
 ): Promise<{ tools: HootieTool[]; lines: string[] }> {
   const on = (list ?? (await PROVIDERS())).filter((p) => p.enabled?.(ctx) ?? true);
   const tools = (await Promise.all(on.map((p) => p.tools(ctx)))).flat();
-  // A provider's lines are a document (prompts/tools-<id> in the system
-  // nest), filled with this turn's budget; a provider may add its own.
+  // The lines are documents (prompts/ with `requires`: added when the turn
+  // has those tools), filled with this turn's budget; a provider may add
+  // lines it computes (skills, helpers).
+  const { docPromptLines, systemDocs } = await import("../tool-docs.js");
   const vars = { searches: ctx.turn.budget.searches, reads: ctx.turn.budget.reads };
-  const lines = (await Promise.all(on.map(async (p) => [...promptLines(`nodes/prompts/tools-${p.id}`, vars), ...((await p.promptLines?.(ctx)) ?? [])]))).flat();
-  return { tools, lines };
+  const own = (await Promise.all(on.map(async (p) => (await p.promptLines?.(ctx)) ?? []))).flat();
+  return { tools, lines: [...docPromptLines((await systemDocs()).prompts, tools, vars), ...own] };
 }

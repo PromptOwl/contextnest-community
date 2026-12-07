@@ -181,6 +181,7 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, appFilesOfView } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
@@ -1041,7 +1042,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_create",
     description:
-      "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person.",
+      "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person. " +
+      APP_RECIPE,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1131,7 +1133,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_update",
     description:
-      "Update an existing node — replace or append content, set tags, set task fields (assignee, due, priority, parent), move it through its lifecycle. Whether the edit publishes is decided by this nest's stewardship rules, not by the caller. The result gives the document's web app link: that is the link to hand a person.",
+      "Update an existing node — replace or append content, set tags, set task fields (assignee, due, priority, parent), move it through its lifecycle. Whether the edit publishes is decided by this nest's stewardship rules, not by the caller. The result gives the document's web app link: that is the link to hand a person. " +
+      APP_RECIPE_UPDATE_HINT,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -3478,6 +3481,16 @@ async function runTool(
         fieldDefs,
       );
       const webUrl = documentWebUrl(ctx.baseUrl, nestId, node.id);
+      // A view's app files (PO-1653): the table and page its blocks bind, so
+      // an agent can read and edit an app file by file. Prose only, like the
+      // lines below; an id this caller can't read is never named.
+      let appFilesLine: string | null = null;
+      if (node.frontmatter.type === "view") {
+        const f = appFilesOfView(node.frontmatter.view);
+        const readable = async (id: string | null) => (id && (await canReadNode(nestId, id, ctx.userId, userEmail).catch(() => false)) ? id : null);
+        const [table, page] = [await readable(f.data), await readable(f.page)];
+        if (table || page) appFilesLine = `**App files:** ${[table ? `table ${table}` : null, page ? `page ${page}` : null].filter(Boolean).join(" · ")}`;
+      }
       const meta = [
         `**Title:** ${node.frontmatter.title}`,
         `**Type:** ${node.frontmatter.type || "document"}`,
@@ -3495,6 +3508,7 @@ async function runTool(
         // App mode (prose only, like the lines above): whether the view has
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
+        appFilesLine,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,

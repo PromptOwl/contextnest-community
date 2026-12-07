@@ -80,6 +80,10 @@ export interface ConfirmAction {
   /** Who a message reaches, as the server resolved them. */
   recipients?: string[];
   diff?: { before: string; after: string };
+  /** A page's HTML as it would open (the app tools, PO-1653): drawn in the
+   *  same opaque-origin sandbox an artifact draft previews in, with the
+   *  table's rows in its nest-data and no write token. */
+  preview?: { html: string };
 }
 
 export interface ConfirmCard {
@@ -96,6 +100,8 @@ export interface ConfirmResult {
   id: string;
   ok: boolean;
   text: string;
+  /** What to show now that it ran (an app just built, inline). */
+  card?: ViewCard;
 }
 
 /**

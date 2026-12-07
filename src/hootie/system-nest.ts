@@ -34,7 +34,7 @@ export const SYSTEM_NEST_NAME = "Hootie";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
 /**
- * The first-run seed: `seeds/hootie-system/<folder>/<name>.md` in the repo, keyed
+ * The first-run seed: `seeds/_hootie-system/<folder>/<name>.md` in the repo, keyed
  * by node id (`nodes/<folder>/<name>`). A default, never the source once the
  * nest exists: code reads the approved document and falls back to the seed
  * only when there is none. A seed's frontmatter (anything but its title)
@@ -46,7 +46,7 @@ export const SEEDS: Record<string, { title: string; content: string }> = loadSee
 function loadSeeds(): Record<string, { title: string; content: string }> {
   const out: Record<string, { title: string; content: string }> = {};
   const seeds = bundledSeedsDir();
-  const root = seeds ? join(seeds, "hootie-system") : null;
+  const root = seeds ? join(seeds, "_hootie-system") : null;
   for (const folder of SYSTEM_FOLDERS) {
     const dir = root ? join(root, folder) : null;
     if (!dir || !existsSync(dir)) continue;
@@ -252,15 +252,15 @@ async function rawDoc(nodeId: string): Promise<{ text: string; version: number |
 
 /**
  * Every live document in one folder of the system nest — the seed's, and any
- * an admin added and got approved — with its text (systemPrompt).
+ * an admin added and got approved — as this turn's refreshSystemDocs() read
+ * them (read now if nothing was read yet).
  */
-export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Promise<Array<{ id: string } & SystemDoc>> {
+export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Promise<Array<{ id: string; title: string } & SystemDoc>> {
+  if (docs.size === 0) await refreshSystemDocs();
   const prefix = `nodes/${folder}/`;
-  const ids = new Set(Object.keys(SEEDS).filter((id) => id.startsWith(prefix)));
-  const nestId = await systemNestId().catch(() => null);
-  if (nestId) {
-    const rows = (await getDb().all("SELECT node_id FROM approved_versions WHERE nest_id = ? AND node_id LIKE ?", [nestId, `${prefix}%`])) as Array<{ node_id: string }>;
-    for (const r of rows) ids.add(r.node_id);
-  }
-  return Promise.all([...ids].sort().map(async (id) => ({ id, ...((await systemDoc(id)) ?? { meta: {}, body: "" }) })));
+  return [...docs.entries()]
+    .filter(([id]) => id.startsWith(prefix))
+    .sort(([a], [b]) => a.localeCompare(b))
+    // The title: a ```yaml `title`, else the seed's, else the file name.
+    .map(([id, d]) => ({ id, title: typeof d.meta.title === "string" ? d.meta.title : (SEEDS[id]?.title ?? id.slice(prefix.length)), ...d }));
 }

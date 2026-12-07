@@ -1,6 +1,6 @@
 /**
  * The one loader for Hootie's own documents (system-nest.ts): the seed in
- * seeds/hootie-system/ until the system nest has an approved version, then the
+ * seeds/_hootie-system/ until the system nest has an approved version, then the
  * approved version — prompts, rule documents and tools alike. The system
  * nest stays out of the nest list.
  */
@@ -29,11 +29,12 @@ describe("Hootie's documents come from the system nest", () => {
 
   it("before the nest exists: the seed (rules, tool bindings, provider lines)", async () => {
     const { promptRules } = await import("../src/hootie/prompt.js");
-    const { boundOps } = await import("../src/hootie/mcp-provider.js");
+    const { systemDocs } = await import("../src/hootie/tool-docs.js");
     await sys.refreshSystemDocs();
     expect(promptRules().answering.join(" ")).toMatch(/cite it by its exact title/);
-    expect((await boundOps()).map((b) => b.op)).toEqual(expect.arrayContaining(["context_search", "context_update"]));
-    expect(sys.systemDocNow("prompts/tools-mcp").body).toContain("{searches}");
+    const docs = await systemDocs();
+    expect(docs.tools.map((t) => t.binds_to)).toEqual(expect.arrayContaining(["mcp:context_search", "mcp:context_update"]));
+    expect(docs.prompts.find((p) => p.requires.includes("list_nests"))?.lines.join(" ")).toContain("{searches}");
   });
 
   it("an approved edit wins on the next turn; a new tool document adds a tool; the nest is not listed", async () => {
@@ -44,8 +45,8 @@ describe("Hootie's documents come from the system nest", () => {
     const { promptRules, buildSystemPrompt } = await import("../src/hootie/prompt.js");
     expect(promptRules().answering).toEqual(["EDITED-RULE: answer in haiku."]);
     expect(buildSystemPrompt({ nestName: "N", userEmail: "p@x.test", anchor: null, blocks: [] }).system).toContain("EDITED-RULE");
-    const { boundOps } = await import("../src/hootie/mcp-provider.js");
-    expect(await boundOps()).toContainEqual({ op: "context_versions", description: "A document's history, every version." });
+    const { systemDocs } = await import("../src/hootie/tool-docs.js");
+    expect((await systemDocs()).tools).toContainEqual(expect.objectContaining({ name: "context_versions", binds_to: "mcp:context_versions", description: "A document's history, every version." }));
     const list = await jsonRequest(app, "GET", "/nests", undefined, priya.apiKey);
     expect(JSON.stringify(list.data)).not.toContain(nestId);
   });

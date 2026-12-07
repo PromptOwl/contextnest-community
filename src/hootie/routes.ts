@@ -252,6 +252,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     message,
     question,
     gathered,
+    // Helpers run as child turns of this one, on its model route (task-provider.ts).
+    ...(home
+      ? { helper: { run: (p) => runAgent({ apiKey: credential.apiKey, model: callModel, baseUrl: credential.baseUrl, route, ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }) } satisfies ProviderContext["helper"] }
+      : {}),
   });
   // The colleagues the message names, resolved before the first round so
   // finding Dana costs no search — only when it may name someone.

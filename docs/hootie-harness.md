@@ -24,8 +24,16 @@ stream: meta, status, delta, card, done                                │
                                                                        │
 providers (each returns HootieTool[] for one turn) ◄────────────────────┘
   tools.ts          a nest's eight reads (search_nest, get_node, …)
-  mcp-provider.ts   the MCP registry, generated: list_nests, the common
-                    reads, find_tools / call_tool for every other read
+  mcp-provider.ts   the MCP registry, generated: list_nests, and find_tools /
+                    call_tool for every op no document binds
+  tool-docs.ts      ("docs") tools as DOCUMENTS in the system nest's tools/:
+                    each binds an MCP op (`mcp:<op>`) or an app primitive
+                    (`primitive:<name>`); a document never widens
+  app-files.ts      the app primitives that read (app_files, app_read)
+  app-provider.ts   the app primitives that write (app_write, app_edit):
+                    proposed with run "app", applied again at Confirm
+  task-provider.ts  ("task") hand work to a helper (agents/ documents and a
+                    nest's `subagent` skills) as a child turn
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin,
@@ -226,18 +234,58 @@ systemPrompt(nodeId): Promise<{ text, version }>   // body only, cached by appro
 
 What Hootie is told and which tools it gets are documents in the system
 nest (created once, admin-owned, governed; kept out of the nest list and
-reached from Settings → Hootie → "Prompts and tools"). `seeds/hootie-system/` in
+reached from Settings → Hootie → "Prompts and tools"). `seeds/_hootie-system/` in
 the repo is only the first-run seed, and the fallback for a document with no
 approved version.
 
 - `prompts/answering`, `prompts/tool-results`, `prompts/proposing`: the rules
   (`prompt.ts` only assembles them, around the cache break).
-- `prompts/tools-<provider id>`: the lines a provider adds when its tools are
-  offered, with `{searches}` and `{reads}` filled per turn. A provider writes
-  no prompt text in code unless it is computed (skills).
-- `tools/*`: `binds: mcp <op>` offers that op as a tool of its own (reads run
-  as the person, writes are proposals). An admin adds a tool by adding and
+- Provider lines are prompt documents with `requires: [tool]`, `{searches}`
+  and `{reads}` filled per turn. A provider writes no prompt text in code
+  unless it is computed (skills, helpers).
+- `tools/*` (`tool-docs.ts`, the format): `binds_to: mcp:<op>` or
+  `primitive:<name>`, `writes`; the body is the model's description (empty:
+  the op's own). A document never widens. An admin adds a tool by adding and
   approving a document; no deploy.
+- `agents/*`: helpers for the `task` tool. `prompts/*` with `requires`: lines
+  added when the turn has those tools.
 
 Settings (frontmatter in a seed; a leading ```yaml block in the nest) are in
 `meta`. Not yet bound: `outside`, `webhook` and `compose` tool documents.
+## Apps, launching and helpers (PO-1653)
+
+Like a coding agent in a project folder: an app is a folder, and Hootie
+lists, reads, writes and edits its files one at a time. Edit is an exact
+replace, so "add a due date column" changes one header line and a small
+change never rewrites the page. Every write goes on the one card; the card
+previews a page in the artifact draft sandbox (`ArtifactPreviewFrame`) with
+the table's rows; Confirm runs `context_create` / `context_update` as the
+person, and the view's result hands back a view card, so the app opens
+inline. Launching is existing ops bound by tool documents: `show_view`,
+`context_app_pin` (me / the team), `context_metacognition_list` and
+`context_metacognition_run` (Setup's keep-current agents, owner or admin;
+running is a write, so it is proposed). Skills and runnables are not run
+here: the server doesn't execute them (an outside runner does), so there is
+no endpoint to bind.
+
+In a nest with review on, each file written is sent to the reviewers
+(`context_submit_review`, as an MCP agent would), and a file with a newer
+version waiting for review (rows the app added, say) is not changed from
+the approved text: Hootie says so instead of dropping that version. An
+owner-only list the server's annotations call a read
+(`context_metacognition_list`) runs at once for an owner or admin; anyone
+else gets the owner-only answer before it runs.
+
+What is a document, not code: the seven tool definitions (names,
+descriptions, schemas, bindings), the App builder helper's instructions, and
+the apps prompt lines. What stays in code: the four app primitives, the task
+runner (a child turn), the loader.
+
+### Hooking into helper runs
+
+`taskProvider.load(ctx, skills, systemHelpers, kit)` takes a `TaskKit` (wired as the `task` provider in `providers/index.ts`; the route sets `ctx.helper`):
+`toolsFor(ctx)` (the turn's tools for a child context), `run(...)` (the
+turn's loop on its model route) and an optional `onRun(run: HelperRun)`,
+called on start, after each step and at the end with
+`{ run_id, parent_turn_id, user_id, agent, started_at, steps[], status,
+result }`. Show a run only to its `user_id`.
