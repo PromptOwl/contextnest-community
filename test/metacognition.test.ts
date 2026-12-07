@@ -781,3 +781,56 @@ describe("keys", () => {
     expect(done.run.trace.usage.input_tokens).toBe(100);
   });
 });
+
+// Red team 2026-12-07, L2 (PO-1725): GET listed a keep-current agent's
+// schedule to anyone who reads the nest, and DELETE took it from anyone who
+// writes. Both now ask what POST and PATCH ask: owner or admin.
+describe("a keep-current agent's schedule is owner and admin only on every route (PO-1725)", () => {
+  let agentSchedule: string;
+  let plainSchedule: string;
+  const list = (u: { apiKey: string }) => jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, u.apiKey);
+
+  beforeAll(async () => {
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const have = (await list(owner)).data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    agentSchedule =
+      have?.id ??
+      (await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60 }, owner.apiKey)).data.schedule.id;
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Digest Agent", content: "Write the digest.", type: "agent" }, owner.apiKey);
+    const plain = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/digest-agent", every_minutes: 60, enabled: false }, editor.apiKey);
+    expect(plain.status, JSON.stringify(plain.data)).toBe(201);
+    plainSchedule = plain.data.schedule.id;
+  });
+
+  it("EX-1 EX-2 a viewer and an editor are not shown it, in the list or the count", async () => {
+    for (const u of [reviewer, editor]) {
+      const r = await list(u);
+      expect(r.status).toBe(200);
+      expect(r.data.schedules.map((s: any) => s.id), u.email).toEqual([plainSchedule]);
+      expect(r.data.count).toBe(1);
+      expect(JSON.stringify(r.data)).not.toContain("archivist");
+    }
+  });
+
+  it("EX-3 an editor's delete answers like a missing schedule, and removes nothing", async () => {
+    const hidden = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${agentSchedule}`, undefined, editor.apiKey);
+    const gone = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/sch_00000000-0000-4000-8000-000000000000`, undefined, editor.apiKey);
+    expect(hidden.status).toBe(404);
+    expect(hidden.status).toBe(gone.status);
+    expect(hidden.data).toEqual(gone.data);
+    expect((await list(owner)).data.schedules.map((s: any) => s.id)).toContain(agentSchedule);
+  });
+
+  it("EX-5 an ordinary agent's schedule keeps today's rules", async () => {
+    const r = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${plainSchedule}`, undefined, editor.apiKey);
+    expect(r.status).toBe(200);
+  });
+
+  it("EX-4 the owner lists it and deletes it", async () => {
+    const r = await list(owner);
+    expect(r.data.schedules.map((s: any) => s.id)).toContain(agentSchedule);
+    const d = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${agentSchedule}`, undefined, owner.apiKey);
+    expect(d.status).toBe(200);
+    expect((await list(owner)).data.count).toBe(0);
+  });
+});
