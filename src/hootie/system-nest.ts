@@ -9,7 +9,9 @@
  *
  * Created once — on first run by the seed, or by whichever save needs it
  * first — and its id kept in server_settings (`HOOTIE_SYSTEM_NEST`). Two
- * instances racing end on the same row (DO NOTHING, then read back).
+ * instances racing end on the same row (compare-and-swap, then read back).
+ * It can't be deleted or archived (nests/service.ts); a stored id that no
+ * longer names a nest is replaced by a new, seeded one.
  *
  * Nobody but server admins is a member, so it never appears in a person's
  * nests, search or Home. The modules that serve its documents to people
@@ -19,13 +21,12 @@ import { getDb } from "../db/client.js";
 import { nowExpr } from "../db/sql.js";
 import { engineCache } from "../nodes/engine.js";
 import { createEmptyFolder, createNode, parseVersionRaw } from "../nodes/service.js";
-import { createNest, getNest, setStewardshipEnabled } from "../nests/service.js";
+import { createNest, getNest, setStewardshipEnabled, SYSTEM_NEST_SETTING as SETTING } from "../nests/service.js";
 import { getApprovedVersion, getCurrentVersion } from "../governance/version-service.js";
 import { approve, submitForReview } from "../governance/review-service.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
 
-const SETTING = "HOOTIE_SYSTEM_NEST";
 export const SYSTEM_NEST_NAME = "Hootie";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
@@ -77,12 +78,21 @@ export async function ensureSystemNest(byUserId: string): Promise<string> {
     const nest = await createNest(owner, SYSTEM_NEST_NAME, "What Hootie is told, as governed documents: instructions, prompts, tools, agents, skills and cards.");
     await setStewardshipEnabled(nest.id, true);
     const db = getDb();
-    await db.run(
-      db.dialect === "sqlite"
-        ? `INSERT OR IGNORE INTO server_settings (key, value, env_at_write, updated_at) VALUES (?, ?, NULL, ${nowExpr(db)})`
-        : `INSERT INTO server_settings (key, value, env_at_write, updated_at) VALUES (?, ?, NULL, ${nowExpr(db)}) ON CONFLICT (key) DO NOTHING`,
-      [SETTING, nest.id],
-    );
+    // The stored id, when there is one, names a nest that is gone (systemNestId
+    // said so): swap it for the new one. Compare-and-swap either way, so two
+    // instances racing still end on the same row.
+    const stale = (await db.get("SELECT value FROM server_settings WHERE key = ?", [SETTING])) as { value: string | null } | undefined;
+    if (stale) {
+      const same = db.dialect === "sqlite" ? "value IS ?" : "value IS NOT DISTINCT FROM ?";
+      await db.run(`UPDATE server_settings SET value = ?, updated_at = ${nowExpr(db)} WHERE key = ? AND ${same}`, [nest.id, SETTING, stale.value]);
+    } else {
+      await db.run(
+        db.dialect === "sqlite"
+          ? `INSERT OR IGNORE INTO server_settings (key, value, env_at_write, updated_at) VALUES (?, ?, NULL, ${nowExpr(db)})`
+          : `INSERT INTO server_settings (key, value, env_at_write, updated_at) VALUES (?, ?, NULL, ${nowExpr(db)}) ON CONFLICT (key) DO NOTHING`,
+        [SETTING, nest.id],
+      );
+    }
     known = null;
     const id = await systemNestId();
     if (!id) throw new Error("could not record Hootie's system nest");
