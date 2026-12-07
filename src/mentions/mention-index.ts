@@ -86,6 +86,11 @@ export async function indexCommentMentions(params: {
       const person = resolveMention(roster, name) ?? (await findDirectoryPerson(name));
       if (person?.userId) {
         if (person.email.toLowerCase() === author || people.has(person.userId)) continue;
+        // PO-1597: someone off the nest (a directory match, a removed member,
+        // a server admin never added) is reached by nobody, and a row here
+        // would surface the mention in their My Work the day they are shared
+        // in. An off-nest reader who can open it (public/org) still counts.
+        if (person.source === "directory" && !(await canOpenNode(nestId, nodeId, person.userId, person.email))) continue;
         people.add(person.userId);
         rows.push({ userId: person.userId, handle: person.email.toLowerCase(), at: params.at?.(name) });
         continue;
