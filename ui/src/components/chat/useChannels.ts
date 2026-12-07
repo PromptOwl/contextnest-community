@@ -359,12 +359,13 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
         await rereadOpen();
         return r;
       },
-      create: async (name: string, purpose: string, access: "nest" | "private" | "own_nest" = "nest") =>
+      create: async (name: string, purpose: string, isPrivate = false, ownNest = false) =>
         (
           await api.createChannel(nestId, {
             name,
             purpose: purpose || undefined,
-            ...(access === "private" ? { private: true } : access === "own_nest" ? { private: true, own_nest: true } : {}),
+            ...(isPrivate || ownNest ? { private: true } : {}),
+            ...(ownNest ? { own_nest: true } : {}),
           })
         ).channel,
       setArchived: async (name: string, to: boolean) => {

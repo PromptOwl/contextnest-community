@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
 import type { ChannelPost, ChannelSummary, MentionItem, MessageSearchHit, PinnedMessage, SavedItem } from "../../lib/api";
-import { messageFeatures } from "../../lib/chat-harness";
+import * as api from "../../lib/api";
+import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harness";
 import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
 import { initialChannel } from "../../lib/channels";
@@ -491,9 +492,23 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       <NewChannelDialog
         open={creating}
         onOpenChange={setCreating}
-        onCreate={async (name, purpose, access) => {
-          const created = await actions.create(name, purpose, access);
+        people={data.roster.people}
+        agents={data.roster.agents}
+        me={me?.email ?? null}
+        onCreate={async (input) => {
+          const { channel: created, notAdded } = await createChannelWithMembers(
+            { create: actions.create, invite: (name, member, confirmNest) => api.inviteChannelMember(nestId, name, member, confirmNest) },
+            input,
+          );
           select(created.name);
+          if (notAdded.length) {
+            toast.error(`#${created.name} was made, but ${notAdded.length === 1 ? "one person was" : `${notAdded.length} people were`} not added`, {
+              // Name, not the raw spec; "; " because the toast drops newlines.
+              description: notAdded
+                .map((n) => `${data.roster.people.find((p) => p.email === n.member)?.name || n.member}: ${n.reason}`)
+                .join("; "),
+            });
+          }
         }}
       />
       <NewConversationDialog
@@ -518,6 +533,14 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
             await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });
           }}
+          onRemove={
+            nestAdmin && !channel.conversation
+              ? async (email) => {
+                  await api.removeChannelMember(nestId, channel.name, email);
+                  await qc.invalidateQueries({ queryKey: keys.channelList(nestId) });
+                }
+              : undefined
+          }
         />
       )}
       <ReasonDialog
