@@ -200,7 +200,7 @@ export async function removeAgent(nestId: string, rawNodeId: string): Promise<vo
 }
 
 /** Start a run: the same one-at-a-time 409 and hourly start limit wherever it is triggered. */
-export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown }) {
+export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown; dryRun?: boolean }) {
   // Loaded on use, as run-routes, hooks and the scheduler do: the run loop
   // pulls in the model client, which nothing that only gates needs.
   const { startMetacognitionRun } = await import("./service.js");
@@ -209,8 +209,9 @@ export async function runAgent(opts: { nestId: string; nodeId: string; triggered
     nodeId: assertSafeNodeId(opts.nodeId),
     triggeredBy: opts.triggeredBy,
     inputs: opts.inputs,
+    dryRun: opts.dryRun,
   });
-  return { run_id: runId, executes: "server" as const };
+  return { run_id: runId, executes: "server" as const, ...(opts.dryRun ? { dry_run: true } : {}) };
 }
 
 export async function agentStatsFor(nestId: string, rawNodeId: string, opts: { days?: number; limit?: number }) {

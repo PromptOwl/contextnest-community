@@ -33,6 +33,7 @@ import {
 import { resolveNestPermission, permissionLevel } from "../shared/access.js";
 import { engineCache } from "../nodes/engine.js";
 import { resolveExportBody, agentInstructionsBody } from "../nodes/readable-body.js";
+import { hiddenSurfaceEdits, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { discardDraft } from "../nodes/service.js";
 import { appendRunStep, closeRun } from "../workflow/run-service.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -133,7 +134,10 @@ export async function startMetacognitionRun(opts: {
   credentialOverride?: ModelCredential | null;
   /** false = not counted against the per-agent start limit (tests). */
   rateLimited?: boolean;
+  /** A test run (EX-3): reads and drafts, files nothing. Marked in triggered_by. */
+  dryRun?: boolean;
 }): Promise<string> {
+  if (opts.dryRun) opts = { ...opts, triggeredBy: `${TEST_PREFIX}${opts.triggeredBy}` };
   const agent = await getAgent(opts.nestId, opts.nodeId);
   if (!agent) throw new NotFoundError(`${opts.nodeId} is not a metacognition agent`);
   if (!agent.enabled) throw new ValidationError(`${opts.nodeId} is switched off`);
@@ -224,6 +228,13 @@ async function ownerOf(agent: MetacognitionAgent): Promise<Owner | null> {
 
 const note = appendRunStep;
 
+/**
+ * triggered_by prefix of a test run (PO-1558 EX-3). Like "schedule:", it keeps
+ * who started it; test runs never feed the agent's memory or its
+ * nothing-changed baseline.
+ */
+export const TEST_PREFIX = "test:";
+
 /** Has the run been closed under us (a person cancelled it)? */
 async function closedUnderUs(runId: string): Promise<boolean> {
   const r = (await getDb().get("SELECT status FROM runs WHERE id = ?", [runId])) as { status: string } | undefined;
@@ -260,6 +271,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
     | undefined;
   if (!run || run.status !== "running") return;
   const nestId = run.nest_id;
+  const dryRun = run.triggered_by.startsWith(TEST_PREFIX);
   const agent = await getAgent(nestId, run.agent_node);
   if (!agent || !agent.enabled) {
     await finish(runId, "cancelled", { skipped: "The agent is no longer configured or is switched off." });
@@ -280,7 +292,6 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
     await skip(idle);
     return;
   }
-
   // The persona reads and proposes within its owner's access. An owner who
   // lost write on the nest takes the agent's reach with them.
   const owner = await ownerOf(agent);
@@ -310,6 +321,11 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
     const doc = await storage.readDocument(agent.node_id);
     // Approved text only — and never a pending Surfaces edit (security N6).
     instructions = await agentInstructionsBody(nestId, agent.node_id, doc.body || "");
+    // A test run files nothing, so before the first approval it may try the
+    // owner's latest text — still never a hidden Surfaces edit.
+    if (instructions === null && dryRun && !isSurfaceHidden(await hiddenSurfaceEdits(nestId), agent.node_id)) {
+      instructions = doc.body || null;
+    }
   } catch (err) {
     // Only a missing document is "no instructions"; a storage error fails the run.
     if (!(err instanceof DocumentNotFoundError)) {
@@ -327,6 +343,8 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   const usage: Usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   const proposals = { made: 0 };
   const notifications = { made: 0 };
+  const would: NonNullable<ToolContext["would"]> = [];
+  const read = new Set<string>();
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new Error("max_seconds")), caps.max_seconds * 1000);
   // A person cancelling the run stops the model call in flight too, not just
@@ -358,10 +376,13 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
     notifications: notifications.made,
     stopped_by: stoppedBy,
     summary: summary.slice(0, 4000),
+    // A test run's report: what it read and what it would have filed.
+    ...(dryRun ? { dry_run: true, read: [...read].slice(0, 200), would } : {}),
   });
 
   try {
-    await withdrawRejectedDrafts(runId, nestId, agent);
+    // A test run changes nothing, not even its own rejected drafts.
+    if (!dryRun) await withdrawRejectedDrafts(runId, nestId, agent);
     const memory = await memoryOf(runId, nestId, agent);
     // The nest's always-include documents, as the owner the persona acts
     // for may read them (CU-wdqcq05rn0).
@@ -382,9 +403,10 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
       comments: { made: 0 },
       accessRequests: { made: 0 },
       notifications,
-      read: new Set(),
+      read,
       mcp,
       signal: ac.signal,
+      ...(dryRun ? { would } : {}),
     };
     const messages: Anthropic.MessageParam[] = [
       {
@@ -588,7 +610,7 @@ async function memoryOf(runId: string, nestId: string, agent: MetacognitionAgent
   const db = getDb();
   const runs = (await db.all(
     `SELECT id, status, started_at, trace FROM runs
-      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status != 'running'
+      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status != 'running' AND triggered_by NOT LIKE '${TEST_PREFIX}%'
       ORDER BY started_at DESC LIMIT 5`,
     [nestId, agent.node_id, runId],
   )) as Array<{ id: string; status: string; started_at: string; trace: string | null }>;
@@ -702,7 +724,7 @@ async function nothingNewSince(
   const db = getDb();
   const last = (await db.get(
     `SELECT started_at FROM runs
-      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status = 'succeeded'
+      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status = 'succeeded' AND triggered_by NOT LIKE '${TEST_PREFIX}%'
       ORDER BY started_at DESC LIMIT 1`,
     [run.nest_id, agent.node_id, run.id],
   )) as { started_at: string } | undefined;

@@ -5580,6 +5580,10 @@ export interface MetacognitionTrace {
   summary?: string;
   skipped?: string;
   error?: string;
+  /** A test run: what it read and what it would have filed. */
+  dry_run?: boolean;
+  read?: string[];
+  would?: Array<{ tool: string; node_id?: string; note?: string; text?: string }>;
 }
 
 export async function listMetacognitionAgents(nestId: string) {
@@ -5675,10 +5679,11 @@ export async function getMetacognitionStats(nestId: string, nodeId: string, days
   return r.stats;
 }
 
-export async function runMetacognitionAgent(nestId: string, nodeId: string) {
-  return request<{ run_id: string; executes: "server" }>(`/nests/${nestId}/metacognition/${nodeId}/run`, {
+/** dryRun: a test run that reads and drafts and files nothing (PO-1558 EX-3). */
+export async function runMetacognitionAgent(nestId: string, nodeId: string, opts: { dryRun?: boolean } = {}) {
+  return request<{ run_id: string; executes: "server"; dry_run?: true }>(`/nests/${nestId}/metacognition/${nodeId}/run`, {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify(opts.dryRun ? { dry_run: true } : {}),
   });
 }
 

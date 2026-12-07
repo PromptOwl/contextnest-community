@@ -2,7 +2,7 @@
  *  what it may do, how often and how much; the status says where it stands. */
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { EMPTY_INPUT, KeepCurrentFields, KeepCurrentStatus } from "./KeepCurrentSetup";
+import { EMPTY_INPUT, KeepCurrentFields, KeepCurrentStatus, TestRunReport } from "./KeepCurrentSetup";
 
 describe("po-1558 KeepCurrentFields", () => {
   it("EX-1: one screen holds the instructions, what it reads, what it may do, how often and how much", () => {
@@ -42,5 +42,30 @@ describe("po-1558 KeepCurrentStatus", () => {
     expect(h).toContain("Waiting for approval by Alex");
     expect(h).toContain("Paused.");
     expect(h).toContain("Last 30 days: 3 runs, about $0.42.");
+  });
+});
+
+describe("po-1558 TestRunReport", () => {
+  it("EX-3: what it read, what it would suggest and what it cost; nothing is filed", () => {
+    const h = renderToStaticMarkup(
+      <TestRunReport
+        status="succeeded"
+        trace={{
+          dry_run: true,
+          read: ["nodes/competitors/acme"],
+          would: [{ tool: "propose_edit", node_id: "nodes/competitors/acme", note: "Acme raised its price.", text: "# Acme\n\n$12 per seat." }],
+          est_cost_usd: 0.07,
+        }}
+      />,
+    );
+    expect(h).toContain("Test run: nothing was filed.");
+    expect(h).toContain("nodes/competitors/acme");
+    expect(h).toContain("Would suggest an edit to");
+    expect(h).toContain("Acme raised its price.");
+    expect(h).toContain("It cost about $0.07.");
+  });
+
+  it("says it is still running", () => {
+    expect(renderToStaticMarkup(<TestRunReport status="running" trace={null} />)).toContain("Test run in progress");
   });
 });

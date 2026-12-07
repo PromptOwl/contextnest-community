@@ -781,3 +781,63 @@ describe("keys", () => {
     expect(done.run.trace.usage.input_tokens).toBe(100);
   });
 });
+
+describe("po-1558 EX-3: a test run files nothing", () => {
+  const counts = async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const db = getDb();
+    const n = async (sql: string) => Number(((await db.get(sql, [nestId])) as { n: number | string }).n);
+    return {
+      reviews: await n("SELECT COUNT(*) AS n FROM review_requests WHERE nest_id = ?"),
+      threads: await n("SELECT COUNT(*) AS n FROM annotation_threads WHERE nest_id = ?"),
+      versions: await n("SELECT COUNT(*) AS n FROM node_versions WHERE nest_id = ?"),
+    };
+  };
+
+  it("reports what it read, what it would suggest and what it cost; no review, comment or version is made", async () => {
+    const before = await counts();
+    script = [
+      call(toolUse("read_node", { id: "nodes/ops/runbook" })),
+      call(
+        toolUse("propose_new", { folder: "gtm", title: "Competitor Pricing", content: "# Competitor Pricing\n\nAcme is $12.", note: "New page." }),
+        toolUse("comment", { id: "nodes/ops/runbook", body: "Nightly restarts look stale." }),
+      ),
+      say("Would add a competitor page and flag the runbook."),
+    ];
+    const start = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, { dry_run: true }, owner.apiKey);
+    expect(start.status, JSON.stringify(start.data)).toBe(202);
+    expect(start.data.dry_run).toBe(true);
+    const done = await waitForRun(start.data.run_id);
+    expect(done.run.status).toBe("succeeded");
+    expect(done.run.triggered_by).toBe(`test:${owner.email}`);
+    const t = done.run.trace;
+    expect(t.dry_run).toBe(true);
+    expect(t.read).toContain("nodes/ops/runbook");
+    expect(t.would.map((w: any) => w.tool)).toEqual(["propose_new", "comment"]);
+    expect(t.would[0].text).toContain("Acme is $12");
+    expect(typeof t.est_cost_usd).toBe("number");
+    // The model is told nothing was filed.
+    expect(JSON.stringify(requests.at(-1))).toContain("Test run: nothing was filed");
+    expect(await counts()).toEqual(before);
+  });
+
+  it("calls no MCP tool and is never the agent's memory of past runs", async () => {
+    script = [say("done")];
+    const start = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, { dry_run: true }, owner.apiKey);
+    await waitForRun(start.data.run_id);
+    const { runTool } = await import("../src/metacognition/tools.js");
+    // On a test run the dispatcher refuses mcp_call before any server lookup.
+    const out = await runTool({ nestId, agent: { nest_id: nestId }, would: [] } as any, "mcp_call", { server: "x", tool: "y" });
+    expect(out).toEqual({ isError: true, content: expect.stringMatching(/MCP tools are not called/) });
+    script = [say("real run")];
+    const real = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, {}, owner.apiKey);
+    await waitForRun(real.data.run_id);
+    const memory = JSON.stringify(requests.at(-1).messages[0]);
+    expect(memory).not.toContain("Would add a competitor page");
+  });
+
+  it("refuses a dry_run that is not a boolean", async () => {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, { dry_run: "yes" }, owner.apiKey);
+    expect(r.status).toBe(400);
+  });
+});

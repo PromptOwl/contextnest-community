@@ -9,8 +9,8 @@
  * change the instructions, how often it runs, pause it, or run it now.
  * Every other setting stays in the full form ("More settings").
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Play, Save, Settings2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FlaskConical, Loader2, Play, Save, Settings2 } from "lucide-react";
 import {
   createNode,
   createSchedule,
@@ -18,6 +18,7 @@ import {
   getMetacognitionStats,
   getNode,
   getNodeApprovers,
+  getRun,
   listNestFolderPaths,
   listRuns,
   listSchedules,
@@ -182,6 +183,53 @@ export function KeepCurrentStatus({ lines, stats }: { lines: string[]; stats: Pi
   );
 }
 
+const WOULD_LABEL: Record<string, string> = {
+  propose_edit: "Would suggest an edit to",
+  propose_new: "Would suggest a new document in",
+  comment: "Would comment on",
+  notify: "Would notify",
+  request_access: "Would ask for access to",
+};
+
+/** What a test run read, what it would have filed, and what it cost (EX-3). Pure: tested on its own. */
+export function TestRunReport({ status, trace }: { status: string; trace: MetacognitionTrace | null }) {
+  if (status === "running") {
+    return (
+      <p className="text-sm text-muted-foreground" data-testid="keep-current-test-report">
+        <Loader2 className="mr-1.5 inline h-3.5 w-3.5 animate-spin" /> Test run in progress. Nothing it does is filed.
+      </p>
+    );
+  }
+  const t = trace ?? {};
+  const would = t.would ?? [];
+  const read = t.read ?? [];
+  return (
+    <div className="rounded-md border border-dashed px-3 py-2 text-sm space-y-2" data-testid="keep-current-test-report">
+      <p className="font-medium">Test run: nothing was filed.</p>
+      {t.skipped && <p>Skipped: {t.skipped}</p>}
+      {t.error && <p className="text-destructive">It failed: {t.error}</p>}
+      <div>
+        <p className="text-muted-foreground">It read {read.length ? `${read.length} document${read.length === 1 ? "" : "s"}:` : "no documents."}</p>
+        {read.length > 0 && <ul className="ml-4 list-disc text-xs [overflow-wrap:anywhere]">{read.map((r, i) => <li key={i}>{r}</li>)}</ul>}
+      </div>
+      <div>
+        <p className="text-muted-foreground">{would.length ? "It would have filed:" : "It would have filed nothing."}</p>
+        {would.map((w, i) => (
+          <div key={i} className="mt-1 rounded bg-muted/40 px-2 py-1 text-xs [overflow-wrap:anywhere]">
+            <p className="font-medium">
+              {WOULD_LABEL[w.tool] ?? w.tool} {w.node_id ?? ""}
+            </p>
+            {w.note && <p>{w.note}</p>}
+            {w.text && <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap text-muted-foreground">{w.text}</p>}
+          </div>
+        ))}
+      </div>
+      {t.summary && <p className="whitespace-pre-wrap text-xs text-muted-foreground">{t.summary}</p>}
+      {typeof t.est_cost_usd === "number" && <p className="text-muted-foreground">It cost about ${t.est_cost_usd.toFixed(2)}.</p>}
+    </div>
+  );
+}
+
 /** The new-agent form. Exported for its render test. */
 export function KeepCurrentFields({
   input,
@@ -304,6 +352,9 @@ export function KeepCurrentSetup({
   const [lastRun, setLastRun] = useState<{ status: string; skipped?: string | null } | null>(null);
   const [stats, setStats] = useState<AgentStats | null>(null);
   const [loading, setLoading] = useState(!!agentId);
+  const [testRun, setTestRun] = useState<{ status: string; trace: MetacognitionTrace | null } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => void (mounted.current = false), []);
 
   useEffect(() => {
     listNestFolderPaths(nestId).then(setFolders).catch(() => setFolders([]));
@@ -323,7 +374,7 @@ export function KeepCurrentSetup({
         ),
         getNodeApprovers(nestId, nodeId).then((r) => r.approvers.map((a) => a.name || a.email)).catch(() => [] as string[]),
         listSchedules(nestId).catch(() => [] as Schedule[]),
-        listRuns(nestId, nodeId, 1).catch(() => []),
+        listRuns(nestId, nodeId, 10).catch(() => []),
         getMetacognitionStats(nestId, nodeId, 30, 1).catch(() => null),
       ]);
       setName(node?.title ?? nodeId);
@@ -333,7 +384,8 @@ export function KeepCurrentSetup({
       setHasApproved(approved);
       setReviewers(approvers);
       setSchedule(schedules.find((s) => s.agent_node === nodeId) ?? null);
-      const r = runs[0];
+      // A test run is not "the last run": it files nothing and skips nothing.
+      const r = runs.find((x) => !(x.trace as MetacognitionTrace | null)?.dry_run && !String(x.triggered_by ?? "").startsWith("test:"));
       setLastRun(r ? { status: r.status, skipped: (r.trace as MetacognitionTrace | null)?.skipped ?? null } : null);
       setStats(st);
     },
@@ -398,6 +450,22 @@ export function KeepCurrentSetup({
       </div>
     );
   }
+
+  // Start a test run, then follow it until it ends (a run is capped at 30 minutes).
+  const runTest = () =>
+    act("test", async () => {
+      const { run_id } = await runMetacognitionAgent(nestId, id, { dryRun: true });
+      setTestRun({ status: "running", trace: null });
+      for (let i = 0; i < 900 && mounted.current; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const run = await getRun(run_id);
+        if (run.status !== "running") {
+          if (mounted.current) setTestRun({ status: run.status, trace: run.trace as MetacognitionTrace | null });
+          break;
+        }
+      }
+      if (mounted.current) await load(id);
+    });
 
   const unchanged = text.trim() === savedText.trim();
   const cadence = schedule ? cadenceOf(schedule.every_minutes) : "off";
@@ -480,11 +548,18 @@ export function KeepCurrentSetup({
               </label>
             )}
           </Section>
+          {testRun && <TestRunReport status={testRun.status} trace={testRun.trace} />}
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <p className="mr-auto text-xs text-muted-foreground">Run now uses the approved instructions. What it suggests goes to review.</p>
+            <p className="mr-auto text-xs text-muted-foreground">
+              Test run shows what it would do and files nothing; before approval it tries your latest text. Run now uses the approved instructions, and what it suggests goes to review.
+            </p>
             <Button variant="outline" onClick={onClose} disabled={!!busy}>
               Done
+            </Button>
+            <Button variant="outline" onClick={runTest} disabled={!!busy} data-testid="keep-current-test-run">
+              {busy === "test" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-1.5 h-4 w-4" />}
+              Test run
             </Button>
             <Button
               onClick={() =>

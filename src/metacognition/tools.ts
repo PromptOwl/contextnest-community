@@ -93,6 +93,22 @@ export interface ToolContext {
   /** Surfaces judge: record no run steps (their details can carry text the
    *  model derived from chat, which must never be persisted — PRD §4.4). */
   quiet?: boolean;
+  /** Set only on a test run (PO-1558 EX-3): what it would have filed. Nothing is. */
+  would?: WouldDo[];
+}
+
+export interface WouldDo {
+  tool: "propose_edit" | "propose_new" | "comment" | "notify" | "request_access";
+  node_id?: string;
+  note?: string;
+  /** The text it would have proposed or posted, cut to 4000 characters. */
+  text?: string;
+}
+
+const TEST_RUN = "Test run: nothing was filed. This is recorded as what you would do; carry on as if it was done.";
+
+function recordWould(ctx: ToolContext, w: WouldDo): void {
+  ctx.would!.push({ ...w, ...(w.text ? { text: w.text.slice(0, 4000) } : {}) });
 }
 
 const MAX_BODY_CHARS = 30_000;
@@ -450,7 +466,8 @@ export async function metacognitionHoldFor(p: { nestId: string; personaEmail: st
   return alreadyProposed({ nestId: p.nestId, agent: { persona: { email: p.personaEmail } } } as unknown as ToolContext, p.nodeId);
 }
 
-export type DraftOutcome = { ok: true; nodeId: string; reviewId: string; version: number } | { ok: false; message: string };
+/** dry: a test run recorded it and filed nothing (reviewId empty, version 0). */
+export type DraftOutcome = { ok: true; nodeId: string; reviewId: string; version: number; dry?: boolean } | { ok: false; message: string };
 
 export async function runTool(ctx: ToolContext, name: string, input: Record<string, unknown>): Promise<ToolOutcome> {
   // One nest, the persona's own. Every tool reads ctx.nestId; this keeps a
@@ -472,14 +489,29 @@ export async function runTool(ctx: ToolContext, name: string, input: Record<stri
     case "comment":
       return comment(ctx, input);
     case "request_access":
+      if (ctx.would) {
+        recordWould(ctx, { tool: "request_access", node_id: str(input.target, 300) ?? undefined, note: str(input.reason, 500) ?? undefined });
+        return { content: TEST_RUN };
+      }
       return requestAccess(ctx, input);
     case "fetch_feed":
       return fetchFeed(ctx, input);
     case "mcp_list_tools":
       return mcpListTools(ctx, input);
     case "mcp_call":
+      // An MCP tool may act outside the nest; a test run has no side effects.
+      if (ctx.would) return { isError: true, content: "Test run: MCP tools are not called. Say in your summary what you would call and why." };
       return mcpCall(ctx, input);
     case "notify":
+      if (ctx.would) {
+        recordWould(ctx, {
+          tool: "notify",
+          node_id: nodeIdOf(input.node_id) ?? undefined,
+          note: `To ${str(input.to, 254) ?? "?"}: ${str(input.subject, 200) ?? ""}`,
+          text: str(input.message, 4000) ?? undefined,
+        });
+        return { content: TEST_RUN };
+      }
       return notify(ctx, input);
     default:
       return { isError: true, content: `There is no tool named ${name}.` };
@@ -569,7 +601,7 @@ function noteFor(ctx: ToolContext, note: string): string {
 }
 
 const asTool = (r: DraftOutcome, ok: (d: Extract<DraftOutcome, { ok: true }>) => string): ToolOutcome =>
-  r.ok ? { content: ok(r) } : { isError: true, content: r.message };
+  r.ok ? { content: r.dry ? TEST_RUN : ok(r) } : { isError: true, content: r.message };
 
 async function proposeEdit(ctx: ToolContext, input: Record<string, unknown>): Promise<ToolOutcome> {
   return asTool(await proposeEditDraft(ctx, input), (d) => `Proposed. ${d.nodeId} v${d.version} is waiting for a reviewer (review ${d.reviewId}).`);
@@ -615,6 +647,11 @@ export async function proposeEditDraft(ctx: ToolContext, input: Record<string, u
   const head = await getCurrentVersion(ctx.nestId, id);
   if (await hasUnsealedDraft(ctx.nestId, id)) {
     return { ok: false, message: `${id} has a draft someone is working on. Leave it, or comment instead.` };
+  }
+  if (ctx.would) {
+    ctx.proposals.made++;
+    recordWould(ctx, { tool: "propose_edit", node_id: id, note, text: content });
+    return { ok: true, nodeId: id, reviewId: "", version: 0, dry: true };
   }
 
   const persona = ctx.agent.persona.email;
@@ -680,6 +717,12 @@ export async function proposeNewDraft(ctx: ToolContext, input: Record<string, un
     const repeat = opts.bypassHold ? null : await alreadyProposed(ctx, candidate);
     if (repeat) return { ok: false, message: repeat };
   }
+  if (ctx.would) {
+    ctx.proposals.made++;
+    const where = folder ? `nodes/${folder}` : "nodes";
+    recordWould(ctx, { tool: "propose_new", node_id: `${where}/ (new: ${title})`, note, text: content });
+    return { ok: true, nodeId: where, reviewId: "", version: 0, dry: true };
+  }
   const tags = Array.isArray(input.tags)
     ? input.tags.filter((t): t is string => typeof t === "string" && t.length <= 60).slice(0, 10)
     : undefined;
@@ -734,6 +777,11 @@ async function comment(ctx: ToolContext, input: Record<string, unknown>): Promis
   // routes and context_comment — not from a scheduled agent's read-tier tool.
   if (await isChannelNode(ctx.nestId, id)) {
     return { isError: true, content: "That is a channel; this tool comments on documents only. Put it in your summary." };
+  }
+  if (ctx.would) {
+    ctx.comments.made++;
+    recordWould(ctx, { tool: "comment", node_id: id, text: body });
+    return { content: TEST_RUN };
   }
   const persona = ctx.agent.persona.email;
   // No mention fan-out: a name the model wrote — echoed from a feed or a
