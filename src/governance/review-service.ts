@@ -50,6 +50,58 @@ import { withWriteStats } from "../nodes/io-stats.js";
 // ─── Submit for Review ──────────────────────────────────────────────────
 // Ported from PromptOwl submitForReview()
 
+/**
+ * What a reviewer is told when the document they are deciding is no longer in
+ * review. "No pending review for this node" read like a server fault; this
+ * says what happened and what to do (PO-drift, 2026-12-07).
+ */
+export const NOT_IN_REVIEW =
+  "This document isn't waiting for review any more: it was already approved, sent back or withdrawn. Reload it to see where it stands.";
+
+/**
+ * The file's own status has to agree with the review before anything is
+ * sealed or published. An edit that names `status: rejected` (or "archived",
+ * which engine 3.x stores as rejected without archiving) leaves the file
+ * rejected while the DB still treats the document as a live draft; it can be
+ * moved and submitted, and then every approval fails with the engine's
+ * `Document "…" is rejected — change status before publishing`. Submitting
+ * and approving are both the intent to publish, so under the node lock they
+ * put a rejected file back in review. A really archived document (it carries
+ * `archived`) is refused in plain words instead: archive is a decision only
+ * Restore undoes.
+ */
+async function alignRejectedFileForReview(nestId: string, nodeId: string): Promise<void> {
+  const { storage } = await engineCache.get(nestId);
+  const live = await storage.readDocument(nodeId).catch(() => null);
+  if (!live) return;
+  if (live.frontmatter.archived) {
+    throw new ReviewRefusal(
+      "This document is archived, so it can't be published. Restore it first (document menu, Restore), then approve it.",
+      "ARCHIVED",
+    );
+  }
+  if (live.frontmatter.status !== "rejected") return;
+  await storage.patchFrontmatter(live, { status: "pending_review" as any });
+}
+
+/** The engine's refusals, in words a reviewer can act on. */
+function publishFailure(err: any): Error {
+  const code = err?.code;
+  if (code === "REJECTED_DOCUMENT") {
+    return new ReviewRefusal(
+      "This document is marked rejected, so it can't be published. Open it, save it once (or use Edit and approve), then approve it.",
+      "REJECTED_DOCUMENT",
+    );
+  }
+  if (code === "SUPERSEDED_DOCUMENT") {
+    return new ReviewRefusal(
+      "This document was replaced by a newer one, so it can't be published. Approve the newer document instead.",
+      "SUPERSEDED_DOCUMENT",
+    );
+  }
+  return new Error(`Couldn't publish this document: ${err?.message ?? err}`);
+}
+
 export async function submitForReview(params: {
   nestId: string;
   nodeId: string;
@@ -82,6 +134,9 @@ export async function submitForReview(params: {
       if (live?.frontmatter.archived) {
         throw new ValidationError("This document is archived. Restore it first.");
       }
+      // A file left `status: rejected` by an edit would make the approval
+      // this submission asks for impossible: put it in review with the row.
+      await alignRejectedFileForReview(params.nestId, params.nodeId);
 
       // Check no pending review already exists for this node
       const existing = (await db.get(
@@ -321,7 +376,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
     )) as any;
 
     if (!pending) {
-      throw new ReviewRefusal("No pending review for this node");
+      throw new ReviewRefusal(NOT_IN_REVIEW, "NOT_IN_REVIEW");
     }
 
     // A Surfaces personal (DM) nest is reviewed by its owner only — no
@@ -352,6 +407,9 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
     // gives the file frontmatter.checksum + status:published, without which
     // drift detection silently no-ops on later local edits.
     const note = params.note || `Approved review request ${pending.id}`;
+    // Heals documents submitted before submit aligned the file (the stuck
+    // production case): a pending review on a file that says rejected.
+    await alignRejectedFileForReview(params.nestId, params.nodeId);
     let engineVersion: number;
     try {
       // Publish through the engine's canonical operation, so an approval seals
@@ -363,7 +421,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
         await opContext(params.nestId, params.approvedBy),
       ));
     } catch (err: any) {
-      throw new Error(`Couldn't publish this document: ${err?.message ?? err}`);
+      throw publishFailure(err);
     }
 
     await markApproved({
@@ -458,9 +516,17 @@ export async function approveMany(params: {
       const eligible: string[] = [];
       for (const id of ids) {
         const verdict = verdicts.get(id);
-        if (!pendingByNode.has(id)) outcome.set(id, "No pending review for this node");
+        if (!pendingByNode.has(id)) outcome.set(id, NOT_IN_REVIEW);
         else if (!verdict?.allowed) outcome.set(id, verdict?.reason ?? "Not allowed");
-        else eligible.push(id);
+        else {
+          // Same file/review alignment as single approve, per document.
+          try {
+            await alignRejectedFileForReview(params.nestId, id);
+            eligible.push(id);
+          } catch (err: any) {
+            outcome.set(id, err?.message ?? String(err));
+          }
+        }
       }
       if (eligible.length === 0) return;
 
@@ -718,7 +784,7 @@ export async function reject(params: {
     )) as any;
 
     if (!pending) {
-      throw new ReviewRefusal("No pending review for this node");
+      throw new ReviewRefusal(NOT_IN_REVIEW, "NOT_IN_REVIEW");
     }
 
     const check = await canUserApprove(

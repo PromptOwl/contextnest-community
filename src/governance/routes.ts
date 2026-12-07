@@ -1381,7 +1381,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve", async (c) => {
     });
     return c.json({ review: request });
   } catch (err: any) {
-    return c.json({ error: err.message }, 403);
+    return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });
 
@@ -1525,7 +1525,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/reject", async (c) => {
     });
     return c.json({ review: request });
   } catch (err: any) {
-    return c.json({ error: err.message }, 403);
+    return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });
 
@@ -1638,7 +1638,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/cancel-review", async (c) => {
     });
     return c.json({ review: request });
   } catch (err: any) {
-    return c.json({ error: err.message }, 403);
+    return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });
 

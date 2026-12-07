@@ -27,7 +27,7 @@ import {
   X,
 } from "lucide-react";
 import * as api from "../../lib/api";
-import { reads, useNodeStewards } from "../../lib/queries";
+import { keys, reads, useNodeStewards } from "../../lib/queries";
 import { decideWikiLinkAction } from "../../lib/wiki-preview";
 import { parseServerDate } from "@/lib/dates";
 import {
@@ -167,6 +167,20 @@ export function ReviewPane({
     setLinkError(null);
   }, [nodeId]);
 
+  // The queue row can be stale: someone else decided it, the author withdrew
+  // it, or (production, 2026-12-07) the review row and the document disagree.
+  // The node read reports pending_review only while a pending review row
+  // exists, and the server answers a decision on a resolved review with
+  // NOT_IN_REVIEW. Either way: no Approve button, the real state, and the
+  // one action that works.
+  const [goneByServer, setGoneByServer] = useState(false);
+  useEffect(() => setGoneByServer(false), [nodeId]);
+  // Only "draft" and "rejected" are trusted from the read: a public-visibility
+  // reviewer is served the approved body labelled "published" even while a
+  // review is open, so "published" waits for the server's answer instead.
+  const notInReview =
+    state === "review" && (goneByServer || node?.status === "draft" || node?.status === "rejected");
+
   const lockedReason = readOnlyReason(request, currentUser);
   // Nest write access isn't enough: a reviewer/viewer steward on this document
   // can't author it (same rule as the editor's isReviewerOnly).
@@ -194,7 +208,15 @@ export function ReviewPane({
       else if (kind === "reject" && onReject) await onReject(note.trim());
       else await onRequestChanges(note.trim());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      const code = (e as { body?: { code?: string } })?.body?.code;
+      if (code === "NOT_IN_REVIEW") {
+        setGoneByServer(true);
+        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
+        void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
+        void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
+      } else {
+        setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      }
     } finally {
       setProcessing(false);
     }
@@ -263,7 +285,23 @@ export function ReviewPane({
       ? { tone: "note" as const, title: `${requester}’s note · submitted ${since(request.requestedAt)}`, text: request.requestNote }
       : null;
 
-  const decision = lockedReason ? (
+  const notInReviewBlock = (
+    <div className="space-y-2" data-testid="review-pane-not-in-review">
+      <p className="text-sm font-semibold">Not waiting for review</p>
+      <p className="text-xs text-muted-foreground">{notInReviewText(node?.status, node?.version)}</p>
+      <Button
+        variant="outline"
+        size="sm"
+        className="w-full"
+        onClick={() => onOpenDocument(nodeId)}
+        data-testid="review-pane-open-document"
+      >
+        <FileText className="mr-2 h-4 w-4" aria-hidden /> Open document
+      </Button>
+    </div>
+  );
+
+  const decision = notInReview ? notInReviewBlock : lockedReason ? (
           <div className="flex gap-2 text-sm text-muted-foreground" data-testid="review-pane-readonly">
             <Lock className="mt-0.5 h-4 w-4 shrink-0" />
             <p>{lockedReason}</p>
@@ -556,7 +594,7 @@ export function ReviewPane({
           </div>
           <aside className="order-1 space-y-4 xl:order-2 xl:sticky xl:top-0 xl:self-start">
             <div className="rounded-lg border bg-card p-4 shadow-sm">
-              {panel ?? (
+              {notInReview ? notInReviewBlock : panel ?? (
                 <>
                   <p className="text-sm font-semibold">Waiting for review</p>
                   <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
@@ -721,4 +759,15 @@ function TableRowChanges({ before, after }: { before: string; after: string }) {
       </ul>
     </div>
   );
+}
+
+/** What happened to a change that is no longer in review, in one sentence. */
+export function notInReviewText(status?: string | null, version?: number | null): string {
+  if (status === "published" || status === "approved") {
+    return `Someone already approved it${version ? `: version ${version} is live` : ""}. Open the document to see it.`;
+  }
+  if (status === "rejected") {
+    return "It was sent back to the author. They can revise it and submit it again.";
+  }
+  return "It was withdrawn or changed, so there is nothing to approve right now. Open the document to see where it stands.";
 }

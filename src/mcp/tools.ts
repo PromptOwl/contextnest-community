@@ -1674,10 +1674,11 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object" as const,
       properties: {
-        title: { type: "string", description: "Title of the node to approve" },
+        id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
+        title: { type: "string", description: "Title of the node to approve (when you have no id)" },
         note: { type: "string", description: "Optional approval note" },
       },
-      required: ["title"],
+      required: [],
     },
   },
   {
@@ -1687,10 +1688,11 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object" as const,
       properties: {
-        title: { type: "string", description: "Title of the node to reject" },
+        id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
+        title: { type: "string", description: "Title of the node to reject (when you have no id)" },
         note: { type: "string", description: "Required: explain what needs to change" },
       },
-      required: ["title", "note"],
+      required: ["note"],
     },
   },
   {
@@ -5296,11 +5298,12 @@ async function runTool(
     }
 
     case "context_approve": {
-      const docs = await storage.discoverDocuments();
-      const node = docs.find(
-        (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
-      );
-      if (!node) return `Node not found: ${args.title}`;
+      // By id (one read), or by a title only one document has: picking the
+      // first of two same-titled documents approved — or refused, "no pending
+      // review" — the wrong one.
+      const node = await resolveTargetNode(storage, args);
+      if (typeof node === "string") return node;
+      const label = args.title ?? node.frontmatter.title;
 
       try {
         // Report the version the resolution actually landed on (request.version),
@@ -5316,18 +5319,16 @@ async function runTool(
           client: ctx.client,
         });
 
-        return `Approved "${args.title}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
+        return `Approved "${label}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
       } catch (err: any) {
         return `Cannot approve: ${err.message}`;
       }
     }
 
     case "context_reject": {
-      const docs = await storage.discoverDocuments();
-      const node = docs.find(
-        (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
-      );
-      if (!node) return `Node not found: ${args.title}`;
+      const node = await resolveTargetNode(storage, args);
+      if (typeof node === "string") return node;
+      const label = args.title ?? node.frontmatter.title;
 
       try {
         const request = await reviews.reject({
@@ -5339,7 +5340,7 @@ async function runTool(
           baseUrl: ctx.baseUrl,
         });
 
-        return `Rejected "${args.title}" v${request.version}.\nReason: ${args.note}`;
+        return `Rejected "${label}" v${request.version}.\nReason: ${args.note}`;
       } catch (err: any) {
         return `Cannot reject: ${err.message}`;
       }

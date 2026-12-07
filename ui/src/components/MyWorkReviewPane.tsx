@@ -72,7 +72,8 @@ export function MyWorkReviewPane({
         try {
           await api.approveNode(nestId, nodeId, note);
         } catch (err: any) {
-          throw new Error(err?.message || "Approve failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Approve failed");
         }
         toast.success("Approved and published");
         onDecided();
@@ -81,7 +82,8 @@ export function MyWorkReviewPane({
         try {
           await api.rejectNode(nestId, nodeId, note);
         } catch (err: any) {
-          throw new Error(err?.message || "Request changes failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Request changes failed");
         }
         toast.success("Sent back to the author");
         onDecided();
@@ -90,7 +92,8 @@ export function MyWorkReviewPane({
         try {
           await api.rejectNode(nestId, nodeId, note, "reject");
         } catch (err: any) {
-          throw new Error(err?.message || "Reject failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Reject failed");
         }
         toast.success("Rejected");
         onDecided();
