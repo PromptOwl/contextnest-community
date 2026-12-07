@@ -48,6 +48,8 @@ import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } fro
 import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
 import { registerExecutor } from "./confirm.js";
+import { previewFrom } from "./instructions.js";
+import { isServerAdminUserId } from "../shared/access.js";
 import type { RegistryContext } from "./mcp-provider.js";
 
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
@@ -90,6 +92,8 @@ interface ChatBody {
   message?: unknown;
   node_id?: unknown;
   history?: unknown;
+  /** "Try it" (PO-1656): a draft layer to answer with instead of the live one. */
+  preview?: unknown;
 }
 
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
@@ -179,6 +183,12 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   }
 
   const userId = c.get("userId");
+  // A draft only its editor may try: the organization's is an admin's.
+  const preview = previewFrom(body.preview);
+  if (preview === undefined) return c.json({ error: "preview must be { layer: organization or person, text }" }, 400);
+  if (preview?.layer === "organization" && !(await isServerAdminUserId(userId))) {
+    return c.json({ error: "Only a server admin can try the organization's instructions." }, 403);
+  }
   if (!tryConsume(`hootie:${userId}`, CHAT_BUDGET)) {
     return c.json(
       { error: "Too many questions in a short time — give it a few minutes." },
@@ -194,9 +204,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const home = nestId ? null : principal;
 
   // ── Context, as the caller (context.ts) ──
-  const ctx = await assemble({ principal, message, nodeId });
+  const ctx = await assemble({ principal, message, nodeId, preview });
   if (!ctx) return c.json({ error: "Node not found" }, 404);
-  const { gathered, anchor, first, question, standing } = ctx;
+  const { gathered, anchor, first, question, instructions, rules } = ctx;
   // The turn: what the model may name (the server's own results, nothing
   // else) and what it may spend. Home looks across nests: the thorough
   // preset's reads.
@@ -242,6 +252,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     message,
     question,
     gathered,
+    // Helpers run as child turns of this one, on its model route (task-provider.ts).
+    ...(home
+      ? { helper: { run: (p) => runAgent({ apiKey: credential.apiKey, model: callModel, baseUrl: credential.baseUrl, route, ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }) } satisfies ProviderContext["helper"] }
+      : {}),
   });
   // The colleagues the message names, resolved before the first round so
   // finding Dana costs no search — only when it may name someone.
@@ -252,7 +266,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       userEmail,
       anchor,
       blocks: gathered.blocks,
-      standing,
+      instructions: instructions.text,
+      personal: instructions.personal,
+      rules,
       tools: canSearch,
       toolLines: lines,
       proposes: !!proposals,
@@ -315,7 +331,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         model: callModel,
         baseUrl: credential.baseUrl,
         route,
-        system: promptFor(canSearch),
+        ...promptFor(canSearch),
         turns,
         tools: canSearch ? tools : [],
         turn,
@@ -429,7 +445,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // the card like any other write. Never into a channel (PO-1179). On Home
     // a tag is part of the request (people.ts namedLines).
     const mentionAnchor: GatheredNode | null = anchor ?? cited[0] ?? null;
-    const card = proposals ?? (nestId && mentionNames.length > 0 ? new Proposals(userId) : null);
+    // Trying a draft posts nothing and proposes nothing (PO-1656 EX-8).
+    const card = preview ? null : (proposals ?? (nestId && mentionNames.length > 0 ? new Proposals(userId) : null));
     if (card && nestId && mentionNames.length > 0 && mentionAnchor && !(await isChannelNode(nestId, mentionAnchor.id))) {
       const body = mentionComment(message, answer);
       propose({ proposals: card, turn }, {

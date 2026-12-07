@@ -63,6 +63,8 @@ export class TurnContext {
   /** The one nest a nest's Hootie asks about; null on Home, across nests. */
   readonly nestId: string | null;
   readonly turnId: string;
+  /** Set on a helper's turn: the turn that started it. */
+  readonly parentTurnId: string | null;
   readonly caller: TurnCaller;
   /** The raw user message, verbatim, for deterministic checks. */
   readonly userText: string;
@@ -88,7 +90,10 @@ export class TurnContext {
     userText: string;
     budget?: Budget;
     now?: () => number;
+    /** A helper's turn (task-provider.ts): the turn that started it. */
+    parentTurnId?: string;
   }) {
+    this.parentTurnId = opts.parentTurnId ?? null;
     this.nestId = opts.nestId;
     this.turnId = opts.turnId;
     this.caller = { userId: opts.caller.userId, email: opts.caller.email, apiKeyId: null };
