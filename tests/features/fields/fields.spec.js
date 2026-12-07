@@ -1,8 +1,8 @@
 /**
  * Fields Test Suite — CN-FIELD-001 … CN-FIELD-018
  *
- * Page under test: the nest page's Fields tab
- * (ui/src/components/nest/FieldsTab.tsx and TaskNumberingCard.tsx) — custom
+ * Page under test: the "Fields and task rules" section of the nest's Settings
+ * tab (ui/src/components/nest/FieldsTab.tsx and TaskNumberingCard.tsx) — custom
  * field definitions (create, validate, edit, reorder, remove, presets), and
  * the task rules (ticket numbering, surfaces, tag groups and stages, priority
  * levels) — and where that setup shows up: a task's Fields panel, its ticket
@@ -326,13 +326,14 @@ test.describe('Fields', () => {
   test('CN-FIELD-006: Verify that new tasks start in the default stage, adding another stage tag replaces the old one, and the Board shows the stage columns in the saved order', async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'fields-stages');
     const { page, api, nest } = owner;
-    const STAGES = ['backlog', 'in-progress', 'in-review', 'done'];
+    // The Engineering tickets preset fills one row per stage, in this order.
+    const STAGES = ['backlog', 'in-progress', 'in-review', 'qa-staging', 'ready-for-deployment', 'qa-production', 'done'];
 
     await page.goto(nest.id);
     await page.engineeringPreset.click();
     await expect(page.tagGroupsInput).toHaveValue('stage');
     await expect(page.startStageInput).toHaveValue('stage:backlog');
-    await page.stageOrderInput.fill(STAGES.join(', '));
+    await expect(page.stageNameInputs).toHaveCount(STAGES.length);
     await page.saveNumbering();
     await expectToast(page, 'Task numbering saved');
     await expect.poll(async () => (await api.taskRules(nest.id))?.stage_order, WRITE).toEqual(STAGES);
@@ -403,7 +404,8 @@ test.describe('Fields', () => {
       vp.preselectSurface,
       vp.tagGroupsInput,
       vp.startStageInput,
-      vp.stageOrderInput,
+      vp.stageNameInputs.first(),
+      vp.stageNameInputs.last(),
       vp.priorityInputs.first(),
       vp.priorityInputs.last(),
     ]) {

@@ -62,6 +62,11 @@ export function registerSurfacesLifecycle(): void {
     const { drainAlertOutbox } = await import("../signin-alerts.js");
     await drainAlertOutbox();
   });
+  // Profile cache fill (users.list) after install and every 12 h; runs in the background.
+  onGuardSweep(async () => {
+    const { warmDueProfiles } = await import("./identity-service.js");
+    await warmDueProfiles();
+  });
 }
 
 /** app_uninstalled / tokens_revoked / admin disconnect. */

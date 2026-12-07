@@ -106,6 +106,26 @@ describe("seal queue", () => {
     expect(await queue.hasPendingSeals(nestId)).toBe(false);
   });
 
+  it("a bulk update seals its rows once, after the last row", async () => {
+    const ids = [await create("Bulk a"), await create("Bulk b"), await create("Bulk c")];
+    await until(async () => !(await queue.hasPendingSeals(nestId)));
+    const { storage } = await engine.engineCache.get(nestId);
+    const before = (await storage.readLatestCheckpoint())?.checkpoint ?? 0;
+    const res = await jsonRequest(
+      app,
+      "POST",
+      `/nests/${nestId}/nodes/bulk-update`,
+      { ids, patch: { add_tags: ["bulk-sealed"] } },
+      apiKey,
+    );
+    expect(res.status).toBe(200);
+    expect(res.data.updated).toBe(3);
+    await until(async () => !(await queue.hasPendingSeals(nestId)));
+    await queue.sealsSettled(nestId);
+    expect((await storage.readLatestCheckpoint())?.checkpoint).toBe(before + 1);
+    expect(await contextYaml()).toContain("bulk-sealed");
+  });
+
   it("boot seals what a previous process queued", async () => {
     const id = await create("Left behind");
     await queue.sealsSettled(nestId);

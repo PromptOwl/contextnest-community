@@ -8,7 +8,7 @@ import { lazyChunk } from "../lib/lazy-chunk";
 import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { reads } from "../lib/queries";
+import { isGrantOnly, reads } from "../lib/queries";
 import { nestNameProblem } from "../lib/nest-name";
 import { nestRelation, nestRelationText } from "../lib/dashboard-scope";
 import { matchesFilters } from "../lib/node-filter";
@@ -53,6 +53,7 @@ import {
 import { foldersCoveredBy } from "../lib/reader";
 import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
+import { NestPinButton } from "./NestPinButton";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
 import { DEFAULT_NEST_TAB, nestTabOpening, nestViewMenuItems } from "../lib/nest-tabs";
 // Each tab is its own chunk, loaded when first opened.
@@ -353,6 +354,7 @@ export function NestView({
   // reviewer-only (403 for anyone else) — swallow it and show nothing.
   const refetchPendingPushes = useCallback(async () => {
     try {
+      if (await isGrantOnly(nestId)) return setPendingPushes([]);
       const res = await api.getPendingPushes(nestId, "pending");
       setPendingPushes(res.pending_pushes);
     } catch {
@@ -1464,6 +1466,8 @@ export function NestView({
         }
         badges={
           <>
+            {/* Pin this nest to the top of the rail (PO-1441). */}
+            <NestPinButton nestId={nestId} variant="header" />
             {/* Visibility — a read-only badge for everyone who can't manage
               the nest (owner/admin get the menu in the action row). Gated on !initialLoad (not `loading`,
               which flips on every background refetch too — see its

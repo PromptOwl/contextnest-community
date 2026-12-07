@@ -84,6 +84,7 @@ import {
   storedHootieSettings,
   validateHootieBrandFields,
 } from "./hootie/brand.js";
+import { navColor, validateAppearanceFields } from "./shared/appearance.js";
 import { mcpRoutes } from "./mcp/routes.js";
 import { edgeTypeRoutes } from "./workflow/edge-type-routes.js";
 import { edgeRoutes } from "./workflow/edge-routes.js";
@@ -97,7 +98,8 @@ import { metacognitionRoutes } from "./metacognition/routes.js";
 import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
-import { surfacesRoutes, linkPageRoutes } from "./surfaces/routes.js";
+import { recipeRoutes } from "./nests/recipe-routes.js";
+import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
 import { surfacesEnabled } from "./surfaces/flags.js";
@@ -179,6 +181,7 @@ import {
   isNestArchived,
   permissionLevel,
   isServerAdminUserId,
+  serverAdminAllowed as serverAdminAllowedFor,
   type NestPermission,
 } from "./shared/access.js";
 import {
@@ -190,7 +193,7 @@ import {
   CodedError,
   isVaultLockTimeout,
 } from "./shared/errors.js";
-import { config, isEmailish, isEmailListish, OPENAI_APPS_CHALLENGE_RE } from "./config.js";
+import { config, isEmailish, isEmailListish, isInternalRunnerHost, OPENAI_APPS_CHALLENGE_RE } from "./config.js";
 import {
   verifyEmailTransport,
   isEmailConfigured,
@@ -209,6 +212,7 @@ import {
   getPendingRejections,
   getEntitlement,
   getOwnGateway,
+  getModelGateway,
   setOwnProviderKey,
   validateLicense,
   OWN_KEY_PROVIDERS,
@@ -229,7 +233,7 @@ import { tryConsume } from "./shared/rate-limit.js";
 import { clientIp } from "./shared/request-ip.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, withinFreeTier, writesAllowed } from "./auth/free-tier.js";
 import { SERVICE_VERSION } from "./shared/version.js";
-import { persistSetting } from "./db/settings.js";
+import { applySettings } from "./db/settings.js";
 import { posthogKeyError } from "./shared/posthog-key.js";
 import { publicBaseUrlError } from "./shared/public-base-url.js";
 import { documentWebPath, nestWebPath } from "./shared/web-links.js";
@@ -607,6 +611,10 @@ const STEWARD_NODE_ACTIONS = new Set([
   "reject",
   "submit-review",
   "cancel-review",
+  // Archive is a steward's call like approving (PO-1527): the handler's
+  // canArchiveNode gates it, so a read-access reviewer must get that far.
+  "archive",
+  "unarchive",
 ]);
 
 export function createApp(): Hono<AuthEnv> {
@@ -834,6 +842,9 @@ export function createApp(): Hono<AuthEnv> {
       // colour/greeting on an enterprise licence, the default Hootie
       // otherwise (enforced here, not in the client). Public: the launcher
       // renders before sign-in, and none of it is secret.
+      // The navigation rail's color (PO-1430): the admin's hex, or null for
+      // the built-in navy. Public: the rail renders before sign-in too.
+      nav_color: navColor(),
       hootie_brand: effectiveHootieBrand(),
       hootie_branding_available: hootieBrandingAvailable(),
       // Own model key / gateway allowed (licence feature byok, Enterprise).
@@ -1028,9 +1039,7 @@ export function createApp(): Hono<AuthEnv> {
 
   // Server-admin guard shared by the /admin/* operator surfaces: open mode,
   // the license admin, or a superadmin (access.yaml ∪ DB grants).
-  const serverAdminAllowed = async (c: any) =>
-    config.AUTH_MODE === "open" ||
-    (await isServerAdminUserId(c.get("userId")));
+  const serverAdminAllowed = (c: any) => serverAdminAllowedFor(c.get("userId"));
 
   // /admin/settings — server-wide settings the admin edits from the Settings
   // page. Each setting takes effect live (config getters read process.env) and
@@ -1039,6 +1048,13 @@ export function createApp(): Hono<AuthEnv> {
   // superadmin) only.
   app.use("/admin/settings", flexAuthMiddleware);
   app.use("/admin/settings/*", flexAuthMiddleware);
+  // The last Slack load test report (dev only; the same line is in the server log as `[load] report`).
+  app.use("/admin/load-test/*", flexAuthMiddleware);
+  app.get("/admin/load-test/report", async (c) => {
+    if (!(await serverAdminAllowed(c))) return c.json({ error: "Only the server admin can see this." }, 403);
+    const { lastLoadReport, loadTestRunning } = await import("./surfaces/load/runner.js");
+    return c.json({ allowed: config.SLACK_LOAD_TEST_ALLOWED, running: loadTestRunning(), last: lastLoadReport() });
+  });
   const currentServerSettings = async () => ({
     promptowl_sign_in_gate: config.PROMPTOWL_SIGN_IN_GATE,
     manual_sign_in: config.MANUAL_SIGN_IN,
@@ -1047,6 +1063,8 @@ export function createApp(): Hono<AuthEnv> {
     manual_sign_in_open_with_sso: config.MANUAL_SIGN_IN_OPEN_WITH_SSO,
     community_name: config.COMMUNITY_NAME,
     logo_url: config.LOGO_URL,
+    // Navigation rail color (PO-1430); "" = the default navy.
+    nav_color: navColor() ?? "",
     telemetry_enabled: config.TELEMETRY_ENABLED,
     posthog_key: config.POSTHOG_KEY,
     posthog_host: config.POSTHOG_HOST,
@@ -1063,6 +1081,7 @@ export function createApp(): Hono<AuthEnv> {
     onboarding_enabled: config.ONBOARDING_ENABLED,
     distill_enabled: config.DISTILL_ENABLED,
     surfaces_slack_self_serve: config.SURFACES_SLACK_SELF_SERVE,
+    agent_webhook_internal_hosts: config.AGENT_WEBHOOK_INTERNAL_HOSTS.join(", "),
     // The model in use: the admin's pick, else the efficient default (see hootieModel).
     hootie_model: hootieModel(resolveModelCredential()),
     // Custom identity (enterprise). The stored values are returned even when
@@ -1083,6 +1102,11 @@ export function createApp(): Hono<AuthEnv> {
       : null,
     // Which key Hootie's calls use: own (the server's gateway) or promptowl (credits).
     model_source: resolveModelCredential()?.source ?? null,
+    // po-1419: an own key that fails (billing, auth, rate limit, outage) is
+    // retried once on PromptOwl's gateway. Default on; it acts only when the
+    // licence has a gateway (model_fallback_available).
+    model_fallback_promptowl: config.MODEL_FALLBACK_PROMPTOWL,
+    model_fallback_available: !!getModelGateway(),
     subagent_runs_enabled: config.FEATURE_SUBAGENT_RUNS,
     metacognition_enabled: config.FEATURE_METACOGNITION,
     // Surfaces (Slack → nest). The buffer key is write-only: presence only.
@@ -1091,7 +1115,7 @@ export function createApp(): Hono<AuthEnv> {
     surfaces_judge_model: config.SURFACES_JUDGE_MODEL ?? "",
     surfaces_default_cap_usd: config.SURFACES_DEFAULT_CAP_MICROS ? config.SURFACES_DEFAULT_CAP_MICROS / 1_000_000 : null,
     surfaces_org_name: config.SURFACES_ORG_NAME ?? "",
-    surfaces_quiet_minutes: (await getSurfaceSettings()).quiet_minutes,
+    ...(await getSurfaceSettings().then((s) => ({ surfaces_quiet_minutes: s.quiet_minutes, surfaces_max_auto_judges: s.max_auto_judges }))),
     // The server's one Slack app; secrets are presence only.
     surfaces_slack_hosted_client_id: config.SURFACES_SLACK_HOSTED_CLIENT_ID ?? "",
     surfaces_slack_hosted_client_secret_set: !!config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
@@ -1281,7 +1305,7 @@ export function createApp(): Hono<AuthEnv> {
     };
     const pending: Array<{ name: string; value: string | null }> = [];
     // Kept with the Surfaces settings, not as a server setting; saved with the rest.
-    let quietMinutes: number | null = null;
+    const surfacePatch: Record<string, number> = {};
 
     // Custom assistant identity is an enterprise entitlement. A request that
     // would CHANGE it is refused whole — nothing written, not even its other
@@ -1386,6 +1410,20 @@ export function createApp(): Hono<AuthEnv> {
     if ("telemetry_enabled" in body) {
       pending.push({ name: "TELEMETRY_ENABLED", value: body.telemetry_enabled ? "true" : "false" });
     }
+    // Slack load test (dev only, SLACK_LOAD_TEST_ALLOWED): a nest id starts one run (src/surfaces/load/runner.ts).
+    for (const [field, name] of [
+      ["slack_load_test_nest", "SLACK_LOAD_TEST_NEST"],
+      ["slack_load_test_per_min", "SLACK_LOAD_TEST_PER_MIN"],
+      ["slack_load_test_minutes", "SLACK_LOAD_TEST_MINUTES"],
+    ] as const) {
+      if (!(field in body)) continue;
+      const v = String(body[field] ?? "").trim();
+      const n = Number(v);
+      if (!config.SLACK_LOAD_TEST_ALLOWED) addError(field, "The Slack load test is not allowed on this server.");
+      else if (v && field === "slack_load_test_per_min" && !(Number.isInteger(n) && n >= 1 && n <= 1000)) addError(field, "Events per minute must be a whole number from 1 to 1000.");
+      else if (v && field === "slack_load_test_minutes" && !(Number.isFinite(n) && n > 0 && n <= 60)) addError(field, "Minutes must be more than 0 and at most 60.");
+      else pending.push({ name, value: v || null });
+    }
     // PostHog: empty key clears the row and turns analytics off. Both fields
     // are checked here because a typo'd key or host fails silently in the
     // browser; a project key is "phc_" plus a long alphanumeric token. The
@@ -1444,11 +1482,24 @@ export function createApp(): Hono<AuthEnv> {
     if ("surfaces_slack_self_serve" in body) {
       pending.push({ name: "SURFACES_SLACK_SELF_SERVE", value: body.surfaces_slack_self_serve ? "true" : "false" });
     }
+    // Internal agent runner hosts: refused out loud here, where the getter drops a bad entry silently.
+    if ("agent_webhook_internal_hosts" in body) {
+      const hosts = String(body.agent_webhook_internal_hosts ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+      const bad = hosts.filter((h) => !isInternalRunnerHost(h));
+      if (bad.length)
+        addError("agent_webhook_internal_hosts", `Use bare host names such as runner, not IP addresses or localhost: ${bad.join(", ")}.`);
+      else pending.push({ name: "AGENT_WEBHOOK_INTERNAL_HOSTS", value: hosts.length ? [...new Set(hosts)].join(",") : null });
+    }
     if ("hootie_enabled" in body) {
       pending.push({
         name: "HOOTIE_ENABLED",
         value: body.hootie_enabled ? "true" : "false",
       });
+    }
+    if ("model_fallback_promptowl" in body) {
+      if (typeof body.model_fallback_promptowl !== "boolean") addError("model_fallback_promptowl", "Must be true or false.");
+      // Both states written, so the choice beats a deploy env of either value.
+      else pending.push({ name: "MODEL_FALLBACK_PROMPTOWL", value: body.model_fallback_promptowl ? "true" : "false" });
     }
     if ("hootie_model" in body) {
       const v = String(body.hootie_model ?? "").trim();
@@ -1459,6 +1510,7 @@ export function createApp(): Hono<AuthEnv> {
     }
     // Name, logo, accent colour, greeting (enterprise — gated above).
     pending.push(...validateHootieBrandFields(body, addError));
+    pending.push(...validateAppearanceFields(body, addError));
     // The server's own model gateway (byok, gated above): an http(s) URL with
     // no trailing slash, so the SDK joins /v1/messages onto it; empty clears.
     if ("anthropic_base_url" in body) {
@@ -1604,9 +1656,19 @@ export function createApp(): Hono<AuthEnv> {
       const now = await getSurfaceSettings();
       try {
         applySettingsPatch(now, { quiet_minutes: n });
-        quietMinutes = n;
+        surfacePatch.quiet_minutes = n;
       } catch {
         addError("surfaces_quiet_minutes", `Quiet window must be a whole number of minutes from 5 to 240 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.quiet_minutes}).`);
+      }
+    }
+    if ("surfaces_max_auto_judges" in body) {
+      const raw = body.surfaces_max_auto_judges;
+      const n = raw === null || String(raw).trim() === "" ? DEFAULT_SURFACE_SETTINGS.max_auto_judges : Number(raw);
+      try {
+        applySettingsPatch(DEFAULT_SURFACE_SETTINGS, { max_auto_judges: n }); // range only: no cross-field rule
+        surfacePatch.max_auto_judges = n;
+      } catch {
+        addError("surfaces_max_auto_judges", `Judge runs at once must be a whole number from 1 to 20 (empty uses the default, ${DEFAULT_SURFACE_SETTINGS.max_auto_judges}).`);
       }
     }
     // The server's Slack app id and secrets: single tokens; the secrets are write-only.
@@ -2186,34 +2248,31 @@ export function createApp(): Hono<AuthEnv> {
       ),
     ];
     // First, so when it fails nothing else has been saved.
-    if (quietMinutes !== null) {
+    if (Object.keys(surfacePatch).length) {
       try {
-        await updateSurfaceSettings({ quiet_minutes: quietMinutes });
+        await updateSurfaceSettings(surfacePatch);
       } catch (e) {
         return c.json(
-          { error: `Nothing was saved. Could not save the quiet window: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
+          { error: `Nothing was saved. Could not save the Surfaces settings: ${e instanceof Error ? e.message : String(e)}`, settings: await currentServerSettings() },
           500,
         );
       }
     }
-    for (const { name, value } of pending) {
-      try {
-        await persistSetting(name, value);
-      } catch (e) {
-        return c.json(
-          {
-            error: `Could not persist ${name}: ${e instanceof Error ? e.message : String(e)}. Other settings in this save may already be stored.`,
-            settings: await currentServerSettings(),
-          },
-          500
-        );
-      }
-      if (value === null) delete process.env[name];
-      else process.env[name] = value;
+    try {
+      await applySettings(pending);
+    } catch (e) {
+      return c.json(
+        {
+          error: `${e instanceof Error ? e.message : String(e)}. Other settings in this save may already be stored.`,
+          settings: await currentServerSettings(),
+        },
+        500
+      );
     }
     // Round 9: queued once the save has committed (the outbox delivers and
     // retries in the background; the Slack DM doesn't depend on mail settings).
     if (authChanges.length) await alertSealedOwnersConfigChanged(authChanges.join(", "));
+    if ("slack_load_test_nest" in body) (await import("./surfaces/load/runner.js")).startSlackLoadTest();
 
     // Own-provider keys go to PromptOwl, which tests each with the provider —
     // after the settings above are saved, so a refused key never strands them.
@@ -2493,7 +2552,14 @@ export function createApp(): Hono<AuthEnv> {
   app.route("/surfaces/slack", slackPublicRoutes);
   app.use("/surfaces/*", flexAuthMiddleware);
   app.route("/surfaces", surfacesRoutes);
-  app.use("/link/*", flexAuthMiddleware);
+  // A signed-out (or expired-session) browser GET gets a sign-in page, not 401 JSON.
+  app.use("/link/*", async (c, next) => {
+    const res = await flexAuthMiddleware(c, next);
+    if (res?.status === 401 && c.req.method === "GET" && (c.req.header("Accept") || "").includes("text/html")) {
+      return signedOutLinkPage(c, c.req.path.split("/")[2] ?? "");
+    }
+    return res;
+  });
   app.route("/link", linkPageRoutes);
 
   app.use("/me/*", flexAuthMiddleware);
@@ -2870,6 +2936,11 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/onboarding/*", flexAuthMiddleware);
   app.route("/onboarding", onboardingRoutes);
 
+  // Recipes (PO-1411): the catalog the create-nest dialog and the welcome
+  // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
+  app.use("/recipes", flexAuthMiddleware);
+  app.route("/recipes", recipeRoutes);
+
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);
   app.route("/systems", systemRoutes);
@@ -2978,6 +3049,9 @@ export function createApp(): Hono<AuthEnv> {
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
     if (parts.length < 2) return next();
+    // One access read per request: the chat checks below and the gate share it.
+    let accessP: ReturnType<typeof resolveNestAccess> | undefined;
+    const nestAccess = () => (accessP ??= resolveNestAccess(parts[0], c.get("userId")));
 
     // Experimental document pins (CU-wdqcq02crw): while the switch is off the
     // routes do not exist — 404 before the license gate, the permission merge
@@ -3025,6 +3099,18 @@ export function createApp(): Hono<AuthEnv> {
           return c.json({ error: "Not found" }, 404);
         }
       }
+      // Server admins do not see everyone's chat (Misha 2026-11-28): one who
+      // was never added to the nest gets the non-member answer on every chat
+      // route and chat node — except the chat switch itself, a management
+      // action with no content. Their document access is unchanged.
+      if (
+        (chatSegment || containerInPath) &&
+        parts[0] !== "unsynced" &&
+        !(parts[1] === "chat" && parts[2] === "settings" && parts.length === 3) &&
+        (await nestAccess().catch(() => null))?.serverAdmin
+      ) {
+        return c.json({ error: "Not found" }, 404);
+      }
       // A conversation node, or a private channel node, exists for its
       // members only — whatever the switch says for a private channel (its
       // shares are a property of the node, not of the harness).
@@ -3044,8 +3130,12 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "ask" ||
       parts[1] === "agent-profiles" ||
       parts[1] === "handoffs" ||
-      (parts[1] === "threads" && parts.length === 4 && parts[3] === "handoff");
+      (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
     if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    // Agent profiles are management, not chat content: a server admin keeps them.
+    if (isConversationRoute && parts[1] !== "agent-profiles" && (await nestAccess().catch(() => null))?.serverAdmin) {
       return c.json({ error: "Not found" }, 404);
     }
     // Hire and recommendations (PO-1201) are part of the same harness: off
@@ -3251,7 +3341,7 @@ export function createApp(): Hono<AuthEnv> {
     // One fetch: the permission merge AND whether the caller holds any share
     // grant here, which the grant branches below read off this row instead of
     // re-querying once per branch.
-    const access = await resolveNestAccess(nestId, userId);
+    const access = await nestAccess();
     const permission = access.permission;
 
     // An archived nest does not exist as far as agents are concerned. It is

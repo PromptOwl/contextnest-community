@@ -41,10 +41,14 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   // ─── Server level ───────────────────────────────────────────────────────
   nest_index: read("List nests", "Lists the nests these credentials can read."),
   // First-run onboarding (PO-1185).
+  context_appearance: read("View appearance", "Returns the server's navigation rail color; changes nothing."),
+  context_appearance_update: overwrite("Set navigation color", "Replaces the server-wide navigation rail color for every user (an empty value restores the default)."),
   context_onboarding: read("Onboarding status", "Reads the caller's welcome-screen state, the activity trace and the caller's own distill job; changes nothing."),
+  context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
   context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),
-  nest_create: add("Create nest", "Creates a new, empty nest; a taken name gets a suffix, never an overwrite."),
+  nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
+  nest_pin: add("Pin nest", "Pins or unpins a nest for the caller alone (a personal bookmark that orders their list); changes nothing about the nest."),
 
   // ─── Reading a nest ─────────────────────────────────────────────────────
   context_init: read("Load nest instructions", "Returns CONTEXT.md and the always-include documents."),
@@ -108,9 +112,11 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_ask_nest: addOutside("Ask the nest", "Runs a Hootie turn as the caller: the question, the thread's text and retrieved documents go to the configured model provider (outside); with post, adds messages and files hootie-authored drafts for review — never publishes or edits what exists."),
   context_agents: overwrite("Agent profiles", "Lists and reads agent profiles (a query over existing data); with a description, replaces the agent's earlier description. A read-only key gets a list/read-only view."),
   context_handoff: add("Hand off a thread", "Adds a handoff message (which mentions the target, so it notifies or wakes them like any comment) or a status update; nothing is edited or removed."),
+  context_propose: add("Propose for approval", "Files your plan as a draft in the review queue and posts an approve card in the thread; nothing is published until a person approves it."),
   // Hire agents and recommend them (PO-1201, team chat C10).
   context_hire_catalog: read("View agent catalog", "Lists the kinds of agent this server can offer the nest, with availability."),
   context_hired_agents: read("List hired agents", "Lists the nest's hired agents, derived from existing rows."),
+  context_agent_identity: read("Who am I (agent)", "For a hired agent's key: its handle, name, nest and owner."),
   context_agent_recommendations: add("Agent recommendations", "Lists rule-based recommendations; dismiss adds the caller's own mark and removes nothing shared."),
   context_hire_agent: overwriteOutside("Hire or release agent", "Hire creates a metacognition agent, an agent webhook (the server then POSTs to that outside URL) or a nest-scoped key; let_go deletes one of those."),
   context_promote_thread: addOutside("Promote thread to node", "Creates a decision or task node from a thread and replies in it; a title already in use is refused. On a nest with a docs site, this can change a public page."),
@@ -189,6 +195,9 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_surfaces_links_list: read("List identity links", "Lists identity links."),
   context_surfaces_link_reviews_list: read("List link reviews", "Lists pending link reviews."),
   context_surfaces_settings_get: read("View Surfaces settings", "Returns the Surfaces settings."),
+  // The model route (po-1419): a server setting.
+  context_model_route_get: read("View model route", "Returns whether a failing own model key falls back to PromptOwl's gateway."),
+  context_model_route_update: overwrite("Set model fallback", "Overwrites the server's fallback setting; turning it on lets model calls reach PromptOwl's gateway when an own key fails."),
   context_surfaces_windows_list: read("View judgement log", "Returns the verdict log."),
   context_surfaces_proposals_list: read("List Surfaces proposals", "Lists proposals."),
   context_surfaces_my_pending: read("View my pending proposals", "Lists the caller's pending proposals."),

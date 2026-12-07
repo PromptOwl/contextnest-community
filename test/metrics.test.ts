@@ -40,6 +40,21 @@ describe("/metrics", () => {
     expect(body).toContain("contextnest_process_cpu_seconds_total");
   });
 
+  it("serves the Slack surfaces series: windows waiting, judge wait and time, guard round, Slack 429s", async () => {
+    process.env.METRICS_ENABLED = "true";
+    const app = await createTestApp("key");
+    const m = await import("../src/ops/metrics.js");
+    m.recordJudge("judged", 2500, 400);
+    m.recordGuardRound(120);
+    m.recordSlackRateLimit("conversations.info");
+    const { body } = await scrape(app);
+    expect(body).toMatch(/contextnest_surfaces_judge_duration_seconds_count\{result="judged"\} 1/);
+    expect(body).toMatch(/contextnest_surfaces_judge_wait_seconds_count 1/);
+    expect(body).toMatch(/contextnest_surfaces_guard_round_seconds_count 1/);
+    expect(body).toMatch(/contextnest_slack_ratelimited_total\{method="conversations.info"\} 1/);
+    expect(body).toMatch(/contextnest_surfaces_windows\{status="closing"\} 0/);
+  });
+
   it("needs the bearer token when METRICS_TOKEN is set", async () => {
     process.env.METRICS_ENABLED = "true";
     process.env.METRICS_TOKEN = "scrape-secret";

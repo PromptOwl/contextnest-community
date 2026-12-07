@@ -62,7 +62,7 @@ export async function inviteBack(input: { bindingId: string; inviterSurfaceUserI
       [input.inviterSurfaceUserId, iso(), iso(), b.id],
     );
     const sent = await askBooterConsent(b.id, input.inviterSurfaceUserId).catch((err) => {
-      logCaught("lifecycle", err, { binding: b.id, call: "booter_consent" }, "warn");
+      logCaught("lifecycle", err, { install: b.install_id, binding: b.id, call: "booter_consent" }, "warn");
       return false;
     });
     // Re-review N4: never name the booter to the inviter.
@@ -108,7 +108,7 @@ export async function inviteBack(input: { bindingId: string; inviterSurfaceUserI
     detail: { resumed: 1 },
     subject: "Nest was invited back to a conversation by a member",
     text: "Nest was invited back to a conversation by a member, after a member had removed it. See Surfaces for the conversation.",
-  }).catch((err) => logCaught("notice", err, { binding: b.id, call: "binding_invited_back" }));
+  }).catch((err) => logCaught("notice", err, { install: b.install_id, binding: b.id, call: "binding_invited_back" }));
   return { ok: true, status: "resumed", message: INVITE_MESSAGES.resumed };
 }
 

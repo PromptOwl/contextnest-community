@@ -27,11 +27,13 @@ import { isPlainDocumentType } from "../core/judge-schema.js";
 import type Anthropic from "@anthropic-ai/sdk";
 import { getDb } from "../../db/client.js";
 import { engineCache } from "../../nodes/engine.js";
+import { mapBatched } from "../../shared/batch.js";
 import { config } from "../../config.js";
 import { createTurn } from "../../metacognition/model.js";
 import { TOOLS, runTool, defang, attr, metacognitionHoldFor, type ToolContext } from "../../metacognition/tools.js";
 import { McpPool } from "../../metacognition/mcp-client.js";
 import { credentialLabel, resolveModelCall, resolveModelCredential, hootieModel } from "../../shared/model-credential.js";
+import { ModelRoute } from "../../shared/model-route.js";
 import { resolveNestPermission, permissionLevel } from "../../shared/access.js";
 import { storedEnvValues } from "../../workflow/env-routes.js";
 import { listNodesForCaller, derivedNodeId } from "../../nodes/service.js";
@@ -193,6 +195,9 @@ async function finalize(w: WindowRow, token: string, f: Finalize, nowMs: number)
   }
 }
 
+/** A judge may call the model for 5 min: an older `judging` claim no longer holds a slot. */
+export const JUDGE_SLOT_MS = 5 * 60_000;
+
 /**
  * Claim and judge one closing window. Returns true when this worker judged
  * it. A failure releases the claim once (the next tick retries); a second
@@ -203,18 +208,31 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
   if (!before || before.status !== "closing") return false;
   const retry = !!before.claim_token;
   const token = `${retry ? "r:" : ""}${uuid()}`;
+  const claimedAt = Date.now();
+  // Automatic runs share the max_auto_judges setting across every server; an explicit ask always starts.
+  // ponytail: two servers claiming in the same instant can overshoot by servers − 1; lock the claim if that matters.
+  const maxAuto = before.forced ? 0 : (await getSettings()).max_auto_judges;
   const claimed = await getDb().run(
-    "UPDATE surface_windows SET status = 'judging', claim_token = ?, updated_at = ? WHERE id = ? AND status = 'closing' AND COALESCE(claim_token, '') = ?",
+    `UPDATE surface_windows SET status = 'judging', claim_token = ?, updated_at = ? WHERE id = ? AND status = 'closing' AND COALESCE(claim_token, '') = ?
+       AND (forced = 1 OR (SELECT COUNT(*) FROM surface_windows j WHERE j.status = 'judging' AND j.forced = 0 AND j.updated_at > ?) < ?)`,
     // The real time, not the tick's start: recoverStuckWindows ages the claim by it.
-    [token, iso(Date.now()), windowId, before.claim_token ?? ""],
+    [token, iso(claimedAt), windowId, before.claim_token ?? "", iso(claimedAt - JUDGE_SLOT_MS), maxAuto],
   );
   if (claimed.changes === 0) return false;
   const w = (await getWindow(windowId))!;
   const progress: JudgeProgress = { stage: "setup", nestId: null, agentNode: null, model: null, cost: 0, startedAt: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, chat: [] };
+  const observe = (result: "judged" | "failed") => {
+    if (!config.METRICS_ENABLED) return;
+    // A retry's closed_at is the first attempt's, so only a first attempt measures the wait.
+    const waitMs = !retry && w.closed_at ? progress.startedAt - Date.parse(w.closed_at) : null;
+    void import("../../ops/metrics.js").then((m) => m.recordJudge(result, Date.now() - progress.startedAt, waitMs));
+  };
   try {
     await judgeClaimed(w, token, nowMs, progress);
+    observe("judged");
     return true;
   } catch (err) {
+    observe("failed");
     // po-1407: one fixed reason code; a log line and a run with no chat text.
     const failure = describeJudgeFailure(err, progress.stage, progress.chat);
     console.error(judgeFailureLogLine(windowId, failure, { attempt: retry ? 2 : 1, ...runFacts(w, progress) }));
@@ -228,16 +246,16 @@ export async function judgeWindow(windowId: string, nowMs: number = Date.now()):
       const ended = await finalize(
         w,
         token,
-        { status: "judged", verdict: "error", reason_code: failure.code, model: progress.model, cost_micros: progress.cost },
+        { status: "judged", verdict: "error", reason_code: failure.code, model: progress.route?.model ?? progress.model, cost_micros: progress.cost },
         Date.now(),
       ).catch((err) => {
-        logCaught("judge", err, { window: windowId, call: "finalize" });
+        logCaught("judge", err, { window: windowId, binding: w.binding_id, call: "finalize" });
         return false;
       });
       // The failed attempt as a run, so the trace has one to follow. A commit-stage
       // throw already recorded its run (succeeded), so it gets no second one.
       if (ended && progress.stage !== "commit" && progress.nestId && progress.agentNode) {
-        await recordRun(progress.nestId, progress.agentNode, progress, null, w.id, failure).catch((err) => logCaught("judge", err, { window: w.id, call: "record_run" }));
+        await recordRun(progress.nestId, progress.agentNode, progress, null, w.id, failure).catch((err) => logCaught("judge", err, { window: w.id, binding: w.binding_id, call: "record_run" }));
       }
       const asked =
         ended && w.forced && progress.stage !== "commit"
@@ -306,6 +324,8 @@ interface JudgeProgress {
   cost: number;
   /** Whose key the call runs on. */
   billing?: "own_key" | "promptowl_credits";
+  /** The window's model route: set once there is a credential (po-1419). */
+  route?: ModelRoute;
   /** The answer was sent back once: did that help? */
   repair?: "fixed" | "not_fixed";
   startedAt: number;
@@ -318,7 +338,7 @@ interface JudgeProgress {
 const runFacts = (w: WindowRow, p: JudgeProgress) => ({
   binding: w.binding_id,
   nest: p.nestId,
-  model: p.model,
+  model: p.route?.model ?? p.model,
   input_tokens: p.usage.input + p.usage.cacheRead + p.usage.cacheWrite,
   output_tokens: p.usage.output,
   ms: Date.now() - p.startedAt,
@@ -356,24 +376,26 @@ async function nestView(nestId: string, ownerUserId: string, scope: { folders: s
   const texts: Array<{ id: string; text: string }> = [];
   const published = new Map<string, string[]>();
   const { storage } = await engineCache.get(nestId);
-  for (const n of nodes) {
+  // Bodies only where the listener can read (its folders) plus the thesis:
+  // the only places a leak could come from (rule 5). Titles for the rest.
+  // Read in parallel batches: each read is a round trip on a network mount (po-1595).
+  const bodies = await mapBatched(nodes, async (n) => {
+    if (n.approvedVersion === null || n.approvedVersion === undefined) return "";
+    if (!inListenerFolders(n.id, scope.folders) && n.id !== scope.thesisNodeId) return "";
+    judgeTestHooks.bodiesRead?.push(n.id);
+    let working = "";
+    try {
+      working = String((await storage.readDocument(n.id)).body ?? "");
+    } catch (err) {
+      logCaught("judge", err, { nest: nestId, call: "read_document" }, "warn");
+    }
+    return (await resolveExportBody(nestId, n.id, working)) ?? "";
+  });
+  for (const [i, n] of nodes.entries()) {
     types.set(n.id, String(n.type ?? ""));
     if (!isHidden(hidden, n.id)) nodeIds.add(n.id);
     if (n.approvedVersion === null || n.approvedVersion === undefined) continue;
-    // Bodies only where the listener can read (its folders) plus the thesis:
-    // the only places a leak could come from (rule 5). Titles for the rest.
-    let approved = "";
-    if (inListenerFolders(n.id, scope.folders) || n.id === scope.thesisNodeId) {
-      judgeTestHooks.bodiesRead?.push(n.id);
-      let working = "";
-      try {
-        working = String((await storage.readDocument(n.id)).body ?? "");
-      } catch (err) {
-        logCaught("judge", err, { nest: nestId, call: "read_document" }, "warn");
-        working = "";
-      }
-      approved = (await resolveExportBody(nestId, n.id, working)) ?? "";
-    }
+    const approved = bodies[i];
     texts.push({ id: n.id, text: `${n.title}\n${approved}` });
     const f = folderOf(n.id);
     published.set(f, [...(published.get(f) ?? []), n.title]);
@@ -494,8 +516,7 @@ const charsOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JS
  */
 async function runJudge(
   ctx: ToolContext,
-  model: string,
-  credential: any,
+  route: ModelRoute,
   system: string,
   user: string,
   folders: string[],
@@ -504,6 +525,7 @@ async function runJudge(
   maxTurns: number,
 ): Promise<RunResult> {
   let stop = "turn_limit";
+  const { credential, model } = route;
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: user }];
   const usage: Usage4 = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const tools = judgeTools();
@@ -524,6 +546,7 @@ async function runJudge(
       }
       const res = await createTurn({
         credential,
+        route,
         request: { model, system, messages, tools, max_tokens: Math.max(256, maxOutput - usage.output), temperature } as any,
         signal: ctx.signal,
       });
@@ -629,7 +652,8 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
     // An ending without a model answer still leaves a line to trace it by.
     if (f.verdict === "error" || f.verdict === "budget_exhausted" || f.verdict === "no_target_folder")
       console.warn(`[surfaces] judging window ${w.id} ended: verdict=${f.verdict} reason=${f.reason_code ?? "none"} binding=${w.binding_id}`);
-    const ended = await finalize(w, token, f, nowMs);
+    // po-1419: the model that answered, after a fallback.
+    const ended = await finalize(w, token, f.model && progress.route ? { ...f, model: progress.route.model } : f, nowMs);
     // Someone asked and no card is coming: tell them, privately.
     const told = ended && forced && binding ? forcedNote(f) : null;
     if (told) await noteRequester(binding!, w, told);
@@ -677,6 +701,11 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
   progress.model = model;
   progress.billing = credential.source === "own" ? "own_key" : "promptowl_credits";
   console.log(`[surfaces] judging window ${w.id} model=${model} ${credentialLabel(credential)}`);
+  // One route for the window (both attempts of a forced one): an own key
+  // that fails for billing, auth, rate limit or an outage is asked again on
+  // PromptOwl's gateway, and the run trace says so (po-1419).
+  const route = new ModelRoute(credential, model);
+  progress.route = route;
   progress.stage = "nest";
   const nv = await nestView(binding.nest_id, owner.userId, { folders, thesisNodeId });
   progress.stage = "setup";
@@ -763,12 +792,12 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
       let run: RunResult;
       progress.stage = "model";
       try {
-        run = await runJudge(ctx, model, credential, SYSTEM(nv.nestName, folders, { neverPropose, domainTags }), repair ? `${user}\n\n${repair}` : user, folders, maxOutput, tuning.temperature ?? 0, tuning.max_turns ?? MAX_TURNS);
+        run = await runJudge(ctx, route, SYSTEM(nv.nestName, folders, { neverPropose, domainTags }), repair ? `${user}\n\n${repair}` : user, folders, maxOutput, tuning.temperature ?? 0, tuning.max_turns ?? MAX_TURNS);
       } catch (err) {
         // Settle what was actually spent, never 0 (round 2, L1).
         const u = err instanceof JudgeRunError ? err.usage : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         addUsage(progress.usage, u);
-        const spent = costMicros(model, u.input, u.output, u.cacheRead, u.cacheWrite);
+        const spent = costMicros(route.model, u.input, u.output, u.cacheRead, u.cacheWrite);
         cost += spent;
         progress.cost = cost;
         await settle(binding.nest_id, estimate, spent, nowMs);
@@ -781,7 +810,7 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
         throw err;
       }
       addUsage(progress.usage, run.usage);
-      const actual = costMicros(model, run.usage.input, run.usage.output, run.usage.cacheRead, run.usage.cacheWrite);
+      const actual = costMicros(route.model, run.usage.input, run.usage.output, run.usage.cacheRead, run.usage.cacheWrite);
       cost += actual;
       progress.cost = cost;
       progress.stage = "setup";
@@ -819,6 +848,9 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
   }
   if (progress.repair) console.log(`[surfaces] judging window ${w.id} repair=${progress.repair}`);
   await recordRun(binding.nest_id, listener.node_id, progress, verdict, w.id, verdict ? null : failure);
+  // Answered, but the own key is still out of credit: the admins hear it the
+  // way they would have without the fallback (daily, counts only).
+  if (route.fallback?.fallback === "model_billing") await alertModelBilling(binding.nest_id, binding.id).catch((err) => logCaught("alert", err, { nest: binding.nest_id, install: binding.install_id, binding: binding.id, call: "model_billing" }));
   progress.stage = "commit";
   if (!verdict) {
     await end({ status: "judged", verdict: "error_schema", reason_code: failure?.code ?? null, model, cost_micros: cost });
@@ -938,7 +970,7 @@ export async function noteRequester(binding: BindingRow, w: WindowRow, text: str
       w.thread_key !== "channel" ? w.thread_key : w.forced_target_id,
     );
   } catch (err) {
-    logCaught("notice", err, { window: w.id, binding: binding.id, call: "requester_note" }, "warn");
+    logCaught("notice", err, { window: w.id, install: binding.install_id, binding: binding.id, call: "requester_note" }, "warn");
   }
   void installRef;
 }
@@ -962,8 +994,10 @@ async function recordRun(
   // the trace keeps the error's class name, HTTP status and words with no chat text.
   const base = {
     kind: "surfaces_judge",
-    model: p.model,
-    ...(p.billing ? { billing: p.billing } : {}),
+    model: p.route?.model ?? p.model,
+    ...(p.billing ? { billing: p.route?.billing() ?? p.billing } : {}),
+    // po-1419: "answered via PromptOwl gateway (fallback: model_billing)".
+    ...(p.route?.trace() ?? {}),
     ...(p.repair ? { repair: p.repair } : {}),
     prompt_version: PROMPT_VERSION,
     est_cost_usd: Math.round(p.cost) / 1_000_000,
@@ -1061,7 +1095,7 @@ async function alertNoTargetFolder(binding: BindingRow): Promise<void> {
       detail: { windows: 1 },
       subject: "Nest can't file this yet",
       text: NO_TARGET_FOLDER_DM_TEXT,
-    }).catch((err) => logCaught("notice", err, { binding: binding.id, call: "no_target_folder" }));
+    }).catch((err) => logCaught("notice", err, { install: binding.install_id, binding: binding.id, call: "no_target_folder" }));
     return;
   }
   await recordNotice({
@@ -1072,7 +1106,7 @@ async function alertNoTargetFolder(binding: BindingRow): Promise<void> {
     detail: { windows: 1 },
     subject: "Nest has nowhere to propose in a bound conversation",
     text: "A conversation is bound to a nest whose listener has no folders to propose into, so Nest is keeping nothing from it. Apply a seed to the nest (or set the listener's folders) in Surfaces.",
-  }).catch((err) => logCaught("notice", err, { binding: binding.id, call: "no_target_folder" }));
+  }).catch((err) => logCaught("notice", err, { install: binding.install_id, binding: binding.id, call: "no_target_folder" }));
 }
 
 /**
@@ -1097,7 +1131,7 @@ async function trustedThesis(binding: BindingRow, nodeId: string, nv: NestView):
     const u = v?.author ? ((await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [v.author])) as { id: string } | undefined) : undefined;
     if (u && permissionLevel(await resolveNestPermission(binding.nest_id, u.id)) >= permissionLevel("admin")) return body;
   } catch (err) {
-    logCaught("judge", err, { binding: binding.id, call: "thesis" }, "warn"); // not trusted
+    logCaught("judge", err, { install: binding.install_id, binding: binding.id, call: "thesis" }, "warn"); // not trusted
   }
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
   if (!(await getDb().get("SELECT 1 AS x FROM surface_notices WHERE kind = 'thesis_ignored' AND binding_id = ? AND created_at > ?", [binding.id, since]))) {
@@ -1111,7 +1145,7 @@ async function trustedThesis(binding: BindingRow, nodeId: string, nv: NestView):
       detail: { windows: 1 },
       subject: "Nest is ignoring a changed thesis",
       text: "The nest's thesis was last changed by someone who isn't a nest admin, so Nest's listener isn't reading it. A nest admin can review and re-save it.",
-    }).catch((err) => logCaught("notice", err, { binding: binding.id, call: "thesis_ignored" }));
+    }).catch((err) => logCaught("notice", err, { install: binding.install_id, binding: binding.id, call: "thesis_ignored" }));
   }
   return null;
 }

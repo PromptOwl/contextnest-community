@@ -72,8 +72,8 @@ describe("document reads and channel nodes", () => {
     const meta = await qc.fetchQuery(reads.nodesMeta(NEST));
     expect(meta.nodes).toHaveLength(4);
     const c = await qc.fetchQuery(reads.census(NEST));
-    expect(c.census.total).toBe(4);
-    expect(c.census.folders).toEqual([{ path: "channels", count: 3, total: 3 }]);
+    expect(c.census!.total).toBe(4);
+    expect(c.census!.folders).toEqual([{ path: "channels", count: 3, total: 3 }]);
     expect(await hidesChannelDocs(NEST)).toBe(false);
     expect(await channelForDocument(NEST, "nodes/channels/ops")).toBeNull();
     // Only the two reads asked for: no nest read, no channel folder read.
@@ -101,7 +101,7 @@ describe("document reads and channel nodes", () => {
 
   it("the census loses the channels and its recent list is refilled with documents", async () => {
     setChannelsOn(true);
-    const { census: c } = await qc.fetchQuery(reads.census(NEST));
+    const c = (await qc.fetchQuery(reads.census(NEST))).census!;
     expect(c.total).toBe(2);
     expect(c.folders).toEqual([{ path: "channels", count: 1, total: 1 }]);
     expect(c.tags).toEqual({ "#gtm": 1 });
@@ -113,7 +113,7 @@ describe("document reads and channel nodes", () => {
     setChannelsOn(true);
     member = false;
     expect((await qc.fetchQuery(reads.nodesMeta(NEST))).nodes).toHaveLength(4);
-    expect((await qc.fetchQuery(reads.census(NEST))).census.total).toBe(4);
+    expect((await qc.fetchQuery(reads.census(NEST))).census!.total).toBe(4);
     expect(await channelForDocument(NEST, "nodes/channels/ops")).toBeNull();
   });
 

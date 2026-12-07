@@ -43,6 +43,8 @@ const failures = new Map<string, number>();
 const draining = new Map<string, Promise<void>>();
 /** Set on SIGTERM: finish the drain in hand, start no new one. */
 let stopping = false;
+/** Bulk writes running here, per nest (withSealsHeld). */
+const held = new Map<string, number>();
 
 /** Record one deferred write and start sealing its nest. */
 export async function enqueueSeal(nestId: string, nodeId: string, published: boolean): Promise<void> {
@@ -51,7 +53,30 @@ export async function enqueueSeal(nestId: string, nodeId: string, published: boo
     `INSERT INTO nest_write_jobs (nest_id, node_id, published, created_at) VALUES (?, ?, ?, ${nowExpr(db)})`,
     [nestId, nodeId, published ? 1 : 0],
   );
-  void scheduleSeal(nestId);
+  if (!held.has(nestId)) void scheduleSeal(nestId);
+}
+
+/**
+ * Run a bulk write with the nest's seals held back. A seal takes the vault lock
+ * every write needs, so sealing after each row made the next row wait for it.
+ * The batch is sealed once, when the last hold on the nest ends.
+ * ponytail: this process only; a seal run by another instance still interleaves.
+ */
+export async function withSealsHeld<T>(nestId: string, fn: () => Promise<T>): Promise<T> {
+  held.set(nestId, (held.get(nestId) ?? 0) + 1);
+  try {
+    return await fn();
+  } finally {
+    const n = held.get(nestId)! - 1;
+    if (n) held.set(nestId, n);
+    else {
+      held.delete(nestId);
+      // A drain that yielded to the hold may still be finishing its round.
+      const running = draining.get(nestId);
+      if (running) void running.then(() => scheduleSeal(nestId));
+      else void scheduleSeal(nestId);
+    }
+  }
 }
 
 /**
@@ -60,8 +85,10 @@ export async function enqueueSeal(nestId: string, nodeId: string, published: boo
  * rows any instance adds meanwhile are taken too. When another instance holds
  * the lease, this one checks back until the lease is free or the rows are gone.
  * Settles when this process's drain stops (or it could not take the lease).
+ * While the nest is held (withSealsHeld) the drain stops after the round in
+ * hand; `force` (a reader waiting for sealed state) seals anyway.
  */
-export function scheduleSeal(nestId: string): Promise<void> {
+export function scheduleSeal(nestId: string, force = false): Promise<void> {
   const running = draining.get(nestId);
   if (running) return running;
   if (stopping) return Promise.resolve();
@@ -79,7 +106,7 @@ export function scheduleSeal(nestId: string): Promise<void> {
     const renew = setInterval(() => void acquireLease(nestId), RENEW_MS);
     renew.unref?.();
     try {
-      while (!stopping && (await sealOnce(nestId)));
+      while (!stopping && (force || !held.has(nestId)) && (await sealOnce(nestId)));
       failures.delete(nestId);
     } catch (err) {
       const n = (failures.get(nestId) ?? 0) + 1;
@@ -109,7 +136,7 @@ export async function sealsSettled(nestId: string): Promise<void> {
 export async function sealedFor(nestId: string): Promise<void> {
   const deadline = Date.now() + READER_WAIT_MS;
   while (await hasPendingSeals(nestId)) {
-    await scheduleSeal(nestId);
+    await scheduleSeal(nestId, true);
     if (!(await hasPendingSeals(nestId)) || Date.now() >= deadline) return;
     await new Promise((r) => setTimeout(r, WAIT_MS));
   }

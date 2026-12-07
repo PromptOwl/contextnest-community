@@ -192,6 +192,14 @@ describe("nest archive", () => {
     expect(write.data.archived).toBe(true);
   });
 
+  // Document archive is admitted at read tier for reviewers (PO-1527), so the
+  // handler itself must still refuse it inside an archived nest.
+  it("refuses a document archive by the owner while the nest is archived", async () => {
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/archive`, {}, owner.apiKey);
+    expect(res.status).toBe(403);
+    expect(res.data.archived).toBe(true);
+  });
+
   // Archiving caps everyone at 'read', which used to 403 the owner out of the
   // sharing roster entirely — the Share dialog opened empty. The roster stays
   // readable for those who could manage it live; changes are refused with the

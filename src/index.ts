@@ -6,7 +6,7 @@ import { lowercaseHostServer } from "./shared/http-server.js";
 import { config } from "./config.js";
 import { createApp } from "./app.js";
 import { initDb } from "./db/client.js";
-import { loadServerSettings } from "./db/settings.js";
+import { loadServerSettings, seedNewInstallDefaults } from "./db/settings.js";
 import {
   backfillNodeVersionsFromHistory,
   backfillNotificationTitles,
@@ -63,6 +63,14 @@ async function main() {
   // Initialize the database backend (SQLite by default, or Postgres/Cloud SQL
   // when configured) and run migrations before anything touches the DB.
   const db = await initDb();
+
+  // A new installation (empty database) starts with the defaults in
+  // NEW_INSTALL_DEFAULTS — team chat on. Existing servers are untouched.
+  try {
+    if (await seedNewInstallDefaults()) console.log("  New installation: team chat on by default");
+  } catch (err) {
+    console.error("[settings] failed to seed new-install defaults:", err);
+  }
 
   // Overlay durable, DB-backed server settings (admin Settings + the installed
   // license key) onto process.env before anything reads config. This is what
@@ -304,6 +312,8 @@ ${config.AUTH_MODE === "key" ? `
   // Surfaces guard re-check loop (no-op unless FEATURE_SURFACES is on).
   startSurfacesGuardLoop();
   startSurfacesIngestLoops();
+  // Slack load test: one run when SLACK_LOAD_TEST_ALLOWED and the SLACK_LOAD_TEST_NEST setting are set (dev only).
+  if (config.SLACK_LOAD_TEST_ALLOWED && config.SLACK_LOAD_TEST_NEST) void import("./surfaces/load/runner.js").then((m) => m.startSlackLoadTest());
 
   // Review SLA escalation (per-nest review_sla_hours). Independent of the
   // workflow plane — that loop above is a no-op unless its flag is on, and

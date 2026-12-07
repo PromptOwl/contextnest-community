@@ -12,17 +12,21 @@
  * a menu item would also open the document.
  */
 import { levelGlyph, levelLabel, usePriorityLevels } from "../../lib/priorities";
-import { priorityTone, tagPillTone } from "../../lib/tones";
+import { priorityTone, stageText, tagPillTone } from "../../lib/tones";
+import { stageFill, stageLabel } from "../../lib/task-details";
 import { useState, type ReactNode } from "react";
 import { copyTextWithToast } from "../../lib/clipboard";
 import {
   AlertTriangle,
   Ban,
   CalendarDays,
+  CheckCircle2,
+  Circle,
   ListTree,
   MessageSquare,
   UserRound,
   X,
+  XCircle,
 } from "lucide-react";
 import { NodeTypeGlyph } from "../nest/NodeTypeIcon";
 import {
@@ -436,22 +440,79 @@ export function AssigneeMenu({
 // ── Blocked ─────────────────────────────────────────────────────────────────
 
 /**
- * Linear's "Blocked" flag: shown while any `blocks` relation points at this
- * task from something not yet done. Read-only — relations are edited on the
- * task itself. The count only appears past one blocker.
+ * ClickUp's blocked flag: a red icon and the count of open blockers, the words
+ * in the tooltip. Read-only — relations are edited on the task itself.
  */
 export function BlockedBadge({ count, className = "" }: { count: number; className?: string }) {
   if (count <= 0) return null;
+  const label = `Blocked by ${count} open task${count === 1 ? "" : "s"}`;
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-medium bg-red-500/10 text-red-700 dark:text-red-300 ${className}`}
-      title={`Blocked by ${count} open task${count === 1 ? "" : "s"}`}
+      className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-medium tabular-nums bg-red-500/10 text-red-700 dark:text-red-300 ${className}`}
+      title={label}
+      aria-label={label}
+      role="img"
       data-testid="blocked-badge"
     >
-      <Ban className="h-3 w-3" />
-      Blocked{count > 1 ? ` · ${count}` : ""}
+      <Ban className="h-3 w-3" aria-hidden />
+      {count}
     </span>
   );
+}
+
+// ── Stage ───────────────────────────────────────────────────────────────────
+
+/**
+ * A node's stage as a circle (Linear's status icon): dashed at the first stage,
+ * filling one step per stage in the stage's colour, a check when done, a cross
+ * when cancelled. No stage: a plain empty circle.
+ */
+export function StageIcon({
+  stage,
+  done,
+  order,
+  doneTags,
+  name,
+  color,
+}: {
+  stage?: string | null;
+  done: boolean;
+  order: readonly string[];
+  doneTags?: readonly string[];
+  /** The nest's name for the stage (Settings → Stages); else from the key. */
+  name?: string;
+  /** The nest's colour for the stage; else the standard one. */
+  color?: string;
+}) {
+  const fill = stageFill(stage, order, done, doneTags);
+  const label = name || (stage ? stageLabel(stage) : fill === "done" ? "Done" : "No stage");
+  const cls = "h-3.5 w-3.5 shrink-0";
+  const icon =
+    fill === "done" ? (
+      <CheckCircle2 className={`${cls} text-emerald-600`} aria-hidden />
+    ) : fill === "cancelled" ? (
+      <XCircle className={`${cls} text-muted-foreground`} aria-hidden />
+    ) : fill === null ? (
+      <Circle className={`${cls} text-muted-foreground`} aria-hidden />
+    ) : (
+      <svg viewBox="0 0 16 16" className={`${cls} ${stageText(stage!, color)}`} aria-hidden>
+        <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray={fill === 0 ? "2 2" : undefined} />
+        {fill > 0 && <path d={pie(fill)} fill="currentColor" />}
+      </svg>
+    );
+  return (
+    <span className="inline-flex" title={label} aria-label={label} role="img" data-testid="stage-icon" data-stage={stage ?? ""}>
+      {icon}
+    </span>
+  );
+}
+
+/** A pie slice from 12 o'clock, clockwise, `f` of the way round (radius 4.5). */
+function pie(f: number): string {
+  const a = Math.min(f, 0.999) * 2 * Math.PI;
+  const x = (8 + 4.5 * Math.sin(a)).toFixed(2);
+  const y = (8 - 4.5 * Math.cos(a)).toFixed(2);
+  return `M8 8 L8 3.5 A4.5 4.5 0 ${f > 0.5 ? 1 : 0} 1 ${x} ${y} Z`;
 }
 
 /** How many comments a card has; amber while a thread is unresolved. */

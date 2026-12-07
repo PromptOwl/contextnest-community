@@ -173,7 +173,10 @@ export async function claimClose(windowId: string, reason: CloseReason, nowMs = 
   return r.changes > 0;
 }
 
-/** Judge in the background (lazy import: the judge imports this module). */
+/**
+ * Judge in the background (lazy import: the judge imports this module).
+ * judgeWindow's claim applies the cross-server cap; a capped window waits in `closing`.
+ */
 export async function judgeInBackground(windowId: string): Promise<void> {
   const { judgeWindow } = await import("./judge-service.js");
   track(judgeWindow(windowId), "judge");
@@ -213,7 +216,8 @@ export async function windowTick(nowMs: number = Date.now()): Promise<string[]> 
     );
     if (reason) await claimClose(w.id, reason, nowMs);
   }
-  const closing = (await db.all("SELECT id FROM surface_windows WHERE status = 'closing' ORDER BY closed_at")) as Array<{ id: string }>;
+  // Explicit asks first: a person is waiting for those.
+  const closing = (await db.all("SELECT id FROM surface_windows WHERE status = 'closing' ORDER BY forced DESC, closed_at")) as Array<{ id: string }>;
   const judged: string[] = [];
   for (const { id } of closing) {
     if (await judgeWindow(id, nowMs)) judged.push(id);

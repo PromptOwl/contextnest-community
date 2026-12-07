@@ -3,10 +3,11 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl.js";
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
-import { surfacesS3Ddl, surfacesS3AlterPostgres } from "../surfaces/schema-ddl-s3.js";
+import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+import { HIRED_AGENT_OWNER_BACKFILL } from "./migrations.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -129,10 +130,14 @@ export const HISTORICAL_MIGRATIONS = [
   "100_hired_agents",
   "101_surface_binding_history",
   "102_node_changes",
+  "103_seed_item_kinds",
+  "104_surface_link_token_nest",
+  "105_hired_agent_owner_id",
+  "106_surface_max_auto_judges",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
-const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals"];
+const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id"];
 
 export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> {
   await db.exec(`
@@ -1597,6 +1602,21 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     CREATE INDEX IF NOT EXISTS idx_node_changes_node
       ON node_changes(nest_id, node_id, created_at);
   `);
+
+  // Migration 103 parity: a seed also writes boards, channels and task stages
+  // (PO-1411). A fresh table already has the wider CHECK; an older one swaps it once.
+  await db.exec(seedItemKindsPostgres());
+
+  // Migration 104 parity: the nest a link token came from.
+  await db.exec("ALTER TABLE surface_link_tokens ADD COLUMN IF NOT EXISTS nest_id TEXT;");
+
+  // Migration 105 parity: a hired key agent's owner by user id (PO-1580). The
+  // backfill runs once: a later boot must not hand an orphan to a new account on the old address.
+  await db.exec("ALTER TABLE hired_agents ADD COLUMN IF NOT EXISTS hired_by_user_id TEXT;");
+  if (pendingOnce.has("105_hired_agent_owner_id")) await db.exec(HIRED_AGENT_OWNER_BACKFILL);
+
+  // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
+  await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(
