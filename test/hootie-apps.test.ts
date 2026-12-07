@@ -208,7 +208,20 @@ describe("pure parts", () => {
     const html = appPreviewHtml(HTML, CSV);
     const json = /<script type="application\/json" id="nest-data">([\s\S]*?)<\/script>/.exec(html)![1];
     expect(JSON.parse(json).d.rows[1]).toMatchObject({ id: "r2", customer: "Birch Ltd" });
-    expect(html).not.toContain("nest-write-token");
+  });
+  it("the preview runs a page that reads its write token on load (the recipe's way): it draws the rows, and the token is empty", async () => {
+    const { appPreviewHtml } = await import("../src/views/app-recipe.js");
+    const vm = await import("node:vm");
+    const page = HTML.replace("</script>", "var token=JSON.parse(document.getElementById('nest-write-token').textContent);window.rows=d.rows.length;</script>");
+    const html = appPreviewHtml(page, CSV);
+    const el = (id: string) => {
+      const m = new RegExp(`<script type="application/json" id="${id}">([\\s\\S]*?)</script>`).exec(html);
+      return m ? { textContent: m[1] } : null;
+    };
+    const win: { rows?: number } = {};
+    vm.runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)![1], { document: { getElementById: el }, window: win });
+    expect(win.rows).toBe(2);
+    expect(el("nest-write-token")!.textContent).toBe("null");
   });
   it("a helper's settings come from its tags; it never gets the task tool", async () => {
     const { subagentSettings, MAX_STEPS } = await import("../src/hootie/task-provider.js");
