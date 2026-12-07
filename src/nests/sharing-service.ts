@@ -44,6 +44,8 @@ export async function addCollaborator(params: {
   baseUrl?: string;
 }): Promise<NestCollaborator> {
   const { nestId } = params;
+  // A channel's own nest (PO-1555): its people come from the channel only.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   if (
     !params.permission ||
     !VALID_PERMISSIONS.includes(params.permission as any)
@@ -165,6 +167,9 @@ export async function addCollaborator(params: {
   await yieldAgentNameTo(nestId, userId);
   // Cold start story 2 (PO-1550, EX-21): both keep the name; the owner is told.
   await (await import("../channels/nest-agent-name.js")).noteNestAgentNameClash(nestId, userId);
+  // Back on this nest, a person's private-channel memberships count again,
+  // and those channels' own nests follow (PO-1555).
+  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
 
   const shareNestName = await nestName(nestId);
   void notifyNestEvent(
