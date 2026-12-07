@@ -409,13 +409,14 @@ export async function indexedManifest(
 
 export async function readIndexedNodes(
   nestId: string,
-  filters: { folder?: string } = {},
+  filters: { folder?: string; type?: string; status?: string } = {},
 ): Promise<ContextNode[]> {
   const where = ["nest_id = ?"];
   const params: SqlParam[] = [nestId];
-  if (filters.folder !== undefined) {
-    where.push("folder = ?");
-    params.push(filters.folder);
+  for (const col of ["folder", "type", "status"] as const) {
+    if (filters[col] === undefined) continue;
+    where.push(`${col} = ?`);
+    params.push(filters[col]);
   }
   const rows = (await getDb().all(
     `SELECT node_id, frontmatter_json FROM node_index

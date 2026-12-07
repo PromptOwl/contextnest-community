@@ -203,12 +203,13 @@ export async function knownAgents(nestId: string, only?: Set<string>, viewer?: {
   // key) stays the runner's; a label seen on a message (a nest agent's own
   // answers carry its handle) does not make a document an outside agent.
   const { nestAgentDocs, readableNestAgents } = await import("../agents/nest-agents.js");
-  const allDocs = new Set((await nestAgentDocs(nestId)).map((d) => d.handle));
+  const everyDoc = await nestAgentDocs(nestId);
+  const allDocs = new Set(everyDoc.map((d) => d.handle));
   const runners = new Set([...hooks.map((h) => normHandle(h.handle)), ...(await hiredAgentHandles(nestId)).map(normHandle)]);
   const outside = await Promise.all(
     list.filter((h) => runners.has(h) || !allDocs.has(h)).map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })),
   );
-  const docs = viewer ? await readableNestAgents(nestId, viewer.userId, viewer.email) : [...(await nestAgentDocs(nestId))];
+  const docs = viewer ? await readableNestAgents(nestId, viewer.userId, viewer.email, everyDoc) : everyDoc;
   const taken = new Set(outside.map((a) => a.handle));
   const nest = docs
     .filter((d) => !taken.has(d.handle) && (!only || only.has(d.handle)))
