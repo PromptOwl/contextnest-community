@@ -50,18 +50,23 @@ export const remarkMathNoCurrency: Plugin<[], Root> = () => (tree, file) => {
  * `$…$` that is not decoration: KaTeX reads `\\` as a line break and the
  * command name vanishes, rendering `\frac{1}{2}` as "frac12".
  *
+ * It also writes `<` as `&lt;` (and `>`, `&` likewise), so `$0 < x < 1$`
+ * reached KaTeX as "0 &lt; x &lt; 1".
+ *
  * Undo that escaping inside math spans only — LaTeX reaches KaTeX as typed
  * while ordinary prose keeps its escapes. Currency ("costs $5 and $10") is
  * skipped by the same rule the renderer applies (see remarkMathNoCurrency).
  */
 const MATH_SPAN = /\$\$([\s\S]+?)\$\$|\$(?![\s$])([^\n$]*[^\s$])\$(?!\d)/g;
 const MD_ESCAPE = /\\([`*\\~[\]_])/g;
+// The serializer also writes `<`, `>` and `&` in text as HTML entities.
+const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&" };
 
 export function unescapeMathSpans(md: string): string {
   return md.replace(MATH_SPAN, (whole, block?: string, inline?: string) => {
     const body = block ?? inline;
     if (body === undefined) return whole;
-    const bare = body.replace(MD_ESCAPE, "$1");
+    const bare = body.replace(MD_ESCAPE, "$1").replace(/&(?:lt|gt|amp);/g, (e) => ENTITIES[e]);
     return block === undefined ? `$${bare}$` : `$$${bare}$$`;
   });
 }
