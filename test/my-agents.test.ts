@@ -76,7 +76,7 @@ describe("my agents", () => {
     const left = await mine(ed);
     const still = await jsonRequest(app, "GET", `/nests/${nest}/channels`, undefined, ed.apiKey);
     expect(still.status).toBeGreaterThanOrEqual(400);
-    expect(left).toEqual({ agents: [], threads: [], room: { rooms: [], threads: [], runs: [] } });
+    expect(left).toEqual({ agents: [], threads: [], room: { rooms: [], threads: [], runs: [], health: [] } });
   });
   it("EX-1 a document comment by my agent is listed as one", async () => {
     const doc = (await jsonRequest(app, "POST", `/nests/${nest}/nodes`, { title: "Event", content: "x" }, misha.apiKey)).data.node.id;

@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import type { AgentThread, AgentWork, AgentsRoom } from "../../lib/api";
 import { relTime } from "../../lib/dates";
 import { stepsLabel } from "./AgentWork";
+import { KeepCurrentHealth } from "./KeepCurrentHealth";
 
 const STATUS = {
   working: { icon: Loader2, label: "Working", spin: true },
@@ -121,8 +122,12 @@ export function AgentsRoomPane({
   const threads = room.threads.filter(inScope);
   const mine = room.runs.filter(inScope);
   const many = new Set(room.threads.map((t) => t.nest_id)).size > 1 && scope === "all";
+  const health = (room.health ?? []).filter(inScope);
   return (
     <div className="max-w-3xl space-y-5" data-testid="agents-room">
+      {health.map((h) => (
+        <KeepCurrentHealth key={h.nest_id} health={h} showNest={health.length > 1 || many} />
+      ))}
       {rooms.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {rooms.map((r) => (

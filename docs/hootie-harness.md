@@ -143,3 +143,17 @@ is a second turn driver, confirm flow or mention path:
   `prompts/hand_off.md`; the code is only the executor. A thin temporary
   reader (`agents/system-docs.ts`) reads them until the system-nest loader
   lands.
+
+## The Control room, live in the Agents room (PO-1666)
+
+For a nest's owners and admins, Chat > Agents opens with one line on the
+nest's keep-current (metacognition) agents: running, paused, failing, next
+run, cost this week, waiting for review (`chat/control-health.ts`). It is
+computed on read from the metacognition store, agent stats over `runs` +
+`run_steps`, the schedules rows and the ledger rollups; nothing is timed and
+no model is called. Acting is Hootie's tool documents over existing ops, each
+`writes: true`, so one proposal and one confirm card:
+`seeds/hootie-system/tools/pause-agent.md` (context_metacognition_configure,
+enabled), hootie-apps' `run-agent.md` (context_metacognition_run) and
+`schedule-agent.md` (context_metacognition_schedule, the MCP twin of
+/schedules for a metacognition agent).

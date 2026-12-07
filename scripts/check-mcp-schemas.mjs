@@ -148,7 +148,10 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
-const BASELINE = 137;
+//   137->138 context_metacognition_schedule (PO-1666, src/mcp/metacognition-tools.ts) — twin of /nests/:id/schedules
+//   for a metacognition agent (read or set every_minutes/enabled); the schedules table is this repo's workflow plane,
+//   not an engine op. Same maintainer decision 2026-10-24.
+const BASELINE = 138;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

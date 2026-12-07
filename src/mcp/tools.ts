@@ -632,6 +632,7 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   "context_metacognition_preview",
   "context_metacognition_configure",
   "context_metacognition_run",
+  "context_metacognition_schedule",
   "context_metacognition_remove",
   // The channel watcher (team chat C6, PO-1199) is the metacognition agent
   // with a channel trigger: setting and running it is owner/admin too.

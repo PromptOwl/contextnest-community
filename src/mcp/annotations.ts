@@ -163,6 +163,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_metacognition_preview: read("Preview agent settings", "Validates a config and summarizes it; it saves nothing and fetches nothing."),
   context_metacognition_configure: overwriteOutside("Save agent settings", "Replaces an agent's stored settings and points it at arbitrary public feeds and MCP servers, which its schedules and hooks then reach."),
   context_metacognition_run: overwriteOutside("Run agent now", "Starts one run that may fetch the agent's feeds, call its MCP servers and the model; its drafts replace working copies, and it withdraws its own rejected drafts, deleting any never published."),
+  context_metacognition_schedule: overwrite("Schedule agent", "Reads or replaces an agent's schedule; each scheduled run calls the model and spends the nest's budget."),
   context_metacognition_remove: overwrite("Remove metacognition agent", "Removes an agent's settings; the document and past runs stay."),
 
   // ─── Workflow plane ─────────────────────────────────────────────────────

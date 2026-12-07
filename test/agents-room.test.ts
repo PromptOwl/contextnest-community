@@ -274,7 +274,7 @@ describe("EX-9, EX-8: nobody sees agent work in a place they can't read", () => 
 
   it("EX-8 (denied) someone not on the nest gets an empty room, and the MCP room read is refused", async () => {
     const r = await room(stranger, nestId);
-    expect(r).toEqual({ rooms: [], threads: [], runs: [] });
+    expect(r).toEqual({ rooms: [], threads: [], runs: [], health: [] });
   });
 });
 
