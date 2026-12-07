@@ -40,8 +40,11 @@ export async function buildTitleMap(
         );
       }
     }
-    return new Map(rows.map((r) => [r.node_id, r.title]));
-  } catch {
+    // An untitled document has no entry, as with the crawl: callers fall back
+    // to the id.
+    return new Map(rows.filter((r) => r.title).map((r) => [r.node_id, r.title]));
+  } catch (err) {
+    console.warn(`[titles] node_index read failed for nest ${nestId}; showing ids`, err);
     return new Map();
   }
 }

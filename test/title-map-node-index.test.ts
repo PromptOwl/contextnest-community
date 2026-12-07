@@ -77,4 +77,15 @@ describe("buildTitleMap", () => {
     (await engineCache.get(nestId)).dropDiscoveryCache();
     expect((await buildTitleMap(nestId)).get(ids[0])).toBe("Alpha plan (edited on disk)");
   });
+
+  it("answers past the 500-id chunk a single statement can bind", async () => {
+    const many = [...Array.from({ length: 600 }, (_, i) => `nodes/missing-${i}`), ids[2]];
+    expect((await buildTitleMap(nestId, many)).get(ids[2])).toBe("Gamma log");
+  });
+
+  it("leaves an untitled document out, as the crawl did", async () => {
+    await getDb().run("UPDATE node_index SET title = '' WHERE nest_id = ? AND node_id = ?", [nestId, ids[1]]);
+    const titles = await buildTitleMap(nestId, [ids[1]]);
+    expect(titles.has(ids[1])).toBe(false);
+  });
 });
