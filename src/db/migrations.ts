@@ -2908,7 +2908,7 @@ export function runMigrations(db: Database.Database): void {
 
   // 111: Hootie's confirm cards (F8): a proposal is data, so a batch survives
   //   a restart and confirms on any instance until it expires.
-  //   Was "108_hootie_batches" on preview builds; renumbered to sit after the
+  //   Was 108_hootie_batches on preview builds; renumbered to sit after the
   //   107-110 ids other open PRs take. The DDL is IF NOT EXISTS, so a
   //   database that already ran it under the old id re-runs it harmlessly.
   if (!hasMigration("111_hootie_batches")) {
