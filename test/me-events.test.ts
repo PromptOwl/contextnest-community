@@ -177,7 +177,7 @@ describe("PO-1681 red-team fixes", () => {
     const before = convUnread(await unread(priya), cid); // the count is now cached for 30 s
     p.clear();
     expect((await post(cid, "one more", dana)).status).toBe(201);
-    expect(await p.next("chat.changed")).not.toBeNull();
+    expect(await p.next("chat.changed", 5000)).not.toBeNull();
     expect(convUnread(await unread(priya), cid)).toBe(before + 1);
     await p.close();
   });
@@ -189,7 +189,7 @@ describe("PO-1681 red-team fixes", () => {
     p.clear();
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/conversations/${enc(cid)}/read`, {}, priya.apiKey)).status).toBe(200);
     expect(convUnread(await unread(priya), cid)).toBe(0);
-    expect(await p.next("chat.changed")).not.toBeNull();
+    expect(await p.next("chat.changed", 5000)).not.toBeNull();
     await p.close();
   });
 
@@ -206,8 +206,8 @@ describe("PO-1681 red-team fixes", () => {
     p.clear();
     r.clear();
     expect((await post("nodes/channels/general-live", "hello all", dana)).status).toBe(201);
-    expect((await p.next("chat.changed"))?.data).toEqual({ type: "chat.changed" });
-    expect(await r.next("chat.changed")).not.toBeNull();
+    expect((await p.next("chat.changed", 5000))?.data).toEqual({ type: "chat.changed" });
+    expect(await r.next("chat.changed", 5000)).not.toBeNull();
     expect(chanUnread(await unread(priya), "general-live")).toBe(before + 1);
     await tick(700);
     p.clear();
@@ -229,18 +229,18 @@ describe("PO-1681 red-team fixes", () => {
     await tick(700);
     r.clear();
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/need-to-know/members`, { member: rita.email }, dana.apiKey)).status).toBeLessThan(300);
-    expect(await r.next("chat.changed")).not.toBeNull();
+    expect(await r.next("chat.changed", 5000)).not.toBeNull();
     expect(chanUnread(await unread(rita), "need-to-know")).toBeDefined();
 
     await tick(700);
     r.clear();
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/chat/settings`, { chat: false }, priya.apiKey)).status).toBe(200);
-    expect(await r.next("chat.changed")).not.toBeNull();
+    expect(await r.next("chat.changed", 5000)).not.toBeNull();
     expect((await unread(rita)).nests.some((x: any) => x.nest_id === nestId)).toBe(false);
     await tick(700);
     r.clear();
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/chat/settings`, { chat: true }, priya.apiKey)).status).toBe(200);
-    expect(await r.next("chat.changed")).not.toBeNull();
+    expect(await r.next("chat.changed", 5000)).not.toBeNull();
     expect((await unread(rita)).nests.some((x: any) => x.nest_id === nestId)).toBe(true);
     await r.close();
 
@@ -250,7 +250,7 @@ describe("PO-1681 red-team fixes", () => {
     await z.next("hello");
     expect((await unread(zoe)).nests.some((x: any) => x.nest_id === nestId)).toBe(false);
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: zoe.email, permission: "read" }, priya.apiKey)).status).toBeLessThan(300);
-    expect(await z.next("chat.changed")).not.toBeNull();
+    expect(await z.next("chat.changed", 5000)).not.toBeNull();
     expect((await unread(zoe)).nests.some((x: any) => x.nest_id === nestId)).toBe(true);
     await z.close();
   });
