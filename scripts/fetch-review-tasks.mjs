@@ -47,7 +47,8 @@ export function parseHosts(value) {
 
 async function main() {
   const outDir = process.argv[2] ?? ".review-tasks";
-  const { PR_BODY, NEST_API_KEY, NEST_HOSTS } = process.env;
+  const { PR_BODY, NEST_HOSTS } = process.env;
+  const NEST_API_KEY = ""; // QA test only: behave as if the NEST_API_KEY secret is not set
   mkdirSync(outDir, { recursive: true });
   const lines = ["# Linked nest tasks", ""];
 
