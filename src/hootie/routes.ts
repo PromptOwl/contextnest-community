@@ -60,7 +60,7 @@ import { isNodeIdShaped } from "../shared/node-id.js";
 import { inertAnswer } from "./inert.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
-import { notifyCommentMentions } from "../governance/mention-notify.js";
+import { canOpenNode, notifyCommentMentions } from "../governance/mention-notify.js";
 import { extractMentions } from "../shared/mentions.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { tryConsume } from "../shared/rate-limit.js";
@@ -548,11 +548,17 @@ function mentionComment(message: string, answer: string): string {
  * comment: a name the model wrote — echoed out of a document, or planted in
  * one — must not page a colleague in the asker's name.
  */
+const NODE_GONE = "Not done: that document is no longer one you can open.";
 registerExecutor("mention", async (args, at) => {
   const nestId = at.nestId!;
   const nodeId = String(at.ref.node_id);
   const body = String(args.body);
   const name = effectiveHootieBrand().name;
+  // The document, asked again right before posting: the card may have
+  // waited while a share was taken away or the page became a channel.
+  if (!(await canOpenNode(nestId, nodeId, at.who.userId, at.who.email).catch(() => false)) || (await isChannelNode(nestId, nodeId))) {
+    return { text: NODE_GONE, isError: true };
+  }
   await createThread(nestId, nodeId, { body, anchor: null, snapshotVersion: null }, at.who.email);
   // The words are the model's: logged as a persona message.
   await recordOutbound({

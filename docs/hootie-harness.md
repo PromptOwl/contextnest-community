@@ -37,11 +37,11 @@ providers (each returns HootieTool[] for one turn) ◄────────�
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin,
-                    or editors/readers if the owner set hootie_use): read-only
-                    tools run, the rest are proposed
+                    or editors/readers if the owner set hootie_use): owner-marked
+                    reads run, the rest are proposed
   skills-provider.ts the nests' published `skill` documents, listed with the
                     MCP list op as the person, matched to the question by
-                    title, named in the prompt; use_skill reads one
+                    title, named in the prompt inside a data fence; use_skill reads one
   view-provider.ts  show_view: a view the turn's reads returned, inline as a
                     card drawn by the hosted view page (the view node's own
                     renderer), on the person's session
@@ -118,7 +118,8 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
   leads to still goes on the card.
 - **Nest tools** are the MCP servers an owner or admin connected in an
   agent's config. The owner decides who else may use each one from Hootie
-  (`hootie_use`), and the permission is checked again on every call.
+  (`hootie_use`): below admin that is only the tools the owner marked as
+  reads (`read_tools`), and it is checked again on every call and at Confirm.
 - **Cards** for a nest's own layouts are its views (dashboards, tables and
   boards bound to data, apps), shown with the renderer a view node already
   uses. No second template language.
