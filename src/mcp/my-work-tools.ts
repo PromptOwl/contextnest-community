@@ -138,7 +138,9 @@ export function myWorkText(w: MyWork, actingAs: string | null = null): string {
 export async function runMyWorkTool(
   _toolName: string,
   args: Record<string, any>,
-  ctx: McpToolContext,
+  /** What it reads of the call's context: who asks, in which nest (or,
+   *  with `crossNest`, across every nest they read), and as which agent. */
+  ctx: Pick<McpToolContext, "userId" | "nestId" | "client" | "crossNest">,
 ): Promise<ToolResult> {
   let sections: MyWorkSection[];
   try {
