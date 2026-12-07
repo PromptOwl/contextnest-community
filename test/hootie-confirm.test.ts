@@ -365,6 +365,52 @@ describe("H-B9: a change to a document's text shows before and after", () => {
   });
 });
 
+describe("M4 (PO-1739): a card that went stale doesn't overwrite", () => {
+  const body = async (id: string) => JSON.stringify((await jsonRequest(app, "GET", `/nests/${juniper}/nodes/${encodeURIComponent(id)}`, undefined, priya.apiKey)).data);
+  async function proposeOn(title: string, calls: (id: string) => Array<{ name: string; input: unknown }>) {
+    const id = (await jsonRequest(app, "POST", `/nests/${juniper}/nodes`, { title, content: "Notice is 60 days." }, priya.apiKey)).data.node.id as string;
+    scriptedRounds = [{ calls: [{ name: "context_search", input: { nest: juniper, query: title } }] }, { calls: calls(id) }, { text: "Proposed." }];
+    const { events } = await chat(priya, `change ${title}`);
+    const [card] = confirmCard(events);
+    return { id, card };
+  }
+  const danaEdits = async (id: string) =>
+    expect((await jsonRequest(app, "PATCH", `/nests/${juniper}/nodes/${encodeURIComponent(id)}`, { content: "Notice is 75 days (Dana, legal)." }, dana.apiKey)).status).toBe(200);
+
+  it("EX-1: context_update confirmed after someone else's edit is refused; the newer edit stays", async () => {
+    const { id, card } = await proposeOn("Stale terms A", (id) => [{ name: "context_update", input: { nest: juniper, id, content: "Notice is 90 days." } }]);
+    await danaEdits(id);
+    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+    expect(res.data.results[0]).toMatchObject({ ok: false });
+    expect(res.data.results[0].text).toContain("changed after this card was drawn");
+    expect(await body(id)).toContain("75 days");
+    expect(await body(id)).not.toContain("90 days");
+    expect(mcpCalls.filter((c) => c.tool === "context_update" && c.ctx.capability === "write")).toEqual([]);
+  });
+
+  it("EX-2: context_delete confirmed after an edit deletes nothing", async () => {
+    const { id, card } = await proposeOn("Stale terms B", (id) => [{ name: "call_tool", input: { tool: "context_delete", arguments: { nest: juniper, id } } }]);
+    await danaEdits(id);
+    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }], strong: true });
+    expect(res.data.results[0]).toMatchObject({ ok: false });
+    expect(await body(id)).toContain("75 days");
+  });
+
+  it("EX-3/EX-4: unchanged, it runs; two changes to one document on one card both run", async () => {
+    const { id, card } = await proposeOn("Stale terms C", (id) => [
+      { name: "context_update", input: { nest: juniper, id, content: "Notice is 90 days." } },
+      { name: "context_update", input: { nest: juniper, id, tags: ["#legal"] } },
+    ]);
+    expect(card.actions).toHaveLength(2);
+    // The fingerprint never leaves the server.
+    expect(JSON.stringify(card)).not.toMatch(/heads|[0-9a-f]{64}/);
+    const res = await confirm(priya, { batch: card.batch, approve: card.actions.map((a: any) => ({ id: a.id })) });
+    expect(res.data.results.map((r: any) => r.ok)).toEqual([true, true]);
+    expect(await body(id)).toContain("90 days");
+    expect(await body(id)).toContain("#legal");
+  });
+});
+
 describe("H-B10/H-B11: messages", () => {
   it("a DM card names who it reaches and the text; Confirm sends it through the chat ops", async () => {
     scriptedRounds = [{ calls: [{ name: "send_message", input: { nest: "Juniper rollout", to: ["Dana"], body: "Can you take the renewal terms? @Dana" } }] }, { text: "Drafted." }];

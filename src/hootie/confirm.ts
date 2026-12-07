@@ -97,7 +97,15 @@ export interface Who {
 /** Runs one confirmed action as the person. `ref` is what the proposer stored for it. */
 export type Executor = (
   args: Record<string, unknown>,
-  at: { who: Who; tool: string; nestId: string | null; ref: Record<string, unknown>; batch: string },
+  at: {
+    who: Who;
+    tool: string;
+    nestId: string | null;
+    ref: Record<string, unknown>;
+    batch: string;
+    /** What this Confirm's earlier actions changed (an executor's own keys). */
+    touched: Set<string>;
+  },
 ) => Promise<ConfirmResult["text"] | { text: string; isError: true }>;
 
 const executors = new Map<string, Executor>();
@@ -266,6 +274,7 @@ export async function confirmBatch(params: {
   if (!gone.changes) return { status: "expired" };
   if (chosen.length === 0) return { status: "cancelled" };
   const results: ConfirmResult[] = [];
+  const touched = new Set<string>();
   for (const { a, p } of chosen) {
     const args = { ...p.args };
     const editable = new Set(p.action.fields.filter((f) => f.editable).map((f) => f.key));
@@ -279,7 +288,7 @@ export async function confirmBatch(params: {
     const execute = executors.get(p.run);
     try {
       if (!execute) throw new Error(`no executor ${p.run}`);
-      const out = await execute(args, { who: params.who, tool: p.action.tool, nestId: p.action.nest_id, ref: p.ref, batch: params.batch });
+      const out = await execute(args, { who: params.who, tool: p.action.tool, nestId: p.action.nest_id, ref: p.ref, batch: params.batch, touched });
       results.push(typeof out === "string" ? { id: p.action.id, ok: true, text: out } : { id: p.action.id, ok: false, text: out.text });
     } catch (err) {
       console.error("[hootie] a confirmed action failed", err);

@@ -28,7 +28,10 @@
  * the rest through `find_tools` / `call_tool` — the same entries, the same
  * executor.
  */
+import { createHash } from "crypto";
 import { config } from "../config.js";
+import { engineCache } from "../nodes/engine.js";
+import { assertSafeNodeId } from "../shared/node-id.js";
 import { MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
@@ -43,7 +46,7 @@ import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
-import { toolTitle } from "../mcp/annotations.js";
+import { TOOL_CLASSIFICATION, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./tools.js";
@@ -333,12 +336,60 @@ export async function proposeEntry(
     personOf: await nameOfPerson(ctx),
     removes: effect === "remove",
   });
-  return propose(ctx, { tool: entry.name, args, nest, title: shown.title, fields: shown.fields, effect, ...(shown.caution ? { caution: shown.caution } : {}), ...(diff ? { diff } : {}) });
+  // What a call that can overwrite or remove is aimed at, as it stands now:
+  // Confirm refuses if it has changed by then (headsOf).
+  const heads = nest && TOOL_CLASSIFICATION[entry.name]?.destructiveHint !== false ? await headsOf(nest.id, namedNodes(args)) : {};
+  return propose(ctx, {
+    tool: entry.name,
+    args,
+    nest,
+    title: shown.title,
+    fields: shown.fields,
+    effect,
+    ...(shown.caution ? { caution: shown.caution } : {}),
+    ...(diff ? { diff } : {}),
+    ...(Object.keys(heads).length ? { ref: { heads } } : {}),
+  });
 }
+
+/** The documents a call names by id. */
+const namedNodes = (args: Record<string, unknown>): string[] => [
+  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeIdValue)),
+];
+
+/**
+ * A fingerprint of each document as it stands: what a card that can
+ * overwrite or remove was drawn against. One rule for every such op: the
+ * proposal stores it, and Confirm runs only if it still matches, so a
+ * Confirm never overwrites an edit the card did not show. Server-side only.
+ */
+async function headsOf(nestId: string, ids: string[]): Promise<Record<string, string>> {
+  const { storage } = await engineCache.get(nestId);
+  const out: Record<string, string> = {};
+  for (const id of ids) {
+    const doc = await Promise.resolve()
+      .then(() => storage.readDocument(assertSafeNodeId(id)))
+      .catch(() => null);
+    out[id] = doc ? createHash("sha256").update(JSON.stringify(doc.frontmatter)).update("\0").update(doc.body ?? "").digest("hex") : "";
+  }
+  return out;
+}
+
+/** Fixed copy for a card that went stale. */
+export const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";
 
 /** Confirm runs an MCP proposal as the same op, with the write capability. */
 registerExecutor("mcp", async (args, at) => {
   const nest = at.nestId ? ({ id: at.nestId } as ReadableNest) : null;
+  const heads = (at.ref.heads ?? {}) as Record<string, string>;
+  // Documents this same Confirm already changed are its own doing.
+  const mine = (id: string) => `${at.nestId}\u0000${id}`;
+  const check = Object.keys(heads).filter((id) => !at.touched.has(mine(id)));
+  if (nest && check.length) {
+    const now = await headsOf(nest.id, check);
+    if (check.some((id) => now[id] !== heads[id])) return { text: CHANGED_SINCE, isError: true };
+  }
+  for (const id of namedNodes(args)) at.touched.add(mine(id));
   const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
   if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
   return out.isError ? { text: out.text, isError: true } : out.text;
