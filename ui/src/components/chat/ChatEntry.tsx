@@ -3,8 +3,8 @@
  * every entry into chat — the Chat row under each nest in the rail, the
  * rail's own Chat row, the top bar's Chat button and the nest cards — as both
  * the gate (a nest is listed exactly when chat is on there and I am a member)
- * and the badge. Polled once a minute while the tab is visible, shared by
- * every caller through the query cache; nothing moves on a timer.
+ * and the badge. Re-read when /me/events says chat changed (useWorkEvents,
+ * PO-1681), shared by every caller through the query cache.
  */
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
@@ -17,8 +17,7 @@ export function useChatSummary() {
   return useQuery({
     ...reads.chatUnread(),
     enabled: agentStreamEnabled && (authenticated || authMode === "open"),
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: false,
+    // No timer: /me/events re-reads it when a DM arrives (PO-1681).
     retry: false,
   });
 }

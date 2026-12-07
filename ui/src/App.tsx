@@ -50,6 +50,7 @@ import { appPageIdFromPath, appPath, appRail, DEFAULT_PAGE_ID, visibleAppPage } 
 import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
 import { useBrowserAlerts } from "./components/useBrowserAlerts";
+import { useWorkEvents } from "./components/useWorkEvents";
 import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
@@ -1084,6 +1085,8 @@ export default function App() {
   // Browser alerts (PO-1542): a click opens the place through the same
   // navigation My Work uses; nothing alerts for what is open and in focus.
   const appNavRef = useRef<AppNav | null>(null);
+  // One event path for every count that shows what waits on me (PO-1681).
+  useWorkEvents(adminStatus?.me?.email ?? null);
   const alertCount = useBrowserAlerts({
     me: adminStatus?.me?.email ?? null,
     open: (t) => {

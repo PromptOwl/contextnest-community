@@ -1925,6 +1925,9 @@ Comment items on **resolved** threads are left out (and out of `counts.comments`
 
 `counts` always carries both per-type totals regardless of `filter`; the UI tab badge binds to `counts.changes` (actionable items), not the feed length. The UI deep-links a comment item to its document with the thread focused via `?nest=<id>&doc=<nodeId>&thread=<threadId>`.
 
+### GET `/me/events` (auth required)
+The caller's own Server-Sent Events stream: it says when something that waits on them changed, so a client re-reads instead of polling. Events are pointers with no ids, titles or nests: `work.changed` (re-read `GET /me/work`) and `chat.changed` (re-read `GET /me/chat/unread`), after a `hello`. Sent to the person an inbox notice was written for (mentions, replies, assignments, review verdicts, escalations, invites, deletion and access requests), to connected people who can approve in a nest when a review there is submitted, approved, rejected or withdrawn, to the submitter of that review, and to the other members of a DM or group conversation when a message is posted. Same stream rules as `GET /nests/:nestId/chat/events`: `: ping` every 20 s, `Last-Event-ID` resume, at most 5 streams per person (a sixth ends the oldest), 60 connects a minute, ends with the session. In-process: on a scaled deployment a client hears the events of the instance it is connected to; a client re-reads everything when its stream reconnects. The web app holds one per browser. No MCP tool: agents read `context_my_work`.
+
 ### Review rows (`GET /me/work` → `items`, `waiting`)
 A `type: "review"` row carries `up_to_date`: `false` when the document has a newer version than the one under review. The My Work page leaves those out of "Select all up-to-date". `context_my_work` returns the same field.
 

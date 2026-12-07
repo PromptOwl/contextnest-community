@@ -99,6 +99,22 @@ export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: s
   return stored;
 }
 
+/**
+ * A person's own topic on this bus (PO-1681): `GET /me/events` subscribes to
+ * it, and anything that changes what waits on that person emits to it. Nest
+ * ids are UUIDs, so this key can never collide with a nest's.
+ */
+export function personTopic(userId: string): string {
+  return `~person:${userId}`;
+}
+
+/** Everyone with a personal stream open right now (on this instance). */
+export function connectedPeople(): string[] {
+  const out: string[] = [];
+  for (const [topic, subs] of subscribers) if (topic.startsWith("~person:") && subs.size > 0) out.push(topic.slice("~person:".length));
+  return out;
+}
+
 export function subscribeChat(nestId: string, sub: ChatSubscriber): () => void {
   let subs = subscribers.get(nestId);
   if (!subs) subscribers.set(nestId, (subs = new Set()));

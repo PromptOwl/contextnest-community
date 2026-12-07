@@ -5,6 +5,7 @@
  * Permission checks use the stewardship resolution from stewardship-service.
  */
 
+import { announceReviewChange } from "../me/work-events.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
@@ -232,6 +233,7 @@ export async function submitForReview(params: {
     );
   }
 
+  void announceReviewChange(params.nestId, params.requestedBy);
   return (await getReviewRequest(id))!;
 }
 
@@ -631,6 +633,7 @@ async function notifyApproved(p: {
   withEdits?: boolean;
   deciderKeyId?: string | null;
 }): Promise<void> {
+  void announceReviewChange(p.nestId, p.pending.requested_by);
   const ctx = await buildDocContext(p.nestId, p.nodeId, p.baseUrl);
   const verdict = p.withEdits ? "edited and approved" : "approved";
   void dispatchEvent({
@@ -748,6 +751,7 @@ export async function reject(params: {
   });
 
   // Notifications run outside the lock, same as approve.
+  void announceReviewChange(params.nestId, pending.requested_by);
   const rejectCtx = await buildDocContext(params.nestId, params.nodeId, params.baseUrl);
   void dispatchEvent({
     kind: "review_rejected",
@@ -884,6 +888,7 @@ export async function cancelReview(params: {
       [params.cancelledBy, pending.id],
     );
     await markReviewNotificationsRead(pending.id);
+    void announceReviewChange(params.nestId, pending.requested_by);
 
     await db.run(
       "UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?",
@@ -927,6 +932,7 @@ export async function withdrawReviewAsSystem(params: {
     );
     if (r.changes === 0) return null;
     await markReviewNotificationsRead(pending.id);
+    void announceReviewChange(params.nestId, pending.requested_by);
     await db.run("UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?", [params.nestId, pending.node_id, pending.version]);
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
   });
