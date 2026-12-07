@@ -102,3 +102,23 @@ describe("PO-1639 search hits and saved messages say when the channel is private
     expect(JSON.stringify(r.data)).not.toContain("leadership");
   });
 });
+
+// Found by the e2e run of the fix: the chat header read "leadership  Channel #leadership."
+describe("PO-1639 a channel with no purpose shows none", () => {
+  it("the stand-in body ('Channel #name.') is not handed back as the channel's purpose", async () => {
+    for (const ch of ["leadership", "general"]) {
+      const r = await jsonRequest(app, "GET", `/nests/${nestId}/channels/${ch}`, undefined, priya.apiKey);
+      expect(r.status).toBe(200);
+      expect(r.data.channel.purpose, ch).toBe("");
+    }
+    const list = await jsonRequest(app, "GET", `/nests/${nestId}/channels`, undefined, priya.apiKey);
+    expect(JSON.stringify(list.data)).not.toContain("Channel #");
+  });
+
+  it("a purpose someone wrote is kept as written", async () => {
+    const made = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "vendors", purpose: "Vendor talk" }, priya.apiKey);
+    expect(made.status).toBeLessThan(300);
+    const r = await jsonRequest(app, "GET", `/nests/${nestId}/channels/vendors`, undefined, priya.apiKey);
+    expect(r.data.channel.purpose).toBe("Vendor talk");
+  });
+});
