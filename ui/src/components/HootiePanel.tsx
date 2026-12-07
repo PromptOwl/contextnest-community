@@ -46,6 +46,7 @@ import { MentionTextarea } from "./MentionTextarea";
 import { useChatSummary } from "./chat/ChatEntry";
 import { nestChat } from "@/lib/chat-harness";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
+import { preloadDocumentPage, useSourcePrefetch } from "@/lib/source-prefetch";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import hootieIcon from "../assets/hootie.svg";
 import {
@@ -758,6 +759,13 @@ export function AnswerBubble({
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
   const cited = message.cited ?? [];
+  const prefetch = useSourcePrefetch();
+  // An answer with sources: the document page's code loads in the background,
+  // so opening one doesn't wait for it (PO-1662).
+  const hasSources = !message.pending && cited.length > 0;
+  useEffect(() => {
+    if (hasSources) void preloadDocumentPage();
+  }, [hasSources]);
   if (message.failed) {
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
@@ -811,6 +819,9 @@ export function AnswerBubble({
               key={n.id}
               type="button"
               onClick={() => onOpenNode(nestId, n.id)}
+              onPointerEnter={() => prefetch.warm(nestId)}
+              onFocus={() => prefetch.warm(nestId)}
+              onPointerDown={() => prefetch.press(nestId, n.id)}
               className="inline-flex max-w-full items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
               title={n.id}
             >
