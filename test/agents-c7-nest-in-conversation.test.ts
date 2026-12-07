@@ -244,6 +244,22 @@ describe("AC-C7-01: @hootie in a channel answers in the thread, attributed to Ho
     expect(row.reply_count).toBe(1);
   });
 
+  it("PO-1670 Hootie's answer sends the live message.new event, so an open channel shows the reply at once", async () => {
+    const { subscribeChat } = await import("../src/chat/events.js");
+    const seen: Array<Record<string, unknown>> = [];
+    const off = subscribeChat(nestId, { userId: alice.userId, deliver: (e) => seen.push(e.event) });
+    try {
+      scriptedAnswer = "Three tiers.";
+      const t = await open(alice, "@hootie what did we decide about pricing?");
+      await thread(alice, t.id);
+      const answer = seen.find((e) => e.type === "message.new" && e.reply === true);
+      expect(answer).toMatchObject({ conversation: GENERAL, thread_id: t.id, reply: true, author: "hootie", agent: "hootie" });
+      expect(JSON.stringify(answer)).not.toContain("Three tiers");
+    } finally {
+      off();
+    }
+  });
+
   it("AC-C7-01 @nest is an alias, and a reply mentioning @hootie answers in that thread", async () => {
     const t = await open(owner, "pricing thread");
     scriptedAnswer = "Hoot from a reply.";

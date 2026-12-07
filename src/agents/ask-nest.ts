@@ -76,6 +76,7 @@ import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
 import { Proposals } from "../hootie/confirm.js";
+import { emitChatEvent } from "../chat/events.js";
 import type { ConfirmAction } from "../hootie/cards.js";
 
 /** How Hootie's reads and messages are attributed. */
@@ -358,7 +359,10 @@ export async function postHootieMessage(params: {
     ? await addComment(nestId, nodeId, threadId, HOOTIE_HANDLE, body, client)
     : await createThread(nestId, nodeId, { body, anchor: null }, HOOTIE_HANDLE, client);
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
-  return { thread_id: thread.id, message_id: justWritten(thread, HOOTIE_HANDLE) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
+  const message_id = justWritten(thread, HOOTIE_HANDLE) ?? thread.comments[thread.comments.length - 1]?.id ?? "";
+  // The live event a person's message sends (chat/hooks.ts), so an open channel shows the answer at once.
+  emitChatEvent(nestId, { type: "message.new", conversation: nodeId, thread_id: thread.id, message_id, reply: !!threadId, author: HOOTIE_HANDLE, author_name: effectiveHootieBrand().name, agent: HOOTIE_HANDLE });
+  return { thread_id: thread.id, message_id };
 }
 
 /** The "I couldn't answer" line, bounded. */
