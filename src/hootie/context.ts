@@ -25,7 +25,7 @@ import { AccessLostError } from "./agent.js";
 import { Gathered, modelBlock, type GatheredNode } from "./retrieval.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
-import { systemPrompt } from "./system-nest.js";
+import { refreshSystemDocs, systemPrompt } from "./system-nest.js";
 import { promptRules, type PromptRules } from "./prompt.js";
 
 /** How Hootie's own reads are attributed in the activity log. */
@@ -155,7 +155,9 @@ export async function assemble(params: {
   }
 
   // The organization's, the nest's (always-include) and the person's layers.
-  const [instructions, rules] = await Promise.all([instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview }), promptRules()]);
+  // Every Hootie document read once per turn (system-nest.ts), then the rules.
+  const [instructions] = await Promise.all([instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview }), refreshSystemDocs()]);
+  const rules = promptRules();
   return { gathered, anchor, first, question, instructions, rules };
 }
 

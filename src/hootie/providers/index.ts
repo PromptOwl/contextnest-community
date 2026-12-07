@@ -15,7 +15,7 @@ import { config } from "../../config.js";
 import type { HootieTool } from "../tools.js";
 import type { RegistryContext } from "../mcp-provider.js";
 import type { Gathered } from "../retrieval.js";
-import { systemPrompt } from "../system-nest.js";
+import { systemDocNow } from "../system-nest.js";
 
 export interface ProviderContext extends RegistryContext {
   /** What the person wrote, verbatim. */
@@ -64,9 +64,8 @@ async function load(): Promise<Provider[]> {
 }
 
 /** A prompt document's lines, its {placeholders} filled. "" → none. */
-export async function promptLines(nodeId: string, vars: Record<string, string | number> = {}): Promise<string[]> {
-  const { text } = await systemPrompt(nodeId);
-  return fill(text, vars);
+export function promptLines(nodeId: string, vars: Record<string, string | number> = {}): string[] {
+  return fill(systemDocNow(nodeId).body, vars);
 }
 
 export function fill(text: string, vars: Record<string, string | number>): string[] {
@@ -90,6 +89,6 @@ export async function toolsFor(
   // A provider's lines are a document (prompts/tools-<id> in the system
   // nest), filled with this turn's budget; a provider may add its own.
   const vars = { searches: ctx.turn.budget.searches, reads: ctx.turn.budget.reads };
-  const lines = (await Promise.all(on.map(async (p) => [...(await promptLines(`nodes/prompts/tools-${p.id}`, vars)), ...((await p.promptLines?.(ctx)) ?? [])]))).flat();
+  const lines = (await Promise.all(on.map(async (p) => [...promptLines(`nodes/prompts/tools-${p.id}`, vars), ...((await p.promptLines?.(ctx)) ?? [])]))).flat();
   return { tools, lines };
 }

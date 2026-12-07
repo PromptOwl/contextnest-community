@@ -487,13 +487,13 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
 
 /**
  * The tools as documents (the system nest's tools/, seeds/hootie/tools): a
- * document whose first line is `binds: mcp <op>` offers that op as a tool of
+ * document whose settings say `binds: mcp <op>` offers that op as a tool of
  * its own — a read runs as the person, a write becomes a proposal. Every
  * other op stays reachable through find_tools and call_tool.
  */
 export async function boundOps(): Promise<string[]> {
   const docs = await systemFolder("tools");
-  return docs.flatMap((d) => /^binds:\s*mcp\s+(\S+)/m.exec(d.text)?.[1] ?? []);
+  return docs.flatMap((d) => /^mcp\s+(\S+)$/.exec(String(d.meta.binds ?? "").trim())?.[1] ?? []);
 }
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the

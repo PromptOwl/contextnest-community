@@ -213,3 +213,31 @@ Executors in code: `mcp` (the same MCP op, write capability), `message`,
 `external` (found again by name, only while the person still manages the
 nest) and `mention` (the exchange as a comment). An @mention in a nest's
 panel is a proposal on the same card.
+
+### `system-nest.ts`: Hootie's documents, one loader
+
+```ts
+systemDoc(rel): Promise<{ meta, body }>   // approved version in the system nest, else the seed
+systemDocNow(rel): { meta, body }         // the same, sync, after the turn's refreshSystemDocs()
+refreshSystemDocs(): Promise<void>        // one query for approved versions; rebuilds only what changed
+systemFolder("tools" | "prompts" | …)     // every live document in a folder (seed + admin-added)
+systemPrompt(nodeId): Promise<{ text, version }>   // body only, cached by approved version
+```
+
+What Hootie is told and which tools it gets are documents in the system
+nest (created once, admin-owned, governed; kept out of the nest list and
+reached from Settings → Hootie → "Prompts and tools"). `system/hootie/` in
+the repo is only the first-run seed, and the fallback for a document with no
+approved version.
+
+- `prompts/answering`, `prompts/tool-results`, `prompts/proposing`: the rules
+  (`prompt.ts` only assembles them, around the cache break).
+- `prompts/tools-<provider id>`: the lines a provider adds when its tools are
+  offered, with `{searches}` and `{reads}` filled per turn. A provider writes
+  no prompt text in code unless it is computed (skills).
+- `tools/*`: `binds: mcp <op>` offers that op as a tool of its own (reads run
+  as the person, writes are proposals). An admin adds a tool by adding and
+  approving a document; no deploy.
+
+Settings (frontmatter in a seed; a leading ```yaml block in the nest) are in
+`meta`. Not yet bound: `outside`, `webhook` and `compose` tool documents.

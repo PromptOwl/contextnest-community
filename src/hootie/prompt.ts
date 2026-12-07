@@ -5,7 +5,7 @@
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { defuseFence } from "./retrieval.js";
-import { SEEDS, systemPrompt } from "./system-nest.js";
+import { systemDocNow } from "./system-nest.js";
 import { fill } from "./providers/index.js";
 
 /**
@@ -46,7 +46,7 @@ export function buildSystemPrompt(params: {
   /** The rule documents (promptRules); the seed's when unset. */
   rules?: PromptRules;
 }): { system: string; cacheBreak: number } {
-  const { rules = SEED_RULES, nestName, userEmail, anchor, blocks, instructions, personal, tools = false, fenceTag = "nest_content", conversation, toolLines = [], notes = [], proposes = false, across } = params;
+  const { rules = promptRules(), nestName, userEmail, anchor, blocks, instructions, personal, tools = false, fenceTag = "nest_content", conversation, toolLines = [], notes = [], proposes = false, across } = params;
   // A document that contains `</documents>` would close the block early and
   // everything after it would read as instructions — defuse the tag in the body.
   const context =
@@ -118,14 +118,9 @@ export interface PromptRules {
 
 const RULE_DOCS = { answering: "nodes/prompts/answering", tools: "nodes/prompts/tool-results", proposing: "nodes/prompts/proposing" } as const;
 
-/** The approved rule documents (the seed where none is approved). */
-export async function promptRules(): Promise<PromptRules> {
-  const [answering, tools, proposing] = await Promise.all(Object.values(RULE_DOCS).map((id) => systemPrompt(id)));
-  return { answering: fill(answering.text, {}), tools: fill(tools.text, {}), proposing: fill(proposing.text, {}) };
+/** The rule documents as this turn read them (refreshSystemDocs first). */
+export function promptRules(): PromptRules {
+  const lines = (id: string) => fill(systemDocNow(id).body, {});
+  return { answering: lines(RULE_DOCS.answering), tools: lines(RULE_DOCS.tools), proposing: lines(RULE_DOCS.proposing) };
 }
 
-const SEED_RULES: PromptRules = {
-  answering: fill(SEEDS[RULE_DOCS.answering]?.content ?? "", {}),
-  tools: fill(SEEDS[RULE_DOCS.tools]?.content ?? "", {}),
-  proposing: fill(SEEDS[RULE_DOCS.proposing]?.content ?? "", {}),
-};
