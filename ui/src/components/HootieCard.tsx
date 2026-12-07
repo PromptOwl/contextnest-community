@@ -9,12 +9,13 @@
  */
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, Pencil, X } from "lucide-react";
+import { Check, ExternalLink, Pencil, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { confirmHootie, type ConfirmCard, type ConfirmResult, type HootieCard as Card } from "@/lib/api";
+import { confirmHootie, viewPageUrl, type ConfirmCard, type ConfirmResult, type HootieCard as Card, type ViewCard } from "@/lib/api";
+import { useAppNav } from "@/lib/app-nav";
 import { decisionRows, dueLabel, railTasks, RAIL_EMPTY, RAIL_TASKS_SHOWN, RAIL_DECISIONS_SHOWN } from "@/lib/home-rail";
 import { localToday } from "@/lib/board-tasks";
 import { DUE_TONE, useHomeOpeners } from "./HomeRail";
@@ -25,7 +26,42 @@ export function HootieCard({ card }: { card: Card }) {
   if (card.kind === "plate") return <PlateCardView card={card} today={localToday()} onOpenTask={open.openTask} onOpenDecision={open.openDecision} />;
   // What was confirmed changed the nests: every list re-reads.
   if (card.kind === "confirm") return <ConfirmCardView card={card} send={confirmHootie} onChanged={() => void qc.invalidateQueries()} />;
+  if (card.kind === "view") return <ViewCardOpen card={card} />;
   return null;
+}
+
+function ViewCardOpen({ card }: { card: ViewCard }) {
+  const nav = useAppNav();
+  return <ViewCardView card={card} onOpen={() => nav.openReview(card.nest_id, card.nest_name, card.node_id)} />;
+}
+
+/**
+ * A nest's view inline (src/hootie/view-provider.ts): the server's hosted
+ * view page — the renderer a view node opens with — framed on the person's
+ * own session, so it shows exactly what opening the view would.
+ */
+export function ViewCardView({ card, onOpen }: { card: ViewCard; onOpen: () => void }) {
+  return (
+    <section className="mt-2 overflow-hidden rounded-xl border bg-background shadow-sm" aria-label={card.title} data-testid="hootie-card-view">
+      <div className="flex items-center gap-2 border-b px-3.5 py-2">
+        <p className="min-w-0 flex-1 truncate text-sm font-medium">
+          {card.title}
+          <span className="font-normal text-muted-foreground"> · {card.nest_name}</span>
+        </p>
+        <Button size="sm" variant="ghost" onClick={onOpen} data-testid="hootie-card-view-open">
+          <ExternalLink className="mr-1 h-3.5 w-3.5" aria-hidden />
+          Open
+        </Button>
+      </div>
+      {/* Same frame rules as ViewNodePage: no sandbox, the page runs no script (server CSP). */}
+      <iframe
+        src={viewPageUrl(card.nest_id, card.node_id, null, card.app ? "app" : undefined)}
+        title={card.title}
+        className="block h-[360px] w-full border-0 bg-white"
+        data-testid="hootie-card-view-frame"
+      />
+    </section>
+  );
 }
 
 type Openers = ReturnType<typeof useHomeOpeners>;

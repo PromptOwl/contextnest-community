@@ -13,6 +13,17 @@
  *   H-C5  (denied) an editor of the nest gets no outside tools, and naming
  *         one reads like a server that doesn't exist
  *
+ * PO-1647: an owner or admin may open one server to the nest's editors or
+ * readers (`hootie_use` in the agent's config):
+ *   H-D6  an editor of a nest whose owner opened "wiki" to writers lists it
+ *         and runs its read-only tool; a change is proposed
+ *   H-D7  (denied) a reader of that nest gets nothing; hootie_use takes only
+ *         admin / write / read
+ *   H-D8  (PO-1716) below admin, only the tools the owner marked as reads:
+ *         a changing tool is not listed, not proposed, not run
+ *   H-D9  (PO-1716, denied) someone who reaches the nest only through its
+ *         visibility never uses its connection
+ *
  * Red team 2026-12-07:
  *   H-C6  (PO-1712) an outside tool's error text reaches the model fenced
  *   H-C7  (PO-1713) the outside server's own annotations decide nothing: a
@@ -93,7 +104,8 @@ beforeAll(() => {
     return {
       ...actual,
       handleToolCall: async (tool: string, args: any, ctx: any) => {
-        mcpCalls.push({ tool, args: JSON.parse(JSON.stringify(args)), ctx: { ...ctx, storage: undefined, queryEngine: undefined, versionManager: undefined } });
+        // Home lists the nests' skills every turn (hootie-skills.test.ts covers it).
+        if (!(tool === "context_list" && args?.type === "skill")) mcpCalls.push({ tool, args: JSON.parse(JSON.stringify(args)), ctx: { ...ctx, storage: undefined, queryEngine: undefined, versionManager: undefined } });
         return actual.handleToolCall(tool, args, ctx);
       },
     };
@@ -110,6 +122,8 @@ let app: any;
 let priya: User;
 let dana: User;
 let juniper: string;
+let kestrel: string;
+let sam: User;
 let agentNode: string;
 const DESK = { name: "desk", url: "https://mcp.example.com/mcp", auth_env: "MCP_DESK_TOKEN" };
 const ALLOWED = ["search_tickets", "close_ticket", "lookup_customer"];
@@ -155,6 +169,24 @@ beforeAll(async () => {
   expect((await jsonRequest(app, "POST", `/nests/${juniper}/collaborators`, { email: dana.email, permission: "write" }, priya.apiKey)).status).toBe(201);
   agentNode = (await jsonRequest(app, "POST", `/nests/${juniper}/nodes`, { title: "Desk watcher", content: "Watch the desk." }, priya.apiKey)).data.node.id;
   await saveDesk({ allowed_tools: ALLOWED, read_tools: ["search_tickets"] });
+  const { upsertAgent } = await import("../src/metacognition/store.js");
+  const { parseConfig } = await import("../src/metacognition/config.js");
+  sam = (await registerUser(app, "sam@fernhill.test", "Sam")) as User;
+  await resetAuthRateLimit();
+  kestrel = (await jsonRequest(app, "POST", "/nests", { name: "Kestrel" }, priya.apiKey)).data.nest.id;
+  expect((await jsonRequest(app, "POST", `/nests/${kestrel}/collaborators`, { email: dana.email, permission: "write" }, priya.apiKey)).status).toBe(201);
+  expect((await jsonRequest(app, "POST", `/nests/${kestrel}/collaborators`, { email: sam.email, permission: "read" }, priya.apiKey)).status).toBe(201);
+  const wikiAgent = (await jsonRequest(app, "POST", `/nests/${kestrel}/nodes`, { title: "Wiki bridge", content: "Bridge." }, priya.apiKey)).data.node.id;
+  await upsertAgent({
+    nestId: kestrel,
+    nodeId: wikiAgent,
+    enabled: false,
+    savedBy: priya.email,
+    config: parseConfig({
+      persona: { name: "Wiki" },
+      mcp_servers: [{ name: "wiki", url: "https://wiki.example.com/mcp", allowed_tools: ["search_tickets", "close_ticket"], auth_env: "MCP_DESK_TOKEN", read_tools: ["search_tickets"], hootie_use: "write" }],
+    }),
+  });
   const { setMcpConnector } = await import("../src/metacognition/mcp-client.js");
   setMcpConnector(async (server, token) => {
     connections.push({ token, url: server.url });
@@ -245,11 +277,72 @@ describe("outside tools a nest connected", () => {
     ];
     await chat(dana, "any tickets?");
     const [listed, called] = resultsAfter(0);
-    expect(String(listed.content)).toContain("No outside tools are connected in a nest this person manages.");
+    expect(String(listed.content)).not.toContain("## desk");
     expect(called.is_error).toBe(true);
-    expect(String(called.content)).toContain("No connected tool by that name in a nest you manage. external_tools lists them.");
+    expect(String(called.content)).toContain("No connected tool by that name that you may use. external_tools lists them.");
+    expect(connections.filter((c) => c.url.includes("mcp.example.com"))).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("H-D6: an editor uses the read tools of a server the owner opened to writers", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "external_tools", input: {} }] },
+      { calls: [{ name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "search_tickets", arguments: { q: "sso" } } }] },
+      { text: "ok" },
+    ];
+    await chat(dana, "search the wiki for sso");
+    expect(String(resultsAfter(0)[0].content)).toContain("## wiki (nest Kestrel)");
+    expect(String(resultsAfter(0)[0].content)).not.toContain("## desk");
+    expect(String(resultsAfter(1)[0].content)).toContain("Ticket 42");
+    expect(calls).toEqual([{ name: "search_tickets", args: { q: "sso" } }]);
+  });
+
+  it("H-D8 (PO-1716, denied): below admin a changing tool is not listed, not proposed and not run", async () => {
+    scriptedRounds = [
+      { calls: [{ name: "external_tools", input: {} }, { name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "close_ticket", arguments: { id: "7" } } }] },
+      { text: "ok" },
+    ];
+    const { events } = await chat(dana, "close 7 in the wiki");
+    const [listed, called] = resultsAfter(0);
+    expect(String(listed.content)).toContain("search_tickets");
+    expect(String(listed.content)).not.toContain("close_ticket");
+    expect(called.is_error).toBe(true);
+    expect(String(called.content)).toContain('"close_ticket" is not allowed on wiki');
+    expect(String(called.content)).not.toContain("close_ticket,");
+    expect(confirmCard(events)).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("H-D8: the owner still gets every allowed tool, the changing ones on the card", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "close_ticket", arguments: { id: "7" } } }] }, { text: "ok" }];
+    const { events } = await chat(priya, "close 7 in the wiki");
+    const [card] = confirmCard(events);
+    expect(card.actions[0]).toMatchObject({ tool: "wiki/close_ticket", nest_name: "Kestrel" });
+    await post("/hootie/confirm", priya, { batch: card.batch, approve: [] });
+  });
+
+  it("H-D9 (PO-1716, denied): reaching the nest only through its visibility is not being its reader", async () => {
+    const { usableTools } = await import("../src/hootie/external-provider.js");
+    const wiki = { name: "wiki", url: "https://wiki.example.com/mcp", allowed_tools: ["search_tickets", "close_ticket"], read_tools: ["search_tickets"], hootie_use: "read" as const };
+    expect(usableTools({ permission: "read", isPublicReader: true }, wiki)).toEqual([]);
+    expect(usableTools({ permission: "read", isPublicReader: false }, wiki)).toEqual(["search_tickets"]);
+    expect(usableTools({ permission: "write", isPublicReader: false }, wiki)).toEqual(["search_tickets"]);
+    expect(usableTools({ permission: "admin", isPublicReader: false }, wiki)).toEqual(["search_tickets", "close_ticket"]);
+    expect(usableTools({ permission: "write", isPublicReader: false }, { ...wiki, hootie_use: undefined })).toEqual([]);
+  });
+
+  it("H-D7 (denied): a reader of that nest gets nothing", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: "Kestrel", server: "wiki", tool: "search_tickets", arguments: { q: "x" } } }] }, { text: "no" }];
+    await chat(sam, "search the wiki");
+    expect(resultsAfter(0)[0].is_error).toBe(true);
     expect(connections).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it("H-D7: hootie_use takes only admin, write or read", async () => {
+    const { parseConfig } = await import("../src/metacognition/config.js");
+    expect(() => parseConfig({ persona: { name: "X" }, mcp_servers: [{ name: "w", url: "https://w.example.com/mcp", allowed_tools: ["a"], hootie_use: "everyone" }] })).toThrow(/hootie_use/);
+    expect(parseConfig({ persona: { name: "X" }, mcp_servers: [{ name: "w", url: "https://w.example.com/mcp", allowed_tools: ["a"], hootie_use: "admin" }] }).mcp_servers[0]).not.toHaveProperty("hootie_use");
   });
 
   it("H-C6 (PO-1712): an outside tool's error text reaches the model fenced as data", async () => {
@@ -281,7 +374,7 @@ describe("outside tools a nest connected", () => {
     await saveDesk({ allowed_tools: ["search_tickets"], read_tools: ["search_tickets"] });
     try {
       const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
-      expect(res.data.results[0]).toMatchObject({ ok: false, text: "No connected tool by that name in a nest you manage. external_tools lists them." });
+      expect(res.data.results[0]).toMatchObject({ ok: false, text: "No connected tool by that name that you may use. external_tools lists them." });
       expect(calls).toEqual([]);
     } finally {
       await saveDesk({ allowed_tools: ALLOWED, read_tools: ["search_tickets"] });

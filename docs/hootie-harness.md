@@ -27,8 +27,15 @@ providers (each returns HootieTool[] for one turn) ◄────────�
                     reads, find_tools / call_tool for every other read
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
-  external-provider.ts the MCP servers a nest's agents connected (owner/admin
-                    only): owner-marked reads run, the rest are proposed
+  external-provider.ts the MCP servers a nest's agents connected (owner/admin,
+                    or editors/readers if the owner set hootie_use): owner-marked
+                    reads run, the rest are proposed
+  skills-provider.ts the nests' published `skill` documents, listed with the
+                    MCP list op as the person, matched to the question by
+                    title, named in the prompt inside a data fence; use_skill reads one
+  view-provider.ts  show_view: a view the turn's reads returned, inline as a
+                    card drawn by the hosted view page (the view node's own
+                    renderer), on the person's session
   people.ts         find_people: a colleague by name, from the rosters the
                     person may @mention (the /mentionable gate); its own
                     "lookup" allowance, never a search. The people a question
@@ -94,7 +101,16 @@ nest they lost since doesn't run. The MCP op then makes its own checks.
 - A new capability is a new provider module, not a branch in the loop.
 - A new card kind is a type in `cards.ts` and a case in `HootieCard.tsx`.
 
-## Next (planned)
+## Nest skills, tools and cards
 
-- Nest skills, tools and cards: a provider reading `skill` nodes the person
-  can read, and card templates rendered with the existing view renderers.
+- **Skills** are the nests' own `skill` documents. Only published ones, only
+  in nests the person can read, found through the same list op. A skill is
+  guidance: fenced like any document, it can't widen reads, and a change it
+  leads to still goes on the card.
+- **Nest tools** are the MCP servers an owner or admin connected in an
+  agent's config. The owner decides who else may use each one from Hootie
+  (`hootie_use`): below admin that is only the tools the owner marked as
+  reads (`read_tools`), and it is checked again on every call and at Confirm.
+- **Cards** for a nest's own layouts are its views (dashboards, tables and
+  boards bound to data, apps), shown with the renderer a view node already
+  uses. No second template language.
