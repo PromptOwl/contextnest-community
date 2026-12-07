@@ -367,3 +367,28 @@ describe("PO-1706 (M5): a chip's document reaches the model by id, as data", () 
     expect(modelCalls).toHaveLength(0);
   });
 });
+
+describe("PO-1709 (L6): a nest-scoped key's briefing is built from that nest alone", () => {
+  let key: string;
+  beforeAll(async () => {
+    key = (await must(as(priya).post("/auth/keys", { label: "Fernhill agent", nest_id: fernhill }))).api_key;
+  });
+  const scoped = async () => {
+    const r = await rpc(`/nests/${fernhill}/mcp`, "tools/call", { name: "context_my_work", arguments: { sections: ["briefing"] } }, key);
+    expect(r?.result && !r.result.isError, JSON.stringify(r).slice(0, 400) + " key=" + typeof key).toBeTruthy();
+    return r.result.structuredContent?.briefing ?? JSON.parse(r.result.content[0].text).briefing;
+  };
+  it("activity in another nest changes nothing it returns; activity in its own nest does", async () => {
+    await resetVisits();
+    const before = await scoped();
+    await must(as(sam).post(`/nests/${juniper}/nodes`, { title: "Juniper side note", content: "# Note" }), 201);
+    await must(as(sam).patch(`/nests/${juniper}/nodes/${boardPayId}`, { content: "# Pay\n\nBands, revised again." }));
+    const after = await scoped();
+    expect(after.key).toBe(before.key);
+    expect(after.quiet).toBe(before.quiet);
+    expect(after.changed_total).toBe(before.changed_total);
+    expect(JSON.stringify(after)).not.toContain(juniper);
+    await must(as(sam).post(`/nests/${fernhill}/nodes`, { title: "Fernhill side note", content: "# Note" }), 201);
+    expect((await scoped()).key).not.toBe(before.key);
+  });
+});

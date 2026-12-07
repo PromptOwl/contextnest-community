@@ -178,11 +178,11 @@ export async function runMyWorkTool(
  */
 async function briefingSection(ctx: McpToolContext): Promise<ToolResult> {
   const { buildBriefing, currentSince, briefingFacts, cachedSummary } = await import("../hootie/briefing.js");
-  const b = await buildBriefing({ userId: ctx.userId, email: ctx.userEmail, since: await currentSince(ctx.userId) });
+  // A scoped key's briefing is built from its nest alone, so neither its
+  // lines nor its key move with the person's other nests (PO-1709). The
+  // paragraph was written across nests: a scoped key never gets it.
   const scoped = ctx.crossNest === true ? null : ctx.nestId;
-  const only = <T extends { nest_id: string }>(rows: T[]) => (scoped ? rows.filter((r) => r.nest_id === scoped) : rows);
-  const briefing = scoped
-    ? { ...b, waiting: only(b.waiting), changed: only(b.changed), changed_total: only(b.changed).length, summary: null }
-    : { ...b, summary: b.quiet ? null : await cachedSummary(ctx.userId, b.key) };
+  const b = await buildBriefing({ userId: ctx.userId, email: ctx.userEmail, since: await currentSince(ctx.userId), onlyNestId: scoped });
+  const briefing = { ...b, summary: scoped || b.quiet ? null : await cachedSummary(ctx.userId, b.key) };
   return { text: `# Briefing (since ${briefing.since ?? "the last 7 days"})\n${briefing.summary ? `${briefing.summary}\n\n` : ""}${briefingFacts(briefing)}`, data: { briefing } };
 }

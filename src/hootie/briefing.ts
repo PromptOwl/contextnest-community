@@ -159,6 +159,9 @@ export async function buildBriefing(params: {
   email: string;
   since: string | null;
   now?: number;
+  /** One nest's lines only (a nest-scoped key): nothing is read elsewhere,
+   *  so the key says nothing about the person's other nests. */
+  onlyNestId?: string | null;
 }): Promise<Omit<Briefing, "summary" | "proactive">> {
   const now = params.now ?? Date.now();
   // The card's wording, as approved in the system nest (else the seed).
@@ -174,6 +177,7 @@ export async function buildBriefing(params: {
   const w = (await buildMyWork({
     userId: params.userId,
     ...parseMyWorkPaging({ limit: 100 }),
+    onlyNestId: params.onlyNestId ?? null,
     sections: ["items", "external", "assigned", "mentions", "notifications"],
   })) as MyWorkRows;
 
@@ -299,7 +303,7 @@ export async function buildBriefing(params: {
 }
 
 /** Documents others changed since the window opened, one line per document. */
-async function changedSince(p: { userId: string; email: string; me: string; sinceMs: number; waiting: BriefLine[] }): Promise<{ lines: BriefLine[]; total: number }> {
+async function changedSince(p: { userId: string; email: string; me: string; sinceMs: number; waiting: BriefLine[]; onlyNestId?: string | null }): Promise<{ lines: BriefLine[]; total: number }> {
   const { streamForCaller } = await import("../governance/stream-read.js");
   const page = await streamForCaller({
     userId: p.userId,
@@ -307,6 +311,7 @@ async function changedSince(p: { userId: string; email: string; me: string; sinc
     filters: { since: sqlTime(p.sinceMs) },
     limit: 100,
     facets: false,
+    ...(p.onlyNestId ? { onlyNest: p.onlyNestId } : {}),
   });
   // A decision line already says it; the person's own writes are not news.
   const decided = new Set(p.waiting.map((l) => `${l.nest_id}\u0000${l.node_id}`));
