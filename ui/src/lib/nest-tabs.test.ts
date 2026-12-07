@@ -7,6 +7,7 @@ import {
   NEST_VIEW_KEYS,
   NEST_VIEW_LABELS,
   nestLandingView,
+  nestOpeningTab,
   nestOpensOn,
   nestSetupAllowed,
   nestTabFromParam,
@@ -179,5 +180,22 @@ describe("AC-NH-06: the view items in the nest header's ⋯ menu", () => {
     expect(ids({ canManageReaderMode: false })).not.toContain("nest-reader-mode");
     expect(ids({ nestArchived: true })).not.toContain("nest-reader-mode");
     expect(ids({ initialLoad: true })).not.toContain("nest-reader-mode");
+  });
+});
+
+describe("Red team 2026-12-07: a tag chip, folder crumb or search opens Documents, whatever the nest opens on", () => {
+  it("Given an opening that carries a tag filter and no tab, then it names Documents", () => {
+    expect(nestOpeningTab({ tags: ["#pricing"] })).toBe("documents");
+  });
+  it("Given an opening that carries a folder or a search and no tab, then it names Documents", () => {
+    expect(nestOpeningTab({ folder: "nodes/deals" })).toBe("documents");
+    expect(nestOpeningTab({ search: "juniper" })).toBe("documents");
+  });
+  it("Given a tab slug, then the slug wins over a filter", () => {
+    expect(nestOpeningTab({ tab: "stream", tags: ["#pricing"] })).toBe("stream");
+  });
+  it("Given nothing named (no tab, no tags, empty folder and search), then nothing: the nest lands where its owner picked", () => {
+    expect(nestOpeningTab({})).toBeUndefined();
+    expect(nestOpeningTab({ tab: null, tags: [], folder: "", search: "" })).toBeUndefined();
   });
 });
