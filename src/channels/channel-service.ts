@@ -38,6 +38,7 @@
  * NotFound for "no such channel" and "can't read it" alike, so nothing here is
  * an existence oracle.
  */
+import { hootieAnswersInChannels } from "../agents/hootie-in-channels.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
@@ -578,9 +579,12 @@ export async function markChannelRead(caller: Caller, rawName: unknown): Promise
  * handles with a wake-up target plus declared agents seen in this nest's
  * channels. People added to the nest only; NotFound for anyone else.
  */
-export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[] }> {
+export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[]; hootie: boolean }> {
   if (!(await isNestMember(caller.nestId, caller.userId))) throw new NotFoundError("Not found");
-  return { agents: await knownAgents(caller.nestId) };
+  // `hootie`: an @hootie in a channel gets an answer here (PO-1650), so the
+  // @ list can offer it. Hootie is the nest's assistant, not a known agent:
+  // it stays out of `agents` (C7, reserved handles).
+  return { agents: await knownAgents(caller.nestId), hootie: hootieAnswersInChannels() };
 }
 
 // ─── Timeline ───────────────────────────────────────────────────────────
