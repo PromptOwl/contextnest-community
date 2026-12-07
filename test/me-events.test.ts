@@ -174,6 +174,7 @@ describe("PO-1681 red-team fixes", () => {
     cid = (await jsonRequest(app, "POST", `/nests/${nestId}/conversations`, { members: [priya.email] }, dana.apiKey)).data.conversation.id;
     const p = await listen(priya);
     await p.next("hello");
+    await tick(700); // let the signal for the new conversation pass: the next one is the message's
     const before = convUnread(await unread(priya), cid); // the count is now cached for 30 s
     p.clear();
     expect((await post(cid, "one more", dana)).status).toBe(201);
@@ -185,6 +186,7 @@ describe("PO-1681 red-team fixes", () => {
   it("FIX-1 marking a conversation read drops the count at once, and tells my other tabs", async () => {
     const p = await listen(priya);
     await p.next("hello");
+    await tick(700);
     expect(convUnread(await unread(priya), cid)).toBeGreaterThan(0);
     p.clear();
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/conversations/${enc(cid)}/read`, {}, priya.apiKey)).status).toBe(200);
