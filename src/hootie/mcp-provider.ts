@@ -46,7 +46,7 @@ import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
-import { TOOL_CLASSIFICATION, isReadCall, toolTitle } from "../mcp/annotations.js";
+import { TOOL_CLASSIFICATION, isReadCall, reachesOutside, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./tools.js";
@@ -413,7 +413,10 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
   return out;
 }
 
-const runsNow = (entry: RegistryEntry, args: Record<string, unknown>) => entry.effect === "read" || isReadCall(entry.name, args);
+/** Runs without a card: a read by the server's allowlists, or a write-scoped
+ *  op whose call the table calls a read and that stays inside the nest. */
+export const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
+  entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name));
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {

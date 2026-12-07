@@ -255,6 +255,12 @@ export function isReadCall(name: string, args: Record<string, unknown> = {}): bo
   return row.readOnlyHint || (typeof args.action === "string" && (row.readActions ?? []).includes(args.action));
 }
 
+/** Does the tool reach outside the nest (another service, the network)? A
+ *  tool with no row is taken to. */
+export function reachesOutside(name: string): boolean {
+  return !Object.hasOwn(TOOL_CLASSIFICATION, name) || TOOL_CLASSIFICATION[name].openWorldHint !== false;
+}
+
 /** Does this call change who can see or reach something? */
 export function changesAccess(name: string, args: Record<string, unknown> = {}): boolean {
   const rule = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].access : undefined;
