@@ -852,7 +852,7 @@ export async function cancelReview(params: {
 }): Promise<ReviewRequest | null> {
   // Same lock as approve/reject so a cancel can't interleave with an author
   // edit and release the lock while an edit is mid-write.
-  return withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), async () => {
+  const cancelled = await withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), async () => {
     const db = getDb();
 
     const pending = (await db.get(
@@ -888,7 +888,6 @@ export async function cancelReview(params: {
       [params.cancelledBy, pending.id],
     );
     await markReviewNotificationsRead(pending.id);
-    void announceReviewChange(params.nestId, pending.requested_by);
 
     await db.run(
       "UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?",
@@ -897,6 +896,9 @@ export async function cancelReview(params: {
 
     return (await getReviewRequest(pending.id))!;
   });
+  // After every write, outside the lock, same as approve and reject.
+  if (cancelled) void announceReviewChange(params.nestId, cancelled.requestedBy);
+  return cancelled;
 }
 
 /**
@@ -922,7 +924,7 @@ export async function withdrawReviewAsSystem(params: {
     | { node_id: string }
     | undefined;
   if (!row) return null;
-  return withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
+  const withdrawn = await withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
     const pending = (await db.get("SELECT * FROM review_requests WHERE id = ? AND nest_id = ? AND status = 'pending'", [params.reviewId, params.nestId])) as any;
     if (!pending) return null;
     const r = await db.run(
@@ -932,10 +934,12 @@ export async function withdrawReviewAsSystem(params: {
     );
     if (r.changes === 0) return null;
     await markReviewNotificationsRead(pending.id);
-    void announceReviewChange(params.nestId, pending.requested_by);
     await db.run("UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?", [params.nestId, pending.node_id, pending.version]);
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
   });
+  // After every write, outside the lock, same as approve and reject.
+  if (withdrawn) void announceReviewChange(params.nestId, withdrawn.requestedBy);
+  return withdrawn;
 }
 
 // ─── Queue ──────────────────────────────────────────────────────────────
