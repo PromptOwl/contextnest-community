@@ -23,6 +23,7 @@ import * as api from "../../lib/api";
 import { channelMenu } from "../../lib/chat-harness";
 import { LEVELS, levelFor, type NotifyLevel } from "../../lib/chat-live";
 import { keys, reads } from "../../lib/queries";
+import { BrowserAlertsMenuItem } from "../BrowserAlertsSetting";
 
 const fail = (fallback: string) => (e: unknown) => {
   toast.error((e as Error | undefined)?.message || fallback);
@@ -110,6 +111,7 @@ export function ChannelMenu({
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
+            <BrowserAlertsMenuItem />
             <DropdownMenuSeparator />
           </>
         )}

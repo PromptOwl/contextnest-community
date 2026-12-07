@@ -177,6 +177,16 @@ export function Conversation(p: ConversationProps) {
             <span className="truncate">{label}</span>
           </h2>
           {channel.archived && <Badge variant="neutral">Archived</Badge>}
+          {channel.nest && (
+            <a
+              href={`/nest/${channel.nest.id}`}
+              className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              title="What this channel saves lives in its own nest. Only its members read it."
+              data-testid="chat-own-nest"
+            >
+              <Lock className="h-3 w-3" aria-hidden /> Own nest: {channel.nest.name}
+            </a>
+          )}
           {!p.compact && channel.purpose && (
             <p className="hidden min-w-0 truncate text-sm text-muted-foreground lg:block" title={channel.purpose}>
               {channel.purpose}
