@@ -49,7 +49,7 @@ import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
 import { TOOL_CLASSIFICATION, isReadCall, reachesOutside, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
-import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./agent.js";
+import { kindOf, type HootieTool, type ToolOutput } from "./agent.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { admitInNest, nestNodeKey, type TurnContext } from "./turn.js";
@@ -147,7 +147,7 @@ const UNAVAILABLE = "That isn't available to this person.";
 const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
 
 /** Whether this turn offers a registry tool at all. */
-export function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
+function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
   return !(BOARD_OPS.has(entry.name) && ctx.principal.nestId !== null && ctx.principal.grantOnly(ctx.principal.nestId));
 }
 
@@ -569,7 +569,7 @@ function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<
 export function mcpEntryTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
   return {
     name: entry.name,
-    ...(entry.name === "context_search" || entry.name === "context_query" ? { kind: "search", budgetRefusal: SEARCHES_SPENT } : { kind: "read" }),
+    kind: entry.name === "context_search" || entry.name === "context_query" ? "search" : "read",
     description: entry.description,
     input_schema: entry.input_schema,
     validate: (input) => {
@@ -646,22 +646,23 @@ function findToolsTool(entries: RegistryEntry[], canPropose: boolean): HootieToo
   };
 }
 
+/**
+ * call_tool: any registry op by name, on the same path as a tool of its own
+ * (`mcpEntryTool`): the same admission, the same budget (a search through
+ * it spends a search), the same read-or-propose.
+ */
 function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieTool {
-  const byName = new Map(entries.map((e) => [e.name, e]));
-  const parse = (input: unknown) => {
+  const byName = new Map(entries.map((e) => [e.name, { entry: e, tool: mcpEntryTool(e, ctx) }]));
+  const pick = (input: unknown) => {
     const i = (input ?? {}) as { tool?: unknown; arguments?: unknown };
-    const entry = typeof i.tool === "string" ? byName.get(i.tool) : undefined;
-    return { entry, args: i.arguments ?? {} };
-  };
-  const check = (input: unknown) => {
-    const { entry, args } = parse(input);
-    if (!entry) return { refused: "No such tool. find_tools lists them." };
-    if (entry.effect !== "read" && !ctx.proposals) return { refused: `${entry.name} writes; writing is not available here. Tell the person what you would change.` };
-    return { entry, ...admitCall(entry, args, ctx) };
+    return { op: typeof i.tool === "string" ? byName.get(i.tool) : undefined, args: i.arguments ?? {} };
   };
   return {
     name: "call_tool",
-    kind: "read",
+    kind: (input) => {
+      const { op, args } = pick(input);
+      return op ? kindOf(op.tool, args) : "read";
+    },
     description: "Run one of the tools find_tools returned, by name, with its arguments.",
     input_schema: {
       type: "object",
@@ -672,33 +673,34 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
       required: ["tool"],
     },
     validate: (input) => {
-      const c = check(input);
-      // As for a tool of its own: a soft refusal is a result the model can
-      // act on, in run().
-      return "refused" in c && !("soft" in c && c.soft) ? c.refused! : null;
+      const { op, args } = pick(input);
+      return op ? (op.tool.validate?.(args) ?? null) : "No such tool. find_tools lists them.";
     },
     status: (input) => {
-      const c = check(input);
-      return "refused" in c ? "Looked through the tools" : statusOf(c.entry!, c.nest, c.args);
+      const { op, args } = pick(input);
+      return op && !("refused" in admitCall(op.entry, args, ctx)) ? op.tool.status(args) : "Looked through the tools";
     },
-    run: async (input) => {
-      const c = check(input);
-      if ("refused" in c) return { content: c.refused!, isError: true };
-      return readOrPropose(c.entry!, c.args, c.nest, ctx);
+    run: async (input, signal) => {
+      const { op, args } = pick(input);
+      return op ? op.tool.run(args, signal) : { content: "No such tool. find_tools lists them.", isError: true };
     },
   };
 }
+
+/** Whether a turn admits a registry op as a tool: offered here, and either it
+ *  runs without a card or the turn can propose. One rule for tool documents
+ *  (tool-docs.ts) and call_tool. */
+export const admitted = (entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "proposals">): boolean => offered(entry, ctx) && (!!ctx.proposals || runsNow(entry));
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
 export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
   // The ops offered as tools of their own are tool documents (tool-docs.ts).
-  const callable = (ctx.proposals ? entries : entries.filter((e) => e.effect === "read")).filter((e) => offered(e, ctx));
-  return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(callable, ctx)];
+  return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(entries.filter((e) => admitted(e, ctx)), ctx)];
 }
 
 /** Home's MCP reads and writes. */
 export const provider: Provider = {
   id: "mcp",
-  tools: (ctx) => mcpTools(ctx),
+  load: (ctx) => ({ tools: mcpTools(ctx) }),
 };

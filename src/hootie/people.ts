@@ -110,7 +110,6 @@ export function peopleTool(people: () => Promise<Colleague[]>, principal: Princi
   return {
     name: "find_people",
     kind: "lookup",
-    budgetRefusal: "No more people lookups for this question. Answer with what you have.",
     description:
       "Find a colleague by name or email among the people this person can @mention, with their email and the nests they share. Use it for an assignee or a message's recipients. It never uses up a search.",
     input_schema: {
@@ -159,5 +158,5 @@ export async function peopleRoute(c: Context<AuthEnv>) {
 
 export const provider: Provider = {
   id: "people",
-  tools: (ctx) => (ctx.people ? [peopleTool(ctx.people, ctx.principal)] : []),
+  load: (ctx) => ({ tools: ctx.people ? [peopleTool(ctx.people, ctx.principal)] : [] }),
 };

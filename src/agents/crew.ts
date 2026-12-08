@@ -4,8 +4,9 @@
  * the other, never in parallel and never blind to each other.
  *
  *   1. The first agent tagged leads. It runs the ordinary channel turn
- *      (ask-nest.ts answerAndMaybePost, as the person) with one more provider,
- *      hand_off (handoff-provider.ts), naming the rest of the crew.
+ *      (ask-nest.ts answerAndMaybePost, as the person) with one more tool,
+ *      hand_off (its tool document, bound to handoff-provider.ts), naming the
+ *      rest of the crew.
  *   2. Each handoff it makes is posted in the thread, as the lead, with the
  *      existing `handoff` mark (agents/handoffs.ts shape): "who asked whom".
  *   3. The handed-to agents run next, with the brief; any agent the lead did
@@ -30,7 +31,8 @@ import { recordRelay, relayHeld } from "../stream/agent-wake.js";
 import { HOOTIE_HANDLE } from "./reserved.js";
 import { nestAgentFor } from "./nest-agents.js";
 import { agentRuns, markMessage } from "./runs.js";
-import { handoffProvider, type RecordedHandoff } from "./handoff-provider.js";
+import type { RecordedHandoff } from "./handoff-provider.js";
+import type { HelperAgent } from "../hootie/helper-agent.js";
 import { answerAndMaybePost, couldNotAnswer, crewBudget, postHootieMessage, type AskCaller, type Place } from "./ask-nest.js";
 
 /** Most in-house agents one message runs. */
@@ -40,7 +42,8 @@ export interface CrewMember {
   handle: string;
   name: string;
   kind: "hootie" | "nest";
-  persona: { handle: string; name: string; nodeId: string; instructions: string } | null;
+  /** The nest agent answering (helper-agent.ts); null: Hootie itself. */
+  persona: (HelperAgent & { instructions: string }) | null;
 }
 
 /**
@@ -63,7 +66,7 @@ export async function crewOf(nestId: string, body: string, viewer: { userId: str
     } else {
       const doc = await nestAgentFor(nestId, agent.handle, viewer);
       if (!doc) continue;
-      out.push({ handle: doc.handle, name: doc.title, kind: "nest", persona: { handle: doc.handle, name: doc.title, nodeId: doc.node_id, instructions: doc.instructions } });
+      out.push({ handle: doc.handle, name: doc.title, kind: "nest", persona: doc });
     }
     if (out.length >= MAX_CREW) break;
   }
@@ -111,13 +114,7 @@ export async function runCrew(p: { caller: AskCaller; place: Place; question: st
       ? question
       : `${via ? `${byHandle.get(via.from)?.name ?? "The lead agent"} handed this part to you: ${via.brief}` : `It is your turn on this task; the thread above shows what ${lead.name} did.`}\n\nThe task, from the person: ${question}`;
     try {
-      const handOff = await handoffProvider({ targets, out: handoffs });
-      await answerAndMaybePost(caller, place, ask, isLead ? commentId : null, true, signal, {
-        persona: next.persona,
-        run,
-        extraTools: handOff.tools,
-        extraLines: handOff.lines,
-      });
+      await answerAndMaybePost(caller, place, ask, isLead ? commentId : null, true, signal, { persona: next.persona, run, crew: { targets, out: handoffs } });
     } catch (err) {
       run.finish("failed");
       throw err;

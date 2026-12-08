@@ -5312,8 +5312,7 @@ export function confirmHootie(body: {
 }
 
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
- *  (`context_search`, `context_get`, `call_tool`, …) or `broaden` (the server's
- *  own broader search). `text` is a server template; `node`, when present,
+ *  (`context_search`, `context_get`, `call_tool`, …). `text` is a server template; `node`, when present,
  *  is the document the line names. */
 export interface HootieStatus {
   tool: string;
@@ -5360,7 +5359,7 @@ export async function chatWithHootie(
       answer: string;
       cited: HootieNode[];
       answer_only?: HootieAnswerOnly | null;
-      trail?: { searches: number; reads: number; broadened: boolean };
+      trail?: { searches: number; reads: number };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
       model_fallback?: { reason: string; note: string } | null;
     }) => void;

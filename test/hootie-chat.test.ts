@@ -1753,60 +1753,28 @@ describe("POST /nests/:id/chat — searching again (context_search)", () => {
     expect(done.answer_only).toBe("rejected_call");
   });
 
-  it("a model or gateway that rejects tools still answers — broadening a weak first retrieval itself", async () => {
+  it("a model or gateway that rejects tools still answers, without tools, from what the first look found", async () => {
     rejectTools = true;
     const nest = (await jsonRequest(app, "POST", "/nests", { name: "No Tools" }, owner.apiKey)).data.nest.id;
-    const pilotId = (
-      await jsonRequest(app, "POST", `/nests/${nest}/nodes`, {
-        title: "Pilot Plan",
-        content: "# Pilot\n\nWe start tests with real customers on Nov 6. See [[Pilot Logistics]]. PILOT_SENTINEL",
-      }, owner.apiKey)
-    ).data.node.id;
     await jsonRequest(app, "POST", `/nests/${nest}/nodes`, {
-      title: "Pilot Logistics",
-      content: "# Logistics\n\nRooms booked in Atlanta. LOGISTICS_SENTINEL",
+      title: "Pilot Plan",
+      content: "# Pilot\n\nWe start tests with real customers on Nov 6. PILOT_SENTINEL",
     }, owner.apiKey);
-    await jsonRequest(app, "POST", `/nests/${nest}/context`, { selector: "#none" }, owner.apiKey);
-
-    scriptedAnswer = "Nov 6 — [[Pilot Plan]].";
-    // "testing" finds nothing as written; its stem "test" finds "tests".
+    scriptedAnswer = "I could not find when testing begins.";
     const { status, events } = await chat(app, nest, { message: "when does testing begin?" }, owner.apiKey);
     expect(status).toBe(200);
     expect(modelRounds).toHaveLength(2);
     expect(modelRounds[0].tools).toEqual(HOOTIE_TOOLS);
-    expect(modelRounds[0].system).not.toContain("PILOT_SENTINEL");
-    // The answer round: no tools, and the broadened context — relaxed
-    // keywords, then the top hit's neighbours.
+    // The answer round: no tools, and no second look of the server's own (PO-1756).
     expect(modelRounds[1].tools).toEqual([]);
-    expect(modelRounds[1].system).toContain("PILOT_SENTINEL");
-    expect(modelRounds[1].system).toContain("LOGISTICS_SENTINEL");
     expect(modelRounds[1].system).not.toContain("find_tools");
-    expect(events.find((e) => e.event === "status")!.data).toEqual({
-      tool: "broaden",
-      text: "Searching the nest more broadly",
-    });
+    expect(events.some((e) => e.event === "status")).toBe(false);
     const done = events.find((e) => e.event === "done")!;
-    expect(done.data.answer).toBe("Nov 6 — [[Pilot Plan]].");
-    expect(done.data.cited.map((n: any) => n.id)).toEqual([pilotId]);
+    expect(done.data.answer).toBe("I could not find when testing begins.");
+    expect(done.data.answer_only).toBe("tools_refused");
   });
 
-  it("broadening pulls the neighbours of both top hits, not just the first", async () => {
-    rejectTools = true;
-    const nest = (await jsonRequest(app, "POST", "/nests", { name: "Two Hits" }, owner.apiKey)).data.nest.id;
-    const add = (title: string, content: string) =>
-      jsonRequest(app, "POST", `/nests/${nest}/nodes`, { title, content }, owner.apiKey);
-    await add("Pilot Plan", "# Pilot\n\nWe start tests with real customers on Nov 6. See [[Pilot Logistics]].");
-    await add("Beta Plan", "# Beta\n\nBeta tests start in December. See [[Beta Rooms]].");
-    await add("Pilot Logistics", "# Logistics\n\nRooms booked in Atlanta. LOGISTICS_SENTINEL");
-    await add("Beta Rooms", "# Rooms\n\nRooms booked in Denver. ROOMS_SENTINEL");
-
-    scriptedAnswer = "Nov 6.";
-    await chat(app, nest, { message: "when does testing begin?" }, owner.apiKey);
-    expect(modelRounds.at(-1)!.system).toContain("LOGISTICS_SENTINEL");
-    expect(modelRounds.at(-1)!.system).toContain("ROOMS_SENTINEL");
-  });
-
-  it("without tools and with a strong first retrieval, it just answers — no broadening", async () => {
+  it("without tools and with a strong first retrieval, it just answers", async () => {
     rejectTools = true;
     scriptedAnswer = "Nov 6.";
     // Names the hub by title (a compiled match) and pulls in two documents.
@@ -2110,16 +2078,13 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
     expect(scriptedRounds).toEqual([{ text: "never" }]); // round 2 never asked for
   });
 
-  it("removed when the gateway refuses tools: no broadening, no answer round", async () => {
+  it("removed when the gateway refuses tools: no answer round", async () => {
     const { nestId, launchId, removePriya } = await scratch();
     rejectTools = true;
     beforeRound = async (n) => {
       if (n === 1) await removePriya();
     };
-    // The answer round would be sent the broadened documents.
     scriptedAnswer = "never";
-    // "testing" finds nothing as written (a weak first retrieval); its stem
-    // "test" would find the launch checklist's "tests".
     const { status, text, events } = await ask(nestId, "when does testing begin?");
     expect(status).toBe(200);
     expect(text).not.toContain(MARKER);
@@ -2223,18 +2188,16 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
     expect(await priyaRetrievals(nestId, launchId)).not.toEqual([]);
   });
 
-  it("still a member with tools refused: the broadening runs and the answer round gets its documents — unchanged", async () => {
-    const { nestId, launchId } = await scratch();
+  it("still a member with tools refused: the answer round runs — unchanged", async () => {
+    const { nestId } = await scratch();
     rejectTools = true;
-    scriptedAnswer = "Soon — [[Launch checklist]].";
+    scriptedAnswer = "Soon.";
     const { status, events } = await ask(nestId, "when does testing begin?");
     expect(status).toBe(200);
-    expect(events.find((e) => e.event === "status")!.data).toEqual({ tool: "broaden", text: "Searching the nest more broadly" });
+    expect(events.some((e) => e.event === "status")).toBe(false);
     expect(modelRounds).toHaveLength(2);
-    expect(modelRounds[1].system).toContain(MARKER);
     const done = events.at(-1)!;
     expect(done.event).toBe("done");
-    expect(done.data.answer).toBe("Soon — [[Launch checklist]].");
-    expect(await priyaRetrievals(nestId, launchId)).not.toEqual([]);
+    expect(done.data.answer).toBe("Soon.");
   });
 });

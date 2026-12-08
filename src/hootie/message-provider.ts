@@ -178,5 +178,5 @@ function sent(out: Awaited<ReturnType<typeof callAs>>): string | { text: string;
 
 export const provider: Provider = {
   id: "message",
-  tools: (ctx) => [sendMessageTool(ctx)],
+  load: (ctx) => ({ tools: [sendMessageTool(ctx)] }),
 };

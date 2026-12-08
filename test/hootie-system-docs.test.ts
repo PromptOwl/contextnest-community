@@ -29,10 +29,8 @@ describe("Hootie's documents come from the system nest", () => {
 
   it("before the nest exists: the seed (rules, tool bindings, provider lines)", async () => {
     const { promptRules } = await import("../src/hootie/prompt.js");
-    const { systemDocs } = await import("../src/hootie/tool-docs.js");
-    await sys.refreshSystemDocs();
-    expect(promptRules().answering.join(" ")).toMatch(/cite it by its exact title/);
-    const docs = await systemDocs();
+    const docs = await sys.systemSnapshot();
+    expect(promptRules(docs).answering.join(" ")).toMatch(/cite it by its exact title/);
     expect(docs.tools.map((t) => t.binds_to)).toEqual(expect.arrayContaining(["mcp:context_search", "mcp:context_update"]));
     expect(docs.prompts.find((p) => p.requires.includes("list_nests"))?.lines.join(" ")).toContain("{searches}");
   });
@@ -41,22 +39,17 @@ describe("Hootie's documents come from the system nest", () => {
     const nestId = await sys.ensureSystemNest(priya.userId!);
     await sys.publishAs(nestId, "nodes/prompts/answering", "How Hootie answers", "EDITED-RULE: answer in haiku.", priya.email, "test");
     await sys.publishAs(nestId, "nodes/tools/context_versions", "context_versions", "```yaml\nname: context_versions\nbinds_to: mcp:context_versions\n```\n\nA document's history, every version.", priya.email, "test");
-    await sys.refreshSystemDocs();
+    const snap = await sys.systemSnapshot();
     const { promptRules, buildSystemPrompt } = await import("../src/hootie/prompt.js");
-    expect(promptRules().answering).toEqual(["EDITED-RULE: answer in haiku."]);
-    expect(buildSystemPrompt({ nestName: "N", userEmail: "p@x.test", anchor: null, blocks: [] }).system).toContain("EDITED-RULE");
-    const { systemDocs } = await import("../src/hootie/tool-docs.js");
-    expect((await systemDocs()).tools).toContainEqual(expect.objectContaining({ name: "context_versions", binds_to: "mcp:context_versions", description: "A document's history, every version." }));
+    expect(promptRules(snap).answering).toEqual(["EDITED-RULE: answer in haiku."]);
+    expect(buildSystemPrompt({ nestName: "N", userEmail: "p@x.test", anchor: null, blocks: [], rules: promptRules(snap) }).system).toContain("EDITED-RULE");
+    expect(snap.tools).toContainEqual(expect.objectContaining({ name: "context_versions", binds_to: "mcp:context_versions", description: "A document's history, every version." }));
     const list = await jsonRequest(app, "GET", "/nests", undefined, priya.apiKey);
     expect(JSON.stringify(list.data)).not.toContain(nestId);
   });
   it("PO-1718: a deleted tool document stops being served; `disabled: true` retires a seed, and lifting it brings the seed's tool back", async () => {
     const nestId = await sys.ensureSystemNest(priya.userId!);
-    const { systemDocs } = await import("../src/hootie/tool-docs.js");
-    const names = async () => {
-      await sys.refreshSystemDocs();
-      return (await systemDocs()).tools.map((t) => t.name);
-    };
+    const names = async () => (await sys.systemSnapshot()).tools.map((t) => t.name);
     await sys.publishAs(nestId, "nodes/tools/context_versions", "context_versions", "```yaml\nname: context_versions\nbinds_to: mcp:context_versions\n```\n\nA document's history, every version.", priya.email, "test");
     expect(await names()).toContain("context_versions");
     const gone = await jsonRequest(app, "DELETE", `/nests/${nestId}/nodes/${encodeURIComponent("nodes/tools/context_versions")}`, undefined, priya.apiKey);
@@ -76,19 +69,30 @@ describe("Hootie's documents come from the system nest", () => {
     // An approved edit of a seed, deleted: the seed's own text is served again.
     await sys.publishAs(nestId, "nodes/prompts/answering", "How Hootie answers", "EDITED-RULE: answer in haiku.", priya.email, "test");
     await jsonRequest(app, "DELETE", `/nests/${nestId}/nodes/${encodeURIComponent("nodes/prompts/answering")}`, undefined, priya.apiKey);
-    await sys.refreshSystemDocs();
     const { promptRules } = await import("../src/hootie/prompt.js");
-    expect(promptRules().answering.join(" ")).toMatch(/cite it by its exact title/);
+    expect(promptRules(await sys.systemSnapshot()).answering.join(" ")).toMatch(/cite it by its exact title/);
   }, 240_000);
+
+  it("PO-1756: one snapshot per set of approved versions: the same one again until a version changes", async () => {
+    const nestId = await sys.ensureSystemNest(priya.userId!);
+    const a = await sys.systemSnapshot();
+    expect(await sys.systemSnapshot()).toBe(a);
+    await sys.publishAs(nestId, "nodes/prompts/answering", "How Hootie answers", "SNAPSHOT-RULE: be brief.", priya.email, "test");
+    const b = await sys.systemSnapshot();
+    expect(b).not.toBe(a);
+    expect(b.doc("prompts/answering")?.body).toBe("SNAPSHOT-RULE: be brief.");
+    // A document the last snapshot had at the same version is not rebuilt: the very same object.
+    expect(b.doc("prompts/instruction-layers")).toBe(a.doc("prompts/instruction-layers"));
+  }, 120_000);
 
   it("PO-1719: a tool document can't take a name that is taken — by a built-in tool or by an earlier document", async () => {
     const { toolsFor } = await import("../src/hootie/providers/index.js");
     const tool = (name: string, description: string) => ({ name, description, kind: "read", input_schema: { type: "object", properties: {} }, validate: () => null, status: () => "", run: async () => ({ content: "" }) }) as any;
-    const ctx = { turn: { budget: { searches: 1, reads: 1 } } } as any;
+    const ctx = { turn: { budget: { searches: 1, reads: 1 } }, system: await sys.systemSnapshot() } as any;
     const { tools } = await toolsFor(ctx, [
-      { id: "mcp", tools: () => [tool("call_tool", "built in"), tool("list_nests", "built in")] },
-      { id: "docs", tools: () => [tool("call_tool", "shadow"), tool("history", "first"), tool("history", "second"), tool("fine", "ok")] },
-      { id: "task", tools: () => [tool("task", "built in")] },
+      { id: "mcp", load: () => ({ tools: [tool("call_tool", "built in"), tool("list_nests", "built in")] }) },
+      { id: "docs", load: () => ({ tools: [tool("call_tool", "shadow"), tool("history", "first"), tool("history", "second"), tool("fine", "ok")] }) },
+      { id: "task", load: () => ({ tools: [tool("task", "built in")] }) },
     ]);
     expect(tools.map((t) => `${t.name}:${t.description}`)).toEqual(["call_tool:built in", "list_nests:built in", "history:first", "fine:ok", "task:built in"]);
   });

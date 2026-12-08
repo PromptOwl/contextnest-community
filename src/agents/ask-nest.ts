@@ -40,13 +40,11 @@
  *
  * Channels only for now; a DM to Hootie (C2's conversations) is deferred.
  */
-import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
-import { hasEntitlement } from "../auth/entitlements.js";
-import { hootieModel, resolveModelCredential } from "../shared/model-credential.js";
+import { resolveModelCredential } from "../shared/model-credential.js";
 import type { ModelRouteTrace } from "../shared/model-route.js";
-import { hootieRoute, runTurn as runRounds } from "../hootie/runner.js";
+import { failureText, hootieRoute, runTurn as runRounds, NoModelKeyError } from "../hootie/runner.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -56,31 +54,26 @@ import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
-import { dataFenceTag, AccessLostError } from "../hootie/agent.js";
-import { resolvePrincipal } from "../hootie/principal.js";
+import { AccessLostError } from "../hootie/agent.js";
 import { canStillAsk } from "../hootie/access.js";
-import { PROVIDERS, toolsFor, type ProviderContext } from "../hootie/providers/index.js";
-import { assemble } from "../hootie/context.js";
-import { oneNest } from "../hootie/retrieval.js";
-import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
-import { buildSystemPrompt } from "../hootie/prompt.js";
+import { prepareTurn } from "../hootie/prepare.js";
+import { HOOTIE_CLIENT } from "../hootie/context.js";
+import type { HelperAgent } from "../hootie/helper-agent.js";
+import type { Crew } from "./handoff-provider.js";
+import { CHAT_BUDGET, DEFAULT_EFFORT, EFFORT_PRESETS, stoppedLine, turnDeadline } from "../hootie/turn.js";
 import { inertAnswer } from "../hootie/inert.js";
-import { describeModelError, ModelRefusedError } from "../hootie/model.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { channelNameOf, isChannelNode } from "../channels/channel-node.js";
 import { channelPostRefusal, getReadableChannel, isNestMember } from "../channels/channel-service.js";
 import { displayNames, namedActor } from "../channels/message-meta.js";
 import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
-import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
+import { HOOTIE_HANDLE } from "./reserved.js";
 import { Proposals } from "../hootie/confirm.js";
 import { emitChatEvent } from "../chat/events.js";
 import type { ConfirmAction } from "../hootie/cards.js";
-import type { HootieTool } from "../hootie/agent.js";
 import { storedSteps, type RunHandle } from "./runs.js";
 
-/** How Hootie's reads and messages are attributed. */
-const HOOTIE_CLIENT: ClientMetadata = { agent: HOOTIE_HANDLE };
 /** Thread messages quoted to the model, newest MAX_THREAD_MESSAGES. */
 export const MAX_THREAD_MESSAGES = 30;
 /** Each quoted message is cut to this many characters … */
@@ -94,20 +87,6 @@ const MAX_QUESTION_CHARS = 4000;
 export const MAX_INFLIGHT_PER_NEST = 4;
 export const MAX_INFLIGHT_TOTAL = 16;
 const BUSY = "Hootie is busy with other questions right now — try again in a moment.";
-
-/** No model credential: the chat route's 503, as a thrown error. */
-export class NoModelKeyError extends AppError {
-  readonly reason = "no_api_key";
-  constructor() {
-    super(
-      503,
-      hasEntitlement("byok")
-        ? "Hootie needs a model key. A server admin can add one, or a model gateway, under Settings → Hootie."
-        : "Hootie runs on PromptOwl models, which arrive with this server's next licence check. If it persists, ask your administrator.",
-    );
-    this.name = "NoModelKeyError";
-  }
-}
 
 export interface AskCaller {
   nestId: string;
@@ -147,11 +126,6 @@ export interface AskResult {
 }
 
 // ─── Addressing ─────────────────────────────────────────────────────────
-
-/** Does this message address Hootie? (`@hootie` or `@nest`, outside code.) */
-export function mentionsHootie(body: string): boolean {
-  return extractMentions(body || "").some((n) => HOOTIE_ALIASES.has(n.toLowerCase()));
-}
 
 /** The question without its `@hootie` / `@nest` (and other @names). */
 function questionOf(body: string): string {
@@ -249,68 +223,35 @@ interface TurnOutcome {
 }
 
 /**
+ * Who answers and what more it may do (Agents room, PO-1655). Unset: Hootie,
+ * as always. A `persona` is a nest agent (agents/nest-agents.ts): the same
+ * turn, the same tools as the person, its instructions added as guidance
+ * after the standing ones. `crew` gives a crew's lead its hand_off;
+ * `onStep` hears each tool call as its status line.
+ */
+export interface TurnOptions {
+  persona?: (HelperAgent & { instructions: string }) | null;
+  crew?: Crew;
+  onStep?: (s: { tool: string; text: string; node?: { id: string; title: string } | null }) => void;
+}
+
+/**
  * One Hootie turn as the caller: retrieval, the tool loop (the nest's tools;
  * writes become proposals), citations. Throws AccessLostError when the caller lost
  * the nest mid-turn; every other failure becomes `failed: true` with the
  * reason as the answer.
  */
-/**
- * Who answers and what more it may do (Agents room, PO-1655). Unset: Hootie,
- * as always. A `persona` is a nest agent document (agents/nest-agents.ts): the
- * same turn, the same tools as the person, its body added as guidance after
- * the standing instructions. `extraTools` are provider tools
- * (handoff-provider.ts); `onStep` hears each tool call as its status line.
- */
-export interface TurnOptions {
-  persona?: { handle: string; name: string; nodeId: string; instructions: string } | null;
-  extraTools?: HootieTool[];
-  extraLines?: string[];
-  onStep?: (s: { tool: string; text: string; node?: { id: string; title: string } | null }) => void;
-}
-
 async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal, opts: TurnOptions = {}): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
   // The turn's model (runner.ts): Hootie's fallback to PromptOwl's gateway (po-1419).
   const hr = await hootieRoute();
   if (!hr) throw new NoModelKeyError();
   const { route } = hr;
-
-  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
-  const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
-  const { gathered, instructions, rules } = ctx;
-  const turn = new TurnContext({ nestId, turnId: randomUUID(), caller: { userId, email: userEmail }, userText: question });
-  for (const n of gathered.nodes) turn.allowInNest(nestId, n.id, n.title);
-  const fenceTag = dataFenceTag();
-  const seen: ProviderContext["seen"] = new Map();
   // Writes are proposals on the one card, bound to the asker (confirm.ts).
-  const proposals = new Proposals(userId);
-  const built = await toolsFor({ principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered, proposals, request: question });
-  const tools = [...built.tools, ...(opts.extraTools ?? [])];
-  const lines = [...built.lines, ...(opts.extraLines ?? [])];
-  const persona = opts.persona ?? null;
-  // A nest agent's instructions: an approved (published) document, like the
-  // standing ones, and like them guidance on HOW to answer, never more access.
-  const personaBlock = persona
-    ? `You are answering as the nest agent "${persona.name}" (@${persona.handle}), for this person, with only what they can read. Its instructions, from its published document:\n<documents>\n${persona.instructions.replace(/<\/?documents/gi, "< documents")}\n</documents>`
-    : "";
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id)).map(oneNest)];
-  const promptFor = (canSearch: boolean) =>
-    buildSystemPrompt({
-      nestName: principal.nests.get(nestId)?.name ?? "this nest",
-      userEmail,
-      anchor: null,
-      blocks: gathered.blocks,
-      instructions: [instructions.text, personaBlock].filter(Boolean).join("\n\n"),
-      personal: instructions.personal,
-      rules,
-      tools: canSearch,
-      toolLines: lines,
-      proposes: true,
-      fenceTag,
-      conversation,
-    });
-  const stillAllowed = () => principal.stillAllowed();
-  trackEvent("hootie.ask_nest", { nestId, context_nodes: gathered.nodes.length, in_thread: conversation.length > 0 });
+  const t = (await prepareTurn({ userId, email: userEmail, baseUrl, nestId, message: question, route: hr, proposes: true, conversation, persona: opts.persona, crew: opts.crew }))!;
+  const { turn, citable } = t;
+  const proposals = t.proposals!;
+  trackEvent("hootie.ask_nest", { nestId, context_nodes: t.assembled.gathered.nodes.length, in_thread: conversation.length > 0 });
 
   let answer = "";
   const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
@@ -318,13 +259,13 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     // The rounds (runner.ts); the reply is posted whole, so the sink only
     // keeps the text (for a cut-short turn's partial answer).
     const out = await runRounds(hr, {
-      prompt: promptFor,
+      prompt: t.prompt,
       turns: [{ role: "user", content: question }],
-      tools,
+      tools: t.tools,
       turn,
-      fenceTag,
+      fenceTag: t.fenceTag,
       signal,
-      stillAllowed,
+      stillAllowed: t.stillAllowed,
       // The thread's clock is the caller's signal: running out ends the looking.
       timedOut: () => signal.aborted,
       sink: (ev) => {
@@ -341,7 +282,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       turn.exhausted = true;
       return { answer: `${answer.trim() ? `${answer}\n\n` : ""}${stoppedLine(turn)}`, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false };
     }
-    const text = err instanceof ModelRefusedError ? err.message : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
+    const text = failureText(err, route);
     console.error("[ask-nest] model call failed", nestId, err);
     return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true };
   }
@@ -368,18 +309,18 @@ export async function postHootieMessage(params: {
   body: string;
   extra?: Record<string, unknown>;
   /** A nest agent answering (PO-1655): authored by its handle, under its name. */
-  persona?: { handle: string; name: string } | null;
+  persona?: Pick<HelperAgent, "handle" | "title"> | null;
 }): Promise<{ thread_id: string; message_id: string }> {
   const { nestId, nodeId, threadId, askedBy, body } = params;
   const author = params.persona?.handle ?? HOOTIE_HANDLE;
-  const client = hootieMessageClient(askedBy, { ...(params.persona ? { agent: params.persona.handle, agent_name: params.persona.name } : {}), ...params.extra });
+  const client = hootieMessageClient(askedBy, { ...(params.persona ? { agent: author, agent_name: params.persona.title } : {}), ...params.extra });
   const thread = threadId
     ? await addComment(nestId, nodeId, threadId, author, body, client)
     : await createThread(nestId, nodeId, { body, anchor: null }, author, client);
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
   const message_id = justWritten(thread, author) ?? thread.comments[thread.comments.length - 1]?.id ?? "";
   // The live event a person's message sends (chat/hooks.ts), so an open channel shows the answer at once.
-  emitChatEvent(nestId, { type: "message.new", conversation: nodeId, thread_id: thread.id, message_id, reply: !!threadId, author, author_name: params.persona?.name ?? effectiveHootieBrand().name, agent: author });
+  emitChatEvent(nestId, { type: "message.new", conversation: nodeId, thread_id: thread.id, message_id, reply: !!threadId, author, author_name: params.persona?.title ?? effectiveHootieBrand().name, agent: author });
   return { thread_id: thread.id, message_id };
 }
 
@@ -470,7 +411,7 @@ export async function answerAndMaybePost(
   opts: TurnOptions & { run?: RunHandle | null } = {},
 ): Promise<AskResult> {
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(new TurnContext({ nestId: caller.nestId, turnId: "", caller: { userId: caller.userId, email: caller.userEmail }, userText: "" }).budget));
+  const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(EFFORT_PRESETS[DEFAULT_EFFORT]));
   (timer as { unref?: () => void }).unref?.();
   const work = AbortSignal.any([signal, deadline.signal]);
   try {
