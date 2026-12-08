@@ -164,7 +164,7 @@ async function startConnect(cookie: string, query = ""): Promise<Started> {
   return { state: url.searchParams.get("state")!, nonce: url.searchParams.get("nonce")!, challenge: url.searchParams.get("code_challenge")!, url };
 }
 
-type Claims = { user?: string; team?: string | null; teamName?: string; email?: string; nonce?: string; aud?: string; iss?: string; key?: CryptoKey; exp?: number };
+type Claims = { user?: string; team?: string | null; teamName?: string; email?: string; emailVerified?: boolean; nonce?: string; aud?: string; iss?: string; key?: CryptoKey; exp?: number };
 async function idToken(started: Started, c: Claims = {}) {
   const user = c.user ?? "U_VIC";
   const team = c.team === undefined ? "T1" : c.team;
@@ -172,7 +172,7 @@ async function idToken(started: Started, c: Claims = {}) {
   return new SignJWT({
     nonce: c.nonce ?? started.nonce,
     email: c.email ?? `${user.toLowerCase()}@slack-mail.test`,
-    email_verified: true,
+    email_verified: c.emailVerified ?? true,
     name: user,
     "https://slack.com/user_id": user,
     ...(team ? { "https://slack.com/team_id": team, "https://slack.com/team_name": c.teamName ?? "Acme" } : {}),
@@ -648,6 +648,41 @@ describe("D1 / D8: the switch and Disconnect", () => {
 });
 
 // ═══ Migration 111 on an existing database ═══════════════════════════════════
+
+describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
+  const reg = async (email: string, name: string) => {
+    await resetAuthRateLimit();
+    return registerUser(app, email, name);
+  };
+
+  it("D3: an ID-token email Slack doesn't mark verified is not saved; the bot's users.info email is", async () => {
+    const uma = await reg("uma@acme.test", "Uma");
+    slack.users.set("U_UMA", { id: "U_UMA", team_id: "T1", email: "uma.slack@mail.test", name: "uma" });
+    const { res } = await connect(uma.email, { user: "U_UMA", email: "someone.else@mail.test", emailVerified: false });
+    expect(res.status).toBe(200);
+    const [link] = await activeLinks(uma.userId);
+    expect(link.surface_email_at_link).toBe("uma.slack@mail.test");
+  });
+
+  it("D5: if auth.revoke fails, the link still completes and the failure is logged", async () => {
+    const ned = await reg("ned@acme.test", "Ned");
+    slack.users.set("U_NED", { id: "U_NED", team_id: "T1", email: "ned@acme.test", name: "ned" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    slack.fail.set("auth.revoke", "invalid_auth");
+    try {
+      const revokesBefore = callsOf("auth.revoke").length;
+      const { res, body } = await connect(ned.email, { user: "U_NED" });
+      expect(res.status).toBe(200);
+      expect(body.message).toMatch(/Connected as @ned/);
+      expect(await activeLinks(ned.userId)).toHaveLength(1);
+      expect(callsOf("auth.revoke").length).toBe(revokesBefore + 1);
+      expect(warn.mock.calls.map((a) => String(a[0]))).toContainEqual(expect.stringMatching(/\[surfaces\] connect failed: code=invalid_auth .*call=auth\.revoke/));
+    } finally {
+      slack.fail.delete("auth.revoke");
+      warn.mockRestore();
+    }
+  });
+});
 
 describe("migration 111 on a database from before Connect Slack", () => {
   it("rebuilds the links table: rows kept, approvals_dm on, method oauth allowed, indexes back", async () => {
