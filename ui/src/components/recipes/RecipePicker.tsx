@@ -147,6 +147,12 @@ function RecipeDetail({ recipe, compact }: { recipe: Recipe; compact?: boolean }
             <dd className="min-w-0">{g.views!.map((v) => (v.app ? `${v.title} (app)` : v.title)).join(", ")}</dd>
           </>
         )}
+        {(g.artifacts?.length ?? 0) > 0 && (
+          <>
+            <dt className="font-medium text-foreground">Pages</dt>
+            <dd className="min-w-0">{g.artifacts!.join(", ")}</dd>
+          </>
+        )}
         {g.channels.length > 0 && (
           <>
             <dt className="font-medium text-foreground">Channels</dt>

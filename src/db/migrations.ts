@@ -2901,16 +2901,6 @@ export function runMigrations(db: Database.Database): void {
   }
 
   // 106: how many automatic judge runs may work at once across all servers (PO-1600).
-  // 107: templates carry tables, views and artifacts (PO-1618), so
-  //   surface_seed_items.kind takes three more values. Same rebuild as 103.
-  if (!hasMigration("107_seed_item_carried_kinds")) {
-    db.transaction(() => {
-      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_seed_items'").get() as { sql?: string } | undefined;
-      if (t?.sql && !t.sql.includes(`'${SEED_ITEM_NEWEST_KIND}'`)) db.exec(seedItemKindsRebuildSqlite("(datetime('now'))"));
-    })();
-    recordMigration("107_seed_item_carried_kinds");
-  }
-
   if (!hasMigration("106_surface_max_auto_judges")) {
     db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
     recordMigration("106_surface_max_auto_judges");
@@ -2937,6 +2927,16 @@ export function runMigrations(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
     `);
     recordMigration("107_container_nests");
+  }
+
+  // 108: templates carry tables, views and artifacts (PO-1618), so
+  //   surface_seed_items.kind takes three more values. Same rebuild as 103.
+  if (!hasMigration("108_seed_item_carried_kinds")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_seed_items'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes(`'${SEED_ITEM_NEWEST_KIND}'`)) db.exec(seedItemKindsRebuildSqlite("(datetime('now'))"));
+    })();
+    recordMigration("108_seed_item_carried_kinds");
   }
 }
 

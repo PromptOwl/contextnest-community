@@ -99,7 +99,23 @@ describe("appliedSummary", () => {
       },
       "Team tracker",
     );
-    expect(s).toBe("Team tracker is set up: 1 table, 1 view, 1 HTML page.");
+    expect(s).toBe("Team tracker is set up: 1 table, 1 dashboard, 1 page.");
+  });
+  it("PO-1618: says which template items were skipped, and why", () => {
+    const s = appliedSummary(
+      {
+        id: "lib:team-tracker",
+        status: "applied",
+        items: [
+          { kind: "table", target: "nodes/work/requests", action: "skipped", note: "Tables are off on this server." },
+          { kind: "view", target: "nodes/work/dashboard", action: "created" },
+        ],
+        drafts: 0,
+        suggested_agents: [],
+      },
+      "Team tracker",
+    );
+    expect(s).toBe("Team tracker is set up: 1 dashboard. 1 item skipped: Tables are off on this server.");
   });
   it("counts what was made and says when channels were skipped", () => {
     const s = appliedSummary(

@@ -134,6 +134,12 @@ describe("the manifest lists tables, artifacts and views (pure)", () => {
     expect(() => rewireView({ blocks: [{ md: { ref: "nodes/seeds/t1/work/zzz" } }] }, "t1", t, "v")).toThrow(SeedInvalidError);
     expect(() => rewireView({ blocks: [{ md: { ref: "nodes/seeds/other/work/a" } }] }, "t1", t, "v")).toThrow(/another template/);
   });
+  it("maps a folder selector path for path; refuses one whose items move or that holds nothing carried", () => {
+    const sel = (s: string, t: Map<string, string>) => (rewireView({ blocks: [{ list: { select: s } }] }, "t1", t, "v") as any).blocks[0].list.select;
+    expect(sel("nodes/seeds/t1/work/*", new Map([["work/a", "work/a"]]))).toBe("nodes/work/*");
+    expect(() => sel("nodes/seeds/t1/work/*", new Map([["work/a", "pages/a"]]))).toThrow(/keep their paths/);
+    expect(() => sel("nodes/seeds/t1/typo/*", new Map([["work/a", "work/a"]]))).toThrow(/keep their paths/);
+  });
 });
 
 // ─── apply ───────────────────────────────────────────────────────────────────
@@ -276,6 +282,22 @@ describe("governance, dry run, server flags", () => {
       expect(await readDoc(N, "nodes/work/requests-app")).toBeNull();
     } finally {
       delete process.env.TYPE_ARTIFACT_ENABLED;
+    }
+  });
+
+  it("with tables off the table is skipped and the dashboard says it misses it", async () => {
+    process.env.TYPE_TABLE_ENABLED = "false";
+    try {
+      const { id: N } = await newNest(olivia);
+      const r = await apply(N, { seed_id: "team-tracker" }, olivia);
+      const t = r.data.items.find((i: any) => i.kind === "table");
+      const v = r.data.items.find((i: any) => i.kind === "view");
+      expect(t.action).toBe("skipped");
+      expect(v.action).toBe("created");
+      expect(v.note).toMatch(/nodes\/work\/requests\b.*not created/);
+      expect(await readDoc(N, "nodes/work/requests")).toBeNull();
+    } finally {
+      delete process.env.TYPE_TABLE_ENABLED;
     }
   });
 });

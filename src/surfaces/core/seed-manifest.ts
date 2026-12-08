@@ -576,7 +576,13 @@ export function rewireView(view: unknown, seedId: string, targets: ReadonlyMap<s
     if (seed !== seedId) bad(`${where(i)} names another template ("seeds/${seed}/")`);
     const clean = rel.replace(/\.md$/, "");
     const wild = /(\/\*+|\/)$/.exec(clean);
-    if (wild && folderOk) return `nodes/${clean}`;
+    if (wild && folderOk) {
+      // Path for path: the folder must hold carried items, and none of them may move.
+      const dir = clean.slice(0, wild.index + 1);
+      const under = [...targets].filter(([p]) => p.startsWith(dir));
+      if (!under.length || under.some(([p, t]) => p !== t)) bad(`${where(i)}: "nodes/seeds/${seed}/${clean}" must name a folder of carried items that keep their paths`);
+      return `nodes/${clean}`;
+    }
     const t = targets.get(clean);
     if (t === undefined) bad(`${where(i)}: "nodes/seeds/${seed}/${clean}" names nothing the template carries`);
     return `nodes/${t}`;

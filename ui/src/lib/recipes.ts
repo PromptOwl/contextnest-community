@@ -114,15 +114,17 @@ export function appliedSummary(r: RecipeApplied | null | undefined, recipeName: 
     count("board") ? plural(count("board"), "board") : "",
     count("channel") ? plural(count("channel"), "channel") : "",
     count("table") ? plural(count("table"), "table") : "",
-    count("view") ? plural(count("view"), "view") : "",
-    count("artifact") ? plural(count("artifact"), "HTML page") : "",
+    count("view") ? plural(count("view"), "dashboard") : "",
+    count("artifact") ? plural(count("artifact"), "page") : "",
   ].filter(Boolean);
   const skipped = r.items.some((i) => i.kind === "channel" && i.action === "skipped");
+  const otherSkips = r.items.filter((i) => i.kind !== "channel" && i.action === "skipped");
   const failed = r.items.filter((i) => i.action === "failed").length;
   return [
     `${recipeName} is set up${parts.length ? `: ${parts.join(", ")}` : ""}.`,
     r.drafts ? `${plural(r.drafts, "document")} wait for review.` : "",
     skipped ? "Channels were skipped because team chat is off." : "",
+    otherSkips.length ? `${plural(otherSkips.length, "item")} skipped: ${otherSkips.map((i) => i.note ?? i.target).join(" ")}` : "",
     failed ? `${plural(failed, "item")} did not apply; open the nest's seed settings to retry.` : "",
   ]
     .filter(Boolean)

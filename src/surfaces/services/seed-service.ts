@@ -742,6 +742,7 @@ async function plan(nestId: string, seed: LoadedSeed, upgrade: boolean): Promise
   // Tables, artifacts, then views (PO-1618): nodes of their own type; a view's
   // hash covers its body and its rewired block, so a person's layout edit is kept.
   const targets = seedTargets(m);
+  const skippedIds: string[] = [];
   for (const list of ["tables", "artifacts", "views"] as const) {
     const kind = CARRIED_ITEM[list];
     for (const n of m[list]) {
@@ -753,12 +754,17 @@ async function plan(nestId: string, seed: LoadedSeed, upgrade: boolean): Promise
       const base = { kind, target: id, rec, want, title: c.title, body: c.body, nodeType: CARRIED_TYPE[list]!, ...(view !== undefined ? { view } : {}) } as const;
       if (typeOff(kind)) {
         out.push({ ...base, decision: "unchanged", skipped: true, note: TYPE_OFF_NOTE[kind]! });
+        skippedIds.push(id);
         continue;
       }
       const head = await getCurrentVersion(nestId, id).catch(() => 0);
       const current = await currentHash(nestId, id, kind);
       const decision = decideItem({ present: current !== null, recordedHash: rec?.seed_hash ?? null, currentHash: current, seedHash: want, ...common(rec) });
-      out.push({ ...base, decision, head });
+      // A dashboard is still made when its table or page is skipped; say what it misses.
+      const text = view === undefined ? "" : JSON.stringify(view);
+      const missing = skippedIds.filter((s) => new RegExp(`${s}(?![\\w/.-])`).test(text));
+      const note = missing.length ? `This dashboard names ${missing.join(", ")}, which was not created. Apply the seed again once its type is turned on.` : undefined;
+      out.push({ ...base, decision, head, ...(note ? { note } : {}) });
     }
   }
   for (const b of m.boards) out.push(await planBoard(nestId, b, common));
@@ -860,7 +866,7 @@ async function planOnly(input: ApplyInput, seed: LoadedSeed): Promise<ApplyResul
       kind: p.kind,
       target: p.target,
       action: p.skipped ? ("skipped" as const) : plannedAction(p.decision),
-      ...(p.skipped ? { note: p.note ?? CHAT_OFF_NOTE } : {}),
+      ...(p.skipped ? { note: p.note ?? CHAT_OFF_NOTE } : p.note ? { note: p.note } : {}),
       ...(p.title !== undefined ? { title: p.title } : {}),
       ...(p.body !== undefined ? { excerpt: excerpt(p.body) } : {}),
     })),
@@ -913,7 +919,7 @@ async function applyClaimed(input: ApplyInput, seed: LoadedSeed, email: string, 
     // On a governed nest the nest's rules may turn the write into a draft for
     // review: say so, per item and in total (nothing is published around review).
     const draft = isNodeKind(p.kind) && (action === "created" || action === "updated") && (await getApprovedVersion(nestId, p.target)) === null;
-    items.push({ kind: p.kind, target: p.target, action, ...(draft ? { draft: true as const } : {}) });
+    items.push({ kind: p.kind, target: p.target, action, ...(draft ? { draft: true as const } : {}), ...(p.note ? { note: p.note } : {}) });
   }
   await renew(nestId, token);
 
