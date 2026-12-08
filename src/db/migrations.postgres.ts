@@ -137,6 +137,7 @@ export const HISTORICAL_MIGRATIONS = [
   "107_container_nests",
   "108_schedule_time_of_day",
   "109_container_nest_consents",
+  "110_seed_item_carried_kinds",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1606,8 +1607,9 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
       ON node_changes(nest_id, node_id, created_at);
   `);
 
-  // Migration 103 parity: a seed also writes boards, channels and task stages
-  // (PO-1411). A fresh table already has the wider CHECK; an older one swaps it once.
+  // Migration 103 and 110 parity: a seed also writes boards, channels and task
+  // stages (PO-1411), and tables, views and artifacts (PO-1618). A fresh table
+  // already has the widest CHECK; an older one swaps it once.
   await db.exec(seedItemKindsPostgres());
 
   // Migration 104 parity: the nest a link token came from.
