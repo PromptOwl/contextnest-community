@@ -30,6 +30,7 @@
 import { getDb } from "../db/client.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { insertNotification } from "../notify/inbox.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { getReadableConversation } from "./conversations.js";
 import { chatNestForContainer, syncChatNest, type ChatNestLink } from "./chat-nests.js";
 
@@ -164,13 +165,16 @@ export async function askDmNest(caller: Caller, raw: unknown): Promise<DmNestSta
     }
   }
   const at = now.toISOString();
-  await getDb().run(
+  // Two asks that race: only the first opens it; the second is told (review R7).
+  const res = await getDb().run(
     `INSERT INTO container_nest_consents (parent_nest_id, container_id, status, asked_by, asked_at)
      VALUES (?, ?, 'asked', ?, ?)
      ON CONFLICT (parent_nest_id, container_id) DO UPDATE SET status = 'asked', asked_by = excluded.asked_by, asked_at = excluded.asked_at,
-       answered_by = NULL, answered_at = NULL, declined_until = NULL`,
+       answered_by = NULL, answered_at = NULL, declined_until = NULL
+     WHERE container_nest_consents.status IN ('declined', 'stopped')`,
     [caller.nestId, p.id, me, at],
   );
+  if (!res.changes) throw new ConflictError("This was just asked or answered: open the conversation again to see where it stands.");
   await insertNotification({
     nestId: caller.nestId,
     userEmail: p.other.email,
@@ -330,13 +334,15 @@ export async function dmNestLink(nestId: string): Promise<ChatNestLink | null> {
 export async function notifyDmNestDelete(link: ChatNestLink, nodeTitle: string, byEmail: string): Promise<void> {
   const nestId = link.nest_id;
   const others = (await getDb().all(
-    `SELECT u.email, u.name FROM grants g JOIN users u ON u.id = g.user_id
+    `SELECT u.id, u.email, u.name FROM grants g JOIN users u ON u.id = g.user_id
       WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?`,
     [link.parent_nest_id, link.container_id],
-  )) as Array<{ email: string; name: string | null }>;
+  )) as Array<{ id: string; email: string; name: string | null }>;
   const by = others.find((o) => o.email.toLowerCase() === byEmail.toLowerCase());
   for (const o of others) {
     if (o.email.toLowerCase() === byEmail.toLowerCase()) continue;
+    // The title goes only to someone who still reads the nest: not to one who left (EX-7).
+    if (!isChatMember(await resolveNestAccess(nestId, o.id))) continue;
     await insertNotification({
       nestId,
       userEmail: o.email,

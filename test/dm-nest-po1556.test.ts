@@ -184,6 +184,10 @@ describe("PO-1556: a one-on-one keeps a nest only when both say yes", () => {
       expect(JSON.stringify(s.data)).not.toContain(shared);
       expect((await get(u, `/nests/${fern}/conversations/${cid(dm)}/nest`)).status).toBe(404);
     }
+    // An agent key the parent owner mints reads nothing, and cannot be scoped to the shared nest.
+    const agentKey = (await post(priya, "/auth/keys", { label: "ops-agent", nest_id: fern })).data.api_key as string;
+    expect(await canRead({ ...priya, apiKey: agentKey }, shared)).toBe(false);
+    expect((await post(priya, "/auth/keys", { label: "ops-agent-shared", nest_id: shared })).status).toBe(404);
     const adminList = await get(sup, "/admin/chat-nests");
     expect(adminList.status).toBe(200);
     expect(JSON.stringify(adminList.data)).not.toContain(shared);
@@ -259,6 +263,10 @@ describe("PO-1556: a one-on-one keeps a nest only when both say yes", () => {
     expect(await canRead(alex, shared)).toBe(false);
     expect(await canRead(dana, shared)).toBe(true);
     expect(await canWrite(dana, shared, "Alone")).toBe(false);
+    // A delete note carries a title: it goes only to someone who still reads the nest.
+    const { dmNestLink, notifyDmNestDelete } = await import("../src/chat/dm-nests.js");
+    await notifyDmNestDelete((await dmNestLink(shared))!, "Leaver must not see this", dana.email);
+    expect((await inbox(alex)).some((m) => /Leaver must not see this/.test(m))).toBe(false);
   });
 
   it("a group conversation cannot keep a shared nest (out of scope)", async () => {

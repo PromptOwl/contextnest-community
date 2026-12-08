@@ -163,6 +163,15 @@ describe("PO-1556 review: consent holds under odd data and races", () => {
     expect([a.status, b.status].sort(), JSON.stringify([a.data, b.data])).toEqual([200, 409]);
   });
 
+  it("R7: both people ask at once → one ask stands, the other gets a 409, and the asker is not flipped", async () => {
+    const dm = await dmWith(alex, priya);
+    const [a, b] = await Promise.all([nestAction(alex, dm, { action: "ask" }), nestAction(priya, dm, { action: "ask" })]);
+    expect([a.status, b.status].sort(), JSON.stringify([a.data, b.data])).toEqual([200, 409]);
+    const winner = a.status === 200 ? alex : priya;
+    const state = await asSession(winner, "GET", `/nests/${fern}/conversations/${cid(dm)}/nest`);
+    expect(state.data).toMatchObject({ status: "asked", asked_by: winner.email, waiting_on_you: false });
+  });
+
   it("R4: a person who cannot make nests is told when they ask, not the other person when they say yes", async () => {
     const dm = await dmWith(dana, vic);
     const before = process.env.NEST_CREATION;
