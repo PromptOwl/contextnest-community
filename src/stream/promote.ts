@@ -251,7 +251,11 @@ export async function promoteThread(
   // A private channel that keeps its own nest (PO-1555 EX-12): the node goes
   // there, never into this nest. Its own write rules apply.
   const own = await chatNestForContainer(nestId, row.node_id);
-  if (own) return promoteIntoChannelNest(caller, own.nest_id, row, kind, input, summary);
+  if (own) {
+    // A one-on-one's nest: only while both agree, only threads after the yes (PO-1556 EX-8).
+    await (await import("../chat/dm-nests.js")).assertDmThreadSavable(own, row.id);
+    return promoteIntoChannelNest(caller, own.nest_id, row, kind, input, summary);
+  }
 
   // Already promoted to this kind: hand back that node, create nothing, post
   // nothing. The caller can read the thread, whose reply already names it.
@@ -367,7 +371,7 @@ async function promoteIntoChannelNest(
       existing: true,
     };
   }
-  const from = `promoted from a thread in the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}`;
+  const from = `promoted from a thread in ${row.node_id.startsWith("nodes/conversations/") ? "your one-on-one conversation" : `the private channel ${row.node_id.replace(/^nodes\/channels\//, "#")}`}`;
   const { title, spec } = await nodeFromThread(row.id, kind, input, summary, from);
   const created = await createNode(target, { ...spec, sourceThread, ...(caller.client ? { client: caller.client } : {}) }, userEmail, {
     notifyMentions: false,
@@ -378,7 +382,7 @@ async function promoteIntoChannelNest(
     row.node_id,
     row.id,
     userEmail,
-    `Promoted to a ${kind} in this channel's nest: [${title}](${url(node.id)})`,
+    `Promoted to a ${kind} in ${row.node_id.startsWith("nodes/conversations/") ? "your shared nest" : "this channel's nest"}: [${title}](${url(node.id)})`,
     "replyClient" in caller ? caller.replyClient : caller.client,
   );
   if (row.status === "resolved") await setThreadStatus(nestId, row.node_id, row.id, "resolved", userEmail).catch(() => {});

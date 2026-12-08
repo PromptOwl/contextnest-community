@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
 import { retryChannelOpener, type ChannelPost, type ChannelSummary, type MentionItem, type MessageSearchHit, type PinnedMessage, type SavedItem } from "../../lib/api";
+import { AddAgentDialog } from "../AddAgentDialog";
 import * as api from "../../lib/api";
 import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harness";
 import { keyOfConversationId } from "../../lib/chat-live";
@@ -26,6 +27,7 @@ import { ReasonDialog } from "../governance";
 import { ChannelNavProvider } from "./channel-nav";
 import { ChannelMenu, MembersButton } from "./ChannelMenu";
 import { ChatIntro } from "./ChatIntro";
+import { DmNestBar } from "./DmNestBar";
 import { MembersPanel } from "./MembersPanel";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { ChatSheet, SheetClose } from "./ChatSheet";
@@ -101,7 +103,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
-  const { adminStatus } = useAuth();
+  const { adminStatus, agentStreamEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
   const layout = paneLayout(width);
@@ -113,6 +115,11 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const roles = meta.data?.roles ?? [];
   // The nest's owner or an admin makes a channel private or public (C2).
   const nestAdmin = permission === "owner" || permission === "admin" || roles.includes("owner") || roles.includes("admin");
+  // PO-1557: the empty @-list offers to add an agent, to whoever may hire
+  // one (writers, agent stream on).
+  const nestWriter = nestAdmin || permission === "write" || roles.includes("editor");
+  const [registering, setRegistering] = useState<string | null>(null);
+  const onRegisterAgent = nestWriter && agentStreamEnabled ? (typed: string) => setRegistering(typed) : undefined;
   const qc = useQueryClient();
   const qcRef = useRef(qc);
   qcRef.current = qc;
@@ -437,9 +444,13 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       onCopyLink={(p) => copyLink(p)}
       onLoadMore={() => actions.loadMore().catch(fail("Could not load older posts"))}
       onOpenNode={onOpenNode}
+      onRegisterAgent={onRegisterAgent}
       lag={list.lag}
       banner={
         <>
+          {channel.conversation?.kind === "dm" && channel.conversation.members.filter((m) => m.kind === "person").length === 2 && (
+            <DmNestBar nestId={nestId} conversationId={channel.conversation.id} />
+          )}
           <ChatIntro me={me?.email ?? null} />
           {agent.banner}
         </>
@@ -526,6 +537,13 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         </div>
       </div>
 
+      <AddAgentDialog
+        open={registering !== null}
+        onOpenChange={(o) => !o && setRegistering(null)}
+        nests={[{ id: nestId, name: nestName }]}
+        defaultNest={nestId}
+        initialName={registering ?? ""}
+      />
       <NewChannelDialog
         open={creating}
         onOpenChange={setCreating}

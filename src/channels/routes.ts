@@ -97,7 +97,7 @@ channelRoutes.route("/", channelMessageRoutes);
 
 // Cold start (PO-1549, EX-9): "Try again" on a first message that could not
 // look. Any member who may post here; read tier (app.ts isChannelMessageAction).
-//   POST /channels/:name/messages/:messageId/opener → { opener }
+//   POST /channels/:name/messages/:messageId/opener → { ok: true } (re-read for the per-reader view)
 channelRoutes.post("/:name/messages/:messageId/opener", async (c) => {
   const who = await caller(c);
   const { node, view } = await getReadableChannel(who, channelParam(c));
