@@ -68,4 +68,10 @@ describe("po-1557 review fixes", () => {
     expect(line).toContain("That name is already registered as nodes/agents/grok by misha@fernhill.test.");
     expect(line).toContain("No second agent was made.");
   });
+
+  it("EX-4: an older agent with no recorded owner still reads cleanly", () => {
+    expect(registeredLine({ node_id: "nodes/agents/grok", created: false, owner: null }, "Fernhill")).toContain(
+      "already registered as nodes/agents/grok. No second agent was made.",
+    );
+  });
 });
