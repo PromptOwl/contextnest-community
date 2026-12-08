@@ -44,7 +44,7 @@ import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { agentPrincipalOf } from "../agents/principals.js";
-import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf } from "../channels/nest-agent.js";
+import { defaultAgentName, ensureNestAgent, getNestAgent, isNestAgentNode, nestAgentHandles, nestNameOf, withAgentConfigLock } from "../channels/nest-agent.js";
 import { safeJson } from "../shared/json.js";
 import { resolveModelCredential, resolveGatewayModel, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
@@ -282,6 +282,14 @@ export async function setChannelWatch(
   rawName: unknown,
   body: { enabled?: unknown; mode?: unknown; quiet_minutes?: unknown; agent?: unknown },
 ): Promise<{ watch: WatchView }> {
+  return withAgentConfigLock(caller.nestId, () => saveChannelWatch(caller, rawName, body));
+}
+
+async function saveChannelWatch(
+  caller: Caller,
+  rawName: unknown,
+  body: { enabled?: unknown; mode?: unknown; quiet_minutes?: unknown; agent?: unknown },
+): Promise<{ watch: WatchView }> {
   if (!metacognitionEnabled()) throw new NotFoundError(NOT_ENABLED);
   const { node, view } = await getReadableChannel(caller, rawName);
   const memberOff = onlyTurnsOff(body as Record<string, unknown>);
@@ -385,6 +393,10 @@ function toStoredTime(iso: string): string {
  * (epic rule 5). Never in a private channel or a direct message.
  */
 export async function applyDefaultWatch(nestId: string, channelId: string, channelName: string, isPrivate: boolean): Promise<void> {
+  return withAgentConfigLock(nestId, () => saveDefaultWatch(nestId, channelId, channelName, isPrivate));
+}
+
+async function saveDefaultWatch(nestId: string, channelId: string, channelName: string, isPrivate: boolean): Promise<void> {
   if (!config.CHANNEL_AGENT_DEFAULT_ON || isPrivate || !config.EXPERIMENTAL_AGENT_STREAM || !metacognitionEnabled()) return;
   try {
     const agent = await ensureNestAgent(nestId);
@@ -660,9 +672,10 @@ export async function runChannelWatch(
       result.verdict = "error_schema";
     } else {
       result.verdict = verdict.verdict;
-      // Turned off while the model ran (PO-1550, EX-5): nothing from this run is filed or posted.
+      // Turned off while the model ran (PO-1550, EX-5), even if back on since (a new on_since): nothing from this run is filed or posted.
       const still = verdict.verdict === "propose" ? await watcherFor(nestId, name) : null;
-      if (verdict.verdict === "propose" && (!still || !still.entry.enabled || still.agent.node_id !== agent.node_id)) result.reason = "turned_off";
+      const sameOn = !!still && still.entry.enabled && still.agent.node_id === agent.node_id && (still.entry.on_since ?? null) === (entry.on_since ?? null);
+      if (verdict.verdict === "propose" && !sameOn) result.reason = "turned_off";
       else if (verdict.verdict === "propose") await apply(ctx, verdict.items, ids, channelId, name, result);
     }
   } catch (err) {

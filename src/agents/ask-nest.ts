@@ -142,18 +142,25 @@ export interface AskResult {
  * The nest agent, when this message asks it a question by one of its handles
  * (its name now or an old one): it answers like Hootie, as itself. A
  * "@<agent> remember this" is the listener's ask (memory/watcher.ts), not a
- * question; a stopped agent answers nothing.
+ * question; a stopped agent answers nothing, and neither does one a member
+ * turned off in this channel (its off notice says it is not reading here).
  */
-async function nestAgentAsked(nestId: string, body: string): Promise<Speaker | null> {
+async function nestAgentAsked(nestId: string, channel: string | null, body: string): Promise<Speaker | null> {
   const { getNestAgent, nestAgentHandles } = await import("../channels/nest-agent.js");
   const agent = await getNestAgent(nestId).catch(() => null);
   if (!agent?.enabled) return null;
+  if (agent.config.channels?.some((c) => c.channel === channel && !c.enabled)) return null;
   const h = nestAgentHandles(agent);
   const handles = new Set([h.handle, ...h.previous]);
   if (!extractMentions(body).some((n) => handles.has(n.toLowerCase()))) return null;
   const { askIn } = await import("../memory/watcher.js");
   if (askIn(body, agent.persona.name, [...handles])) return null;
   return { email: agent.persona.email, name: agent.persona.name };
+}
+
+/** Will a message posted in this channel start a nest-agent answer? (The post's `wake: "sent"`.) */
+export async function nestAgentWillAnswer(nestId: string, channel: string | null, body: string): Promise<boolean> {
+  return hootieAnswersInChannels() && !mentionsHootie(body) && !!(await nestAgentAsked(nestId, channel, body));
 }
 
 /** Does this message address Hootie? (`@hootie` or `@nest`, outside code.) */
@@ -585,7 +592,7 @@ export function triggerHootieForMessage(params: {
     let reserved = false;
     try {
       if (!toHootie) {
-        const speaker = await nestAgentAsked(nestId, body);
+        const speaker = await nestAgentAsked(nestId, place.channel, body);
         if (!speaker) return;
         place.speaker = speaker;
       }

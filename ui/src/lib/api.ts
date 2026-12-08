@@ -3345,10 +3345,11 @@ export async function getChannelWatch(nestId: string, channel: string) {
 }
 
 /** Turn the channel's agent on or off. Off: any member (D4, PROPOSED). On: owner or admin. */
-export async function setChannelWatchEnabled(nestId: string, channel: string, enabled: boolean) {
+export async function setChannelWatchEnabled(nestId: string, channel: string, enabled: boolean, firstWatch = false) {
   return request<{ watch: ChannelWatchView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/watch`, {
     method: "PUT",
-    body: JSON.stringify(enabled ? { enabled: true, mode: "asks" } : { enabled: false }),
+    // Asks mode only for a first watch: turning one back on keeps its mode.
+    body: JSON.stringify(enabled ? { enabled: true, ...(firstWatch ? { mode: "asks" } : {}) } : { enabled: false }),
   });
 }
 

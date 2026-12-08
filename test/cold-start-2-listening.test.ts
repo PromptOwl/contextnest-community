@@ -233,6 +233,34 @@ describe("PO-1550 cold start 2: you can always see that an agent is listening, a
     expect((await getWatch(priya)).data.watch.off_by).toBe("Alex Rivera");
   });
 
+  it("EX-5: turned off and on again while a run is in progress → that run still files nothing", async () => {
+    expect((await setWatch(priya, { enabled: true })).status).toBe(200);
+    const before = (await queue()).length;
+    script = [
+      async () => {
+        await setWatch(alex, { enabled: false });
+        await sleep(5);
+        await setWatch(priya, { enabled: true });
+        return verdict({
+          verdict: "propose",
+          reason: "A settled owner.",
+          items: [{ kind: "new", folder: "decisions", title: "Launch runbook owner", content: "# Launch runbook owner\n\nDana owns the launch runbook.", note: "From #launch.", source_message_ids: ["m1"] }],
+        });
+      },
+    ];
+    await post(dana, "@nest remember this: the launch runbook owner is Dana, and she reviews it every Friday afternoon.");
+    await vi.waitFor(
+      async () => {
+        const w = await getWatch(priya);
+        expect(w.data.watch.last_run).toMatchObject({ trigger: "ask", reason: "turned_off", proposals: 0 });
+      },
+      { timeout: 5000 },
+    );
+    expect((await queue()).length).toBe(before);
+    // Leave it off, as EX-5 did, for the tests after this one.
+    expect((await setWatch(alex, { enabled: false })).status).toBe(200);
+  });
+
   it("EX-6: the model key is removed → it says it cannot run and why; never listening", async () => {
     expect((await setWatch(priya, { enabled: true, mode: "asks" })).status).toBe(200);
     watcher.watcherTestHooks.credential = null;
@@ -318,6 +346,32 @@ describe("PO-1550 cold start 2: you can always see that an agent is listening, a
     expect(q!.aliases).toEqual(expect.arrayContaining(["ledger"]));
     const resolved = await meta.knownAgents(nestId, new Set(["ledger"]));
     expect(resolved[0]?.handle).toBe("quill");
+  });
+
+  it("the metacognition settings cannot rename the nest agent or drop its name history", async () => {
+    // An agent document at the nest agent's id lets the generic settings save reach it.
+    const doc = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Nest Agent", folder: "agents", type: "agent", content: "Keep the nest current." }, priya.apiKey);
+    expect(doc.status, JSON.stringify(doc.data)).toBe(201);
+    expect(doc.data.node.id).toBe("nodes/agents/nest-agent");
+    const put = (name: string) =>
+      jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/${encodeURIComponent("nodes/agents/nest-agent")}`, { persona: { name }, scope: { read: [], propose: ["*"] } }, priya.apiKey);
+    // A person's name, past the rename checks (EX-16): refused.
+    const renamed = await put("Dana Kim");
+    expect(renamed.status, JSON.stringify(renamed.data)).toBe(400);
+    expect(JSON.stringify(renamed.data)).toContain("PUT /nest-agent");
+    // Same name: saves, and an old @ledger still points to it (EX-20).
+    expect((await put("Quill")).status).toBe(200);
+    const meta = await import("../src/channels/message-meta.js");
+    const q = (await meta.knownAgents(nestId)).find((a) => a.nest_agent);
+    expect(q).toMatchObject({ handle: "quill" });
+    expect(q!.aliases).toEqual(expect.arrayContaining(["ledger"]));
+  });
+
+  it("EX-16: a name whose @handle is a person's is refused too", async () => {
+    // "Dana!" would be @dana; Dana's login is dana@….
+    const r = await rename(priya, "Dana!");
+    expect(r.status, JSON.stringify(r.data)).toBe(400);
+    expect(JSON.stringify(r.data)).toContain("person's name");
   });
 
   it("EX-21: Dana Kim's name for the agent, then someone named that joins → both kept, owner told", async () => {
