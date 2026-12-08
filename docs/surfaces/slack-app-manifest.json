@@ -47,6 +47,11 @@
         "app_mentions:read",
         "im:history",
         "commands"
+      ],
+      "user": [
+        "openid",
+        "email",
+        "profile"
       ]
     }
   },

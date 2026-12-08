@@ -1,6 +1,10 @@
 /**
- * The Slack app manifest (PRD §5.4): least-privilege bot scopes, no user
- * scopes, no mpim:*. S2a ships only what it uses: no im:history /
+ * The Slack app manifest (PRD §5.4): least-privilege bot scopes, no mpim:*.
+ * User scopes: only Sign in with Slack's `openid email profile`, which Connect
+ * Slack (PO-1762, slack-approvals PRD F1) asks for in each person's own
+ * sign-in. No install link ever asks for them: Slack refuses Sign in with
+ * Slack scopes next to any other scope (F2), so the install names bot scopes
+ * only. S2a ships only what it uses: no im:history /
  * message.im / Messages tab (DM capture is S2b) and no team:read
  * (oauth.v2.access already returns the team) — security round 2 INFO; the bot events ingestion needs, interactivity on, App
  * Home on. Generated per install so the request URLs carry the install id;
@@ -27,6 +31,9 @@ export const BOT_SCOPES: readonly string[] = [
   // PRD §5.4 list; slash commands can't be registered without it.
   "commands",
 ];
+
+/** Sign in with Slack (PO-1762 F1): who the person is, nothing more. Never requested by an install. */
+export const USER_SCOPES: readonly string[] = ["openid", "email", "profile"];
 
 export const BOT_EVENTS: readonly string[] = [
   "message.channels",
@@ -133,7 +140,7 @@ export function buildManifest(opts: { baseUrl: string; installId: string | "host
     },
     oauth_config: {
       redirect_urls: [urls.redirect],
-      scopes: { bot: [...BOT_SCOPES] },
+      scopes: { bot: [...BOT_SCOPES], user: [...USER_SCOPES] },
     },
     settings: {
       event_subscriptions: { request_url: urls.events, bot_events: [...BOT_EVENTS] },

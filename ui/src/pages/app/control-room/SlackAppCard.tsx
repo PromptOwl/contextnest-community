@@ -13,7 +13,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { getSlackApp, updateAdminSettings } from "../../../lib/api";
-import { SLACK_BOT_EVENTS, SLACK_BOT_SCOPES } from "../../../lib/control-room-setup";
+import { SLACK_BOT_EVENTS, SLACK_BOT_SCOPES, SLACK_USER_SCOPES } from "../../../lib/control-room-setup";
 
 type Key = "client_id" | "client_secret" | "signing_secret";
 const FIELDS: ReadonlyArray<{ key: Key; label: string }> = [
@@ -41,7 +41,7 @@ function downloadJson(name: string, data: unknown) {
 }
 
 /** po-1448: setting the app up by hand instead of from the manifest, with this server's own addresses. */
-function ByHandGuide({ urls }: { urls: App["urls"] }) {
+export function ByHandGuide({ urls }: { urls: App["urls"] }) {
   const row = (where: string, text: string, testId?: string) => (
     <li>
       {where}
@@ -65,11 +65,14 @@ function ByHandGuide({ urls }: { urls: App["urls"] }) {
         <li>In Basic Information → App Credentials, copy the Client ID, Client Secret and Signing Secret into the fields below.</li>
         {row("In OAuth & Permissions → Redirect URLs, add:", urls.redirect)}
         {row("In OAuth & Permissions → Bot Token Scopes, add:", SLACK_BOT_SCOPES.join(", "), "hosted-slack-scopes")}
+        {row("In OAuth & Permissions → User Token Scopes, add these (people use them to connect their own Slack account; the install never asks for them):", SLACK_USER_SCOPES.join(", "), "hosted-slack-user-scopes")}
         {row("In Event Subscriptions, turn events on and set the Request URL to:", urls.events)}
         {row("On the same page, under Subscribe to bot events, add these (message.groups is what private channels need):", SLACK_BOT_EVENTS.join(", "), "hosted-slack-events")}
         {row("In Interactivity & Shortcuts, turn interactivity on and set the Request URL to:", urls.interactions)}
         {row("In Slash Commands, create /nest (or another name, if an app in this workspace already uses it) with the Request URL:", urls.commands)}
-        <li>After changing scopes or events on an app that is already installed, use Install App → Reinstall to Workspace.</li>
+        <li data-testid="hosted-slack-reinstall">
+          After changing scopes or events on an app that is already installed, approve it again with Open Slack to approve in Control room → Setup. Don&apos;t use Slack&apos;s Install App → Reinstall to Workspace: it can ask for the user scopes together with the bot scopes, and Slack refuses that.
+        </li>
       </ol>
     </details>
   );

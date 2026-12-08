@@ -41,7 +41,7 @@ import {
 } from "../../services/identity-service.js";
 import { memberVerdict } from "../../core/identity-rules.js";
 import { logCaught } from "../../log.js";
-import { slackUrls } from "./manifest.js";
+import { slackUrls, USER_SCOPES } from "./manifest.js";
 import { slackCall, slackErrorCode } from "./api.js";
 import { done, hostedCreds, OAUTH_STATE_TTL_MS, safeReturnPath, sessionBinding, urlRefusal } from "./routes.js";
 
@@ -49,8 +49,8 @@ type C = Context<AuthEnv>;
 
 export const SLACK_ISSUER = "https://slack.com";
 export const SLACK_AUTHORIZE_URL = "https://slack.com/openid/connect/authorize";
-/** Sign in with Slack's scopes. Slack refuses them next to any other scope. */
-export const CONNECT_SCOPES = "openid email profile";
+/** Sign in with Slack's scopes (the manifest's user scopes). Slack refuses them next to any other scope. */
+export const CONNECT_SCOPES = USER_SCOPES.join(" ");
 /** Per person: enough for retries and several tabs, not for a loop. */
 export const CONNECT_LIMIT = { max: 20, windowMs: 60 * 60_000 };
 export const CONNECT_RETURN = "/account";
@@ -216,6 +216,21 @@ slackConnectRoutes.get("/connect/start", async (c) => {
 
 // ─── D3–D5: Slack returns ───────────────────────────────────────────────────
 
+/**
+ * Slack's own `error` on the way back. A scope error means the Slack app
+ * doesn't declare the sign-in scopes yet (an app made before PO-1762, F4).
+ */
+export function connectErrorMessage(code: string): string {
+  if (code === "access_denied") return `You cancelled the Slack sign-in. ${NOTHING} To try again, click Connect Slack on your Account page.`;
+  if (code === "invalid_scope" || code === "invalid_scopes" || code === "missing_scope") {
+    return `Slack refused the sign-in because the Slack app isn't updated for Connect Slack yet. ${NOTHING} Ask your administrator to update the Slack app (Control room → Setup).`;
+  }
+  if (code === "invalid_team_for_non_distributed_app") {
+    return `This Slack app works only in the workspace it was made in. ${NOTHING} Sign in to the workspace your team connected.`;
+  }
+  return `Slack returned an error: ${code.slice(0, 100)}. ${NOTHING} To try again, click Connect Slack on your Account page.`;
+}
+
 type StateRow = {
   state_hash: string;
   install_id: string;
@@ -233,10 +248,7 @@ slackConnectRoutes.get("/oauth/callback/connect", async (c) => {
   const state = c.req.query("state") ?? "";
   const code = c.req.query("code") ?? "";
   const slackError = c.req.query("error");
-  if (slackError) {
-    const why = slackError === "access_denied" ? "You cancelled the Slack sign-in." : `Slack returned an error: ${slackError.slice(0, 100)}.`;
-    return done(c, 400, `${why} ${NOTHING} To try again, click Connect Slack on your Account page.`, {}, { link: ACCOUNT_LINK });
-  }
+  if (slackError) return done(c, 400, connectErrorMessage(slackError), {}, { link: ACCOUNT_LINK });
   const bindingHash = sessionBinding(c);
   if (!state || !code || !bindingHash) return done(c, 400, `This sign-in link isn't valid. ${NOTHING} Start again from your Account page.`, {}, { link: ACCOUNT_LINK });
   const row = (await getDb().get("SELECT * FROM surface_oauth_states WHERE state_hash = ?", [sha(state)])) as StateRow | undefined;
