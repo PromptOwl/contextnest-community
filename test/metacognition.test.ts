@@ -892,4 +892,23 @@ describe("po-1558 EX-8: a monthly cost limit stops the agent and tells the owner
     const again = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, {}, owner.apiKey);
     expect((await waitForRun(again.data.run_id)).run.status).toBe("succeeded");
   });
+
+  it("once the owner was told, a due schedule over the limit makes no run; it moves to its next firing", async () => {
+    const { schedulerTick } = await import("../src/workflow/scheduler.js");
+    const d = await db();
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: 1 }, owner.apiKey);
+    const list = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey);
+    const sch = list.data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    expect(sch, JSON.stringify(list.data)).toBeTruthy();
+    const runsBefore = Number(((await d.get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId])) as { n: number | string }).n);
+
+    const later = Date.now() + 3 * 3_600_000;
+    expect(await schedulerTick(later)).toEqual([]);
+    const runsAfter = Number(((await d.get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId])) as { n: number | string }).n);
+    expect(runsAfter).toBe(runsBefore);
+    const row = (await d.get("SELECT last_run_at FROM schedules WHERE id = ?", [sch.id])) as { last_run_at: string };
+    expect(row.last_run_at).toBe(new Date(later).toISOString());
+
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: null }, owner.apiKey);
+  });
 });

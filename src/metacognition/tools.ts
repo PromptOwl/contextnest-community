@@ -469,11 +469,21 @@ export async function metacognitionHoldFor(p: { nestId: string; personaEmail: st
 /** dry: a test run recorded it and filed nothing (reviewId empty, version 0). */
 export type DraftOutcome = { ok: true; nodeId: string; reviewId: string; version: number; dry?: boolean } | { ok: false; message: string };
 
+/** Tools safe in a test run: reads, plus the ones whose branch records instead of acting (PO-1558 EX-3). */
+export const TEST_RUN_TOOLS = new Set([
+  "search_nest", "list_nodes", "read_node", "fetch_feed", "mcp_list_tools",
+  "propose_edit", "propose_new", "comment", "request_access", "notify", "mcp_call",
+]);
+
 export async function runTool(ctx: ToolContext, name: string, input: Record<string, unknown>): Promise<ToolOutcome> {
   // One nest, the persona's own. Every tool reads ctx.nestId; this keeps a
   // future caller from handing it a different one.
   if (ctx.nestId !== ctx.agent.nest_id) {
     throw new Error(`metacognition: persona of ${ctx.agent.nest_id} asked to act in ${ctx.nestId}`);
+  }
+  // A test run allows only tools that read or only record; a tool added later is refused until listed here.
+  if (ctx.would && !TEST_RUN_TOOLS.has(name)) {
+    return { isError: true, content: `Test run: ${name} is not run. Say in your summary what you would do and why.` };
   }
   switch (name) {
     case "search_nest":

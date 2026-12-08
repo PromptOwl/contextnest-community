@@ -494,6 +494,20 @@ describe("metacognition is owner/admin only on REST too", () => {
     expect(isError(await call("workflow_run_get", { run_id: runId }))).toBe(false);
   });
 
+  it("a writer sees no metacognition run in the ledger, its trace or its rollups either (PO-1558 hidden)", async () => {
+    const own = JSON.parse(text(await call("context_agent_ledger", { agent: "nodes/archivist" })));
+    const entry = own.entries.find((e: any) => e.agent?.source === "metacognition");
+    expect(entry, JSON.stringify(own)).toBeTruthy();
+    const theirs = JSON.parse(text(await call("context_agent_ledger", { agent: "nodes/archivist" }, editor.apiKey)));
+    expect(theirs.entries).toEqual([]);
+    const trace = await call("context_agent_ledger_trace", { entry_id: entry.entry_id }, editor.apiKey);
+    expect(isError(trace)).toBe(true);
+    expect(text(trace)).toMatch(/not found/i);
+    expect(isError(await call("context_agent_ledger_trace", { entry_id: entry.entry_id }))).toBe(false);
+    const roll = text(await call("context_agent_rollups", {}, editor.apiKey));
+    expect(roll).not.toContain("nodes/archivist");
+  });
+
   it("a writer can't point a schedule or a hook at a metacognition agent", async () => {
     const sch = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60 }, editor.apiKey);
     expect(sch.status).toBe(403);

@@ -76,18 +76,26 @@ export async function schedulerTick(now: number = Date.now()): Promise<string[]>
       // A metacognition agent is executed by this server: its run is created
       // already claimed (so no poll-mode runner takes it) and started below.
       // One at a time per agent — a run still going skips this firing.
-      const serverRun =
-        config.FEATURE_METACOGNITION && !!(await getAgent(s.nest_id, s.agent_node))?.enabled;
-      if (serverRun) {
+      const agent = config.FEATURE_METACOGNITION ? await getAgent(s.nest_id, s.agent_node) : null;
+      const serverRun = !!agent?.enabled;
+      const nowIso = new Date(now).toISOString();
+      if (agent && serverRun) {
         const busy = await db.get(
           `SELECT id FROM runs WHERE nest_id = ? AND agent_node = ? AND status = 'running' AND claimed_by = ?`,
           [s.nest_id, s.agent_node, SERVER_CLAIM],
         );
         if (busy) continue;
+        // Over its monthly cost limit and the owner already told: move to the next
+        // firing without a run, so no cancelled row lands every tick (PO-1558 EX-8).
+        const { costLimitReached } = await import("../metacognition/service.js");
+        const over = await costLimitReached({ id: "", nest_id: s.nest_id }, agent);
+        if (over && !over.firstThisMonth) {
+          await db.run(`UPDATE schedules SET last_run_at = ?, updated_at = ? WHERE id = ?`, [nowIso, nowIso, s.id]);
+          continue;
+        }
       }
 
       const id = `run_${uuid()}`;
-      const nowIso = new Date(now).toISOString();
       await db.run(
         `INSERT INTO runs (id, nest_id, agent_node, triggered_by, status, inputs, started_at, parent_run_id, depth, claimed_by, claimed_at)
          VALUES (?, ?, ?, ?, 'running', NULL, ?, NULL, 0, ?, ?)`,
