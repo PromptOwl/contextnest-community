@@ -136,6 +136,33 @@ describe("PO-1556 review: consent holds under odd data and races", () => {
     expect(await getDb().get("SELECT 1 AS x FROM container_nests WHERE parent_nest_id = ? AND container_id = ?", [fern, dm])).toBeFalsy();
   });
 
+  it("R3: the yes fails to write → its new nest is removed and the ask stays open", async () => {
+    const dm = await dmWith(priya, vic);
+    expect((await nestAction(priya, dm, { action: "ask" })).status).toBe(200);
+    const { getDb } = await import("../src/db/client.js");
+    const { dmNestTestHooks } = await import("../src/chat/dm-nests.js");
+    const nestsBefore = Number(((await getDb().get("SELECT COUNT(*) AS n FROM nests")) as { n: number }).n);
+    dmNestTestHooks.beforeAnswerWrite = async () => {
+      throw new Error("disk full");
+    };
+    try {
+      expect((await nestAction(vic, dm, { action: "answer", yes: true })).status).toBe(500);
+    } finally {
+      delete dmNestTestHooks.beforeAnswerWrite;
+    }
+    expect(Number(((await getDb().get("SELECT COUNT(*) AS n FROM nests")) as { n: number }).n)).toBe(nestsBefore);
+    expect(await getDb().get("SELECT 1 AS x FROM container_nests WHERE parent_nest_id = ? AND container_id = ?", [fern, dm])).toBeFalsy();
+    expect((await asSession(vic, "GET", `/nests/${fern}/conversations/${cid(dm)}/nest`)).data.status).toBe("asked");
+  });
+
+  it("R5: two stops that race → one wins, the other gets a 409", async () => {
+    const dm = await dmWith(priya, alex);
+    expect((await nestAction(priya, dm, { action: "ask" })).status).toBe(200);
+    expect((await nestAction(alex, dm, { action: "answer", yes: true })).status).toBe(200);
+    const [a, b] = await Promise.all([nestAction(priya, dm, { action: "stop" }), nestAction(alex, dm, { action: "stop" })]);
+    expect([a.status, b.status].sort(), JSON.stringify([a.data, b.data])).toEqual([200, 409]);
+  });
+
   it("R4: a person who cannot make nests is told when they ask, not the other person when they say yes", async () => {
     const dm = await dmWith(dana, vic);
     const before = process.env.NEST_CREATION;

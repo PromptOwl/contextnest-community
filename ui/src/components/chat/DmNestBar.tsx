@@ -25,7 +25,8 @@ type Pending = { action: "ask" } | { action: "answer"; yes: true } | { action: "
 export function DmNestBar({ nestId, conversationId }: { nestId: string; conversationId: string }) {
   const qc = useQueryClient();
   const key = ["dm-nest", nestId, conversationId];
-  const q = useQuery({ queryKey: key, queryFn: () => api.getDmNest(nestId, conversationId), retry: false });
+  // The other person asks, answers or stops from their own tab: refetch on focus.
+  const q = useQuery({ queryKey: key, queryFn: () => api.getDmNest(nestId, conversationId), retry: false, refetchOnWindowFocus: "always" });
   const [confirm, setConfirm] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   if (!q.data) return null;
@@ -43,21 +44,20 @@ export function DmNestBar({ nestId, conversationId }: { nestId: string; conversa
     }
   };
 
+  // A nest from an earlier yes stays readable whatever the state: always link it.
+  const link = s.nest && <a className="underline" href={`/nest/${s.nest.id}`}>{s.nest.name}</a>;
+  const kept = link && <> You both still read what was saved: {link}.</>;
   let line: ReactNode;
   let actions: ReactNode = null;
-  if (s.status === "on" && s.nest) {
-    line = (
-      <>
-        Shared nest on: <a className="underline" href={`/nest/${s.nest.id}`}>{s.nest.name}</a>. Agreed by both of you. Only you two can read it.
-      </>
-    );
+  if (s.status === "on" && link) {
+    line = <>Shared nest on: {link}. Agreed by both of you. Only you two can read it.</>;
     actions = (
       <Button size="sm" variant="ghost" onClick={() => setConfirm({ action: "stop" })} data-testid="dm-nest-stop">
         Stop
       </Button>
     );
   } else if (s.status === "asked" && s.waiting_on_you) {
-    line = <>You were asked to keep a shared nest for this conversation. Nothing is saved unless you say yes.</>;
+    line = <>You were asked to keep a shared nest for this conversation. Nothing new is saved unless you say yes.{kept}</>;
     actions = (
       <>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run({ action: "answer", yes: false })} data-testid="dm-nest-no">
@@ -69,19 +69,18 @@ export function DmNestBar({ nestId, conversationId }: { nestId: string; conversa
       </>
     );
   } else if (s.status === "asked") {
-    line = <>You asked to keep a shared nest. Waiting for an answer. Nothing is saved yet.</>;
+    line = <>You asked to keep a shared nest. Waiting for an answer. Nothing new is saved yet.{kept}</>;
   } else {
     const blocked = s.can_ask_after && new Date(s.can_ask_after) > new Date();
-    line =
-      s.status === "stopped"
-        ? <>The shared nest is stopped. You both still read what was saved{s.nest ? <>: <a className="underline" href={`/nest/${s.nest.id}`}>{s.nest.name}</a></> : null}. Nothing new is saved.</>
-        : blocked
-          ? <>They said no. You can ask again after {s.can_ask_after!.slice(0, 10)}.</>
-          : <>No shared nest. Nothing from this conversation is kept.</>;
+    line = blocked
+      ? <>They said no. You can ask again after {s.can_ask_after!.slice(0, 10)}.{kept}</>
+      : link
+        ? <>The shared nest is stopped.{kept} Nothing new is saved.</>
+        : <>No shared nest. Nothing from this conversation is kept.</>;
     if (!blocked) {
       actions = (
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "ask" })} data-testid="dm-nest-ask">
-          {s.status === "stopped" ? "Ask to turn it back on" : "Ask to keep a shared nest"}
+          {link ? "Ask to turn it back on" : "Ask to keep a shared nest"}
         </Button>
       );
     }

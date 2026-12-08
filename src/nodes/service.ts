@@ -4223,15 +4223,19 @@ export function deleteNode(
   } = {},
 ): Promise<void> {
   return withWriteStats(nestId, "delete", async () => {
-    const title = await engineCache
-      .get(nestId)
-      .then(({ storage }) => storage.readDocument(nodeId))
-      .then((d) => String(d?.frontmatter?.title ?? nodeId))
-      .catch(() => nodeId);
-    await deleteNodeInner(nestId, nodeId, userEmail, opts);
     // A one-on-one's shared nest: the other person is told (PO-1556 EX-9).
-    const { notifyDmNestDelete } = await import("../chat/dm-nests.js");
-    await notifyDmNestDelete(nestId, title, userEmail).catch(() => {});
+    // Every other nest pays one primary-key read and nothing more.
+    const { dmNestLink, notifyDmNestDelete } = await import("../chat/dm-nests.js");
+    const dm = await dmNestLink(nestId);
+    const title = dm
+      ? await engineCache
+          .get(nestId)
+          .then(({ storage }) => storage.readDocument(nodeId))
+          .then((d) => String(d?.frontmatter?.title ?? nodeId))
+          .catch(() => nodeId)
+      : nodeId;
+    await deleteNodeInner(nestId, nodeId, userEmail, opts);
+    if (dm) await notifyDmNestDelete(dm, title, userEmail).catch(() => {});
   });
 }
 

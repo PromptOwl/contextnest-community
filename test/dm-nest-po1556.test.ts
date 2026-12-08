@@ -223,7 +223,12 @@ describe("PO-1556: a one-on-one keeps a nest only when both say yes", () => {
     expect((await post(alex, `/nests/${fern}/threads/${t}/promote`, { kind: "task", title: "Nope" })).status).toBe(409);
     expect((await inbox(alex)).some((m) => /stopped your shared nest/.test(m))).toBe(true);
     // Asked again and agreed again: writable again, same nest.
-    expect((await nestAction(alex, dm, { action: "ask" })).status).toBe(200);
+    const reask = await nestAction(alex, dm, { action: "ask" });
+    expect(reask.status).toBe(200);
+    // A new ask is not an agreement yet, but the saved nest is still shown.
+    expect(reask.data.agreed_by).toEqual([]);
+    expect(reask.data.agreed_at).toBeNull();
+    expect(reask.data.nest.id).toBe(shared);
     const again = await nestAction(dana, dm, { action: "answer", yes: true });
     expect(again.data.nest.id).toBe(shared);
     expect(await canWrite(alex, shared, "Back on")).toBe(true);

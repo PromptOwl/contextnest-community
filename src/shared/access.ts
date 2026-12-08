@@ -534,20 +534,20 @@ async function resolveChatNestAccess(
   // both are still here. Stopped (EX-4) or the other person gone (EX-7): the
   // one who remains reads what was saved, and nothing new is saved.
   if (row.chat_kind === "dm") {
+    // One read for the consent, the member count and the other person. The
+    // other's parent access is resolved only while the nest is on.
     const pair = (await getDb().get(
       `SELECT (SELECT status FROM container_nest_consents c WHERE c.parent_nest_id = ? AND c.container_id = ?) AS status,
-              (SELECT COUNT(*) FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?) AS members`,
-      [row.chat_parent, row.chat_container, row.chat_parent, row.chat_container],
-    )) as { status: string | null; members: number } | undefined;
-    let bothHere = Number(pair?.members ?? 0) === 2;
-    if (bothHere) {
-      const other = (await getDb().get(
-        `SELECT g.user_id FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ? AND g.user_id <> ? LIMIT 1`,
-        [row.chat_parent, row.chat_container, userId],
-      )) as { user_id: string } | undefined;
-      bothHere = !!other && isChatMember(await resolveNestAccess(row.chat_parent!, other.user_id));
-    }
-    if (pair?.status !== "on" || !bothHere) tier = "read";
+              (SELECT COUNT(*) FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?) AS members,
+              (SELECT g.user_id FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ? AND g.user_id <> ? LIMIT 1) AS other`,
+      [row.chat_parent, row.chat_container, row.chat_parent, row.chat_container, row.chat_parent, row.chat_container, userId],
+    )) as { status: string | null; members: number; other: string | null } | undefined;
+    const writable =
+      pair?.status === "on" &&
+      Number(pair.members) === 2 &&
+      !!pair.other &&
+      isChatMember(await resolveNestAccess(row.chat_parent!, pair.other));
+    if (!writable) tier = "read";
   }
   // The owner too is capped at the tier: a viewer there (or a one-on-one
   // without both people's yes) only reads here.

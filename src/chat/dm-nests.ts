@@ -117,13 +117,15 @@ function requireSession(caller: Caller): void {
 async function view(caller: Caller, id: string, me: string, members: string[]): Promise<DmNestState> {
   const row = await consentOf(caller.nestId, id);
   const link = await chatNestForContainer(caller.nestId, id);
+  // agreed_at outlives a stop: a new ask is not an agreement yet.
+  const agreed = row?.status === "on" || row?.status === "stopped";
   return {
     conversation: id,
     status: row?.status ?? "none",
     asked_by: row?.asked_by ?? null,
     asked_at: row?.asked_at ?? null,
-    agreed_by: row?.agreed_at ? members : [],
-    agreed_at: row?.agreed_at ?? null,
+    agreed_by: agreed ? members : [],
+    agreed_at: agreed ? row!.agreed_at : null,
     stopped_by: row?.status === "stopped" ? row.stopped_by : null,
     can_ask_after: row?.status === "declined" && row.asked_by === me ? row.declined_until : null,
     waiting_on_you: row?.status === "asked" && row.asked_by !== me,
@@ -231,19 +233,27 @@ export async function answerDmNest(caller: Caller, raw: unknown, yes: unknown): 
     madeHere = nest.id;
     link = await chatNestForContainer(caller.nestId, p.id);
   }
-  await dmNestTestHooks.beforeAnswerWrite?.();
   // Only the answer that finds the ask still open counts (review R3). A yes
-  // that loses leaves no nest behind.
-  const res = await getDb().run(
-    `UPDATE container_nest_consents SET status = 'on', answered_by = ?, answered_at = ?, agreed_at = ?, stopped_by = NULL, stopped_at = NULL
-      WHERE parent_nest_id = ? AND container_id = ? AND status = 'asked' AND asked_at = ?`,
-    [me, at, at, caller.nestId, p.id, row.asked_at],
-  );
+  // that loses, or fails, leaves no nest behind.
+  const dropMade = async () => {
+    if (!madeHere) return;
+    const { deleteNest } = await import("../nests/service.js");
+    await deleteNest(madeHere).catch(() => {});
+  };
+  let res: { changes?: number };
+  try {
+    await dmNestTestHooks.beforeAnswerWrite?.();
+    res = await getDb().run(
+      `UPDATE container_nest_consents SET status = 'on', answered_by = ?, answered_at = ?, agreed_at = ?, stopped_by = NULL, stopped_at = NULL
+        WHERE parent_nest_id = ? AND container_id = ? AND status = 'asked' AND asked_at = ?`,
+      [me, at, at, caller.nestId, p.id, row.asked_at],
+    );
+  } catch (err) {
+    await dropMade();
+    throw err;
+  }
   if (!res.changes) {
-    if (madeHere) {
-      const { deleteNest } = await import("../nests/service.js");
-      await deleteNest(madeHere).catch(() => {});
-    }
+    await dropMade();
     throw new ConflictError(ALREADY_ANSWERED);
   }
   if (link) await syncChatNest(link);
@@ -262,11 +272,15 @@ export async function stopDmNest(caller: Caller, raw: unknown): Promise<DmNestSt
   const p = await pair(caller, raw);
   const me = p.me.email.toLowerCase();
   const row = await consentOf(caller.nestId, p.id);
-  if (!row || row.status !== "on") throw new ConflictError("The shared nest is not on.");
-  await getDb().run(
-    `UPDATE container_nest_consents SET status = 'stopped', stopped_by = ?, stopped_at = ? WHERE parent_nest_id = ? AND container_id = ?`,
+  const NOT_ON = "The shared nest is not on.";
+  if (!row || row.status !== "on") throw new ConflictError(NOT_ON);
+  // Two stops that race: one wins, the other is told and sends no second note.
+  const res = await getDb().run(
+    `UPDATE container_nest_consents SET status = 'stopped', stopped_by = ?, stopped_at = ?
+      WHERE parent_nest_id = ? AND container_id = ? AND status = 'on'`,
     [me, new Date().toISOString(), caller.nestId, p.id],
   );
+  if (!res.changes) throw new ConflictError(NOT_ON);
   await insertNotification({
     nestId: caller.nestId,
     userEmail: p.other.email,
@@ -304,12 +318,17 @@ export async function assertDmThreadSavable(link: ChatNestLink, threadId: string
   }
 }
 
-/** EX-9: a saved note was deleted from a dm's nest: tell the other person. */
-export async function notifyDmNestDelete(nestId: string, nodeTitle: string, byEmail: string): Promise<void> {
+/** The dm link of a nest, or null for every other nest (one primary-key read). */
+export async function dmNestLink(nestId: string): Promise<ChatNestLink | null> {
   const link = (await getDb().get("SELECT * FROM container_nests WHERE nest_id = ? AND kind = 'dm'", [nestId]).catch(() => undefined)) as
     | ChatNestLink
     | undefined;
-  if (!link) return;
+  return link ?? null;
+}
+
+/** EX-9: a saved note was deleted from a dm's nest: tell the other person. */
+export async function notifyDmNestDelete(link: ChatNestLink, nodeTitle: string, byEmail: string): Promise<void> {
+  const nestId = link.nest_id;
   const others = (await getDb().all(
     `SELECT u.email, u.name FROM grants g JOIN users u ON u.id = g.user_id
       WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?`,
