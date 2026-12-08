@@ -589,12 +589,42 @@ async function pendingFor(v: Viewer): Promise<{ items: WaitingItem[]; pendingRev
       })
     ),
   ];
-  items.sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
+  items.sort(newestWaitingFirst);
   return { items, pendingReviews };
 }
 
+const TITLE_ORDER = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
 /**
- * What waits on this person's decision in this nest, newest first. THE answer
+ * THE order of what waits on a decision, wherever it is listed: the Stream's
+ * pending list and its Needs your decision filter, the Home rail (My Work's
+ * `decisions`) and MCP. Newest first, as instants (reviews carry SQL
+ * timestamps, outside edits ISO ones). A request is stamped to the second,
+ * so a batch submitted together shares one: inside a second the title
+ * decides, descending with numbers compared as numbers, so a numbered batch
+ * reads 54, 53 … 01 like the rest of the list (it read 45, 46, 47 …:
+ * recording 07, 2026-12-07). The id last, so the order never depends on the
+ * order the rows were read in.
+ */
+export function newestWaitingFirst(
+  x: Pick<WaitingItem, "at" | "title" | "id">,
+  y: Pick<WaitingItem, "at" | "title" | "id">,
+): number {
+  return (
+    instant(y.at) - instant(x.at) ||
+    TITLE_ORDER.compare(y.title, x.title) ||
+    (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
+  );
+}
+
+function instant(at: string): number {
+  const t = Date.parse(sortKey(at) + (/[zZ]|[+-]\d\d:?\d\d$/.test(at) ? "" : "Z"));
+  return Number.isNaN(t) ? 0 : t;
+}
+
+/**
+ * What waits on this person's decision in this nest, newest first
+ * (`newestWaitingFirst`). THE answer
  * to that question: the Stream badge and its Needs your decision filter
  * (nestDecisions below), the Home rail (My Work's `decisions` section) and MCP
  * (context_nest_stream, context_my_work) all read this, so they cannot
@@ -608,19 +638,30 @@ export async function waitingOn(opts: { nestId: string; userId: string; userEmai
 export type WaitingAcrossItem = WaitingItem & { nest_id: string; nest_name: string };
 const WAITING_ACROSS_MAX = 100;
 
+/** What waits across nests: the first rows, and the counts they come from. */
+export interface WaitingAcross {
+  /** Newest first (`newestWaitingFirst`), at most 100. */
+  items: WaitingAcrossItem[];
+  /** Everything that waits, however many rows `items` holds: Home's count. */
+  total: number;
+  /** Per nest: exactly what that nest's Stream counts as waiting. */
+  byNest: Record<string, number>;
+}
+
 /**
  * What waits on this person in every nest given (the nests they can read, by
  * name): `waitingOn` per nest, so a nest's rows here are exactly what its
  * Stream counts. Only nests with something pending are read, found with one
- * query per table. Newest first, capped at 100.
+ * query per table. The rows are capped at 100; the counts are not, so a count
+ * shown anywhere is the number, never the length of a page (recording 07).
  */
 export async function waitingOnAcross(opts: {
   userId: string;
   userEmail: string;
   nestName: Map<string, string>;
-}): Promise<WaitingAcrossItem[]> {
+}): Promise<WaitingAcross> {
   const nestIds = [...opts.nestName.keys()];
-  if (nestIds.length === 0 || !opts.userEmail) return [];
+  if (nestIds.length === 0 || !opts.userEmail) return { items: [], total: 0, byNest: {} };
   const marks = nestIds.map(() => "?").join(",");
   const db = getDb();
   const busy = new Set<string>();
@@ -633,16 +674,18 @@ export async function waitingOnAcross(opts: {
     for (const r of (await db.all(sql, nestIds)) as Array<{ nest_id: string }>) busy.add(r.nest_id);
   }
   const out: WaitingAcrossItem[] = [];
+  const byNest: Record<string, number> = {};
   for (const nestId of nestIds) {
     if (!busy.has(nestId)) continue;
     const items = await waitingOn({ nestId, userId: opts.userId, userEmail: opts.userEmail }).catch((err) => {
       console.error("[decisions] what waits failed", nestId, err);
       return [] as WaitingItem[];
     });
+    if (items.length) byNest[nestId] = items.length;
     for (const i of items) out.push({ ...i, nest_id: nestId, nest_name: opts.nestName.get(nestId) ?? nestId });
   }
-  out.sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
-  return out.slice(0, WAITING_ACROSS_MAX);
+  out.sort(newestWaitingFirst);
+  return { items: out.slice(0, WAITING_ACROSS_MAX), total: out.length, byNest };
 }
 
 /** Display names and agent-ness for a set of people (personas, then accounts). */

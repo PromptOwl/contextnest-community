@@ -75,6 +75,9 @@ export interface HomeRailViewProps {
   error: boolean;
   tasks: api.AssignedItem[];
   decisions: DecisionRow[];
+  /** What waits on a decision, however many rows `decisions` holds: the
+   *  section's count (each nest's Stream count, summed). */
+  decisionTotal: number;
   pinned: PinnedNestRow[];
   /** The Apps section's body (HomeApps); null draws the empty line. */
   apps: ReactNode;
@@ -129,7 +132,7 @@ export function HomeRailView(p: HomeRailViewProps) {
         )}
       </Section>
 
-      <Section title="Needs your decision" testId="home-rail-decisions" count={p.decisions.length} countTestId="home-rail-decisions-count">
+      <Section title="Needs your decision" testId="home-rail-decisions" count={p.decisionTotal} countTestId="home-rail-decisions-count">
         {p.error ? failed : p.loading ? <Empty text="Loading…" /> : p.decisions.length === 0 ? <Empty text={RAIL_EMPTY.decisions} /> : (
           <ul className="space-y-2">
             {shownDecisions.map((d) => {
@@ -146,8 +149,8 @@ export function HomeRailView(p: HomeRailViewProps) {
                 </li>
               );
             })}
-            {p.decisions.length > shownDecisions.length && (
-              <li className="text-xs text-muted-foreground">{p.decisions.length - shownDecisions.length} more in each nest&apos;s Stream</li>
+            {p.decisionTotal > shownDecisions.length && (
+              <li className="text-xs text-muted-foreground">{p.decisionTotal - shownDecisions.length} more in each nest&apos;s Stream</li>
             )}
           </ul>
         )}
@@ -185,14 +188,16 @@ function useRailWork() {
   const work = useQuery(reads.homeRail());
   const tasks = railTasks(work.data?.assigned);
   const decisions = decisionRows(work.data?.decisions);
-  return { work, tasks, decisions };
+  // The count is the server's total, never the rows read (recording 07).
+  const decisionTotal = work.data?.decisions_total ?? decisions.length;
+  return { work, tasks, decisions, decisionTotal, decisionsByNest: work.data?.decisions_by_nest };
 }
 
 /** How much waits in the rail (tasks and decisions), for the button that
  *  opens it where the rail is a sheet. Nothing while there is nothing. */
 export function HomeRailCount() {
-  const { tasks, decisions } = useRailWork();
-  const n = tasks.length + decisions.length;
+  const { tasks, decisionTotal } = useRailWork();
+  const n = tasks.length + decisionTotal;
   if (!n) return null;
   return (
     <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground" data-testid="home-rail-count">
@@ -204,10 +209,10 @@ export function HomeRailCount() {
 export function HomeRail() {
   const nav = useAppNav();
   const qc = useQueryClient();
-  const { work, tasks, decisions } = useRailWork();
+  const { work, tasks, decisions, decisionTotal, decisionsByNest } = useRailWork();
   const nests = useQuery(reads.nestList());
   const chat = useChatSummary();
-  const pinned = pinnedNestRows(nests.data?.nests ?? [], chat.data, decisions);
+  const pinned = pinnedNestRows(nests.data?.nests ?? [], chat.data, decisionsByNest);
   const nestRow = (id: string) => (nests.data?.nests ?? []).find((n: any) => n.id === id) as any;
   const [markingDone, setMarkingDone] = useState<string | null>(null);
 
@@ -241,6 +246,7 @@ export function HomeRail() {
       error={work.isError}
       tasks={tasks}
       decisions={decisions}
+      decisionTotal={decisionTotal}
       pinned={pinned}
       apps={<HomeApps nests={nests.data?.nests ?? []} variant="rail" />}
       markingDone={markingDone}

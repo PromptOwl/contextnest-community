@@ -469,12 +469,16 @@ export async function buildMyWork(params: {
   const decisions = wantNamed("decisions")
     ? await waitingOnAcross({ userId, userEmail: me, nestName }).catch((err) => {
         console.error("[me/work] decisions list failed", err);
-        return [];
+        return { items: [], total: 0, byNest: {} };
       })
     : null;
   const full = {
     ...(chat ? { chat } : {}),
-    ...(decisions ? { decisions: cap(decisions) } : {}),
+    // The rows are a page; `decisions_total` and `decisions_by_nest` are the
+    // counts (each nest's Stream count), which every count of them shows.
+    ...(decisions
+      ? { decisions: cap(decisions.items), decisions_total: decisions.total, decisions_by_nest: decisions.byNest }
+      : {}),
     items: cap(items),
     waiting: cap(waiting),
     notifications: cap(notifications),
@@ -505,6 +509,7 @@ export async function buildMyWork(params: {
   if (wantQueue) out.pagination = full.pagination;
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
+  if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
   return out;
 }
 

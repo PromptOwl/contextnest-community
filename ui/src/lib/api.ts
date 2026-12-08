@@ -4685,7 +4685,12 @@ export interface HomeDecision extends Omit<NestStreamDecision, "changes" | "more
 export async function getHomeRail() {
   return request<{
     assigned: AssignedItem[];
+    /** The first rows (at most 100), newest first. */
     decisions: HomeDecision[];
+    /** What waits, however many rows came: every count of it shows this. */
+    decisions_total?: number;
+    /** Per nest: that nest's Stream count. */
+    decisions_by_nest?: Record<string, number>;
   }>("/me/work?sections=assigned,decisions&limit=100");
 }
 

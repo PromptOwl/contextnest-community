@@ -108,6 +108,52 @@ describe("Finding 5: the count and the list of what waits are not cut at 50", ()
   });
 });
 
+// Recording 07 (2026-12-07): the Stream and the Home rail listed Dana's batch
+// as Office note 45, 46, 47 … first: newest second first, but oldest first
+// inside a second (requests are stamped to the second). One order, defined in
+// decision-service (newestWaitingFirst) and read by both: newest first; inside
+// one second by title, descending, numbers as numbers; then the id.
+describe("Recording 07: what waits is in one order, newest first, on the Stream and on Home", () => {
+  const expected = Array.from({ length: DRAFTS }, (_, k) => `Draft ${DRAFTS - k}`);
+
+  it("the Stream lists the 54 drafts 54, 53 … 1", async () => {
+    const r = await stream(priya, "?filter=needs&pending_limit=100");
+    expect(r.data.pending.map((p: any) => p.title)).toEqual(expected);
+  });
+
+  it("the Home rail's list (My Work decisions) is in the same order, the same ids", async () => {
+    const listed = (await stream(priya, "?filter=needs&pending_limit=100")).data.pending.map((p: any) => p.id);
+    const work = await jsonRequest(app, "GET", "/me/work?sections=decisions", undefined, priya.apiKey);
+    expect(work.status, JSON.stringify(work.data)).toBe(200);
+    expect(work.data.decisions.filter((d: any) => d.nest_id === nestId).map((d: any) => d.id)).toEqual(listed);
+  });
+
+  it("Home's count is the total that waits, nest by nest, not the rows returned", async () => {
+    const work = await jsonRequest(app, "GET", "/me/work?sections=decisions&limit=10", undefined, priya.apiKey);
+    expect(work.status, JSON.stringify(work.data)).toBe(200);
+    expect(work.data.decisions).toHaveLength(10);
+    expect(work.data.decisions_total).toBe(DRAFTS);
+    expect(work.data.decisions_by_nest).toEqual({ [nestId]: DRAFTS });
+    // MCP context_my_work says the same number (parity).
+    const r = await rpc(priya.apiKey, "context_my_work", { sections: ["decisions"], limit: 10 });
+    expect(r.text).toContain(`## Needs your decision (${DRAFTS})`);
+  });
+
+  it("newestWaitingFirst: instants, not strings; then title, numbers as numbers; then id", async () => {
+    const { newestWaitingFirst } = await import("../src/governance/decision-service.js");
+    const item = (id: string, title: string, at: string) => ({ id, title, at });
+    const rows = [
+      item("a", "Office note 09", "2026-12-07 10:00:00"),
+      item("b", "Office note 10", "2026-12-07 10:00:00"),
+      item("c", "Outside edit", "2026-12-07T09:59:59.900Z"),
+      item("d", "Office note 10", "2026-12-07 10:00:00"),
+      item("e", "Newer", "2026-12-07T10:00:00.500Z"),
+    ];
+    expect([...rows].sort(newestWaitingFirst).map((r) => r.id)).toEqual(["e", "b", "d", "a", "c"]);
+    expect([...rows].reverse().sort(newestWaitingFirst).map((r) => r.id)).toEqual(["e", "b", "d", "a", "c"]);
+  });
+});
+
 describe("Finding 6: a filter is applied before the page is cut, and the activity pages", () => {
   it("Apps and tables finds the app that is older than the newest 30 changes", async () => {
     const r = await stream(priya, "?filter=apps");

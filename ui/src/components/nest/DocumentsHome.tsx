@@ -34,7 +34,7 @@ interface Props {
   folderCount: number;
   editedThisWeek: number;
   /** Governed nest only: the counts the summary line adds. */
-  governance?: { pending: number; approved: number; reviewable: number };
+  governance?: { pending: number; approved: number; needsDecision: number };
   /** Open the Review Queue; omitted when the caller can't see it. */
   onOpenReview?: () => void;
   recent: RecentItem[];
