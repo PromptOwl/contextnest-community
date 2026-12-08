@@ -14,6 +14,46 @@ import { propertyChanges, reviewComparison, defaultReviewTab, withPropertySummar
 
 const lines = (n: number, prefix = "line") => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`);
 
+// Found recording the red-team fixes (2026-12-07): the gutter numbered the review diff from 0, so
+// line 150 of the document showed as 149. Lines are numbered from 1 on both
+// sides, as in the editor and on GitHub.
+describe("the diff gutter numbers lines from 1, on both sides", () => {
+  it("a change on line 150 is line 150, old and new; the first line is 1", () => {
+    const before = lines(300);
+    const after = lines(300);
+    after[149] = "line 150 — rewritten";
+    const rows = toRows(unifiedDiff(before.join("\n"), after.join("\n")) ?? "");
+    expect(rows[0]).toMatchObject({ kind: "ctx", oldNo: 1, newNo: 1 });
+    expect(rows.find((r) => r.kind === "del")).toMatchObject({ oldNo: 150, newNo: null });
+    expect(rows.find((r) => r.kind === "add")).toMatchObject({ oldNo: null, newNo: 150 });
+    expect(rows[rows.length - 1]).toMatchObject({ oldNo: 300, newNo: 300 });
+  });
+
+  it("an added line shifts the new side only, still from 1", () => {
+    const rows = toRows(unifiedDiff("a\nb", "new\na\nb") ?? "");
+    expect(rows.map((r) => [r.kind, r.oldNo, r.newNo])).toEqual([
+      ["add", null, 1],
+      ["ctx", 1, 2],
+      ["ctx", 2, 3],
+    ]);
+  });
+
+  it("a stored patch keeps its hunk header's numbers", () => {
+    const rows = toRows("@@ -7,2 +7,2 @@\n same\n-old\n+new");
+    expect(rows.slice(1).map((r) => [r.kind, r.oldNo, r.newNo])).toEqual([
+      ["ctx", 7, 7],
+      ["del", 8, null],
+      ["add", null, 8],
+    ]);
+  });
+
+  it("the rendered gutter starts at 1", () => {
+    const html = renderToStaticMarkup(<DiffViewer patch={unifiedDiff("one\ntwo", "one\n2")} />);
+    expect(html).not.toMatch(/>0<\/span>/);
+    expect(html).toMatch(/>1<\/span>/);
+  });
+});
+
 describe("EX-1/EX-2: only the changed lines, unchanged runs folded", () => {
   const before = lines(300).join("\n");
   const afterArr = lines(300);
