@@ -34,7 +34,8 @@ var rows = data.d.ok ? data.d.rows : [];   // [{ id: "r1", title: "…", done: "
 Add a row:
 
 ```js
-var token = JSON.parse(document.getElementById("nest-write-token").textContent);
+var tokenEl = document.getElementById("nest-write-token"); // absent until view and page are approved
+var token = tokenEl ? JSON.parse(tokenEl.textContent) : null;
 window.parent.postMessage({ type: "nest-write", block: "d", token: token,
   ops: [{ op: "append", row: { id: "r" + Date.now(), title: "New lead" } }] }, "*");
 window.addEventListener("message", function (e) {

@@ -5,7 +5,7 @@
  * write-back) is a live app. One recipe text (src/views/app-recipe.ts) tells
  * every reader how to build one: the MCP create/update descriptions, Hootie's
  * system prompt, API.md and a "Build an app" document in every recipe seed.
- * Each `it` names the example it covers (EX-1..EX-7).
+ * Each `it` names the example it covers (EX-1..EX-6).
  */
 import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "fs";
@@ -15,7 +15,6 @@ import { parseManifest } from "../src/surfaces/services/seed-format.js";
 
 const ROOT = process.cwd();
 const RECIPES = ["product-factory", "gtm-factory", "operations", "ideation"];
-const SEEDS_WITH_HOWTO = RECIPES;
 /** The words every copy of the recipe must carry. */
 const STEPS = [/type:? "?table"?/i, /:key/, /type:? "?artifact"?/i, /type:? "?view"?/i, /data_from/, /write_to/, /view:app/];
 
@@ -95,13 +94,13 @@ describe("EX-5: API.md has a Build an app section with the contract as built", (
 });
 
 describe("EX-6: every recipe seed brings a Build an app document", () => {
-  const readSeedNode = (seed: string) => readFileSync(join(ROOT, "seeds", seed, "build-an-app.md"), "utf8");
+  const readSeedNode = (seed: string) => readFileSync(join(ROOT, "seeds", seed, "build-an-app.md"), "utf8").replace(/\r\n/g, "\n");
   it("each seed lists it at the nest root, and every copy is the same text", () => {
-    const first = readSeedNode(SEEDS_WITH_HOWTO[0]);
+    const first = readSeedNode(RECIPES[0]);
     expect(first).toMatch(/^---\ntitle: Build an app\n---/);
     for (const re of STEPS) expect(first).toMatch(re);
     expect(first).toMatch(/not a `<form>`/);
-    for (const seed of SEEDS_WITH_HOWTO) {
+    for (const seed of RECIPES) {
       const m = parseManifest(readFileSync(join(ROOT, "seeds", seed, "seed.md"), "utf8"));
       expect(m.nodes, seed).toContainEqual({ id: `seeds/${seed}/build-an-app`, target: "build-an-app" });
       expect(readSeedNode(seed), seed).toBe(first);
