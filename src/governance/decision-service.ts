@@ -589,12 +589,42 @@ async function pendingFor(v: Viewer): Promise<{ items: WaitingItem[]; pendingRev
       })
     ),
   ];
-  items.sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
+  items.sort(newestWaitingFirst);
   return { items, pendingReviews };
 }
 
+const TITLE_ORDER = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
 /**
- * What waits on this person's decision in this nest, newest first. THE answer
+ * THE order of what waits on a decision, wherever it is listed: the Stream's
+ * pending list and its Needs your decision filter, the Home rail (My Work's
+ * `decisions`) and MCP. Newest first, as instants (reviews carry SQL
+ * timestamps, outside edits ISO ones). A request is stamped to the second,
+ * so a batch submitted together shares one: inside a second the title
+ * decides, descending with numbers compared as numbers, so a numbered batch
+ * reads 54, 53 … 01 like the rest of the list (it read 45, 46, 47 …:
+ * recording 07, 2026-12-07). The id last, so the order never depends on the
+ * order the rows were read in.
+ */
+export function newestWaitingFirst(
+  x: Pick<WaitingItem, "at" | "title" | "id">,
+  y: Pick<WaitingItem, "at" | "title" | "id">,
+): number {
+  return (
+    instant(y.at) - instant(x.at) ||
+    TITLE_ORDER.compare(y.title, x.title) ||
+    (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
+  );
+}
+
+function instant(at: string): number {
+  const t = Date.parse(sortKey(at) + (/[zZ]|[+-]\d\d:?\d\d$/.test(at) ? "" : "Z"));
+  return Number.isNaN(t) ? 0 : t;
+}
+
+/**
+ * What waits on this person's decision in this nest, newest first
+ * (`newestWaitingFirst`). THE answer
  * to that question: the Stream badge and its Needs your decision filter
  * (nestDecisions below), the Home rail (My Work's `decisions` section) and MCP
  * (context_nest_stream, context_my_work) all read this, so they cannot
@@ -641,7 +671,7 @@ export async function waitingOnAcross(opts: {
     });
     for (const i of items) out.push({ ...i, nest_id: nestId, nest_name: opts.nestName.get(nestId) ?? nestId });
   }
-  out.sort((x, y) => sortKey(y.at).localeCompare(sortKey(x.at)));
+  out.sort(newestWaitingFirst);
   return out.slice(0, WAITING_ACROSS_MAX);
 }
 
