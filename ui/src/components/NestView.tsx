@@ -34,7 +34,7 @@ import { prettyFolderPath } from "./FolderTree";
 export { NodeTypeIcon } from "./nest/NodeTypeIcon";
 import { folderOfNode } from "./nest/node-display";
 import { GenerateContextModal } from "./GenerateContextModal";
-import { groupNodesByFolder, queueBreakdown } from "@/lib/nest-overview";
+import { groupNodesByFolder } from "@/lib/nest-overview";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { NestSettingsModal } from "./NestSettingsModal";
 import { PushConfirmationModal } from "./PushConfirmationModal";
@@ -960,13 +960,6 @@ export function NestView({
     return true;
   });
 
-  // The caller's own pending submissions. SoD keeps these out of the
-  // actionable queue above (authors can't approve their own work), which made
-  // it look like "submit for review did nothing." Surface them in their own
-  // section so the submitter sees their request IS queued. (CU-wdqcpztgwm)
-  const myPendingSubmissions = reviewQueue.filter(
-    (r) => r.requestedBy.toLowerCase() === currentEmail,
-  );
   // What waits on this viewer's decision: Stream's badge and its first filter
   // (PO-1629). Only what they may decide, on documents they can read.
   const decisionCount =
@@ -1049,9 +1042,10 @@ export function NestView({
     if (!isReadOnly && canManageGovernance) setShowSettings(true);
   }, [initialSettings, initialLoad, isReadOnly, canManageGovernance]);
 
-  // Computed here so the Review Queue card binds to reviewableQueue.length
-  // (what the user can actually act on) instead of reviewQueue.length
-  // (raw size, which over-promised before — see CU-86ahn99fv).
+  // "N waiting on your decision" is the Stream's own count (decisionCount,
+  // decision-service waitingOn), never the length of the review queue this
+  // page fetched: that is cut at 50, and the header said 50 while the Stream,
+  // its tab and Home said 56 (recording 07, 2026-12-07).
   const stats = {
     total: census?.total ?? nodes.length,
     pending: census?.statuses?.pending_review ?? 0,
@@ -1061,14 +1055,8 @@ export function NestView({
     approved:
       census?.aiReady ??
       (census?.statuses?.approved ?? 0) + (census?.statuses?.published ?? 0),
-    reviewQueue: reviewQueue.length,
-    reviewable: reviewableQueue.length,
+    needsDecision: decisionCount,
   };
-  const queueNote = queueBreakdown({
-    pending: stats.reviewQueue,
-    reviewable: stats.reviewable,
-    ownBlocked: myPendingSubmissions.filter((r) => !reviewableQueue.includes(r)).length,
-  });
 
   // Documents grouped by folder, for Reader Mode's nav (lib/nest-overview,
   // tested there). Memoised: FolderTree memoises on this reference.
