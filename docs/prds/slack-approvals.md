@@ -40,6 +40,7 @@ The Nest Slack app can already send DMs, handle button clicks and link a Slack u
 | Slack app, bot token, interactivity, App Home, `/nest` | `src/surfaces/adapters/slack/*` | Sending DMs and handling clicks |
 | Identity links | `surface_identity_links`, `src/surfaces/services/identity-service.ts` | Who a Slack user is in ContextNest |
 | Install OAuth | `startOAuth` and `/oauth/callback` in `src/surfaces/adapters/slack/routes.ts` (one-time state bound to the browser session in `surface_oauth_states`, 10 minutes). The installer is already linked here (`completeInstallerLink`). | The Connect Slack sign-in (D2) |
+| OpenID Connect client | `src/auth/oidc.ts`: `discover()`, ID-token checks against the provider's keys with `jose` (issuer, audience, nonce, expiry), PKCE | Checking Slack's ID token (D2) |
 | The checks that decide whether Nest may post nest text in a channel | `src/surfaces/core/guard.ts` (`surface_ok`) | Shared channels (§G) |
 | Message log | `src/notify/outbound-log.ts` | Recording each DM |
 
@@ -84,15 +85,22 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
   - **Not connected:** a **Connect Slack** button.
   - **Connected:** "Connected as @name in Workspace since date", an on/off switch for Slack notifications, and **Disconnect**.
   - **Needs reconnecting** (an admin revoked the link, or the workspace was disconnected): **Reconnect**.
-- **D2. Sign-in.** Connect Slack starts Sign in with Slack with `openid email profile`. The person must already be signed in to ContextNest in that browser. The state is single use, lasts 10 minutes, and is bound to that browser session and user, as in the install flow. The ID token's nonce is checked.
-- **D3. Checks on return.** The server reads the Slack user, workspace and Enterprise IDs and links that Slack user to the signed-in ContextNest user.
-  - The workspace must be one this server is connected to. Otherwise: "This Slack workspace isn't connected to ContextNest", and nothing is linked.
+- **D2. Sign-in.** Connect Slack sends the person to `https://slack.com/openid/connect/authorize` with:
+  - `scope=openid email profile`;
+  - `team=<the install's workspace ID>`, so someone already signed in to that workspace skips Slack's consent screen;
+  - `state`, `nonce`, and a PKCE `code_challenge`.
+
+  The person must already be signed in to ContextNest in that browser. The state is single use, lasts 10 minutes, and is bound to that browser session and user, as in the install flow. This is a separate sign-in from the app install, because Slack refuses to combine Sign in with Slack scopes with any other scopes (`invalid_scope`).
+
+  The code is exchanged with `openid.connect.token`, passing the client ID and secret, the `code_verifier` and the same `redirect_uri`. The ID token is checked with the existing OpenID Connect client (`src/auth/oidc.ts`, issuer `https://slack.com`): signature against Slack's published keys (RS256), issuer, audience (the app's client ID), expiry and nonce.
+- **D3. Checks on return.** The server reads the Slack user ID (`sub`, also `https://slack.com/user_id`) and the workspace ID (`https://slack.com/team_id`) from the ID token. The token has no Enterprise ID, so that comes from the bot's `users.info`. The server then links that Slack user to the signed-in ContextNest user.
+  - The workspace must be one this server is connected to. Otherwise: "This Slack workspace isn't connected to ContextNest", and nothing is linked. This check is required, not optional: Slack treats `team` only as a hint and can sign the person in to another workspace without telling the app.
   - Bots, deactivated users, guests and people outside the organization (Slack Connect) are refused. This is the same rule email matching uses (`identity-rules.ts` condition 2), checked with the bot's `users.info`.
   - The emails don't have to match. Signing in to both accounts proves it's the same person. The Slack email is saved on the link.
   - If that Slack user is already linked to another ContextNest account, the link is refused with "ask an administrator".
   - If this person is already linked to another Slack user in that workspace, both accounts are shown and they can replace the old link, which is then revoked.
 - **D4.** The link is recorded as method `oauth`, already confirmed.
-- **D5.** No Slack user token is kept. After reading who the person is, the server calls `auth.revoke`. Nothing secret is stored per person.
+- **D5.** No Slack user token is kept. After reading who the person is, the server calls `auth.revoke` with the user token, which Slack documents as the way to sign someone out of a Sign in with Slack app. No refresh token is requested or stored. Nothing secret is stored per person.
 - **D6.** After connecting, the bot DMs a welcome: "You're connected. Review requests for the nests you review will come here." It says how to turn them off. The existing "your account was linked" email still goes out.
 - **D7.** Every "link your account" prompt starts this flow:
   - the App Home "Link my account" button;
@@ -115,10 +123,10 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
 
 ## 9. Slack app changes (F)
 
-- **F1.** Add the user scopes `openid`, `email` and `profile` to the manifest (`src/surfaces/adapters/slack/manifest.ts` and `docs/surfaces/slack-app-manifest.json`). **Needs sign-off:** this changes the rule in the Surfaces PRD §5.4 that the app has no user scopes.
-- **F2.** Reuse the existing redirect URL, with the state telling the install and the person's sign-in apart.
-- **F3.** Existing servers download the manifest again and update the app. Setup already explains how. Until they do, Setup says "Connect Slack needs an app update".
-- **F4.** Works for both the server's own Slack app and a customer-owned app.
+- **F1.** The manifest does **not** get `openid`, `email` or `profile`. Slack's Sign in with Slack setup asks only for a Redirect URL, and the scopes are requested in the sign-in link. `oauth_config.scopes.user` lists the user scopes requested *at install*, and Slack refuses an install that mixes Sign in with Slack scopes with other scopes. The manifest keeps "no user scopes" (Surfaces PRD §5.4). See S2 for the short-lived token the sign-in creates.
+- **F2.** The sign-in returns to `/surfaces/slack/oauth/callback/connect`. Slack accepts a `redirect_uri` that is a subdirectory of a configured Redirect URL, and the install's `/surfaces/slack/oauth/callback` is already configured. Keeping the install and the person's sign-in on separate routes keeps the two flows apart.
+- **F3.** Existing servers need no Slack app change and no reinstall: no scopes change and the redirect URL is already configured. This needs confirming once in a real workspace (§12).
+- **F4.** Works for both the server's own Slack app and a customer-owned app. A Slack app that isn't publicly distributed can only be authorized in the workspace that owns it (`invalid_team_for_non_distributed_app`). That is the same limit the install has, so Connect works wherever the install works.
 
 ## 10. Shared channels (G)
 
@@ -174,17 +182,26 @@ These use the same DM, buttons, in-place updates and rules as A–C.
 **Needs product sign-off before build**
 
 - **S1.** The Surfaces design rule "No DM nudges, ever" (`src/surfaces/services/home-service.ts`). This feature sends a DM per approval, so it needs an explicit exception.
-- **S2.** The rule that the Slack app has no user scopes (F1).
+- **S2.** The manifest keeps "no user scopes" (F1), but each Connect sign-in creates a user token limited to `openid email profile` for a few seconds before it is revoked (D5). Confirm this fits the least-privilege rule in Surfaces PRD §5.4.
 
 The roadmap already lists the related decision, what "signed in" means for a Slack identity, for Misha.
 
-**To confirm against Slack's docs.** Slack's docs couldn't be reached from the session that wrote this, so these are unverified:
+**Checked against Slack's docs on 2026-12-08** (docs.slack.dev: Sign in with Slack, `openid.connect.token`, `openid.connect.userInfo`, `auth.revoke`, the app manifest reference, Installing with OAuth):
 
-- the Sign in with Slack endpoints (`slack.com/openid/connect/authorize`, `openid.connect.token`, `openid.connect.userInfo`);
-- the ID-token field names for the user, workspace and Enterprise IDs;
-- whether adding user scopes forces each workspace to reinstall the app;
-- support for the nonce and for PKCE;
-- behaviour on Enterprise Grid.
+- **Endpoints:** `https://slack.com/openid/connect/authorize`, `openid.connect.token`, `openid.connect.userInfo`. The issuer is `https://slack.com`, signing is RS256, and the keys are published at `https://slack.com/openid/connect/keys`.
+- **ID-token fields:** `sub` and `https://slack.com/user_id` (the Slack user ID), `https://slack.com/team_id`, `email`, `email_verified`, `nonce`. Neither the ID token nor `userInfo` includes an Enterprise ID.
+- **Security parameters:** `state` and `nonce` are supported. PKCE is supported: `code_verifier` is required when the sign-in link sent a `code_challenge`.
+- **Workspace hint:** `team` is only a hint, and Slack may fall back to another workspace without telling the app.
+- **Scope mixing:** Sign in with Slack scopes can't be combined with other scopes in one flow (`invalid_scope`).
+- **Distribution:** an app that isn't distributed only works in the workspace that owns it.
+- **Redirect URL:** `redirect_uri` may be a subdirectory of a configured Redirect URL.
+- **Revoking:** `auth.revoke` is documented for signing a user out of a Sign in with Slack app.
+
+**To confirm in a real workspace (the docs don't settle these):**
+
+- Slack accepts the `openid` scopes without them being declared in the app's configuration. The setup section lists only a Redirect URL, but the docs don't say so outright. If Slack refuses, the fallback is declaring them, which brings back the reinstall question and S2 as first written.
+- Slack returns the code with a normal redirect (GET), as its guide describes. Its discovery document lists `response_modes_supported: ["form_post"]`. A cross-site POST wouldn't carry the `SameSite=Lax` session cookie, so the callback's session check would fail. If Slack posts, the callback answers with a page that re-requests itself on this server, which brings the cookie.
+- Enterprise Grid: a workspace-level install in a Grid organization, and someone signing in who belongs to several of its workspaces.
 
 ## 13. Later phases
 
@@ -203,7 +220,7 @@ Kept in the web app: nest settings, stewards, sharing and visibility, structure 
 - **Recipients:** document, tag and nest stewards; falling back to the owner; leaving out the submitter, agents and service users; leaving out people who can't open the document; private personal nests; Slack-captured drafts skipped.
 - **Actions:** approve, request changes and reject each call review-service with the right `kind`. A clicker who isn't allowed gets the refusal and nothing changes. A click on an old version is refused (B2). A click on something already decided is a no-op (B3). A click from another workspace, another channel or someone else's DM is refused (B4).
 - **Updates:** every recipient's DM updates on a decision from the web, MCP or Slack. Withdrawals and edits that move the review to a new version update the DMs. Bursts become one summary (C3).
-- **Connect:** the state is single use, expires, and is tied to one session and user. Workspace mismatch, guests and outside users are refused. A Slack user linked to another account is refused, and replacing your own link works. The token is revoked and nothing secret is stored. Disconnect stops DMs at once.
+- **Connect:** the state is single use, expires, and is tied to one session and user. The ID token is refused for a wrong nonce, audience, issuer or signature, or when expired. A missing or wrong PKCE verifier is refused. A different workspace in `https://slack.com/team_id` than the `team` hint is refused. Guests and outside users are refused. A Slack user linked to another account is refused, and replacing your own link works. `auth.revoke` is called and nothing secret is stored. Disconnect stops DMs at once.
 - **Shared channels:** no nest text is ever posted in an `is_ext_shared` channel by any path. The disconnect notice leaves out the name there.
 - **§H:** each decision type sends to its list, re-checks its gate and updates in place.
 - **Delivery:** a Slack outage or a 429 never fails or slows the action, and every send is in the message log.
