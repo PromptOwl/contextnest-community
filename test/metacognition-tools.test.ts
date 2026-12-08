@@ -214,3 +214,18 @@ describe("outbound requests (net.ts)", () => {
     }
   });
 });
+
+describe("po-1558 EX-3 test run: one guard at the dispatcher", () => {
+  const ctx = { nestId: "n1", agent: { nest_id: "n1" }, would: [] } as unknown as ToolContext;
+
+  it("refuses a tool that is not on the test-run list, before it runs", async () => {
+    const out = await runTool(ctx, "delete_everything", {});
+    expect(out).toEqual({ isError: true, content: expect.stringMatching(/^Test run: delete_everything is not run/) });
+  });
+
+  it("covers every tool an agent can be given: a new tool fails here until someone decides its test-run behaviour", async () => {
+    const { TEST_RUN_TOOLS, TOOLS } = await import("../src/metacognition/tools.js");
+    const all = [...TOOLS.map((t) => t.name), "notify"];
+    expect([...TEST_RUN_TOOLS].sort()).toEqual([...new Set(all)].sort());
+  });
+});

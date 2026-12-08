@@ -2929,14 +2929,48 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("107_container_nests");
   }
 
-  // 108: templates carry tables, views and artifacts (PO-1618), so
+  // 108: a schedule at a time of day (PO-1558): "Mondays 8:00" in the
+  //   creator's zone. NULL at_time = the old every-N-minutes interval.
+  if (!hasMigration("108_schedule_time_of_day")) {
+    db.exec(`
+      ALTER TABLE schedules ADD COLUMN at_time TEXT;
+      ALTER TABLE schedules ADD COLUMN weekday INTEGER;
+      ALTER TABLE schedules ADD COLUMN time_zone TEXT;
+    `);
+    recordMigration("108_schedule_time_of_day");
+  }
+
+  // 109 — a one-on-one's shared nest needs both people's yes (PO-1556). One
+  //   row per dm: asked → on (both agreed) | declined (30-day cooldown) →
+  //   stopped. The nest itself is a container_nests row of kind 'dm'.
+  if (!hasMigration("109_container_nest_consents")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+    `);
+    recordMigration("109_container_nest_consents");
+  }
+
+  // 110: templates carry tables, views and artifacts (PO-1618), so
   //   surface_seed_items.kind takes three more values. Same rebuild as 103.
-  if (!hasMigration("108_seed_item_carried_kinds")) {
+  if (!hasMigration("110_seed_item_carried_kinds")) {
     db.transaction(() => {
       const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_seed_items'").get() as { sql?: string } | undefined;
       if (t?.sql && !t.sql.includes(`'${SEED_ITEM_NEWEST_KIND}'`)) db.exec(seedItemKindsRebuildSqlite("(datetime('now'))"));
     })();
-    recordMigration("108_seed_item_carried_kinds");
+    recordMigration("110_seed_item_carried_kinds");
   }
 }
 

@@ -17,6 +17,7 @@ import { useAppNav } from "../../../lib/app-nav";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { relTime } from "../../../lib/dates";
 import { chatRows, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
+import { addableNests } from "../../../lib/register-agent";
 import { plainExcerpt } from "../../../lib/plain-excerpt";
 import { keys, reads } from "../../../lib/queries";
 import { useChatSummary } from "../../../components/chat/ChatEntry";
@@ -25,6 +26,7 @@ import { ChatPage } from "../../../components/chat/ChatPage";
 import { DocStream } from "../../../components/DocStream";
 import { HootiePanel } from "../../../components/HootiePanel";
 import { MentionRows } from "../../../components/my-work/MentionRows";
+import { AddAgentDialog } from "../../../components/AddAgentDialog";
 import hootieIcon from "../../../assets/hootie.svg";
 
 const PLACE_KEY = "chat-place";
@@ -106,6 +108,12 @@ export default function ChatHome() {
   // A reply waiting on me comes before my agents' own last words.
   const agentThreads = [...myAgents].sort((a, b) => Number(b.answered) - Number(a.answered));
   const [done, setDone] = useState<string | null>(null);
+  // PO-1557: add an agent from My agents, in the nests where hiring one is
+  // open to this person (writers).
+  const nestList = useQuery({ ...reads.nestList(), enabled: agentStreamEnabled });
+  const canRegisterIn = useMemo(() => addableNests(nestList.data?.nests ?? [], agentStreamEnabled), [nestList.data, agentStreamEnabled]);
+  const [registering, setRegistering] = useState(false);
+  const noAgentsYet = "No agent has written in chat or comments under your name yet. Connect one to a nest and it shows here when it speaks.";
 
   // Where to land: the channel with something new, else the first, else Hootie, else Updates.
   const current: ChatPlace | null = place && (place.kind !== "channel" || nests.some((n) => n.nest_id === place.nestId)) ? place : null;
@@ -253,7 +261,18 @@ export default function ChatHome() {
           </Pane>
         )}
         {at("agents") && (
-          <Pane title="My agents" hint="What agents wrote under your name, in every nest you can read. Open one to answer it, or to talk to it with an @mention.">
+          <Pane
+            title="My agents"
+            hint="What agents wrote under your name, in every nest you can read. Open one to answer it, or to talk to it with an @mention."
+            action={
+              canRegisterIn.length > 0 ? (
+                <Button size="sm" variant="outline" onClick={() => setRegistering(true)} data-testid="my-agents-register">
+                  <Plus className="mr-1.5 h-4 w-4" aria-hidden />
+                  Add an agent
+                </Button>
+              ) : null
+            }
+          >
             {agents.isError ? (
               <p className="text-sm text-muted-foreground">
                 Couldn&rsquo;t load your agents.{" "}
@@ -263,7 +282,7 @@ export default function ChatHome() {
               </p>
             ) : myAgents.length === 0 ? (
               <div className="space-y-3 text-sm text-muted-foreground">
-                <p>{agents.isLoading ? "Loading…" : "No agent has written in chat or comments under your name yet. Connect one to a nest and it shows here when it speaks."}</p>
+                <p>{agents.isLoading ? "Loading…" : noAgentsYet}</p>
                 {!agents.isLoading && nests[0] && (
                   <Button size="sm" variant="outline" onClick={() => openNest(nests[0].nest_id, nests[0].nest_name, false, false)}>
                     Open {nests[0].nest_name}
@@ -297,6 +316,7 @@ export default function ChatHome() {
             )}
           </Pane>
         )}
+        <AddAgentDialog open={registering} onOpenChange={setRegistering} nests={canRegisterIn} defaultNest={scoped === "all" ? null : scoped} />
         {!current && <p className="p-8 text-sm text-muted-foreground">{summary.isLoading ? "Loading chat…" : "Nothing to talk in yet. Ask a nest owner to add you, or to turn chat on."}</p>}
       </main>
     </div>
@@ -319,12 +339,15 @@ function Section({ title, action, children }: { title: string; action: { label: 
   );
 }
 
-function Pane({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+function Pane({ title, hint, action, children }: { title: string; hint: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="shrink-0 border-b px-6 py-3">
-        <h2 className="text-base font-semibold">{title}</h2>
-        <p className="text-sm text-muted-foreground">{hint}</p>
+      <header className="flex shrink-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b px-6 py-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base font-semibold">{title}</h2>
+          <p className="text-sm text-muted-foreground">{hint}</p>
+        </div>
+        {action}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
     </div>

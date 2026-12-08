@@ -16,7 +16,7 @@
 /**
  * What a seed can write (PO-1411 adds a recipe's board, channel and task
  * stages to the S3 four; PO-1618 adds tables, views and artifacts). Widening
- * this list needs a rebuild migration (103, then 108) below.
+ * this list needs a rebuild migration (103, then 110) below.
  */
 export const SEED_ITEM_KINDS = ["folder", "node", "context", "definition", "board", "channel", "task_rules", "table", "view", "artifact"] as const;
 /** The newest kind: a table whose CHECK lacks it needs the rebuild. */
