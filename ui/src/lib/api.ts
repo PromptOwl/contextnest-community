@@ -4893,6 +4893,11 @@ export interface Schedule {
   id: string;
   agent_node: string;
   every_minutes: number;
+  /** A time of day ("HH:MM") in time_zone; null = every N minutes. */
+  at_time: string | null;
+  /** 0 = Sunday … 6 = Saturday; null = every day. */
+  weekday: number | null;
+  time_zone: string | null;
   enabled: boolean;
   last_run_at: string | null;
   next_due_at: string | null;
@@ -4902,6 +4907,13 @@ export interface Schedule {
   created_at: string;
 }
 
+export interface ScheduleTiming {
+  every_minutes: number;
+  at_time?: string | null;
+  weekday?: number | null;
+  time_zone?: string | null;
+}
+
 export async function listSchedules(nestId: string) {
   const r = await request<{ schedules: Schedule[] }>(`/nests/${nestId}/schedules`);
   return r.schedules;
@@ -4909,9 +4921,8 @@ export async function listSchedules(nestId: string) {
 
 export async function createSchedule(
   nestId: string,
-  body: {
+  body: ScheduleTiming & {
     agent_node: string;
-    every_minutes: number;
     enabled?: boolean;
     max_runs?: number | null;
   },
@@ -4926,7 +4937,7 @@ export async function createSchedule(
 export async function updateSchedule(
   nestId: string,
   id: string,
-  body: { every_minutes?: number; enabled?: boolean; max_runs?: number | null },
+  body: Partial<ScheduleTiming> & { enabled?: boolean; max_runs?: number | null },
 ) {
   const r = await request<{ schedule: Schedule }>(
     `/nests/${nestId}/schedules/${id}`,
@@ -5566,6 +5577,8 @@ export interface MetacognitionAgentConfig {
   model: string | null;
   /** Who it may notify (CU-wdqcq05rkq). Empty recipients = off. */
   notify?: MetacognitionNotifyConfig;
+  /** Most it may cost in a calendar month (UTC), in dollars; null = no limit. Left out on save = kept. */
+  cost_limit_usd?: number | null;
 }
 
 /** "owner" = the nest owner, "reviewers" = its reviewers, else a member's email. */
@@ -5603,6 +5616,10 @@ export interface MetacognitionTrace {
   summary?: string;
   skipped?: string;
   error?: string;
+  /** A test run: what it read and what it would have filed. */
+  dry_run?: boolean;
+  read?: string[];
+  would?: Array<{ tool: string; node_id?: string; note?: string; text?: string }>;
 }
 
 export async function listMetacognitionAgents(nestId: string) {
@@ -5698,10 +5715,11 @@ export async function getMetacognitionStats(nestId: string, nodeId: string, days
   return r.stats;
 }
 
-export async function runMetacognitionAgent(nestId: string, nodeId: string) {
-  return request<{ run_id: string; executes: "server" }>(`/nests/${nestId}/metacognition/${nodeId}/run`, {
+/** dryRun: a test run that reads and drafts and files nothing (PO-1558 EX-3). */
+export async function runMetacognitionAgent(nestId: string, nodeId: string, opts: { dryRun?: boolean } = {}) {
+  return request<{ run_id: string; executes: "server"; dry_run?: true }>(`/nests/${nestId}/metacognition/${nodeId}/run`, {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify(opts.dryRun ? { dry_run: true } : {}),
   });
 }
 
@@ -6044,10 +6062,31 @@ export const ledgerExportUrl = (nestId: string, q: Pick<CrLedgerQuery, "from" | 
 
 /** Register (upsert) an outside agent as an agent document in the nest. Owner/admin. */
 export const registerAgent = (nestId: string, body: { name: string; runtime?: string; description?: string }) =>
-  request<{ node_id: string; created: boolean; api_version: string }>(`/nests/${encodeURIComponent(nestId)}/agents`, {
+  request<{ node_id: string; created: boolean; api_version: string; owner?: string | null }>(`/nests/${encodeURIComponent(nestId)}/agents`, {
     method: "POST",
     body: JSON.stringify(body),
   });
+/** Hire (PO-1201): what a nest can hire, and who is hired. PO-1557 adds the screen. */
+export type HireKind = "hootie" | "watcher" | "webhook" | "key";
+export interface HireCatalogEntry { kind: HireKind; name: string; description: string; available: boolean; reason: string | null }
+export interface HiredAgent {
+  kind: HireKind;
+  handle: string;
+  hired_by: string | null;
+  hired_at: string;
+  status: "active" | "failing" | "no_key" | "off";
+  detail: string | null;
+  principal?: { name: string; owner: string | null } | null;
+  /** key: the agent's last call; null until its first contact. */
+  last_used_at?: string | null;
+}
+const hirePath = (nestId: string) => `/nests/${encodeURIComponent(nestId)}/hire`;
+export const hireCatalog = (nestId: string) => request<{ catalog: HireCatalogEntry[] }>(`${hirePath(nestId)}/catalog`);
+export const listHired = (nestId: string) => request<{ hired: HiredAgent[] }>(hirePath(nestId));
+export const hireAgent = (nestId: string, body: { kind: HireKind; handle?: string; name?: string }) =>
+  request<{ hired: HiredAgent; created: boolean; api_key?: string }>(hirePath(nestId), { method: "POST", body: JSON.stringify(body) });
+export const letAgentGo = (nestId: string, kind: HireKind, handle: string) =>
+  request<{ deleted: true }>(`${hirePath(nestId)}/${kind}/${encodeURIComponent(handle)}`, { method: "DELETE" });
 // ═══ end Control room (po-1186 CR2) ═══════════════════════════════════════
 // ─── First-run onboarding (PO-1185) ─────────────────────────────────────────
 
@@ -6082,3 +6121,32 @@ export const startDistill = (nestId: string, url: string) =>
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** A browser navigation (OAuth redirect), not a fetch. */
 export const slackConnectUrl = (nestId: string) => `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`;
+
+// ─── A one-on-one's shared nest (PO-1556) ───────────────────────────────
+
+export interface DmNestState {
+  conversation: string;
+  status: "none" | "asked" | "on" | "declined" | "stopped";
+  asked_by: string | null;
+  asked_at: string | null;
+  agreed_by: string[];
+  agreed_at: string | null;
+  stopped_by: string | null;
+  can_ask_after: string | null;
+  waiting_on_you: boolean;
+  nest: { id: string; name: string } | null;
+  /** What both people are told before they agree. */
+  rule: string;
+}
+
+const dmNestPath = (nestId: string, conversationId: string) =>
+  `/nests/${nestId}/conversations/${encodeURIComponent(conversationId.split("/").pop() ?? conversationId)}/nest`;
+
+export async function getDmNest(nestId: string, conversationId: string) {
+  return request<DmNestState>(dmNestPath(nestId, conversationId));
+}
+
+/** Ask, answer or stop. The server takes these from a signed-in session only. */
+export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
+  return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
+}

@@ -14,6 +14,7 @@ import { resolveCallerEmail } from "../governance/access-guard.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { requireWorkflowPlane } from "./edge-type-routes.js";
 import { isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
+import { isTimeOfDay, isTimeZone, nextDueMs } from "./schedule-time.js";
 
 const RUNNABLE_TYPES = ["agent", "skill"];
 // 5 minutes to 7 days — below 5m a polling runner can't keep up anyway.
@@ -32,22 +33,23 @@ interface ScheduleRow {
   updated_at: string;
   max_runs: number | null;
   runs_created: number;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
 }
 
 function toResponse(s: ScheduleRow) {
-  const last = s.last_run_at ? Date.parse(s.last_run_at) : NaN;
   return {
     id: s.id,
     agent_node: s.agent_node,
     every_minutes: s.every_minutes,
+    at_time: s.at_time,
+    weekday: s.weekday,
+    time_zone: s.time_zone,
     enabled: !!s.enabled,
     last_run_at: s.last_run_at,
     // Derived, not stored: when the loop will next fire this schedule.
-    next_due_at: s.enabled
-      ? Number.isNaN(last)
-        ? new Date().toISOString()
-        : new Date(last + s.every_minutes * 60_000).toISOString()
-      : null,
+    next_due_at: s.enabled ? new Date(nextDueMs(s, Date.now())).toISOString() : null,
     max_runs: s.max_runs,
     runs_created: s.runs_created,
     created_by: s.created_by,
@@ -63,6 +65,33 @@ function parseMaxRuns(v: unknown): number | null {
     throw new ValidationError("max_runs must be a positive integer (or null for no bound)");
   }
   return n;
+}
+
+type TimeFields = { at_time: string | null; weekday: number | null; time_zone: string | null };
+
+/**
+ * at_time "HH:MM" + time_zone (IANA), optional weekday 0-6 (0 = Sunday).
+ * at_time null clears the time of day; absent keys keep `current`.
+ */
+function parseTimeOfDay(b: Record<string, unknown>, current: TimeFields): TimeFields {
+  const next: TimeFields = {
+    at_time: b.at_time === undefined ? current.at_time : (b.at_time as string | null),
+    weekday: b.weekday === undefined ? current.weekday : (b.weekday as number | null),
+    time_zone: b.time_zone === undefined ? current.time_zone : (b.time_zone as string | null),
+  };
+  if (next.at_time === null) {
+    // Only null clears the time of day; a day or zone without a time is a mistake, not a no-op.
+    if ((b.weekday ?? null) !== null || (b.time_zone ?? null) !== null) {
+      throw new ValidationError("weekday and time_zone need at_time");
+    }
+    return { at_time: null, weekday: null, time_zone: null };
+  }
+  if (typeof next.at_time !== "string" || !isTimeOfDay(next.at_time)) throw new ValidationError('at_time must be "HH:MM" (24-hour)');
+  if (typeof next.time_zone !== "string" || !isTimeZone(next.time_zone)) throw new ValidationError("time_zone must be an IANA time zone, such as Europe/London");
+  if (next.weekday !== null && !(Number.isInteger(next.weekday) && next.weekday >= 0 && next.weekday <= 6)) {
+    throw new ValidationError("weekday must be 0 (Sunday) to 6 (Saturday), or null for every day");
+  }
+  return next;
 }
 
 function parseEvery(v: unknown): number {
@@ -97,6 +126,7 @@ scheduleRoutes.post("/", requireWorkflowPlane, async (c) => {
   const agentNode = assertSafeNodeId(agentRaw);
   const every = parseEvery(body.every_minutes);
   const maxRuns = parseMaxRuns(body.max_runs);
+  const tod = parseTimeOfDay(body, { at_time: null, weekday: null, time_zone: null });
 
   // Same runnability contract as the manual trigger.
   const { storage } = await engineCache.get(nestId);
@@ -131,8 +161,8 @@ scheduleRoutes.post("/", requireWorkflowPlane, async (c) => {
   const now = new Date().toISOString();
   const id = `sch_${uuid()}`;
   await db.run(
-    `INSERT INTO schedules (id, nest_id, agent_node, every_minutes, enabled, last_run_at, max_runs, runs_created, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?)`,
+    `INSERT INTO schedules (id, nest_id, agent_node, every_minutes, enabled, last_run_at, max_runs, runs_created, at_time, weekday, time_zone, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       nestId,
@@ -140,6 +170,9 @@ scheduleRoutes.post("/", requireWorkflowPlane, async (c) => {
       every,
       body.enabled === false ? 0 : 1,
       maxRuns,
+      tod.at_time,
+      tod.weekday,
+      tod.time_zone,
       await resolveCallerEmail(c.get("userId")),
       now,
       now,
@@ -177,10 +210,12 @@ scheduleRoutes.patch("/:id", requireWorkflowPlane, async (c) => {
       ? 0
       : row.runs_created;
 
+  const tod = parseTimeOfDay(body, row);
+
   await db.run(
-    `UPDATE schedules SET every_minutes = ?, enabled = ?, max_runs = ?, runs_created = ?, updated_at = ?
+    `UPDATE schedules SET every_minutes = ?, enabled = ?, max_runs = ?, runs_created = ?, at_time = ?, weekday = ?, time_zone = ?, updated_at = ?
       WHERE id = ?`,
-    [every, enabled, maxRuns, runsCreated, new Date().toISOString(), id],
+    [every, enabled, maxRuns, runsCreated, tod.at_time, tod.weekday, tod.time_zone, new Date().toISOString(), id],
   );
   const updated = (await db.get("SELECT * FROM schedules WHERE id = ?", [id])) as ScheduleRow;
   return c.json({ schedule: toResponse(updated) });

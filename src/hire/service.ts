@@ -99,6 +99,8 @@ export interface HiredAgentView {
   principal?: PrincipalView | null;
   /** key: hired before agent principals — the key belongs to the hirer. */
   legacy?: boolean;
+  /** key: the agent's last call with its key; null until its first contact (PO-1557). */
+  last_used_at?: string | null;
 }
 
 export interface PrincipalView {
@@ -327,6 +329,7 @@ function keyView(nestId: string, r: KeyAgentRow): HiredAgentView {
     manage: catalogEntry("key").manage,
     principal,
     legacy: !principal,
+    last_used_at: r.last_used_at,
   };
 }
 

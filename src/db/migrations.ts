@@ -2928,6 +2928,40 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("107_container_nests");
   }
+
+  // 108: a schedule at a time of day (PO-1558): "Mondays 8:00" in the
+  //   creator's zone. NULL at_time = the old every-N-minutes interval.
+  if (!hasMigration("108_schedule_time_of_day")) {
+    db.exec(`
+      ALTER TABLE schedules ADD COLUMN at_time TEXT;
+      ALTER TABLE schedules ADD COLUMN weekday INTEGER;
+      ALTER TABLE schedules ADD COLUMN time_zone TEXT;
+    `);
+    recordMigration("108_schedule_time_of_day");
+  }
+
+  // 109 — a one-on-one's shared nest needs both people's yes (PO-1556). One
+  //   row per dm: asked → on (both agreed) | declined (30-day cooldown) →
+  //   stopped. The nest itself is a container_nests row of kind 'dm'.
+  if (!hasMigration("109_container_nest_consents")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+    `);
+    recordMigration("109_container_nest_consents");
+  }
 }
 
 /**

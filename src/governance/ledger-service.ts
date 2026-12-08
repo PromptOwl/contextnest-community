@@ -34,6 +34,8 @@ import { outcomeOf } from "../metacognition/stats.js";
 import { managedAgents } from "../metacognition/managed.js";
 import { AGENT_API_VERSION } from "../workflow/agent-event-schema.js";
 import { CodedError, NotFoundError } from "../shared/errors.js";
+import { hidesServerRuns } from "../workflow/run-service.js";
+import type { NestPermission } from "../shared/access.js";
 
 // ─── Scope ─────────────────────────────────────────────────────────────────
 
@@ -43,11 +45,18 @@ export interface LedgerScope {
   nestIds: string[];
   /** Nests where the viewer may see write-tier detail. */
   detailNests: Set<string>;
+  /** Leave out metacognition runs: the viewer is below owner/admin (PO-1558, same as the runs routes). */
+  hideServerRuns?: boolean;
 }
 
 /** A single nest the viewer already passed the read gate on. */
-export function nestScope(nestId: string, viewerUserId: string, canSeeDetail: boolean): LedgerScope {
-  return { viewerUserId, nestIds: [nestId], detailNests: canSeeDetail ? new Set([nestId]) : new Set() };
+export function nestScope(nestId: string, viewerUserId: string, canSeeDetail: boolean, perm: NestPermission): LedgerScope {
+  return {
+    viewerUserId,
+    nestIds: [nestId],
+    detailNests: canSeeDetail ? new Set([nestId]) : new Set(),
+    hideServerRuns: hidesServerRuns(perm),
+  };
 }
 
 /**
@@ -251,6 +260,7 @@ export function ledgerWhere(
   }
   where.push("l.at >= ?", "l.at < ?");
   args.push(range.from, range.to);
+  if (scope.hideServerRuns) where.push("l.source <> 'metacognition'");
   if (f.agent) (where.push("l.agent_node = ?"), args.push(f.agent));
   if (f.verdict) (where.push("l.verdict = ?"), args.push(f.verdict));
   if (f.source) (where.push("l.source = ?"), args.push(f.source));
@@ -813,7 +823,7 @@ export async function ledgerTrace(scope: LedgerScope, entryId: string): Promise<
   const row = (await db.get(`SELECT l.* FROM ${LEDGER_UNION} WHERE l.entry_id = ? AND l.nest_id = ?`, [entryId, nestId])) as
     | LedgerRow
     | undefined;
-  if (!row) throw new NotFoundError("Ledger entry not found");
+  if (!row || (scope.hideServerRuns && row.source === "metacognition")) throw new NotFoundError("Ledger entry not found");
   const labels = await labelsFor([row]);
   const entry = serialise(row, labels, await hydrate([row]), { detail, n1 });
 

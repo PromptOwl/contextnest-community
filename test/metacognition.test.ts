@@ -781,3 +781,134 @@ describe("keys", () => {
     expect(done.run.trace.usage.input_tokens).toBe(100);
   });
 });
+
+describe("po-1558 EX-3: a test run files nothing", () => {
+  const counts = async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const db = getDb();
+    const n = async (sql: string) => Number(((await db.get(sql, [nestId])) as { n: number | string }).n);
+    return {
+      reviews: await n("SELECT COUNT(*) AS n FROM review_requests WHERE nest_id = ?"),
+      threads: await n("SELECT COUNT(*) AS n FROM annotation_threads WHERE nest_id = ?"),
+      versions: await n("SELECT COUNT(*) AS n FROM node_versions WHERE nest_id = ?"),
+    };
+  };
+
+  it("reports what it read, what it would suggest and what it cost; no review, comment or version is made", async () => {
+    const before = await counts();
+    script = [
+      call(toolUse("read_node", { id: "nodes/ops/runbook" })),
+      call(
+        toolUse("propose_new", { folder: "gtm", title: "Competitor Pricing", content: "# Competitor Pricing\n\nAcme is $12.", note: "New page." }),
+        toolUse("comment", { id: "nodes/ops/runbook", body: "Nightly restarts look stale." }),
+      ),
+      say("Would add a competitor page and flag the runbook."),
+    ];
+    const start = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, { dry_run: true }, owner.apiKey);
+    expect(start.status, JSON.stringify(start.data)).toBe(202);
+    expect(start.data.dry_run).toBe(true);
+    const done = await waitForRun(start.data.run_id);
+    expect(done.run.status).toBe("succeeded");
+    expect(done.run.triggered_by).toBe(`test:${owner.email}`);
+    const t = done.run.trace;
+    expect(t.dry_run).toBe(true);
+    expect(t.read).toContain("nodes/ops/runbook");
+    expect(t.would.map((w: any) => w.tool)).toEqual(["propose_new", "comment"]);
+    expect(t.would[0].text).toContain("Acme is $12");
+    expect(typeof t.est_cost_usd).toBe("number");
+    // The model is told nothing was filed.
+    expect(JSON.stringify(requests.at(-1))).toContain("Test run: nothing was filed");
+    expect(await counts()).toEqual(before);
+  });
+
+  it("calls no MCP tool and is never the agent's memory of past runs", async () => {
+    script = [say("done")];
+    const start = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, { dry_run: true }, owner.apiKey);
+    await waitForRun(start.data.run_id);
+    const { runTool } = await import("../src/metacognition/tools.js");
+    // On a test run the dispatcher refuses mcp_call before any server lookup.
+    const out = await runTool({ nestId, agent: { nest_id: nestId }, would: [] } as any, "mcp_call", { server: "x", tool: "y" });
+    expect(out).toEqual({ isError: true, content: expect.stringMatching(/MCP tools are not called/) });
+    script = [say("real run")];
+    const real = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, {}, owner.apiKey);
+    await waitForRun(real.data.run_id);
+    const memory = JSON.stringify(requests.at(-1).messages[0]);
+    expect(memory).not.toContain("Would add a competitor page");
+  });
+
+  it("refuses a dry_run that is not a boolean", async () => {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, { dry_run: "yes" }, owner.apiKey);
+    expect(r.status).toBe(400);
+  });
+});
+
+describe("po-1558 EX-8: a monthly cost limit stops the agent and tells the owner once", () => {
+  const db = async () => (await import("../src/db/client.js")).getDb();
+  const notes = async () =>
+    Number(((await (await db()).get("SELECT COUNT(*) AS n FROM notifications WHERE nest_id = ? AND kind = 'agent_cost_limit'", [nestId])) as { n: number | string }).n);
+
+  it("a save that leaves the limit out keeps it; null clears it; a bad one is refused", async () => {
+    const set = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: 0.5 }, owner.apiKey);
+    expect(set.status, JSON.stringify(set.data)).toBe(200);
+    expect(set.data.agent.cost_limit_usd).toBe(0.5);
+    const kept = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    expect(kept.data.agent.cost_limit_usd).toBe(0.5);
+    const bad = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: -3 }, owner.apiKey);
+    expect(bad.status).toBe(400);
+    const cleared = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: null }, owner.apiKey);
+    expect(cleared.data.agent.cost_limit_usd).toBeNull();
+  });
+
+  it("past the limit a run is stopped without calling the model; the owner is told once", async () => {
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: 1 }, owner.apiKey);
+    // This month it has already cost $2.
+    const d = await db();
+    const last = (await d.get(
+      "SELECT id FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist' AND status != 'running' ORDER BY started_at DESC LIMIT 1",
+      [nestId],
+    )) as { id: string };
+    // Earlier runs in this file cost something too: zero them so the month's spend is exactly $2.
+    await d.run("UPDATE runs SET est_cost_micros = 0 WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId]);
+    await d.run("UPDATE runs SET est_cost_micros = 2000000, started_at = ? WHERE id = ?", [new Date().toISOString(), last.id]);
+    const before = await notes();
+    const sent = requests.length;
+
+    for (let i = 0; i < 2; i++) {
+      script = [say("should not run")];
+      const start = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, {}, owner.apiKey);
+      const done = await waitForRun(start.data.run_id);
+      expect(done.run.status).toBe("cancelled");
+      expect(done.run.trace.skipped).toMatch(/^Stopped: it has cost about \$2\.00 this month \(UTC\), and its monthly limit is \$1\.00/);
+      const row = (await d.get("SELECT reason_code FROM runs WHERE id = ?", [start.data.run_id])) as { reason_code: string };
+      expect(row.reason_code).toBe("cost_limit");
+    }
+    expect(requests.length).toBe(sent);
+    // Two stopped runs, one note.
+    expect(await notes()).toBe(before + 1);
+
+    // Cleared, it runs again.
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: null }, owner.apiKey);
+    script = [say("back")];
+    const again = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/nodes/archivist/run`, {}, owner.apiKey);
+    expect((await waitForRun(again.data.run_id)).run.status).toBe("succeeded");
+  });
+
+  it("once the owner was told, a due schedule over the limit makes no run; it moves to its next firing", async () => {
+    const { schedulerTick } = await import("../src/workflow/scheduler.js");
+    const d = await db();
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: 1 }, owner.apiKey);
+    const list = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey);
+    const sch = list.data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    expect(sch, JSON.stringify(list.data)).toBeTruthy();
+    const runsBefore = Number(((await d.get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId])) as { n: number | string }).n);
+
+    const later = Date.now() + 3 * 3_600_000;
+    expect(await schedulerTick(later)).toEqual([]);
+    const runsAfter = Number(((await d.get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId])) as { n: number | string }).n);
+    expect(runsAfter).toBe(runsBefore);
+    const row = (await d.get("SELECT last_run_at FROM schedules WHERE id = ?", [sch.id])) as { last_run_at: string };
+    expect(row.last_run_at).toBe(new Date(later).toISOString());
+
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: null }, owner.apiKey);
+  });
+});

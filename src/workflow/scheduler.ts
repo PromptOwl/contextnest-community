@@ -7,15 +7,14 @@
  * intact: scheduled output still lands as a review request like any other
  * agent write-back.
  *
- * Deliberately interval-based (every N minutes), not cron-expression-based:
- * no dependency, no timezone questions, covers the dogfood cases (nightly
- * digest, hourly poll). Cron syntax can layer on later without schema change
- * (swap every_minutes for a spec column).
+ * Interval-based (every N minutes), or at a time of day in a zone
+ * (schedule-time.ts, PO-1558). No cron syntax and no dependency.
  */
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { getAgent, SERVER_CLAIM } from "../metacognition/store.js";
+import { nextDueMs } from "./schedule-time.js";
 
 interface ScheduleRow {
   id: string;
@@ -27,14 +26,15 @@ interface ScheduleRow {
   created_by: string;
   max_runs: number | null;
   runs_created: number;
+  updated_at: string;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
 }
 
-/** True when the schedule's interval has elapsed since its last firing. */
+/** True when the schedule's interval (or its time of day) has come. */
 function isDue(s: ScheduleRow, now: number): boolean {
-  if (!s.last_run_at) return true;
-  const last = Date.parse(s.last_run_at);
-  if (Number.isNaN(last)) return true;
-  return now - last >= s.every_minutes * 60_000;
+  return now >= nextDueMs(s, now);
 }
 
 /**
@@ -76,18 +76,26 @@ export async function schedulerTick(now: number = Date.now()): Promise<string[]>
       // A metacognition agent is executed by this server: its run is created
       // already claimed (so no poll-mode runner takes it) and started below.
       // One at a time per agent — a run still going skips this firing.
-      const serverRun =
-        config.FEATURE_METACOGNITION && !!(await getAgent(s.nest_id, s.agent_node))?.enabled;
-      if (serverRun) {
+      const agent = config.FEATURE_METACOGNITION ? await getAgent(s.nest_id, s.agent_node) : null;
+      const serverRun = !!agent?.enabled;
+      const nowIso = new Date(now).toISOString();
+      if (agent && serverRun) {
         const busy = await db.get(
           `SELECT id FROM runs WHERE nest_id = ? AND agent_node = ? AND status = 'running' AND claimed_by = ?`,
           [s.nest_id, s.agent_node, SERVER_CLAIM],
         );
         if (busy) continue;
+        // Over its monthly cost limit and the owner already told: move to the next
+        // firing without a run, so no cancelled row lands every tick (PO-1558 EX-8).
+        const { costLimitReached } = await import("../metacognition/service.js");
+        const over = await costLimitReached({ id: "", nest_id: s.nest_id }, agent);
+        if (over && !over.firstThisMonth) {
+          await db.run(`UPDATE schedules SET last_run_at = ?, updated_at = ? WHERE id = ?`, [nowIso, nowIso, s.id]);
+          continue;
+        }
       }
 
       const id = `run_${uuid()}`;
-      const nowIso = new Date(now).toISOString();
       await db.run(
         `INSERT INTO runs (id, nest_id, agent_node, triggered_by, status, inputs, started_at, parent_run_id, depth, claimed_by, claimed_at)
          VALUES (?, ?, ?, ?, 'running', NULL, ?, NULL, 0, ?, ?)`,

@@ -135,6 +135,8 @@ export const HISTORICAL_MIGRATIONS = [
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
   "107_container_nests",
+  "108_schedule_time_of_day",
+  "109_container_nest_consents",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1634,6 +1636,31 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
       UNIQUE (parent_nest_id, container_id)
     );
     CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
+  `);
+
+  // Migration 108 parity: a schedule at a time of day (PO-1558).
+  await db.exec(`
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS at_time TEXT;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS weekday INTEGER;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS time_zone TEXT;
+  `);
+
+  // Migration 109 parity: two-person consent for a one-on-one's nest (PO-1556).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
   `);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
