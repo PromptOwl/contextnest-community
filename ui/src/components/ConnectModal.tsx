@@ -19,6 +19,7 @@
  * replaced, never recovered.
  */
 import { useEffect, useState } from "react";
+import { track } from "../lib/analytics";
 import {
   Dialog,
   DialogContent,
@@ -157,6 +158,8 @@ export function ConnectModal({
   // Clear a stale export error when the dialog reopens.
   useEffect(() => {
     if (!isOpen) setError(null);
+    // Funnel step: someone is about to point an agent at a nest.
+    else track("mcp_connect_opened");
   }, [isOpen]);
 
   // Download the whole nest as a single markdown file (approved content only,

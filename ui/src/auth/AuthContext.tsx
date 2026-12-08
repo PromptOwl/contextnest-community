@@ -22,7 +22,7 @@ import {
 } from "react";
 import * as api from "../lib/api";
 import { DEFAULT_HOOTIE_BRAND, type HootieBrand } from "../lib/api";
-import { initAnalytics } from "../lib/analytics";
+import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
 import { captureOAuthReturn, takeOAuthReturn } from "../lib/oauth-return";
 import { createIdentityTracker, hardReset } from "../lib/identity-switch";
@@ -217,6 +217,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     // Every path that sets adminStatus lands here, so a switch to another
     // person resets even when the sibling-tab refresh lost the seq race.
     if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
+    // Product analytics: tie events to this person by an email hash (no-op
+    // when analytics is off); signing out forgets them.
+    identifyUser(adminStatus?.me?.email ?? null);
   }, [adminStatus?.me?.email]);
 
   const refresh = useCallback(async () => {

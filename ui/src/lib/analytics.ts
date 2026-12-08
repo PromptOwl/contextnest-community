@@ -7,14 +7,66 @@
  * mounts, so events fired before that — the first page view, always — are
  * buffered rather than dropped, and flushed once init resolves. A session that
  * never gets a key discards the buffer.
+ *
+ * Privacy: nest content never leaves the browser through analytics. No session
+ * recording, no autocapture, no page text or element attributes, no page
+ * title, and every same-origin URL is cut to its route shape (`/nest/:id`, no
+ * query or fragment, where document ids live). A signed-in person is
+ * identified by a SHA-256 hash of their email, never the email, with no person
+ * properties. Events carry kinds and counts only, never names or titles.
  */
-type Loaded = { capture: (e: string, p?: Record<string, unknown>) => void };
+type Loaded = {
+  capture: (e: string, p?: Record<string, unknown>) => void;
+  identify: (id: string) => void;
+  reset: () => void;
+};
+
+type Props = Record<string, unknown>;
 
 let ready: Promise<Loaded | null> | null = null;
 /** Events fired before init resolved. Bounded — analytics must never grow
  *  without limit on an instance that has no key configured. */
-const pending: Array<[string, Record<string, unknown> | undefined]> = [];
+const pending: Array<[string, Props | undefined]> = [];
 const MAX_PENDING = 50;
+/** The identity last sent (normalized email), so a re-render is a no-op. */
+let identified: string | null = null;
+
+const TITLE_KEYS = new Set(["title", "$title"]);
+const ID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f-]{4,}$/i;
+
+/** A same-origin URL cut to its route shape: the segment after `/nest/` and
+ *  any UUID-like segment become `:id`; the query and fragment go. Other
+ *  origins' URLs (a referrer) are returned unchanged. */
+export function routeShape(value: string, origin: string): string {
+  let url: URL;
+  try {
+    url = new URL(value, origin);
+  } catch {
+    return value;
+  }
+  if (url.origin !== origin) return value;
+  const segs = url.pathname.split("/");
+  const path = segs
+    .map((seg, i) => (seg && (segs[i - 1] === "nest" || ID_SEGMENT.test(seg)) ? ":id" : seg))
+    .join("/");
+  return value.startsWith("/") ? path : origin + path;
+}
+
+function scrubProps(props: Props, origin: string) {
+  for (const [key, v] of Object.entries(props)) {
+    if (TITLE_KEYS.has(key)) delete props[key];
+    else if (typeof v === "string" && (v.startsWith(origin) || (key.endsWith("pathname") && v.startsWith("/"))))
+      props[key] = routeShape(v, origin);
+    else if ((key === "$set" || key === "$set_once") && v && typeof v === "object") scrubProps(v as Props, origin);
+  }
+}
+
+/** PostHog `before_send`: drop titles and cut every same-origin URL in the
+ *  event, including its $set / $set_once person properties, to its route. */
+export function scrubEvent<T extends { properties?: Props } | null>(event: T, origin: string): T {
+  if (event?.properties) scrubProps(event.properties, origin);
+  return event;
+}
 
 export function initAnalytics(key: string | null | undefined, host?: string) {
   if (!key) {
@@ -23,6 +75,7 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
     return;
   }
   if (ready) return;
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
   ready = import("posthog-js")
     .then(({ default: posthog }) => {
       posthog.init(key, {
@@ -30,9 +83,22 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         // Self-hosted installs have no accounts on the PostHog side — only
         // identify someone when the app deliberately calls identify().
         person_profiles: "identified_only",
+        // The app sends its own $pageview per view (the SPA keeps one URL).
+        capture_pageview: false,
+        capture_pageleave: false,
+        // Nothing that could carry nest content: no clicks with their text,
+        // no recordings, no heatmaps, no surveys.
+        autocapture: false,
+        disable_session_recording: true,
+        enable_heatmaps: false,
+        capture_dead_clicks: false,
+        disable_surveys: true,
+        mask_all_text: true,
+        mask_all_element_attributes: true,
+        before_send: (event) => scrubEvent(event, origin),
       });
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
-      return posthog as Loaded;
+      return posthog as unknown as Loaded;
     })
     .catch((e) => {
       console.warn("[analytics] PostHog failed to load", e);
@@ -42,7 +108,7 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
 }
 
 /** Fire an event; buffered until init, and dropped when analytics is off. */
-export function track(event: string, props?: Record<string, unknown>) {
+export function track(event: string, props?: Props) {
   if (!ready) {
     if (pending.length < MAX_PENDING) pending.push([event, props]);
     return;
@@ -50,8 +116,31 @@ export function track(event: string, props?: Record<string, unknown>) {
   void ready.then((ph) => ph?.capture(event, props));
 }
 
-/** Test seam: forget the loaded client and any buffered events. */
+/** Hex SHA-256 of the trimmed, lower-cased email. */
+export async function hashEmail(email: string): Promise<string> {
+  const bytes = new TextEncoder().encode(email.trim().toLowerCase());
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Tie later events to the signed-in person by a hash of their email; null
+ *  (signed out) forgets the identity. No-op while analytics is off. */
+export function identifyUser(email: string | null | undefined) {
+  if (!ready) return;
+  const next = email ? email.trim().toLowerCase() : null;
+  if (next === identified) return;
+  const previous = identified;
+  identified = next;
+  void ready.then(async (ph) => {
+    if (!ph) return;
+    if (next) ph.identify(await hashEmail(next));
+    else if (previous) ph.reset();
+  });
+}
+
+/** Test seam: forget the loaded client, the identity and buffered events. */
 export function resetAnalyticsForTests() {
   ready = null;
+  identified = null;
   pending.length = 0;
 }
