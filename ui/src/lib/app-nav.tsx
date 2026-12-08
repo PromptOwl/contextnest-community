@@ -46,9 +46,3 @@ export function useAppNav(): AppNav {
   if (!nav) throw new Error("useAppNav: no AppNavProvider above this page");
   return nav;
 }
-
-/** The app's navigation when this page sits under the dashboard, else null:
- *  a component that also renders inside a nest (the nest's chat) reads this. */
-export function useOptionalAppNav(): AppNav | null {
-  return useContext(AppNavContext);
-}

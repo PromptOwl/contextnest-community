@@ -66,6 +66,7 @@ const InstructionsTab = lazyChunk(() =>
 );
 const StewardsTab = lazyChunk(() => import("./nest/StewardsTab").then((m) => ({ default: m.StewardsTab })));
 const CollaboratorsTab = lazyChunk(() => import("./nest/CollaboratorsTab").then((m) => ({ default: m.CollaboratorsTab })));
+const NestAgents = lazyChunk(() => import("./nest/NestAgents").then((m) => ({ default: m.NestAgents })));
 const ReviewTab = lazyChunk(() => import("./nest/ReviewTab").then((m) => ({ default: m.ReviewTab })));
 const DocumentsTab = lazyChunk(() => import("./nest/DocumentsTab").then((m) => ({ default: m.DocumentsTab })));
 import { useFeedComments } from "./nest/feed-query";
@@ -178,7 +179,7 @@ export function NestView({
   initialSettings,
   onRenamed,
 }: NestViewProps) {
-  const { isAdmin, adminStatus, authMode, docStreamEnabled } = useAuth();
+  const { isAdmin, adminStatus, authMode, docStreamEnabled, agentStreamEnabled } = useAuth();
   // Mirror server delete rule (see src/nests/routes.ts DELETE /:nestId):
   //   - real-owner nest → only that owner
   //   - anon-owned + open mode → any caller (server treats anon as commons)
@@ -2068,6 +2069,10 @@ export function NestView({
                   onOpenSettings={() => setShowSettings(true)}
                   onChanged={fetchData}
                 />
+              )}
+              {/* PO-1557: the nest's agents (hire), for whoever may add one. */}
+              {showAccess && agentStreamEnabled && !caps.isReadOnly && (
+                <NestAgents nestId={nestId} nestName={nestName} me={currentEmail ?? ""} admin={canManageGovernance} />
               )}
               {showStewards && (
                 <section aria-label="Stewards" className="space-y-4" data-testid="nest-stewards-section">

@@ -56,9 +56,9 @@ export interface MentionTextareaProps
    * for the document comment box, where Enter adds a line.
    */
   onEnterSend?: () => void;
-  /** Chat boxes, for an owner or admin of the nest (PO-1557): when nothing
-   *  matches what was typed after @, the list offers to register an agent
-   *  by that name instead of closing. Unset: nothing shows, as before. */
+  /** Chat boxes, for a writer of the nest (PO-1557): when nothing matches
+   *  what was typed after @, the list offers to add an agent by that name
+   *  instead of closing. Unset: nothing shows, as before. */
   onRegisterAgent?: (typed: string) => void;
 }
 
@@ -327,7 +327,7 @@ export const MentionTextarea = forwardRef<
             data-testid="mention-picker-register-agent"
           >
             <Bot className="h-3.5 w-3.5" aria-hidden />
-            Register an agent
+            Add an agent
           </button>
         </div>
       )}
