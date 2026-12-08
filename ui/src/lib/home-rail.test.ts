@@ -96,12 +96,16 @@ describe("EX-23: pinnedNestRows counts new and to-decide per pinned nest", () =>
     { id: "n3", name: "Board pack", pinned: false },
   ];
   const chat = { nests: [{ nest_id: "n1", unread: 3 }, { nest_id: "n3", unread: 9 }] };
-  const decisions = [{ nest_id: "n1" }, { nest_id: "n1" }, { nest_id: "n3" }] as any;
+  // What waits, per nest: My Work's decisions_by_nest (each nest's Stream count).
+  const decisions = { n1: 2, n3: 1 };
   it("lists only pinned nests, with 3 new and 2 to decide on Fernhill", () => {
     expect(pinnedNestRows(nests, chat, decisions)).toEqual([
       { id: "n1", name: "Fernhill", newCount: 3, decideCount: 2 },
       { id: "n2", name: "Juniper rollout", newCount: 0, decideCount: 0 },
     ]);
+  });
+  it("to decide is the nest's Stream count, past the rows the rail read (recording 07)", () => {
+    expect(pinnedNestRows(nests, chat, { n1: 140 })[0]).toMatchObject({ id: "n1", decideCount: 140 });
   });
   it("counts nothing for a nest that is not in the list the viewer may read", () => {
     expect(pinnedNestRows([], chat, decisions)).toEqual([]);

@@ -128,6 +128,17 @@ describe("Recording 07: what waits is in one order, newest first, on the Stream 
     expect(work.data.decisions.filter((d: any) => d.nest_id === nestId).map((d: any) => d.id)).toEqual(listed);
   });
 
+  it("Home's count is the total that waits, nest by nest, not the rows returned", async () => {
+    const work = await jsonRequest(app, "GET", "/me/work?sections=decisions&limit=10", undefined, priya.apiKey);
+    expect(work.status, JSON.stringify(work.data)).toBe(200);
+    expect(work.data.decisions).toHaveLength(10);
+    expect(work.data.decisions_total).toBe(DRAFTS);
+    expect(work.data.decisions_by_nest).toEqual({ [nestId]: DRAFTS });
+    // MCP context_my_work says the same number (parity).
+    const r = await rpc(priya.apiKey, "context_my_work", { sections: ["decisions"], limit: 10 });
+    expect(r.text).toContain(`## Needs your decision (${DRAFTS})`);
+  });
+
   it("newestWaitingFirst: instants, not strings; then title, numbers as numbers; then id", async () => {
     const { newestWaitingFirst } = await import("../src/governance/decision-service.js");
     const item = (id: string, title: string, at: string) => ({ id, title, at });
