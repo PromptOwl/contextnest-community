@@ -43,6 +43,7 @@ import { canUserApproveMany } from "./stewardship-service.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { isAutoPublishStamp } from "../nodes/service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
+import { mapLimit } from "../shared/map-limit.js";
 
 export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
 
@@ -128,20 +129,6 @@ export interface StreamFilters {
 
 const SUMMARY_CHARS = 200;
 const SUMMARY_CONCURRENCY = 8;
-
-/** `Promise.all(items.map(fn))` with at most `limit` in flight; order kept. */
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
 /** Facet lists are chips, not reports. */
 const FACET_CAP = 50;
 export const STREAM_MAX_LIMIT = 100;

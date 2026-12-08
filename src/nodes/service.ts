@@ -24,14 +24,13 @@ import {
   pdfSidecarPath,
   viewMetaSchema,
   TITLE_MAX_LENGTH,
-  withVaultLock,
 } from "@promptowl/contextnest-engine";
 import type { ArchivedMeta, ContextNode, NestStorage, PdfMeta } from "@promptowl/contextnest-engine";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { serializeNodeSafe } from "../governance/safe-publish.js";
 import { assertNoViewCollision, batchViewCollisions } from "../views/collision.js";
-import { engineCache, engineApi, opContext } from "./engine.js";
+import { engineCache, engineApi, opContext, withNestLock } from "./engine.js";
 import { enqueueSeal } from "./seal-queue.js";
 import { timed, withIoStats, withWriteStats } from "./io-stats.js";
 import { inputJsonSchema } from "@promptowl/contextnest-engine/api";
@@ -3874,7 +3873,8 @@ async function moveNodeInner(
   // its .versions chain and the index outside the catalog, so without it a
   // concurrent publish could checkpoint the nest mid-move. Node lock first,
   // vault lock second — the order create and update take them in.
-  return withNodeWriteLock(nodeWriteKey(nestId, newId), () => withVaultLock(storage.root, async () => {
+  // withNestLock: inside a batch that already holds the lock, it does not wait on itself.
+  return withNodeWriteLock(nodeWriteKey(nestId, newId), () => withNestLock(nestId, async () => {
     try {
       await storage.readDocument(newId);
       throw new ConflictError(
