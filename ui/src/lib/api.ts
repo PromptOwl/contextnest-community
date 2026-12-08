@@ -3298,7 +3298,7 @@ export interface ChannelOpener {
 
 /** "Try again" on a first message that could not look (PO-1549, EX-9). */
 export async function retryChannelOpener(nestId: string, channel: string, messageId: string) {
-  return request<{ opener: unknown }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/opener`, {
+  return request<{ ok: true }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/opener`, {
     method: "POST",
     body: "{}",
   });

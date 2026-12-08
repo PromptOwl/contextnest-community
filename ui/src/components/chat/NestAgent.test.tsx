@@ -61,6 +61,8 @@ describe("PO-1549 the channel's first message (UI)", () => {
   it("EX-8: without an active watch it never says it will suggest; with one it does", () => {
     expect(render(base)).not.toContain("I will suggest");
     expect(render({ ...base, listening: true })).toContain("When you settle something worth keeping, I will suggest it here.");
+    // The same in an empty channel, as the server's text (MCP) says it.
+    expect(render({ ...base, state: "empty", docs: [], questions: [], listening: true })).toContain("I will suggest it here.");
   });
 
   it("EX-9 (error): says it could not look, with Try again", () => {

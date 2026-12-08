@@ -228,11 +228,48 @@ describe("PO-1549 cold start 1: a new channel starts with something to say", () 
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch-broken/messages/${first.message_id}/opener`, {}, sal.apiKey)).status).toBe(404);
     const retry = await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch-broken/messages/${first.message_id}/opener`, {}, vic.apiKey);
     expect(retry.status, JSON.stringify(retry.data)).toBe(200);
+    // The response names no document: the mark is not filtered for the caller, so it is not returned.
+    expect(retry.data).toEqual({ ok: true });
     const [again] = await firstOf(dana, "launch-broken");
     expect(again.opener.state).toBe("found");
     expect(again.opener.docs.map((d: any) => d.title)).toContain("Service Line");
     // Only while it says it could not look.
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch-broken/messages/${first.message_id}/opener`, {}, vic.apiKey)).status).toBe(409);
+  });
+
+  it("EX-9: two Try again at once → one composes, the other gets 409", async () => {
+    opener.openerTestHooks.failSearch = true;
+    try {
+      expect((await create(priya, "launch-twice", { purpose: "launch" })).status).toBe(201);
+    } finally {
+      opener.openerTestHooks.failSearch = undefined;
+    }
+    const [first] = await firstOf(dana, "launch-twice");
+    const url = `/nests/${nestId}/channels/launch-twice/messages/${first.message_id}/opener`;
+    const both = await Promise.all([jsonRequest(app, "POST", url, {}, dana.apiKey), jsonRequest(app, "POST", url, {}, vic.apiKey)]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+  });
+
+  it("EX-8: with an active watch the first message says it will suggest things", async () => {
+    const watcher = await import("../src/memory/watcher.js");
+    const saved = { plane: process.env.FEATURE_WORKFLOW_PLANE, meta: process.env.FEATURE_METACOGNITION };
+    process.env.FEATURE_WORKFLOW_PLANE = "true";
+    process.env.FEATURE_METACOGNITION = "true";
+    watcher.watcherTestHooks.credential = { apiKey: "test-key", baseUrl: null, source: "own", defaultModel: null } as any;
+    try {
+      expect((await create(priya, "launch-heard", { purpose: "Spring launch" })).status).toBe(201);
+      const w = await jsonRequest(app, "PUT", `/nests/${nestId}/channels/launch-heard/watch`, { enabled: true, mode: "quiet", agent: "nodes/agents/nest-agent" }, priya.apiKey);
+      expect(w.status, JSON.stringify(w.data)).toBe(200);
+      const [first] = await firstOf(dana, "launch-heard");
+      expect(first.opener.listening).toBe(true);
+      expect(first.body).toContain("I will suggest it here");
+    } finally {
+      watcher.watcherTestHooks.credential = undefined;
+      for (const [k, v] of [["FEATURE_WORKFLOW_PLANE", saved.plane], ["FEATURE_METACOGNITION", saved.meta]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it("EX-10: an existing channel with messages gets no first message when this ships", async () => {
@@ -269,8 +306,9 @@ describe("PO-1549 cold start 1: a new channel starts with something to say", () 
     // Refused outright, or stored without the marks: never shown as the agent.
     expect([201, 400]).toContain(r.status);
     const posts = (await timeline(vic, "launch")).data.posts;
+    if (r.status === 400) return;
     const fake = posts.find((p: any) => p.body === "fake");
-    if (!fake) return;
+    expect(fake).toBeDefined();
     expect(fake.nest_agent).toBeUndefined();
     expect(fake.opener).toBeUndefined();
     expect(fake.actor.agent).toBeNull();

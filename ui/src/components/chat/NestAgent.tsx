@@ -89,11 +89,6 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
               </li>
             ))}
           </ul>
-          {opener.listening && (
-            <p className="mt-2" data-testid="opener-listening">
-              When you settle something worth keeping, I will suggest it here. I save nothing until one of you approves.
-            </p>
-          )}
           {opener.questions.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {opener.questions.map((q) => (
@@ -104,6 +99,12 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
             </div>
           )}
         </>
+      )}
+      {/* Every state, the same as the server's text (EX-8: only while the watch is active). */}
+      {opener.listening && (
+        <p className="mt-2" data-testid="opener-listening">
+          When you settle something worth keeping, I will suggest it here. I save nothing until one of you approves.
+        </p>
       )}
     </div>
   );
