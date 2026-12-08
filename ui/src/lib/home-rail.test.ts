@@ -67,6 +67,29 @@ describe("decisionRows: reviews, requests and external edits as one list", () =>
     const rows = decisionRows([{ ...review, requested_at: "2026-12-04 10:00:00" }], [{ ...external, detected_at: "2026-12-04T09:00:00.000Z" }]);
     expect(rows.map((r) => r.kind)).toEqual(["review", "external"]);
   });
+  // Recording 07 (2026-12-07): a batch of 54 drafts submitted within a few
+  // seconds listed as "Office note 45, 46, 47 …, then 37 … 44": newest
+  // second first, but oldest first inside each second (the order SQL gave).
+  // One order, end to end: newest first; within the same second, by title
+  // descending with numbers compared as numbers, so a numbered batch reads
+  // 54, 53 … 01 like the rest of the list.
+  it("a batch submitted in the same second still reads newest first, 54 … 01", () => {
+    const at = (n: number) => (n > 44 ? "2026-12-07 10:00:02" : n > 36 ? "2026-12-07 10:00:01" : "2026-12-07 10:00:00");
+    const batch = Array.from({ length: 54 }, (_, k) => k + 1).map((n) => ({
+      ...review,
+      request_id: `r${n}`,
+      title: `Office note ${String(n).padStart(2, "0")}`,
+      requested_at: at(n),
+    }));
+    // SQL hands each second's rows oldest first.
+    const rows = decisionRows([...batch].sort((a, b) => b.requested_at.localeCompare(a.requested_at)), []);
+    expect(rows.map((r) => r.title)).toEqual(batch.map((b) => b.title).reverse());
+  });
+  it("the order does not depend on the order the rows arrived in", () => {
+    const a = { ...review, request_id: "a", title: "Alpha", requested_at: "2026-12-07 10:00:00" };
+    const b = { ...review, request_id: "b", title: "Beta", requested_at: "2026-12-07 10:00:00" };
+    expect(decisionRows([a, b], []).map((r) => r.title)).toEqual(decisionRows([b, a], []).map((r) => r.title));
+  });
   it("handles a missing section", () => {
     expect(decisionRows(undefined, undefined)).toEqual([]);
   });
