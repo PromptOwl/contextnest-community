@@ -6028,10 +6028,31 @@ export const ledgerExportUrl = (nestId: string, q: Pick<CrLedgerQuery, "from" | 
 
 /** Register (upsert) an outside agent as an agent document in the nest. Owner/admin. */
 export const registerAgent = (nestId: string, body: { name: string; runtime?: string; description?: string }) =>
-  request<{ node_id: string; created: boolean; api_version: string }>(`/nests/${encodeURIComponent(nestId)}/agents`, {
+  request<{ node_id: string; created: boolean; api_version: string; owner?: string | null }>(`/nests/${encodeURIComponent(nestId)}/agents`, {
     method: "POST",
     body: JSON.stringify(body),
   });
+/** Hire (PO-1201): what a nest can hire, and who is hired. PO-1557 adds the screen. */
+export type HireKind = "hootie" | "watcher" | "webhook" | "key";
+export interface HireCatalogEntry { kind: HireKind; name: string; description: string; available: boolean; reason: string | null }
+export interface HiredAgent {
+  kind: HireKind;
+  handle: string;
+  hired_by: string | null;
+  hired_at: string;
+  status: "active" | "failing" | "no_key" | "off";
+  detail: string | null;
+  principal?: { name: string; owner: string | null } | null;
+  /** key: the agent's last call; null until its first contact. */
+  last_used_at?: string | null;
+}
+const hirePath = (nestId: string) => `/nests/${encodeURIComponent(nestId)}/hire`;
+export const hireCatalog = (nestId: string) => request<{ catalog: HireCatalogEntry[] }>(`${hirePath(nestId)}/catalog`);
+export const listHired = (nestId: string) => request<{ hired: HiredAgent[] }>(hirePath(nestId));
+export const hireAgent = (nestId: string, body: { kind: HireKind; handle?: string; name?: string }) =>
+  request<{ hired: HiredAgent; created: boolean; api_key?: string }>(hirePath(nestId), { method: "POST", body: JSON.stringify(body) });
+export const letAgentGo = (nestId: string, kind: HireKind, handle: string) =>
+  request<{ deleted: true }>(`${hirePath(nestId)}/${kind}/${encodeURIComponent(handle)}`, { method: "DELETE" });
 // ═══ end Control room (po-1186 CR2) ═══════════════════════════════════════
 // ─── First-run onboarding (PO-1185) ─────────────────────────────────────────
 
