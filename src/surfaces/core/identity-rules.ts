@@ -51,11 +51,9 @@ export function autoMatchVerdict(input: {
 }): AutoMatchVerdict {
   const p = input.profile;
   if (input.blocked) return { ok: false, reason: "blocked" };
+  const member = memberVerdict(p, input.install);
+  if (!member.ok) return member;
   if (!p) return { ok: false, reason: "no_profile" };
-  if (!p.home_team_id || p.home_team_id !== input.install.home_team_id) return { ok: false, reason: "home_team" };
-  if ((input.install.enterprise_id ?? null) !== (p.enterprise_id ?? null)) return { ok: false, reason: "home_team" };
-  if (p.is_bot || p.deleted || p.is_restricted || p.is_ultra_restricted || p.is_stranger) return { ok: false, reason: "not_a_member" };
-  if ((p.user_role ?? "").toLowerCase() === "guest") return { ok: false, reason: "not_a_member" };
   if (p.email_confirmed !== true || !p.email) return { ok: false, reason: "email_unconfirmed" };
   const email = p.email.trim().toLowerCase();
   const matches = input.candidates.filter((c) => c.email.trim().toLowerCase() === email);
@@ -68,6 +66,25 @@ export function autoMatchVerdict(input: {
     if (!d || !domains.includes(d)) return { ok: false, reason: "domain" };
   }
   return { ok: true, userId: matches[0].id };
+}
+
+export type MemberVerdict = { ok: true } | { ok: false; reason: "no_profile" | "home_team" | "not_a_member" };
+
+/**
+ * Conditions (1) and (2): a full member of the install's own workspace.
+ * Auto-match and Connect Slack (PO-1762 D3) both apply them; Connect Slack
+ * needs no email match, because the person signed in to both accounts.
+ */
+export function memberVerdict(
+  p: SurfaceUserProfile | null,
+  install: { home_team_id: string | null; enterprise_id: string | null },
+): MemberVerdict {
+  if (!p) return { ok: false, reason: "no_profile" };
+  if (!p.home_team_id || p.home_team_id !== install.home_team_id) return { ok: false, reason: "home_team" };
+  if ((install.enterprise_id ?? null) !== (p.enterprise_id ?? null)) return { ok: false, reason: "home_team" };
+  if (p.is_bot || p.deleted || p.is_restricted || p.is_ultra_restricted || p.is_stranger) return { ok: false, reason: "not_a_member" };
+  if ((p.user_role ?? "").toLowerCase() === "guest") return { ok: false, reason: "not_a_member" };
+  return { ok: true };
 }
 
 export type InteractionVerdict = { ok: true } | { ok: false; message: string };

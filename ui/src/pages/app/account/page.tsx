@@ -9,6 +9,7 @@ import { useAuth } from "../../../auth/AuthContext";
 import { updateProfile } from "../../../lib/api";
 import { ChangePasswordDialog } from "../../../components/ChangePasswordDialog";
 import { BrowserAlertsSetting } from "../../../components/BrowserAlertsSetting";
+import { SlackConnectionSetting } from "../../../components/SlackConnectionSetting";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -118,6 +119,8 @@ export default function AccountPage() {
       </Row>
 
       <BrowserAlertsSetting />
+
+      <SlackConnectionSetting />
 
       <ChangePasswordDialog open={showPassword} onClose={() => setShowPassword(false)} />
     </div>
