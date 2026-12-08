@@ -286,6 +286,9 @@ slackConnectRoutes.get("/oauth/callback/connect", async (c) => {
   }
 });
 
+/** D3: the ID token's email is saved on the link only when Slack marks it verified. */
+const verifiedEmail = (claims: Record<string, unknown>): string => (claims.email_verified === true ? str(claims.email) : "");
+
 async function finish(c: C, row: StateRow, install: InstallRow, clientId: string, idToken: string): Promise<Response> {
   const unverified = () => done(c, 403, `Slack's sign-in couldn't be verified. ${NOTHING} Try again from your Account page.`, {}, { link: ACCOUNT_LINK });
   if (!idToken) return unverified();
@@ -335,7 +338,7 @@ async function finish(c: C, row: StateRow, install: InstallRow, clientId: string
   let created: boolean;
   let link: LinkRow;
   try {
-    ({ link, created } = await linkByOAuth({ installId: target.id, surfaceUserId: slackUserId, communityUserId: row.user_id, surfaceEmail: str(claims.email) || profile.email }));
+    ({ link, created } = await linkByOAuth({ installId: target.id, surfaceUserId: slackUserId, communityUserId: row.user_id, surfaceEmail: verifiedEmail(claims) || profile.email }));
   } catch (err) {
     if (!(err instanceof ConnectRefused)) throw err;
     if (err.code === "linked_to_someone_else") {
@@ -343,7 +346,7 @@ async function finish(c: C, row: StateRow, install: InstallRow, clientId: string
     }
     return done(c, 409, `You're already connected as @${await slackName(target.id, err.existing.surface_user_id)}. ${NOTHING} Disconnect first to connect a different Slack account.`, {}, { link: ACCOUNT_LINK });
   }
-  if (teamName) await getDb().run("UPDATE surface_installs SET team_name = ? WHERE id = ?", [teamName, target.id]);
+  if (teamName && teamName !== target.team_name) await getDb().run("UPDATE surface_installs SET team_name = ? WHERE id = ?", [teamName, target.id]);
 
   const label = teamName || target.team_name || target.team_id;
   const message = `Connected as @${profile.display_name || slackUserId} in ${label}.`;
