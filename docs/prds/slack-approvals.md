@@ -98,7 +98,7 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
   - Bots, deactivated users, guests and people outside the organization (Slack Connect) are refused. This is the same rule email matching uses (`identity-rules.ts` condition 2), checked with the bot's `users.info`.
   - The emails don't have to match. Signing in to both accounts proves it's the same person. The Slack email is saved on the link.
   - If that Slack user is already linked to another ContextNest account, the link is refused with "ask an administrator".
-  - If this person is already linked to another Slack user in that workspace, both accounts are shown and they can replace the old link, which is then revoked.
+  - If this person is already linked to another Slack user in that workspace, the link is refused: "You're already connected as @name. Disconnect first." Nothing is replaced. The Account page shows **Connect Slack** only when the person isn't connected, so this happens only when a link was made another way (for example by the installer link or email matching) in another tab.
 - **D4.** The link is recorded as method `oauth`, already confirmed.
 - **D5.** No Slack user token is kept. After reading who the person is, the server calls `auth.revoke` with the user token, which Slack documents as the way to sign someone out of a Sign in with Slack app. No refresh token is requested or stored. Nothing secret is stored per person.
 - **D6.** After connecting, the bot DMs a welcome: "You're connected. Review requests for the nests you review will come here." It says how to turn them off. The existing "your account was linked" email still goes out.
