@@ -223,14 +223,14 @@ export async function runAgentTool(toolName: string, args: Record<string, any>, 
       requireTier(perm, "read");
       consumeAgentRate("reads", who);
       const q = parseOr422(AGENT_MCP_INPUTS.context_agent_ledger, stripClient(args));
-      return json(await listLedger(nestScope(ctx.nestId, ctx.userId, detail), q));
+      return json(await listLedger(nestScope(ctx.nestId, ctx.userId, detail, perm), q));
     }
     case "context_agent_ledger_trace": {
       requireTier(perm, "read");
       consumeAgentRate("reads", who);
       const { entry_id } = parseOr422(AGENT_MCP_INPUTS.context_agent_ledger_trace, stripClient(args));
       if ((await ledgerEntryNest(entry_id)) !== ctx.nestId) throw new NotFoundError("Ledger entry not found");
-      return json(await ledgerTrace(nestScope(ctx.nestId, ctx.userId, detail), entry_id));
+      return json(await ledgerTrace(nestScope(ctx.nestId, ctx.userId, detail, perm), entry_id));
     }
     case "context_agent_ledger_export": {
       requireTier(perm, "read");
@@ -251,7 +251,7 @@ export async function runAgentTool(toolName: string, args: Record<string, any>, 
         });
       let page;
       try {
-        page = await listLedger(nestScope(ctx.nestId, ctx.userId, detail), { ...q, limit: q.limit ?? 200 }, { totals: false });
+        page = await listLedger(nestScope(ctx.nestId, ctx.userId, detail, perm), { ...q, limit: q.limit ?? 200 }, { totals: false });
       } catch (err) {
         audit("decision ledger export failed (ndjson)");
         throw err;
@@ -268,7 +268,7 @@ export async function runAgentTool(toolName: string, args: Record<string, any>, 
       requireTier(perm, "read");
       consumeAgentRate("reads", who);
       const q = parseOr422(AGENT_MCP_INPUTS.context_agent_rollups, stripClient(args));
-      return json(await rollups(nestScope(ctx.nestId, ctx.userId, detail), q, `/nests/${ctx.nestId}/ledger`));
+      return json(await rollups(nestScope(ctx.nestId, ctx.userId, detail, perm), q, `/nests/${ctx.nestId}/ledger`));
     }
     default:
       return json({ error: `Unknown agent tool: ${toolName}` });
