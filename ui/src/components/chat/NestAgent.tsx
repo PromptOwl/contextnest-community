@@ -12,6 +12,11 @@
  * name, what it does, who pays, turn off / on (EX-2, EX-3, EX-14, EX-15);
  * `AgentOffNotice`, who turned it off and when (EX-2); `AgentReadsNotice`,
  * told once before you write that an agent reads the channel (EX-8).
+ *
+ * Story 3 (PO-1551): `SuggestionCard`, the nest agent's card for a draft it
+ * filed: Approve / Edit first / Not worth saving, an edit as minus and plus
+ * lines, who approved, Retry when the save failed. All text is plain text
+ * (EX-14); the buttons wrap on a phone (EX-21).
  */
 import { useEffect, useState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
@@ -23,10 +28,12 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import {
   getChannelWatch,
+  getNode,
   renameNestAgent,
   setChannelWatchEnabled,
   type ChannelOpener,
   type ChannelOpenerDoc,
+  type ChannelSuggestion,
   type ChannelSummary,
   type ChannelWatchState,
 } from "../../lib/api";
@@ -377,4 +384,166 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
         />
       ) : null,
   };
+}
+
+// ─── Story 3 (PO-1551): it suggests in the channel and a person decides ───
+
+const FOLDER_LABEL = (f: string | undefined) => (f ? f.replace(/(^|[-/])(\w)/g, (_m, a: string, b: string) => `${a === "/" ? " / " : a === "-" ? " " : ""}${b.toUpperCase()}`) : "the nest");
+
+/** "From what Priya Shah and Alex Rivera said, 9:41 to 9:42." */
+export function sourcesLine(card: ChannelSuggestion, agentName: string): string {
+  const a = card.sources?.authors ?? [];
+  const who = a.length <= 1 ? (a[0] ?? "the channel") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`;
+  const from = clockTime(card.sources?.from ?? null);
+  const to = clockTime(card.sources?.to ?? null);
+  const when = from && to && from !== to ? `, ${from} to ${to}` : from ? `, ${from}` : "";
+  return `From what ${who} said${when}. Suggested by ${agentName}.`;
+}
+
+/** What the card says about its state, or null while it waits for a decision. */
+export function cardStateLine(card: ChannelSuggestion): { text: string; tone: "ok" | "muted" | "error" } | null {
+  if (card.withdrawn === "dismissed") return { text: "Not worth saving. It will not be suggested again.", tone: "muted" };
+  if (card.withdrawn === "source_deleted") return { text: "Withdrawn: a message it came from was deleted.", tone: "muted" };
+  if (card.status === "approved") return { text: `Approved by ${card.decided_by_name ?? "a reviewer"}${card.decided_at ? `, ${clockTime(card.decided_at)}` : ""}`, tone: "ok" };
+  if (card.status === "rejected") return { text: `Turned down by ${card.decided_by_name ?? "a reviewer"}.`, tone: "muted" };
+  if (card.status !== "pending") return { text: "No longer waiting for anyone.", tone: "muted" };
+  if (card.error) return { text: card.error, tone: "error" };
+  if (card.asked_by_name) return { text: `Waiting for a reviewer. ${card.asked_by_name} sent it to the review queue.`, tone: "muted" };
+  return null;
+}
+
+export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSuggestion; messageId: string; agentName?: string }) {
+  const nav = useChannelNav();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const state = cardStateLine(card);
+  const open = card.status === "pending" && !card.withdrawn;
+  const canDecide = open && card.can_decide !== false && !!nav?.decideCard;
+  const isEdit = card.kind === "edit";
+  const run = async (decision: "approve" | "edit" | "dismiss", content?: string) => {
+    if (!nav?.decideCard) return;
+    setBusy(decision);
+    setError(null);
+    try {
+      await nav.decideCard(messageId, decision, content);
+      setEditing(false);
+    } catch (err) {
+      setError((err as Error)?.message || "That did not work. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+  // Edit first starts from the draft's full text: the card's preview is cut short,
+  // and "Save and approve" sends the whole document.
+  const startEdit = async () => {
+    if (!nav) return;
+    setBusy("load");
+    setError(null);
+    try {
+      setDraft(String((await getNode(nav.nestId, card.node_id)).node?.content ?? ""));
+      setEditing(true);
+    } catch (err) {
+      setError((err as Error)?.message || "Could not open the full text. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="mt-1 max-w-[40rem] text-sm leading-6" data-testid="suggestion-card" data-status={card.status}>
+      <p>{isEdit ? `That changes ${card.title}. Update it?` : "This sounds settled. Save it?"}</p>
+      <div className="mt-1 rounded-lg border border-l-4 border-l-primary bg-background p-4">
+        <p className="font-medium">{card.title}</p>
+        <p className="text-xs text-muted-foreground">
+          {isEdit ? `Edit${card.base_version ? ` to version ${card.base_version}` : ""}` : `New document in ${FOLDER_LABEL(card.folder)}`}
+        </p>
+        {isEdit && card.diff && card.diff.length > 0 ? (
+          <div className="mt-2 overflow-hidden rounded border font-mono text-xs" data-testid="suggestion-diff">
+            {card.diff.map((d, i) => (
+              <div key={i} className={cn("whitespace-pre-wrap break-words px-2 py-0.5", d.op === "-" ? "bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-200" : "bg-green-50 text-green-900 dark:bg-green-950/40 dark:text-green-200")}>
+                {d.op} {d.text}
+              </div>
+            ))}
+          </div>
+        ) : (
+          card.preview && <p className="mt-1 whitespace-pre-wrap break-words">{card.preview}</p>
+        )}
+        {card.tags && card.tags.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {card.tags.map((t) => (
+              <span key={t} className="rounded border px-1.5 text-xs text-muted-foreground">
+                {t}
+              </span>
+            ))}
+          </div>
+        )}
+        <p className="mt-2 text-xs text-muted-foreground">
+          {sourcesLine(card, agentName ?? "the nest agent")}
+          {isEdit ? " An edit always needs a person." : ""}
+        </p>
+        {editing && (
+          <div className="mt-2 space-y-2">
+            <Label htmlFor={`card-edit-${messageId}`} className="sr-only">
+              Edit before approving
+            </Label>
+            <textarea
+              id={`card-edit-${messageId}`}
+              className="min-h-32 w-full rounded border bg-background p-2 font-mono text-xs"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              data-testid="suggestion-edit-text"
+            />
+          </div>
+        )}
+        {state && (
+          <p
+            className={cn("mt-2 text-sm", state.tone === "ok" ? "text-green-700 dark:text-green-400" : state.tone === "error" ? "text-destructive" : "text-muted-foreground")}
+            role={state.tone === "error" ? "alert" : undefined}
+            data-testid="suggestion-state"
+          >
+            {state.text}
+          </p>
+        )}
+        {error && (
+          <p className="mt-2 text-sm text-destructive" role="alert" data-testid="suggestion-error">
+            {error}
+          </p>
+        )}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {card.status === "approved" && (
+            <Button variant="ghost" size="sm" onClick={() => nav?.openNode(card.node_id)} data-testid="suggestion-open">
+              Open document
+            </Button>
+          )}
+          {canDecide && !editing && (
+            <>
+              <Button size="sm" disabled={!!busy} onClick={() => void run("approve")} data-testid="suggestion-approve">
+                {busy === "approve" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
+                {card.error ? "Retry" : isEdit ? "Approve edit" : "Approve"}
+              </Button>
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void startEdit()} data-testid="suggestion-edit">
+                {busy === "load" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
+                Edit first
+              </Button>
+              <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void run("dismiss")} data-testid="suggestion-dismiss">
+                {isEdit ? "Not right" : "Not worth saving"}
+              </Button>
+            </>
+          )}
+          {canDecide && editing && (
+            <>
+              <Button size="sm" disabled={!!busy || !draft.trim()} onClick={() => void run("edit", draft)} data-testid="suggestion-save-edit">
+                Save and approve
+              </Button>
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -66,6 +66,8 @@ export interface MetacognitionConfig {
   channels?: ChannelWatchConfig[];
   /** The nest agent's naming history (cold start story 2, PO-1550; channels/nest-agent.ts). */
   naming?: { named: boolean; history: Array<{ name: string; previous: string; by: string; at: string }> };
+  /** The nest agent's "Not worth saving" list (cold start story 3, PO-1551; channels/suggestion-card.ts). */
+  dismissed?: Array<{ key: string; by: string; at: string }>;
 }
 
 export interface ChannelWatchConfig {

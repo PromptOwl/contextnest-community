@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
-import { retryChannelOpener, type ChannelPost, type ChannelSummary, type MentionItem, type MessageSearchHit, type PinnedMessage, type SavedItem } from "../../lib/api";
+import { retryChannelOpener, decideChannelCard, type ChannelPost, type ChannelSummary, type MentionItem, type MessageSearchHit, type PinnedMessage, type SavedItem } from "../../lib/api";
 import { AddAgentDialog } from "../AddAgentDialog";
 import * as api from "../../lib/api";
 import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harness";
@@ -154,6 +154,15 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           await qcRef.current.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
         } catch (e) {
           fail("Could not look again")(e);
+        }
+      },
+      decideCard: async (messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) => {
+        const name = openChannel.current;
+        if (!name) return;
+        try {
+          await decideChannelCard(nestId, name, messageId, decision, content);
+        } finally {
+          await qcRef.current.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
         }
       },
     }),

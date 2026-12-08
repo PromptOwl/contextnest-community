@@ -195,6 +195,7 @@ async function saveAgentConfig(opts: { nestId: string; nodeId: string; body: Rec
   if (nestAgent && prior) {
     if (parsed.persona.name !== prior.persona.name) throw new ValidationError("Rename the nest agent from the channel header (PUT /nest-agent).");
     parsed.naming = prior.naming;
+    parsed.dismissed = prior.dismissed; // EX-12 (PO-1551): kept by its own route, like the name
   }
   // Who turned a watch off, and since when it is on (PO-1550), are set by the server, never by the body.
   const now = new Date().toISOString();
