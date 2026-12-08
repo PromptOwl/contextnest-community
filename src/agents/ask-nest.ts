@@ -218,6 +218,8 @@ interface TurnOutcome {
   trail: { searches: number; reads: number; stopped: boolean };
   /** The turn ended in a model or tool failure: `answer` is the short reason. */
   failed: boolean;
+  /** The channel's audience couldn't read enough: `answer` is the decline, posted as is. */
+  declined?: boolean;
   /** po-1419: the turn was answered on PromptOwl's gateway after the own key failed. */
   model_route?: ModelRouteTrace;
 }
@@ -232,6 +234,8 @@ interface TurnOutcome {
 export interface TurnOptions {
   persona?: (HelperAgent & { instructions: string }) | null;
   crew?: Crew;
+  /** The channel the answer is posted in (audience.ts): set by answerAndMaybePost. */
+  postsIn?: string | null;
   onStep?: (s: { tool: string; text: string; node?: { id: string; title: string } | null }) => void;
 }
 
@@ -248,7 +252,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   if (!hr) throw new NoModelKeyError();
   const { route } = hr;
   // Writes are proposals on the one card, bound to the asker (confirm.ts).
-  const t = (await prepareTurn({ userId, email: userEmail, baseUrl, nestId, message: question, route: hr, proposes: true, conversation, persona: opts.persona, crew: opts.crew }))!;
+  const t = (await prepareTurn({ userId, email: userEmail, baseUrl, nestId, message: question, route: hr, proposes: true, conversation, persona: opts.persona, crew: opts.crew, postsIn: opts.postsIn }))!;
   const { turn, citable } = t;
   const proposals = t.proposals!;
   trackEvent("hootie.ask_nest", { nestId, context_nodes: t.assembled.gathered.nodes.length, in_thread: conversation.length > 0 });
@@ -286,7 +290,11 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     console.error("[ask-nest] model call failed", nestId, err);
     return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true };
   }
-  return { answer, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false, ...route.trace() };
+  const cited = citedNodes(answer, citable());
+  // Posted in a channel, and it needed what not everyone there can read: say so, and where to ask.
+  const audience = t.principal.audience;
+  if (audience?.declines(cited.length)) return { answer: audience.declineText(), cited: [], proposals, trail: trail(), failed: false, declined: true, ...route.trace() };
+  return { answer, cited, proposals, trail: trail(), failed: false, ...route.trace() };
 }
 
 // ─── Posting ────────────────────────────────────────────────────────────
@@ -419,6 +427,8 @@ export async function answerAndMaybePost(
     const run = opts.run ?? null;
     const outcome = await runTurn(caller, question, conversation, run ? AbortSignal.any([work, run.signal]) : work, {
       ...opts,
+      // Posted in the channel: only what everyone there can read (PO-1757).
+      postsIn: post ? place.nodeId : null,
       onStep: (st) => {
         run?.step(st);
         opts.onStep?.(st);
@@ -431,7 +441,7 @@ export async function answerAndMaybePost(
     const early = stopped();
     if (early) return early;
     const cited = outcome.cited.map((n) => ({ id: n.id, title: n.title }));
-    const body = outcome.failed ? couldNotAnswer(outcome.answer) : inertAnswer(outcome.answer.trim() || "(no answer)");
+    const body = outcome.failed ? couldNotAnswer(outcome.answer) : outcome.declined ? outcome.answer : inertAnswer(outcome.answer.trim() || "(no answer)");
     let posted: AskResult["posted"] = null;
     const proposed = outcome.proposals.actions.map((x) => ({ title: x.title, nest: x.nest_name, effect: x.effect }));
     let status: AskProposal["status"] = "unfiled";

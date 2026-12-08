@@ -344,9 +344,11 @@ describe("AC-C7-02: the turn runs as the asker, with the thread as fenced untrus
     const h = hootieMessages(view)[0];
     expect(h.body).toContain("I could not read it.");
     expect(modelRounds[0].system).not.toContain("55 dollar seat");
-    // The second round saw the rejection, not the draft.
+    // The second round saw the rejection, not the draft: in a channel
+    // context_get isn't offered at all (PO-1757).
+    expect(modelRounds[0].tools).not.toContain("context_get");
     const results = modelRounds[1].messages.at(-1).content;
-    expect(JSON.stringify(results)).toMatch(/Not allowed/);
+    expect(JSON.stringify(results)).toMatch(/"is_error":true/);
     expect(JSON.stringify(results)).not.toContain("55 dollar");
   });
 });
@@ -522,8 +524,10 @@ describe("AC-C7-06: a write Hootie wants in a channel is a proposal on the one c
     const t = await open(alice, "@hootie create a task to follow up with Acme about pricing");
     threadId = t.id;
     const mine = hootieMessages(await thread(alice, t.id)).find((m: any) => m.confirm);
-    // The model was offered the nest's write tools.
-    expect(modelRounds[0].tools).toEqual(expect.arrayContaining(["context_create", "context_update", "context_search", "context_get"]));
+    // The model was offered the nest's write tools, and only the reads a
+    // channel's audience narrows (PO-1757): context_get is not one.
+    expect(modelRounds[0].tools).toEqual(expect.arrayContaining(["context_create", "context_update", "context_search"]));
+    expect(modelRounds[0].tools).not.toContain("context_get");
     expect(mine.model_answer).toBe(true);
     expect(mine.body).toContain("I proposed a task");
     expect(mine.confirm).toEqual(expect.objectContaining({ open: true, count: 1 }));

@@ -18,6 +18,7 @@
 import type { HootieTool } from "./agent.js";
 import type { PromptDoc, ToolDoc } from "./system-nest.js";
 import { admitted, mcpEntryTool, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
+import { ChannelAudience } from "./audience.js";
 
 /** What a primitive executor is: a tool without the words, which come from
  *  its document. `narrow` may tighten the document's schema for this turn
@@ -72,6 +73,8 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
         continue;
       }
       if (p.writes && !ctx.proposals) continue;
+      // A channel answer: the app file ops read past its audience (audience.ts).
+      if (!ChannelAudience.allows(ctx.principal?.audience, target, false)) continue;
       const { narrow, writes: _w, ...run } = p;
       const schema = d.input_schema ?? { type: "object", properties: {} };
       out.push({ name: d.name, description: d.description, input_schema: narrow ? narrow(structuredClone(schema)) : schema, ...run });

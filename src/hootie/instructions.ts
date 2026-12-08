@@ -33,6 +33,7 @@ import { submitForReview, approve } from "../governance/review-service.js";
 import { NotFoundError, ValidationError } from "../shared/errors.js";
 import { standingBlockFor, type StandingDocument } from "../governance/always-include-service.js";
 import { ensureSystemNest, pendingReview, publishAs, systemNestId, textAt, writeVersion, SEEDS, type SystemSnapshot } from "./system-nest.js";
+import type { ChannelAudience } from "./audience.js";
 
 export const ORG_NODE = "nodes/instructions/organization";
 /** A person's layer: their user id is the node's only identity. */
@@ -252,15 +253,19 @@ export async function resolveLayers(params: {
   preview?: LayerPreview | null;
   /** The turn's system documents: the organization's and the person's approved layers are in it. */
   system: SystemSnapshot;
+  /** An answer posted in a channel (audience.ts): the nest's documents
+   *  everyone there can read, and never the person's own layer. */
+  audience?: ChannelAudience | null;
 }): Promise<{ layers: InstructionLayer[]; standing: string }> {
   const { userId, userEmail, nestId, preview } = params;
   const live = (nodeId: string) => {
     const d = params.system.doc(nodeId);
     return d?.version != null ? { version: d.version, text: d.text } : null;
   };
-  const [sys, nest] = await Promise.all([systemNestId().catch(() => null), nestId ? standingBlockFor(nestId, { userId, userEmail }) : null]);
+  const audience = params.audience ?? undefined;
+  const [sys, nest] = await Promise.all([systemNestId().catch(() => null), nestId ? standingBlockFor(nestId, { userId, userEmail, audience }) : null]);
   const org = { live: live(ORG_NODE) };
-  const mine = { live: live(personNode(userId)) };
+  const mine = { live: audience ? null : live(personNode(userId)) };
   const layers: InstructionLayer[] = [];
   const orgParts = preview?.layer === "organization" ? preview.parts : org.live ? parseOrg(org.live.text) : null;
   if (orgParts && (orgParts.defaults || orgParts.required)) {
@@ -278,7 +283,7 @@ export async function resolveLayers(params: {
   for (const d of (nest?.set.documents ?? []) as StandingDocument[]) {
     layers.push({ layer: "nest", title: d.title, nest_id: nestId!, node_id: d.id, version: d.version, text: d.content });
   }
-  const personText = preview?.layer === "person" ? preview.text : (mine.live?.text ?? "");
+  const personText = audience ? "" : preview?.layer === "person" ? preview.text : (mine.live?.text ?? "");
   if (personText) {
     layers.push({
       layer: "person",
