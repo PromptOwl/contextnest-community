@@ -633,9 +633,9 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   "context_metacognition_configure",
   "context_metacognition_run",
   "context_metacognition_remove",
-  // The channel watcher (team chat C6, PO-1199) is the metacognition agent
-  // with a channel trigger: setting and running it is owner/admin too.
-  "context_channel_watch",
+  // The channel watcher (team chat C6, PO-1199) is NOT listed here since cold
+  // start story 2 (PO-1550): any member reads its state and may turn it off
+  // (D4, PROPOSED); the handler refuses everything else below owner/admin.
   // Surfaces (bindings, identity links): only advertised while
   // FEATURE_SURFACES is on (mcp/routes.ts); re-checked per call.
   ...SURFACES_ADMIN_TOOL_NAMES,

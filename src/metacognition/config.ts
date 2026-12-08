@@ -64,6 +64,8 @@ export interface MetacognitionConfig {
    * most one agent watches a channel. Absent = none.
    */
   channels?: ChannelWatchConfig[];
+  /** The nest agent's naming history (cold start story 2, PO-1550; channels/nest-agent.ts). */
+  naming?: { named: boolean; history: Array<{ name: string; previous: string; by: string; at: string }> };
 }
 
 export interface ChannelWatchConfig {
@@ -73,6 +75,11 @@ export interface ChannelWatchConfig {
   /** quiet: run after a quiet window with no new message; asks: only on "@nest remember this". */
   mode: "quiet" | "asks";
   quiet_minutes: number;
+  /** Cold start story 2 (PO-1550): who turned it off here, and when (ISO). */
+  off_by?: string;
+  off_at?: string;
+  /** When it was last turned on (ISO): nothing said before this is read (EX-4). */
+  on_since?: string;
 }
 
 export const CHANNEL_WATCH_MODES = ["quiet", "asks"] as const;
@@ -91,7 +98,12 @@ export function parseChannelWatch(raw: unknown, label = "channels[]"): ChannelWa
   if (!Number.isInteger(q) || q < QUIET_MINUTES.min || q > QUIET_MINUTES.max) {
     throw new ValidationError(`${label}.quiet_minutes must be a whole number from ${QUIET_MINUTES.min} to ${QUIET_MINUTES.max}`);
   }
-  return { channel: b.channel, enabled: b.enabled !== false, mode: mode as "quiet" | "asks", quiet_minutes: q };
+  const stamp = (v: unknown) => (typeof v === "string" && v.length <= 320 && v.trim() ? v.trim() : undefined);
+  const extra: Partial<ChannelWatchConfig> = {};
+  if (stamp(b.off_by)) extra.off_by = stamp(b.off_by);
+  if (stamp(b.off_at)) extra.off_at = stamp(b.off_at);
+  if (stamp(b.on_since)) extra.on_since = stamp(b.on_since);
+  return { channel: b.channel, enabled: b.enabled !== false, mode: mode as "quiet" | "asks", quiet_minutes: q, ...extra };
 }
 
 /**

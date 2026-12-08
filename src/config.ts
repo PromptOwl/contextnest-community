@@ -1001,6 +1001,18 @@ export const config = {
     return process.env.CHANNEL_OPENER !== "false";
   },
   /**
+   * Cold start in channels, story 2 (PO-1550; decision D3, PROPOSED): a new
+   * public channel starts with the nest agent ON, in asks mode (it reads only
+   * what is said after it is on and runs only when someone asks it to
+   * remember: no timer calls a model). Never in a private channel or a
+   * direct message. Off unless the server admin allows it: Settings →
+   * Features → Team chat (`channel_agent_default_on`) or
+   * `CHANNEL_AGENT_DEFAULT_ON=true`. Needs metacognition on.
+   */
+  get CHANNEL_AGENT_DEFAULT_ON(): boolean {
+    return process.env.CHANNEL_AGENT_DEFAULT_ON === "true";
+  },
+  /**
    * Development only: let a metacognition agent's feeds and MCP servers be
    * plain-http or private addresses (a local MCP server, a feed on the LAN).
    * Off, which is the only safe production setting: the server fetches these

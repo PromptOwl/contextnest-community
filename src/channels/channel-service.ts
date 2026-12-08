@@ -83,7 +83,7 @@ import { recordChannelCreator } from "../chat/members.js";
 import { proposalStatuses } from "../agents/proposals.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
-import { watchActive } from "../memory/watcher.js";
+import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -532,6 +532,8 @@ export async function createChannel(
   emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: isPrivate });
   // Cold start (PO-1549): the nest agent's first message, once, at creation.
   // Best effort: the channel works whatever happens there.
+  // Story 2 (PO-1550, decision D3 PROPOSED): on by default where the server admin allows it.
+  await applyDefaultWatch(caller.nestId, id, name, isPrivate);
   if (config.CHANNEL_OPENER && opts.opener !== false) await postOpener(caller.nestId, id, name, purpose);
   return { channel: (await getReadableChannel(caller, name)).view };
 }

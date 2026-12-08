@@ -24,6 +24,7 @@ import { decisionsText, listDecisions } from "../memory/decisions.js";
 import { channelKnowledge, knowledgeText } from "../memory/knowledge.js";
 import { getChannelWatch, runChannelWatchAs, runText, setChannelWatch, watchText } from "../memory/watcher.js";
 import { channelsHint, READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
+import { getNestAgentName, nestAgentNameText, renameNestAgent } from "../channels/nest-agent-name.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 
 export const MEMORY_TOOL_DEFINITIONS = [
@@ -92,12 +93,14 @@ export const MEMORY_TOOL_DEFINITIONS = [
     description:
       "Add the nest's metacognition agent to a channel so it proposes what the conversation settled (nodes, edits, relations) as drafts for review — it never posts. " +
       'action "get" (default) shows the watch; "set" saves it: enabled, mode "quiet" (run after quiet_minutes with no new message) or "asks" (only on "@nest remember this"), ' +
-      'agent (needed when the nest has several); "run" runs it now. Owner or admin only (reading the setting: any member). Without a model key the setting saves but is inactive.',
+      'agent (needed when the nest has several); "run" runs it now. Owner or admin only (reading the setting: any member), except that any member may turn it OFF (set with only enabled: false). ' +
+      'Without a model key the setting saves but is inactive. "name" shows the nest agent\'s name and naming history; "rename" names it (owner or admin, never an agent; 1-40 characters, not a person\'s or another agent\'s name).',
     inputSchema: {
       type: "object" as const,
       properties: {
         channel: { type: "string", description: 'Channel name ("ops"), "#ops" or its node id.' },
-        action: { type: "string", description: 'One of "get" (default), "set", "run".' },
+        action: { type: "string", description: 'One of "get" (default), "set", "run", "name", "rename".' },
+        name: { type: "string", description: "rename: the nest agent's new name (1-40 characters)." },
         enabled: { type: "boolean", description: "set: false keeps the setting but stops it running." },
         mode: { type: "string", description: 'set: "quiet" or "asks".' },
         quiet_minutes: { type: "number", description: "set, quiet mode: minutes with no new message before it runs (1–1440, default 10)." },
@@ -168,18 +171,26 @@ export async function runMemoryTool(toolName: string, args: Record<string, any>,
         const name = String(args.channel ?? "");
         if (action === "get") {
           const data = await getChannelWatch(caller, args.channel);
-          return { text: watchText(data.watch, name.replace(/^#/, "")), data };
+          return { text: watchText(data.watch, name.replace(/^#/, ""), data.agent_name), data };
+        }
+        if (action === "name") {
+          const data = await getNestAgentName(caller);
+          return { text: nestAgentNameText(data.nest_agent), data };
         }
         if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
         if (action === "set") {
           const data = await setChannelWatch(caller, args.channel, { enabled: args.enabled, mode: args.mode, quiet_minutes: args.quiet_minutes, agent: args.agent });
           return { text: `Saved. ${watchText(data.watch, data.watch.channel)}`, data };
         }
+        if (action === "rename") {
+          const data = await renameNestAgent(caller, args.name);
+          return { text: `Renamed. ${nestAgentNameText(data.nest_agent)}`, data };
+        }
         if (action === "run") {
           const data = await runChannelWatchAs(caller, args.channel);
           return { text: runText(data.result, name.replace(/^#/, "")), data };
         }
-        return toolError(`Unknown action "${action}" — use get, set or run.`, "VALIDATION_FAILED");
+        return toolError(`Unknown action "${action}" — use get, set, run, name or rename.`, "VALIDATION_FAILED");
       }
       default:
         return toolError(`Unknown tool: ${toolName}`, "VALIDATION_FAILED");

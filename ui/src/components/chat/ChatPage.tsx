@@ -42,6 +42,7 @@ import { SearchPane } from "./SearchPane";
 import { ConversationSkeleton, EmptyState, ErrorState, SidebarSkeleton } from "./States";
 import { ContextRail, ThreadPane } from "./ThreadPane";
 import { useChannels } from "./useChannels";
+import { useChannelAgent } from "./NestAgent";
 
 export interface ChannelLocation {
   channel: string | null;
@@ -169,6 +170,8 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const [membersOpen, setMembersOpen] = useState(false);
   const [leaving, setLeaving] = useState<ChannelSummary | null>(null);
   const features = messageFeatures(channel);
+  // Cold start story 2 (PO-1550): who is listening, in the header.
+  const agent = useChannelAgent(nestId, channel ?? null, me?.email ?? null);
   openChannel.current = channel?.name ?? selected;
   const allRows = useMemo(() => [...list.live, ...data.conversations.rows], [list.live, data.conversations.rows]);
 
@@ -449,6 +452,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
             <DmNestBar nestId={nestId} conversationId={channel.conversation.id} />
           )}
           <ChatIntro me={me?.email ?? null} />
+          {agent.banner}
         </>
       }
       typingLine={data.live.typingLine}
@@ -459,6 +463,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       rowProps={extras.rowProps}
       trailing={
         <>
+          {agent.line}
           {features.pins && <PinsButton nestId={nestId} channel={channel.name} onOpen={openPin} />}
           {channel.conversation?.kind === "group" && <MembersButton count={channel.conversation.members.length} onClick={() => setMembersOpen(true)} />}
           {!channel.conversation && <MembersButton count={null} onClick={() => setMembersOpen(true)} />}

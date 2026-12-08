@@ -431,6 +431,8 @@ export interface AdminSettings {
   experimental_agent_stream_enabled: boolean;
   /** The team chat harness (TEAM_CHAT_ENABLED, PO-1197). */
   team_chat_enabled: boolean;
+  /** Cold start story 2 (PO-1550, D3 PROPOSED): new public channels start with the nest agent on. */
+  channel_agent_default_on?: boolean;
   subagent_max_depth: number;
   subagent_max_children: number;
   trace_retention_days: number;
@@ -3302,6 +3304,57 @@ export async function retryChannelOpener(nestId: string, channel: string, messag
     method: "POST",
     body: "{}",
   });
+}
+
+// ─── The channel's agent (cold start story 2, PO-1550) ──────────────────
+
+export interface ChannelWatchView {
+  channel: string;
+  enabled: boolean;
+  mode: "quiet" | "asks";
+  agent: { node_id: string; name: string };
+  active: boolean;
+  inactive_reason: string | null;
+  last_run: { at: string; ran: boolean; proposals: number } | null;
+  state: "listening" | "off" | "cannot_run";
+  off_by: string | null;
+  off_at: string | null;
+  on_since: string | null;
+  pays: "own" | "promptowl" | null;
+  nest_agent: boolean;
+}
+
+export interface ChannelWatchState {
+  watch: ChannelWatchView | null;
+  agent_name: string;
+  permissions: { can_turn_off: boolean; can_turn_on: boolean; can_rename: boolean };
+}
+
+export interface NestAgentName {
+  name: string;
+  default_name: string;
+  named: boolean;
+  handle: string;
+  previous_handles: string[];
+  history: Array<{ name: string; previous: string; by: string; at: string }>;
+  can_rename: boolean;
+}
+
+export async function getChannelWatch(nestId: string, channel: string) {
+  return request<ChannelWatchState>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/watch`);
+}
+
+/** Turn the channel's agent on or off. Off: any member (D4, PROPOSED). On: owner or admin. */
+export async function setChannelWatchEnabled(nestId: string, channel: string, enabled: boolean, firstWatch = false) {
+  return request<{ watch: ChannelWatchView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/watch`, {
+    method: "PUT",
+    // Asks mode only for a first watch: turning one back on keeps its mode.
+    body: JSON.stringify(enabled ? { enabled: true, ...(firstWatch ? { mode: "asks" } : {}) } : { enabled: false }),
+  });
+}
+
+export async function renameNestAgent(nestId: string, name: string) {
+  return request<{ nest_agent: NestAgentName }>(`/nests/${nestId}/nest-agent`, { method: "PUT", body: JSON.stringify({ name }) });
 }
 
 /** A message from the "what is new" read: which thread it belongs to. */
