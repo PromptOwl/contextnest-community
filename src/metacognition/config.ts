@@ -350,7 +350,8 @@ export function parseConfig(input: unknown, opts: { members?: Set<string> } = {}
             return m;
           })(),
     notify: parseNotify(b.notify, opts.members),
-    cost_limit_usd: costLimit(b.cost_limit_usd),
+    // Only when set, like channels: a config without a limit round-trips unchanged.
+    ...((limit) => (limit === null ? {} : { cost_limit_usd: limit }))(costLimit(b.cost_limit_usd)),
     ...(Array.isArray(b.channels) && b.channels.length
       ? {
           channels: (() => {
