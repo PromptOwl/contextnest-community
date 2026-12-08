@@ -1,7 +1,7 @@
 /** PO-1557: registering an outside agent is reachable where people meet
  *  agents. Who is offered it follows the server rule: owner or admin. */
 import { describe, expect, it } from "vitest";
-import { pickerState, registrableNests } from "./register-agent";
+import { pickerState, registeredLine, registrableNests } from "./register-agent";
 
 const rows = [
   { id: "n1", name: "Fernhill", is_owner: true, permission: "owner" },
@@ -34,15 +34,38 @@ describe("po-1557 registrableNests", () => {
 
 describe("po-1557 pickerState", () => {
   it("shows matches when there are any", () => {
-    expect(pickerState(true, 2, true)).toBe("list");
+    expect(pickerState("Mu", 2, true)).toBe("list");
   });
   it("the @-picker's empty state offers Register an agent when the person may", () => {
-    expect(pickerState(true, 0, true)).toBe("register");
+    expect(pickerState("Muse", 0, true)).toBe("register");
   });
   it("EX-3: with no right to register, an empty search shows nothing, as before", () => {
-    expect(pickerState(true, 0, false)).toBe("none");
+    expect(pickerState("Muse", 0, false)).toBe("none");
   });
   it("no @ typed: nothing", () => {
-    expect(pickerState(false, 0, true)).toBe("none");
+    expect(pickerState(null, 0, true)).toBe("none");
+  });
+});
+
+describe("po-1557 review fixes", () => {
+  it("EX-1: an admin by permission is offered, even when the role list says less", () => {
+    expect(registrableNests([{ id: "n6", name: "Ops", is_owner: false, permission: "admin", roles: ["editor"] }], true)).toEqual([{ id: "n6", name: "Ops" }]);
+  });
+
+  it("a bare @ with nothing typed offers nothing", () => {
+    expect(pickerState("", 0, true)).toBe("none");
+    expect(pickerState("  ", 0, true)).toBe("none");
+  });
+
+  it("EX-1: after Register, the id and the next step", () => {
+    expect(registeredLine({ node_id: "nodes/agents/grok", created: true }, "Fernhill")).toBe(
+      "Registered as nodes/agents/grok. Next, create a key for Fernhill with write access and use it in the agent's setup.",
+    );
+  });
+
+  it("EX-4: the name is taken: told who has it, and that no second agent was made", () => {
+    const line = registeredLine({ node_id: "nodes/agents/grok", created: false, owner: "misha@fernhill.test" }, "Fernhill");
+    expect(line).toContain("That name is already registered as nodes/agents/grok by misha@fernhill.test.");
+    expect(line).toContain("No second agent was made.");
   });
 });

@@ -154,7 +154,8 @@ export const MentionTextarea = forwardRef<
     });
   };
 
-  const state = pickerState(!!trigger, results.length, !!onRegisterAgent);
+  const state = pickerState(trigger ? trigger.query : null, results.length, !!onRegisterAgent);
+  const registerRef = useRef<HTMLButtonElement | null>(null);
   const showList = state === "list";
   const offerRegister = () => {
     const typed = trigger?.query ?? "";
@@ -243,8 +244,14 @@ export const MentionTextarea = forwardRef<
         onClick={(e) =>
           setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)
         }
-        onBlur={() => setOpen(false)}
+        // Tab onto the register offer keeps it open, so it works by keyboard.
+        onBlur={(e) => e.relatedTarget !== registerRef.current && setOpen(false)}
         onKeyDown={(e) => {
+          if (state === "register" && e.key === "Escape") {
+            e.stopPropagation();
+            setOpen(false);
+            return;
+          }
           if (showList) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -304,11 +311,17 @@ export const MentionTextarea = forwardRef<
         >
           <p className="truncate text-muted-foreground">No one here matches &ldquo;@{trigger?.query}&rdquo;.</p>
           <button
+            ref={registerRef}
             type="button"
-            // Mouse-down: the textarea's blur would close the list first.
-            onMouseDown={(e) => {
-              e.preventDefault();
-              offerRegister();
+            // Mouse-down keeps the textarea's focus; click (mouse or keyboard) acts.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={offerRegister}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.stopPropagation();
+              setOpen(false);
+              innerRef.current?.focus();
             }}
             className="mt-1 inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
             data-testid="mention-picker-register-agent"

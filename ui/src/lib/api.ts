@@ -5974,7 +5974,7 @@ export const ledgerExportUrl = (nestId: string, q: Pick<CrLedgerQuery, "from" | 
 
 /** Register (upsert) an outside agent as an agent document in the nest. Owner/admin. */
 export const registerAgent = (nestId: string, body: { name: string; runtime?: string; description?: string }) =>
-  request<{ node_id: string; created: boolean; api_version: string }>(`/nests/${encodeURIComponent(nestId)}/agents`, {
+  request<{ node_id: string; created: boolean; api_version: string; owner?: string | null }>(`/nests/${encodeURIComponent(nestId)}/agents`, {
     method: "POST",
     body: JSON.stringify(body),
   });

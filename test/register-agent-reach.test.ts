@@ -11,6 +11,7 @@ let app: any;
 let misha: { apiKey: string; email: string };
 let dana: { apiKey: string; email: string };
 let vic: { apiKey: string; email: string };
+let alex: { apiKey: string; email: string };
 let nestId: string;
 
 beforeAll(async () => {
@@ -21,8 +22,10 @@ beforeAll(async () => {
   dana = await registerUser(app, "dana@fernhill.test", "Dana");
   await resetAuthRateLimit();
   vic = await registerUser(app, "vic@fernhill.test", "Vic");
+  await resetAuthRateLimit();
+  alex = await registerUser(app, "alex@fernhill.test", "Alex");
   nestId = (await jsonRequest(app, "POST", "/nests", { name: "Fernhill" }, misha.apiKey)).data.nest.id;
-  for (const [email, permission] of [[dana.email, "write"], [vic.email, "read"]]) {
+  for (const [email, permission] of [[dana.email, "write"], [vic.email, "read"], [alex.email, "admin"]]) {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email, permission }, misha.apiKey);
     expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
   }
@@ -38,6 +41,12 @@ describe("po-1557 register an agent", () => {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/agents`, { name: "Grok", runtime: "grok", description: "Research agent." }, misha.apiKey);
     expect(r.status, JSON.stringify(r.data)).toBe(201);
     expect(r.data).toMatchObject({ node_id: "nodes/agents/grok", created: true });
+  });
+
+  it("EX-1: an admin who is not the owner registers too", async () => {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/agents`, { name: "Muse", runtime: "muse" }, alex.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    expect(r.data).toMatchObject({ node_id: "nodes/agents/muse", created: true });
   });
 
   it("EX-3 (denied): Vic (viewer) is refused, and told who can", async () => {
@@ -56,7 +65,7 @@ describe("po-1557 register an agent", () => {
   it("EX-4: the name is taken: no second agent; the answer says it is already registered", async () => {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/agents`, { name: "Grok" }, misha.apiKey);
     expect(r.status).toBe(200);
-    expect(r.data).toMatchObject({ node_id: "nodes/agents/grok", created: false });
+    expect(r.data).toMatchObject({ node_id: "nodes/agents/grok", created: false, owner: misha.email });
     const list = await jsonRequest(app, "GET", `/nests/${nestId}/nodes?type=agent`, undefined, misha.apiKey);
     const ids = (list.data.nodes ?? []).map((n: any) => n.id).filter((id: string) => id.startsWith("nodes/agents/grok"));
     expect(ids).toEqual(["nodes/agents/grok"]);

@@ -113,6 +113,9 @@ export default function ChatHome() {
   const nestList = useQuery({ ...reads.nestList(), enabled: workflowPlaneEnabled });
   const canRegisterIn = useMemo(() => registrableNests(nestList.data?.nests ?? [], workflowPlaneEnabled), [nestList.data, workflowPlaneEnabled]);
   const [registering, setRegistering] = useState(false);
+  const noAgentsYet = `No agent has written in chat or comments under your name yet. ${
+    canRegisterIn.length > 0 ? "Register one, give it a key for the nest," : "Connect one to a nest"
+  } and it shows here when it speaks.`;
 
   // Where to land: the channel with something new, else the first, else Hootie, else Updates.
   const current: ChatPlace | null = place && (place.kind !== "channel" || nests.some((n) => n.nest_id === place.nestId)) ? place : null;
@@ -281,7 +284,7 @@ export default function ChatHome() {
               </p>
             ) : myAgents.length === 0 ? (
               <div className="space-y-3 text-sm text-muted-foreground">
-                <p>{agents.isLoading ? "Loading…" : canRegisterIn.length > 0 ? "No agent has written in chat or comments under your name yet. Register one, give it a key for the nest, and it shows here when it speaks." : "No agent has written in chat or comments under your name yet. Connect one to a nest and it shows here when it speaks."}</p>
+                <p>{agents.isLoading ? "Loading…" : noAgentsYet}</p>
                 {!agents.isLoading && nests[0] && (
                   <Button size="sm" variant="outline" onClick={() => openNest(nests[0].nest_id, nests[0].nest_name, false, false)}>
                     Open {nests[0].nest_name}

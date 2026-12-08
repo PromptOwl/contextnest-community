@@ -49,7 +49,7 @@ import { recordNodeAccess } from "../governance/access-log.js";
 
 const DESCRIPTIONS: Record<AgentMcpTool, string> = {
   context_agent_register:
-    "Register an outside agent (Claude Code, a script, a fleet member) as an agent node in this nest, so its runs show in the decision ledger. Upsert: an existing agent with that node_id is returned with created: false. Owner/admin only.",
+    "Register an outside agent (Claude Code, a script, a fleet member) as an agent node in this nest, so its runs show in the decision ledger. Upsert: an existing agent with that node_id is returned with created: false and its owner. Owner/admin only.",
   context_agent_run_start:
     "Start a run for a registered agent. report_only (default true) records that the agent ran without building an executable bundle; set report_only: false to get the bundle as workflow_run does. Pass idempotency_key so a retry never creates a second run. External reports need a nest-scoped API key.",
   context_agent_run_step:

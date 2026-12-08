@@ -19,16 +19,25 @@ export interface RegistrableRow {
 export function registrableNests(rows: readonly RegistrableRow[], workflowPlane: boolean): Array<{ id: string; name: string }> {
   if (!workflowPlane) return [];
   return rows
-    .filter((n) => !n.archived_at && (nestOwned(n) || nestRole(n) === "admin"))
+    // Permission first: the server checks the resolved permission, not the role list.
+    .filter((n) => !n.archived_at && (nestOwned(n) || n.permission === "admin" || nestRole(n) === "admin"))
     .map((n) => ({ id: n.id, name: n.name }));
 }
 
 export type PickerState = "list" | "register" | "none";
 
-/** The @-picker: matches when there are any; when there are none, the way to
- *  register one for whoever may, and nothing (as before) for everyone else. */
-export function pickerState(triggered: boolean, results: number, canRegister: boolean): PickerState {
-  if (!triggered) return "none";
+/** The @-picker: matches when there are any; when there are none and a name
+ *  was typed, the way to register one for whoever may; else nothing. */
+export function pickerState(query: string | null, results: number, canRegister: boolean): PickerState {
+  if (query === null) return "none";
   if (results > 0) return "list";
-  return canRegister ? "register" : "none";
+  return canRegister && query.trim() ? "register" : "none";
+}
+
+/** The line shown after Register (EX-1), or when the name is taken (EX-4). */
+export function registeredLine(done: { node_id: string; created: boolean; owner?: string | null }, nestName: string): string {
+  const next = `Next, create a key for ${nestName} with write access and use it in the agent's setup.`;
+  if (done.created) return `Registered as ${done.node_id}. ${next}`;
+  const by = done.owner ? ` by ${done.owner}` : "";
+  return `That name is already registered as ${done.node_id}${by}. No second agent was made. ${next}`;
 }

@@ -4,7 +4,7 @@
  * agent document in the nest's agents/ folder (POST /nests/:id/agents, MCP
  * context_agent_register). Owner or admin of the nest.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -12,8 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { registerAgent } from "../lib/api";
-
-const mono = "rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]";
+import { registeredLine } from "../lib/register-agent";
 
 export function RegisterAgentFields({
   nests,
@@ -88,21 +87,42 @@ export function RegisterAgentDialog({
   /** Absent where the app cannot open the keys page (a nest's own chat). */
   onManageKeys?: () => void;
 }) {
-  const [nest, setNest] = useState("");
-  const [name, setName] = useState("");
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-[480px]">
+        <DialogHeader>
+          <DialogTitle>Register an agent</DialogTitle>
+          <DialogDescription>Tell the nest about an agent you run, like Claude Code, Grok or a script. It gets an agent document in agents/, governed like anything else. Owner or admin of the nest.</DialogDescription>
+        </DialogHeader>
+        {/* Dialog content unmounts when closed, so each open starts a fresh form. */}
+        <RegisterAgentBody nests={nests} defaultNest={defaultNest} initialName={initialName} onClose={() => onOpenChange(false)} onManageKeys={onManageKeys} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RegisterAgentBody({
+  nests,
+  defaultNest,
+  initialName,
+  onClose,
+  onManageKeys,
+}: {
+  nests: Array<{ id: string; name: string }>;
+  defaultNest?: string | null;
+  initialName: string;
+  onClose: () => void;
+  onManageKeys?: () => void;
+}) {
+  const [picked, setNest] = useState(defaultNest ?? "");
+  const [name, setName] = useState(initialName);
   const [runtime, setRuntime] = useState("claude-code");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ node_id: string; created: boolean } | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    setNest(defaultNest && nests.some((n) => n.id === defaultNest) ? defaultNest : (nests[0]?.id ?? ""));
-    setName(initialName);
-    setError(null);
-    setDone(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  const [done, setDone] = useState<{ node_id: string; created: boolean; owner?: string | null } | null>(null);
+  // Derived, so a nest list that changes while open never leaves a stale pick.
+  const nest = nests.some((n) => n.id === picked) ? picked : (nests[0]?.id ?? "");
   const nestName = nests.find((n) => n.id === nest)?.name ?? "the nest";
   const submit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -116,55 +136,42 @@ export function RegisterAgentDialog({
       setBusy(false);
     }
   };
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px]">
-        <DialogHeader>
-          <DialogTitle>Register an agent</DialogTitle>
-          <DialogDescription>Tell the nest about an agent you run, like Claude Code, Grok or a script. It gets an agent document in agents/, governed like anything else. Owner or admin of the nest.</DialogDescription>
-        </DialogHeader>
-        {done ? (
-          <div className="space-y-3 text-sm" data-testid="register-agent-done">
-            <p>
-              {done.created ? "Registered" : "That name is already registered"} as <span className={mono}>{done.node_id}</span>.{" "}
-              {done.created ? "" : "No second agent was made. "}Next, create a key for {nestName} with write access and use it in the agent's setup.
-            </p>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
-                Done
-              </Button>
-              {onManageKeys && (
-                <Button
-                  onClick={() => {
-                    onOpenChange(false);
-                    onManageKeys();
-                  }}
-                >
-                  Create a nest key
-                </Button>
-              )}
-            </DialogFooter>
-          </div>
-        ) : (
-          <form onSubmit={submit} className="space-y-3">
-            <RegisterAgentFields nests={nests} nest={nest} setNest={setNest} name={name} setName={setName} runtime={runtime} setRuntime={setRuntime} description={description} setDescription={setDescription} />
-            {error && (
-              <Alert variant="destructive">
-                <AlertCircle className="h-4 w-4" />
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={busy || !name.trim() || !nest} data-testid="register-agent-submit">
-                {busy ? "Registering…" : "Register"}
-              </Button>
-            </DialogFooter>
-          </form>
+  return done ? (
+    <div className="space-y-3 text-sm" data-testid="register-agent-done">
+      <p>{registeredLine(done, nestName)}</p>
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>
+          Done
+        </Button>
+        {onManageKeys && (
+          <Button
+            onClick={() => {
+              onClose();
+              onManageKeys();
+            }}
+          >
+            Create a nest key
+          </Button>
         )}
-      </DialogContent>
-    </Dialog>
+      </DialogFooter>
+    </div>
+  ) : (
+    <form onSubmit={submit} className="space-y-3">
+      <RegisterAgentFields nests={nests} nest={nest} setNest={setNest} name={name} setName={setName} runtime={runtime} setRuntime={setRuntime} description={description} setDescription={setDescription} />
+      {error && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={busy || !name.trim() || !nest} data-testid="register-agent-submit">
+          {busy ? "Registering…" : "Register"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
