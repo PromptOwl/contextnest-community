@@ -121,7 +121,9 @@ export interface PinnedNestRow {
 export function pinnedNestRows(
   nests: Array<{ id: string; name?: string | null; pinned?: boolean }>,
   chat: { nests: Array<{ nest_id: string; unread: number }> } | null | undefined,
-  decisions: Array<Pick<DecisionRow, "nest_id">>,
+  /** What waits per nest: My Work's `decisions_by_nest`, each nest's Stream
+   *  count (not the rows the rail read, which stop at 100). */
+  decisionsByNest: Record<string, number> | undefined,
 ): PinnedNestRow[] {
   const unread = new Map((chat?.nests ?? []).map((n) => [n.nest_id, n.unread]));
   return nests
@@ -130,6 +132,6 @@ export function pinnedNestRows(
       id: n.id,
       name: String(n.name ?? n.id),
       newCount: unread.get(n.id) ?? 0,
-      decideCount: decisions.filter((d) => d.nest_id === n.id).length,
+      decideCount: decisionsByNest?.[n.id] ?? 0,
     }));
 }

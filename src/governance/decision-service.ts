@@ -638,19 +638,30 @@ export async function waitingOn(opts: { nestId: string; userId: string; userEmai
 export type WaitingAcrossItem = WaitingItem & { nest_id: string; nest_name: string };
 const WAITING_ACROSS_MAX = 100;
 
+/** What waits across nests: the first rows, and the counts they come from. */
+export interface WaitingAcross {
+  /** Newest first (`newestWaitingFirst`), at most 100. */
+  items: WaitingAcrossItem[];
+  /** Everything that waits, however many rows `items` holds: Home's count. */
+  total: number;
+  /** Per nest: exactly what that nest's Stream counts as waiting. */
+  byNest: Record<string, number>;
+}
+
 /**
  * What waits on this person in every nest given (the nests they can read, by
  * name): `waitingOn` per nest, so a nest's rows here are exactly what its
  * Stream counts. Only nests with something pending are read, found with one
- * query per table. Newest first, capped at 100.
+ * query per table. The rows are capped at 100; the counts are not, so a count
+ * shown anywhere is the number, never the length of a page (recording 07).
  */
 export async function waitingOnAcross(opts: {
   userId: string;
   userEmail: string;
   nestName: Map<string, string>;
-}): Promise<WaitingAcrossItem[]> {
+}): Promise<WaitingAcross> {
   const nestIds = [...opts.nestName.keys()];
-  if (nestIds.length === 0 || !opts.userEmail) return [];
+  if (nestIds.length === 0 || !opts.userEmail) return { items: [], total: 0, byNest: {} };
   const marks = nestIds.map(() => "?").join(",");
   const db = getDb();
   const busy = new Set<string>();
@@ -663,16 +674,18 @@ export async function waitingOnAcross(opts: {
     for (const r of (await db.all(sql, nestIds)) as Array<{ nest_id: string }>) busy.add(r.nest_id);
   }
   const out: WaitingAcrossItem[] = [];
+  const byNest: Record<string, number> = {};
   for (const nestId of nestIds) {
     if (!busy.has(nestId)) continue;
     const items = await waitingOn({ nestId, userId: opts.userId, userEmail: opts.userEmail }).catch((err) => {
       console.error("[decisions] what waits failed", nestId, err);
       return [] as WaitingItem[];
     });
+    if (items.length) byNest[nestId] = items.length;
     for (const i of items) out.push({ ...i, nest_id: nestId, nest_name: opts.nestName.get(nestId) ?? nestId });
   }
   out.sort(newestWaitingFirst);
-  return out.slice(0, WAITING_ACROSS_MAX);
+  return { items: out.slice(0, WAITING_ACROSS_MAX), total: out.length, byNest };
 }
 
 /** Display names and agent-ness for a set of people (personas, then accounts). */

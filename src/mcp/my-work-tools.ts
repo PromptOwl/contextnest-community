@@ -109,9 +109,11 @@ export function myWorkText(w: MyWork, actingAs: string | null = null): string {
     out.push(`\n## Waiting on you (${w.items.length})`);
     for (const i of w.items) out.push(`- ${i.type}: "${i.title}" · ${i.nest_name} — from ${i.requested_by}`);
   }
-  const decisions = (w as { decisions?: WaitingAcrossItem[] }).decisions;
+  const { decisions, decisions_total: total } = w as { decisions?: WaitingAcrossItem[]; decisions_total?: number };
   if (decisions) {
-    out.push(`\n## Needs your decision (${decisions.length})`);
+    const n = total ?? decisions.length;
+    out.push(`\n## Needs your decision (${n})`);
+    if (n > decisions.length) out.push(`The first ${decisions.length}, newest first; each nest's Stream (context_nest_stream) lists the rest.`);
     if (decisions.length === 0) out.push("Nothing waits on your decision.");
     for (const d of decisions) {
       const ref = d.suggestion_id ? ` · suggestion: ${d.suggestion_id}` : d.request_id ? ` · request: ${d.request_id}` : "";
