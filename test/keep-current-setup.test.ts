@@ -14,6 +14,7 @@ let app: any;
 let priya: { apiKey: string; email: string };
 let alex: { apiKey: string; email: string };
 let dana: { apiKey: string; email: string };
+let vic: { apiKey: string; email: string };
 let nestId: string;
 
 const CONFIG = {
@@ -47,8 +48,10 @@ beforeAll(async () => {
   alex = await registerUser(app, "alex@fernhill.test", "Alex");
   await resetAuthRateLimit();
   dana = await registerUser(app, "dana@fernhill.test", "Dana");
+  await resetAuthRateLimit();
+  vic = await registerUser(app, "vic@fernhill.test", "Vic");
   nestId = (await jsonRequest(app, "POST", "/nests", { name: "Fernhill" }, priya.apiKey)).data.nest.id;
-  for (const [email, permission] of [[alex.email, "write"], [dana.email, "write"]]) {
+  for (const [email, permission] of [[alex.email, "write"], [dana.email, "write"], [vic.email, "read"]]) {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email, permission }, priya.apiKey);
     expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
   }
@@ -114,6 +117,49 @@ describe("po-1558 one screen to set up an agent that keeps a nest current", () =
     const list = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, priya.apiKey);
     const id = list.data.schedules.find((s: any) => s.agent_node === AGENT).id;
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { every_minutes: 60 }, dana.apiKey)).status).toBe(403);
+  });
+
+  it("EX-7 (denied): Dana, an editor, and Vic, a viewer, cannot set up, change, test-run or limit the agent", async () => {
+    const list = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, priya.apiKey);
+    const id = list.data.schedules.find((s: any) => s.agent_node === AGENT).id;
+    for (const who of [dana, vic]) {
+      for (const [method, path, body] of [
+        ["PUT", `/nests/${nestId}/metacognition/${AGENT}`, CONFIG],
+        ["PUT", `/nests/${nestId}/metacognition/${AGENT}`, { ...CONFIG, cost_limit_usd: 5 }],
+        ["POST", `/nests/${nestId}/metacognition/${AGENT}/run`, { dry_run: true }],
+        ["POST", `/nests/${nestId}/metacognition/${AGENT}/run`, {}],
+        ["POST", `/nests/${nestId}/schedules`, { agent_node: AGENT, every_minutes: 60 }],
+        ["PATCH", `/nests/${nestId}/schedules/${id}`, { at_time: "09:00", time_zone: "UTC" }],
+      ] as const) {
+        const r = await jsonRequest(app, method, path, body, who.apiKey);
+        expect(r.status, `${who.email} ${method} ${path} ${JSON.stringify(body)}`).toBe(403);
+      }
+    }
+    // Nothing changed: no cost limit was saved.
+    const view = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition/${AGENT}`, undefined, priya.apiKey);
+    expect(view.data.agent.cost_limit_usd ?? null).toBeNull();
+  });
+
+  it("EX-7 (hidden): Dana and Vic see none of the agent's runs or cost", async () => {
+    const q = `/nests/${nestId}/runs?agent=${encodeURIComponent(AGENT)}`;
+    const own = await jsonRequest(app, "GET", q, undefined, priya.apiKey);
+    expect(own.data.runs.length).toBeGreaterThan(0);
+    const runId = own.data.runs[0].id;
+    for (const who of [dana, vic]) {
+      const list = await jsonRequest(app, "GET", q, undefined, who.apiKey);
+      expect(list.status).toBe(200);
+      expect(list.data.runs).toEqual([]);
+      expect((await jsonRequest(app, "GET", `/runs/${runId}`, undefined, who.apiKey)).status).toBe(404);
+      for (const path of [`/nests/${nestId}/metacognition`, `/nests/${nestId}/metacognition/${AGENT}`, `/nests/${nestId}/metacognition/${AGENT}/stats`]) {
+        expect((await jsonRequest(app, "GET", path, undefined, who.apiKey)).status, `${who.email} ${path}`).toBe(403);
+      }
+    }
+  });
+
+  it("EX-3: a test run names the person who started it, not the test: marker", async () => {
+    const { startedBy } = await import("../src/metacognition/store.js");
+    expect(startedBy(`test:${priya.email}`)).toBe(priya.email);
+    expect(startedBy(`schedule:${priya.email}`)).toBe(`schedule:${priya.email}`);
   });
 
   it("EX-10: pausing the schedule leaves no next run", async () => {

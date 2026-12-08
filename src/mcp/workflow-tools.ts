@@ -41,7 +41,9 @@ import {
   getRunTrace,
   listRuns,
   loadRun,
+  hidesServerRuns,
 } from "../workflow/run-service.js";
+import { isServerRun } from "../metacognition/store.js";
 import {
   validateCondition,
   assertNoFlowCycle,
@@ -343,6 +345,8 @@ export async function runWorkflowTool(
     case "workflow_run_get": {
       requireTier(perm, "read");
       const run = await loadNestRun(ctx, args.run_id);
+      // Same as REST: a metacognition run is owner/admin only.
+      if (isServerRun(run as { claimed_by?: string | null }) && hidesServerRuns(perm)) throw new NotFoundError("Run not found");
       const canSeeDetail = permissionLevel(perm) >= permissionLevel("write");
       return json(await getRunTrace(run, { canSeeDetail }));
     }
@@ -356,6 +360,7 @@ export async function runWorkflowTool(
           status: typeof args.status === "string" ? args.status : undefined,
           limit: typeof args.limit === "number" ? args.limit : undefined,
           canSeeDetail,
+          hideServerRuns: hidesServerRuns(perm),
         }),
       );
     }

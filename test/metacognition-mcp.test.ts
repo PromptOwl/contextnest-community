@@ -482,6 +482,18 @@ describe("metacognition is owner/admin only on REST too", () => {
     expect(text(ok)).toContain('"stats"');
   });
 
+  it("a writer sees no metacognition run in workflow_runs_list or workflow_run_get (PO-1558 hidden)", async () => {
+    const own = JSON.parse(text(await call("workflow_runs_list", { agent: "nodes/archivist" })));
+    expect(own.runs.length).toBeGreaterThan(0);
+    const runId = own.runs[0].id;
+    const list = JSON.parse(text(await call("workflow_runs_list", { agent: "nodes/archivist" }, editor.apiKey)));
+    expect(list.runs).toEqual([]);
+    const get = await call("workflow_run_get", { run_id: runId }, editor.apiKey);
+    expect(isError(get)).toBe(true);
+    expect(text(get)).toMatch(/not found/i);
+    expect(isError(await call("workflow_run_get", { run_id: runId }))).toBe(false);
+  });
+
   it("a writer can't point a schedule or a hook at a metacognition agent", async () => {
     const sch = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60 }, editor.apiKey);
     expect(sch.status).toBe(403);

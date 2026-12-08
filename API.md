@@ -2814,7 +2814,7 @@ Only the approved version is ever served — a document with no approved snapsho
 - `POST /nests/:nestId/run/:agentNode` (write) — trigger a run. Body: `{ inputs?, parent_run_id? }`. Returns `201` with the executable **bundle**: `{ run_id, parent_run_id, depth, agent{content,…}, edges[<reachable flow subgraph>], definitions[], standing_instructions{text, documents[], overflow[]}, trace_hint }`. `standing_instructions.text` is the nest's always-include block (what the caller may read, approved versions) for the runner to put in its model's system prompt; `documents` / `overflow` name what it holds (`{ id, title, version }`). `GET /runs/:id/bundle` and MCP `workflow_run` carry the same field. `triggered_by` is derived from auth, never client-supplied. Only `agent`/`skill` nodes are runnable (else `400`). `parent_run_id` spawns a **sub-agent run** nested under a still-running parent (`FEATURE_SUBAGENT_RUNS`, off by default — any `parent_run_id` is `400` while off); it's bounded by `SUBAGENT_MAX_DEPTH` (depth → `403`) and `SUBAGENT_MAX_CHILDREN` (fan-out → `403`, enforced atomically with the insert), rejects re-entrancy of an agent already in the ancestor chain (`409`), and refuses a closed (`409`) or unknown/cross-nest (`404`) parent.
 - `POST /runs/:id/steps` (write) — append one step. Body: `{ action: read|write|branch|notify|external, node_id?, edge_id?, detail? }`. `seq` is server-assigned (monotonic, atomic); any client `seq` is ignored. `409` if the run is already terminal, or once the run hits `RUN_MAX_STEPS`.
 - `PATCH /runs/:id` (write) — close/update. Body: `{ status: running|succeeded|failed|cancelled, trace? }`. Compare-and-swap on `status='running'`: a second close → `409` ("terminal is final").
-- `GET /runs/:id` (read) — full trace `{ run, steps[] }`. Freeform payloads (`run.inputs`, `run.trace`, `steps[].detail`) are redacted to `null` below write tier.
+- `GET /runs/:id` (read) — full trace `{ run, steps[] }`. Freeform payloads (`run.inputs`, `run.trace`, `steps[].detail`) are redacted to `null` below write tier. A metacognition agent's run is owner/admin only: below that it is `404`, and `GET /nests/:nestId/runs` leaves it out.
 - `GET /nests/:nestId/runs?agent=&status=&limit=` (read) — run history, newest first (same read-tier redaction).
 
 > The `/runs/:id*` family mounts outside the per-nest gate, so it re-checks nest-scope keys, suspension and license itself before any write — the same guarantees the `/nests/:nestId/*` gate provides.
@@ -2883,7 +2883,7 @@ Running the hook twice for the same session creates one run and one step; each r
 ### Schedules — run an agent on a timer
 
 - `GET /nests/:nestId/schedules` (read) — list.
-- `POST /nests/:nestId/schedules` (write) — Body: `{ agent_node, every_minutes, enabled?, max_runs?, at_time?, weekday?, time_zone? }`. `max_runs` stops the schedule after that many runs. With `at_time` (`"HH:MM"`, 24-hour) and `time_zone` (IANA, such as `America/New_York`), it runs at that local time every day, or on one `weekday` (0 = Sunday … 6 = Saturday). The next run is the next local match after the schedule last fired or changed, so the time stays the same local time across daylight saving, and a new timed schedule waits for its time instead of firing at once. A bad time, zone or weekday is `400`. Without `at_time` it repeats every `every_minutes`, first at once. The list and the responses carry `at_time`, `weekday` and `time_zone` (null for an interval).
+- `POST /nests/:nestId/schedules` (write) — Body: `{ agent_node, every_minutes, enabled?, max_runs?, at_time?, weekday?, time_zone? }`. `max_runs` stops the schedule after that many runs. With `at_time` (`"HH:MM"`, 24-hour) and `time_zone` (IANA, such as `America/New_York`), it runs at that local time every day, or on one `weekday` (0 = Sunday … 6 = Saturday). The next run is the next local match after the schedule last fired or changed, so the time stays the same local time across daylight saving, and a new timed schedule waits for its time instead of firing at once. A bad time, zone or weekday is `400`, and so is an empty or non-string `at_time`, or a `weekday` or `time_zone` without `at_time`. A local time the clocks skip (spring forward) runs just after the gap. Without `at_time` it repeats every `every_minutes`, first at once. The list and the responses carry `at_time`, `weekday` and `time_zone` (null for an interval).
 - `PATCH /nests/:nestId/schedules/:id` (write) — `{ every_minutes?, enabled?, max_runs?, at_time?, weekday?, time_zone? }`. `at_time: null` clears the time of day.
 - `DELETE /nests/:nestId/schedules/:id` (write).
 
@@ -3175,7 +3175,7 @@ Execute (the runner contract — the agent IS the runner):
 - `workflow_run` — trigger; returns the executable bundle (agent body + reachable subgraph + definitions + `run_id`).
 - `workflow_run_step` — append a step (server-assigned `seq`).
 - `workflow_run_close` — close with a terminal status (`409`-equivalent conflict on a second close).
-- `workflow_run_get` / `workflow_runs_list` — read traces/history (freeform payloads redacted below write tier).
+- `workflow_run_get` / `workflow_runs_list` — read traces/history (freeform payloads redacted below write tier; a metacognition agent's runs are owner/admin only, as on REST).
 
 ### Links for people, and posting an HTML page
 

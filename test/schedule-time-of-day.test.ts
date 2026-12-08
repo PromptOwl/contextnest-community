@@ -22,6 +22,12 @@ describe("po-1558 nextAt", () => {
     expect(new Date(nextAt(MON_8, Date.parse("2026-10-26T12:00:00Z"))).toISOString()).toBe("2026-11-02T13:00:00.000Z");
   });
 
+  it("EX-9: a time the clocks skip (02:30 on 8 Mar 2026) runs just after the gap, at 03:30, never an hour early", () => {
+    const daily = { at_time: "02:30", weekday: null, time_zone: NY };
+    // Sun 8 Mar 00:00 EST → 03:30 EDT = 07:30Z (01:30 EST would be 06:30Z).
+    expect(new Date(nextAt(daily, Date.parse("2026-03-08T05:00:00Z"))).toISOString()).toBe("2026-03-08T07:30:00.000Z");
+  });
+
   it("a daily time is the next 8:00, today if it has not passed", () => {
     const daily = { ...MON_8, weekday: null };
     expect(new Date(nextAt(daily, Date.parse("2026-06-10T11:00:00Z"))).toISOString()).toBe("2026-06-10T12:00:00.000Z");
@@ -59,7 +65,18 @@ describe("po-1558 time-of-day schedules over REST", () => {
   let id: string;
 
   it("refuses a bad time or time zone", async () => {
-    for (const bad of [{ at_time: "8am", time_zone: NY }, { at_time: "08:00", time_zone: "Mars/Base" }, { at_time: "08:00", time_zone: NY, weekday: 7 }]) {
+    for (const bad of [
+      { at_time: "8am", time_zone: NY },
+      { at_time: "08:00", time_zone: "Mars/Base" },
+      { at_time: "08:00", time_zone: NY, weekday: 7 },
+      // Empty or non-string times are refused, not read as "no time of day".
+      { at_time: "", time_zone: NY },
+      { at_time: 0, time_zone: NY },
+      { at_time: "08:00", time_zone: "" },
+      // A day or a zone without a time is refused, not ignored.
+      { weekday: 1 },
+      { time_zone: NY },
+    ]) {
       const r = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: AGENT, every_minutes: 10080, ...bad }, priya.apiKey);
       expect(r.status, JSON.stringify(bad)).toBe(400);
     }

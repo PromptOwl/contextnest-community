@@ -75,11 +75,17 @@ type TimeFields = { at_time: string | null; weekday: number | null; time_zone: s
  */
 function parseTimeOfDay(b: Record<string, unknown>, current: TimeFields): TimeFields {
   const next: TimeFields = {
-    at_time: b.at_time === undefined ? current.at_time : (b.at_time as string | null) || null,
-    weekday: b.weekday === undefined ? current.weekday : (b.weekday as number | null) ?? null,
-    time_zone: b.time_zone === undefined ? current.time_zone : (b.time_zone as string | null) || null,
+    at_time: b.at_time === undefined ? current.at_time : (b.at_time as string | null),
+    weekday: b.weekday === undefined ? current.weekday : (b.weekday as number | null),
+    time_zone: b.time_zone === undefined ? current.time_zone : (b.time_zone as string | null),
   };
-  if (next.at_time === null) return { at_time: null, weekday: null, time_zone: null };
+  if (next.at_time === null) {
+    // Only null clears the time of day; a day or zone without a time is a mistake, not a no-op.
+    if ((b.weekday ?? null) !== null || (b.time_zone ?? null) !== null) {
+      throw new ValidationError("weekday and time_zone need at_time");
+    }
+    return { at_time: null, weekday: null, time_zone: null };
+  }
   if (typeof next.at_time !== "string" || !isTimeOfDay(next.at_time)) throw new ValidationError('at_time must be "HH:MM" (24-hour)');
   if (typeof next.time_zone !== "string" || !isTimeZone(next.time_zone)) throw new ValidationError("time_zone must be an IANA time zone, such as Europe/London");
   if (next.weekday !== null && !(Number.isInteger(next.weekday) && next.weekday >= 0 && next.weekday <= 6)) {

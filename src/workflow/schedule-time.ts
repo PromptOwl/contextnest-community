@@ -56,7 +56,10 @@ function offsetAt(ms: number, tz: string): number {
 function instantOf(y: number, m: number, d: number, hh: number, mm: number, tz: string): number {
   const guess = Date.UTC(y, m - 1, d, hh, mm);
   const first = guess - offsetAt(guess, tz);
-  return guess - offsetAt(first, tz);
+  const at = guess - offsetAt(first, tz);
+  // No such wall-clock time (spring forward): `first` is the shifted time just after the gap.
+  const p = partsIn(at, tz);
+  return p.hour === hh && p.minute === mm ? at : first;
 }
 
 export interface DueFields {
@@ -71,8 +74,8 @@ export interface DueFields {
 /**
  * When the schedule next fires. Interval: every N minutes from the last run,
  * at once if it never ran. Time of day: the next match after the row last
- * changed (each firing and each edit stamps updated_at), so a new or resumed
- * "Mondays 8:00" waits for Monday and never fires a missed run at once.
+ * changed (each firing and each edit stamps updated_at). A new, edited or resumed
+ * "Mondays 8:00" waits for the next Monday; after downtime, a missed run fires once, late.
  */
 export function nextDueMs(s: DueFields, now: number): number {
   if (s.at_time && s.time_zone) {
