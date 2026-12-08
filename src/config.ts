@@ -60,6 +60,14 @@ export function isEmailish(v: string): boolean {
   // header-injection shape a trailing "\n" could otherwise sneak past.
   return EMAIL_SCHEMA.safeParse(v.trim()).success && !/[\r\n]/.test(v);
 }
+/** An AGENT_WEBHOOK_INTERNAL_HOSTS entry: a bare DNS name, never an IP literal or localhost.
+ *  Shared by the getter and the /admin/settings validator. */
+export function isInternalRunnerHost(h: string): boolean {
+  return (
+    /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(h) &&
+    h !== "localhost" && !h.endsWith(".localhost") && !/^[0-9.]+$/.test(h)
+  );
+}
 /** Comma-separated recipient list where every entry is isEmailish(). */
 export function isEmailListish(v: string): boolean {
   return v.split(",").every((e) => isEmailish(e.trim()));
@@ -118,6 +126,26 @@ export const config = {
   /** When set, /metrics needs `Authorization: Bearer <this>`. */
   get METRICS_TOKEN(): string {
     return process.env.METRICS_TOKEN?.trim() ?? "";
+  },
+  /** Per-workspace Slack read budget (api.ts). On by default; the unit-test helper turns it off. */
+  get SLACK_CALL_BUDGET(): boolean {
+    return process.env.SLACK_CALL_BUDGET !== "false";
+  },
+  /** Slack load test inside the server (dev only): deploy env, never a UI setting. */
+  get SLACK_LOAD_TEST_ALLOWED(): boolean {
+    return process.env.SLACK_LOAD_TEST_ALLOWED === "true";
+  },
+  /** One-shot: the nest whose bindings the next load run drives. The runner clears it as it starts. */
+  get SLACK_LOAD_TEST_NEST(): string {
+    return process.env.SLACK_LOAD_TEST_NEST?.trim() ?? "";
+  },
+  get SLACK_LOAD_TEST_PER_MIN(): number {
+    const n = Number(process.env.SLACK_LOAD_TEST_PER_MIN);
+    return Number.isFinite(n) && n >= 1 && n <= 1000 ? n : 100;
+  },
+  get SLACK_LOAD_TEST_MINUTES(): number {
+    const n = Number(process.env.SLACK_LOAD_TEST_MINUTES);
+    return Number.isFinite(n) && n > 0 && n <= 60 ? n : 10;
   },
   /**
    * Interface to listen on, e.g. `127.0.0.1` to accept only local / reverse-
@@ -701,6 +729,10 @@ export const config = {
   get COMMUNITY_NAME(): string | null {
     return process.env.COMMUNITY_NAME?.trim() || null;
   },
+  /** Navigation rail color (Server settings → Basic), raw; navColor() validates it. */
+  get NAV_COLOR(): string | null {
+    return process.env.NAV_COLOR?.trim() || null;
+  },
   /**
    * Workflow plane ("turing" track): typed edges, edge-type registry, runs.
    * OFF by default — an optional feature an admin turns on (env or Settings).
@@ -859,6 +891,17 @@ export const config = {
     return (process.env.ANTHROPIC_BASE_URL || "").trim().replace(/\/$/, "");
   },
   /**
+   * po-1419: a model call on an own key (a nest's, or the server's own
+   * gateway) that fails for billing, auth, rate limit, 5xx or no connection
+   * is retried once on PromptOwl's licence gateway. Default ON (it only acts
+   * when the licence has a gateway); "false" turns it off, for byok servers
+   * that must not send content to PromptOwl (air-gapped, data residency).
+   * Superadmin-editable (model_fallback_promptowl; MCP context_model_route_*).
+   */
+  get MODEL_FALLBACK_PROMPTOWL(): boolean {
+    return process.env.MODEL_FALLBACK_PROMPTOWL !== "false";
+  },
+  /**
    * Sub-agent runs: lets a run spawn nested runs (an external runner calling
    * back into POST /run for a child agent). Gated SEPARATELY from the base
    * plane because recursion is the risky surface — unbounded fan-out,
@@ -900,10 +943,7 @@ export const config = {
   get SURFACES_ORG_NAME(): string | undefined {
     return process.env.SURFACES_ORG_NAME || undefined;
   },
-  /** Hosted one-click Slack install (behind Slack Marketplace approval) and its app credentials. */
-  get FEATURE_SURFACES_SLACK_HOSTED(): boolean {
-    return process.env.FEATURE_SURFACES_SLACK_HOSTED === "true";
-  },
+  /** The server's one Slack app: its credentials. */
   get SURFACES_SLACK_HOSTED_CLIENT_ID(): string | null {
     return process.env.SURFACES_SLACK_HOSTED_CLIENT_ID || null;
   },
@@ -938,6 +978,21 @@ export const config = {
   },
 
   /**
+   * Internal agent runners (chat as orchestration): bare host names, comma
+   * separated, that an agent wake-up target may use even though they resolve
+   * to a private address — e.g. `runner` for a compose service on this
+   * server's own network (ai-os-reference). http or https, exact host match,
+   * no userinfo. IP literals and localhost are ignored: name the service.
+   * Unset (the default) → only public https targets, as before.
+   * Superadmin-editable at runtime via /admin/settings (agent_webhook_internal_hosts).
+   */
+  get AGENT_WEBHOOK_INTERNAL_HOSTS(): string[] {
+    return (process.env.AGENT_WEBHOOK_INTERNAL_HOSTS || "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(isInternalRunnerHost);
+  },
+  /**
    * Experimental: the agent team stream, S1 channels (PO-1179). Slack-style
    * channels inside a nest where agents and people post and reply; a channel
    * is a node under `channels/`, its messages are that node's comment threads.
@@ -955,7 +1010,9 @@ export const config = {
   /**
    * The team chat harness (PO-1197): channels, direct and group messages,
    * private channels, presence, the live event stream and the chat MCP tools.
-   * Default OFF. On by `TEAM_CHAT_ENABLED=true` (or its older alias
+   * Off unless set, but a NEW installation stores it on at first boot
+   * (db/settings.ts seedNewInstallDefaults); an existing server keeps what it
+   * has. On by `TEAM_CHAT_ENABLED=true` (or its older alias
    * `EXPERIMENTAL_AGENT_STREAM=true`), or by a superadmin under Settings
    * (`team_chat_enabled`), live, no restart. Off → every /nests/:id/channels,
    * /conversations and /chat route and every /me/chat route answers 404, the
@@ -965,6 +1022,14 @@ export const config = {
    */
   get TEAM_CHAT_ENABLED(): boolean {
     return process.env.TEAM_CHAT_ENABLED === "true" || process.env.EXPERIMENTAL_AGENT_STREAM === "true";
+  },
+  /**
+   * Cold start in channels, story 1 (PO-1549): a new channel's first message,
+   * from the nest agent, names up to three documents that match its name and
+   * purpose. On unless `CHANNEL_OPENER=false`. No model is called.
+   */
+  get CHANNEL_OPENER(): boolean {
+    return process.env.CHANNEL_OPENER !== "false";
   },
   /**
    * Development only: let a metacognition agent's feeds and MCP servers be

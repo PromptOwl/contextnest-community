@@ -10,6 +10,7 @@
 import { Hono, type Context } from "hono";
 import { createHmac, timingSafeEqual } from "crypto";
 import type { AuthEnv } from "../auth/middleware.js";
+import { logCaught } from "./log.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
@@ -47,10 +48,12 @@ import {
   revokeLink,
 } from "./services/identity-service.js";
 import { listInstalls } from "./services/install-store.js";
+import { getSecret } from "./services/secret-store.js";
+import { slackCallCounts } from "./adapters/slack/api.js";
 import { bufferKeyConfigured } from "./services/buffer-crypto.js";
 import { publicUrlProblem, slackUrls } from "./adapters/slack/manifest.js";
 import { resolveModelCredential } from "../shared/model-credential.js";
-import { createBindingWithListener } from "./services/listener-service.js";
+import { createBindingWithListener, setListenerJudge } from "./services/listener-service.js";
 
 type C = Context<AuthEnv>;
 
@@ -118,13 +121,47 @@ function refuseListener(b: Record<string, unknown>) {
   }
 }
 
+/** po-1601: one workspace's load for the control room. Slack counts are since this server started. */
+async function installMetrics(installId: string) {
+  const db = getDb();
+  const token = await getSecret(installId, "bot_token").catch(() => null);
+  const counts = await db.get(
+    `SELECT
+       (SELECT COUNT(*) FROM surface_bindings WHERE install_id = ? AND status IN ('paused_guard', 'paused_by_member')) AS paused,
+       (SELECT COUNT(*) FROM surface_windows w JOIN surface_bindings b ON b.id = w.binding_id
+         WHERE b.install_id = ? AND w.status IN ('closing', 'judging')) AS queued`,
+    [installId, installId],
+  );
+  const runs = (await db.all(
+    `SELECT r.started_at, r.finished_at FROM surface_windows w JOIN surface_bindings b ON b.id = w.binding_id JOIN runs r ON r.id = w.run_id
+     WHERE b.install_id = ? AND r.finished_at IS NOT NULL ORDER BY w.judged_at DESC LIMIT 100`,
+    [installId],
+  )) as Array<{ started_at: string; finished_at: string }>;
+  const ms = runs.map((r) => Date.parse(r.finished_at) - Date.parse(r.started_at)).filter((n) => n >= 0).sort((a, b) => a - b);
+  return {
+    ...(token ? slackCallCounts(token) : { calls: 0, rate_limited: 0 }),
+    paused_bindings: Number(counts?.paused ?? 0),
+    judge_queue: Number(counts?.queued ?? 0),
+    judge_median_ms: ms.length ? ms[Math.floor(ms.length / 2)] : null,
+  };
+}
+
 surfacesRoutes.get("/status", async (c) => {
   try {
     const userId = c.get("userId");
     const bindings = await listBindings(userId);
     const orgAdmin = (await isOrgAdmin(userId)) && !c.get("nestScope");
     const installs = orgAdmin
-      ? (await listInstalls()).map((i) => ({ id: i.id, surface: i.surface, mode: i.mode, status: i.status, home_nest_id: i.home_nest_id }))
+      ? await Promise.all(
+          (await listInstalls()).map(async (i) => ({
+            id: i.id,
+            surface: i.surface,
+            mode: i.mode,
+            status: i.status,
+            home_nest_id: i.home_nest_id,
+            metrics: await installMetrics(i.id),
+          })),
+        )
       : [];
     const by = (s: string) => bindings.filter((b) => b.status === s).length;
     return c.json({
@@ -141,6 +178,8 @@ surfacesRoutes.get("/status", async (c) => {
       // the one the public member page shows; hosted = one-click install on.
       org_name: config.SURFACES_ORG_NAME ?? null,
       slack_hosted: hostedEnabled(),
+      // Accounts are matched to Slack members only within the connection's email domains.
+      shared_deployment: config.SHARED_DEPLOYMENT,
       disclosure: SERVER_ADMIN_DISCLOSURE,
       // po-1444: what Slack setup needs from this server, for the admin's
       // checklist. Booleans and the public URL only, never a secret.
@@ -223,6 +262,11 @@ surfacesRoutes.patch("/bindings/:id", async (c) => {
     await scopedRow(c, c.req.param("id"));
     const b = await readBody(c);
     refuseListener(b);
+    // The listener's model settings are saved on their own: the guard has nothing to re-check.
+    if (b.judge !== undefined) {
+      if (Object.keys(b).length > 1) throw new UnprocessableError("Send judge on its own.");
+      return c.json(await setListenerJudge(c.req.param("id"), c.get("userId"), b.judge));
+    }
     return c.json(
       await updateBinding(c.req.param("id"), c.get("userId"), {
         explicitPublicBind: bool(b.explicit_public_bind, "explicit_public_bind"),
@@ -295,7 +339,10 @@ surfacesRoutes.post("/bindings/:id/resume", async (c) => {
     // consent — send them the one-tap "Allow Nest back" prompt.
     if (err instanceof AppError && err.statusCode === 409 && /hasn't agreed/.test(err.message)) {
       const { askBooterConsent: ask } = await import("./services/boot-consent.js");
-      const sent = await ask(c.req.param("id")).catch(() => false);
+      const sent = await ask(c.req.param("id")).catch((e) => {
+        logCaught("lifecycle", e, { binding: c.req.param("id"), call: "booter_consent" }, "warn");
+        return false;
+      });
       return c.json(
         {
           error: sent
@@ -411,7 +458,28 @@ const wantsHtml = (c: C) => (c.req.header("Accept") || "").includes("text/html")
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 function page(title: string, body: string) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#111}button{padding:8px 16px}</style></head><body>${body}</body></html>`;
+<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#111}button{padding:8px 16px}</style></head><body>${body}<p><a href="/">Back to ContextNest</a></p></body></html>`;
+}
+
+/** A signed-out browser on /link/:token: who the link is for, and a sign-in that comes back here. */
+export async function signedOutLinkPage(c: C, token: string): Promise<Response> {
+  if (!surfacesEnabled()) return c.json({ error: "Not found" }, 404);
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  const d = await describeLinkToken(token, null);
+  if (!d.ok) {
+    const msg = d.reason === "expired" ? "This link has expired. Click the button again for a new one." : d.reason === "used" ? "This link was already used." : "This link isn't valid.";
+    return c.html(page("Link", `<p>${esc(msg)}</p>`), 410);
+  }
+  const next = `/?next=${encodeURIComponent(`/link/${token}`)}`;
+  return c.html(
+    page(
+      "Link your account",
+      `<h1>Link your account</h1><p>${esc(d.surface_identity)}</p>
+<p>Sign in to ContextNest to link this account. You'll come back to this page.</p>
+<p><a href="${esc(next)}">Sign in to link</a></p>`,
+    ),
+  );
 }
 
 export const linkPageRoutes = new Hono<AuthEnv>();

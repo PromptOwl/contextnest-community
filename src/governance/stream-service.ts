@@ -80,7 +80,16 @@ export interface StreamItem {
    *  caller reads the nest only publicly. */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a rejected version: who sent it back and why (PO-1493). null
+   *  otherwise, and for public readers. */
+  rejection?: { by: string; note: string | null } | null;
 }
+
+/** Tail of a subquery: the latest rejection of the row's version. */
+const REJECTION_OF_VERSION = `FROM review_requests rr
+  WHERE rr.nest_id = v.nest_id AND rr.node_id = v.node_id
+    AND rr.version = v.version AND rr.status = 'rejected'
+  ORDER BY rr.resolved_at DESC LIMIT 1`;
 
 export interface StreamFacetCount {
   value: string;
@@ -383,7 +392,9 @@ export async function getDocStream(params: {
     (wantItems ? db.all(
       `SELECT v.id, v.nest_id, v.node_id, v.version, v.status, v.author, v.created_at,
               v.tags_json, v.client_json, v.change_note, ni.title, ni.type,
-              u.name AS author_name, sa.name AS system_name
+              u.name AS author_name, sa.name AS system_name,
+              (SELECT rr.resolved_by ${REJECTION_OF_VERSION}) AS rejected_by,
+              (SELECT rr.resolution_note ${REJECTION_OF_VERSION}) AS rejection_note
          ${FROM}
          -- The same join getVersionAttribution uses: users.email is UNIQUE and
          -- stored lowercased, as is node_versions.author; system_accounts is
@@ -410,6 +421,8 @@ export async function getDocStream(params: {
         type: string;
         author_name: string | null;
         system_name: string | null;
+        rejected_by: string | null;
+        rejection_note: string | null;
       }>
     >,
   ]);
@@ -446,7 +459,7 @@ export async function getDocStream(params: {
         `SELECT t.nest_id, t.node_id, COUNT(c.id) AS n
            FROM annotation_threads t
            JOIN annotation_comments c ON c.thread_id = t.id
-          WHERE t.status = 'open' AND (${pageDocs
+          WHERE t.status = 'open' AND c.deleted_at IS NULL AND (${pageDocs
             .map(() => "(t.nest_id = ? AND t.node_id = ?)")
             .join(" OR ")})
           GROUP BY t.nest_id, t.node_id`,
@@ -530,6 +543,8 @@ export async function getDocStream(params: {
       summary: summarize(read?.body ?? "", title),
       commentCount: isPublic ? null : commentMap.get(k) ?? 0,
       kind: kindOf(version, r.status, approved.has(`${k}@${version}`)),
+      rejection:
+        isPublic || !r.rejected_by ? null : { by: r.rejected_by, note: r.rejection_note?.trim() || null },
     };
   });
 

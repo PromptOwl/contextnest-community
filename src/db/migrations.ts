@@ -3,12 +3,18 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl.js";
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
-import { surfacesS3Ddl, surfacesS3AlterSqlite } from "../surfaces/schema-ddl-s3.js";
+import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+
+/** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
+export const HIRED_AGENT_OWNER_BACKFILL = `
+  UPDATE hired_agents SET hired_by_user_id = (
+    SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
+  ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
 
 export function runMigrations(db: Database.Database): void {
   db.exec(`
@@ -2852,22 +2858,129 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("101_surface_binding_history");
   }
 
-  // 102: the distill page. `source_kind` and `error_code` on distill_jobs.
-  if (!hasMigration("102_distill_sources")) {
+  // 102: who moved a document and who changed its tags (po-1400). Nothing to
+  //   backfill: earlier moves were not recorded anywhere.
+  if (!hasMigration("102_node_changes")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS node_changes (
+      id TEXT PRIMARY KEY,
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('moved', 'tags_changed')),
+      actor TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      client_json TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_node_changes_node
+      ON node_changes(nest_id, node_id, created_at);
+    `);
+    recordMigration("102_node_changes");
+  }
+
+  // 103: recipes (PO-1411). A seed also writes a board, a channel and the
+  //   nest's task stages, so surface_seed_items.kind takes three more values.
+  //   SQLite can't alter a CHECK: rebuild the table when it has the old one.
+  if (!hasMigration("103_seed_item_kinds")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_seed_items'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes("'task_rules'")) db.exec(seedItemKindsRebuildSqlite("(datetime('now'))"));
+    })();
+    recordMigration("103_seed_item_kinds");
+  }
+
+  // 104: the nest a Slack "Link my account" click came from, so linking can share it.
+  if (!hasMigration("104_surface_link_token_nest")) {
+    db.exec("ALTER TABLE surface_link_tokens ADD COLUMN nest_id TEXT;");
+    recordMigration("104_surface_link_token_nest");
+  }
+
+  // 105: a hired key agent's owner by user id (PO-1580), so an email change
+  //   neither orphans it nor hands it to the next holder of the address.
+  if (!hasMigration("105_hired_agent_owner_id")) {
+    db.exec(`ALTER TABLE hired_agents ADD COLUMN hired_by_user_id TEXT; ${HIRED_AGENT_OWNER_BACKFILL}`);
+    recordMigration("105_hired_agent_owner_id");
+  }
+
+  // 106: how many automatic judge runs may work at once across all servers (PO-1600).
+  if (!hasMigration("106_surface_max_auto_judges")) {
+    db.exec("ALTER TABLE surface_settings ADD COLUMN max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+    recordMigration("106_surface_max_auto_judges");
+  }
+
+  // 107: a private channel's own nest (PO-1555). One row links the nest to
+  //   the channel node in its parent nest; who reads it is the channel's
+  //   member list (grants) and the core resolver (shared/access.ts). The
+  //   nest itself, its members and its documents live in the existing stores.
+  if (!hasMigration("107_container_nests")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nests (
+        nest_id TEXT PRIMARY KEY REFERENCES nests(id) ON DELETE CASCADE,
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        sync_pending INTEGER NOT NULL DEFAULT 0,
+        sync_error TEXT,
+        synced_at TEXT,
+        UNIQUE (parent_nest_id, container_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
+    `);
+    recordMigration("107_container_nests");
+  }
+
+  // 108: a schedule at a time of day (PO-1558): "Mondays 8:00" in the
+  //   creator's zone. NULL at_time = the old every-N-minutes interval.
+  if (!hasMigration("108_schedule_time_of_day")) {
+    db.exec(`
+      ALTER TABLE schedules ADD COLUMN at_time TEXT;
+      ALTER TABLE schedules ADD COLUMN weekday INTEGER;
+      ALTER TABLE schedules ADD COLUMN time_zone TEXT;
+    `);
+    recordMigration("108_schedule_time_of_day");
+  }
+
+  // 109 — a one-on-one's shared nest needs both people's yes (PO-1556). One
+  //   row per dm: asked → on (both agreed) | declined (30-day cooldown) →
+  //   stopped. The nest itself is a container_nests row of kind 'dm'.
+  if (!hasMigration("109_container_nest_consents")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+    `);
+    recordMigration("109_container_nest_consents");
+  }
+
+  // 110: the distill page. `source_kind` and `error_code` on distill_jobs.
+  if (!hasMigration("110_distill_sources")) {
     db.transaction(() => {
       const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
       for (const [name, type] of DISTILL_JOB_COLUMNS) {
         if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
       }
     })();
-    recordMigration("102_distill_sources");
+    recordMigration("110_distill_sources");
   }
 
-  // 103: source connections (GitHub) and the state of a connect round.
+  // 111: source connections (GitHub) and the state of a connect round.
   //   Shared DDL with Postgres (src/connections/schema-ddl.ts).
-  if (!hasMigration("103_source_connections")) {
+  if (!hasMigration("111_source_connections")) {
     db.exec(CONNECTIONS_DDL);
-    recordMigration("103_source_connections");
+    recordMigration("111_source_connections");
   }
 }
 

@@ -14,7 +14,7 @@ import {
   stewardCoverageForUser,
 } from "./stewardship-service.js";
 import { isPublicReader, resolveNestPermission } from "../shared/access.js";
-import { getApprovedVersion, getApprovedVersions } from "./version-service.js";
+import { getApprovedVersion, getApprovedVersions, getVersion } from "./version-service.js";
 import {
   resolveNodeGrant,
   listUserGrants,
@@ -26,7 +26,8 @@ import { ownsWorkingDraft, ownWorkingDraftIds } from "./org-contribution.js";
 // Team chat harness C2 (PO-1197): conversations and private channels have a
 // member list that decides reads; everything else keeps its usual rule.
 import { containerReadVerdict, hiddenContainersFor, isConversationId } from "../chat/containers.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
+import { isHeadlessIdentity } from "../auth/headless.js";
 
 /**
  * Resolve the caller's email from the auth context.
@@ -83,10 +84,13 @@ export async function canReadNode(
   if (chat === false) return false;
   if (chat === true) {
     const access = await resolveNestAccess(nestId, userId);
-    const member = access.permission !== "none" && !access.isPublicReader;
-    if (!member) return false;
+    if (!isChatMember(access)) return false;
     if (isConversationId(nodeId)) return true;
   }
+  // Any chat container (a public channel too): a server admin who was never
+  // added to the nest reads none of it (Misha 2026-11-28). Their document
+  // access elsewhere in the nest is unchanged.
+  if ((isChannelId(nodeId) || isConversationId(nodeId)) && (await resolveNestAccess(nestId, userId)).serverAdmin) return false;
   return canReadNodeBase(nestId, nodeId, userId, userEmail);
 }
 
@@ -126,6 +130,99 @@ export async function seesOwnDraft(
 ): Promise<boolean> {
   if ((await resolveNodeGrant(nestId, userId, nodeId)) === "write") return true;
   return !!userEmail && (await ownsWorkingDraft(nestId, nodeId, userEmail));
+}
+
+/** Version statuses that went through review (or never needed it): the only
+ *  history rows a visibility-only reader may see. Same set the views route
+ *  and the stream use. */
+const SEALED_VERSION_STATUSES = new Set(["published", "approved"]);
+
+/**
+ * What one caller may see of one document's version history (PO-1465). The
+ * node gate (`canReadNode`) answers "may they open this document at all"; this
+ * answers "which of its versions, and may they see who wrote or reviewed them".
+ *
+ * - A visibility-only reader (public or org) sees sealed versions up to the
+ *   approved one, plus the live working version when it is their own draft
+ *   (`seesOwnDraft`). Never an unreviewed, pending or sent-back version.
+ * - Everyone else follows the existing stewardship rules: every version.
+ * - Editor and reviewer identities are hidden from visibility-only readers,
+ *   headless keys and read-only keys (the #569 clamp: a read-only key reads,
+ *   whatever its owner may do).
+ */
+export interface VersionHistoryScope {
+  approvedOnly: boolean;
+  approvedVersion: number | null;
+  ownDraftVersion: number | null;
+  identities: boolean;
+}
+
+export async function versionHistoryScope(
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  /** `liveVersion` is the live working copy's version, or a function that
+   *  reads it — called only for a visibility-only reader, so a member's
+   *  request does not pay for the document read. */
+  opts: { readOnlyKey?: boolean; liveVersion?: number | null | (() => Promise<number | null>) } = {},
+): Promise<VersionHistoryScope> {
+  const publicReader = await isPublicReader(nestId, userId);
+  const identities = !publicReader && !opts.readOnlyKey && !(await isHeadlessIdentity(userId));
+  if (!publicReader) return { approvedOnly: false, approvedVersion: null, ownDraftVersion: null, identities };
+  const approvedVersion = await getApprovedVersion(nestId, nodeId);
+  const liveVersion = typeof opts.liveVersion === "function" ? await opts.liveVersion() : opts.liveVersion;
+  const ownDraftVersion =
+    liveVersion != null && (await seesOwnDraft(nestId, nodeId, userId, userEmail)) ? liveVersion : null;
+  return { approvedOnly: true, approvedVersion, ownDraftVersion, identities };
+}
+
+/** The live working copy's version, or null when there is no live file. */
+export async function liveVersionOf(
+  storage: { readDocument(id: string): Promise<{ frontmatter: { version?: number } }> },
+  nodeId: string,
+): Promise<number | null> {
+  try {
+    return (await storage.readDocument(nodeId)).frontmatter.version ?? 1;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * May this caller read version `version` of the node by number? For the
+ * routes that serve one version's body (`/versions/:n`, `/hosted?v=N`). A
+ * member may ask for any version; a visibility-only reader only for one the
+ * version list shows them.
+ */
+export async function canReadVersionNumber(
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  version: number,
+  storage: Parameters<typeof liveVersionOf>[0],
+): Promise<boolean> {
+  const scope = await versionHistoryScope(nestId, nodeId, userId, userEmail, {
+    liveVersion: () => liveVersionOf(storage, nodeId),
+  });
+  if (!scope.approvedOnly) return true;
+  const row = await getVersion(nestId, nodeId, version);
+  return row ? versionVisible(scope, row) : version === scope.ownDraftVersion;
+}
+
+/** May a caller with `scope` see this version row? */
+export function versionVisible(
+  scope: VersionHistoryScope,
+  v: { version: number; status?: string | null },
+): boolean {
+  if (!scope.approvedOnly) return true;
+  if (scope.ownDraftVersion != null && v.version === scope.ownDraftVersion) return true;
+  return (
+    scope.approvedVersion != null &&
+    v.version <= scope.approvedVersion &&
+    SEALED_VERSION_STATUSES.has(String(v.status ?? ""))
+  );
 }
 
 /**
@@ -245,7 +342,11 @@ export async function filterAccessible<T extends { id: string }>(
   // Private channels and conversations this caller is not a member of are
   // not listed (C2): the node's shares are its member list.
   const hiddenChat = await hiddenContainersFor(nestId, userId, visible.map((n) => n.id));
-  const shown = hiddenChat.size ? visible.filter((n) => !hiddenChat.has(n.id)) : visible;
+  let shown = hiddenChat.size ? visible.filter((n) => !hiddenChat.has(n.id)) : visible;
+  // A server admin never added to the nest is listed no chat container at all.
+  if (shown.some((n) => isChannelId(n.id) || isConversationId(n.id)) && (await resolveNestAccess(nestId, userId)).serverAdmin) {
+    shown = shown.filter((n) => !isChannelId(n.id) && !isConversationId(n.id));
+  }
   return filterAccessibleBase(nestId, userId, userEmail, shown, approvedVersions);
 }
 

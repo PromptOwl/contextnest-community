@@ -3,12 +3,13 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl.js";
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
-import { surfacesS3Ddl, surfacesS3AlterPostgres } from "../surfaces/schema-ddl-s3.js";
+import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+import { HIRED_AGENT_OWNER_BACKFILL } from "./migrations.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -130,12 +131,20 @@ export const HISTORICAL_MIGRATIONS = [
   "099_agent_profiles",
   "100_hired_agents",
   "101_surface_binding_history",
-  "102_distill_sources",
-  "103_source_connections",
+  "102_node_changes",
+  "103_seed_item_kinds",
+  "104_surface_link_token_nest",
+  "105_hired_agent_owner_id",
+  "106_surface_max_auto_judges",
+  "107_container_nests",
+  "108_schedule_time_of_day",
+  "109_container_nest_consents",
+  "110_distill_sources",
+  "111_source_connections",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
-const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals"];
+const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id"];
 
 export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> {
   await db.exec(`
@@ -1585,12 +1594,85 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
   // Migration 101 parity: Surfaces binding history (po-1437).
   await db.exec(surfacesBindingHistoryDdl(NOW));
 
-  // Migration 102 parity: the distill page.
+  // Migration 102 parity: document moves and tag changes (see migrations.ts).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS node_changes (
+      id TEXT PRIMARY KEY,
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('moved', 'tags_changed')),
+      actor TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      client_json TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_node_changes_node
+      ON node_changes(nest_id, node_id, created_at);
+  `);
+
+  // Migration 103 parity: a seed also writes boards, channels and task stages
+  // (PO-1411). A fresh table already has the wider CHECK; an older one swaps it once.
+  await db.exec(seedItemKindsPostgres());
+
+  // Migration 104 parity: the nest a link token came from.
+  await db.exec("ALTER TABLE surface_link_tokens ADD COLUMN IF NOT EXISTS nest_id TEXT;");
+
+  // Migration 105 parity: a hired key agent's owner by user id (PO-1580). The
+  // backfill runs once: a later boot must not hand an orphan to a new account on the old address.
+  await db.exec("ALTER TABLE hired_agents ADD COLUMN IF NOT EXISTS hired_by_user_id TEXT;");
+  if (pendingOnce.has("105_hired_agent_owner_id")) await db.exec(HIRED_AGENT_OWNER_BACKFILL);
+
+  // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
+  await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+
+  // Migration 107 parity: a private channel's own nest (PO-1555).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS container_nests (
+      nest_id TEXT PRIMARY KEY REFERENCES nests(id) ON DELETE CASCADE,
+      parent_nest_id TEXT NOT NULL,
+      container_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      sync_pending INTEGER NOT NULL DEFAULT 0,
+      sync_error TEXT,
+      synced_at TEXT,
+      UNIQUE (parent_nest_id, container_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
+  `);
+
+  // Migration 108 parity: a schedule at a time of day (PO-1558).
+  await db.exec(`
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS at_time TEXT;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS weekday INTEGER;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS time_zone TEXT;
+  `);
+
+  // Migration 109 parity: two-person consent for a one-on-one's nest (PO-1556).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+  `);
+
+  // Migration 110 parity: the distill page.
   for (const [name, type] of DISTILL_JOB_COLUMNS) {
     await db.exec(`ALTER TABLE distill_jobs ADD COLUMN IF NOT EXISTS ${name} ${type}`);
   }
 
-  // Migration 103 parity: source connections.
+  // Migration 111 parity: source connections.
   await db.exec(CONNECTIONS_DDL);
 
   // Migration 005 parity: anon-owned nests default to public visibility.

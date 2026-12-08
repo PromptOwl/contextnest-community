@@ -11,7 +11,9 @@
  *
  *   /nests/:nestId/channels                 channelMembershipRoutes (beside channels/routes.ts)
  *     GET  /:name/members                   → { channel, private, members }
- *     POST /:name/members { member }        → { channel, private, members }    (writers or channel members)
+ *     POST /:name/members { member, confirm_nest? } → { channel, private, members } (writers or channel members;
+ *                                             409 nest_notice first when the channel keeps its own nest, PO-1555)
+ *     POST /:name/remove { member }         → { channel, private, members }    (owner/admin, PO-1555)
  *     POST /:name/join                      → { channel }                      (public channels)
  *     POST /:name/leave                     → { left: true, channel }
  *     POST /:name/private { private }       → { channel }                      (owner/admin)
@@ -36,10 +38,12 @@
  * gate still refuses read-only keys), and license-gates them like channels.
  * Each handler checks its own rule through the service, as MCP does.
  */
+import { sessionGuard } from "../auth/sessions.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { NotFoundError, ValidationError } from "../shared/errors.js";
@@ -53,10 +57,12 @@ import {
   markConversationRead,
   readConversation,
 } from "./conversations.js";
-import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, setChannelPrivate } from "./members.js";
+import { answerDmNest, askDmNest, dmNestState, stopDmNest } from "./dm-nests.js";
+import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "./members.js";
 import { getNestChatSettings, nestChatEnabled, setNestChat } from "./settings.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS, typing } from "./presence.js";
 import { canReadContainer, getPreferences, setPreference } from "./preferences.js";
+import { myAgents } from "./my-agents.js";
 import { chatUnreadSummary } from "./unread.js";
 import { containerReadVerdict } from "./containers.js";
 import { heartbeatMs, latestEventId, mayOpenStream, replaySince, subscribeChat, type StoredChatEvent } from "./events.js";
@@ -117,6 +123,19 @@ conversationRoutes.get("/:cid", async (c) =>
   ),
 );
 
+// PO-1556: a one-on-one's shared nest. GET is the state; POST
+// { action: "ask" | "answer" (with yes) | "stop" } from a signed-in browser
+// session only (EX-6): an API key, an agent or MCP is refused.
+conversationRoutes.get("/:cid/nest", async (c) => c.json(await dmNestState(await caller(c), param(c, "cid"))));
+conversationRoutes.post("/:cid/nest", async (c) => {
+  const body = await jsonObject(c);
+  const who = { ...(await caller(c)), session: c.get("apiKeyId") === null && c.get("principalKind") === "human" };
+  const action = String(body.action ?? "");
+  if (action === "ask") return c.json(await askDmNest(who, param(c, "cid")));
+  if (action === "answer") return c.json(await answerDmNest(who, param(c, "cid"), body.yes));
+  if (action === "stop") return c.json(await stopDmNest(who, param(c, "cid")));
+  throw new ValidationError('action must be "ask", "answer" or "stop"');
+});
 conversationRoutes.post("/:cid/read", async (c) => c.json(await markConversationRead(await caller(c), param(c, "cid"))));
 conversationRoutes.post("/:cid/leave", async (c) => c.json(await leaveConversation(await caller(c), param(c, "cid"))));
 conversationRoutes.post("/:cid/members", async (c) => {
@@ -129,7 +148,11 @@ conversationRoutes.post("/:cid/members", async (c) => {
 channelMembershipRoutes.get("/:name/members", async (c) => c.json(await listChannelMembers(await caller(c), param(c, "name"))));
 channelMembershipRoutes.post("/:name/members", async (c) => {
   const body = await jsonObject(c);
-  return c.json(await inviteChannelMember(await caller(c), param(c, "name"), body.member));
+  return c.json(await inviteChannelMember(await caller(c), param(c, "name"), body.member, { confirmNest: body.confirm_nest }));
+});
+channelMembershipRoutes.post("/:name/remove", async (c) => {
+  const body = await jsonObject(c);
+  return c.json(await removeChannelMember(await caller(c), param(c, "name"), body.member));
 });
 channelMembershipRoutes.post("/:name/join", async (c) => c.json(await joinChannel(await caller(c), param(c, "name"))));
 channelMembershipRoutes.post("/:name/leave", async (c) => c.json(await leaveChannel(await caller(c), param(c, "name"))));
@@ -142,7 +165,13 @@ channelMembershipRoutes.post("/:name/private", async (c) => {
 
 chatRoutes.get("/settings", async (c) => {
   const who = await caller(c);
-  if (!(await isNestMember(who.nestId, who.userId))) throw new NotFoundError("Not found");
+  // A management read with no message content: members, and the nest's
+  // admins — including a server admin who isn't a chat member, so they can
+  // still see and flip the switch (PATCH below has the same rule).
+  const access = await resolveNestAccess(who.nestId, who.userId);
+  if (config.AUTH_MODE !== "open" && !isChatMember(access) && !["owner", "admin"].includes(access.permission)) {
+    throw new NotFoundError("Not found");
+  }
   return c.json(await getNestChatSettings(who.nestId));
 });
 
@@ -209,6 +238,10 @@ chatRoutes.get("/events", async (c) => {
   // to that person only, as it was delivered live.
   const missed = replay.events.filter((ev) => !ev.only || ev.only === who.userId);
   const tooOld = replay.tooOld;
+  // The stream lives as long as the session that opened it: a sign-out (or
+  // an expired session) ends it at the next heartbeat, and nothing is
+  // written after the session is gone.
+  const sessionAlive = await sessionGuard(c, who.userId);
 
   // May this subscriber see an event about this container? Public channels
   // and nest-wide events: yes. A conversation or a private channel: members
@@ -247,13 +280,17 @@ chatRoutes.get("/events", async (c) => {
     };
     const unsubscribe = subscribeChat(who.nestId, { userId: who.userId, deliver: push });
     const write = async (ev: StoredChatEvent) => {
+      // Visibility first: the session lookup runs only for events this
+      // subscriber would actually be sent.
       if (!(await canSee(ev))) return;
+      if (!(await sessionAlive())) return hangUp();
       await stream.writeSSE({ id: String(ev.id), event: String(ev.event.type), data: JSON.stringify(ev.event) });
     };
     // Every heartbeat also re-asks whether the person is still added to the
     // nest with chat on: someone removed from the nest stops hearing it.
     const heartbeat = setInterval(() => {
       void (async () => {
+        if (!(await sessionAlive())) return hangUp();
         if (!(await isNestMember(who.nestId, who.userId)) || !(await nestChatEnabled(who.nestId))) return hangUp();
         await stream.write(": ping\n\n");
       })().catch(hangUp);
@@ -302,6 +339,16 @@ meChatRoutes.put("/preferences", async (c) => {
   const body = await jsonObject(c);
   const userId = c.get("userId");
   return c.json(await setPreference({ userId, userEmail: await resolveCallerEmail(userId) }, { nest_id: body.nest_id, conversation: body.conversation, level: body.level }));
+});
+
+/** What the agents that write under my login have said (One chat 8). */
+meChatRoutes.get("/agents", async (c) => {
+  const userId = c.get("userId");
+  // Its own bucket: reading this list must not use up the unread badge's reads.
+  if (!tryConsume(`chat-agents:${userId}`, UNREAD_BUDGET)) {
+    return c.json({ error: "Too many reads — every 30 s is plenty." }, 429, { "Retry-After": "10" });
+  }
+  return c.json(await myAgents({ userId, email: await resolveCallerEmail(userId) }));
 });
 
 meChatRoutes.get("/unread", async (c) => {

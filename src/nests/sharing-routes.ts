@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { agentPrincipalOf } from "../agents/principals.js";
 import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
 import { isSystemUser } from "../auth/systems.js";
 import { getDb } from "../db/client.js";
@@ -102,6 +103,8 @@ sharingRoutes.post("/collaborators", async (c) => {
 // PATCH /nests/:nestId/collaborators/:collabId — admin-only (access guard).
 // Changing an existing collaborator's level stays an admin-tier action.
 sharingRoutes.patch("/collaborators/:collabId", async (c) => {
+  // A channel's own nest (PO-1555): roles follow the parent nest.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(c.req.param("nestId")!);
   const body = await c.req.json<{ permission?: string }>();
   if (!body.permission || !["read", "write", "admin"].includes(body.permission)) {
     throw new ValidationError("permission must be read, write, or admin");
@@ -116,6 +119,10 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   if (row && body.permission === "admin" && (await isSystemUser(row.user_id))) {
     throw new ValidationError("A system can be a viewer or an editor, never a nest admin.");
   }
+  // A hired agent (agents/principals.ts) is never a nest admin either.
+  if (row && body.permission === "admin" && (await agentPrincipalOf(row.user_id))) {
+    throw new ValidationError("A hired agent can be a viewer or an editor, never a nest admin.");
+  }
   if (row) await assertCanGrant([{ userId: row.user_id, next: permissionClass(body.permission) }]);
   // Scope to the nest in the URL — the guard authorised the caller against
   // THIS nest, so the row we touch must belong to it (a bare `id =` match
@@ -129,6 +136,8 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   if (info.changes === 0) {
     throw new NotFoundError("Collaborator not found");
   }
+  // A new tier here is a new tier in its channels' own nests (PO-1555).
+  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(c.req.param("nestId")!);
   return c.json({ updated: true });
 });
 
@@ -137,6 +146,8 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
 sharingRoutes.delete("/collaborators/:collabId", async (c) => {
   const db = getDb();
   const nestId = c.req.param("nestId")!;
+  // A channel's own nest (PO-1555): remove the person from the channel instead.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // Whose row it is, so their personal document pins here can go with it.
   const target = (await db.get(
     "SELECT user_id FROM nest_collaborators WHERE id = ? AND nest_id = ?",
@@ -155,6 +166,8 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
   // (CU-wdqcq02crw) — unless they still reach it another way. Same rule as
   // leaving it themselves (dropPersonalPinsIfGone).
   if (target?.user_id) await dropPersonalPinsIfGone(nestId, target.user_id);
+  // Its channels' own nests drop them too (PO-1555). Access already did, live.
+  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
   return c.json({ removed: true });
 });
 
@@ -179,7 +192,7 @@ sharingRoutes.get("/mentionable", async (c) => {
   // Name + email only: the picker shows a person and inserts their address.
   // `source` (owner/collaborator/team/steward/grant) stays out — how someone
   // got access is not the mention picker's business. Nest people only, never
-  // the server directory (PO-1228): a typed email still invites via findDirectoryPerson.
+  // the server directory (PO-1228). A typed email off the nest reaches nobody (PO-1597).
   return c.json({
     people: people.map((p) => ({ email: p.email, name: p.name, member: true })),
   });

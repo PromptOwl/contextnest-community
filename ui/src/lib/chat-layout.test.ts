@@ -3,7 +3,7 @@
  * launcher's placement and gate, one side panel at a time, the jump pill.
  */
 import { describe, expect, it } from "vitest";
-import { RAIL_COLUMN_MIN, THREAD_BESIDE_MIN, jumpPill, launcherPlacement, launcherShown, paneLayout } from "./chat-layout";
+import { RAIL_COLUMN_MIN, THREAD_BESIDE_MIN, jumpPill, launcherShown, paneLayout } from "./chat-layout";
 import { nextSidePanel } from "./side-panel";
 
 describe("AC-C3-05 / AC-C3-10 pane layout", () => {
@@ -23,16 +23,6 @@ describe("AC-C3-05 / AC-C3-10 pane layout", () => {
 });
 
 describe("AC-C3-07 launcher", () => {
-  it("stacks under Hootie's tab when that one shows, takes its place otherwise", () => {
-    expect(launcherPlacement(true)).toBe("below-hootie");
-    expect(launcherPlacement(false)).toBe("centre");
-  });
-  it("AC-C3-22 on a phone the launcher is a button in the bottom corner, clear of the page's edge controls and Hootie's tab", () => {
-    expect(launcherPlacement(true, 390)).toBe("corner");
-    expect(launcherPlacement(false, 390)).toBe("corner");
-    expect(launcherPlacement(true, 1440)).toBe("below-hootie");
-    expect(launcherPlacement(false, 768)).toBe("centre");
-  });
   it("shows only for a member with the switch on, and never on the chat page", () => {
     expect(launcherShown({ streamOn: true, member: true, onChatPage: false })).toBe(true);
     expect(launcherShown({ streamOn: false, member: true, onChatPage: false })).toBe(false);

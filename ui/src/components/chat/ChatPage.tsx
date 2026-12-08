@@ -5,15 +5,17 @@
  * are open, `paneLayout` says where each pane goes at this width, and each
  * part of the screen is its own component in this folder.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Hash, PanelLeft } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
-import type { ChannelPost, ChannelSummary, MentionItem, MessageSearchHit, PinnedMessage, SavedItem } from "../../lib/api";
-import { messageFeatures } from "../../lib/chat-harness";
+import { retryChannelOpener, type ChannelPost, type ChannelSummary, type MentionItem, type MessageSearchHit, type PinnedMessage, type SavedItem } from "../../lib/api";
+import { AddAgentDialog } from "../AddAgentDialog";
+import * as api from "../../lib/api";
+import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harness";
 import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
 import { initialChannel } from "../../lib/channels";
@@ -25,6 +27,7 @@ import { ReasonDialog } from "../governance";
 import { ChannelNavProvider } from "./channel-nav";
 import { ChannelMenu, MembersButton } from "./ChannelMenu";
 import { ChatIntro } from "./ChatIntro";
+import { DmNestBar } from "./DmNestBar";
 import { MembersPanel } from "./MembersPanel";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { ChatSheet, SheetClose } from "./ChatSheet";
@@ -57,6 +60,9 @@ interface Props {
   onOpenNode: (nodeId: string) => void;
   /** A document mention in the sidebar opens the document's thread. */
   onOpenDocumentThread?: (nodeId: string, threadId: string) => void;
+  /** Chat across every nest (One chat 2): the caller draws the list, and gets
+   *  the per-nest actions that list needs. */
+  sidebar?: (tools: { newChannel: (() => void) | null; newMessage: (() => void) | null }) => ReactNode;
 }
 
 const fail = (fallback: string) => (e: unknown) => {
@@ -92,11 +98,11 @@ function usePageTop(): [React.RefObject<HTMLDivElement>, number] {
   return [ref, top];
 }
 
-export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread }: Props) {
+export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar }: Props) {
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
-  const { adminStatus } = useAuth();
+  const { adminStatus, agentStreamEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
   const layout = paneLayout(width);
@@ -108,7 +114,14 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const roles = meta.data?.roles ?? [];
   // The nest's owner or an admin makes a channel private or public (C2).
   const nestAdmin = permission === "owner" || permission === "admin" || roles.includes("owner") || roles.includes("admin");
+  // PO-1557: the empty @-list offers to add an agent, to whoever may hire
+  // one (writers, agent stream on).
+  const nestWriter = nestAdmin || permission === "write" || roles.includes("editor");
+  const [registering, setRegistering] = useState<string | null>(null);
+  const onRegisterAgent = nestWriter && agentStreamEnabled ? (typed: string) => setRegistering(typed) : undefined;
   const qc = useQueryClient();
+  const qcRef = useRef(qc);
+  qcRef.current = qc;
   const savedQuery = useQuery(reads.mySaved());
   const extras = useMessageExtras({ channel, actions, permission });
   // What stands in the conversation's place: nothing, Saved, or a search.
@@ -119,7 +132,32 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   go.current = onLocation;
   const openNode = useRef(onOpenNode);
   openNode.current = onOpenNode;
-  const nav = useMemo(() => ({ nestId, openNode: (nodeId: string) => openNode.current(nodeId) }), [nestId]);
+  // Cold start (PO-1549): the first message's questions go into the open
+  // channel's composer, unsent; "Try again" composes it again.
+  const openChannel = useRef<string | null>(null);
+  const nav = useMemo(
+    () => ({
+      nestId,
+      openNode: (nodeId: string) => openNode.current(nodeId),
+      ask: (text: string) => {
+        const name = openChannel.current;
+        if (!name) return;
+        setDrafts((d) => ({ ...d, [name]: text }));
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="chat-page"] main textarea')?.focus());
+      },
+      retryOpener: async (messageId: string) => {
+        const name = openChannel.current;
+        if (!name) return;
+        try {
+          await retryChannelOpener(nestId, name, messageId);
+          await qcRef.current.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
+        } catch (e) {
+          fail("Could not look again")(e);
+        }
+      },
+    }),
+    [nestId],
+  );
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
@@ -131,6 +169,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const [membersOpen, setMembersOpen] = useState(false);
   const [leaving, setLeaving] = useState<ChannelSummary | null>(null);
   const features = messageFeatures(channel);
+  openChannel.current = channel?.name ?? selected;
   const allRows = useMemo(() => [...list.live, ...data.conversations.rows], [list.live, data.conversations.rows]);
 
   // Landing with no channel in the URL: the most recently active one.
@@ -293,7 +332,9 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     else onOpenNode(m.node_id);
   };
 
-  const sidebar = list.loading ? (
+  const sidebar = ownSidebar ? (
+    ownSidebar({ newChannel: list.canManage ? () => setCreating(true) : null, newMessage: data.conversations.available ? () => setStartingDm(true) : null })
+  ) : list.loading ? (
     <SidebarSkeleton />
   ) : list.error ? (
     <ErrorState title="Couldn't load channels" detail={list.error} onRetry={list.retry} className="m-3" />
@@ -400,8 +441,16 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       onCopyLink={(p) => copyLink(p)}
       onLoadMore={() => actions.loadMore().catch(fail("Could not load older posts"))}
       onOpenNode={onOpenNode}
+      onRegisterAgent={onRegisterAgent}
       lag={list.lag}
-      banner={<ChatIntro me={me?.email ?? null} />}
+      banner={
+        <>
+          {channel.conversation?.kind === "dm" && channel.conversation.members.filter((m) => m.kind === "person").length === 2 && (
+            <DmNestBar nestId={nestId} conversationId={channel.conversation.id} />
+          )}
+          <ChatIntro me={me?.email ?? null} />
+        </>
+      }
       typingLine={data.live.typingLine}
       onType={data.live.onType}
       online={data.live.online}
@@ -452,7 +501,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       <div ref={pageRef} className="flex min-h-[24rem] flex-col" style={{ height: `calc(100dvh - ${top}px)` }} data-testid="chat-page">
         <div className="flex min-h-0 flex-1">
           {layout.sidebar === "inline" ? (
-            <aside className="w-[13.5rem] shrink-0 border-r bg-muted/20">{sidebar}</aside>
+            <aside className={cn("shrink-0 border-r bg-muted/20", ownSidebar ? "w-[16.5rem]" : "w-[13.5rem]")}>{sidebar}</aside>
           ) : (
             <ChatSheet open={sidebarSheet} onOpenChange={setSidebarSheet} side="left" title="Channels" testId="chat-sidebar-sheet">
               <div className="flex h-10 shrink-0 items-center justify-between border-b px-3">
@@ -483,12 +532,33 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         </div>
       </div>
 
+      <AddAgentDialog
+        open={registering !== null}
+        onOpenChange={(o) => !o && setRegistering(null)}
+        nests={[{ id: nestId, name: nestName }]}
+        defaultNest={nestId}
+        initialName={registering ?? ""}
+      />
       <NewChannelDialog
         open={creating}
         onOpenChange={setCreating}
-        onCreate={async (name, purpose) => {
-          const created = await actions.create(name, purpose);
+        people={data.roster.people}
+        agents={data.roster.agents}
+        me={me?.email ?? null}
+        onCreate={async (input) => {
+          const { channel: created, notAdded } = await createChannelWithMembers(
+            { create: actions.create, invite: (name, member, confirmNest) => api.inviteChannelMember(nestId, name, member, confirmNest) },
+            input,
+          );
           select(created.name);
+          if (notAdded.length) {
+            toast.error(`#${created.name} was made, but ${notAdded.length === 1 ? "one person was" : `${notAdded.length} people were`} not added`, {
+              // Name, not the raw spec; "; " because the toast drops newlines.
+              description: notAdded
+                .map((n) => `${data.roster.people.find((p) => p.email === n.member)?.name || n.member}: ${n.reason}`)
+                .join("; "),
+            });
+          }
         }}
       />
       <NewConversationDialog
@@ -509,10 +579,18 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           online={data.live.online}
           people={data.roster.people}
           agents={data.roster.agents}
-          onAdd={async (member) => {
-            await actions.addMember(member);
+          onAdd={async (member, confirmNest) => {
+            await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });
           }}
+          onRemove={
+            nestAdmin && !channel.conversation
+              ? async (email) => {
+                  await api.removeChannelMember(nestId, channel.name, email);
+                  await qc.invalidateQueries({ queryKey: keys.channelList(nestId) });
+                }
+              : undefined
+          }
         />
       )}
       <ReasonDialog

@@ -31,6 +31,7 @@ import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
 import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
+import { hiredAgentHandles } from "../agents/principals.js";
 
 // ─── Display names ──────────────────────────────────────────────────────
 
@@ -67,6 +68,12 @@ export async function namedActor(
       actor: { human: askerName, agent: HOOTIE_HANDLE, label: `${brand}, for ${askerName}` },
       name: brand,
     };
+  }
+  // The nest agent (PO-1549): its persona's CURRENT name, always marked as an
+  // agent. Only the server sets `nest_agent` (SERVER_CLIENT_KEYS).
+  if ((client as Record<string, unknown> | undefined)?.nest_agent === true) {
+    const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
+    return { actor: { human: agentName, agent: agentName, label: `${agentName} (agent)` }, name: agentName };
   }
   const actor = await resolveActorLabel({ email, client });
   const name = names.get(String(email ?? "").toLowerCase()) ?? email;
@@ -166,7 +173,8 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   // Handles with a target first, then declared labels newest first, so a
   // burst of made-up labels (anyone who can post can declare one) can't push
   // a real handle out of the list.
-  const handles = new Set<string>(hooks.map((h) => normHandle(h.handle)));
+  // Hired key agents (C10) — each has its own identity now (agents/principals.ts).
+  const handles = new Set<string>([...hooks.map((h) => normHandle(h.handle)), ...(await hiredAgentHandles(nestId)).map(normHandle)]);
   // `only`: the names a body actually uses — skip the label scan once all are hooks.
   if (!only || [...only].some((h) => !handles.has(h))) {
     const seen = (await db.all(

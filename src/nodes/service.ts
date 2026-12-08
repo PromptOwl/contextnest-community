@@ -3,6 +3,7 @@
  * disk + DB stay in lockstep across both surfaces. Handlers stay thin
  * (auth, parse, response shape); this module owns create/update/list.
  */
+import { personaNames } from "../metacognition/managed.js";
 import { adminFolderRefusal, adminFolderPathRefusal } from "../surfaces/admin-folders.js";
 import { surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "./readable-body.js";
@@ -104,7 +105,7 @@ import {
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
-import { nestDoneTags, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
+import { nestDoneTagSet, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
 import { validateInstructions, writeInstructions } from "../nests/instructions-service.js";
 import {
   applyExclusiveNamespaces,
@@ -130,6 +131,7 @@ import {
   type TaskFields,
   type TaskFieldsPatch,
 } from "./task-fields.js";
+import { moveDetail, recordNodeChange, tagChangeDetail } from "./node-changes.js";
 import { openBlockerCounts } from "./relations.js";
 import {
   addComputedFields,
@@ -547,6 +549,8 @@ export interface NodeResponse extends TaskFields {
   /** Creator email — frontmatter author when present, else the author of the
    *  node's first version. Null for old imported docs with neither. */
   author?: string | null;
+  /** The creator's name when it is an agent (its address means nothing to a reader). */
+  author_name?: string;
   /** Everyone else with a hand in the doc: distinct node_versions authors
    *  UNION document-scope grant holders, minus the author, sorted. */
   collaborators?: string[];
@@ -1358,6 +1362,7 @@ export async function listNodesForCaller(
         frontmatterAuthor: d.frontmatter.author ?? null,
       })),
     );
+  const agentNames = await personaNames([...(authorship?.values() ?? [])].map((a) => a.author));
   // Who last edited each row — the human and the agent — for the Documents
   // rows and context_list (po-1213). One query for the list. Same gate as the
   // roster, plus headless keys: an access key reads content, not people.
@@ -1380,6 +1385,7 @@ export async function listNodesForCaller(
       const people = authorship?.get(doc.id);
       if (people) {
         r.author = people.author;
+        if (people.author && agentNames.has(people.author)) r.author_name = agentNames.get(people.author);
         r.collaborators = people.collaborators;
       }
       const last = lastEdits?.get(doc.id);
@@ -2151,6 +2157,13 @@ export async function createNode(
   userEmail: string,
   opts: WriteOptions = {},
 ): Promise<NodeMutationResult> {
+  // A node saved from a thread of a private channel that keeps its own nest
+  // goes into that nest only (PO-1555 EX-12): remember, an agent's proposal,
+  // anything that names the thread as its source.
+  if (input.sourceThread) {
+    const { assertNotSavedOutsideChannelNest } = await import("../chat/chat-nests.js");
+    await assertNotSavedOutsideChannelNest(nestId, input.sourceThread.node_id);
+  }
   const generatedId = !input.id && !slugify(input.title);
   for (let attempt = 0; ; attempt++) {
     try {
@@ -2393,7 +2406,7 @@ async function createNodeOnce(
       await applyTaskRulesOnCreate(nestId, tags, await nestTaskRules(nestId));
     }
     if (input.type === TASK_NODE_TYPE) {
-      const done = new Set(await nestDoneTags(nestId));
+      const done = await nestDoneTagSet(nestId);
       if (tags.some((t) => done.has(String(t).toLowerCase().replace(/^#/, "")))) {
         metadata.completed_at = new Date().toISOString();
       }
@@ -3381,7 +3394,7 @@ export async function updateNode(
         if (before.size !== after.length || after.some((t) => !before.has(t))) {
           const movedAt = new Date().toISOString();
           // Entering a "done" column completes the task; leaving one reopens it.
-          const done = new Set(await nestDoneTags(nestId));
+          const done = await nestDoneTagSet(nestId);
           const wasDone = [...before].some((t) => done.has(t));
           const isDone = after.some((t) => done.has(t));
           const stamps: Record<string, unknown> = { moved_at: movedAt };
@@ -3423,7 +3436,9 @@ export async function updateNode(
       // the edit lands as a new draft version and the open review repoints to
       // it (see repointPendingReview below), so the steward reviews the final
       // edited version without the author having to withdraw and resubmit.
-      const pendingReview = hasStewards
+      // A reviewer's edit always revises an open review, and a Slack suggestion
+      // opens one on a nest with stewardship off too.
+      const pendingReview = hasStewards || opts.reviewerEdit
         ? await getPendingReview(nestId, nodeId)
         : null;
       // A reviewer's approve-with-edits revises the submission the same way.
@@ -3575,6 +3590,19 @@ export async function updateNode(
         responseVersion = publishedVersion;
       }
 
+      const retagged = patch.tags ? tagChangeDetail(priorTags, currentTags) : null;
+      if (retagged) {
+        // The write already landed: a missing history line must not fail it.
+        await recordNodeChange(getDb(), {
+          nestId,
+          nodeId,
+          kind: "tags_changed",
+          actor: userEmail,
+          detail: retagged,
+          client: patch.client,
+        }).catch((err) => console.error("[node-changes] tag change not recorded", nestId, nodeId, err));
+      }
+
       const nextAssignee = taskFieldsOf(node.frontmatter.metadata).assignee ?? null;
       // Only a published edit notifies: a drafted assignment may be rejected.
       // Approving that draft later doesn't notify either (known gap).
@@ -3687,6 +3715,8 @@ export const NODE_KEYED_TABLES = [
   ["metacognition_agents", "node_id"],
   // Agent/person interactions logged on a task (migration 064).
   ["task_activity", "node_id"],
+  // Who moved it and who changed its tags (migration 102).
+  ["node_changes", "node_id"],
   // Document pins (CU-wdqcq02crw, migration 071) — editorial and personal. A
   // delete takes them with it (no pin on a document that is gone, or on the
   // next one to take its id); a move carries them along.
@@ -3902,6 +3932,13 @@ async function moveNodeInner(
     await db.transaction(async (tx) => {
       await rewriteNodeKeyedRows(tx, nestId, nodeId, newId);
       await rewriteNodeKeyedRows(tx, nestId, oldDerived, newDerived);
+      await recordNodeChange(tx, {
+        nestId,
+        nodeId: newId,
+        kind: "moved",
+        actor: userEmail,
+        detail: moveDetail(nodeId, newId),
+      });
       await tx.run(
         "UPDATE runs SET agent_node = ? WHERE nest_id = ? AND agent_node = ?",
         [newId, nestId, nodeId],
@@ -4099,6 +4136,17 @@ export async function canArchiveNode(nestId: string, nodeId: string, userEmail: 
   return canApproveWith(await resolveUserRoles(nestId, userEmail, { nodeId }));
 }
 
+/** Archived, and not this caller's to restore: reads by id answer as a miss. */
+export async function isArchivedForCaller(nestId: string, nodeId: string, userEmail: string): Promise<boolean> {
+  let node: ContextNode;
+  try {
+    node = await (await engineCache.get(nestId)).storage.readDocument(nodeId);
+  } catch {
+    return false; // no document: each read answers that its own way
+  }
+  return isArchived(node) && !(await canArchiveNode(nestId, nodeId, userEmail));
+}
+
 /**
  * Take a node out of lists and retrieval, recoverably (spec §1.13). History,
  * review records and the approved pin all stay; only the file's status changes.
@@ -4174,7 +4222,21 @@ export function deleteNode(
     client?: ClientMetadata;
   } = {},
 ): Promise<void> {
-  return withWriteStats(nestId, "delete", () => deleteNodeInner(nestId, nodeId, userEmail, opts));
+  return withWriteStats(nestId, "delete", async () => {
+    // A one-on-one's shared nest: the other person is told (PO-1556 EX-9).
+    // Every other nest pays one primary-key read and nothing more.
+    const { dmNestLink, notifyDmNestDelete } = await import("../chat/dm-nests.js");
+    const dm = await dmNestLink(nestId);
+    const title = dm
+      ? await engineCache
+          .get(nestId)
+          .then(({ storage }) => storage.readDocument(nodeId))
+          .then((d) => String(d?.frontmatter?.title ?? nodeId))
+          .catch(() => nodeId)
+      : nodeId;
+    await deleteNodeInner(nestId, nodeId, userEmail, opts);
+    if (dm) await notifyDmNestDelete(dm, title, userEmail).catch(() => {});
+  });
 }
 
 async function deleteNodeInner(

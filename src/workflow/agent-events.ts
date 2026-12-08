@@ -286,7 +286,7 @@ export async function registerAgent(opts: {
   storage: NestStorage;
   callerEmail: string;
   raw: unknown;
-}): Promise<{ node_id: string; created: boolean; api_version: string; status?: string }> {
+}): Promise<{ node_id: string; created: boolean; api_version: string; status?: string; owner?: string | null }> {
   const body = parseOr422(AgentRegisterBody, opts.raw);
   const nodeId = agentNodeId(body.node_id, body.name);
   let existing;
@@ -299,7 +299,10 @@ export async function registerAgent(opts: {
     if ((existing.frontmatter.type as string) !== "agent") {
       throw new ConflictError(`"${nodeId}" exists and is not an agent node — pick another node_id.`);
     }
-    return { node_id: nodeId, created: false, api_version: AGENT_API_VERSION };
+    // Name who has it, so the second caller knows whom to ask (PO-1557 EX-4).
+    const meta = existing.frontmatter.metadata as { agent?: { owner?: string } } | undefined;
+    const owner = meta?.agent?.owner ?? null;
+    return { node_id: nodeId, created: false, api_version: AGENT_API_VERSION, owner };
   }
   const owner = (body.owner ?? opts.callerEmail).toLowerCase();
   if (body.owner) {

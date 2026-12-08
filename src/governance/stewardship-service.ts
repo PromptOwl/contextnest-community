@@ -49,6 +49,7 @@ import type {
   StewardshipScope,
   StewardRole,
 } from "./types.js";
+import { isAgentPrincipalEmail } from "../agents/principals.js";
 
 // ─── CRUD ───────────────────────────────────────────────────────────────
 
@@ -296,6 +297,9 @@ export async function createStewardRecord(params: {
   if (params.users.length === 0) {
     throw new Error("At least one user is required");
   }
+  // A channel's own nest (PO-1555): its readers are the channel's members, so
+  // no steward row either (review R4).
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(params.nestId);
 
   // Pick the right target column for the scope.
   let nodePattern: string | undefined;
@@ -954,6 +958,15 @@ async function getPendingReviewRequester(
   return row?.requested_by ?? null;
 }
 
+/** An agent principal (agents/principals.ts) never approves or rejects a
+ *  review, whatever steward row or self-approve setting it meets: the gate
+ *  is a person's, so an agent can never approve its own card. */
+const AGENT_DECIDES_NOTHING: PermissionResult = {
+  allowed: false,
+  reason: "An agent can't approve or reject a review. A person decides.",
+  role: "viewer",
+};
+
 export async function canUserApprove(
   nestId: string,
   nodeId: string,
@@ -961,6 +974,7 @@ export async function canUserApprove(
   /** The latest pending review's requester, when the caller already loaded it. */
   opts: { requestedBy?: string; ignoreAdminFolders?: boolean } = {},
 ): Promise<PermissionResult> {
+  if (isAgentPrincipalEmail(userEmail)) return AGENT_DECIDES_NOTHING;
   const personal = await surfacesPersonalOwner(nestId);
   if (personal) return personalVerdict(personal, userEmail);
   // A seed's admin-only folders: nest admins only (S7-R2 L4). Rejecting
@@ -994,6 +1008,10 @@ export async function canUserApproveMany(
   const ids = [...new Set(nodeIds)];
   const out = new Map<string, PermissionResult>();
   if (ids.length === 0) return out;
+  if (isAgentPrincipalEmail(userEmail)) {
+    for (const id of ids) out.set(id, AGENT_DECIDES_NOTHING);
+    return out;
+  }
   const personal = await surfacesPersonalOwner(nestId);
   if (personal) {
     for (const id of ids) out.set(id, personalVerdict(personal, userEmail));

@@ -1,9 +1,13 @@
+import { viewAppInfo, viewAppLine } from "../views/app-mode.js";
+import { isPersonaEmail } from "../metacognition/managed.js";
 import type {
   NestStorage,
   GraphQueryEngine,
   VersionManager,
   ContextNode,
 } from "@promptowl/contextnest-engine";
+import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
+import { getDb } from "../db/client.js";
 import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
@@ -20,6 +24,9 @@ import {
   canRequestDeletion,
   filterAccessible,
   readableDeletionRequests,
+  seesOwnDraft,
+  versionHistoryScope,
+  versionVisible,
 } from "../governance/access-guard.js";
 import {
   matchDocuments,
@@ -100,6 +107,7 @@ import {
   archiveNode,
   unarchiveNode,
   canArchiveNode,
+  isArchivedForCaller,
   isIdUnderFolder,
   isDerivedAnnotationsNode,
   fieldsOfRaw,
@@ -149,6 +157,7 @@ import { AGENT_ADMIN_TOOL_NAMES, AGENT_READ_TOOL_NAMES, isAgentTool, runAgentToo
 import { isMetacognitionTool, runMetacognitionTool } from "./metacognition-tools.js";
 import { SURFACES_ADMIN_TOOL_NAMES, SURFACES_READ_TOOL_NAMES, isSurfacesTool, runSurfacesTool } from "./surfaces-tools.js";
 import { PUBLIC_LINK_TOOL_DEFINITIONS, PUBLIC_LINK_TOOL_NAMES, isPublicLinkTool, runPublicLinkTool } from "./public-link-tools.js";
+import { MODEL_ROUTE_TOOL_DEFINITIONS, MODEL_ROUTE_TOOL_NAMES, isModelRouteTool, runModelRouteTool } from "./model-route-tools.js";
 import { isChannelTool, runChannelTool } from "./channel-tools.js";
 import { CHAT_READ_TOOL_NAMES, isChatTool, runChatTool } from "./chat-tools.js";
 import { conversationIdOf, isConversationDoc, isConversationId } from "../chat/containers.js";
@@ -494,6 +503,10 @@ export interface McpToolContext {
  * read-tier workflow-plane tools.
  */
 export const MCP_READ_TOOLS = new Set<string>([
+  // Server appearance (PO-1430): the navigation rail color.
+  "context_appearance",
+  // App pins (PO-1613): listing the app tiles on Home or a nest's front.
+  "context_app_pins",
   // Surfaces read models (S2b): My pending, proposals, the commit audit, budget.
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.
@@ -537,6 +550,7 @@ export const MCP_READ_TOOLS = new Set<string>([
   // list (a read-only key is offered a list-only view; dismiss is refused).
   "context_hire_catalog",
   "context_hired_agents",
+  "context_agent_identity",
   "context_agent_recommendations",
   "context_versions",
   "context_pull_log",
@@ -556,6 +570,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "nest_index",
   // first-run onboarding reads (PO-1185)
   "context_onboarding",
+  // the recipe catalog (PO-1411)
+  "context_recipes",
   // workflow-plane read tools (only advertised when the feature flag is on)
   "workflow_run_get",
   "workflow_runs_list",
@@ -627,6 +643,8 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   ...AGENT_ADMIN_TOOL_NAMES,
   // Public links (PO-1365) — the REST /nests/:id/publications twins.
   ...PUBLIC_LINK_TOOL_NAMES,
+  // The model route (po-1419): a server setting, server admins only.
+  ...MODEL_ROUTE_TOOL_NAMES,
 ]);
 /** 
  * The board fields a task carries (src/nodes/task-fields.ts), as tool
@@ -1155,7 +1173,7 @@ export const TOOL_DEFINITIONS = [
         status: {
           type: "string",
           description:
-            "New lifecycle status: draft | pending_review | approved | published | rejected. Aliases are normalized.",
+            "New lifecycle status: draft | pending_review | approved | published | rejected. Aliases are normalized. \"archived\" archives the document (as context_archive; changeNote is the reason) and takes no other changes.",
         },
         type: {
           type: "string",
@@ -1303,7 +1321,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_bulk_update",
     description:
-      "Apply one change to up to 100 nodes: move them into a board column (a done column completes tasks), add or remove tags, set priority, assignee or due date. Each node is its own governed edit with its own version. A node whose change would need review (prime, or governed without a bypass) or that you can't edit is skipped and reported, never saved as a draft. Returns a result per node.",
+      "Apply one change to up to 100 nodes: move them into a board column (a done column completes tasks), add or remove tags, set priority, assignee or due date. Each node is its own governed edit with its own version. A node whose change would need review (prime, or governed without a bypass) or that you can't edit is skipped and reported, never saved as a draft. Returns a result per node. If your client times out, the batch still finishes on the server; re-running the same call is safe, since nodes it would not change are reported unchanged and not written again.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1897,6 +1915,8 @@ export const TOOL_DEFINITIONS = [
   },
   // Public links (PO-1365), defined in public-link-tools.ts.
   ...PUBLIC_LINK_TOOL_DEFINITIONS,
+  // The model route (po-1419), defined in model-route-tools.ts.
+  ...MODEL_ROUTE_TOOL_DEFINITIONS,
 ];
 
 // Resolve the LLM-visible body for a node. When the nest enforces
@@ -1942,6 +1962,85 @@ async function resolveLlmBody(
   return body;
 }
 
+/** Is `nodeId` under the calling agent principal's own memory folder? The
+ *  address is checked first (pure), the identity only on a match. */
+async function isOwnAgentMemory(ctx: McpToolContext, nodeId: string): Promise<boolean> {
+  const who = parseAgentPrincipalEmail(ctx.userEmail);
+  if (!who || who.nestId !== String(ctx.nestId).toLowerCase()) return false;
+  if (!nodeId.startsWith(`nodes/agents/${who.handle}/memory/`)) return false;
+  const p = await agentPrincipalOf(ctx.userId);
+  if (!p || p.handle !== who.handle || p.nestId !== who.nestId) return false;
+  // The folder is writable by any editor: only text the agent wrote itself
+  // skips review. One version by anyone else (system stamps aside) withholds it.
+  const v = (await getDb().get(
+    `SELECT MAX(CASE WHEN LOWER(author) = ? THEN 1 ELSE 0 END) AS mine,
+            MAX(CASE WHEN LOWER(author) <> ? AND author NOT LIKE 'system:%' THEN 1 ELSE 0 END) AS other
+       FROM node_versions WHERE nest_id = ? AND node_id = ?`,
+    [p.email, p.email, ctx.nestId, nodeId],
+  )) as { mine: number | null; other: number | null } | undefined;
+  return Number(v?.mine) === 1 && Number(v?.other) !== 1;
+}
+
+/** A never-approved node's live draft, for whoever the UI shows it to (PO-1493):
+ *  a member, or a visibility-only reader on their own draft. Never a headless
+ *  key or a hired agent; a pending Surfaces edit stays hidden below write. */
+async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promise<string | null> {
+  const { nestId, userId, userEmail } = ctx;
+  if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
+  if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
+  if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
+  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
+  if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
+    return null;
+  }
+  const live = Number(node.frontmatter?.version);
+  if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
+  return node.body || "";
+}
+
+/** context_update { status: "archived" }: the context_archive operation, same
+ *  gate and result. Other changes in the same call are refused, not dropped. */
+async function archiveOverUpdate(
+  ctx: McpToolContext,
+  node: ContextNode,
+  args: Record<string, any>,
+): Promise<ToolResult> {
+  const extra = Object.keys(args).filter(
+    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client"].includes(k),
+  );
+  if (extra.length) {
+    return toolError(
+      `Archiving takes no other changes (${extra.join(", ")}). Save them first, then archive.`,
+      "VALIDATION_FAILED",
+    );
+  }
+  if (!(await canArchiveNode(ctx.nestId, node.id, ctx.userEmail))) {
+    return writeRefusal(
+      ctx,
+      `You don't have permission to archive "${node.frontmatter.title}": only a steward of this document can.`,
+      { type: "node", id: node.id },
+    );
+  }
+  if (node.frontmatter.archived) {
+    return toolError(`"${node.frontmatter.title}" is already archived.`, "VALIDATION_FAILED");
+  }
+  let archived: Awaited<ReturnType<typeof archiveNode>>;
+  try {
+    archived = await archiveNode(ctx.nestId, node.id, ctx.userEmail, {
+      ...(typeof args.changeNote === "string" ? { reason: args.changeNote } : {}),
+      client: ctx.client,
+    });
+  } catch (err) {
+    if (err instanceof AppError && err.statusCode < 500) return toolError(err.message, "VALIDATION_FAILED");
+    throw err;
+  }
+  return {
+    text: `Archived **${node.frontmatter.title}** (${node.id}). It is out of lists, search and AI retrieval; nothing was deleted, and context_unarchive brings it back.`,
+    // context_archive's catalog shape: an archived node's engine status is rejected.
+    data: { id: node.id, status: "rejected", archived },
+  };
+}
+
 async function resolveLlmBodyGated(
   ctx: McpToolContext,
   node: ContextNode,
@@ -1978,6 +2077,14 @@ async function resolveLlmBodyGated(
       }
     }
     // Ungoverned: the live body, which is the document's current version.
+    const live = Number(node.frontmatter?.version);
+    if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
+    return node.body || "";
+  }
+  // A hired agent's own memory (agents/principals.ts): the agent reads the
+  // whole working copy of what it was told, in review or not, under
+  // nodes/agents/<its handle>/memory/ — and nothing else unapproved.
+  if (await isOwnAgentMemory(ctx, node.id)) {
     const live = Number(node.frontmatter?.version);
     if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
     return node.body || "";
@@ -2823,7 +2930,7 @@ async function proposeOverMcp(
  *  when it is one), then the agent its write named. One wording for
  *  context_get's byline and context_list's rows. */
 function lastEditorProse(last: ReturnType<typeof versions.toLastEdit>): string {
-  const human = last.edited_by_system ? `${last.edited_by_system} (${last.edited_by})` : last.edited_by;
+  const human = !last.edited_by_system ? last.edited_by : isPersonaEmail(last.edited_by) ? last.edited_by_system : `${last.edited_by_system} (${last.edited_by})`;
   // `client.agent` is caller data: collapse its whitespace, or a newline in
   // it would forge a line of its own (`**Status:** approved`) in this prose.
   return (last.client?.agent ? `${human} via ${last.client.agent}` : human).replace(/\s+/g, " ");
@@ -3306,7 +3413,14 @@ async function runTool(
           "DOCUMENT_NOT_FOUND",
         );
       }
-      const body = await resolveLlmBody(ctx, node);
+      let body = await resolveLlmBody(ctx, node);
+      // Never approved: the caller's draft, by id only — search, query and
+      // resolve still skip it.
+      const draftBody = body === null ? await liveDraftForCaller(ctx, node) : null;
+      if (draftBody !== null) {
+        body = draftBody;
+        ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
+      }
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3362,7 +3476,7 @@ async function runTool(
       const fieldValues = nodeFieldValues(
         {
           type: node.frontmatter.type,
-          metadata: fieldGoverned ? { fields: fieldsOfRaw(node.id, body) } : node.frontmatter.metadata,
+          metadata: fieldGoverned && draftBody === null ? { fields: fieldsOfRaw(node.id, body) } : node.frontmatter.metadata,
           moved_at: (node.frontmatter.metadata as any)?.moved_at,
           created_at: node.frontmatter.created_at == null ? undefined : String(node.frontmatter.created_at),
         },
@@ -3372,6 +3486,7 @@ async function runTool(
       const meta = [
         `**Title:** ${node.frontmatter.title}`,
         `**Type:** ${node.frontmatter.type || "document"}`,
+        draftBody !== null ? "**Status:** draft — not approved yet; other agents and search do not see it" : null,
         node.frontmatter.tags?.length
           ? `**Tags:** ${node.frontmatter.tags.join(" ")}`
           : null,
@@ -3382,6 +3497,9 @@ async function runTool(
         lastEditLine,
         // Prose only, for the same reason (PO-1336).
         webUrl ? `**Web link (for people):** ${webUrl}` : null,
+        // App mode (prose only, like the lines above): whether the view has
+        // an app and how it opens; the author sets it with the view:app tag.
+        node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -3613,7 +3731,11 @@ async function runTool(
     case "context_remove_relation": {
       const target = await resolveTargetNode(storage, args);
       const caller = { nestId, userId: ctx.userId, userEmail };
-      if (typeof target === "string" || !(await callerCanRead(caller, target.id))) {
+      if (
+        typeof target === "string" ||
+        !(await callerCanRead(caller, target.id)) ||
+        (toolName === "context_relations" && (await isArchivedForCaller(nestId, target.id, userEmail)))
+      ) {
         return toolError(
           typeof target === "string" ? target : `Node not found: ${args.id || args.title}`,
           "DOCUMENT_NOT_FOUND",
@@ -3683,7 +3805,10 @@ async function runTool(
       // document is not yet approved. Public readers remain blocked by
       // canReadNode until approval. This preserves privacy while letting
       // collaborators address feedback and resubmit.
-      if (!(await canReadNode(nestId, node.id, ctx.userId, userEmail))) {
+      if (
+        !(await canReadNode(nestId, node.id, ctx.userId, userEmail)) ||
+        (await isArchivedForCaller(nestId, node.id, userEmail))
+      ) {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
       // A channel or a conversation while the nest's chat is off (C2): the
@@ -4061,6 +4186,11 @@ async function runTool(
       // id wins, so a title sent alongside one was ignored and must not be
       // echoed back as if it named the document. Title-only echoes verbatim.
       const label = args.id ? node.frontmatter.title : args.title;
+      // The engine reads status "archived" as an alias of rejected, which left
+      // the document live to AI (PO-1493). Archive it for real instead.
+      if (typeof args.status === "string" && args.status.trim().toLowerCase() === "archived") {
+        return archiveOverUpdate(ctx, node, args);
+      }
       // Defense-in-depth: same per-node edit check REST resolves, so editing
       // stays gated regardless of the /mcp middleware. Unchanged by accepting
       // an id: resolution reaches the same nest-scoped documents either way,
@@ -5187,6 +5317,7 @@ async function runTool(
           nestId: ctx.nestId,
           nodeId: node.id,
           approvedBy: ctx.userEmail,
+          deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
           baseUrl: ctx.baseUrl,
           client: ctx.client,
@@ -5210,6 +5341,7 @@ async function runTool(
           nestId: ctx.nestId,
           nodeId: node.id,
           rejectedBy: ctx.userEmail,
+          deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
           baseUrl: ctx.baseUrl,
         });
@@ -5226,7 +5358,10 @@ async function runTool(
       // Version history is a node read, gated like REST GET .../versions: a
       // caller who cannot open the node does not get its editors, statuses and
       // change notes either. Answered as a miss, so it is no existence oracle.
-      if (!(await canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail))) {
+      if (
+        !(await canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail)) ||
+        (await isArchivedForCaller(ctx.nestId, node.id, ctx.userEmail))
+      ) {
         return toolError(
           `Node not found: ${args.id ?? args.title}`,
           "DOCUMENT_NOT_FOUND",
@@ -5235,8 +5370,27 @@ async function runTool(
       // See context_update: an id wins over a title sent with it.
       const label = args.id ? node.frontmatter.title : args.title;
 
-      const allVersions = await versions.getVersions(ctx.nestId, node.id);
+      // Same scope as REST GET .../versions (PO-1465): a visibility-only
+      // reader lists approved versions only (plus their own draft), and a
+      // read-only credential never learns who wrote or reviewed them.
+      const scope = await versionHistoryScope(ctx.nestId, node.id, ctx.userId, ctx.userEmail, {
+        readOnlyKey: ctx.capability === "read",
+        liveVersion: node.frontmatter.version ?? 1,
+      });
+      const allVersions = (await versions.getVersions(ctx.nestId, node.id)).filter((v) =>
+        versionVisible(scope, v),
+      );
       const approved = await versions.getApprovedVersion(ctx.nestId, node.id);
+      // Who approved or rejected a version, and why (PO-1493). Prose only: the
+      // catalog's VersionEntry has no field for it. Same gates as REST.
+      const decisions = await reviews.versionResolutions(ctx.nestId, node.id);
+      const decisionProse = (n: number): string => {
+        const r = decisions.get(n);
+        if (!r || r.status !== "rejected") return "";
+        const by = scope.identities ? ` by ${r.resolvedBy}` : "";
+        const why = !scope.approvedOnly && r.resolutionNote ? `: "${r.resolutionNote.replace(/\s+/g, " ")}"` : "";
+        return ` — ${r.resolutionKind === "reject" ? "rejected" : "changes requested"}${by}${why}`;
+      };
 
       if (allVersions.length === 0) {
         return {
@@ -5248,11 +5402,11 @@ async function runTool(
       const list = allVersions
         .map(
           (v) =>
-            `- **v${v.version}** ${v.status}${v.version === approved ? " (AI-active)" : ""} — by ${v.editedBy} at ${v.editedAt}${v.changeNote ? ` "${v.changeNote}"` : ""}${
+            `- **v${v.version}** ${v.status}${v.version === approved ? " (AI-active)" : ""} — ${scope.identities ? `by ${v.editedBy} ` : ""}at ${v.editedAt}${v.changeNote ? ` "${v.changeNote}"` : ""}${
               // §9.4: which agent wrote it. In the prose as well as the
               // structured payload — a chat client reads only this half.
-              v.client?.agent ? ` [via ${v.client.agent}]` : ""
-            }`,
+              scope.identities && v.client?.agent ? ` [via ${v.client.agent}]` : ""
+            }${decisionProse(v.version)}`,
         )
         .join("\n");
 
@@ -5273,13 +5427,13 @@ async function runTool(
           versions: allVersions.map((v) => ({
             version: v.version,
             status: v.status,
-            edited_by: v.editedBy,
+            ...(scope.identities ? { edited_by: v.editedBy } : {}),
             edited_at: v.editedAt,
             note: v.changeNote,
             // §9.4: which agent wrote this version, in which session. Omitted
             // (not `{}`) when the write carried no attribution — "not
             // attributed" and "attributed to nobody" are different claims.
-            ...(v.client ? { client: v.client } : {}),
+            ...(scope.identities && v.client ? { client: v.client } : {}),
           })),
         },
       };
@@ -5468,6 +5622,9 @@ async function runTool(
       // Promote a thread (PO-1181): always registered (mcp/routes.ts).
       if (isStreamTool(toolName)) {
         return runStreamTool(toolName, args, ctx);
+      }
+      if (isModelRouteTool(toolName)) {
+        return runModelRouteTool(toolName, args, ctx);
       }
       if (isPublicLinkTool(toolName)) {
         return runPublicLinkTool(toolName, args, ctx);

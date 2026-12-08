@@ -1407,6 +1407,8 @@ export const MarkdownEditor = forwardRef<
       className={cn(
         "relative",
         isPage ? "" : "border rounded-lg bg-background shadow-sm",
+        // Compact fills its sized parent: the body takes what the toolbar and footer leave.
+        compact && "flex flex-col",
         className,
       )}
       data-variant={variant}
@@ -1677,7 +1679,7 @@ export const MarkdownEditor = forwardRef<
         ref={scrollRef}
         editor={editor}
         className={cn(
-          isPage ? "min-h-[40vh]" : compact ? "max-h-[60vh] overflow-y-auto" : "min-h-[60vh] max-h-[60vh] overflow-y-auto",
+          isPage ? "min-h-[40vh]" : compact ? "min-h-0 flex-1 overflow-y-auto" : "min-h-[60vh] max-h-[60vh] overflow-y-auto",
           previewing && "hidden",
         )}
         // Click the empty area below the last block → caret to doc end.

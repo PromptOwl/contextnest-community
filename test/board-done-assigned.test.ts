@@ -26,7 +26,7 @@ beforeAll(async () => {
   const { data } = await jsonRequest(app, "POST", "/nests", { name: "Launch" }, owner.apiKey);
   nestId = data.nest.id;
   await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: ann.email, permission: "write" }, owner.apiKey);
-});
+}, 60_000);
 
 afterAll(() => env.cleanup());
 
@@ -59,6 +59,73 @@ describe("done columns", () => {
     expect(Date.parse((await get("won")).completed_at)).not.toBeNaN();
     // A writer can't change nest settings.
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { done_tags: ["x"] }, ann.apiKey)).status).toBe(403);
+  });
+});
+
+describe("done columns on a board grouped by a tag namespace", () => {
+  let sid: string;
+  const inNest = (method: string, path: string, body?: Record<string, unknown>) =>
+    jsonRequest(app, method, `/nests/${sid}${path}`, body, owner.apiKey);
+  const assignedTo = async () =>
+    (await jsonRequest(app, "GET", "/me/work", undefined, ann.apiKey)).data.assigned
+      .filter((a: any) => a.nest_id === sid)
+      .map((a: any) => a.node_id);
+  const task = (title: string, tags: string[]) =>
+    inNest("POST", "/nodes", { title, content: "x", type: "task", tags, assignee: ann.email });
+  const node = async (slug: string) => (await inNest("GET", `/nodes/nodes/${slug}`)).data.node;
+
+  beforeAll(async () => {
+    const { data } = await jsonRequest(app, "POST", "/nests", { name: "Staged" }, owner.apiKey);
+    sid = data.nest.id;
+    await inNest("POST", "/collaborators", { email: ann.email, permission: "write" });
+    await inNest("POST", "/boards", { name: "Board", config: { dimension: "tag", tagNamespace: "stage" } });
+  });
+
+  it("moving into stage:done stamps completed_at; out of it clears it", async () => {
+    await task("move-me", ["stage:backlog"]);
+    await inNest("PATCH", "/nodes/nodes/move-me", { tags: ["stage:done"] });
+    expect(Date.parse((await node("move-me")).completed_at)).not.toBeNaN();
+    expect(await assignedTo()).not.toContain("nodes/move-me");
+    await inNest("PATCH", "/nodes/nodes/move-me", { tags: ["stage:backlog"] });
+    expect((await node("move-me")).completed_at).toBeUndefined();
+    expect(await assignedTo()).toContain("nodes/move-me");
+  });
+
+  it("a task created straight into stage:done is completed", async () => {
+    await task("born-done", ["stage:done"]);
+    expect(Date.parse((await node("born-done")).completed_at)).not.toBeNaN();
+  });
+
+  it("a done task that was never stamped (import, sync) still leaves My Work", async () => {
+    await task("imported", ["stage:done"]);
+    const { getDb } = await import("../src/db/client.js");
+    const db = getDb();
+    const row = (await db.get(
+      "SELECT frontmatter_json FROM node_index WHERE nest_id = ? AND node_id = ?",
+      [sid, "nodes/imported"],
+    )) as { frontmatter_json: string };
+    const fm = JSON.parse(row.frontmatter_json);
+    delete fm.metadata.completed_at;
+    await db.run(
+      "UPDATE node_index SET frontmatter_json = ? WHERE nest_id = ? AND node_id = ?",
+      [JSON.stringify(fm), sid, "nodes/imported"],
+    );
+    expect(await assignedTo()).not.toContain("nodes/imported");
+  });
+
+  it("a done-looking tag outside the board's namespace doesn't complete a task", async () => {
+    await task("qa-label", ["stage:backlog", "qa:done"]);
+    expect((await node("qa-label")).completed_at).toBeUndefined();
+    expect(await assignedTo()).toContain("nodes/qa-label");
+  });
+
+  it("a stage:done blocker no longer counts as open", async () => {
+    await task("blocker", ["stage:backlog"]);
+    await task("blocked", ["stage:backlog"]);
+    await inNest("POST", "/nodes/nodes/blocked/relations", { type: "blocked_by", node: "nodes/blocker" });
+    expect((await node("blocked")).open_blockers).toBe(1);
+    await inNest("PATCH", "/nodes/nodes/blocker", { tags: ["stage:done"] });
+    expect((await node("blocked")).open_blockers).toBeUndefined();
   });
 });
 
@@ -191,5 +258,17 @@ describe("assigned list past the cap", () => {
     const work = (await jsonRequest(app, "GET", "/me/work", undefined, ann.apiKey)).data;
     expect(work.assigned).toHaveLength(100);
     expect(work.assigned[0].title).toBe("urgent");
+  }, 60_000);
+
+  it("the Done filter adds at most 50 finished tasks, without pushing open ones off", async () => {
+    const { data } = await jsonRequest(app, "POST", "/nests", { name: "Finished" }, owner.apiKey);
+    const fid = data.nest.id;
+    await jsonRequest(app, "POST", `/nests/${fid}/collaborators`, { email: ann.email, permission: "write" }, owner.apiKey);
+    for (let i = 0; i < 50; i++) {
+      await jsonRequest(app, "POST", `/nests/${fid}/nodes`, { title: `shipped-${i}`, content: "x", type: "task", tags: ["done"], assignee: ann.email }, owner.apiKey);
+    }
+    const work = (await jsonRequest(app, "GET", "/me/work?assigned_done=1", undefined, ann.apiKey)).data;
+    expect(work.assigned.filter((x: any) => x.done)).toHaveLength(50);
+    expect(work.assigned.filter((x: any) => !x.done)).toHaveLength(100);
   }, 60_000);
 });

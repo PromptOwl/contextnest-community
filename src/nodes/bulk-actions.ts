@@ -12,6 +12,7 @@
  */
 import { DocumentNotFoundError } from "@promptowl/contextnest-engine";
 import { engineCache } from "./engine.js";
+import { withSealsHeld } from "./seal-queue.js";
 import { moveNode, deleteNode } from "./service.js";
 import { BULK_UPDATE_MAX, reasonOf, type BulkRowResult } from "./bulk-update.js";
 import { canReadNode } from "../governance/access-guard.js";
@@ -58,47 +59,51 @@ async function runBulk(
 ): Promise<BulkActionResult> {
   const ids = cleanIds(rawIds);
   const { storage } = await engineCache.get(nestId);
-  const results: BulkActionRow[] = [];
-  for (const rawId of ids) {
-    let id = rawId;
-    try {
-      id = assertSafeNodeId(rawId);
-    } catch (err) {
-      results.push({ id: rawId, ...reasonOf(err) });
-      continue;
+  // One seal for the whole batch, not one per row (seal-queue.ts).
+  const results = await withSealsHeld(nestId, async () => {
+    const results: BulkActionRow[] = [];
+    for (const rawId of ids) {
+      let id = rawId;
+      try {
+        id = assertSafeNodeId(rawId);
+      } catch (err) {
+        results.push({ id: rawId, ...reasonOf(err) });
+        continue;
+      }
+      // Unreadable reads exactly like missing — a bulk call is not an oracle.
+      if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) {
+        results.push({ id, outcome: "skipped", code: "not_found", reason: "Node not found" });
+        continue;
+      }
+      let title: string;
+      try {
+        title = String((await storage.readDocument(id)).frontmatter.title ?? id);
+      } catch (err) {
+        const missing = err instanceof DocumentNotFoundError || (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
+        results.push(missing ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" } : { id, ...reasonOf(err) });
+        continue;
+      }
+      const edit = await canUserEdit(nestId, id, caller.userEmail);
+      if (!edit.allowed) {
+        results.push({
+          id,
+          title,
+          outcome: "skipped",
+          code: "forbidden",
+          reason:
+            `You can't ${verb} this: ${edit.reason}` +
+            (verb === "delete" ? " Ask a nest owner/admin to delete it (request deletion)." : ""),
+        });
+        continue;
+      }
+      try {
+        results.push({ id, title, ...(await act(id)) });
+      } catch (err) {
+        results.push({ id, title, ...reasonOf(err) });
+      }
     }
-    // Unreadable reads exactly like missing — a bulk call is not an oracle.
-    if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) {
-      results.push({ id, outcome: "skipped", code: "not_found", reason: "Node not found" });
-      continue;
-    }
-    let title: string;
-    try {
-      title = String((await storage.readDocument(id)).frontmatter.title ?? id);
-    } catch (err) {
-      const missing = err instanceof DocumentNotFoundError || (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
-      results.push(missing ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" } : { id, ...reasonOf(err) });
-      continue;
-    }
-    const edit = await canUserEdit(nestId, id, caller.userEmail);
-    if (!edit.allowed) {
-      results.push({
-        id,
-        title,
-        outcome: "skipped",
-        code: "forbidden",
-        reason:
-          `You can't ${verb} this: ${edit.reason}` +
-          (verb === "delete" ? " Ask a nest owner/admin to delete it (request deletion)." : ""),
-      });
-      continue;
-    }
-    try {
-      results.push({ id, title, ...(await act(id)) });
-    } catch (err) {
-      results.push({ id, title, ...reasonOf(err) });
-    }
-  }
+    return results;
+  });
   const count = (o: BulkActionRow["outcome"]) => results.filter((r) => r.outcome === o).length;
   // Nothing editable at all reads as a refusal, as in bulk-update.
   if (results.every((r) => r.code === "forbidden" || r.code === "not_found") && results.some((r) => r.code === "forbidden")) {

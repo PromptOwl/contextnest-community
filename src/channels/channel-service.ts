@@ -42,12 +42,12 @@ import type { ContextNode } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
 import { engineCache } from "../nodes/engine.js";
-import { createNode, updateNode } from "../nodes/service.js";
+import { createNode, deleteNode, updateNode } from "../nodes/service.js";
 import { filterAccessible } from "../governance/access-guard.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { canCreateInNest, canUserEdit } from "../governance/stewardship-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
@@ -81,6 +81,17 @@ import { isConversationId, isPrivateChannel, isContainerMember, memberContainers
 import { conversationPostRefusal } from "../chat/conversations.js";
 import { recordChannelCreator } from "../chat/members.js";
 import { proposalStatuses } from "../agents/proposals.js";
+// Cold start in channels (PO-1549): the nest agent's first message.
+import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
+import { watchActive } from "../memory/watcher.js";
+import {
+  assertMayCreateChannelNest,
+  chatNestForContainer,
+  chatNestsOfParent,
+  createChannelNest,
+  syncChatNest,
+  syncContainerNest,
+} from "../chat/chat-nests.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
 
@@ -161,8 +172,7 @@ const CHANNEL_ARCHIVED: PostRefusal = { status: 409, error: "This channel is arc
  * only through its visibility (public, org) or only through a document share
  * is not.
  */
-const isMember = (access: { permission: string; isPublicReader: boolean }) =>
-  access.permission !== "none" && !access.isPublicReader;
+const isMember = isChatMember;
 
 /** Is this caller a person added to the nest? (Open mode: everyone is.) */
 export async function isNestMember(nestId: string, userId: string): Promise<boolean> {
@@ -268,6 +278,9 @@ export interface ChannelView {
   /** Open agent recommendations that point at this channel (PO-1201), for a
    *  quiet badge. Only the list carries a count; a single read says 0. */
   recommendations_count: number;
+  /** The channel's own nest (PO-1555), when it keeps one: what its members
+   *  save lands there, and only they read it. Shown to readers only. */
+  nest: { id: string; name: string } | null;
 }
 
 interface Stats {
@@ -333,6 +346,7 @@ function toView(
     knowledge_count: 0,
     watched: false,
     recommendations_count: 0,
+    nest: null,
   };
 }
 
@@ -374,6 +388,13 @@ export async function getReadableChannel(
   if (!access.read) throw new NotFoundError("Channel not found");
   const stats = await channelStats(caller, [node.id]);
   const [view] = await withKnowledge(caller, [toView(node, stats.get(node.id), access.post, await channelFlags(caller, node.id))]);
+  // The channel's own nest (PO-1555). A member opening it finishes a sync that failed earlier.
+  const own = await chatNestForContainer(caller.nestId, node.id).catch(() => null);
+  if (own) {
+    if (own.sync_pending) await syncChatNest(own);
+    const n = (await getDb().get("SELECT name FROM nests WHERE id = ?", [own.nest_id])) as { name: string } | undefined;
+    view.nest = { id: own.nest_id, name: n?.name ?? "" };
+  }
   return { node, view };
 }
 
@@ -402,12 +423,18 @@ export async function listChannels(
   // the nest-level half is resolved once.
   const refusal = await nestPostRefusal(caller.nestId, caller.userId);
   // Private channels and the caller's memberships, two queries for the list (C2).
-  const [priv, mine] = await Promise.all([privateContainerIds(caller.nestId), memberContainers(caller.nestId, caller.userId)]);
+  const [priv, mine, owns] = await Promise.all([
+    privateContainerIds(caller.nestId),
+    memberContainers(caller.nestId, caller.userId),
+    chatNestsOfParent(caller.nestId).catch(() => new Map<string, { id: string; name: string }>()),
+  ]);
   const all = await withKnowledge(
     caller,
-    readable.map((d) =>
-    toView(d, stats.get(d.id), hasTag(d, ARCHIVED_TAG) ? CHANNEL_ARCHIVED : refusal, { private: priv.has(d.id), member: mine.has(d.id) }),
-    ),
+    readable.map((d) => ({
+      ...toView(d, stats.get(d.id), hasTag(d, ARCHIVED_TAG) ? CHANNEL_ARCHIVED : refusal, { private: priv.has(d.id), member: mine.has(d.id) }),
+      // Only a channel this caller reads is in the list, so naming its nest tells them nothing new.
+      nest: owns.get(d.id) ?? null,
+    })),
   );
   const live = all.filter((c) => !c.archived);
   // The recommendations badge (PO-1201): rule-based, over the channels this
@@ -434,9 +461,17 @@ export async function listChannels(
 
 export async function createChannel(
   caller: Caller & { client?: ClientMetadata },
-  input: { name: unknown; purpose?: unknown; private?: unknown },
+  input: { name: unknown; purpose?: unknown; private?: unknown; own_nest?: unknown },
+  /** `opener: false`: no first message from the nest agent (a recipe seeds its own). */
+  opts: { opener?: boolean } = {},
 ): Promise<{ channel: ChannelView }> {
   const name = parseChannelName(input.name);
+  if (input.own_nest !== undefined && input.own_nest !== null && typeof input.own_nest !== "boolean") {
+    throw new ValidationError("own_nest must be a boolean");
+  }
+  // PO-1555: a channel with its own nest is always private.
+  const ownNest = input.own_nest === true;
+  if (ownNest && input.private === false) throw new ValidationError("A channel with its own nest is private: drop private: false.");
   if (input.purpose !== undefined && input.purpose !== null && typeof input.purpose !== "string") {
     throw new ValidationError("purpose must be a string");
   }
@@ -455,6 +490,17 @@ export async function createChannel(
   if (await readChannelDoc(caller.nestId, id)) {
     throw new ConflictError(`A channel or document already exists at ${id}.`);
   }
+  // A channel that is gone can leave its own nest behind, still linked to
+  // this id. A new channel under the same name would inherit that nest and
+  // its creator would read what the old members saved (PO-1555 review R3).
+  if (await chatNestForContainer(caller.nestId, id)) {
+    throw new ConflictError(
+      `#${name} was a private channel and its nest still exists. Pick another name, or ask a server admin to delete that nest first.`,
+    );
+  }
+  // Every refusal the nest could meet comes before the channel exists (EX-11).
+  if (ownNest) await assertMayCreateChannelNest(caller.nestId, caller.userId);
+  const isPrivate = input.private === true || ownNest;
   await createNode(
     caller.nestId,
     {
@@ -465,15 +511,28 @@ export async function createChannel(
       content: purpose || `Channel #${name}.`,
       type: "document",
       // A private channel (C2) carries #private: its shares are its members.
-      tags: [`#${CHANNEL_TAG}`, ...(input.private === true ? [`#${PRIVATE_TAG}`] : [])],
+      tags: [`#${CHANNEL_TAG}`, ...(isPrivate ? [`#${PRIVATE_TAG}`] : [])],
       ...(caller.client ? { client: caller.client } : {}),
     },
     caller.userEmail,
   );
+  // A nest that fails late (a limit race, a DB error) takes the channel with it (EX-11).
+  if (ownNest) {
+    try {
+      await createChannelNest(caller.nestId, id, name, caller);
+    } catch (err) {
+      await deleteNode(caller.nestId, id, caller.userEmail).catch(() => {});
+      throw err;
+    }
+  }
   // The creator joins their channel (C2): a read share on the node. A private
   // one is theirs alone until they invite someone.
   await recordChannelCreator(caller.nestId, id, caller);
-  emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: input.private === true });
+  if (ownNest) await syncContainerNest(caller.nestId, id);
+  emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: isPrivate });
+  // Cold start (PO-1549): the nest agent's first message, once, at creation.
+  // Best effort: the channel works whatever happens there.
+  if (config.CHANNEL_OPENER && opts.opener !== false) await postOpener(caller.nestId, id, name, purpose);
   return { channel: (await getReadableChannel(caller, name)).view };
 }
 
@@ -583,6 +642,11 @@ export interface ChannelMessage {
   handoff?: Record<string, unknown>;
   /** An accept / done on a handoff, posted by whoever took it. */
   handoff_update?: Record<string, unknown>;
+  // ── Cold start in channels (PO-1549) ──
+  /** Written by the nest agent (server-set; never a person's message). */
+  nest_agent?: true;
+  /** The channel's first message, as THIS reader may see it. */
+  opener?: OpenerView;
 }
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
@@ -601,6 +665,7 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     const v = client[key];
     if (v && typeof v === "object" && !Array.isArray(v)) out[key] = v as Record<string, unknown>;
   }
+  if (client.nest_agent === true) out.nest_agent = true;
   return out;
 }
 
@@ -718,6 +783,11 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
     messageExtras(caller, channelName, rows),
     proposalStatuses(caller.nestId, reviewIds),
   ]);
+  // The first message (PO-1549) is rebuilt for this reader: only documents
+  // they can open, and the listening line only while the watch is active.
+  let listening: Promise<boolean> | null = null;
+  const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
+    openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
     rows.map(async (row, i) => {
       const client = clients[i] as ClientMetadata | undefined;
@@ -726,12 +796,14 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
+      const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
+      if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
       return {
         id: row.id,
         author: row.author,
         author_name: name,
         actor,
-        body: bodies[i],
+        body: marks.opener ? openerText(marks.opener) : bodies[i],
         created_at: row.created_at,
         cards: cards[i],
         // Model text names nobody: an @name in an answer is not a mention

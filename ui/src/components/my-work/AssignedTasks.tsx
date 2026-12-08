@@ -5,9 +5,13 @@
  * and the sections below stay in view; "Show all" opens the rest.
  */
 import { useMemo, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Check, Loader2, Search, X } from "lucide-react";
 import type { AssignedItem } from "../../lib/api";
 import { BlockedBadge, DueChip, PriorityIcon } from "../board/CardParts";
+import { useQueries } from "@tanstack/react-query";
+import { stageTone } from "../../lib/tones";
+import { reads } from "../../lib/queries";
+import { stageStyle } from "../../lib/task-details";
 import {
   DEFAULT_TASK_FILTERS,
   isDefaultTaskFilters,
@@ -43,13 +47,22 @@ interface Props {
   /** Called when the status filter changes, so the page can fetch done tasks. */
   onStatusChange?: (status: TaskStatusFilter) => void;
   onOpen: (a: AssignedItem) => void;
+  /** Moves an open task to the nest's done column. */
+  onMarkDone?: (a: AssignedItem) => void;
+  /** `nest_id:node_id` of the task whose "Mark done" is in flight. */
+  markingDone?: string | null;
 }
 
-export function AssignedTasks({ items, today, loadingDone, onStatusChange, onOpen }: Props) {
+export function AssignedTasks({ items, today, loadingDone, onStatusChange, onOpen, onMarkDone, markingDone }: Props) {
   const [filters, setFilters] = useState<TaskFilters>(DEFAULT_TASK_FILTERS);
   const [showAll, setShowAll] = useState(false);
 
   const stages = useMemo(() => stagesOf(items), [items]);
+  // Each nest names and colours its own stages (Settings → Stages). Cached, one per nest.
+  const nestIds = useMemo(() => [...new Set(items.map((a) => a.nest_id))], [items]);
+  const settings = useQueries({ queries: nestIds.map((id) => reads.settings(id)) });
+  const styleOf = (nestId: string, stage: string) =>
+    stageStyle((settings[nestIds.indexOf(nestId)]?.data as any)?.task_rules, stage);
   const shown = useMemo(
     () => sortTasks(items.filter((a) => matchesTaskFilters(a, filters, today)), today),
     [items, filters, today],
@@ -205,25 +218,43 @@ export function AssignedTasks({ items, today, loadingDone, onStatusChange, onOpe
         <div className="divide-y border-t">
           {rows.map((a) => {
             const stage = taskStage(a.tags);
+            const key = `${a.nest_id}:${a.node_id}`;
+            const busy = markingDone === key;
             return (
-              <button
-                key={`${a.nest_id}:${a.node_id}`}
-                type="button"
-                onClick={() => onOpen(a)}
-                className="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-muted/50"
-                data-testid="my-work-task-row"
-              >
-                <PriorityIcon priority={a.priority ?? undefined} />
-                <span className={`min-w-0 flex-1 truncate ${a.done ? "text-muted-foreground line-through" : ""}`}>{a.title}</span>
-                {stage && (
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                    {stage}
-                  </span>
+              <div key={key} className="group flex items-center hover:bg-muted/50">
+                <button
+                  type="button"
+                  onClick={() => onOpen(a)}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-4 py-2 text-left text-sm"
+                  data-testid="my-work-task-row"
+                >
+                  <PriorityIcon priority={a.priority ?? undefined} />
+                  <span className={`min-w-0 flex-1 truncate ${a.done ? "text-muted-foreground line-through" : ""}`}>{a.title}</span>
+                  {stage && (
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${stageTone(stage, styleOf(a.nest_id, stage).color) ?? "bg-muted text-muted-foreground"}`}
+                    >
+                      {styleOf(a.nest_id, stage).label || stage}
+                    </span>
+                  )}
+                  {!a.done && <BlockedBadge count={a.open_blockers ?? 0} />}
+                  {!a.done && a.due && <DueChip due={a.due} today={today} editable={false} onChange={() => {}} />}
+                  <span className="shrink-0 text-xs text-muted-foreground">{a.nest_name}</span>
+                </button>
+                {!a.done && onMarkDone && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onMarkDone(a)}
+                    title="Move this task to the done column"
+                    className={`mr-2 inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground ${busy ? "" : "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"}`}
+                    data-testid="my-work-task-done"
+                  >
+                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                    Mark done
+                  </button>
                 )}
-                {!a.done && <BlockedBadge count={a.open_blockers ?? 0} />}
-                {!a.done && a.due && <DueChip due={a.due} today={today} editable={false} onChange={() => {}} />}
-                <span className="shrink-0 text-xs text-muted-foreground">{a.nest_name}</span>
-              </button>
+              </div>
             );
           })}
         </div>

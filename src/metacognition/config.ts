@@ -53,6 +53,12 @@ export interface MetacognitionConfig {
   /** Who the agent may notify, and how. Empty recipients = notify is off. */
   notify: NotifyConfig;
   /**
+   * Most the agent may cost in a calendar month (UTC), in US dollars (PO-1558
+   * EX-8). When reached, runs stop until the 1st and the owner is told once.
+   * null or absent (configs saved before it) = no limit.
+   */
+  cost_limit_usd?: number | null;
+  /**
    * Channels this agent watches (team chat C6, PO-1199): the channel
    * trigger of the same agent, set through PUT /channels/:name/watch. At
    * most one agent watches a channel. Absent = none.
@@ -157,7 +163,7 @@ function folders(v: unknown, field: string): string[] {
  * would be fetched by every reviewer's browser that renders the persona: a
  * tracking pixel that reports who read the agent's proposals, and when.
  */
-function avatarGlyph(v: unknown): string {
+export function avatarGlyph(v: unknown): string {
   const s = str(v, "persona.avatar", 32);
   const glyphs = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)].length;
   if (glyphs > 4 || /[<>"'`\\/:]/.test(s) || /\s/.test(s)) {
@@ -234,6 +240,17 @@ function parseNotify(v: unknown, members: Set<string> | undefined): NotifyConfig
   if (!recipients.length) return { ...off, max_per_run };
   if (!channels.length) throw new ValidationError("notify.channels: pick at least one way to reach them (email, connectors)");
   return { recipients, channels, max_per_run };
+}
+
+export const MAX_COST_LIMIT_USD = 10_000;
+
+function costLimit(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0 || n > MAX_COST_LIMIT_USD) {
+    throw new ValidationError(`cost_limit_usd must be more than 0 and at most ${MAX_COST_LIMIT_USD} dollars, or null for no limit`);
+  }
+  return Math.round(n * 100) / 100;
 }
 
 /**
@@ -333,6 +350,8 @@ export function parseConfig(input: unknown, opts: { members?: Set<string> } = {}
             return m;
           })(),
     notify: parseNotify(b.notify, opts.members),
+    // Only when set, like channels: a config without a limit round-trips unchanged.
+    ...((limit) => (limit === null ? {} : { cost_limit_usd: limit }))(costLimit(b.cost_limit_usd)),
     ...(Array.isArray(b.channels) && b.channels.length
       ? {
           channels: (() => {

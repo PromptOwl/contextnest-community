@@ -101,9 +101,14 @@ const slack = {
   users: new Map<string, SlackUser>(),
   usersFail: new Set<string>(),
   usersGate: null as null | Promise<void>,
+  /** users.list page size; 0 = users.list answers unknown_method. */
+  listPage: 0,
+  /** While set, users.list waits on it (holds a profile fill open). */
+  listGate: null as null | Promise<void>,
   convs: new Map<string, { info: Record<string, unknown>; members: string[] }>(),
   history: new Map<string, Array<{ ts: string; user: string; text: string; thread_ts?: string }>>(),
   rateLimit: new Map<string, number>(),
+  fail: new Map<string, string>(),
   oauth: null as null | Record<string, unknown>,
   posted: [] as Array<Record<string, string>>,
   ephemerals: [] as Array<Record<string, string>>,
@@ -147,6 +152,8 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
     slack.rateLimit.delete(method);
     return json({ ok: false, error: "ratelimited" }, 429, { "retry-after": String(limited) });
   }
+  const failing = slack.fail.get(method);
+  if (failing) return json({ ok: false, error: failing });
   switch (method) {
     case "oauth.v2.access":
       return json(slack.oauth ?? { ok: false, error: "invalid_code" });
@@ -158,6 +165,15 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
       if (slack.usersFail.has(params.user)) return json({ ok: false, error: "fatal_error" }, 500);
       const user = slack.users.get(params.user);
       return json(user ? { ok: true, user: slackUser(user) } : { ok: false, error: "user_not_found" });
+    }
+    case "users.list": {
+      if (slack.listGate) await slack.listGate;
+      // Off unless a test turns it on, so the guard round's profile fill changes nothing elsewhere.
+      if (!slack.listPage) return json({ ok: false, error: "unknown_method" });
+      const all = [...slack.users.values()];
+      const start = Number(params.cursor || 0);
+      const next = start + slack.listPage < all.length ? String(start + slack.listPage) : "";
+      return json({ ok: true, members: all.slice(start, start + slack.listPage).map(slackUser), response_metadata: { next_cursor: next } });
     }
     case "conversations.info": {
       const c = slack.convs.get(params.channel);
@@ -318,7 +334,7 @@ async function mcp(path: string, method: string, params: Record<string, unknown>
 }
 
 /** Full manifest-install flow for a workspace: create → credentials → OAuth. */
-async function installWorkspace(team: string, homeNest: string, opts: { botUserId?: string; authedUser?: string; enterprise?: boolean } = {}) {
+async function installWorkspace(team: string, homeNest: string, opts: { botUserId?: string; authedUser?: string; enterprise?: boolean; failExchange?: string; token?: string } = {}) {
   const created = await jsonRequest(app, "POST", "/surfaces/slack/installs", { home_nest_id: homeNest }, root.apiKey);
   expect(created.status).toBe(201);
   const id = created.data.install_id as string;
@@ -330,7 +346,7 @@ async function installWorkspace(team: string, homeNest: string, opts: { botUserI
   const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
   slack.oauth = {
     ok: true,
-    access_token: `xoxb-${team}-token`,
+    access_token: opts.token ?? `xoxb-${team}-token`,
     token_type: "bot",
     bot_user_id: opts.botUserId ?? "UBOT",
     app_id: "A1",
@@ -339,6 +355,8 @@ async function installWorkspace(team: string, homeNest: string, opts: { botUserI
     is_enterprise_install: !!opts.enterprise,
     authed_user: { id: opts.authedUser ?? "U_ROOT" },
   };
+  // Set after the credentials save, which checks the keys with the same Slack call.
+  if (opts.failExchange) slack.fail.set("oauth.v2.access", opts.failExchange);
   const cb = await app.request(`/surfaces/slack/oauth/callback?code=c-${team}&state=${encodeURIComponent(state)}`, { headers: { Cookie: cookie, Accept: "application/json" } });
   return { id, status: cb.status, body: await cb.json().catch(() => ({})), cookie, state };
 }
@@ -512,13 +530,21 @@ describe("install", () => {
   });
 
   it("AC-INS-04: a workspace already owned by another install is refused, its token revoked, nothing stored", async () => {
-    const r = await installWorkspace("T1", N);
+    const r = await installWorkspace("T1", N, { token: "xoxb-T1-other-app" });
     expect(r.status).toBe(409);
     expect(JSON.stringify(r.body)).toMatch(/no token was kept/i);
     expect(JSON.stringify(r.body)).toMatch(/nothing was read/i);
-    expect(slack.revoked).toContain("Bearer xoxb-T1-token");
+    expect(slack.revoked).toContain("Bearer xoxb-T1-other-app");
     expect(await one("SELECT 1 AS x FROM surface_secrets WHERE install_id = ? AND name = 'bot_token'", [r.id])).toBeUndefined();
     expect((await one("SELECT status FROM surface_installs WHERE id = ?", [r.id])).status).not.toBe("active");
+  });
+
+  it("a refused re-OAuth that returns the live install's own token (one app per server) never revokes it", async () => {
+    const r = await installWorkspace("T1", N);
+    expect(r.status).toBe(409);
+    expect(slack.revoked).not.toContain("Bearer xoxb-T1-token");
+    expect((await one("SELECT status FROM surface_installs WHERE id = ?", [installId])).status).toBe("active");
+    expect(await one("SELECT 1 AS x FROM surface_secrets WHERE install_id = ? AND name = 'bot_token'", [installId])).toBeTruthy();
   });
 
   it("AC-INS-05: an Enterprise Grid org-wide install is refused", async () => {
@@ -526,6 +552,65 @@ describe("install", () => {
     expect(r.status).toBe(422);
     expect(await one("SELECT 1 AS x FROM surface_secrets WHERE install_id = ? AND name = 'bot_token'", [r.id])).toBeUndefined();
     expect(slack.revoked).toContain("Bearer xoxb-T5-token");
+  });
+
+  it("po-1447: a failed OAuth code exchange writes one [surfaces] oauth line with the install and Slack's code, no secret", async () => {
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...a: any[]) => void errors.push(a.map(String).join(" ")));
+    try {
+      const r = await installWorkspace("T7", N, { failExchange: "invalid_code" });
+      expect(r.status).toBe(502);
+      const lines = errors.filter((l) => l.startsWith("[surfaces] oauth"));
+      expect(lines).toEqual([`[surfaces] oauth failed: code=invalid_code install=${r.id}`]);
+      expect(errors.join("\n")).not.toContain("csecret-xyz");
+    } finally {
+      slack.fail.delete("oauth.v2.access");
+      spy.mockRestore();
+    }
+  });
+
+  it("a refused client secret says which keys to fix and where; a manifest install keeps its values to fix", async () => {
+    try {
+      const r = await installWorkspace("T8", N, { failExchange: "bad_client_secret" });
+      expect(r.status).toBe(502);
+      expect(r.body.message).toMatch(/Client ID or Client secret/);
+      expect(r.body.steps.join(" ")).toContain("Control room → Setup");
+      expect((await S.db.getDb().get("SELECT status FROM surface_installs WHERE id = ?", [r.id])) as any).toMatchObject({ status: "pending" });
+    } finally {
+      slack.fail.delete("oauth.v2.access");
+    }
+  });
+
+  it("saving a Client ID or secret Slack refuses → 422 naming the field, nothing stored; a good pair saves", async () => {
+    const id = (await jsonRequest(app, "POST", "/surfaces/slack/installs", { home_nest_id: N }, root.apiKey)).data.install_id as string;
+    const put = (body: Record<string, string>) => jsonRequest(app, "PUT", `/surfaces/slack/installs/${id}/credentials`, body, root.apiKey);
+    try {
+      slack.fail.set("oauth.v2.access", "bad_client_secret");
+      const bad = await put({ client_id: "cid.1", client_secret: "wrong", signing_secret: SIGNING });
+      expect(bad.status).toBe(422);
+      expect(bad.data).toMatchObject({ field: "client_secret" });
+      const view = await jsonRequest(app, "GET", `/surfaces/slack/installs/${id}`, undefined, root.apiKey);
+      expect(view.data.install.credentials).toMatchObject({ client_id: false, client_secret: false, signing_secret: false });
+      slack.fail.set("oauth.v2.access", "invalid_client_id");
+      expect((await put({ client_id: "nope", client_secret: "csecret-xyz" })).data).toMatchObject({ field: "client_id" });
+    } finally {
+      slack.fail.delete("oauth.v2.access");
+    }
+    // Slack answers invalid_code for a good pair: it saves.
+    expect((await put({ client_id: "cid.1", client_secret: "csecret-xyz", signing_secret: SIGNING })).status).toBe(200);
+  });
+
+  it("disconnect also closes the same nest's half-finished connects, and leaves other nests' alone", async () => {
+    const a = (await jsonRequest(app, "POST", "/surfaces/slack/installs", { home_nest_id: N }, root.apiKey)).data.install_id as string;
+    const b = (await jsonRequest(app, "POST", "/surfaces/slack/installs", { home_nest_id: N }, root.apiKey)).data.install_id as string;
+    // Another nest's half-finished connect (someone else mid-connect, e.g. self-serve) is left alone.
+    const otherNest = (await jsonRequest(app, "POST", "/nests", { name: "Elsewhere" }, root.apiKey)).data.nest.id as string;
+    const c = (await jsonRequest(app, "POST", "/surfaces/slack/installs", { home_nest_id: otherNest }, root.apiKey)).data.install_id as string;
+    const { disconnectInstall } = await import("../src/surfaces/services/lifecycle-service.js");
+    await disconnectInstall(a);
+    const rows = (await S.db.getDb().all("SELECT id, status FROM surface_installs WHERE id IN (?, ?)", [a, b])) as any[];
+    expect(rows.map((x) => x.status)).toEqual(["disconnected", "disconnected"]);
+    expect(((await S.db.getDb().get("SELECT status FROM surface_installs WHERE id = ?", [c])) as any).status).toBe("pending");
   });
 
   it("AC-INS-06: a bad signature or a timestamp older than 300 s → 401, nothing processed", async () => {
@@ -546,11 +631,26 @@ describe("install", () => {
     expect((await postEvent(`/surfaces/slack/${installId}/events`, { type: "url_verification", challenge: "x" }, { secret: "nope" })).status).toBe(401);
   });
 
-  it("AC-INS-08: /hosted/* is 404 while FEATURE_SURFACES_SLACK_HOSTED is off", async () => {
-    delete process.env.FEATURE_SURFACES_SLACK_HOSTED;
-    expect((await postEvent("/surfaces/slack/hosted/events", envelope({ type: "message" }))).status).toBe(404);
-    expect((await postEvent("/surfaces/slack/hosted/interactions", {})).status).toBe(404);
-    expect((await app.request("/surfaces/slack/hosted/oauth/start", { headers: { Authorization: `Bearer ${root.apiKey}` } })).status).toBe(404);
+  it("AC-INS-08 (one Slack app): its routes are live whenever Surfaces is; a request not signed with its secret is refused", async () => {
+    delete process.env.SURFACES_SLACK_HOSTED_SIGNING_SECRET;
+    expect((await postEvent("/surfaces/slack/hosted/events", envelope({ type: "message" }))).status).toBe(401);
+    expect((await postEvent("/surfaces/slack/hosted/interactions", {})).status).toBe(401);
+    expect((await app.request("/surfaces/slack/hosted/oauth/start", { headers: { Authorization: `Bearer ${root.apiKey}` } })).status).toBe(422);
+  });
+
+  it("GET /surfaces/slack/app: the server app's manifest and addresses, which keys are saved; admins only", async () => {
+    process.env.SURFACES_SLACK_HOSTED_CLIENT_ID = "app-cid";
+    try {
+      const r = await jsonRequest(app, "GET", "/surfaces/slack/app", undefined, root.apiKey);
+      expect(r.status).toBe(200);
+      expect(r.data.urls).toMatchObject({ events: `${BASE}/surfaces/slack/hosted/events`, redirect: `${BASE}/surfaces/slack/oauth/callback` });
+      expect(r.data.manifest.settings.event_subscriptions.request_url).toBe(`${BASE}/surfaces/slack/hosted/events`);
+      expect(r.data.credentials).toMatchObject({ client_id: true });
+      expect(JSON.stringify(r.data)).not.toContain("app-cid");
+      expect((await jsonRequest(app, "GET", "/surfaces/slack/app", undefined, alice.apiKey)).status).toBe(403);
+    } finally {
+      delete process.env.SURFACES_SLACK_HOSTED_CLIENT_ID;
+    }
   });
 
   it("CF-3: with FEATURE_SURFACES off every Slack entry point is 404 and nothing is stored", async () => {
@@ -656,6 +756,323 @@ describe("binding and listener", () => {
     expect(r.status).toBe(201);
     await S.runner.runGuardSweep(Date.now());
     expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [bindingC1])).status).toBe("active");
+  });
+
+  // po-1592: the member read uses surface_users_cache, so a big channel does not cost one users.info per member.
+  async function readMembers(channel: string) {
+    const { safeMembers } = await import("../src/surfaces/services/members.js");
+    const { getConnector } = await import("../src/surfaces/registry.js");
+    const { getInstall, installRef } = await import("../src/surfaces/services/install-store.js");
+    return safeMembers(getConnector("slack"), installRef((await getInstall(installId))!), channel);
+  }
+  const usersInfoCalls = () => slack.calls.filter((c) => c.method === "users.info").length;
+
+  it("po-1592: fresh cached profiles are not fetched again; only the missing one calls users.info", async () => {
+    setChannel("C_CACHE", ["U_ALICE", "U_BOB", "U_DAN"]);
+    await readMembers("C_CACHE"); // warm every profile
+    await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_DAN'", [installId]);
+    const before = usersInfoCalls();
+    const m = await readMembers("C_CACHE");
+    expect(m.known).toBe(true);
+    expect(usersInfoCalls() - before).toBe(1);
+    expect(await one("SELECT 1 AS x FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_DAN'", [installId])).toBeTruthy();
+  });
+
+  it("po-1592: an expired cached profile that Slack cannot refresh fails closed, never the old row", async () => {
+    setChannel("C_CACHE", ["U_ALICE", "U_DAN"]);
+    await readMembers("C_CACHE");
+    await db().run("UPDATE surface_users_cache SET fetched_at = ? WHERE install_id = ? AND surface_user_id = 'U_DAN'", [
+      new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+      installId,
+    ]);
+    slack.usersFail.add("U_DAN");
+    try {
+      const m = await readMembers("C_CACHE");
+      expect(m.known).toBe(false);
+    } finally {
+      slack.usersFail.delete("U_DAN");
+    }
+  });
+
+  it("po-1592: a user_change that makes a member a guest is seen by the next member read", async () => {
+    setChannel("C_CACHE", ["U_ALICE", "U_BOB"]);
+    await readMembers("C_CACHE");
+    await S.identity.recordUserChange(installId, {
+      surface_user_id: "U_BOB", home_team_id: "T1", enterprise_id: null, email: "bob@surf.test", email_confirmed: true,
+      is_restricted: true, is_ultra_restricted: false, is_stranger: false, is_bot: false, deleted: false, user_role: null, display_name: "Bob",
+    });
+    try {
+      const m = await readMembers("C_CACHE");
+      expect(m.known && m.members.find((x) => x.surface_user_id === "U_BOB")?.is_guest).toBe(true);
+    } finally {
+      // Restore Bob as a full member for the tests that follow.
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_BOB'", [installId]);
+      await S.runner.runGuardSweep(Date.now()); // recordUserChange marked the bindings dirty
+    }
+  });
+
+  it("po-1594: a user_change re-checks only the bindings that person is a member of", async () => {
+    await S.runner.runGuardSweep(Date.now()); // nothing dirty to start with
+    const c2 = (await one("SELECT id FROM surface_bindings WHERE install_id = ? AND conversation_id = 'C2' AND status <> 'removed'", [installId])).id;
+    const dirty = async (id: string) => (await one("SELECT guard_dirty FROM surface_bindings WHERE id = ?", [id])).guard_dirty;
+    expect(await dirty(bindingC1)).toBe(0);
+    expect(await dirty(c2)).toBe(0);
+    // U_DAN is in C1 only.
+    await send({ type: "user_change", user: { id: "U_DAN", team_id: "T1", name: "Dan", is_email_confirmed: true, profile: { email: "dan@elsewhere.test", display_name: "Dan R" } } });
+    expect(await dirty(bindingC1)).toBe(1);
+    expect(await dirty(c2)).toBe(0);
+    await S.runner.runGuardSweep(Date.now());
+  });
+
+  it("po-1600: a join adds the person to the member cache, so a later user_change re-checks that channel; a leave removes them", async () => {
+    await S.runner.runGuardSweep(Date.now());
+    const c2 = (await one("SELECT id FROM surface_bindings WHERE install_id = ? AND conversation_id = 'C2' AND status <> 'removed'", [installId])).id;
+    const cached = async () => !!(await one("SELECT 1 AS x FROM surface_members_cache WHERE binding_id = ? AND surface_user_id = 'U_DAN'", [c2]));
+    expect(await cached()).toBe(false);
+    await send({ type: "member_joined_channel", channel: "C2", user: "U_DAN" });
+    expect(await cached()).toBe(true);
+    // The join marked C2 itself; clear that so only the user_change can mark it.
+    await db().run("UPDATE surface_bindings SET guard_dirty = 0 WHERE id = ?", [c2]);
+    await send({ type: "user_change", user: { id: "U_DAN", team_id: "T1", name: "Dan", is_email_confirmed: true, profile: { email: "dan@elsewhere.test", display_name: "Dan R" } } });
+    expect((await one("SELECT guard_dirty FROM surface_bindings WHERE id = ?", [c2])).guard_dirty).toBe(1);
+    await send({ type: "member_left_channel", channel: "C2", user: "U_DAN" });
+    expect(await cached()).toBe(false);
+    await S.runner.runGuardSweep(Date.now());
+  });
+
+  // po-1596: users.list fills the profile cache in bulk, so a cold member read costs no users.info calls.
+  const listCalls = () => slack.calls.filter((c) => c.method === "users.list").length;
+
+  it("po-1596: warmProfiles fills the cache page by page; the next member read makes no users.info call", async () => {
+    slack.listPage = 3;
+    try {
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ?", [installId]);
+      const before = listCalls();
+      const written = await S.identity.warmProfiles(installId);
+      expect(written).toBe(slack.users.size);
+      expect(listCalls() - before).toBe(Math.ceil(slack.users.size / 3));
+      expect(Number((await one("SELECT COUNT(*) AS n FROM surface_users_cache WHERE install_id = ?", [installId])).n)).toBe(slack.users.size);
+      // Guest status comes through users.list too.
+      expect(Number((await one("SELECT is_restricted FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_GUEST'", [installId])).is_restricted)).toBe(1);
+      setChannel("C_WARM", ["U_ALICE", "U_BOB", "U_DAN", "U_GUEST"]);
+      const calls = usersInfoCalls();
+      expect((await readMembers("C_WARM")).known).toBe(true);
+      expect(usersInfoCalls()).toBe(calls);
+    } finally {
+      slack.listPage = 0;
+    }
+  });
+
+  it("po-1596: a 429 from users.list waits for Retry-After and finishes the fill", async () => {
+    slack.listPage = 3;
+    slack.rateLimit.set("users.list", 1); // the next users.list answers 429, retry after 1 s
+    try {
+      await db().run("DELETE FROM surface_users_cache WHERE install_id = ?", [installId]);
+      expect(await S.identity.warmProfiles(installId)).toBe(slack.users.size);
+    } finally {
+      slack.listPage = 0;
+      slack.rateLimit.delete("users.list");
+    }
+  });
+
+  it("po-1596: the guard round starts a fill once per 12 hours per install", async () => {
+    slack.listPage = 50;
+    try {
+      const later = Date.now() + S.identity.PROFILE_WARM_EVERY_MS + 60_000;
+      const before = listCalls();
+      await S.identity.warmDueProfiles(later);
+      await S.work.waitForSurfacesWork();
+      const first = listCalls() - before;
+      expect(first).toBeGreaterThan(0);
+      await S.identity.warmDueProfiles(later + 60_000); // the next round: not due yet
+      await S.work.waitForSurfacesWork();
+      expect(listCalls() - before).toBe(first);
+    } finally {
+      slack.listPage = 0;
+    }
+  });
+
+  // po-1596: periodic-only re-checks are spread out, and a Slack rate limit on one does not pause the channel.
+  const spreadIds: string[] = [];
+  const checkedAt = async (id: string) => (await one("SELECT guard_checked_at FROM surface_bindings WHERE id = ?", [id])).guard_checked_at as string;
+  const backdate = (ids: string[]) =>
+    Promise.all(ids.map((id) => db().run("UPDATE surface_bindings SET guard_checked_at = ? WHERE id = ?", [new Date(Date.now() - 25 * 60 * 60_000).toISOString(), id])));
+
+  it("po-1596: periodic re-checks are capped per round, oldest first; the rest follow next round", async () => {
+    const n3 = (await jsonRequest(app, "POST", "/nests", { name: "Spread nest" }, alice.apiKey)).data.nest.id;
+    const count = S.runner.PERIODIC_PER_ROUND + 2;
+    for (let i = 0; i < count; i++) {
+      setChannel(`C_SP${i}`, ["U_ALICE", "UBOT"]);
+      const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: `C_SP${i}`, nest_id: n3 }, alice.apiKey);
+      expect(r.status).toBe(201);
+      spreadIds.push(r.data.binding.id);
+    }
+    await S.runner.runGuardSweep(Date.now()); // settle: nothing dirty
+    await backdate(spreadIds);
+    const first = (await S.runner.runGuardSweep(Date.now())).filter((id) => spreadIds.includes(id));
+    expect(first.length).toBe(S.runner.PERIODIC_PER_ROUND);
+    const second = (await S.runner.runGuardSweep(Date.now())).filter((id) => spreadIds.includes(id));
+    expect(second.length).toBe(2);
+    expect(new Set([...first, ...second]).size).toBe(count);
+    for (const id of spreadIds) expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+  });
+
+  it("po-1596: a rate-limited periodic re-check keeps the binding active and stays due for the next round", async () => {
+    const id = spreadIds[0];
+    await S.runner.runGuardSweep(Date.now()); // settle: nothing else due, so the one 429 lands on this binding
+    await backdate([id]);
+    const old = await checkedAt(id);
+    slack.rateLimit.set("conversations.info", 30); // the next conversations.info answers 429
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    expect((await one("SELECT status, capture_ok FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+    expect(await checkedAt(id)).toBe(old);
+    await S.runner.runGuardSweep(Date.now()); // Slack answers again: checked now
+    expect(await checkedAt(id)).not.toBe(old);
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+  });
+
+  it("po-1596: after 48 h without a check, a rate-limited periodic re-check fails closed", async () => {
+    const id = spreadIds[2];
+    await S.runner.runGuardSweep(Date.now()); // settle
+    await db().run("UPDATE surface_bindings SET guard_checked_at = ? WHERE id = ?", [new Date(Date.now() - 49 * 60 * 60_000).toISOString(), id]);
+    slack.rateLimit.set("conversations.info", 30);
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    // po-1599: closed is a hold (no capture, no cards), not a pause an admin must undo.
+    expect(await one("SELECT status, capture_ok, surface_ok FROM surface_bindings WHERE id = ?", [id])).toEqual({ status: "active", capture_ok: 0, surface_ok: 0 });
+  });
+
+  it("po-1596: a failed profile fill is retried after 5 minutes, not 12 hours", async () => {
+    slack.listPage = 0; // users.list fails
+    const before = listCalls();
+    await S.identity.warmDueProfiles(Date.now() + 2 * S.identity.PROFILE_WARM_EVERY_MS + 120_000); // due: starts and fails
+    await S.work.waitForSurfacesWork();
+    const failed = listCalls();
+    expect(failed).toBeGreaterThan(before);
+    await S.identity.warmDueProfiles(Date.now() + 60_000); // 1 min later: not yet
+    await S.work.waitForSurfacesWork();
+    expect(listCalls()).toBe(failed);
+    await S.identity.warmDueProfiles(Date.now() + S.identity.WARM_RETRY_MS + 1_000); // past 5 min: tried again
+    await S.work.waitForSurfacesWork();
+    expect(listCalls()).toBeGreaterThan(failed);
+  });
+
+  it("po-1596: a rate-limited re-check after a real change still fails closed", async () => {
+    const id = spreadIds[1];
+    await S.runner.runGuardSweep(Date.now()); // settle
+    await send({ type: "member_joined_channel", channel: "C_SP1", user: "U_ALICE", channel_type: "G" });
+    slack.rateLimit.set("conversations.info", 30);
+    try {
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.rateLimit.delete("conversations.info");
+    }
+    // po-1599: closed is a hold (no capture, no cards, still dirty); the next round re-checks it.
+    expect(await one("SELECT status, capture_ok, surface_ok, guard_dirty FROM surface_bindings WHERE id = ?", [id])).toEqual({ status: "active", capture_ok: 0, surface_ok: 0, guard_dirty: 1 });
+    await S.runner.runGuardSweep(Date.now()); // Slack answers again: the hold ends
+    expect(await one("SELECT status, capture_ok FROM surface_bindings WHERE id = ?", [id])).toEqual({ status: "active", capture_ok: 1 });
+  });
+
+  it("po-1599: a cold read of a big channel starts the users.list fill: the bind is refused as warming, a periodic re-check keeps its verdict", async () => {
+    const cold = Array.from({ length: 51 }, (_, i) => `U_COLD${i}`);
+    const id = spreadIds[3];
+    let release!: () => void;
+    slack.listGate = new Promise<void>((r) => (release = r));
+    slack.listPage = 50;
+    try {
+      await S.runner.runGuardSweep(Date.now()); // settle
+      // A fill is due and starts; it waits on the gate, so it is still running below. One fill per install.
+      expect(S.identity.warmNow(installId, Date.now() + 3 * S.identity.PROFILE_WARM_EVERY_MS)).toBe(true);
+      expect(S.identity.warmNow(installId)).toBe(true);
+      const infoBefore = usersInfoCalls();
+
+      setChannel("C_COLD", ["U_ALICE", "UBOT", ...cold]);
+      expect(await readMembers("C_COLD")).toMatchObject({ known: false, reason: "warming" });
+      // A server admin is told to wait; anyone else gets the usual not-found, since members are unknown (privacy).
+      const bindCold = (nestId: string, key: string) => jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_COLD", nest_id: nestId }, key);
+      const rootNest = (await jsonRequest(app, "POST", "/nests", { name: "Cold nest" }, root.apiKey)).data.nest.id;
+      const r = await bindCold(rootNest, root.apiKey);
+      expect(r.status).toBe(409);
+      expect(r.data.error).toMatch(/reading this workspace's member profiles/);
+      expect((await bindCold(N, alice.apiKey)).status).toBe(404);
+
+      // A channel that grew meets the same fill on its periodic re-check: it stays active and stays due.
+      setChannel("C_SP3", ["U_ALICE", "UBOT", ...cold]);
+      await backdate([id]);
+      const old = await checkedAt(id);
+      await S.runner.runGuardSweep(Date.now());
+      expect(await checkedAt(id)).toBe(old);
+      expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("active");
+      expect(usersInfoCalls()).toBe(infoBefore); // no users.info per member
+    } finally {
+      release();
+      await S.work.waitForSurfacesWork();
+      slack.listGate = null;
+      slack.listPage = 0;
+      setChannel("C_SP3", ["U_ALICE", "UBOT"]);
+    }
+  });
+
+  // The channel is told (counts only, no names) when Nest pauses or starts hiding nest text in cards.
+  const noticesIn = (channel: string, since: number) => slack.posted.slice(since).filter((p) => p.channel === channel && !p.blocks).map((p) => p.text);
+
+  it("a reader added to the nest who is not in the channel pauses it and the channel is told", async () => {
+    const n2 = (await jsonRequest(app, "POST", "/nests", { name: "Notice nest" }, alice.apiKey)).data.nest.id;
+    setChannel("C_NOTE1", ["U_ALICE", "UBOT"]);
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_NOTE1", nest_id: n2 }, alice.apiKey);
+    expect(r.status).toBe(201);
+    await S.runner.runGuardSweep(Date.now());
+    const since = slack.posted.length;
+    await jsonRequest(app, "POST", `/nests/${n2}/collaborators`, { email: bob.email, permission: "read" }, alice.apiKey);
+    await S.runner.runGuardSweep(Date.now());
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [r.data.binding.id])).status).toBe("paused_guard");
+    const told = noticesIn("C_NOTE1", since);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatch(/Nest paused saving notes from this channel\. 1 person who can read the nest is not in this channel/);
+    expect(told[0]).not.toMatch(/bob/i);
+  });
+
+  it("a channel member who can't read the nest is told cards now hide nest text; capture stays on", async () => {
+    setChannel("C_NOTE2", ["U_ALICE", "U_BOB", "UBOT"]);
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_NOTE2", nest_id: N }, alice.apiKey);
+    expect(r.status).toBe(201);
+    await S.runner.runGuardSweep(Date.now());
+    const since = slack.posted.length;
+    setChannel("C_NOTE2", ["U_ALICE", "U_BOB", "U_DAN", "UBOT"]);
+    await send({ type: "member_joined_channel", channel: "C_NOTE2", user: "U_DAN", channel_type: "G" });
+    await S.runner.runGuardSweep(Date.now());
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [r.data.binding.id])).status).toBe("active");
+    expect(noticesIn("C_NOTE2", since)).toEqual(["1 member of this channel can't read the nest, so Nest cards here now hide nest text. A nest admin can give them access to the nest."]);
+    // No repeat on the next round: the message is sent once per change.
+    await S.runner.runGuardSweep(Date.now());
+    expect(noticesIn("C_NOTE2", since)).toHaveLength(1);
+  });
+
+  it("a pause because members could not be read says so, not that the readers changed", async () => {
+    setChannel("C_NOTE3", ["U_ALICE", "U_BOB", "UBOT"]);
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_NOTE3", nest_id: N }, alice.apiKey);
+    expect(r.status).toBe(201);
+    await S.runner.runGuardSweep(Date.now());
+    const since = slack.posted.length;
+    await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_BOB'", [installId]);
+    slack.usersFail.add("U_BOB");
+    try {
+      await send({ type: "member_joined_channel", channel: "C_NOTE3", user: "U_BOB", channel_type: "G" });
+      await S.runner.runGuardSweep(Date.now());
+    } finally {
+      slack.usersFail.delete("U_BOB");
+    }
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [r.data.binding.id])).status).toBe("paused_guard");
+    expect(noticesIn("C_NOTE3", since)).toEqual([
+      "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes.",
+    ]);
   });
 });
 
@@ -858,6 +1275,87 @@ describe("windows and judge", () => {
     await Promise.all([a, b]);
     await S.work.waitForSurfacesWork();
     expect(modelCalls.length).toBe(calls + 1);
+  });
+
+  // po-1594 / po-1600: at most max_auto_judges automatic judges at once across servers; explicit asks are never held back.
+  async function closingWindow(i: number, forced = false): Promise<string> {
+    const root = nextTs();
+    await say("C1", "U_BOB", `a long enough message so the judge has to call the model, window ${i}`, { thread_ts: root });
+    const w = await one("SELECT id FROM surface_windows WHERE binding_id = ? AND thread_key = ? AND status = 'open'", [bindingC1, root]);
+    await db().run("UPDATE surface_windows SET status = 'closing', close_reason = 'size', closed_at = ?, forced = ? WHERE id = ?", [new Date().toISOString(), forced ? 1 : 0, w.id]);
+    return w.id;
+  }
+
+  it("po-1594: a fourth automatic judge waits in closing for the tick; an explicit ask starts at once", async () => {
+    await tick(21); // flush anything open
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    modelImpl = async () => {
+      await gate;
+      return submit(noop());
+    };
+    // Every window first: say() waits for all background work, so none may be held by the gate yet.
+    const ids = [];
+    for (let i = 1; i <= 4; i++) ids.push(await closingWindow(i));
+    const forced = await closingWindow(5, true);
+    const calls = modelCalls.length;
+    try {
+      for (const id of ids) await S.windows.judgeInBackground(id);
+      await new Promise((r) => setTimeout(r, 50));
+      // The default max_auto_judges is 3.
+      expect(modelCalls.length).toBe(calls + 3);
+      expect((await one("SELECT status FROM surface_windows WHERE id = ?", [ids[3]])).status).toBe("closing");
+      // An explicit ask is not capped.
+      await S.windows.judgeInBackground(forced);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(modelCalls.length).toBe(calls + 4);
+    } finally {
+      release(); // never leave judges (and the cap) held for the tests that follow
+      await S.work.waitForSurfacesWork();
+    }
+    // The held window is judged by the next tick.
+    modelImpl = () => submit(noop());
+    expect(await S.windows.windowTick(Date.now())).toContain(ids[3]);
+    expect((await one("SELECT status FROM surface_windows WHERE id = ?", [ids[3]])).status).toBe("judged");
+  });
+
+  it("po-1600: judges claimed on another server count; a claim older than the 5-minute judge limit frees its slot", async () => {
+    await tick(21);
+    modelImpl = () => submit(noop());
+    // Three automatic windows another server is judging right now.
+    const other = [];
+    for (let i = 10; i <= 12; i++) other.push(await closingWindow(i));
+    const now = Date.now();
+    for (const id of other) await db().run("UPDATE surface_windows SET status = 'judging', claim_token = 'other-server', updated_at = ? WHERE id = ?", [new Date(now).toISOString(), id]);
+    const mine = await closingWindow(13);
+    const raised = await closingWindow(14);
+    const { updateSettings } = await import("../src/surfaces/services/settings-service.js");
+    try {
+      expect(await S.judge.judgeWindow(mine)).toBe(false);
+      expect((await one("SELECT status FROM surface_windows WHERE id = ?", [mine])).status).toBe("closing");
+      // An admin raises max_auto_judges: a fourth run may start.
+      await updateSettings({ max_auto_judges: 4 });
+      expect(await S.judge.judgeWindow(raised)).toBe(true);
+      await updateSettings({ max_auto_judges: 3 });
+      expect(await S.judge.judgeWindow(mine)).toBe(false);
+      // That server stopped: its claims age past the judge limit.
+      const stale = new Date(now - S.judge.JUDGE_SLOT_MS - 1000).toISOString();
+      for (const id of other) await db().run("UPDATE surface_windows SET updated_at = ? WHERE id = ?", [stale, id]);
+      expect(await S.judge.judgeWindow(mine)).toBe(true);
+    } finally {
+      await updateSettings({ max_auto_judges: 3 });
+      for (const id of other) await db().run("UPDATE surface_windows SET status = 'discarded' WHERE id = ?", [id]);
+    }
+  });
+
+  it("po-1594: the tick judges explicit asks before automatic windows", async () => {
+    await tick(21);
+    modelImpl = () => submit(noop());
+    const auto = await closingWindow(6);
+    const forced = await closingWindow(7, true);
+    const judged = await S.windows.windowTick(Date.now());
+    expect(judged.indexOf(forced)).toBeGreaterThanOrEqual(0);
+    expect(judged.indexOf(forced)).toBeLessThan(judged.indexOf(auto));
   });
 
   it("AC-WIN-05: a message in a judged thread opens a new window", async () => {
@@ -1181,6 +1679,171 @@ describe("explicit asks", () => {
     }
     times.sort((a, b) => a - b);
     expect(times[Math.ceil(0.95 * times.length) - 1]).toBeLessThan(60_000);
+  });
+});
+
+// ═══ Recovery after a restart or a Slack error ═══════════════════════════════
+
+describe("recovery", () => {
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const win = (id: string) => one("SELECT * FROM surface_windows WHERE id = ?", [id]);
+  const proposalsOf = (id: string) => all("SELECT * FROM surface_proposals WHERE window_id = ?", [id]);
+  /** As a restart leaves it: claimed, and nobody working on it. */
+  const strand = (id: string, min: number, token = "tok") =>
+    db().run("UPDATE surface_windows SET status = 'judging', verdict = NULL, reason_code = NULL, claim_token = ?, updated_at = ? WHERE id = ?", [token, ago(min), id]);
+  const asked = (id: string) =>
+    db().run("UPDATE surface_windows SET forced = 1, forced_by_surface_user_id = 'U_ALICE', forced_target_id = '1.1' WHERE id = ?", [id]);
+  const FAILED = /Something went wrong while drafting/;
+  // Unlike the shared titles, these never count as duplicates of each other.
+  const proposeOwn = (req: any) => propose(req, { title: Array.from({ length: 3 }, () => `w${randomUUID().slice(0, 6)}`).join(" ") });
+  const open = async (text: string) => {
+    const root = nextTs();
+    await say("C1", "U_BOB", `${text}, a message long enough to be judged here`, { thread_ts: root });
+    return (await one("SELECT id FROM surface_windows WHERE binding_id = ? AND thread_key = ?", [bindingC1, root])).id as string;
+  };
+  /** 🧠 on a message that isn't buffered; its fetch job. */
+  const askOld = async (user: string, text: string) => {
+    const ts = nextTs();
+    slack.history.set("C1", [...(slack.history.get("C1") ?? []), { ts, user, text }]);
+    await send({ type: "reaction_added", user: "U_ALICE", reaction: "brain", item: { type: "message", channel: "C1", ts }, event_ts: nextTs() });
+    return one("SELECT * FROM surface_fetch_queue WHERE install_id = ? ORDER BY created_at DESC LIMIT 1", [installId]);
+  };
+  const job = (id: string) => one("SELECT * FROM surface_fetch_queue WHERE id = ?", [id]);
+  const runQueue = async (plusMs = 0) => {
+    await S.fetchq.runFetchQueue(Date.now() + plusMs);
+    await S.work.waitForSurfacesWork();
+  };
+  /** Ephemerals the function caused, the "Drafting from" status note left out. */
+  const notesOf = async (fn: () => Promise<unknown>) => {
+    const from = slack.ephemerals.length;
+    await fn();
+    return slack.ephemerals.slice(from).map((e) => e.text).filter((t) => !/Drafting from/.test(t));
+  };
+
+  beforeAll(async () => {
+    modelImpl = () => submit(noop());
+    await tick(21);
+    await db().run("DELETE FROM surface_ask_counts WHERE surface_user_id = 'U_ALICE'");
+  });
+
+  it("EX-1: a window judging for more than 15 minutes is judged once more; one judging for 5 minutes is left alone", async () => {
+    const stuck = await open("we agreed to ship the recovery");
+    const live = await open("we agreed to keep the live one");
+    await strand(stuck, 16);
+    await strand(live, 5);
+    modelImpl = proposeOwn;
+    await tick(0);
+    expect((await win(stuck)).verdict).toBe("proposed");
+    expect(await proposalsOf(stuck)).toHaveLength(1);
+    expect((await win(live)).status).toBe("judging");
+    expect(await proposalsOf(live)).toHaveLength(0);
+    await db().run("UPDATE surface_windows SET status = 'closing' WHERE id = ?", [live]);
+    modelImpl = () => submit(noop());
+    await tick(0);
+  });
+
+  it("EX-2: a stuck window whose proposal exists is closed as proposed, with no model call and no second proposal", async () => {
+    modelImpl = proposeOwn;
+    const id = await open("we agreed on the thing that is already proposed");
+    await tick(21);
+    expect(await proposalsOf(id)).toHaveLength(1);
+    await strand(id, 16);
+    const calls = modelCalls.length;
+    await tick(0);
+    expect(await win(id)).toMatchObject({ status: "judged", verdict: "proposed", reason_code: "proposed", item_count: 1 });
+    expect(modelCalls.length).toBe(calls);
+    expect(await proposalsOf(id)).toHaveLength(1);
+  });
+
+  it("EX-3: stuck a second time, or with its messages gone: failed with server_stopped, and the person who asked is told once", async () => {
+    const again = await open("the second time it is stuck");
+    await asked(again);
+    await strand(again, 16, "r:tok");
+    const gone = await open("its messages are gone");
+    await asked(gone);
+    await strand(gone, 16);
+    await db().run("DELETE FROM surface_buffer WHERE window_id = ?", [gone]);
+    const calls = modelCalls.length;
+    const notes = await notesOf(async () => {
+      await tick(0);
+      await tick(0);
+    });
+    for (const id of [again, gone]) expect(await win(id)).toMatchObject({ status: "judged", verdict: "error", reason_code: "server_stopped" });
+    expect(await all("SELECT * FROM surface_buffer WHERE window_id = ?", [again])).toHaveLength(0);
+    expect(notes).toHaveLength(2);
+    for (const n of notes) expect(n).toMatch(FAILED);
+    expect(modelCalls.length).toBe(calls);
+  });
+
+  it("EX-4: a worker that finishes after its window was recovered changes nothing", async () => {
+    const id = await open("we agreed while the worker was slow");
+    let first = true;
+    modelImpl = async (req) => {
+      if (first) {
+        first = false;
+        await db().run("UPDATE surface_windows SET updated_at = ? WHERE id = ?", [ago(16), id]);
+        expect(await S.judge.recoverStuckWindows()).toBe(1);
+      }
+      return proposeOwn(req);
+    };
+    await tick(21);
+    expect((await win(id)).status).toBe("closing");
+    expect(await proposalsOf(id)).toHaveLength(0);
+    await tick(0);
+    expect((await win(id)).verdict).toBe("proposed");
+    expect(await proposalsOf(id)).toHaveLength(1);
+    modelImpl = () => submit(noop());
+  });
+
+  it("EX-5: a fetch running for more than 5 minutes is tried again and blocks no other; one running for 1 minute is left alone", async () => {
+    modelImpl = () => submit(noop());
+    slack.rateLimit.set("conversations.history", 30);
+    const a = await askOld("U_BOB", "an old decision that was being fetched when the server stopped");
+    await db().run("UPDATE surface_fetch_queue SET status = 'running', attempts = 0, updated_at = ? WHERE id = ?", [ago(1), a.id]);
+    const b = await askOld("U_BOB", "another old decision that waits behind it");
+    await runQueue();
+    expect((await job(a.id)).status).toBe("running");
+    expect((await job(b.id)).status).toBe("queued");
+    await db().run("UPDATE surface_fetch_queue SET updated_at = ? WHERE id = ?", [ago(6), a.id]);
+    await runQueue();
+    for (const j of [a, b]) {
+      expect((await job(j.id)).status).toBe("done");
+      expect((await win(j.window_id)).status).toBe("judged");
+    }
+    expect((await job(a.id)).attempts).toBe(2);
+  });
+
+  it("EX-6, EX-9: a fetch that fails 3 times tells the person once, and the log has Slack's code and no message text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    slack.fail.set("conversations.history", "missing_scope");
+    try {
+      let j: any;
+      const notes = await notesOf(async () => {
+        j = await askOld("U_BOB", "sentinel-old-message");
+        await runQueue(31_000);
+        await runQueue(62_000);
+        await runQueue(93_000);
+      });
+      expect((await job(j.id)).status).toBe("failed");
+      expect(await win(j.window_id)).toMatchObject({ status: "discarded", verdict: "fetch_failed" });
+      expect(notes).toEqual(["I couldn't read that message from Slack, so nothing was saved. Try again in a few minutes."]);
+      const log = warn.mock.calls.flat().join("\n");
+      expect(log).toMatch(/fetch failed: method=conversations\.history code=missing_scope/);
+      expect(log).not.toContain("sentinel-old-message");
+    } finally {
+      slack.fail.delete("conversations.history");
+      warn.mockRestore();
+    }
+  });
+
+  it("EX-6: nothing usable in what Slack returned: one note, and it gives no reason", async () => {
+    let j: any;
+    const notes = await notesOf(async () => {
+      j = await askOld("U_GUEST", "a guest wrote this one a while ago");
+      await runQueue();
+    });
+    expect(await win(j.window_id)).toMatchObject({ status: "discarded", verdict: "nothing_fetched" });
+    expect(notes).toEqual(["I couldn't use that message, so nothing was saved."]);
   });
 });
 

@@ -1,3 +1,4 @@
+import { dropUnreadableChatNests } from "../chat/chat-nests.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
 import { mkdirSync } from "fs";
@@ -17,7 +18,7 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
-import { defaultTaskRules, newNestTaskRules, parseTaskRules, serializeTaskRules, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -534,6 +535,34 @@ export async function nestDoneTags(nestId: string): Promise<string[]> {
   return parsePrimeTags(row?.done_tags);
 }
 
+/**
+ * The tags that actually mark a node done in this nest: the done tags, plus
+ * each under the namespaces its columns live in (shared tag boards and the
+ * stage group). Private boards don't get a say in what done means for everyone.
+ */
+export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
+  const [doneTags, rules, boards] = await Promise.all([
+    nestDoneTags(nestId),
+    nestTaskRules(nestId),
+    getDb().all("SELECT config_json FROM boards WHERE nest_id = ? AND private = 0", [
+      nestId,
+    ]) as Promise<Array<{ config_json: string }>>,
+  ]);
+  const namespaces = new Set<string>();
+  const stage = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0];
+  if (stage) namespaces.add(stage.toLowerCase());
+  for (const b of boards) {
+    try {
+      const c = JSON.parse(b.config_json);
+      const ns = c.dimension === "tag" && bareTag(c.tagNamespace ?? "").split(":")[0];
+      if (ns) namespaces.add(ns);
+    } catch {
+      /* unparseable config: the board adds no namespace */
+    }
+  }
+  return doneTagSet(doneTags, [...namespaces]);
+}
+
 export async function setDoneTags(nestId: string, tags: string[]): Promise<void> {
   await getDb().run("UPDATE nests SET done_tags = ? WHERE id = ?", [
     parsePrimeTags(tags.join(",")).join(","),
@@ -863,7 +892,7 @@ const LIVE_ONLY_N = "n.archived_at IS NULL";
 * action to take on an archived nest, and surfacing it to a collaborator would
 * be a card they can only look at.
 */
-export async function listNests(
+async function listNestsRaw(
  userId: string,
  opts: { archived?: boolean } = {},
 ): Promise<Nest[]> {
@@ -917,6 +946,9 @@ export async function archiveNest(nestId: string): Promise<void> {
       [nestId],
     );
   });
+  // An archived nest takes no new notes: pause its channels (an admin resumes them after a restore).
+  const { stopNestBindings } = await import("../surfaces/services/binding-service.js");
+  await stopNestBindings(nestId, "archived");
 }
 
 /** Bring it back exactly as it was — same documents, versions, stewards. */
@@ -987,7 +1019,7 @@ async function nestsSharedViaTeams(userId: string): Promise<Nest[]> {
  * run onboarding asks exactly this question (PO-1391), so it is its own
  * function and the dashboard list is built on top of it.
  */
-export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
+async function listNestsGrantedToRaw(userId: string): Promise<Nest[]> {
   const db = getDb();
   const direct = (await db.all(
     `SELECT DISTINCT n.* FROM nests n
@@ -1022,7 +1054,7 @@ export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
   return direct;
 }
 
-export async function listSharedNests(userId: string): Promise<Nest[]> {
+async function listSharedNestsRaw(userId: string): Promise<Nest[]> {
   const db = getDb();
   // A server admin is NOT auto-shown every nest here. Administering a nest
   // (resolveNestPermission → 'admin') still grants ACCESS via a direct link,
@@ -1095,7 +1127,7 @@ export async function listSharedNests(userId: string): Promise<Nest[]> {
  * Off by default: the work inbox and /stats are about nests you're involved in,
  * where every public nest on the server would be noise.
  */
-export async function listVisibleNests(
+async function listVisibleNestsRaw(
   userId: string,
   opts: { readable?: boolean } = {},
 ): Promise<Nest[]> {
@@ -1196,6 +1228,9 @@ export async function deleteNest(nestId: string): Promise<void> {
   // drop them, and let a seal already running finish first.
   const { dropSeals } = await import("../nodes/seal-queue.js");
   await dropSeals(nestId);
+  // Channels bound here stop first: their hooks withdraw cards while the nest still exists.
+  const { stopNestBindings } = await import("../surfaces/services/binding-service.js");
+  await stopNestBindings(nestId, "deleted");
 
   // Foreign-key CASCADE handles most of this (see migrations.ts) but the
   // explicit deletes inside a single transaction give us two guarantees:
@@ -1240,6 +1275,10 @@ export async function deleteNest(nestId: string): Promise<void> {
     // Surfaces private (sealed) nest marker (migration 081, no FK): left behind
     // it would keep the owner "sealed" forever (no admin reset, alerts on).
     await tx.run("DELETE FROM surface_personal_nests WHERE nest_id = ?", [id]);
+    // A channel's own nest (PO-1555): its link goes with it (FK-cascaded too).
+    await tx.run("DELETE FROM container_nests WHERE nest_id = ?", [id]);
+    // A half-finished Slack connect homed here would keep sending a dead nest id to OAuth.
+    await tx.run("DELETE FROM surface_installs WHERE home_nest_id = ? AND status = 'pending'", [id]);
     await tx.run("DELETE FROM nests WHERE id = ?", [id]);
   });
 
@@ -1261,4 +1300,25 @@ export async function deleteNest(nestId: string): Promise<void> {
   }
 
   trackEvent("nest.delete", { nestId });
+}
+
+// ─── Channel nests in listings (PO-1555) ────────────────────────────────
+// A private channel's own nest lists only for someone who can read it right
+// now: the channel's members. The access resolver already says so; this
+// keeps a row the channel sync has not caught up with yet from naming the
+// nest in a list (defence in depth).
+export async function listNests(userId: string, opts: { archived?: boolean } = {}): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listNestsRaw(userId, opts));
+}
+
+export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listNestsGrantedToRaw(userId));
+}
+
+export async function listSharedNests(userId: string): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listSharedNestsRaw(userId));
+}
+
+export async function listVisibleNests(userId: string, opts: { readable?: boolean } = {}): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listVisibleNestsRaw(userId, opts));
 }

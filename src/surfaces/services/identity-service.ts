@@ -17,16 +17,20 @@ import { createHash, randomBytes } from "crypto";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../../db/client.js";
 import { config } from "../../config.js";
-import { parseOrgDomains, emailDomain } from "../../shared/access.js";
+import { parseOrgDomains, emailDomain, resolveNestPermission } from "../../shared/access.js";
+import { addCollaborator } from "../../nests/sharing-service.js";
+import { surfacesPersonalOwner } from "../draft-visibility.js";
 
 import { AppError, ConflictError, NotFoundError, ValidationError } from "../../shared/errors.js";
-import type { SurfaceUserProfile } from "../contract.js";
-import { autoMatchVerdict, firstUsePrompt, COMMIT_VERBS, type AutoMatchVerdict, type CommitVerb } from "../core/identity-rules.js";
+import { SurfaceRateLimited, type SurfaceUserProfile } from "../contract.js";
+import { track } from "./work.js";
+import { autoMatchVerdict, firstUsePrompt, COMMIT_VERBS, type AutoMatchCandidate, type AutoMatchVerdict, type CommitVerb } from "../core/identity-rules.js";
 import { getConnector } from "../registry.js";
-import { invalidateInstallGuards } from "../invalidate.js";
+import { invalidateInstallGuards, invalidateUserGuards } from "../invalidate.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { recordNotice } from "./notices.js";
 import { ORG_ID } from "../flags.js";
+import { logCaught } from "../log.js";
 
 export const LINK_TOKEN_TTL_MS = 15 * 60_000;
 /** At most this many one-time links per (install, surface user) per TTL window (L4). */
@@ -142,23 +146,32 @@ async function upsertProfile(installId: string, p: SurfaceUserProfile): Promise<
   }
 }
 
-/** Cached profile (≤ 24h), else fetched through the connector and cached. */
-export async function getProfile(installId: string, surfaceUserId: string, opts: { refresh?: boolean } = {}): Promise<SurfaceUserProfile | null> {
+/**
+ * Cached profile (≤ 24h), else fetched through the connector and cached.
+ * `noStale`: a failed fetch gives null, never the expired row (the guard's member read).
+ */
+export async function getProfile(
+  installId: string,
+  surfaceUserId: string,
+  opts: { refresh?: boolean; noStale?: boolean; cacheOnly?: boolean } = {},
+): Promise<SurfaceUserProfile | null> {
   const row = (await getDb().get("SELECT * FROM surface_users_cache WHERE install_id = ? AND surface_user_id = ?", [
     installId,
     surfaceUserId,
   ])) as any;
   if (row && !opts.refresh && Date.now() - Date.parse(row.fetched_at) < USER_CACHE_TTL_MS) return rowToProfile(row);
+  if (opts.cacheOnly) return null;
   // A forced refresh is strict: if the surface can't answer now, there is no
   // profile — never a stale cached one (re-review M6).
-  const fallback = opts.refresh ? null : row ? rowToProfile(row) : null;
+  const fallback = opts.refresh || opts.noStale ? null : row ? rowToProfile(row) : null;
   const install = await getInstall(installId);
   const connector = install ? getConnector(install.surface) : null;
   if (!install || !connector) return fallback;
   let fetched: SurfaceUserProfile | null = null;
   try {
     fetched = await connector.userProfile(installRef(install), surfaceUserId);
-  } catch {
+  } catch (err) {
+    logCaught("identity", err, { install: installId, call: "user_profile" }, "warn");
     fetched = null;
   }
   if (!fetched) return fallback;
@@ -166,14 +179,72 @@ export async function getProfile(installId: string, surfaceUserId: string, opts:
   return fetched;
 }
 
+/** Bulk fill keeps every cached profile inside the 24 h TTL, so member reads stay off users.info. */
+export const PROFILE_WARM_EVERY_MS = 12 * 60 * 60_000;
+const MAX_WARM_PAGES = 500; // 100k profiles
+const MAX_WARM_WAITS = 10; // Retry-After waits per fill
+const MAX_WARM_WAIT_SEC = 120; // cap on one Retry-After wait
+export const WARM_RETRY_MS = 5 * 60_000; // a failed fill is retried this soon
+// ponytail: per-server memory; each server fills once per 12 h. A DB timestamp when that is too many calls.
+const lastWarm = new Map<string, number>();
+
+/** Fill `surface_users_cache` from the connector's bulk list (Slack users.list). Returns profiles written. */
+export async function warmProfiles(installId: string): Promise<number> {
+  const install = await getInstall(installId);
+  const connector = install ? getConnector(install.surface) : null;
+  if (!install || install.status !== "active" || !connector?.listProfiles) return 0;
+  let cursor = "";
+  let written = 0;
+  let waits = 0;
+  for (let page = 0; page < MAX_WARM_PAGES; ) {
+    let r: { profiles: SurfaceUserProfile[]; next: string };
+    try {
+      r = await connector.listProfiles(installRef(install), cursor);
+    } catch (err) {
+      if (err instanceof SurfaceRateLimited && waits++ < MAX_WARM_WAITS) {
+        await new Promise((ok) => setTimeout(ok, Math.min(err.retryAfterSec, MAX_WARM_WAIT_SEC) * 1000));
+        continue; // same page again
+      }
+      logCaught("identity", err, { install: installId, call: "users_list" }, "warn");
+      // Failed fill: the guard round tries again in 5 min, not 12 h.
+      lastWarm.set(installId, Date.now() - PROFILE_WARM_EVERY_MS + WARM_RETRY_MS);
+      return written;
+    }
+    for (const p of r.profiles) await upsertProfile(installId, p);
+    written += r.profiles.length;
+    page++;
+    if (!r.next) break;
+    cursor = r.next;
+  }
+  return written;
+}
+
+/** Start a background fill for every active install not filled in the last 12 h (rides the guard round). */
+export async function warmDueProfiles(now: number = Date.now()): Promise<void> {
+  const installs = (await getDb().all("SELECT id FROM surface_installs WHERE status = 'active'")) as Array<{ id: string }>;
+  for (const { id } of installs) warmNow(id, now);
+}
+
+const warming = new Set<string>();
+
+/** Start the fill if due (also a cold member read, not only the guard round). True while a fill runs. */
+export function warmNow(installId: string, now: number = Date.now()): boolean {
+  if (warming.has(installId)) return true;
+  if (now - (lastWarm.get(installId) ?? -Infinity) < PROFILE_WARM_EVERY_MS) return false;
+  lastWarm.set(installId, now);
+  warming.add(installId);
+  track(warmProfiles(installId).finally(() => warming.delete(installId)), "profile_warm");
+  return true;
+}
+
 /**
  * `user_change` (AC-IDN-08): refresh the cache only. A changed email never
  * re-points or revokes an existing link. Guest/restricted changes can move
- * the guard, so this install's bindings are re-checked.
+ * the guard, so the bindings this person is a member of are re-checked.
  */
 export async function recordUserChange(installId: string, p: SurfaceUserProfile): Promise<void> {
   await upsertProfile(installId, p);
-  await invalidateInstallGuards(installId);
+  await invalidateUserGuards(installId, p.surface_user_id);
 }
 
 // ─── auto-match ────────────────────────────────────────────────────────────
@@ -188,7 +259,7 @@ function verifiedDomains(): string[] {
  * (case-insensitive). Self-hosted: the deployment is the org. Shared
  * deployment: the home nest's org domains bound it, and none → nobody.
  */
-async function candidatesFor(install: InstallRow, email: string) {
+async function candidatesFor(install: InstallRow, email: string): Promise<{ list: AutoMatchCandidate[]; outsideOrg: boolean }> {
   const rows = (await getDb().all(
     "SELECT id, email, email_verified_at FROM users WHERE LOWER(email) = ? AND COALESCE(is_service, 0) = 0",
     [email.trim().toLowerCase()],
@@ -204,12 +275,15 @@ async function candidatesFor(install: InstallRow, email: string) {
       return !!d && domains.includes(d);
     });
   }
-  return inOrg.map((r) => ({ id: r.id, email: r.email, email_verified: !!r.email_verified_at }));
+  return {
+    list: inOrg.map((r) => ({ id: r.id, email: r.email, email_verified: !!r.email_verified_at })),
+    outsideOrg: rows.length > 0 && inOrg.length === 0,
+  };
 }
 
 async function verdictFor(install: InstallRow, surfaceUserId: string, profile: SurfaceUserProfile | null): Promise<AutoMatchVerdict> {
   const blocked = await isBlocked(install.id, surfaceUserId);
-  const candidates = profile?.email ? await candidatesFor(install, profile.email) : [];
+  const { list: candidates, outsideOrg } = profile?.email ? await candidatesFor(install, profile.email) : { list: [], outsideOrg: false };
   const v = autoMatchVerdict({
     profile,
     install: { surface: install.surface, home_team_id: homeTenant(install), enterprise_id: install.enterprise_id },
@@ -217,7 +291,7 @@ async function verdictFor(install: InstallRow, surfaceUserId: string, profile: S
     verifiedDomains: verifiedDomains(),
     blocked,
   });
-  if (!v.ok) return v;
+  if (!v.ok) return v.reason === "no_match" && outsideOrg ? { ok: false, reason: "org_domain" } : v;
   // One link per (install, Community user): someone already linked under a
   // different surface id is not auto-matched again.
   const existing = await activeLinkForUser(install.id, v.userId);
@@ -275,7 +349,9 @@ async function createLink(input: {
         now,
       ],
     );
-  } catch {
+  } catch (err) {
+    // Usually the unique index (already linked); the line says if it was not.
+    logCaught("identity", err, { install: input.install.id, call: "insert_link" }, "warn");
     throw new ConflictError("That surface user is already linked.");
   }
   await invalidateInstallGuards(input.install.id);
@@ -316,7 +392,7 @@ export function completeInstallerLink(input: { installId: string; authedUserId: 
 
 // ─── one-time link tokens ──────────────────────────────────────────────────
 
-export async function issueLinkToken(input: { installId: string; surfaceUserId: string; now?: number }): Promise<string> {
+export async function issueLinkToken(input: { installId: string; surfaceUserId: string; nestId?: string | null; now?: number }): Promise<string> {
   await installOrThrow(input.installId);
   const now = input.now ?? Date.now();
   const recent = (await getDb().get(
@@ -328,9 +404,9 @@ export async function issueLinkToken(input: { installId: string; surfaceUserId: 
   }
   const token = randomBytes(32).toString("base64url");
   await getDb().run(
-    `INSERT INTO surface_link_tokens (token_hash, purpose, install_id, surface_user_id, expires_at, created_at)
-     VALUES (?, 'link', ?, ?, ?, ?)`,
-    [sha256(token), input.installId, input.surfaceUserId, nowIso((input.now ?? Date.now()) + LINK_TOKEN_TTL_MS), nowIso(input.now)],
+    `INSERT INTO surface_link_tokens (token_hash, purpose, install_id, surface_user_id, nest_id, expires_at, created_at)
+     VALUES (?, 'link', ?, ?, ?, ?, ?)`,
+    [sha256(token), input.installId, input.surfaceUserId, input.nestId ?? null, nowIso((input.now ?? Date.now()) + LINK_TOKEN_TTL_MS), nowIso(input.now)],
   );
   return token;
 }
@@ -342,14 +418,14 @@ export function linkUrl(token: string): string {
 
 async function tokenRow(token: string) {
   return (await getDb().get("SELECT * FROM surface_link_tokens WHERE token_hash = ? AND purpose = 'link'", [sha256(token)])) as
-    | { token_hash: string; install_id: string; surface_user_id: string; expires_at: string; used_at: string | null }
+    | { token_hash: string; install_id: string; surface_user_id: string; nest_id: string | null; expires_at: string; used_at: string | null }
     | undefined;
 }
 
-/** What the link page shows: both identities, so a forwarded link is obvious. */
+/** What the link page shows: both identities, so a forwarded link is obvious. Signed out → `userId` null. */
 export async function describeLinkToken(
   token: string,
-  userId: string,
+  userId: string | null,
   now = Date.now(),
 ): Promise<{ ok: true; surface_identity: string; community_identity: string } | { ok: false; reason: "invalid" | "expired" | "used" }> {
   const row = await tokenRow(token);
@@ -358,12 +434,12 @@ export async function describeLinkToken(
   if (Date.parse(row.expires_at) <= now) return { ok: false, reason: "expired" };
   const install = await getInstall(row.install_id);
   const p = await getProfile(row.install_id, row.surface_user_id);
-  const u = (await getDb().get("SELECT email FROM users WHERE id = ?", [userId])) as { email?: string } | undefined;
+  const u = userId ? ((await getDb().get("SELECT email FROM users WHERE id = ?", [userId])) as { email?: string } | undefined) : undefined;
   const surfaceName = p?.display_name ? `@${p.display_name}` : row.surface_user_id;
   return {
     ok: true,
     surface_identity: `${install?.surface === "teams" ? "Teams" : "Slack"} user ${surfaceName} (${p?.email ?? "email unknown"})`,
-    community_identity: `signed in as ${u?.email ?? "unknown"}`,
+    community_identity: userId ? `signed in as ${u?.email ?? "unknown"}` : "not signed in",
   };
 }
 
@@ -434,7 +510,19 @@ export async function redeemLinkToken(input: { token: string; userId: string; no
     surfaceEmail: p?.email ?? null,
   });
   await finish("linked");
+  if (row.nest_id) await shareLinkedNest(row.nest_id, input.userId);
   return { ok: true, linked: true, executed: false, message: CLICK_AGAIN, linkId: link.id };
+}
+
+/** Viewer on the nest the click came from, so the person can open it. Never a private (DM) nest; never fails the link. */
+async function shareLinkedNest(nestId: string, userId: string): Promise<void> {
+  try {
+    if (await surfacesPersonalOwner(nestId)) return;
+    if ((await resolveNestPermission(nestId, userId)) !== "none") return;
+    await addCollaborator({ nestId, userId, permission: "read" });
+  } catch (err) {
+    logCaught("identity", err, { nest: nestId, call: "share_linked_nest" }, "warn");
+  }
 }
 
 // ─── the actor behind a commit-class click ─────────────────────────────────
@@ -461,7 +549,7 @@ function assertVerb(action: string): CommitVerb {
  * link → auto-match (creating the auto_email link, with confirm) → otherwise
  * a one-time link.
  */
-export async function resolveActor(input: { installId: string; surfaceUserId: string; action: string; now?: number }): Promise<ActorResolution> {
+export async function resolveActor(input: { installId: string; surfaceUserId: string; action: string; nestId?: string | null; now?: number }): Promise<ActorResolution> {
   const verb = assertVerb(input.action);
   const install = await installOrThrow(input.installId);
   let link = await activeLink(install.id, input.surfaceUserId);
@@ -478,14 +566,15 @@ export async function resolveActor(input: { installId: string; surfaceUserId: st
           confirmed: false,
           surfaceEmail: profile?.email ?? null,
         });
-      } catch {
+      } catch (err) {
+        logCaught("identity", err, { install: install.id, call: "auto_link" }, "warn");
         link = await activeLink(install.id, input.surfaceUserId); // a concurrent click linked it
       }
     }
     if (!link) {
       let token: string;
       try {
-        token = await issueLinkToken({ installId: install.id, surfaceUserId: input.surfaceUserId, now: input.now });
+        token = await issueLinkToken({ installId: install.id, surfaceUserId: input.surfaceUserId, nestId: input.nestId, now: input.now });
       } catch (err) {
         if (err instanceof AppError && err.statusCode === 429) return { status: "rate_limited", message: err.message };
         throw err;

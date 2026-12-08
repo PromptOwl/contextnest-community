@@ -15,7 +15,7 @@
  */
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
-import { ValidationError } from "../shared/errors.js";
+import { ConflictError, ValidationError } from "../shared/errors.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import {
@@ -42,6 +42,30 @@ export interface GrantRow {
 
 const rank = (r: GrantRole): number => (r === "write" ? 2 : 1);
 
+/**
+ * The caller's share grants PLUS their document/tag steward rows, as the same
+ * (target, role) pairs (po-1569): a scoped steward reads only what its rows
+ * cover, exactly like a grantee. A tag row expands to each tagged node id; an
+ * editor steward is `write`, reviewer/viewer `read`. Nest-scope rows are left
+ * out — they get nest-wide read in resolveNestAccess. Params: (nestId, userId) ×3.
+ */
+const STEWARD_ROLE = "CASE WHEN s.role = 'editor' THEN 'write' ELSE 'read' END";
+const GRANT_ROWS_SQL = `
+  SELECT target, role FROM grants WHERE nest_id = ? AND user_id = ?
+  UNION ALL
+  SELECT s.node_pattern AS target, ${STEWARD_ROLE} AS role
+    FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+   WHERE s.nest_id = ? AND u.id = ? AND s.is_active = 1
+     AND s.scope = 'document' AND s.node_pattern IS NOT NULL
+  UNION ALL
+  SELECT t.node_id AS target, ${STEWARD_ROLE} AS role
+    FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+    JOIN node_tag_index t ON t.nest_id = s.nest_id AND t.tag_name = s.tag_name
+   WHERE s.nest_id = ? AND u.id = ? AND s.is_active = 1 AND s.scope = 'tag'`;
+const grantRowParams = (nestId: string, userId: string) => [
+  nestId, userId, nestId, userId, nestId, userId,
+];
+
 /** Highest grant role the user holds over `nodeId` in this nest, or null.
  *  An archived nest is read-only for everyone, so a `write` grant reads back
  *  as `read` there — the same cap resolveNestAccess puts on nest permission.
@@ -56,10 +80,9 @@ export async function resolveNodeGrant(
   if (!userId || !nodeId) return null;
   const rows = (await getDb().all(
     `SELECT g.target, g.role, n.archived_at
-       FROM grants g
-       JOIN nests n ON n.id = g.nest_id
-      WHERE g.nest_id = ? AND g.user_id = ?`,
-    [nestId, userId],
+       FROM (${GRANT_ROWS_SQL}) g
+       JOIN nests n ON n.id = ?`,
+    [...grantRowParams(nestId, userId), nestId],
   )) as Array<{
     target: string;
     role: GrantRole;
@@ -86,10 +109,10 @@ export async function listUserGrants(
   userId: string,
 ): Promise<Array<{ target: string; role: GrantRole }>> {
   if (!userId) return [];
-  return (await getDb().all(
-    "SELECT target, role FROM grants WHERE nest_id = ? AND user_id = ?",
-    [nestId, userId],
-  )) as Array<{ target: string; role: GrantRole }>;
+  return (await getDb().all(GRANT_ROWS_SQL, grantRowParams(nestId, userId))) as Array<{
+    target: string;
+    role: GrantRole;
+  }>;
 }
 
 /** True if any of the user's grants covers this node id. */
@@ -128,8 +151,27 @@ export async function createGrant(params: {
   grantedBy: string;
   /** Request origin for the email link; falls back to PUBLIC_BASE_URL. */
   baseUrl?: string;
+  /** Set only by the chat membership routes (chat/containers.ts addPersonMember). */
+  chatMembership?: boolean;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
+  // A channel's own nest (PO-1555): no share grants into it.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
+  // A grant on a conversation or a private channel node IS its membership
+  // (team chat C2), and through it the reader list of a channel's own nest
+  // (PO-1555). Only the chat routes make one: a share from MCP context_grant
+  // or an approved access request would let a nest admin who is not in the
+  // channel add themselves (PO-1555 review R1).
+  if (!params.chatMembership && targetType === "document") {
+    const { isConversationId, isPrivateContainer } = await import("../chat/containers.js");
+    const { isChannelId } = await import("../channels/channel-node.js");
+    const t = target.trim();
+    if (isConversationId(t) || (isChannelId(t) && (await isPrivateContainer(nestId, t)))) {
+      throw new ConflictError(
+        "This document is a chat conversation or a private channel: its members are managed through the chat routes (invite, join, leave), not as shares.",
+      );
+    }
+  }
   if (!["document", "folder"].includes(targetType)) {
     throw new ValidationError("target_type must be document | folder");
   }

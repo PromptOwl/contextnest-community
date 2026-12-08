@@ -26,6 +26,7 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `user-menu-trigger` | User menu button (post-login landmark) |
 | `user-menu-account` | User menu → Account item |
 | `user-menu-logout` | User menu → Logout item |
+| `user-menu-switch-account` | User menu → Switch account (signs out, no confirm, lands on sign-in) |
 
 ## Nests Dashboard (`ui/src/pages/app/nests/page.tsx`)
 

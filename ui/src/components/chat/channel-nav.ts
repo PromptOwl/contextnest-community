@@ -8,6 +8,10 @@ import { createContext, useContext } from "react";
 export interface ChannelNav {
   nestId: string;
   openNode: (nodeId: string) => void;
+  /** Cold start (PO-1549): put a question in the open channel's composer, unsent. */
+  ask?: (text: string) => void;
+  /** Cold start (PO-1549, EX-9): compose the first message again. */
+  retryOpener?: (messageId: string) => Promise<void>;
 }
 
 const Ctx = createContext<ChannelNav | null>(null);

@@ -15,10 +15,17 @@
  * which only ever narrows a server admin's access for that call.
  */
 import { getDb } from "../db/client.js";
+import { logCaught } from "./log.js";
 
 export interface SealedNest {
   ownerId: string;
   ownerEmail: string;
+  /** A private channel's own nest (PO-1555): sealed against everyone who is
+   *  not a channel member. It has no single owner here (`ownerId` is
+   *  unknown), so the server-admin bypasses that ask "sealed against this
+   *  user?" stay off for everyone; who may read is the core resolver's
+   *  answer (shared/access.ts). */
+  chat?: true;
 }
 
 const UNKNOWN: SealedNest = { ownerId: "\u0000unknown", ownerEmail: "\u0000unknown" };
@@ -36,11 +43,15 @@ export async function boundNest(nestId: string): Promise<boolean> {
     return !!(await getDb().get("SELECT 1 AS x FROM surface_bindings WHERE nest_id = ? AND status <> 'removed' LIMIT 1", [nestId]));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return !/no such table:\s*surface_bindings\b|relation "surface_bindings" does not exist/i.test(msg);
+    if (/no such table:\s*surface_bindings\b|relation "surface_bindings" does not exist/i.test(msg)) return false;
+    logCaught("guard", err, { nest: nestId, call: "bound_nest" }); // failing closed
+    return true;
   }
 }
 
 export async function sealedNest(nestId: string): Promise<SealedNest | null> {
+  const chat = await chatSealed(nestId);
+  if (chat) return chat;
   try {
     if (sealedTestHooks.fail) throw new Error("injected sealed lookup failure");
     const r = (await getDb().get(
@@ -53,7 +64,21 @@ export async function sealedNest(nestId: string): Promise<SealedNest | null> {
     return { ownerId: r.owner_id, ownerEmail: r.owner_email ?? UNKNOWN.ownerEmail };
   } catch (err) {
     if (missingSealedTable(err instanceof Error ? err.message : String(err))) return null;
-    console.error("[surfaces] sealed-nest lookup failed; failing closed (1)");
+    logCaught("guard", err, { nest: nestId, call: "sealed_nest" }); // failing closed
+    return UNKNOWN;
+  }
+}
+
+/** A channel's own nest (PO-1555) is sealed. Fails CLOSED like the rest: only
+ *  a database without the table means "not a channel nest". */
+async function chatSealed(nestId: string): Promise<SealedNest | null> {
+  try {
+    const r = await getDb().get("SELECT 1 AS x FROM container_nests WHERE nest_id = ? LIMIT 1", [nestId]);
+    return r ? { ...UNKNOWN, chat: true } : null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such table:\s*container_nests\b|relation "container_nests" does not exist/i.test(msg)) return null;
+    logCaught("guard", err, { nest: nestId, call: "chat_sealed" }); // failing closed
     return UNKNOWN;
   }
 }
@@ -85,7 +110,9 @@ export async function ownsSealedNest(userId: string): Promise<boolean> {
   try {
     return !!(await getDb().get("SELECT 1 AS x FROM surface_personal_nests WHERE community_user_id = ? AND sealed = 1 LIMIT 1", [userId]));
   } catch (err) {
-    return !missingSealedTable(err instanceof Error ? err.message : String(err));
+    if (missingSealedTable(err instanceof Error ? err.message : String(err))) return false;
+    logCaught("guard", err, { user: userId, call: "owns_sealed_nest" }); // failing closed
+    return true;
   }
 }
 
@@ -116,8 +143,8 @@ export async function auditSealedRefusal(nestId: string, userId: string): Promis
        ON CONFLICT (nest_id, user_id, day) DO UPDATE SET refused = surface_sealed_access_log.refused + 1`,
       [nestId, userId, day, new Date().toISOString()],
     );
-  } catch {
-    /* the audit never breaks the refusal */
+  } catch (err) {
+    logCaught("guard", err, { nest: nestId, call: "sealed_refusal_audit" }, "warn"); // the audit never breaks the refusal
   }
 }
 
@@ -126,6 +153,8 @@ export async function anySealedNest(): Promise<boolean> {
   try {
     return !!(await getDb().get("SELECT 1 AS x FROM surface_personal_nests WHERE sealed = 1 LIMIT 1", []));
   } catch (err) {
-    return !missingSealedTable(err instanceof Error ? err.message : String(err));
+    if (missingSealedTable(err instanceof Error ? err.message : String(err))) return false;
+    logCaught("guard", err, { call: "any_sealed_nest" }); // failing closed
+    return true;
   }
 }

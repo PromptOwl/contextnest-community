@@ -122,7 +122,9 @@ export function useChatEvents(nestId: string | null, enabled: boolean, onEffects
       if (retry) clearTimeout(retry);
       if (watchdog) clearTimeout(watchdog);
     };
-  }, [nestId, enabled, visible]);
+    // Keyed on who is signed in too: a stream opened as one person never
+    // carries on for another (the page also reloads on a switch).
+  }, [nestId, enabled, visible, ctx.me]);
 
   return connected;
 }

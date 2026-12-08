@@ -108,6 +108,52 @@ describe("archive", () => {
     expect(await listed()).toContain(id);
   });
 
+  it("PO-1527: a reviewer steward with read access on the nest archives and restores over REST", async () => {
+    // Own nest: a reviewer steward turns off owner self-publish, which would
+    // leak into the other tests' documents in the shared nest.
+    await resetAuthRateLimit();
+    const rev = await registerUser(app, "rev@archive.test");
+    const nest = await jsonRequest(app, "POST", "/nests", { name: "Archive reviewer" }, owner.apiKey);
+    const ownNest = nest.data.nest?.id ?? nest.data.id;
+    for (const [user, permission] of [[rev, "read"], [reader, "read"]] as const) {
+      await jsonRequest(app, "POST", `/nests/${ownNest}/collaborators`, { email: user.email, permission }, owner.apiKey);
+    }
+    const doc = await jsonRequest(app, "POST", `/nests/${ownNest}/nodes`, { title: "Reviewed plan", content: "Body.", publish: true }, owner.apiKey);
+    const docId = doc.data.id ?? doc.data.node?.id;
+    const st = await jsonRequest(app, "POST", `/nests/${ownNest}/stewards`, { scope: "document", nodePattern: docId, email: rev.email, role: "reviewer" }, owner.apiKey);
+    expect(st.status).toBeLessThan(300);
+    const act = (action: string, key: string) =>
+      jsonRequest(app, "POST", `/nests/${ownNest}/nodes/${docId}/${action}`, {}, key);
+
+    expect((await act("archive", rev.apiKey)).status).toBe(200);
+    expect((await act("unarchive", rev.apiKey)).status).toBe(200);
+    // The handler's steward gate, not the write tier, refuses a reader.
+    const refused = await act("archive", reader.apiKey);
+    expect(refused.status).toBe(403);
+    expect(refused.data.error).toMatch(/Only a steward of this document/);
+  });
+
+  it("PO-1493: context_update status archived archives for real; review refused; out of AI reads", async () => {
+    // A writer can't archive through context_update either.
+    expect((await mcp(writer.apiKey, "context_update", { id, status: "archived" })).text).toMatch(/permission/);
+    // Other changes in the same call are refused, not dropped.
+    const mixed = await mcp(owner.apiKey, "context_update", { id, status: "archived", content: "x" });
+    expect(mixed.isError).toBe(true);
+    expect(await listed()).toContain(id);
+
+    const out = await mcp(owner.apiKey, "context_update", { id, status: "archived", changeNote: "Superseded" });
+    expect(out.text).toMatch(/Archived/);
+    expect(await listed()).not.toContain(id);
+    expect(await listed("?archived=1")).toContain(id);
+    // EX-8: review is refused on the archived doc.
+    expect((await mcp(owner.apiKey, "context_submit_review", { id })).isError).toBe(true);
+    // EX-9: another member's agent no longer reads or finds it.
+    expect((await mcp(writer.apiKey, "context_get", { id })).text).toMatch(/not found/i);
+    expect((await mcp(writer.apiKey, "context_search", { query: `zebra${n}` })).text).not.toContain(id);
+    // Restorable, back as it was.
+    expect((await mcp(owner.apiKey, "context_unarchive", { id })).text).toMatch(/back as published/);
+  });
+
   it("freezes the document: no edit, no discard, no review, until restored", async () => {
     await post(`${id}/archive`);
     const edit = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${id}`, { content: "x" }, owner.apiKey);
@@ -149,6 +195,35 @@ describe("archive", () => {
   it("works end to end over MCP", async () => {
     expect((await mcp(owner.apiKey, "context_archive", { id, reason: "Old" })).text).toMatch(/Archived/);
     expect((await mcp(owner.apiKey, "context_unarchive", { id })).text).toMatch(/back as published/);
+  });
+});
+
+describe("po-1394: reads that take an id", () => {
+  const routes = ["versions", "versions/1", "relations", "comments", "annotations"];
+  const status = async (route: string, key: string) =>
+    (await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${id}/${route}`, undefined, key)).status;
+
+  it("answer not found to a reader and a writer, and as before to a steward", async () => {
+    await post(`${id}/archive`, { reason: "Old" });
+    for (const who of [reader, writer]) {
+      for (const tool of ["context_versions", "context_relations"]) {
+        const r = await mcp(who.apiKey, tool, { id });
+        expect([tool, r.isError]).toEqual([tool, true]);
+        expect(r.text).toMatch(/not found/i);
+      }
+      for (const r of routes) expect([r, await status(r, who.apiKey)]).toEqual([r, 404]);
+    }
+    for (const tool of ["context_versions", "context_relations"]) {
+      expect((await mcp(owner.apiKey, tool, { id })).isError).toBe(false);
+    }
+    for (const r of routes) expect([r, await status(r, owner.apiKey)]).toEqual([r, 200]);
+  });
+
+  it("open again once the document is restored", async () => {
+    await post(`${id}/archive`, { reason: "Old" });
+    await post(`${id}/unarchive`);
+    expect((await mcp(reader.apiKey, "context_versions", { id })).isError).toBe(false);
+    for (const r of routes) expect([r, await status(r, reader.apiKey)]).toEqual([r, 200]);
   });
 });
 

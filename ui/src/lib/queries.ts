@@ -14,6 +14,7 @@
 import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import * as api from "./api";
 import { channelPollInterval } from "./channels";
+import { stageLabel, stageStyle } from "./task-details";
 import { channelRedirectTarget } from "./view-history";
 import {
   channelNameOfDoc,
@@ -72,6 +73,8 @@ export const keys = {
   // Experimental document pins (CU-wdqcq02crw). Under keys.nodes so every
   // document write (rename, move, delete) drops the strip with the listing.
   docPins: (nestId: string) => [...keys.nodes(nestId), "pins"] as const,
+  /** My Home apps (PO-1613) — every nest's personal app pins. */
+  homeApps: () => ["me", "apps"] as const,
   stewards: (nestId: string) => [...keys.nest(nestId), "stewards"] as const,
   collaborators: (nestId: string) =>
     [...keys.nest(nestId), "collaborators"] as const,
@@ -98,6 +101,7 @@ export const keys = {
   presence: (nestId: string) => [...keys.nest(nestId), "presence"] as const,
   chatPreferences: () => [...keys.me, "chat-preferences"] as const,
   chatUnread: () => [...keys.me, "chat-unread"] as const,
+  myAgents: () => [...keys.me, "chat-agents"] as const,
   chatSettings: (nestId: string) => [...keys.nest(nestId), "chat-settings"] as const,
   // C1 message features (PO-1196): a channel's pins, my saved messages, a search.
   channelPins: (nestId: string, name: string) => [...keys.channels(nestId), "pins", name] as const,
@@ -503,7 +507,7 @@ const NEST_WRITE_SCOPES: Array<{
   // changes, so this deliberately does NOT drop keys.nest(n).
   // Document pins (CU-wdqcq02crw) — BEFORE the nest-pin rule below, whose
   // `/pin` is a prefix of `/pins`.
-  { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n)] },
+  { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
   { match: /^\/pin/, affects: () => [keys.nestList()] },
 ];
 
@@ -659,6 +663,25 @@ export function setChannelsOn(on: boolean): void {
  * nest: someone who holds just a share on a channel node has no Channels page
  * and reads the node as the document it is.
  */
+/**
+ * Does the caller reach this nest only through a share or a document/tag
+ * steward row (GET /nests/:id `grant_only`)? Nest-wide reads (census, roster,
+ * external edits, pending pushes) 404 for them, so those reads skip the call.
+ * Never starts a request: it uses the cached nest meta, or joins a meta read
+ * already in flight (NestView starts one before these reads). No meta → false.
+ */
+export async function isGrantOnly(nestId: string): Promise<boolean> {
+  if (!activeClient) return false;
+  const opts = reads.nest(nestId);
+  const state = activeClient.getQueryState(opts.queryKey);
+  if (state?.data === undefined && state?.fetchStatus !== "fetching") return false;
+  try {
+    return ((await activeClient.ensureQueryData(opts)) as { grant_only?: boolean }).grant_only === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function hidesChannelDocs(nestId: string): Promise<boolean> {
   if (!channelsOn || !activeClient) return false;
   try {
@@ -853,7 +876,9 @@ export const reads = {
   census: (nestId: string) =>
     queryOptions({
       queryKey: keys.census(nestId),
-      queryFn: async () => asDocumentCensus(nestId, await api.getNestCensus(nestId)),
+      // null for a grant-only caller: the census is the WHOLE nest's shape.
+      queryFn: async (): Promise<{ census: api.NestCensus | null }> =>
+        (await isGrantOnly(nestId)) ? { census: null } : asDocumentCensus(nestId, await api.getNestCensus(nestId)),
       staleTime: STALE.listing,
     }),
   stewards: (nestId: string) =>
@@ -871,7 +896,8 @@ export const reads = {
   mentionable: (nestId: string) =>
     queryOptions({
       queryKey: keys.mentionable(nestId),
-      queryFn: () => api.listMentionablePeople(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { people: [] } : api.listMentionablePeople(nestId),
       staleTime: STALE.reference,
     }),
   // The channel list, archived ones included (the page splits them). This is
@@ -906,6 +932,12 @@ export const reads = {
     queryOptions({
       queryKey: keys.peopleSuggest(q),
       queryFn: () => api.suggestPeople(q),
+      staleTime: STALE.reference,
+    }),
+  homeApps: () =>
+    queryOptions({
+      queryKey: keys.homeApps(),
+      queryFn: () => api.getHomeApps(),
       staleTime: STALE.reference,
     }),
   docPins: (nestId: string) =>
@@ -1025,7 +1057,8 @@ export const reads = {
   externalEditCount: (nestId: string) =>
     queryOptions({
       queryKey: keys.externalEditCount(nestId),
-      queryFn: () => api.countExternalEdits(nestId),
+      queryFn: async () =>
+        (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
       staleTime: STALE.governance,
     }),
   reviewQueue: (nestId: string, status = "pending") =>
@@ -1236,6 +1269,8 @@ export const reads = {
       queryFn: () => api.getChatPreferences(),
       staleTime: 60_000,
     }),
+  myAgents: () =>
+    queryOptions({ queryKey: keys.myAgents(), queryFn: () => api.getMyAgents(), staleTime: 15_000, retry: false }),
   chatUnread: () =>
     queryOptions({
       queryKey: keys.chatUnread(),
@@ -1311,6 +1346,20 @@ export const useNestMeta = (nestId: string | undefined) =>
   useQuery({ ...reads.nest(nestId ?? ""), enabled: !!nestId });
 export const useNestSettings = (nestId: string | undefined) =>
   useQuery({ ...reads.settings(nestId ?? ""), enabled: !!nestId });
+/** A nest's stages as the UI draws them: order, done tags, and each stage's
+ *  name and colour (the nest's own first, the defaults after). */
+export function useStages(nestId: string | undefined) {
+  const s = useNestSettings(nestId).data as api.NestSettings | undefined;
+  const rules = s?.task_rules;
+  return {
+    order: rules?.stage_order ?? [],
+    doneTags: ((s as any)?.done_tags as string[] | undefined) ?? ["done"],
+    label: (key: string) => stageStyle(rules, key).label || stageLabel(key),
+    color: (key: string | null | undefined) => stageStyle(rules, key).color,
+    /** Only the name the nest typed, for places that otherwise show the raw key. */
+    customLabel: (key: string) => stageStyle(rules, key).label,
+  };
+}
 export const useNodeStewards = (
   nestId: string | undefined,
   nodeId: string | undefined,

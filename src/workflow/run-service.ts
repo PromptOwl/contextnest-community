@@ -24,6 +24,16 @@ import { standingBlockFor, standingRefs, type StandingRef } from "../governance/
 import { CodedError } from "../shared/errors.js";
 import { parseStepDetail } from "./agent-event-schema.js";
 import { runTotals } from "./run-totals.js";
+import { permissionLevel, type NestPermission } from "../shared/access.js";
+import { SERVER_CLAIM, TEST_PREFIX, startedBy } from "../metacognition/store.js";
+
+/** A metacognition agent's runs and cost are owner/admin only (PO-1558 access table): hidden below that. */
+export function hidesServerRuns(perm: NestPermission | null | undefined): boolean {
+  return permissionLevel(perm ?? "none") < permissionLevel("admin");
+}
+
+/** SQL clause that drops server (metacognition) runs from a runs query. Pairs with SERVER_CLAIM. */
+export const NOT_SERVER_RUN = "(claimed_by IS NULL OR claimed_by <> ?)";
 import { idempotencyConflict, isUniqueViolation, VERDICT_RANK } from "./agent-event-schema.js";
 
 export const RUNNABLE_TYPES = ["agent", "skill"];
@@ -680,8 +690,8 @@ export function announceRunFailed(
         kind: "run_failed",
         nestId: run.nest_id,
         subjectId: run.id,
-        actor: run.triggered_by,
-        message: `Run of *${run.agent_node}* failed${err ? ` — ${err}` : ""}`,
+        actor: startedBy(run.triggered_by),
+        message: `${run.triggered_by.startsWith(TEST_PREFIX) ? "Test run" : "Run"} of *${run.agent_node}* failed${err ? ` — ${err}` : ""}`,
       }),
     )
     .catch((e) => console.warn("[runs] run_failed notification failed", (e as Error)?.message));
@@ -722,11 +732,15 @@ export async function getRunTrace(
 /** List runs for a nest, filtered by agent/status, redacted below write tier. */
 export async function listRuns(
   nestId: string,
-  opts: { agent?: string; status?: string; limit?: number; canSeeDetail: boolean },
+  opts: { agent?: string; status?: string; limit?: number; canSeeDetail: boolean; hideServerRuns?: boolean },
 ): Promise<{ count: number; runs: unknown[] }> {
   const db = getDb();
   let sql = "SELECT * FROM runs WHERE nest_id = ?";
   const args: unknown[] = [nestId];
+  if (opts.hideServerRuns) {
+    sql += ` AND ${NOT_SERVER_RUN}`;
+    args.push(SERVER_CLAIM);
+  }
   if (opts.agent) {
     sql += " AND agent_node = ?";
     args.push(opts.agent);

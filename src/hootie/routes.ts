@@ -31,6 +31,7 @@
  * resolveModelCredential (own key with the byok feature, else PromptOwl's
  * gateway). Off → 404 (the route doesn't exist); none → 503 with a reason.
  */
+import { sessionGuard } from "../auth/sessions.js";
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -38,6 +39,7 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { isChannelNode } from "../channels/channel-service.js";
 import { config } from "../config.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
+import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import {
   resolveContext,
@@ -153,6 +155,10 @@ hootieRoutes.post("/chat", async (c) => {
   const credential = own?.credential ?? baseCredential;
   const callModel = own?.model ?? gatewayModel;
   console.log(`[hootie] model=${picked} call=${callModel} ${credentialLabel(credential)}`);
+  // The turn's route: an own key that fails for billing, auth, rate limit or
+  // an outage is asked again on PromptOwl's gateway (po-1419). An own-provider
+  // call falls back to the team model it was renamed from.
+  const route = new ModelRoute(credential, callModel, own ? { fallbackModel: gatewayModel } : {});
 
   let body: ChatBody;
   try {
@@ -333,11 +339,15 @@ hootieRoutes.post("/chat", async (c) => {
   // middleware's nest check ran once, at the start of the turn (access.ts).
   // A failing check fails closed: no access, the same empty `done`, never
   // reported as a model error.
-  const stillAllowed = () =>
-    canStillAsk(nestId, userId).catch((err) => {
+  // The browser session that asked must still be alive: a sign-out mid-turn
+  // ends the answer, as it ends the chat stream.
+  const sessionAlive = await sessionGuard(c, userId);
+  const stillAllowed = async () =>
+    (await sessionAlive()) &&
+    (await canStillAsk(nestId, userId).catch((err) => {
       console.error("[hootie] access re-check failed; ending the turn", nestId, err);
       return false;
-    });
+    }));
 
   return streamSSE(c, async (stream) => {
     // A client that hangs up mid-answer (panel closed, nest switched, a new
@@ -374,6 +384,7 @@ hootieRoutes.post("/chat", async (c) => {
         apiKey: credential.apiKey,
         model: callModel,
         baseUrl: credential.baseUrl,
+        route,
         system: promptFor(canSearch),
         turns,
         tools: canSearch ? tools : [],
@@ -468,7 +479,7 @@ hootieRoutes.post("/chat", async (c) => {
         const text =
           err instanceof ModelRefusedError
             ? err.message
-            : describeModelError(err, { model: hootieModel(credential), gateway: !!credential.baseUrl });
+            : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
         console.error("[hootie] model call failed", nestId, err);
         await stream.writeSSE({ event: "error", data: JSON.stringify({ error: text }) });
         return;
@@ -509,6 +520,9 @@ hootieRoutes.post("/chat", async (c) => {
         answer_only: answerOnly,
         // What Hootie looked at beyond the first retrieval.
         trail: { searches: turn.used.search, reads: turn.used.read, broadened },
+        // po-1419: answered on PromptOwl's gateway because the own key
+        // failed. A quiet note in the answer's meta, not an error.
+        model_fallback: route.fallback ? fallbackMeta(route.fallback) : null,
       }),
     });
     } finally {
@@ -779,4 +793,16 @@ async function deliverMentions(params: {
     thread_id: threadId,
     notified,
   };
+}
+
+/** What the panel shows under an answer that came from the fallback (po-1419). */
+const FALLBACK_WHY: Record<ModelRouteTrace["fallback"], string> = {
+  model_billing: "the server's model key is out of credit",
+  model_auth: "the server's model key was refused",
+  model_rate_limited: "the server's model key is rate-limited",
+  model_timeout: "the server's model gateway timed out",
+  model_error: "the server's model gateway is unavailable",
+};
+export function fallbackMeta(f: ModelRouteTrace): { reason: ModelRouteTrace["fallback"]; note: string } {
+  return { reason: f.fallback, note: `Answered via PromptOwl's gateway (${FALLBACK_WHY[f.fallback]}).` };
 }

@@ -6,7 +6,7 @@
  *
  *   context_conversations      list (default) | create | find | leave | add
  *   context_conversation_read  a conversation's timeline, one thread, or what is new since
- *   context_channel_members    list (default) | invite | join | leave | set_private
+ *   context_channel_members    list (default) | invite | remove | join | leave | set_private
  *   context_chat_preferences   get (default) | set
  *   context_presence           list (default) | set
  *
@@ -37,7 +37,8 @@ import {
   readConversation,
   type ConversationView,
 } from "../chat/conversations.js";
-import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, setChannelPrivate } from "../chat/members.js";
+import { dmNestState } from "../chat/dm-nests.js";
+import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "../chat/members.js";
 import { getPreferences, setPreference } from "../chat/preferences.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS } from "../chat/presence.js";
 import { nestChatEnabled } from "../chat/settings.js";
@@ -51,14 +52,15 @@ export const CHAT_TOOL_DEFINITIONS = [
       "Direct and group messages in this nest (team chat). " +
       'action "list" (default) returns the conversations you are in, each with `unread` and `last_activity_at`; ' +
       '"create" (or "find") starts a conversation with exactly these `members` — people by name or email, agents by @handle — or returns the one that already has that member set (`created` says which); ' +
-      '"leave" leaves a group; "add" adds a `member` to a group. ' +
+      '"leave" leaves a group; "add" adds a `member` to a group; ' +
+      '"nest" shows whether a direct message keeps a shared nest (asked, on, declined, stopped). Asking for one, answering and stopping are for the two people, signed in to the app: an API key or agent is refused (PO-1556). ' +
       "Read one with context_conversation_read { conversation }; post with context_comment { id: \"<conversation id>\", body } (add thread to reply).",
     inputSchema: {
       type: "object" as const,
       properties: {
-        action: { type: "string", description: 'One of "list" (default), "create", "find", "leave", "add".' },
+        action: { type: "string", description: 'One of "list" (default), "create", "find", "leave", "add", "nest" (shared-nest status of a dm; "nest_ask", "nest_answer" and "nest_stop" are refused for keys).' },
         members: { type: "array", items: { type: "string" }, description: "create/find: the other members (you are always one). Names, emails or @handles." },
-        conversation: { type: "string", description: "leave/add: the conversation id (nodes/conversations/<uuid>)." },
+        conversation: { type: "string", description: "leave/add/nest: the conversation id (nodes/conversations/<uuid>)." },
         member: { type: "string", description: "add: who to add — a name, an email or an @handle." },
       },
     },
@@ -89,15 +91,22 @@ export const CHAT_TOOL_DEFINITIONS = [
       'action "list" (default) returns the members and whether the channel is private; ' +
       '"invite" adds a `member` (a person added to the nest, or an agent @handle) — for the nest\'s writers and the channel\'s members; ' +
       '"join" joins a public channel; "leave" leaves one; ' +
-      '"set_private" with `private: true|false` makes it members-only or public again (nest owner/admin). ' +
+      '"set_private" with `private: true|false` makes it members-only or public again (nest owner/admin); ' +
+      '"remove" takes a `member` out (nest owner/admin). A channel that keeps its own nest (PO-1555): its nest\'s readers are its members, ' +
+      "so invite needs `confirm_nest: true` after the person is told, and remove takes them out of the nest at once. " +
       "A private channel does not exist for non-members. Create one with context_channels { action: \"create\", name, private: true }.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        action: { type: "string", description: 'One of "list" (default), "invite", "join", "leave", "set_private".' },
+        action: { type: "string", description: 'One of "list" (default), "invite", "remove", "join", "leave", "set_private".' },
         channel: { type: "string", description: 'The channel: its name ("ops"), "#ops" or its node id.' },
         member: { type: "string", description: "invite: who — a name, an email or an @handle." },
         private: { type: "boolean", description: "set_private: true for members-only, false for public." },
+        confirm_nest: {
+          type: "boolean",
+          description:
+            "invite: true once the person has been told the channel keeps its own nest and that its past is visible to them. Without it, inviting to such a channel answers the notice (code nest_notice) and adds nobody.",
+        },
       },
       required: ["channel"],
     },
@@ -217,6 +226,18 @@ export async function runChatTool(toolName: string, args: Record<string, any>, c
     }
 
     if (toolName === "context_conversations") {
+      if (action === "nest") {
+        const data = await dmNestState(caller, args.conversation);
+        const text =
+          data.status === "on"
+            ? `This conversation keeps a shared nest, "${data.nest?.name}" (${data.nest?.id}), agreed by ${data.agreed_by.join(" and ")}. Only they can read it.`
+            : `Shared nest: ${data.status}.${data.waiting_on_you ? " You were asked: answer in the app." : ""} ${data.rule}`;
+        return { text, data };
+      }
+      if (action === "nest_ask" || action === "nest_answer" || action === "nest_stop") {
+        // EX-6: a signed-in person only. A key (and every agent) is refused.
+        return toolError("Only a signed-in person can ask for, answer or stop a shared nest, in the app. An API key or an agent cannot.", "UNAUTHORIZED_ACTION");
+      }
       if (!action || action === "list") {
         const data = await listConversations(caller);
         const text = data.conversations.length
@@ -252,7 +273,11 @@ export async function runChatTool(toolName: string, args: Record<string, any>, c
       }
       if (readOnly) return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
       if (action === "invite") {
-        const data = await inviteChannelMember(caller, args.channel, args.member);
+        const data = await inviteChannelMember(caller, args.channel, args.member, { confirmNest: args.confirm_nest });
+        return { text: `${data.channel} now has ${data.members.length} member${data.members.length === 1 ? "" : "s"}.`, data };
+      }
+      if (action === "remove") {
+        const data = await removeChannelMember(caller, args.channel, args.member);
         return { text: `${data.channel} now has ${data.members.length} member${data.members.length === 1 ? "" : "s"}.`, data };
       }
       if (action === "join") {
@@ -267,7 +292,7 @@ export async function runChatTool(toolName: string, args: Record<string, any>, c
         const data = await setChannelPrivate(caller, args.channel, args.private);
         return { text: `${data.channel.title} is now ${data.channel.private ? "private (members only)" : "public"}.`, data };
       }
-      return toolError(`Unknown action "${action}" — use list, invite, join, leave or set_private.`, "VALIDATION_FAILED");
+      return toolError(`Unknown action "${action}" — use list, invite, remove, join, leave or set_private.`, "VALIDATION_FAILED");
     }
 
     if (toolName === "context_chat_preferences") {

@@ -17,7 +17,7 @@ import {
 import { AlertTriangle, Info, Users, Link2, Tag, Loader2, ZoomIn, ZoomOut, Maximize2, ListChecks } from "lucide-react";
 import { getNestGraph, getPulls, type ContextPull, type NestGraph, type PullPage } from "../lib/api";
 import { asDocumentGraph } from "../lib/queries";
-import { replayFrame } from "../lib/pull-replay";
+import { replayFrame, fitTargets } from "../lib/pull-replay";
 import { useMediaQuery } from "../lib/use-media-query";
 import { PullList, PullTrace } from "./PullLog";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -186,6 +186,8 @@ export function OntologyGraphView({
   // off-screen entirely).
   const userMoved = useRef(false);
   const fittedSize = useRef({ w: 0, h: 0 });
+  // The replayed pull's documents: a resize refits to them, not the whole graph (po-1434).
+  const replayFocus = useRef<Set<string> | null>(null);
 
   // client px → world coords (undo pan + zoom), for node dragging.
   const toWorld = (clientX: number, clientY: number) => {
@@ -331,6 +333,7 @@ export function OntologyGraphView({
   useEffect(() => {
     setPullPage(null);
     setReplay(null);
+    replayFocus.current = null;
     loadPulls();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nestId]);
@@ -505,7 +508,8 @@ export function OntologyGraphView({
     const resized =
       fittedSize.current.w !== size.w || fittedSize.current.h !== size.h;
     if (!userMoved.current || resized) {
-      fitView(nodes, size.w, size.h);
+      const targets = fitTargets(nodes, replayFocus.current);
+      fitView(targets, size.w, size.h, targets === nodes ? 1.5 : 1.6);
       fittedSize.current = { w: size.w, h: size.h };
     }
   }, [data, size.w, size.h]);
@@ -569,6 +573,7 @@ export function OntologyGraphView({
     const touched = pull.steps
       .map((s) => nodesById.get(s.nodeId))
       .filter((n): n is GNode => !!n);
+    replayFocus.current = touched.length ? new Set(touched.map((n) => n.id)) : null;
     if (touched.length) {
       userMoved.current = true;
       setCameraGlide(!reduceMotion);
@@ -592,6 +597,7 @@ export function OntologyGraphView({
     setReplay((r) => (r ? { ...r, step: i, playing: false } : r));
   const endReplay = () => {
     setReplay(null);
+    replayFocus.current = null;
     setCameraGlide(false);
   };
 

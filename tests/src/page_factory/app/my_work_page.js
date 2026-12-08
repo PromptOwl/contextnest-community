@@ -4,14 +4,14 @@
  * Page location: ui/src/pages/app/my-work/page.tsx
  * Route: /my-work (rail → Work → My Work)
  *
- * My Work is the cross-nest inbox: the notifications strip, the reviews and
- * deletion/archive requests waiting on the caller (with a batch bar over the
- * reviews), "Waiting on others" for what the caller handed off, and the pager.
- * It opens two dialogs of its own — ReviewActions (approve / reject one
- * review) and the governance ReasonDialog (requests and batch decisions).
- *
- * The page carries three `data-testid`s (the batch bar's); everything else is
- * addressed by role, accessible name or visible text, as in nests_page.js.
+ * My Work is the cross-nest inbox. Section tabs (Reviews, Tasks, Mentions,
+ * Notifications) sit along the top. The Reviews section is a workspace: four
+ * queues (Review, Sent back, Drafts, Mine) on the left, each row a QueueRow
+ * (ui/src/components/my-work/QueueRow.tsx), and a pane on the right that opens
+ * the clicked row — the ReviewPane decision rail for a review
+ * (ui/src/components/governance/ReviewPane.tsx, layout="workspace"), or the
+ * request pane for a deletion / archive / access ask. Batch decisions, a row's
+ * own Approve and every request decision confirm in the governance ReasonDialog.
  */
 
 import logger from '../../helper/logger/logger.js';
@@ -38,14 +38,14 @@ class MyWorkPage {
     // ── Page shell ────────────────────────────────────────────────────────
     this.pageTitle = page.getByTestId('page-title');
     // The page's own root — rows are scoped to it so the rail never matches.
-    this.root = page
-      .locator('div.space-y-4')
-      .filter({ has: this.pageTitle })
-      .last();
+    this.root = page.getByTestId('my-work');
     this.loader = page.getByText('Loading your work…');
     this.emptyState = page.getByText("You're all caught up — nothing waiting on you.");
+    // EX-34: a failed /me/work read says so, with Retry, instead of "caught up".
+    this.loadError = page.getByTestId('my-work-load-error');
+    this.retry = this.loadError.getByRole('button', { name: 'Retry' });
 
-    // ── Notifications strip ───────────────────────────────────────────────
+    // ── Notifications tab ─────────────────────────────────────────────────
     this.markAllRead = page.getByRole('button', { name: 'Mark all read' });
     this.notificationsStrip = page.locator('div.rounded-lg').filter({ has: this.markAllRead });
     // "(N)" beside the heading — how many unread notifications were fetched.
@@ -58,45 +58,43 @@ class MyWorkPage {
       name: 'Show less',
     });
 
-    // ── Inbox: reviews, then requests ─────────────────────────────────────
-    // Every inbox row leads with its kind badge; "Waiting on others" rows
-    // don't have one, which is what tells the two lists apart.
-    this.kindBadges = this.root.locator('span.uppercase');
-    this.inboxRows = this.root.locator('div.group').filter({ has: page.locator('span.uppercase') });
-    this.requestsDivider = this.root.getByText(/^\d+ requests? · approve or reject each one$/);
+    // ── Queue rows: reviews then requests (Review), or your own (Mine) ────
+    this.inboxRows = this.root.getByTestId('my-work-row');
 
-    // Batch bar (the page's own data-testids)
+    // Batch bar
     this.selectAll = page.getByTestId('work-select-all');
     this.bulkApprove = page.getByTestId('work-bulk-approve');
     this.bulkReject = page.getByTestId('work-bulk-reject');
     this.clearSelection = this.root.getByRole('button', { name: 'Clear', exact: true });
-    this.selectAllLabel = this.root.getByText(/^Select all \d+ reviews$/);
+    this.selectAllLabel = this.root.getByText(/^Select all up-to-date \(\d+\)$/);
     this.selectedLabel = this.root.getByText(/^\d+ selected$/);
     this.capWarning = this.root.getByText(/^Up to \d+ per nest — deselect \d+\.$/);
-
-    // ── Waiting on others ─────────────────────────────────────────────────
-    this.waitingHeading = page.getByRole('heading', { name: 'Waiting on others' });
-    // The count pill sits beside the heading.
-    this.waitingCount = this.waitingHeading.locator('xpath=following-sibling::span[1]');
-    // The list starts folded.
-    this.waitingToggle = page.getByTestId('my-work-waiting-toggle');
-    this.waitingRows = this.root
-      .locator('div.group')
-      .filter({ hasNot: page.locator('span.uppercase') });
 
     // ── Pager ─────────────────────────────────────────────────────────────
     this.prevPage = this.root.getByRole('button', { name: 'Prev' });
     this.nextPage = this.root.getByRole('button', { name: 'Next' });
     this.pageIndicator = this.root.getByText(/^Page \d+ of \d+$/);
 
-    // ── ReviewActions dialog (ui/src/components/governance/ReviewActions.tsx)
-    this.approveDialog = page.getByRole('dialog', { name: 'Approve Document' });
-    this.rejectDialog = page.getByRole('dialog', { name: 'Reject Document' });
-    this.reviewDialog = this.approveDialog.or(this.rejectDialog);
-    this.reviewNote = page.locator('#review-note');
-    this.reviewNoteLabel = page.locator('label[for="review-note"]');
-    this.reviewError = this.reviewDialog.getByRole('alert');
-    this.reviewCancel = this.reviewDialog.getByRole('button', { name: 'Cancel', exact: true });
+    // ── Review pane: the decision rail for the open review ────────────────
+    this.reviewPane = page.getByTestId('my-work-review-pane');
+    this.paneApprove = this.reviewPane.getByTestId('review-pane-approve');
+    this.paneReject = this.reviewPane.getByTestId('review-pane-reject');
+    this.paneRequestChanges = this.reviewPane.getByTestId('review-pane-request-changes');
+    this.paneSkip = this.reviewPane.getByTestId('review-pane-skip');
+    this.paneCancel = this.reviewPane.getByTestId('review-pane-cancel');
+    this.paneNote = this.reviewPane.getByTestId('review-pane-note-input');
+    this.paneAddComment = this.reviewPane.getByRole('button', { name: 'Add a comment' });
+    // The decision's error line has no test id of its own.
+    this.paneError = this.reviewPane.locator('p.text-xs.text-destructive');
+    // Mine: your own submission has Withdraw instead of a decision.
+    this.paneWithdraw = this.reviewPane.getByRole('button', { name: 'Withdraw from review' });
+
+    // ── Request pane: a deletion, archive or access ask ───────────────────
+    this.requestPane = page.getByTestId('my-work-request-pane');
+    this.requestDelete = this.requestPane.getByRole('button', { name: 'Delete', exact: true });
+    this.requestApprove = this.requestPane.getByRole('button', { name: 'Approve', exact: true });
+    this.requestReject = this.requestPane.getByRole('button', { name: 'Reject', exact: true });
+    this.requestOpen = this.requestPane.getByRole('button', { name: 'Open', exact: true });
 
     // ── ReasonDialog (ui/src/components/governance/ReasonDialog.tsx) ──────
     this.reasonInput = page.getByTestId('reason-dialog-input');
@@ -135,8 +133,15 @@ class MyWorkPage {
     const [response] = await Promise.all([
       this.page.waitForResponse((res) => {
         const url = new URL(res.url());
-        // The page's own read — the rail badge asks for `?limit=1`.
-        return url.pathname === '/me/work' && !url.searchParams.has('limit');
+        // The page's own read — the rail badge asks for `?limit=1`, the chat
+        // sidebar for `?sections=mentions`.
+        // Only after the navigation commits: a refetch from the page we leave dies with it.
+        return (
+          new URL(this.page.url()).pathname === '/my-work' &&
+          url.pathname === '/me/work' &&
+          !url.searchParams.has('limit') &&
+          !url.searchParams.has('sections')
+        );
       }),
       this.goto({ settle: false }),
     ]);
@@ -150,6 +155,29 @@ class MyWorkPage {
     logger.info('Opening My Work from the rail');
     await this.railItem.click();
     await this.pageTitle.filter({ hasText: 'My Work' }).waitFor({ state: 'visible' });
+  }
+
+  // ── Section tabs and review queues ──────────────────────────────────────
+
+  /** A section tab: reviews / tasks / mentions / notifications. */
+  tab(key) {
+    return this.page.getByTestId(`my-work-tab-${key}`);
+  }
+
+  async openTab(key) {
+    logger.info(`Opening My Work tab: ${key}`);
+    await this.tab(key).click();
+    await this.page.locator(`[data-testid="my-work-tab-${key}"][aria-selected="true"]`).waitFor();
+  }
+
+  /** A review queue tab: review / sent_back / drafts / mine. */
+  queueTab(key) {
+    return this.page.getByTestId(`my-work-queue-${key}`);
+  }
+
+  /** The count pill on a queue tab. */
+  queueCount(key) {
+    return this.queueTab(key).locator('span');
   }
 
   // ── Notifications ───────────────────────────────────────────────────────
@@ -169,27 +197,41 @@ class MyWorkPage {
     return this.notificationRow(text).getByRole('button', { name: 'Mark as read' });
   }
 
-  // ── Inbox rows ──────────────────────────────────────────────────────────
+  // ── Queue rows ──────────────────────────────────────────────────────────
 
-  /**
-   * One inbox row (review or request), located by text it carries — its
-   * title, or a request's reason when the title isn't unique enough.
-   */
+  /** One queue row, located by text it carries — its title or its path. */
   workRow(text) {
     return this.inboxRows.filter({ hasText: text });
   }
 
-  /** The row's kind badge: Review / Deletion / Archive. */
+  /**
+   * A request row of one kind (Deletion / Archive / Access). Every review-queue
+   * row names its nest, so a nest-level ask is told apart by its badge.
+   */
+  requestRow(text, kind) {
+    return this.workRow(text).filter({
+      has: this.page.locator('span.uppercase', { hasText: kind }),
+    });
+  }
+
+  /** The row's badge: Deletion / Archive / Access on a request; Outdated or a priority on a review. */
   rowKind(text) {
     return this.workRow(text).locator('span.uppercase').first();
   }
 
-  /**
-   * The row's title button — "<title> in <nest> · <requester> · <time>" — which
-   * opens the document, or the nest for a folder/nest request.
-   */
+  /** The row's title. */
+  rowTitle(text) {
+    return this.workRow(text).locator('span.text-sm.font-medium');
+  }
+
+  /** The row's own button — opens it in the pane. */
   rowOpen(text) {
     return this.workRow(text).locator('button.text-left');
+  }
+
+  async openRow(text) {
+    logger.info(`Opening My Work row: ${text}`);
+    await this.rowOpen(text).click();
   }
 
   /**
@@ -200,80 +242,29 @@ class MyWorkPage {
     return this.workRow(text).locator('button[role="checkbox"]');
   }
 
-  /**
-   * Row actions. `exact` matters: the row's title button is named after the
-   * document, so a title that merely contains "approve" or "delete" would
-   * match a substring query as well as the action itself.
-   */
+  /** A review row's own Approve: selects that row and opens the batch confirm. */
   rowApprove(text) {
-    return this.workRow(text).getByRole('button', { name: 'Approve', exact: true });
+    return this.workRow(text).getByTestId('my-work-row-approve');
   }
 
-  rowReject(text) {
-    return this.workRow(text).getByRole('button', { name: 'Reject', exact: true });
-  }
-
-  rowDelete(text) {
-    return this.workRow(text).getByRole('button', { name: 'Delete', exact: true });
-  }
-
-  /** Every enabled (i.e. review-row) checkbox in the inbox. */
+  /** Every enabled (i.e. up-to-date review) checkbox in the queue. */
   get reviewCheckboxes() {
     return this.inboxRows.locator('button[role="checkbox"]:not([disabled])');
   }
 
   /**
-   * The inbox as it reads top to bottom: each row's kind, with the requests
-   * divider in place — e.g. ['Review', 'Review', 'divider', 'Deletion'].
+   * The queue as it reads top to bottom: each row's kind — e.g.
+   * ['Review', 'Review', 'Deletion']. A review's own badge (Outdated, a
+   * priority) is not a kind.
    * @returns {Promise<string[]>}
    */
   async inboxLayout() {
-    // The list is the divider's parent when there are requests, else the
-    // first row's.
-    const anchor = (await this.requestsDivider.count())
-      ? this.requestsDivider
-      : this.inboxRows.first();
-    return anchor.locator('xpath=..').evaluate((list) =>
-      [...list.children]
-        .map((child) => {
-          const badge = child.querySelector('span.uppercase');
-          if (badge) return badge.textContent.trim();
-          return /approve or reject each one/.test(child.textContent) ? 'divider' : null;
-        })
-        .filter(Boolean)
+    return this.inboxRows.evaluateAll((rows) =>
+      rows.map((row) => {
+        const badge = row.querySelector('span.uppercase')?.textContent.trim();
+        return ['Deletion', 'Archive', 'Access'].includes(badge) ? badge : 'Review';
+      })
     );
-  }
-
-  // ── ReviewActions dialog ────────────────────────────────────────────────
-
-  /**
-   * Open the approve dialog for a review row.
-   * @param {string} title
-   */
-  async openApprove(title) {
-    logger.info(`Opening approve dialog: ${title}`);
-    await this.rowApprove(title).click();
-    await this.approveDialog.waitFor({ state: 'visible' });
-  }
-
-  /**
-   * Open the reject dialog for a review row.
-   * @param {string} title
-   */
-  async openReject(title) {
-    logger.info(`Opening reject dialog: ${title}`);
-    await this.rowReject(title).click();
-    await this.rejectDialog.waitFor({ state: 'visible' });
-  }
-
-  /** The approve dialog's own confirm button. */
-  get approveConfirm() {
-    return this.approveDialog.getByRole('button', { name: 'Approve', exact: true });
-  }
-
-  /** The reject dialog's own confirm button. */
-  get rejectConfirm() {
-    return this.rejectDialog.getByRole('button', { name: 'Reject', exact: true });
   }
 
   // ── ReasonDialog ────────────────────────────────────────────────────────
@@ -286,17 +277,6 @@ class MyWorkPage {
     return this.page.getByRole('dialog', {
       name: typeof title === 'string' ? new RegExp(`^${escapeRegExp(title)}$`) : title,
     });
-  }
-
-  // ── Waiting on others ───────────────────────────────────────────────────
-
-  /** One "Waiting on others" row, located by its title. */
-  waitingRow(text) {
-    return this.waitingRows.filter({ hasText: text });
-  }
-
-  waitingWithdraw(text) {
-    return this.waitingRow(text).getByRole('button', { name: 'Withdraw', exact: true });
   }
 
   // ── Toasts ──────────────────────────────────────────────────────────────

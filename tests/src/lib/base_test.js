@@ -107,6 +107,7 @@ import NestSettingsApi from './nest_settings_api.js';
 import ReaderModePage from '../page_factory/app/reader_mode_page.js';
 // REST helper used to arrange Reader Mode preconditions (Reader mode, visibility, shares)
 import ReaderModeApi from './reader_mode_api.js';
+import AppPinsApi from './app_pins_api.js';
 // Document Version History (the history dialog, restore, Compare, the HTML page's version banner)
 import VersionHistoryPage from '../page_factory/app/version_history_page.js';
 // REST helper used to arrange Version History preconditions (versions, reviews, shares)
@@ -551,6 +552,12 @@ const roleFixtures = roleAliases.reduce((acc, roleName) => {
       get readerModeApi() {
         if (!this._readerModeApi) this._readerModeApi = new ReaderModeApi(this.page);
         return this._readerModeApi;
+      },
+
+      /** REST helper for the App Pins suite (PO-1613). One instance per role and test. */
+      get appPinsApi() {
+        if (!this._appPinsApi) this._appPinsApi = new AppPinsApi(this.page);
+        return this._appPinsApi;
       },
 
       // Document page → Version history dialog, Compare menu, HTML page's version banner

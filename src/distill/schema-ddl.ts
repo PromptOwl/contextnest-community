@@ -1,5 +1,5 @@
 /**
- * Migration 102: the columns that the distill page adds to `distill_jobs`.
+ * Migration 110: the columns that the distill page adds to `distill_jobs`.
  *
  *   source_kind  the adapter that read the source. A row from before this
  *                migration has 'url'.

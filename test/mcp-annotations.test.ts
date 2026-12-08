@@ -16,9 +16,15 @@ type Tool = { name: string; annotations?: Record<string, unknown> };
 
 /** Only reads: nothing in the nest or the server changes. */
 const READ_ONLY = [
+  // Agent principal (PO-1425): a hired agent's own handle, nest and owner.
+  "context_agent_identity",
   "context_public_links",
   "nest_index",
+  // App pins (PO-1613): listing the app tiles on Home or a nest's front.
+  "context_app_pins",
   "context_onboarding",
+  "context_appearance",
+  "context_recipes",
   "context_init",
   "context_instructions_history",
   "context_overview",
@@ -69,6 +75,7 @@ const READ_ONLY = [
   "context_surfaces_links_list",
   "context_surfaces_link_reviews_list",
   "context_surfaces_settings_get",
+  "context_model_route_get",
   "context_surfaces_windows_list",
   "context_surfaces_proposals_list",
   "context_surfaces_my_pending",
@@ -89,6 +96,9 @@ const READ_ONLY = [
 
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
+  "context_appearance_update",
+  // po-1419: overwrites the server's fallback setting.
+  "context_model_route_update",
   "context_public_link_update",
   "context_public_link_revoke",
   "context_instructions_update",

@@ -15,6 +15,7 @@ import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
 import { readDraft, writeDraft, clearDraft } from "../lib/draft";
 import { canSaveTagsAlone, saveOutcome } from "../lib/save-outcome";
+import { stripLeadingTitle } from "../lib/reader";
 import { setNavGuard, bypassNavGuard, dropParkedEntries } from "../lib/nav-guard";
 import { MAX_FOLDER_DEPTH } from "../lib/constants";
 import { documentLink } from "../lib/nest-url";
@@ -157,7 +158,9 @@ import { TaskActivityTimeline } from "./TaskActivityTimeline";
 import { relatedDocs } from "../lib/related";
 import { copyTextWithToast } from "../lib/clipboard";
 import { CopyButton } from "@/components/ui/copy-button";
-import { ViewNodePage } from "./ViewNodePage";
+import { cn } from "@/lib/utils";
+import { ViewAppFullScreen, ViewAppPanel, ViewModeControls, ViewNodePage, useViewAppMode } from "./ViewNodePage";
+import { hasAppDefaultTag, toggleAppDefaultTag } from "../lib/view-app-mode";
 import { ViewBlocksEditor } from "./ViewBlocksEditor";
 import { VIEW_SEED_BLOCK, viewJson, type ViewMeta } from "../lib/view-blocks";
 import { unlinkedMentions } from "../lib/unlinked-mentions";
@@ -409,6 +412,7 @@ export function DocumentEditor({
   // Creator + everyone else with a hand in the doc (version authors ∪
   // document-scope grantees) — server-resolved on GET /nodes/:id.
   const [author, setAuthor] = useState<string | null>(null);
+  const [agentAuthor, setAgentAuthor] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   // Who sealed the latest version — human and agent (node detail `last_edit`).
   const [lastEdit, setLastEdit] = useState<LastEdit | null>(null);
@@ -470,7 +474,7 @@ export function DocumentEditor({
     ...reads.mentionable(nestId),
     enabled: !!nestId && !isNew && !!adminStatus?.me,
   });
-  const authorName = author ? displayNameFor(author, roster?.people) : null;
+  const authorName = author ? agentAuthor || displayNameFor(author, roster?.people) : null;
   const lastEditBy = lastEditParts(lastEdit, roster?.people);
   // Who deletes outright: the nest admin/owner tier, plus the person who wrote
   // the document — asking permission to delete your own work is the wrong
@@ -534,6 +538,8 @@ export function DocumentEditor({
   // The `view:` block of a type: view node (null for other types, and for
   // read-only callers, whom the server withholds it from). Other keys ride along.
   const [viewMeta, setViewMeta] = useState<ViewMeta | null>(null);
+  // App mode (two booleans every reader of a view gets from the node read).
+  const [viewApp, setViewApp] = useState<{ available: boolean; default: boolean } | null>(null);
   const loadedViewRef = useRef("");
   // Bumped after each save so the preview frame reloads the saved layout.
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -986,7 +992,7 @@ export function DocumentEditor({
     (async () => {
       try {
         const { census } = await qc.fetchQuery(reads.census(nestId));
-        if (!cancelled) setNestFolders(census.folders.map((f) => f.path));
+        if (!cancelled && census) setNestFolders(census.folders.map((f) => f.path));
       } catch {
         /* best-effort: the picker still offers document-derived folders */
       }
@@ -1196,6 +1202,7 @@ export function DocumentEditor({
       const loadedView = node?.type === "view" && node?.view ? (node.view as ViewMeta) : null;
       setViewMeta(loadedView);
       loadedViewRef.current = loadedView ? viewJson(loadedView) : "";
+      setViewApp(node?.type === "view" && node?.view_app ? (node.view_app as { available: boolean; default: boolean }) : null);
       setPdfMeta(node?.type === "pdf" && node?.pdf ? (node.pdf as api.PdfMeta) : null);
       const loadedSchedule =
         node?.schedule == null ? "" : String(node.schedule);
@@ -1216,6 +1223,7 @@ export function DocumentEditor({
       setStatus(node?.status ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
       setAuthor(node?.author ?? null);
+      setAgentAuthor((node as any)?.author_name ?? null);
       setUpdatedAt(node?.updated_at ?? null);
       setLastEdit(((node as any)?.last_edit ?? null) as LastEdit | null);
       loadedUpdatedAtRef.current = node?.updated_at ?? null;
@@ -2523,6 +2531,22 @@ export function DocumentEditor({
   // Artifact nodes are hosted HTML, not markdown — render the sandboxed
   // viewer + annotation surface instead of the editor. Gated on a loaded node
   // so all hooks above still run unconditionally (rules-of-hooks).
+  // App mode for a view with an app (an html block). Writers see their own
+  // draft: the app exists when the block list they are editing has an html
+  // block, and the default follows the tags they are editing.
+  const viewHasApp =
+    effectiveType === "view" &&
+    !isNew &&
+    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
+  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
+  const viewApp_ = useViewAppMode({
+    nestId,
+    nodeId,
+    userEmail: adminStatus?.me?.email ?? null,
+    available: viewHasApp && !loading,
+    authorDefault: viewAppDefault,
+  });
+
   if (!isNew && !loading && nodeType === ARTIFACT_NODE_TYPE) {
     return (
       <>
@@ -2779,7 +2803,9 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} />}
+          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
+          {/* A view with an app: Page | App, and Full screen. */}
+          <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing
               also leaves comment mode, or the rail would reopen itself. */}
           {!isNew && (
@@ -2977,9 +3003,30 @@ export function DocumentEditor({
         </div>
       </div>
 
+      {/* App mode: just the view's app under the top bar; the document,
+          its blocks and the layout stay mounted (unsaved edits survive) but
+          out of sight. */}
+      {viewApp_.showApp && (
+        <ViewAppPanel
+          nestId={nestId}
+          nodeId={nodeId}
+          title={title}
+          version={viewMeta ? baseVersion : null}
+          reloadKey={`${baseVersion ?? ""}-${previewNonce}`}
+        />
+      )}
+      {viewApp_.fullScreen && (
+        <ViewAppFullScreen
+          nestId={nestId}
+          nodeId={nodeId}
+          title={title}
+          version={viewMeta ? baseVersion : null}
+          onClose={viewApp_.closeFullScreen}
+        />
+      )}
       {/* Body: a reading-width column (the document) with the comments rail
           beside it when open. */}
-      <div className="flex flex-1 flex-col items-stretch lg:flex-row lg:items-start">
+      <div className={cn("flex flex-1 flex-col items-stretch lg:flex-row lg:items-start", viewApp_.showApp && "hidden")}>
         {/* The column is at least a window tall so the action bar sits at the
             window bottom on a short document too (mt-auto), and sticks there
             while a long one scrolls under it. 7rem = app header + top bar. */}
@@ -3226,7 +3273,7 @@ export function DocumentEditor({
                     >
                     {author && (
                       <span className="inline-flex items-center gap-1.5">
-                        Created by <span className="font-medium text-foreground/80" title={author}>{authorName}</span>
+                        Created by <span className="font-medium text-foreground/80" title={agentAuthor ?? author ?? undefined}>{authorName}</span>
                       </span>
                     )}
                     {/* Last edited by: the human, then the agent the write
@@ -3237,7 +3284,7 @@ export function DocumentEditor({
                         data-testid="document-last-edited-by"
                       >
                         Last edited by{" "}
-                        <span className="font-medium text-foreground/80" title={lastEdit?.edited_by}>
+                        <span className="font-medium text-foreground/80" title={lastEdit?.edited_by_system ?? lastEdit?.edited_by}>
                           {lastEditBy.human}
                         </span>
                         {lastEditBy.agent && (
@@ -3673,6 +3720,7 @@ export function DocumentEditor({
                     people={roster?.people ?? []}
                     me={currentEmail}
                     canEdit={canEditContent && !isArchived}
+                    canInvite={(canShare || permission === "admin") && !isArchived}
                     onSaved={(n) => {
                       if (typeof n?.version === "number") setBaseVersion(n.version);
                       setAssignee(n?.assignee ?? undefined);
@@ -4314,8 +4362,10 @@ export function DocumentEditor({
                                same tokens the editor's code blocks use. */
                             <CodeHighlight code={content} data-testid="tool-source-view" />
                           ) : (
+                            // The title bar is right above: a first heading that
+                            // repeats it is not shown again. The body keeps it.
                             <DocumentViewer
-                              content={content}
+                              content={stripLeadingTitle(content, title)}
                               onWikiLinkClick={(title, displayText) =>
                                 handleWikiLinkClick(title, null, displayText)
                               }
@@ -4399,6 +4449,15 @@ export function DocumentEditor({
                             title={title}
                             version={viewMeta ? baseVersion : null}
                             reloadKey={`${baseVersion ?? ""}-${previewNonce}`}
+                            appDefault={viewAppDefault}
+                            onAppDefaultChange={
+                              viewHasApp && viewMeta && !viewReadOnly
+                                ? (on) => {
+                                    setTags((t) => toggleAppDefaultTag(t, on));
+                                    setTouched(true);
+                                  }
+                                : undefined
+                            }
                           />
                         )}
                       </div>

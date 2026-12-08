@@ -8,7 +8,7 @@
  * Activity → Schedules row; the full step-by-step trace is the Run tab.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Play, Pencil, Trash2, Plus, Brain, ChevronDown, ChevronRight } from "lucide-react";
+import { Loader2, Play, Pencil, Trash2, Plus, Brain, ChevronDown, ChevronRight, Settings2 } from "lucide-react";
 import {
   listMetacognitionAgents,
   saveMetacognitionAgent,
@@ -18,12 +18,14 @@ import {
   listRuns,
   type MetacognitionAgent,
   type MetacognitionTrace,
+  unusableVerdict,
   type RunSummary,
 } from "../lib/api";
 import { formatServerDate } from "../lib/dates";
 import { AgentActivity } from "./AgentActivity";
 import { emptyForm, formFromConfig, summarize, type FormState } from "../lib/metacognition-form";
 import { MetacognitionForm } from "./MetacognitionForm";
+import { KeepCurrentSetup } from "./KeepCurrentSetup";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { useAuth } from "../auth/AuthContext";
@@ -68,9 +70,15 @@ export function ManagedBySlack({ managed, canOpenSetup }: { managed: NonNullable
         ? `Proposes into ${managed.folders.map((f) => (f === "/" ? "the top level" : f)).join(", ")}.`
         : "It has no folders yet, so it proposes nothing: add starter folders in Slack setup."}{" "}
       {canOpenSetup ? (
-        <a href="/control-room?section=setup" className="text-primary underline underline-offset-2">
-          Change it in Control room → Setup
-        </a>
+        <>
+          <a href="/control-room?section=agents" className="text-primary underline underline-offset-2">
+            Update its settings
+          </a>{" "}
+          ·{" "}
+          <a href="/control-room?section=setup" className="text-primary underline underline-offset-2">
+            Change it in Control room → Setup
+          </a>
+        </>
       ) : (
         "A server admin can change it in Control room → Setup."
       )}
@@ -97,6 +105,8 @@ export function MetacognitionPanel({
   // an existing agent's saved config.
   const [draft, setDraft] = useState<{ form: FormState; isNew: boolean } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // The one-screen setup (PO-1558): a new agent (agentId null) or an existing one.
+  const [setup, setSetup] = useState<{ agentId: string | null } | null>(null);
   // Which agents have their activity history open.
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (id: string) =>
@@ -149,7 +159,8 @@ export function MetacognitionPanel({
         A metacognition agent is an agent document this server runs for you, under its own name. It reads
         the folders you give it, checks its feeds and MCP tools, looks back at how its earlier proposals were
         judged, and <b>proposes</b> fixes — every change goes to a reviewer, nothing is published by the
-        agent. Runs use PromptOwl credits, or your own key if you've added one. Schedule it under Activity.
+        agent. Runs use PromptOwl credits, or your own key if you've added one. Set one up, with how often it
+        runs, on one screen.
       </p>
 
       {error && (
@@ -158,7 +169,35 @@ export function MetacognitionPanel({
         </div>
       )}
 
-      {loading ? (
+      {!setup && !draft && (
+        <Button size="sm" onClick={() => setSetup({ agentId: null })} data-testid="keep-current-open">
+          <Plus className="h-3.5 w-3.5 mr-1" /> Set up an agent that keeps this nest current
+        </Button>
+      )}
+
+      {setup && (
+        <KeepCurrentSetup
+          key={setup.agentId ?? "new"}
+          nestId={nestId}
+          agentId={setup.agentId}
+          onSaved={() => void load()}
+          onClose={() => {
+            setSetup(null);
+            void load();
+          }}
+          onMoreSettings={async (nodeId) => {
+            const all = await listMetacognitionAgents(nestId).catch(() => agents);
+            const a = all.find((x) => x.node_id === nodeId);
+            setSetup(null);
+            // No settings saved yet (a set-up that stopped halfway): the full form finishes it.
+            if (a) setDraft({ form: formFromConfig(a.node_id, a.enabled, a), isNew: false });
+            else setDraft({ form: emptyForm(nodeId, agentDocs.find((d) => d.id === nodeId)?.title ?? nodeId), isNew: true });
+            void load();
+          }}
+        />
+      )}
+
+      {setup ? null : loading ? (
         <div className="py-8 text-center text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin inline" />
         </div>
@@ -168,19 +207,20 @@ export function MetacognitionPanel({
           <p className="text-sm font-medium mb-1">No metacognition agents yet</p>
           <p className="text-xs text-muted-foreground">
             {agentDocs.length
-              ? "Turn one of this nest's agent documents into one below."
-              : "Create an agent document first (Documents → New → type Agent). Its approved text is the agent's instructions."}
+              ? "Set one up above, or turn one of this nest's agent documents into one below."
+              : "Set one up above: say what to keep current and how often, on one screen."}
           </p>
         </div>
       ) : (
         <div className="rounded-lg border divide-y">
           {agents.map((a) => {
-            const last = runs.find((r) => r.agent_node === a.node_id);
+            const found = runs.find((r) => r.agent_node === a.node_id);
+            const last = found && unusableVerdict(found) ? { ...found, status: "failed" as const } : found;
             return (
               <div key={a.node_id} className="px-3 py-2.5 space-y-1" data-testid="metacognition-agent-row">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <Avatar avatar={a.persona.avatar} name={a.persona.name} />
-                  <span className="font-medium truncate shrink-0 max-w-[16rem]">{a.persona.name}</span>
+                  <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{a.persona.name}</span>
                   {a.managed_by ? (
                     <Badge variant="secondary" className="text-[10px] shrink-0">
                       Managed by Slack
@@ -245,6 +285,18 @@ export function MetacognitionPanel({
                         {last?.status === "running" ? "Running" : "Run now"}
                       </Button>
                       <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs shrink-0"
+                        onClick={() => {
+                          setDraft(null);
+                          setSetup({ agentId: a.node_id });
+                        }}
+                        data-testid="keep-current-row-open"
+                      >
+                        <Settings2 className="h-3.5 w-3.5 mr-1" /> Instructions and schedule
+                      </Button>
+                      <Button
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 shrink-0"
@@ -281,6 +333,11 @@ export function MetacognitionPanel({
                       <span className="text-muted-foreground mr-1.5">{formatServerDate(last.started_at)}</span>
                       <RunCost trace={last.trace as MetacognitionTrace | null} />
                     </div>
+                    {last.trace?.error && (
+                      <div className="text-destructive" data-testid="metacognition-run-error">
+                        {last.trace.error}
+                      </div>
+                    )}
                     {(last.trace as MetacognitionTrace | null)?.summary && (
                       <div className="text-muted-foreground line-clamp-2" data-testid="metacognition-run-summary">
                         {(last.trace as MetacognitionTrace).summary}
@@ -304,7 +361,7 @@ export function MetacognitionPanel({
         </div>
       )}
 
-      {!draft && unconfigured.length > 0 && (
+      {!draft && !setup && unconfigured.length > 0 && (
         <Button
           variant="outline"
           size="sm"

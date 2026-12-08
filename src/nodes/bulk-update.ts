@@ -22,6 +22,7 @@
  */
 import { DocumentNotFoundError } from "@promptowl/contextnest-engine";
 import { engineCache, sealedFor } from "./engine.js";
+import { withSealsHeld } from "./seal-queue.js";
 import { updateNode } from "./service.js";
 import * as versions from "../governance/version-service.js";
 import { isDueDate, taskFieldsOf } from "./task-fields.js";
@@ -209,6 +210,8 @@ async function columnOp(nestId: string, userId: string, boardId: string, column:
       throw new ValidationError(
         "Status moves through review, not the board — submit or approve the documents instead.",
       );
+    case "creator":
+      throw new ValidationError("Who created a document doesn't change — a Created by board can't be a move target.");
     case "folder":
       throw new ValidationError("Folder boards move documents between folders — use context_move per document.");
     case "field":
@@ -340,110 +343,114 @@ export async function bulkUpdateNodes(
   const remove = new Set([...(patch.remove_tags ?? []), ...(col?.drop ?? [])]);
 
   const { storage } = await engineCache.get(nestId);
-  const results: BulkRowResult[] = [];
-  for (const rawId of ids) {
-    let id = rawId;
-    try {
-      id = assertSafeNodeId(rawId);
-    } catch (err) {
-      results.push({ id: rawId, ...reasonOf(err) });
-      continue;
-    }
-    // Unreadable reads exactly like missing — a bulk call is not an oracle.
-    if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) {
-      results.push({ id, outcome: "skipped", code: "not_found", reason: "Node not found" });
-      continue;
-    }
-    // The head we computed the change from. The write refuses (inside the
-    // node lock) if anyone saved in between, instead of overwriting their
-    // tags with a set derived from the older read.
-    let head: number;
-    let node;
-    try {
-      head = await versions.getCurrentVersion(nestId, id);
-      node = await storage.readDocument(id);
-    } catch (err) {
-      // Only a missing document reads as not_found; an IO error or lock
-      // timeout is reported as what it is.
-      const missing =
-        err instanceof DocumentNotFoundError ||
-        err instanceof NotFoundError ||
-        (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
-      results.push(
-        missing
-          ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" }
-          : { id, ...reasonOf(err) },
-      );
-      continue;
-    }
-    const title = String(node.frontmatter.title ?? id);
-    const edit = await canUserEdit(nestId, id, caller.userEmail);
-    if (!edit.allowed) {
-      results.push({ id, title, outcome: "skipped", code: "forbidden", reason: `You can't edit this: ${edit.reason}` });
-      continue;
-    }
+  // One seal for the whole batch, not one per row (seal-queue.ts).
+  const results = await withSealsHeld(nestId, async () => {
+    const results: BulkRowResult[] = [];
+    for (const rawId of ids) {
+      let id = rawId;
+      try {
+        id = assertSafeNodeId(rawId);
+      } catch (err) {
+        results.push({ id: rawId, ...reasonOf(err) });
+        continue;
+      }
+      // Unreadable reads exactly like missing — a bulk call is not an oracle.
+      if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) {
+        results.push({ id, outcome: "skipped", code: "not_found", reason: "Node not found" });
+        continue;
+      }
+      // The head we computed the change from. The write refuses (inside the
+      // node lock) if anyone saved in between, instead of overwriting their
+      // tags with a set derived from the older read.
+      let head: number;
+      let node;
+      try {
+        head = await versions.getCurrentVersion(nestId, id);
+        node = await storage.readDocument(id);
+      } catch (err) {
+        // Only a missing document reads as not_found; an IO error or lock
+        // timeout is reported as what it is.
+        const missing =
+          err instanceof DocumentNotFoundError ||
+          err instanceof NotFoundError ||
+          (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
+        results.push(
+          missing
+            ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" }
+            : { id, ...reasonOf(err) },
+        );
+        continue;
+      }
+      const title = String(node.frontmatter.title ?? id);
+      const edit = await canUserEdit(nestId, id, caller.userEmail);
+      if (!edit.allowed) {
+        results.push({ id, title, outcome: "skipped", code: "forbidden", reason: `You can't edit this: ${edit.reason}` });
+        continue;
+      }
 
-    // Only what actually changes goes into the write. Tags this patch doesn't
-    // touch are passed back exactly as stored; matching is on the stored form.
-    const before = ((node.frontmatter.tags ?? []) as unknown[]).map((t) => String(t));
-    const beforeKeys = new Set(before.map(asStored));
-    const drop = (t: string) => {
-      const k = asStored(t);
-      return remove.has(k) || (!!col?.dropPrefix && k.startsWith(col.dropPrefix) && k !== col.add);
-    };
-    const next = before.filter((t) => !drop(t));
-    const nextKeys = new Set(next.map(asStored));
-    for (const t of add) {
-      if (!nextKeys.has(t)) {
-        next.push(t);
-        nextKeys.add(t);
+      // Only what actually changes goes into the write. Tags this patch doesn't
+      // touch are passed back exactly as stored; matching is on the stored form.
+      const before = ((node.frontmatter.tags ?? []) as unknown[]).map((t) => String(t));
+      const beforeKeys = new Set(before.map(asStored));
+      const drop = (t: string) => {
+        const k = asStored(t);
+        return remove.has(k) || (!!col?.dropPrefix && k.startsWith(col.dropPrefix) && k !== col.add);
+      };
+      const next = before.filter((t) => !drop(t));
+      const nextKeys = new Set(next.map(asStored));
+      for (const t of add) {
+        if (!nextKeys.has(t)) {
+          next.push(t);
+          nextKeys.add(t);
+        }
+      }
+      const tagsChanged =
+        nextKeys.size !== beforeKeys.size || [...nextKeys].some((t) => !beforeKeys.has(t));
+      const current = taskFieldsOf(node.frontmatter.metadata) as Record<string, unknown>;
+      const changedFields: Record<string, string | null> = {};
+      for (const [k, v] of Object.entries(fields)) {
+        if ((current[k] ?? null) !== (v ?? null)) changedFields[k] = v as string | null;
+      }
+      // Custom fields: only the keys whose value actually differs are sent, so a
+      // re-run is `unchanged` and writes no version.
+      const storedFields = ((node.frontmatter.metadata as Record<string, unknown> | undefined)?.fields ?? {}) as Record<string, unknown>;
+      const changedCustom: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(patch.fields ?? {})) {
+        if (JSON.stringify(storedFields[k] ?? null) !== JSON.stringify(v ?? null)) changedCustom[k] = v;
+      }
+      if (!tagsChanged && Object.keys(changedFields).length === 0 && Object.keys(changedCustom).length === 0) {
+        results.push({ id, title, outcome: "unchanged", status: String(node.frontmatter.status ?? "") });
+        continue;
+      }
+      try {
+        const { node: saved, version } = await updateNode(
+          nestId,
+          id,
+          {
+            ...(tagsChanged ? { tags: next } : {}),
+            ...changedFields,
+            ...(Object.keys(changedCustom).length > 0 ? { fields: changedCustom } : {}),
+            changeNote: patch.change_note || "Bulk edit",
+            client: opts.client,
+          },
+          caller.userEmail,
+          { publishOnly: !opts.allowDraft, expectHead: head },
+        );
+        results.push({
+          id,
+          title,
+          outcome: "updated",
+          version,
+          status: String(saved.frontmatter.status ?? ""),
+          completed_at: taskFieldsOf(saved.frontmatter.metadata).completed_at ?? null,
+        });
+      } catch (err) {
+        results.push({ id, title, ...reasonOf(err) });
       }
     }
-    const tagsChanged =
-      nextKeys.size !== beforeKeys.size || [...nextKeys].some((t) => !beforeKeys.has(t));
-    const current = taskFieldsOf(node.frontmatter.metadata) as Record<string, unknown>;
-    const changedFields: Record<string, string | null> = {};
-    for (const [k, v] of Object.entries(fields)) {
-      if ((current[k] ?? null) !== (v ?? null)) changedFields[k] = v as string | null;
-    }
-    // Custom fields: only the keys whose value actually differs are sent, so a
-    // re-run is `unchanged` and writes no version.
-    const storedFields = ((node.frontmatter.metadata as Record<string, unknown> | undefined)?.fields ?? {}) as Record<string, unknown>;
-    const changedCustom: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(patch.fields ?? {})) {
-      if (JSON.stringify(storedFields[k] ?? null) !== JSON.stringify(v ?? null)) changedCustom[k] = v;
-    }
-    if (!tagsChanged && Object.keys(changedFields).length === 0 && Object.keys(changedCustom).length === 0) {
-      results.push({ id, title, outcome: "unchanged", status: String(node.frontmatter.status ?? "") });
-      continue;
-    }
-    try {
-      const { node: saved, version } = await updateNode(
-        nestId,
-        id,
-        {
-          ...(tagsChanged ? { tags: next } : {}),
-          ...changedFields,
-          ...(Object.keys(changedCustom).length > 0 ? { fields: changedCustom } : {}),
-          changeNote: patch.change_note || "Bulk edit",
-          client: opts.client,
-        },
-        caller.userEmail,
-        { publishOnly: !opts.allowDraft, expectHead: head },
-      );
-      results.push({
-        id,
-        title,
-        outcome: "updated",
-        version,
-        status: String(saved.frontmatter.status ?? ""),
-        completed_at: taskFieldsOf(saved.frontmatter.metadata).completed_at ?? null,
-      });
-    } catch (err) {
-      results.push({ id, title, ...reasonOf(err) });
-    }
-  }
 
+    return results;
+  });
   const count = (o: BulkOutcome) => results.filter((r) => r.outcome === o).length;
   // Nothing editable at all is a refusal, not a report of N skips — it's what
   // a read-only caller gets, and it should read as one.

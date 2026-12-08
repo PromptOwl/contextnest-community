@@ -31,8 +31,11 @@ import { config } from "../config.js";
 import { isServerAdminUserId, resolveNestPermission, permissionLevel } from "../shared/access.js";
 import { PRIVATE_CONVERSATION, PRIVATE_TITLE, n1Redacts, personalOwners } from "../surfaces/n1.js";
 import { outcomeOf } from "../metacognition/stats.js";
+import { managedAgents } from "../metacognition/managed.js";
 import { AGENT_API_VERSION } from "../workflow/agent-event-schema.js";
 import { CodedError, NotFoundError } from "../shared/errors.js";
+import { hidesServerRuns } from "../workflow/run-service.js";
+import type { NestPermission } from "../shared/access.js";
 
 // ─── Scope ─────────────────────────────────────────────────────────────────
 
@@ -42,11 +45,18 @@ export interface LedgerScope {
   nestIds: string[];
   /** Nests where the viewer may see write-tier detail. */
   detailNests: Set<string>;
+  /** Leave out metacognition runs: the viewer is below owner/admin (PO-1558, same as the runs routes). */
+  hideServerRuns?: boolean;
 }
 
 /** A single nest the viewer already passed the read gate on. */
-export function nestScope(nestId: string, viewerUserId: string, canSeeDetail: boolean): LedgerScope {
-  return { viewerUserId, nestIds: [nestId], detailNests: canSeeDetail ? new Set([nestId]) : new Set() };
+export function nestScope(nestId: string, viewerUserId: string, canSeeDetail: boolean, perm: NestPermission): LedgerScope {
+  return {
+    viewerUserId,
+    nestIds: [nestId],
+    detailNests: canSeeDetail ? new Set([nestId]) : new Set(),
+    hideServerRuns: hidesServerRuns(perm),
+  };
 }
 
 /**
@@ -77,6 +87,12 @@ export async function orgScope(
     for (const c of candidates) {
       if (permissionLevel(await resolveNestPermission(c.id, viewerUserId)) >= permissionLevel("admin")) ids.push(c.id);
     }
+  }
+  // A private channel's own nest (PO-1555) is in no org-wide view of anyone
+  // who cannot read it, a server admin included (D-N1: name and size only).
+  if (config.AUTH_MODE !== "open") {
+    const { dropUnreadableChatNests } = await import("../chat/chat-nests.js");
+    ids = (await dropUnreadableChatNests(viewerUserId, ids.map((id) => ({ id })))).map((n) => n.id);
   }
   if (opts.keyNestScope) ids = ids.filter((id) => id === opts.keyNestScope);
   if (opts.onlyNest) ids = ids.filter((id) => id === opts.onlyNest);
@@ -244,6 +260,7 @@ export function ledgerWhere(
   }
   where.push("l.at >= ?", "l.at < ?");
   args.push(range.from, range.to);
+  if (scope.hideServerRuns) where.push("l.source <> 'metacognition'");
   if (f.agent) (where.push("l.agent_node = ?"), args.push(f.agent));
   if (f.verdict) (where.push("l.verdict = ?"), args.push(f.verdict));
   if (f.source) (where.push("l.source = ?"), args.push(f.source));
@@ -496,6 +513,13 @@ async function labelsFor(rows: Array<{ nest_id: string; agent_node: string | nul
       }
     }
   }
+  // A listener has no document: its channel (or the name an admin gave it) names it.
+  for (const n of uniq(rows.filter((r) => r.agent_node?.startsWith("nodes/nest-listener-")).map((r) => r.nest_id))) {
+    for (const [id, m] of await managedAgents(n)) {
+      const k = `${n}\u0000${id}`;
+      if (m.name && !agents.has(k)) agents.set(k, m.name);
+    }
+  }
   const bindings = new Map<string, BindingLabel>();
   for (const b of await allIn<BindingLabel & { id: string }>(
     (ph) => `SELECT b.id, b.conversation_name, b.conversation_id, i.surface, COALESCE(i.team_id, i.tenant_key) AS team
@@ -603,6 +627,12 @@ function proposalState(r: { n_prop: unknown; n_app: unknown; n_edit: unknown; n_
   return "pending";
 }
 
+/** A run trace's fallback reason code (po-1419), when the run fell back. */
+function fallbackCodeOf(trace: Record<string, unknown> | null): string | null {
+  const route = trace?.model_route as { fallback?: unknown } | undefined;
+  return typeof route?.fallback === "string" && /^model_[a-z_]{1,30}$/.test(route.fallback) ? route.fallback : null;
+}
+
 /** One ledger row, serialised and redacted for this viewer. */
 function serialise(
   r: LedgerRow,
@@ -617,13 +647,18 @@ function serialise(
     entry_id: r.entry_id,
     at: r.at,
     nest: { id: r.nest_id, label: opts.n1 ? PRIVATE_TITLE : labels.nest(r.nest_id) },
-    agent: { node_id: r.agent_node, name: labels.agent(r.nest_id, r.agent_node), source: r.source },
+    agent: { node_id: r.agent_node, name: opts.n1 ? (r.agent_node?.split("/").pop() ?? null) : labels.agent(r.nest_id, r.agent_node), source: r.source },
     run: r.run_id
       ? {
           id: r.run_id,
           outcome: r.run_status ? outcomeOf(r.run_status, trace as any) : null,
           cost_usd: costMicros / 1_000_000,
           external_ref: r.external_ref,
+          // po-1419: the run answered on PromptOwl's gateway after the own key
+          // failed; the reason code only (never the error's text).
+          model_fallback: fallbackCodeOf(trace),
+          // Write tier, like the run's trace: why it failed, in words.
+          ...(opts.detail && typeof trace?.error === "string" ? { error: trace.error.slice(0, 500) } : {}),
         }
       : null,
     verdict: {
@@ -788,7 +823,7 @@ export async function ledgerTrace(scope: LedgerScope, entryId: string): Promise<
   const row = (await db.get(`SELECT l.* FROM ${LEDGER_UNION} WHERE l.entry_id = ? AND l.nest_id = ?`, [entryId, nestId])) as
     | LedgerRow
     | undefined;
-  if (!row) throw new NotFoundError("Ledger entry not found");
+  if (!row || (scope.hideServerRuns && row.source === "metacognition")) throw new NotFoundError("Ledger entry not found");
   const labels = await labelsFor([row]);
   const entry = serialise(row, labels, await hydrate([row]), { detail, n1 });
 

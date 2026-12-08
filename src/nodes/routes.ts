@@ -1,3 +1,5 @@
+import { viewAppInfo } from "../views/app-mode.js";
+import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
 import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
 import { parseTaskFieldsFilter, taskFieldsFromInput } from "./task-fields.js";
@@ -26,7 +28,7 @@ import {
   canReadNode,
   seesOwnDraft,
 } from "../governance/access-guard.js";
-import { isPublicReader, permissionLevel } from "../shared/access.js";
+import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { documentWebUrl } from "../shared/web-links.js";
 import { htmlWriteGuard, htmlWriteNotice } from "./html-artifact.js";
@@ -71,6 +73,7 @@ import {
   archiveNode,
   unarchiveNode,
   canArchiveNode,
+  isArchivedForCaller,
   nestCensus,
   getNodeForCaller,
   resolveAuthorship,
@@ -478,6 +481,10 @@ for (const action of ["archive", "unarchive"] as const) {
     const nestId = c.req.param("nestId")!;
     const nodeId = c.req.param("nodeId")!;
     const userEmail = await resolveCallerEmail(c.get("userId"));
+    // Admitted at read tier (app.ts), so the archived-nest cap is checked here.
+    if (await isNestArchived(nestId)) {
+      return c.json({ error: "This nest is archived, so it is read-only. Restore it to make changes.", archived: true }, 403);
+    }
     if (!(await canArchiveNode(nestId, nodeId, userEmail))) {
       return c.json({ error: `Only a steward of this document can ${action} it.` }, 403);
     }
@@ -614,6 +621,7 @@ nodeRoutes.get("/:nodeId{.+}/relations", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   const caller = { nestId, userId, userEmail: await resolveCallerEmail(userId) };
+  if (await isArchivedForCaller(nestId, c.req.param("nodeId")!, caller.userEmail)) throw new NotFoundError("Node not found");
   return c.json(await listRelations(caller, c.req.param("nodeId")!));
 });
 
@@ -726,6 +734,8 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     ).get(nodeId);
     if (people) {
       response.author = people.author;
+      const agentName = people.author ? (await personaNames([people.author])).get(people.author) : undefined;
+      if (agentName) response.author_name = agentName;
       response.collaborators = people.collaborators;
     }
   }
@@ -822,6 +832,13 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // The block list (refs, selectors) goes to writers only: views/core.ts treats
   // denied and missing refs alike, and handing a reader the refs would undo that.
   const viewBlock = node.frontmatter?.view;
+  // Everyone who can read a view learns two booleans, never a ref: whether
+  // its layout has an html block (an app the UI can open on its own,
+  // `…/view/hosted?mode=app`), and whether its author made App the default
+  // with the `#view:app` tag.
+  if (response.type === "view") {
+    (response as any).view_app = viewAppInfo(viewBlock, (response as any).tags ?? node.frontmatter?.tags);
+  }
   if (
     response.type === "view" &&
     viewBlock &&

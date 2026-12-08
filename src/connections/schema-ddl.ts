@@ -1,5 +1,5 @@
 /**
- * Migration 103: source connections. The same DDL for SQLite and Postgres.
+ * Migration 111: source connections. The same DDL for SQLite and Postgres.
  *
  * source_connections — one row for each person and provider. It gives a read
  *   to that person only. `secret_enc` is a secret-box value; GitHub stores

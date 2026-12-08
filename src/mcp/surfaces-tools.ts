@@ -45,7 +45,7 @@ import type { McpToolContext, ToolResult } from "./tools.js";
 import { randomBytes } from "crypto";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
-import { createBindingWithListener } from "../surfaces/services/listener-service.js";
+import { createBindingWithListener, setListenerJudge } from "../surfaces/services/listener-service.js";
 import { createInstall, getInstall } from "../surfaces/services/install-store.js";
 import { listInstallChannels, channelListFailure, TRUNCATED_NOTE, SlackChannelsListInput } from "../surfaces/adapters/slack/channels.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
@@ -103,13 +103,19 @@ export const SURFACES_TOOL_DEFINITIONS = [
   },
   {
     name: "context_surfaces_binding_update",
-    description: "Change a binding's explicit_public_bind or ext_capture_enabled setting. The guard re-runs and may pause it. Admin only.",
+    description:
+      "Change a binding's explicit_public_bind or ext_capture_enabled setting (the guard re-runs and may pause it), or, on its own, `judge`: the listener's own settings. Admin only.",
     inputSchema: {
       type: "object",
       properties: {
         binding_id: BINDING_ID,
         explicit_public_bind: BIND_FIELDS.explicit_public_bind,
         ext_capture_enabled: BIND_FIELDS.ext_capture_enabled,
+        judge: {
+          type: "object",
+          description:
+            "The listener's settings: name, avatar (an emoji or up to 4 letters), folders (some of its starter folders), max_turns (2-8), max_items (1-3 suggestions per run), model (a model name), max_output_tokens (500-8000), temperature (0-1), timeout_seconds (60-300). null clears one to its default; a key left out is kept.",
+        },
       },
       required: ["binding_id"],
     },
@@ -211,6 +217,7 @@ export const SURFACES_TOOL_DEFINITIONS = [
         dm_capture: { type: "boolean", description: "DM capture on (true) or off (false, the default)." },
         signin_alerts: { type: "boolean", description: "Sign-in alerts for sealed-nest owners on (true, the default) or off; turning off notifies every owner." },
         conversation_daily_cards: { type: "number", description: "Most proposal cards a conversation gets a day, 1–20 (default 3)." },
+        max_auto_judges: { type: "number", description: "Most automatic judge runs at once across all servers, 1–20 (default 3). Explicit asks are never held back." },
         timezone: { type: "string", description: 'IANA time zone name, e.g. "Europe/Berlin" (default "UTC").' },
         default_seed: { type: "string", description: 'The seed a DM private nest gets: a bundled seed id (default "generic-team"), "<library nest id>:<seed id>", or "" for none.' },
         seed_library_nests: { type: "array", items: { type: "string" }, description: "Nests whose seeds/<id>/seed nodes are offered as seeds (reads still follow each caller's access)." },
@@ -421,6 +428,11 @@ export async function runSurfacesTool(toolName: string, args: Record<string, any
       case "context_surfaces_binding_update": {
         refuseListener(args);
         const row = await bindingInNest(reqStr(args.binding_id, "binding_id"), ctx);
+        if (args.judge !== undefined) {
+          if (args.explicit_public_bind !== undefined || args.ext_capture_enabled !== undefined) throw new ValidationError("Send judge on its own.");
+          const set = await setListenerJudge(row.id, ctx.userId, args.judge);
+          return { text: `Updated the listener settings of ${row.id}.`, data: set };
+        }
         const out = await updateBinding(row.id, ctx.userId, {
           explicitPublicBind: optBool(args.explicit_public_bind, "explicit_public_bind"),
           extCaptureEnabled: optBool(args.ext_capture_enabled, "ext_capture_enabled"),
@@ -501,7 +513,7 @@ export async function runSurfacesTool(toolName: string, args: Record<string, any
       case "context_surfaces_settings_update": {
         await requireOrgAdmin(ctx);
         const patch: Record<string, unknown> = {};
-        for (const k of ["quiet_minutes", "window_max_age_hours", "buffer_ttl_hours", "min_meaningful_chars", "propose_threshold", "reviewer_daily_cards", "conversation_daily_cards", "timezone", "dm_capture", "signin_alerts", "default_seed", "seed_library_nests"]) {
+        for (const k of ["quiet_minutes", "window_max_age_hours", "buffer_ttl_hours", "min_meaningful_chars", "propose_threshold", "reviewer_daily_cards", "conversation_daily_cards", "max_auto_judges", "timezone", "dm_capture", "signin_alerts", "default_seed", "seed_library_nests"]) {
           if (args[k] !== undefined) patch[k] = args[k];
         }
         try {

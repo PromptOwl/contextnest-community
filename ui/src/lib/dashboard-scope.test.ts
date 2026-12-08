@@ -136,12 +136,35 @@ describe("nestRole — the role a shared nest's badge and banner name", () => {
 describe("nestRelationText — sidebar tooltip and nest page banner", () => {
   it("names owner and role for shared, tier for discovered, nothing for mine", () => {
     expect(
-      nestRelationText({ is_owner: false, permission: "write", roles: ["editor"], owner_email: "a@x.com" }),
-    ).toBe("Shared by a@x.com · Editor");
+      nestRelationText({ is_owner: false, permission: "write", roles: ["editor"], owner_name: "Ann Lee" }),
+    ).toBe("Shared by Ann Lee · Editor");
     expect(
-      nestRelationText({ is_owner: false, permission: "read", visibility: "org", discovered: true, owner_email: "a@x.com" }),
-    ).toBe("Org-visible · a@x.com");
+      nestRelationText({ is_owner: false, permission: "read", visibility: "org", discovered: true, owner_name: "Ann Lee" }),
+    ).toBe("Org-visible · Ann Lee");
     expect(nestRelationText({ is_owner: false, visibility: "public", discovered: true })).toBe("Public");
     expect(nestRelationText({ is_owner: true, permission: "owner" })).toBeNull();
+  });
+
+  it("never shows the owner's email — no name means no owner in the text (po-1243)", () => {
+    const shared = { is_owner: false, permission: "write", roles: ["editor"], owner_email: "a@x.com" } as any;
+    expect(nestRelationText(shared)).toBe("Shared with you · Editor");
+    expect(nestRelationText({ ...shared, owner_name: "" })).toBe("Shared with you · Editor");
+  });
+});
+
+// PO-1441: a "Pinned" scope on All nests — the nests I pinned, whatever their access.
+describe("nestInScope — 'pinned' (PO-1441)", () => {
+  it("keeps exactly the nests I pinned, mine or not", () => {
+    const rows = [
+      { id: "a", is_owner: true, pinned: true },
+      { id: "b", is_owner: false, permission: "read", pinned: true, discovered: true },
+      { id: "c", is_owner: true, pinned: false },
+      { id: "d", is_owner: true },
+    ];
+    expect(rows.filter((n) => nestInScope(n, "pinned")).map((n) => n.id)).toEqual(["a", "b"]);
+  });
+
+  it("is remembered like every other scope", () => {
+    expect(restoredNestScope("pinned")).toBe("pinned");
   });
 });
