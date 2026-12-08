@@ -12,8 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
-import { useOptionalAppNav } from "../../lib/app-nav";
-import { RegisterAgentDialog } from "../RegisterAgentDialog";
+import { AddAgentDialog } from "../AddAgentDialog";
 import type { ChannelPost, ChannelSummary, MentionItem, MessageSearchHit, PinnedMessage, SavedItem } from "../../lib/api";
 import { messageFeatures } from "../../lib/chat-harness";
 import { keyOfConversationId } from "../../lib/chat-live";
@@ -101,10 +100,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
-  const { adminStatus, workflowPlaneEnabled } = useAuth();
-  // Inside a nest there is no dashboard navigation: the register dialog then
-  // leaves out its "Create a nest key" step instead of crashing the page.
-  const manageKeys = useOptionalAppNav()?.manageKeys;
+  const { adminStatus, agentStreamEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
   const layout = paneLayout(width);
@@ -116,10 +112,11 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const roles = meta.data?.roles ?? [];
   // The nest's owner or an admin makes a channel private or public (C2).
   const nestAdmin = permission === "owner" || permission === "admin" || roles.includes("owner") || roles.includes("admin");
-  // PO-1557: the empty @-list offers to register an agent, to whoever the
-  // register route accepts (owner or admin, workflow plane on).
+  // PO-1557: the empty @-list offers to add an agent, to whoever may hire
+  // one (writers, agent stream on).
+  const nestWriter = nestAdmin || permission === "write" || roles.includes("editor");
   const [registering, setRegistering] = useState<string | null>(null);
-  const onRegisterAgent = nestAdmin && workflowPlaneEnabled ? (typed: string) => setRegistering(typed) : undefined;
+  const onRegisterAgent = nestWriter && agentStreamEnabled ? (typed: string) => setRegistering(typed) : undefined;
   const qc = useQueryClient();
   const savedQuery = useQuery(reads.mySaved());
   const extras = useMessageExtras({ channel, actions, permission });
@@ -498,13 +495,12 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         </div>
       </div>
 
-      <RegisterAgentDialog
+      <AddAgentDialog
         open={registering !== null}
         onOpenChange={(o) => !o && setRegistering(null)}
         nests={[{ id: nestId, name: nestName }]}
         defaultNest={nestId}
         initialName={registering ?? ""}
-        onManageKeys={manageKeys}
       />
       <NewChannelDialog
         open={creating}
