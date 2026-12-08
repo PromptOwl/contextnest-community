@@ -18,7 +18,7 @@
  * lines, who approved, Retry when the save failed. All text is plain text
  * (EX-14); the buttons wrap on a phone (EX-21).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -115,11 +115,6 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
               </li>
             ))}
           </ul>
-          {opener.listening && (
-            <p className="mt-2" data-testid="opener-listening">
-              When you settle something worth keeping, I will suggest it here. I save nothing until one of you approves.
-            </p>
-          )}
           {opener.questions.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {opener.questions.map((q) => (
@@ -130,6 +125,12 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
             </div>
           )}
         </>
+      )}
+      {/* Every state, the same as the server's text (EX-8: only while the watch is active). */}
+      {opener.listening && (
+        <p className="mt-2" data-testid="opener-listening">
+          When you settle something worth keeping, I will suggest it here. I save nothing until one of you approves.
+        </p>
       )}
     </div>
   );
@@ -234,6 +235,12 @@ export function AgentPanel({
   const [draft, setDraft] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // However it opens (header line or dialog), it starts from the current name.
+  useEffect(() => {
+    if (!open) return;
+    setDraft(name);
+    setError(null);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -249,7 +256,7 @@ export function AgentPanel({
   const pays = w?.pays === "promptowl" ? "Runs on PromptOwl credits." : w?.pays === "own" ? "Runs on the nest's model." : "No model key is set up, so it cannot run.";
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (o) setDraft(name); setError(null); onOpenChange(o); }}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md" data-testid="agent-panel">
         <DialogHeader>
           <DialogTitle>
@@ -326,13 +333,16 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
     enabled: !dm,
     retry: false,
     staleTime: 15_000,
+    // No live event for the watch state yet: other people see a change within 15 seconds.
+    refetchInterval: 15_000,
   });
   const [open, setOpen] = useState(false);
   const key = seenKey(nestId, name0, me);
   const [, setTick] = useState(0);
   const seen = seenNotice(key);
   const refresh = () => qc.invalidateQueries({ queryKey: keys.channelWatch(nestId, name0) });
-  const toggle = useMutation({ mutationFn: (on: boolean) => setChannelWatchEnabled(nestId, name0, on), onSuccess: refresh });
+  // A first watch starts in asks mode; turning an existing one back on keeps its mode.
+  const toggle = useMutation({ mutationFn: (on: boolean) => setChannelWatchEnabled(nestId, name0, on, !q.data?.watch), onSuccess: refresh });
   if (dm || !channel || !q.data) return { line: null, banner: null };
   const s = q.data;
   const { name, state } = agentLineState(s);

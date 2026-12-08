@@ -34,6 +34,7 @@ import {
   nestAgentHandle,
   nestAgentView,
   nestNameOf,
+  withAgentConfigLock,
   type NestAgentView,
 } from "./nest-agent.js";
 
@@ -94,13 +95,15 @@ async function clash(nestId: string, name: string): Promise<string | null> {
     (await db.all("SELECT name FROM users WHERE is_service = 1 AND LOWER(email) LIKE ?", [`%.${nestId.toLowerCase()}@%`])) as Array<{ name: string | null }>
   ).map((r) => norm(r.name ?? ""));
   const personas = (await listAgents(nestId)).filter((a) => a.node_id !== NEST_AGENT_NODE).map((a) => norm(a.persona.name));
-  if ([...hired, ...hooks].some((h) => h === n || h === handle) || [...principals, ...personas].includes(n)) {
+  if ([...hired, ...hooks].some((h) => h === n || h === handle) || [...principals, ...personas].some((p) => p === n || nestAgentHandle(p) === handle)) {
     return `Another agent in this nest is already called "${name}". Pick another name.`;
   }
   // A person here (EX-16): their display name, or the part of their login before the @.
+  // Handles too: "Dana!" is @dana, the same as Dana's.
   for (const p of await listNestPeople(nestId)) {
     if (p.source === "directory") continue;
-    if ((p.name && norm(p.name) === n) || norm(p.email) === n || norm(p.email.split("@")[0]) === n) {
+    const local = p.email.split("@")[0];
+    if ((p.name && (norm(p.name) === n || nestAgentHandle(p.name) === handle)) || norm(p.email) === n || norm(local) === n || nestAgentHandle(local) === handle) {
       return `"${name}" is a person's name in this nest. An agent never wears a person's name. Pick another name.`;
     }
   }
@@ -118,6 +121,10 @@ export async function renameNestAgent(caller: Caller, raw: unknown): Promise<{ n
     throw new ForbiddenError("Only the nest's owner or an admin can rename the nest agent.");
   }
   const name = cleanAgentName(raw);
+  return withAgentConfigLock(caller.nestId, () => saveName(caller, name));
+}
+
+async function saveName(caller: Caller, name: string): Promise<{ nest_agent: NestAgentView }> {
   const agent = await ensureNestAgent(caller.nestId);
   if (agent.persona.name === name) return { nest_agent: nestAgentView(agent, await nestNameOf(caller.nestId), true) };
   if (norm(agent.persona.name) !== norm(name)) {

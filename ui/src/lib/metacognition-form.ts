@@ -9,8 +9,36 @@
  * (src/metacognition/config.ts): read [] = the whole nest; propose [] = no
  * edits (comments only); propose ["*"] = anywhere it reads.
  */
-import type { MetacognitionAgentConfig, MetacognitionSuggestion } from "./api";
-import { EMPTY_NOTIFY, toNotifyConfig, toNotifyDraft, type NotifyDraft } from "../components/MetacognitionNotifySection";
+import type { MetacognitionAgentConfig, MetacognitionNotifyConfig, MetacognitionSuggestion } from "./api";
+
+export interface NotifyDraft {
+  recipients: string[];
+  email: boolean;
+  connectors: boolean;
+  max_per_run: number;
+}
+
+export const EMPTY_NOTIFY: NotifyDraft = { recipients: [], email: true, connectors: false, max_per_run: 3 };
+
+export function toNotifyDraft(n: MetacognitionNotifyConfig | undefined): NotifyDraft {
+  if (!n || !n.recipients.length) return EMPTY_NOTIFY;
+  return {
+    recipients: n.recipients,
+    email: n.channels.includes("email"),
+    connectors: n.channels.includes("connectors"),
+    max_per_run: n.max_per_run,
+  };
+}
+
+/** Nobody chosen = notify off (channels are then irrelevant). */
+export function toNotifyConfig(d: NotifyDraft): MetacognitionNotifyConfig {
+  if (!d.recipients.length) return { recipients: [], channels: [], max_per_run: d.max_per_run };
+  return {
+    recipients: d.recipients,
+    channels: [...(d.email ? (["email"] as const) : []), ...(d.connectors ? (["connectors"] as const) : [])],
+    max_per_run: d.max_per_run,
+  };
+}
 
 export interface Caps {
   max_steps: number;

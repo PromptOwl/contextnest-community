@@ -19,9 +19,9 @@
  *     after someone deletes it, never in a direct message.
  *
  * The stored message carries a server-only `opener` mark (agents/reserved.ts
- * SERVER_CLIENT_KEYS) with the documents by id; its body is rebuilt for each
- * reader from that mark (`openerForReader`), so the stored text names no
- * document and a search of the channel finds no title through it.
+ * SERVER_CLIENT_KEYS) with the documents' ids and titles; no read path returns
+ * that mark raw. The body shown is rebuilt for each reader from it
+ * (`openerForReader`). The stored `body` names no document, so search finds no title through it.
  */
 import { getDb } from "../db/client.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -173,8 +173,8 @@ async function channelReaders(nestId: string, channelId: string): Promise<Reader
 }
 
 async function everyoneCanRead(nestId: string, nodeId: string, readers: Reader[]): Promise<boolean> {
-  for (const r of readers) if (!(await canOpenNode(nestId, nodeId, r.userId, r.email).catch(() => false))) return false;
-  return true;
+  const can = await Promise.all(readers.map((r) => canOpenNode(nestId, nodeId, r.userId, r.email).catch(() => false)));
+  return can.every(Boolean);
 }
 
 // ─── Composing ──────────────────────────────────────────────────────────
@@ -184,13 +184,12 @@ export async function composeOpener(nestId: string, channelId: string, channel: 
   const nest = await nestNameOf(nestId);
   const base: OpenerMark = { state: "empty", channel, nest, docs: [], questions: [] };
   try {
-    const found = await candidates(nestId, channelWords(channel, purpose));
-    const readers = await channelReaders(nestId, channelId);
+    const [found, readers] = await Promise.all([candidates(nestId, channelWords(channel, purpose)), channelReaders(nestId, channelId)]);
     const docs: Array<OpenerDoc & { rawOwner: string | null }> = [];
     for (const c of found) {
       if (docs.length >= MAX_OPENER_DOCS) break;
-      const pending = await getPendingReview(nestId, c.node_id);
-      const approved = (await getApprovedVersion(nestId, c.node_id)) !== null || c.status === "published" || c.status === "approved";
+      const [pending, version] = await Promise.all([getPendingReview(nestId, c.node_id), getApprovedVersion(nestId, c.node_id)]);
+      const approved = version !== null || c.status === "published" || c.status === "approved";
       if (!pending && !approved) continue; // a plain draft is its author's
       if (!(await everyoneCanRead(nestId, c.node_id, readers))) continue; // rule 4
       const fm = (safeJson(c.frontmatter_json) ?? {}) as Record<string, unknown>;
@@ -287,19 +286,29 @@ export async function retryOpener(
   channel: string,
   purpose: string,
   messageId: string,
-): Promise<{ opener: OpenerMark }> {
+): Promise<{ ok: true }> {
   const db = getDb();
   const row = (await db.get(
-    `SELECT c.id, c.client_json FROM annotation_comments c JOIN annotation_threads t ON t.id = c.thread_id
+    `SELECT c.id, c.thread_id, c.client_json FROM annotation_comments c JOIN annotation_threads t ON t.id = c.thread_id
       WHERE c.id = ? AND t.nest_id = ? AND t.node_id = ? AND c.deleted_at IS NULL`,
     [messageId, caller.nestId, channelId],
-  )) as { id: string; client_json: string | null } | undefined;
+  )) as { id: string; thread_id: string; client_json: string | null } | undefined;
   const mark = (safeJson(row?.client_json) as { opener?: OpenerMark } | null)?.opener;
   if (!row || !mark) throw new NotFoundError("That is not the channel's first message.");
-  if (mark.state !== "error") throw new ConflictError("The first message already lists what the nest knows.");
+  const already = () => new ConflictError("The first message already lists what the nest knows.");
+  if (mark.state !== "error") throw already();
   const next = await composeOpener(caller.nestId, channelId, channel, purpose);
-  await db.run("UPDATE annotation_comments SET body = ?, client_json = ? WHERE id = ?", [storedBody(next), serializeClient(openerClient(next)), row.id]);
-  return { opener: next };
+  // Only over the error mark we read: of two retries at once, the second gets 409.
+  const written = await db.run("UPDATE annotation_comments SET body = ?, client_json = ? WHERE id = ? AND client_json = ?", [
+    storedBody(next),
+    serializeClient(openerClient(next)),
+    row.id,
+    row.client_json,
+  ]);
+  if (!written.changes) throw already();
+  emitChatEvent(caller.nestId, { type: "message.changed", conversation: channelId, thread_id: row.thread_id, message_id: row.id, change: "opener" });
+  // The mark is not returned: it is not filtered for this caller. The reader re-reads.
+  return { ok: true };
 }
 
 /** The mark for this reader: documents they cannot open drop out, with the questions that name them. */

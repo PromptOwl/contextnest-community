@@ -26,6 +26,7 @@ import remarkGfm from "remark-gfm";
 import { Bold, Bot, Heading, List, ListOrdered } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../auth/AuthContext";
+import { pickerState } from "../lib/register-agent";
 import { COARSE_POINTER, enterAddsLine, enterSends } from "../lib/composer-keys";
 import { linkWikilinks, type MessageWikilink } from "../lib/message-wikilinks";
 import { useMediaQuery } from "../lib/use-media-query";
@@ -55,6 +56,10 @@ export interface MentionTextareaProps
    * for the document comment box, where Enter adds a line.
    */
   onEnterSend?: () => void;
+  /** Chat boxes, for a writer of the nest (PO-1557): when nothing matches
+   *  what was typed after @, the list offers to add an agent by that name
+   *  instead of closing. Unset: nothing shows, as before. */
+  onRegisterAgent?: (typed: string) => void;
 }
 
 /** One row of the `@` list: a person (inserted by address) or an agent
@@ -78,7 +83,7 @@ export const MentionTextarea = forwardRef<
   HTMLTextAreaElement,
   MentionTextareaProps
 >(function MentionTextarea(
-  { value, onValueChange, members, agents, extras, className, onKeyDown, formatting, onEnterSend, ...rest },
+  { value, onValueChange, members, agents, extras, className, onKeyDown, formatting, onEnterSend, onRegisterAgent, ...rest },
   forwardedRef,
 ) {
   const innerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -149,7 +154,14 @@ export const MentionTextarea = forwardRef<
     });
   };
 
-  const showList = !!trigger && results.length > 0;
+  const state = pickerState(trigger ? trigger.query : null, results.length, !!onRegisterAgent);
+  const registerRef = useRef<HTMLButtonElement | null>(null);
+  const showList = state === "list";
+  const offerRegister = () => {
+    const typed = trigger?.query ?? "";
+    setOpen(false);
+    onRegisterAgent?.(typed);
+  };
 
   // Replace the selection with `next`, then restore the caret/selection a frame later.
   const commit = (next: { value: string; start: number; end: number }) => {
@@ -232,8 +244,14 @@ export const MentionTextarea = forwardRef<
         onClick={(e) =>
           setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)
         }
-        onBlur={() => setOpen(false)}
+        // Tab onto the register offer keeps it open, so it works by keyboard.
+        onBlur={(e) => e.relatedTarget !== registerRef.current && setOpen(false)}
         onKeyDown={(e) => {
+          if (state === "register" && e.key === "Escape") {
+            e.stopPropagation();
+            setOpen(false);
+            return;
+          }
           if (showList) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -286,6 +304,33 @@ export const MentionTextarea = forwardRef<
         }}
       />
 
+      {state === "register" && (
+        <div
+          className="absolute bottom-full left-0 right-0 z-50 mb-1 rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md"
+          data-testid="mention-picker-register"
+        >
+          <p className="truncate text-muted-foreground">No one here matches &ldquo;@{trigger?.query}&rdquo;.</p>
+          <button
+            ref={registerRef}
+            type="button"
+            // Mouse-down keeps the textarea's focus; click (mouse or keyboard) acts.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={offerRegister}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.stopPropagation();
+              setOpen(false);
+              innerRef.current?.focus();
+            }}
+            className="mt-1 inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
+            data-testid="mention-picker-register-agent"
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden />
+            Add an agent
+          </button>
+        </div>
+      )}
       {showList && (
         <ul
           role="listbox"

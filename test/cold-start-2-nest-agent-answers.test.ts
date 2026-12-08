@@ -92,6 +92,7 @@ describe("PO-1550 follow-up: the nest agent answers a question it is @mentioned 
 
   it("F-3 '@fernhill-agent remember this' is the listener's ask: no question is answered", async () => {
     const r = await post(dana, "@fernhill-agent remember this: the launch email goes out on the 15th");
+    expect(r.data.mentions[0].wake).not.toBe("sent");
     const t = await thread(r.data.thread.id);
     expect(t.replies.filter((m: any) => m.model_answer)).toHaveLength(0);
     expect(rounds).toBe(0);
@@ -112,5 +113,16 @@ describe("PO-1550 follow-up: the nest agent answers a question it is @mentioned 
     expect(t.replies).toHaveLength(0);
     const h = await jsonRequest(app, "GET", `/nests/${nestId}/agent-handles`, undefined, dana.apiKey);
     expect(h.data.agents.find((a: any) => a.nest_agent)?.wakeable).toBe(false);
+  });
+
+  it("F-6 (off) turned off in this channel, it answers nothing there and is not claimed as woken", async () => {
+    const watch = (u: User, body: Record<string, unknown>) => jsonRequest(app, "PUT", `/nests/${nestId}/channels/launch/watch`, body, u.apiKey);
+    expect((await watch(priya, { enabled: true, mode: "asks" })).status).toBe(200);
+    expect((await watch(dana, { enabled: false })).status).toBe(200);
+    const r = await post(dana, "@fernhill-agent who approves discounts?");
+    expect(r.data.mentions[0]).toMatchObject({ name: "fernhill-agent", kind: "agent", wake: "skipped" });
+    const t = await thread(r.data.thread.id);
+    expect(t.replies).toHaveLength(0);
+    expect(rounds).toBe(0);
   });
 });

@@ -31,7 +31,7 @@ import { canOpenNode, notifyComment } from "../governance/mention-notify.js";
 import { indexPostedMessage, justWritten } from "../mentions/mention-index.js";
 import { wakeForPostedMessage, type WakeOutcome } from "../stream/agent-wake.js";
 import { canSeeRoster, listNestPeople } from "../nests/people-service.js";
-import { isChannelNode } from "./channel-node.js";
+import { channelNameOf, isChannelNode } from "./channel-node.js";
 import { normHandle, resolveBodyMentions } from "./message-meta.js";
 import { indexBroadcast } from "./broadcast.js";
 // Team chat harness C2 (PO-1197): conversations, the live event, 'all' subscribers.
@@ -122,8 +122,12 @@ export async function fanOutPostedMessage(params: {
       continue;
     }
     // The nest agent answers a question it is @mentioned in, in a channel
-    // (PO-1550 follow-up): its wake-up is that answer being started.
-    const wake = m.agent?.nest_agent && m.agent.wakeable ? (channel && !conversation && commentId ? "sent" : "skipped") : wakes.get(normHandle(m.name));
+    // (PO-1550 follow-up): its wake-up is that answer being started. Not for
+    // "@agent remember this" (the listener's ask) or a channel where it is off.
+    const nestAgent = !!m.agent?.nest_agent && !!m.agent.wakeable;
+    const answers =
+      nestAgent && channel && !conversation && commentId && (await (await import("../agents/ask-nest.js")).nestAgentWillAnswer(nestId, channelNameOf(nodeId), body));
+    const wake = nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
     if (m.agent || wake === "sent") {
       mentions.push({ name: m.name, kind: "agent", wake: wake ?? (m.agent?.wakeable ? "skipped" : "no_webhook") });
     } else {

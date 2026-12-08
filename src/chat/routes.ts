@@ -57,6 +57,7 @@ import {
   markConversationRead,
   readConversation,
 } from "./conversations.js";
+import { answerDmNest, askDmNest, dmNestState, stopDmNest } from "./dm-nests.js";
 import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "./members.js";
 import { getNestChatSettings, nestChatEnabled, setNestChat } from "./settings.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS, typing } from "./presence.js";
@@ -122,6 +123,19 @@ conversationRoutes.get("/:cid", async (c) =>
   ),
 );
 
+// PO-1556: a one-on-one's shared nest. GET is the state; POST
+// { action: "ask" | "answer" (with yes) | "stop" } from a signed-in browser
+// session only (EX-6): an API key, an agent or MCP is refused.
+conversationRoutes.get("/:cid/nest", async (c) => c.json(await dmNestState(await caller(c), param(c, "cid"))));
+conversationRoutes.post("/:cid/nest", async (c) => {
+  const body = await jsonObject(c);
+  const who = { ...(await caller(c)), session: c.get("apiKeyId") === null && c.get("principalKind") === "human" };
+  const action = String(body.action ?? "");
+  if (action === "ask") return c.json(await askDmNest(who, param(c, "cid")));
+  if (action === "answer") return c.json(await answerDmNest(who, param(c, "cid"), body.yes));
+  if (action === "stop") return c.json(await stopDmNest(who, param(c, "cid")));
+  throw new ValidationError('action must be "ask", "answer" or "stop"');
+});
 conversationRoutes.post("/:cid/read", async (c) => c.json(await markConversationRead(await caller(c), param(c, "cid"))));
 conversationRoutes.post("/:cid/leave", async (c) => c.json(await leaveConversation(await caller(c), param(c, "cid"))));
 conversationRoutes.post("/:cid/members", async (c) => {

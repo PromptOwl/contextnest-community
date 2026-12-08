@@ -16,6 +16,12 @@
 import { getDb } from "../db/client.js";
 import { CAPS, type MetacognitionConfig } from "../metacognition/config.js";
 import { getAgent, upsertAgent, type MetacognitionAgent } from "../metacognition/store.js";
+import { withNodeWriteLock } from "../shared/node-write-lock.js";
+
+/** One agent-config read-modify-write at a time per nest, so a rename and a watch toggle never drop each other. In-process, like node writes. */
+export function withAgentConfigLock<T>(nestId: string, fn: () => Promise<T>): Promise<T> {
+  return withNodeWriteLock(`agent-config::${nestId}`, fn);
+}
 
 /** The nest agent's metacognition node id. One per nest. */
 export const NEST_AGENT_NODE = "nodes/agents/nest-agent";
