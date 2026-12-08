@@ -28,8 +28,10 @@ function parseHunkHeader(
 export function toRows(patch: string): Row[] {
   const lines = patch.split(/\r?\n/);
   const rows: Row[] = [];
-  let oldNo = 0;
-  let newNo = 0;
+  // Lines are numbered from 1 on both sides. A stored patch's hunk headers
+  // set the numbers; unifiedDiff()'s form has none and starts at line 1.
+  let oldNo = 1;
+  let newNo = 1;
   let inHunk = false;
   for (const line of lines) {
     // The `Index: vN` / `====` / `---` / `+++` preamble is pure metadata and is
