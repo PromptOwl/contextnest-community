@@ -29,6 +29,7 @@
  * instructions. For outside clients the server guarantees delivery, not
  * obedience.
  */
+import type { ReadAudience } from "../nodes/context-service.js";
 import { getDb } from "../db/client.js";
 import { engineCache } from "../nodes/engine.js";
 import { ensureNodeIndex, readIndexedNodes } from "../nodes/node-index.js";
@@ -93,6 +94,8 @@ export interface StandingInstructions {
 export interface StandingCaller {
   userId: string;
   userEmail: string;
+  /** Read for more than the caller (a channel answer): narrows, never widens. */
+  audience?: ReadAudience;
 }
 
 /**
@@ -219,7 +222,8 @@ export async function readableAlwaysInclude(
 ): Promise<StandingDocument[]> {
   const all = await approvedAlwaysInclude(nestId);
   if (all.length === 0) return [];
-  return filterAccessible(nestId, caller.userId, caller.userEmail, all);
+  const mine = await filterAccessible(nestId, caller.userId, caller.userEmail, all);
+  return caller.audience ? caller.audience.narrow(mine) : mine;
 }
 
 /** What's left of a size budget, shared by every nest one block covers. */

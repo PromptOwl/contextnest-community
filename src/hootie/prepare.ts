@@ -3,7 +3,8 @@
  * surface — Home and a nest's panel (routes.ts), a channel's @hootie and MCP
  * ask (agents/ask-nest.ts), and each agent of a channel crew (crew.ts).
  *
- *   who asks       the principal, resolved once (principal.ts)
+ *   who asks       the principal, resolved once (principal.ts), narrowed to
+ *                  a channel's audience when the answer is posted there
  *   what it reads  the first retrieval and the instruction layers (context.ts),
  *                  the system documents as one snapshot (system-nest.ts)
  *   what it may do the turn's allowlist and budget (turn.ts), the providers'
@@ -23,6 +24,7 @@ import { gatheredKey, oneNest, type GatheredNode } from "./retrieval.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { HELPER_RESERVE_MS, loop, type HootieRoute } from "./runner.js";
 import { systemSnapshot } from "./system-nest.js";
+import { ChannelAudience } from "./audience.js";
 import { EFFORT_PRESETS, TurnContext, nestNodeKey, turnDeadline } from "./turn.js";
 import { extractMentions } from "../shared/mentions.js";
 import type { Proposals } from "./confirm.js";
@@ -57,6 +59,9 @@ export interface TurnRequest {
   persona?: (HelperAgent & { instructions: string }) | null;
   /** A crew lead's hand_off targets (crew.ts). */
   crew?: Crew;
+  /** The channel an answer will be posted in: the turn reads only what
+   *  everyone there can (audience.ts, PO-1757). */
+  postsIn?: string | null;
 }
 
 export interface PreparedTurn {
@@ -80,7 +85,8 @@ export async function prepareTurn(r: TurnRequest): Promise<PreparedTurn | null> 
   const { nestId, message } = r;
   const home = nestId === null;
   const client: ClientMetadata = HOOTIE_CLIENT;
-  const principal = await resolvePrincipal(r.userId, r.email, r.baseUrl, { nestId, sessionAlive: r.sessionAlive });
+  const audience = nestId && r.postsIn ? await ChannelAudience.of(nestId, r.postsIn, { userId: r.userId, email: r.email }) : null;
+  const principal = await resolvePrincipal(r.userId, r.email, r.baseUrl, { nestId, sessionAlive: r.sessionAlive, audience });
   const system = await systemSnapshot();
   const assembled = await assemble({ principal, message, nodeId: r.nodeId, preview: r.preview, client, system });
   if (!assembled) return null;
@@ -153,6 +159,7 @@ export async function prepareTurn(r: TurnRequest): Promise<PreparedTurn | null> 
       conversation: r.conversation,
       ...(home ? { across: principal.ranked().map((n) => n.name) } : {}),
     });
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(nestId ? n.id : gatheredKey(n))).map((n) => (nestId ? oneNest(n) : n))];
+  // A channel answer cites only what reached it through its audience: the gathered documents.
+  const citable = () => audience ? [...gathered.nodes] : [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(nestId ? n.id : gatheredKey(n))).map((n) => (nestId ? oneNest(n) : n))];
   return { principal, assembled, turn, fenceTag, seen, proposals, tools, prompt, citable, stillAllowed };
 }

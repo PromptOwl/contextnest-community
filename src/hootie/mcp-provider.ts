@@ -60,6 +60,7 @@ import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
 import { defuseFence, type Gathered } from "./retrieval.js";
+import { ChannelAudience } from "./audience.js";
 import { resolveContext } from "../nodes/context-service.js";
 
 /** One MCP tool as Hootie sees it. */
@@ -146,8 +147,10 @@ const UNAVAILABLE = "That isn't available to this person.";
  *  shares, as over REST (security r1 F4). */
 const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
 
-/** Whether this turn offers a registry tool at all. */
+/** Whether this turn offers a registry tool at all. A channel answer keeps
+ *  only the reads its audience narrows (audience.ts). */
 function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
+  if (!ChannelAudience.allows(ctx.principal.audience, entry.name, entry.effect === "write")) return false;
   return !(BOARD_OPS.has(entry.name) && ctx.principal.nestId !== null && ctx.principal.grantOnly(ctx.principal.nestId));
 }
 
@@ -416,15 +419,21 @@ async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<strin
     .filter(isNodeIdValue)
     .slice(0, SEARCH_READS);
   const at = out.text.indexOf("\n\nChannel messages matching");
-  const messages = at < 0 ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
-  if (ids.length === 0) return { content: `No documents in ${nest.name} match "${query}".${messages}`.slice(0, MAX_RESULT_CHARS) };
+  // A channel answer reads no channel's messages: they are the asker's (audience.ts).
+  const audience = ctx.principal.audience;
+  if (audience && at >= 0) audience.withheld();
+  const messages = at < 0 || audience ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
+  const none = { content: `No documents in ${nest.name} match "${query}".${messages}`.slice(0, MAX_RESULT_CHARS) };
+  if (ids.length === 0) return none;
   const r = await resolveContext({
     nestId: nest.id,
     userId: ctx.principal.userId,
     baseUrl: ctx.principal.baseUrl,
     client: { ...ctx.client, turn_id: ctx.turn.turnId },
     body: { selector: ids.map((id) => `[[${id}]]`).join(" | "), hops: 0, max_tokens: SEARCH_BUDGET },
+    audience: audience ?? undefined,
   });
+  if (audience && r.nodes.length === 0) return none;
   const { added, repeated } = gathered.take(r, ctx.principal.nestId ? undefined : nest);
   const lines: string[] = [];
   if (added.length === 0) {
@@ -548,7 +557,8 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
   // person's full credential, so it runs as their own call. An argument
   // alone never decides it (H1); every other call of a writing tool is a
   // proposal.
-  if (entry.effect === "write") return runsNow(entry, args) ? runEntry(entry, args, nest, ctx, "write") : proposeEntry(entry, args, nest, ctx);
+  // In a channel answer a write's read actions don't run either: they would read past the audience.
+  if (entry.effect === "write") return runsNow(entry, args) && !ctx.principal.audience ? runEntry(entry, args, nest, ctx, "write") : proposeEntry(entry, args, nest, ctx);
   const out = await runEntry(entry, args, nest, ctx);
   if (entry.write_schema && refusedAsRead(out)) return proposeEntry(entry, args, nest, ctx);
   return out;

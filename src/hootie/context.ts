@@ -22,6 +22,7 @@ import { Gathered, modelBlock, nestBlock, type GatheredNode } from "./retrieval.
 import type { Principal, ReadableNest } from "./principal.js";
 import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
 import type { SystemSnapshot } from "./system-nest.js";
+import type { ChannelAudience } from "./audience.js";
 import { promptRules, type PromptRules } from "./prompt.js";
 
 /** How Hootie's own reads are attributed in the activity log. */
@@ -111,7 +112,8 @@ export async function assemble(params: {
   // @names are colleagues, not search terms: a mention mustn't drag in every
   // document that quotes an email.
   const question = stripMentions(message);
-  const base = { userId: principal.userId, baseUrl: principal.baseUrl, client };
+  // A channel answer reads only what everyone there can (audience.ts).
+  const base = { userId: principal.userId, baseUrl: principal.baseUrl, client, audience: principal.audience ?? undefined };
   let anchor: ContextNodeSummary | null = null;
 
   if (nestId && params.nodeId) {
@@ -143,7 +145,7 @@ export async function assemble(params: {
 
   // The organization's, the nest's (always-include) and the person's layers,
   // then the rules: both from the turn's one read of the system documents.
-  const instructions = await instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview, system: params.system });
+  const instructions = await instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview, system: params.system, audience: principal.audience });
   return { gathered, anchor, question, instructions, rules: promptRules(params.system) };
 }
 
@@ -161,6 +163,7 @@ export async function instructionLayers(params: {
   nestId: string | null;
   preview?: LayerPreview | null;
   system: SystemSnapshot;
+  audience?: ChannelAudience | null;
 }): Promise<InstructionLayersOut> {
   try {
     const { layers, standing } = await resolveLayers(params);
@@ -170,7 +173,7 @@ export async function instructionLayers(params: {
   } catch (err) {
     console.error("[hootie] instruction layers unavailable", err);
     if (!params.nestId) return { layers: [], text: "", personal: "", cacheKey: "none" };
-    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail });
+    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail, audience: params.audience ?? undefined });
     return { layers: [], text: renderLayers([], text).shared, personal: "", cacheKey: "standing-only" };
   }
 }
