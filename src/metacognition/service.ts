@@ -680,9 +680,9 @@ async function memoryOf(runId: string, nestId: string, agent: MetacognitionAgent
   const db = getDb();
   const runs = (await db.all(
     `SELECT id, status, started_at, trace FROM runs
-      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status != 'running' AND triggered_by NOT LIKE '${TEST_PREFIX}%'
+      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status != 'running' AND triggered_by NOT LIKE ?
       ORDER BY started_at DESC LIMIT 5`,
-    [nestId, agent.node_id, runId],
+    [nestId, agent.node_id, runId, `${TEST_PREFIX}%`],
   )) as Array<{ id: string; status: string; started_at: string; trace: string | null }>;
   const reviews = (await db.all(
     `SELECT node_id, version, status, request_note, resolution_note, resolved_by, requested_at, resolved_at
@@ -794,9 +794,9 @@ async function nothingNewSince(
   const db = getDb();
   const last = (await db.get(
     `SELECT started_at FROM runs
-      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status = 'succeeded' AND triggered_by NOT LIKE '${TEST_PREFIX}%'
+      WHERE nest_id = ? AND agent_node = ? AND id != ? AND status = 'succeeded' AND triggered_by NOT LIKE ?
       ORDER BY started_at DESC LIMIT 1`,
-    [run.nest_id, agent.node_id, run.id],
+    [run.nest_id, agent.node_id, run.id, `${TEST_PREFIX}%`],
   )) as { started_at: string } | undefined;
   if (!last) return null;
   const since = asInstant(last.started_at);

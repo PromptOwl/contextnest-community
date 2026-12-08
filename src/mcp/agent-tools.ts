@@ -41,7 +41,7 @@ import {
   registerAgent,
   startReportRun,
 } from "../workflow/agent-events.js";
-import { appendRunStep, loadRun, triggerRun } from "../workflow/run-service.js";
+import { appendRunStep, hidesServerRuns, loadRun, triggerRun } from "../workflow/run-service.js";
 import { SERVER_CLAIM } from "../metacognition/store.js";
 import { ledgerEntryNest, ledgerTrace, listLedger, nestScope, orgScope } from "../governance/ledger-service.js";
 import { rollups } from "../governance/rollup-service.js";
@@ -136,10 +136,12 @@ function requireTier(perm: NestPermission, tier: "read" | "write" | "admin"): vo
   }
 }
 
-async function loadNestRun(ctx: McpToolContext, runId: unknown) {
+async function loadNestRun(ctx: McpToolContext, runId: unknown, perm: NestPermission) {
   const run = typeof runId === "string" && runId ? await loadRun(runId) : undefined;
   // A run in another nest is "not found" to a caller scoped to this one.
   if (!run || run.nest_id !== ctx.nestId) throw new NotFoundError("Run not found");
+  // A metacognition run is owner/admin only (PO-1558), as on REST.
+  if ((run as { claimed_by?: string | null }).claimed_by === SERVER_CLAIM && hidesServerRuns(perm)) throw new NotFoundError("Run not found");
   return run as typeof run & { claimed_by?: string | null; source?: string | null };
 }
 
@@ -196,7 +198,7 @@ export async function runAgentTool(toolName: string, args: Record<string, any>, 
       requireTier(perm, "write");
       consumeAgentRate("events", who);
       const input = parseOr422(AGENT_MCP_INPUTS.context_agent_run_step, stripClient(args));
-      const run = await loadNestRun(ctx, input.run_id);
+      const run = await loadNestRun(ctx, input.run_id, perm);
       if (run.claimed_by === SERVER_CLAIM) {
         throw new ConflictError("This run is executed by the server; its steps are recorded by the server");
       }
@@ -209,7 +211,7 @@ export async function runAgentTool(toolName: string, args: Record<string, any>, 
     case "context_agent_run_close": {
       requireTier(perm, "write");
       const input = parseOr422(AGENT_MCP_INPUTS.context_agent_run_close, stripClient(args));
-      const run = await loadNestRun(ctx, input.run_id);
+      const run = await loadNestRun(ctx, input.run_id, perm);
       if (run.claimed_by === SERVER_CLAIM && input.status !== "cancelled") {
         throw new ConflictError("This run is executed by the server — it can be cancelled, not closed");
       }

@@ -494,6 +494,29 @@ describe("metacognition is owner/admin only on REST too", () => {
     expect(isError(await call("workflow_run_get", { run_id: runId }))).toBe(false);
   });
 
+  it("a writer can't step, close or cancel a metacognition run over MCP: it is not found, and nothing changes (PO-1558 hidden)", async () => {
+    const own = JSON.parse(text(await call("workflow_runs_list", { agent: "nodes/archivist" })));
+    const runId = own.runs[0].id;
+    const before = JSON.parse(text(await call("workflow_run_get", { run_id: runId })));
+    for (const [tool, args] of [
+      ["context_agent_run_step", { run_id: runId, action: "outcome", detail: { kind: "noted" } }],
+      ["context_agent_run_close", { run_id: runId, status: "cancelled" }],
+      ["workflow_run_step", { run_id: runId, action: "read" }],
+      ["workflow_run_close", { run_id: runId, status: "cancelled" }],
+    ] as const) {
+      const r = await call(tool, args, editor.apiKey);
+      expect(isError(r), tool).toBe(true);
+      expect(text(r), tool).toMatch(/not found/i);
+    }
+    const after = JSON.parse(text(await call("workflow_run_get", { run_id: runId })));
+    expect(after.run.status).toBe(before.run.status);
+    expect(after.steps.length).toBe(before.steps.length);
+    // The owner sees it, but the server writes its trace: no step from outside, as on REST.
+    const ownerStep = await call("workflow_run_step", { run_id: runId, action: "read" });
+    expect(isError(ownerStep)).toBe(true);
+    expect(text(ownerStep)).toMatch(/executed by the server/);
+  });
+
   it("a writer sees no metacognition run in the ledger, its trace or its rollups either (PO-1558 hidden)", async () => {
     const own = JSON.parse(text(await call("context_agent_ledger", { agent: "nodes/archivist" })));
     const entry = own.entries.find((e: any) => e.agent?.source === "metacognition");
