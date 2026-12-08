@@ -28,6 +28,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import {
   getChannelWatch,
+  getNode,
   renameNestAgent,
   setChannelWatchEnabled,
   type ChannelOpener,
@@ -416,7 +417,7 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(`# ${card.title}\n\n${card.preview ?? ""}`);
+  const [draft, setDraft] = useState("");
   const state = cardStateLine(card);
   const open = card.status === "pending" && !card.withdrawn;
   const canDecide = open && card.can_decide !== false && !!nav?.decideCard;
@@ -430,6 +431,21 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
       setEditing(false);
     } catch (err) {
       setError((err as Error)?.message || "That did not work. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+  // Edit first starts from the draft's full text: the card's preview is cut short,
+  // and "Save and approve" sends the whole document.
+  const startEdit = async () => {
+    if (!nav) return;
+    setBusy("load");
+    setError(null);
+    try {
+      setDraft(String((await getNode(nav.nestId, card.node_id)).node?.content ?? ""));
+      setEditing(true);
+    } catch (err) {
+      setError((err as Error)?.message || "Could not open the full text. Try again.");
     } finally {
       setBusy(null);
     }
@@ -507,7 +523,8 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
                 {busy === "approve" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
                 {card.error ? "Retry" : isEdit ? "Approve edit" : "Approve"}
               </Button>
-              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setEditing(true)} data-testid="suggestion-edit">
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void startEdit()} data-testid="suggestion-edit">
+                {busy === "load" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
                 Edit first
               </Button>
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void run("dismiss")} data-testid="suggestion-dismiss">

@@ -990,7 +990,7 @@ async function apply(ctx: ToolContext, items: Item[], ids: Map<string, BatchMess
   }
 }
 
-/** An approved document with this title already exists (EX-8). */
+/** A document with this title already exists, approved or still a draft under review (EX-8): no second card for it. */
 async function titleTaken(nestId: string, title: string): Promise<boolean> {
   const row = await getDb().get("SELECT 1 FROM node_index WHERE nest_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) LIMIT 1", [nestId, title]);
   return !!row;

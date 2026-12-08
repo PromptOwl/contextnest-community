@@ -40,7 +40,8 @@ import { agentPrincipalOf } from "../agents/principals.js";
 import { resolveNestAccess } from "../shared/access.js";
 import { upsertAgent, type MetacognitionAgent } from "../metacognition/store.js";
 import { displayNames } from "./message-meta.js";
-import { getNestAgent, NEST_AGENT_NODE } from "./nest-agent.js";
+import { getNestAgent, NEST_AGENT_NODE, withAgentConfigLock } from "./nest-agent.js";
+import { withNodeWriteLock } from "../shared/node-write-lock.js";
 
 const PREVIEW_MAX = 600;
 const MAX_DIFF_LINES = 40;
@@ -118,16 +119,12 @@ export async function wasDismissed(nestId: string, key: string): Promise<boolean
   return dismissalsOf(await getNestAgent(nestId)).some((d) => d.key === key);
 }
 
-async function rememberDismissal(nestId: string, key: string, by: string): Promise<void> {
-  const agent = await getNestAgent(nestId);
-  if (!agent) return;
-  const dismissed = [...dismissalsOf(agent).filter((d) => d.key !== key), { key, by, at: new Date().toISOString() }].slice(-MAX_DISMISSED);
-  await upsertAgent({
-    nestId,
-    nodeId: NEST_AGENT_NODE,
-    config: { ...agent.config, dismissed } as typeof agent.config,
-    enabled: agent.enabled,
-    savedBy: agent.created_by,
+function rememberDismissal(nestId: string, key: string, by: string): Promise<void> {
+  return withAgentConfigLock(nestId, async () => {
+    const agent = await getNestAgent(nestId);
+    if (!agent) return;
+    const dismissed = [...dismissalsOf(agent).filter((d) => d.key !== key), { key, by, at: new Date().toISOString() }].slice(-MAX_DISMISSED);
+    await upsertAgent({ nestId, nodeId: NEST_AGENT_NODE, config: { ...agent.config, dismissed }, enabled: agent.enabled, savedBy: agent.created_by });
   });
 }
 
@@ -288,7 +285,14 @@ async function reviewRow(nestId: string, reviewId: string) {
  * A person decides a card. The caller has already been checked as able to
  * read and post in the channel (the route). Agents never decide (EX-20).
  */
-export async function decideCard(caller: Caller, loc: CardLocation, decision: unknown, input: { content?: unknown; baseUrl?: string }): Promise<CardResult> {
+export function decideCard(caller: Caller, loc: CardLocation, decision: unknown, input: { content?: unknown; baseUrl?: string }): Promise<CardResult> {
+  // One decision per card at a time (EX-7), each on the card as it is now: two taps never overwrite each other.
+  return withNodeWriteLock(cardLockKey(loc.messageId), async () => decide(caller, await locateCard(caller.nestId, loc.channelId, loc.messageId), decision, input));
+}
+
+const cardLockKey = (messageId: string) => `suggestion-card::${messageId}`;
+
+async function decide(caller: Caller, loc: CardLocation, decision: unknown, input: { content?: unknown; baseUrl?: string }): Promise<CardResult> {
   if (decision !== "approve" && decision !== "edit" && decision !== "dismiss") throw new ValidationError('decision must be "approve", "edit" or "dismiss"');
   if (await agentPrincipalOf(caller.userId)) throw new ForbiddenError("An agent cannot decide a suggestion. A person approves it.");
   const { nestId } = caller;
@@ -300,6 +304,10 @@ export async function decideCard(caller: Caller, loc: CardLocation, decision: un
   const mark = loc.mark;
   if (mark.withdrawn) throw new ConflictError(mark.withdrawn === "dismissed" ? "This suggestion was dismissed." : "This suggestion was withdrawn: a message it came from was deleted.");
   const review = await reviewRow(nestId, mark.review_id);
+  // The same person's second Approve (another tab, a double tap): already done, not an error.
+  if (decision === "approve" && review?.status === "approved" && review.resolved_by?.toLowerCase() === caller.userEmail.toLowerCase()) {
+    return { outcome: "approved", node_id: mark.node_id, decided_by: caller.userEmail, card: mark };
+  }
   if (review && review.status !== "pending") {
     // EX-7: the second tap is told who did it.
     const who = review.resolved_by ? ((await displayNames([review.resolved_by])).get(review.resolved_by.toLowerCase()) ?? review.resolved_by) : "someone";
@@ -331,6 +339,9 @@ export async function decideCard(caller: Caller, loc: CardLocation, decision: un
     const edit = await canUserEdit(nestId, mark.node_id, caller.userEmail);
     if (!edit.allowed || !approval.allowed) throw new ForbiddenError("Edit first needs both edit and approve rights here. Ask a reviewer.");
     await updateNode(nestId, mark.node_id, { content: input.content, changeNote: "Edited before approval, from a suggestion in the channel" }, caller.userEmail, { reviewerEdit: true });
+    // The card now stands for this person's version: a Retry after a failed approve is not "outdated" (EX-6).
+    const edited = await getCurrentVersion(nestId, mark.node_id).catch(() => null);
+    if (typeof edited === "number") loc = { ...loc, mark: await saveMark(loc, { version: edited }) };
   } else if (!approval.allowed) {
     // EX-3: it stays in the queue; the card says who asked and that it waits.
     const card = await saveMark(loc, { asked_by: caller.userEmail, error: undefined });
@@ -342,7 +353,11 @@ export async function decideCard(caller: Caller, loc: CardLocation, decision: un
     await approve({ nestId, nodeId: mark.node_id, approvedBy: caller.userEmail, note: "Approved from a suggestion in the channel", baseUrl: input.baseUrl, withEdits: decision === "edit" });
   } catch (err) {
     const again = await reviewRow(nestId, mark.review_id);
-    if (again && again.status === "approved" && again.resolved_by && again.resolved_by.toLowerCase() !== caller.userEmail.toLowerCase()) {
+    if (again && again.status === "approved" && again.resolved_by) {
+      // Approved by this person after all (a second tap from another tab): that is success, not an error.
+      if (again.resolved_by.toLowerCase() === caller.userEmail.toLowerCase()) {
+        return { outcome: "approved", node_id: mark.node_id, decided_by: caller.userEmail, card: await saveMark(loc, { error: undefined }) };
+      }
       const who = (await displayNames([again.resolved_by])).get(again.resolved_by.toLowerCase()) ?? again.resolved_by;
       throw new ConflictError(`${who} already approved this suggestion.`);
     }
@@ -369,11 +384,13 @@ export async function withdrawCardsFrom(nestId: string, channelId: string, delet
       const client = deserializeClient(r.client_json) as Record<string, unknown> | undefined;
       const mark = client?.proposal as SuggestionMark | undefined;
       if (client?.nest_agent !== true || !mark || mark.withdrawn || !mark.sources?.message_ids?.includes(deletedMessageId)) continue;
-      const review = await reviewRow(nestId, mark.review_id);
-      if (review?.status !== "pending") continue;
       const persona = (await getNestAgent(nestId))?.persona.email ?? by;
-      await cancelReview({ nestId, nodeId: mark.node_id, cancelledBy: persona }).catch(() => {});
-      await saveMark({ messageId: r.id, channelId, mark, client }, { withdrawn: "source_deleted", withdrawn_by: by });
+      await withNodeWriteLock(cardLockKey(r.id), async () => {
+        // Checked under the card's lock: a decision a moment ago wins.
+        if ((await reviewRow(nestId, mark.review_id))?.status !== "pending") return;
+        await cancelReview({ nestId, nodeId: mark.node_id, cancelledBy: persona }).catch(() => {});
+        await saveMark(await locateCard(nestId, channelId, r.id), { withdrawn: "source_deleted", withdrawn_by: by });
+      });
     }
   } catch (err) {
     console.warn("[suggestion] withdraw failed", nestId, deletedMessageId, (err as Error)?.message ?? err);

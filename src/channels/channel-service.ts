@@ -770,11 +770,13 @@ async function openingsFor(
  * which @names resolved, and the reader's artifact cards. Same order out as in.
  */
 /** May this reader decide a suggestion card: a person with write access, never an agent (PO-1551). */
-async function readerMayDecide(caller: Caller): Promise<boolean> {
+async function readerMayDecide(caller: Caller, channelName: string): Promise<boolean> {
   const { agentPrincipalOf } = await import("../agents/principals.js");
   if (await agentPrincipalOf(caller.userId)) return false;
   const access = await resolveNestAccess(caller.nestId, caller.userId).catch(() => null);
-  return !!access && isChatMember(access) && ["write", "admin", "owner"].includes(access.permission);
+  if (!access || !isChatMember(access) || !["write", "admin", "owner"].includes(access.permission)) return false;
+  // The decide route refuses anyone who cannot post here: no buttons that only answer 403.
+  return !(await channelPostRefusal(caller.nestId, channelIdFor(channelName), caller.userId, caller.userEmail).catch(() => ({ status: 409, error: "" })));
 }
 
 async function toMessages(caller: Caller, channelName: string, rows: CommentRow[]): Promise<ChannelMessage[]> {
@@ -797,6 +799,13 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   // they can open, and the listening line only while the watch is active.
   let listening: Promise<boolean> | null = null;
   let canDecide: Promise<boolean> | null = null;
+  // Who decided or asked on a nest-agent card (PO-1551), by name: one lookup for the page.
+  const cardPeople = clients.flatMap((c) => {
+    const p = c?.nest_agent === true ? (c.proposal as { review_id?: unknown; asked_by?: unknown; decided_by?: unknown } | undefined) : undefined;
+    return p ? [p.asked_by, p.decided_by, statuses.get(String(p.review_id ?? ""))?.decided_by].map((e) => String(e ?? "")).filter(Boolean) : [];
+  });
+  const cardNames = cardPeople.length ? await displayNames(cardPeople) : new Map<string, string>();
+  const cardName = (email: unknown) => (email ? (cardNames.get(String(email).toLowerCase()) ?? null) : null);
   const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
     openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
@@ -812,9 +821,9 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       if (marks.proposal && marks.nest_agent) {
         marks.proposal = {
           ...marks.proposal,
-          decided_by_name: marks.proposal.decided_by ? ((await displayNames([String(marks.proposal.decided_by)])).get(String(marks.proposal.decided_by).toLowerCase()) ?? null) : null,
-          asked_by_name: marks.proposal.asked_by ? ((await displayNames([String(marks.proposal.asked_by)])).get(String(marks.proposal.asked_by).toLowerCase()) ?? null) : null,
-          can_decide: await (canDecide ??= readerMayDecide(caller)),
+          decided_by_name: cardName(marks.proposal.decided_by),
+          asked_by_name: cardName(marks.proposal.asked_by),
+          can_decide: await (canDecide ??= readerMayDecide(caller, channelName)),
         };
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
