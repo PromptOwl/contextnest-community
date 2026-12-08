@@ -1,6 +1,6 @@
 # PRD: Approvals and Notifications in Slack
 
-**Status:** Proposed. Requirements agreed 2026-12-08. Two product sign-offs are still needed (§12). · **Owner:** Qaish · **Builds on:** Surfaces (the Nest Slack app), governance review flow, `STEWARDSHIP.md`
+**Status:** Proposed. Requirements agreed 2026-12-08. Two product sign-offs are still needed (§12). · **Owner:** Qaish · **Task:** [PO-1762](https://nest.promptowl.ai/nest/0918c6ae-07a2-4ba2-b0b8-cd8f254b23a2?doc=nodes%2Fprojects%2Ftasks%2Fcommunity-nest-reviewers-get-approval-requests-as-slack-dms-and-decide-them-there-after-they-connect) · **Builds on:** Surfaces (the Nest Slack app), governance review flow, `STEWARDSHIP.md`
 
 ## 1. Problem
 
