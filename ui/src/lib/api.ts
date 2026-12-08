@@ -4859,6 +4859,11 @@ export interface Schedule {
   id: string;
   agent_node: string;
   every_minutes: number;
+  /** A time of day ("HH:MM") in time_zone; null = every N minutes. */
+  at_time: string | null;
+  /** 0 = Sunday … 6 = Saturday; null = every day. */
+  weekday: number | null;
+  time_zone: string | null;
   enabled: boolean;
   last_run_at: string | null;
   next_due_at: string | null;
@@ -4868,6 +4873,13 @@ export interface Schedule {
   created_at: string;
 }
 
+export interface ScheduleTiming {
+  every_minutes: number;
+  at_time?: string | null;
+  weekday?: number | null;
+  time_zone?: string | null;
+}
+
 export async function listSchedules(nestId: string) {
   const r = await request<{ schedules: Schedule[] }>(`/nests/${nestId}/schedules`);
   return r.schedules;
@@ -4875,9 +4887,8 @@ export async function listSchedules(nestId: string) {
 
 export async function createSchedule(
   nestId: string,
-  body: {
+  body: ScheduleTiming & {
     agent_node: string;
-    every_minutes: number;
     enabled?: boolean;
     max_runs?: number | null;
   },
@@ -4892,7 +4903,7 @@ export async function createSchedule(
 export async function updateSchedule(
   nestId: string,
   id: string,
-  body: { every_minutes?: number; enabled?: boolean; max_runs?: number | null },
+  body: Partial<ScheduleTiming> & { enabled?: boolean; max_runs?: number | null },
 ) {
   const r = await request<{ schedule: Schedule }>(
     `/nests/${nestId}/schedules/${id}`,
@@ -5532,6 +5543,8 @@ export interface MetacognitionAgentConfig {
   model: string | null;
   /** Who it may notify (CU-wdqcq05rkq). Empty recipients = off. */
   notify?: MetacognitionNotifyConfig;
+  /** Most it may cost in a calendar month (UTC), in dollars; null = no limit. Left out on save = kept. */
+  cost_limit_usd?: number | null;
 }
 
 /** "owner" = the nest owner, "reviewers" = its reviewers, else a member's email. */
@@ -5569,6 +5582,10 @@ export interface MetacognitionTrace {
   summary?: string;
   skipped?: string;
   error?: string;
+  /** A test run: what it read and what it would have filed. */
+  dry_run?: boolean;
+  read?: string[];
+  would?: Array<{ tool: string; node_id?: string; note?: string; text?: string }>;
 }
 
 export async function listMetacognitionAgents(nestId: string) {
@@ -5664,10 +5681,11 @@ export async function getMetacognitionStats(nestId: string, nodeId: string, days
   return r.stats;
 }
 
-export async function runMetacognitionAgent(nestId: string, nodeId: string) {
-  return request<{ run_id: string; executes: "server" }>(`/nests/${nestId}/metacognition/${nodeId}/run`, {
+/** dryRun: a test run that reads and drafts and files nothing (PO-1558 EX-3). */
+export async function runMetacognitionAgent(nestId: string, nodeId: string, opts: { dryRun?: boolean } = {}) {
+  return request<{ run_id: string; executes: "server"; dry_run?: true }>(`/nests/${nestId}/metacognition/${nodeId}/run`, {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify(opts.dryRun ? { dry_run: true } : {}),
   });
 }
 

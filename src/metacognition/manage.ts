@@ -82,6 +82,7 @@ export function agentView(a: MetacognitionAgent, managed?: ManagedBy) {
     model: a.config.model,
     // Configs saved before notify existed have no block: off.
     notify: a.config.notify ?? { recipients: [], channels: [], max_per_run: CAPS.max_notifications.default },
+    cost_limit_usd: a.config.cost_limit_usd ?? null,
     // The owner: who set it up (or took it over when they could no longer
     // run it). Saving the settings does not change it.
     configured_by: a.created_by,
@@ -176,10 +177,14 @@ export async function configureAgent(opts: {
 }) {
   // The channels it watches (team chat C6) are set through the channel
   // watch route, so a settings save that doesn't mention them keeps them.
-  const body =
-    opts.body.channels === undefined
-      ? { ...opts.body, channels: (await getAgent(opts.nestId, assertSafeNodeId(opts.nodeId)))?.config.channels }
-      : opts.body;
+  // Same for the monthly cost limit (PO-1558): only an explicit null clears it.
+  const keep = opts.body.channels === undefined || opts.body.cost_limit_usd === undefined;
+  const prior = keep ? (await getAgent(opts.nestId, assertSafeNodeId(opts.nodeId)))?.config : undefined;
+  const body = {
+    ...opts.body,
+    ...(opts.body.channels === undefined ? { channels: prior?.channels } : {}),
+    ...(opts.body.cost_limit_usd === undefined ? { cost_limit_usd: prior?.cost_limit_usd ?? null } : {}),
+  };
   const { nodeId, config: parsed, enabled } = await validateAgentConfig(opts.nestId, opts.nodeId, body);
   const agent = await upsertAgent({
     nestId: opts.nestId,
@@ -200,7 +205,7 @@ export async function removeAgent(nestId: string, rawNodeId: string): Promise<vo
 }
 
 /** Start a run: the same one-at-a-time 409 and hourly start limit wherever it is triggered. */
-export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown }) {
+export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown; dryRun?: boolean }) {
   // Loaded on use, as run-routes, hooks and the scheduler do: the run loop
   // pulls in the model client, which nothing that only gates needs.
   const { startMetacognitionRun } = await import("./service.js");
@@ -209,8 +214,9 @@ export async function runAgent(opts: { nestId: string; nodeId: string; triggered
     nodeId: assertSafeNodeId(opts.nodeId),
     triggeredBy: opts.triggeredBy,
     inputs: opts.inputs,
+    dryRun: opts.dryRun,
   });
-  return { run_id: runId, executes: "server" as const };
+  return { run_id: runId, executes: "server" as const, ...(opts.dryRun ? { dry_run: true } : {}) };
 }
 
 export async function agentStatsFor(nestId: string, rawNodeId: string, opts: { days?: number; limit?: number }) {
