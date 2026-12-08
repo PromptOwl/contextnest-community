@@ -993,6 +993,14 @@ export const config = {
     return process.env.TEAM_CHAT_ENABLED === "true" || process.env.EXPERIMENTAL_AGENT_STREAM === "true";
   },
   /**
+   * Cold start in channels, story 1 (PO-1549): a new channel's first message,
+   * from the nest agent, names up to three documents that match its name and
+   * purpose. On unless `CHANNEL_OPENER=false`. No model is called.
+   */
+  get CHANNEL_OPENER(): boolean {
+    return process.env.CHANNEL_OPENER !== "false";
+  },
+  /**
    * Development only: let a metacognition agent's feeds and MCP servers be
    * plain-http or private addresses (a local MCP server, a feed on the LAN).
    * Off, which is the only safe production setting: the server fetches these

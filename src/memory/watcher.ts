@@ -121,6 +121,14 @@ export async function watcherFor(nestId: string, channelName: string): Promise<{
   return null;
 }
 
+/** Is a watch on this channel enabled AND able to run now? (The first message's listening line, PO-1549.) */
+export async function watchActive(nestId: string, channelName: string): Promise<boolean> {
+  if (!config.EXPERIMENTAL_AGENT_STREAM || !metacognitionEnabled()) return false;
+  const w = await watcherFor(nestId, channelName);
+  if (!w) return false;
+  return (await inactiveReason(nestId, w.agent, w.entry)) === null;
+}
+
 /** The channel names with an enabled watch, in one agents read (the channel list). */
 export async function watchedChannels(nestId: string): Promise<Set<string>> {
   if (!config.EXPERIMENTAL_AGENT_STREAM || !metacognitionEnabled()) return new Set();
@@ -406,18 +414,18 @@ export async function runChannelWatch(
     rows = (await db.all(
       `SELECT c.id, c.thread_id, c.author, c.body, c.created_at FROM annotation_comments c
          JOIN annotation_threads t ON t.id = c.thread_id
-        WHERE t.nest_id = ? AND t.node_id = ? AND t.id = ?
+        WHERE t.nest_id = ? AND t.node_id = ? AND t.id = ? AND LOWER(c.author) <> LOWER(?) AND c.deleted_at IS NULL
         ORDER BY c.created_at DESC, c.id DESC LIMIT ?`,
-      [nestId, channelId, opts.threadId, MAX_BATCH],
+      [nestId, channelId, opts.threadId, agent.persona.email, MAX_BATCH],
     )) as BatchMessage[];
     rows.reverse();
   } else {
     rows = (await db.all(
       `SELECT c.id, c.thread_id, c.author, c.body, c.created_at FROM annotation_comments c
          JOIN annotation_threads t ON t.id = c.thread_id
-        WHERE t.nest_id = ? AND t.node_id = ? AND c.created_at > ?
+        WHERE t.nest_id = ? AND t.node_id = ? AND c.created_at > ? AND LOWER(c.author) <> LOWER(?) AND c.deleted_at IS NULL
         ORDER BY c.created_at ASC, c.id ASC LIMIT ?`,
-      [nestId, channelId, cursor?.at ?? "", MAX_BATCH],
+      [nestId, channelId, cursor?.at ?? "", agent.persona.email, MAX_BATCH],
     )) as BatchMessage[];
   }
   if (rows.length === 0) return silent(opts.trigger, "no_new_messages");

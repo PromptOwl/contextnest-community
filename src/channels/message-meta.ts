@@ -69,6 +69,12 @@ export async function namedActor(
       name: brand,
     };
   }
+  // The nest agent (PO-1549): its persona's CURRENT name, always marked as an
+  // agent. Only the server sets `nest_agent` (SERVER_CLIENT_KEYS).
+  if ((client as Record<string, unknown> | undefined)?.nest_agent === true) {
+    const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
+    return { actor: { human: agentName, agent: agentName, label: `${agentName} (agent)` }, name: agentName };
+  }
   const actor = await resolveActorLabel({ email, client });
   const name = names.get(String(email ?? "").toLowerCase()) ?? email;
   // Only when the seam answered with the email: an identity layer that already

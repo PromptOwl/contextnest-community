@@ -81,6 +81,9 @@ import { isConversationId, isPrivateChannel, isContainerMember, memberContainers
 import { conversationPostRefusal } from "../chat/conversations.js";
 import { recordChannelCreator } from "../chat/members.js";
 import { proposalStatuses } from "../agents/proposals.js";
+// Cold start in channels (PO-1549): the nest agent's first message.
+import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
+import { watchActive } from "../memory/watcher.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -459,6 +462,8 @@ export async function listChannels(
 export async function createChannel(
   caller: Caller & { client?: ClientMetadata },
   input: { name: unknown; purpose?: unknown; private?: unknown; own_nest?: unknown },
+  /** `opener: false`: no first message from the nest agent (a recipe seeds its own). */
+  opts: { opener?: boolean } = {},
 ): Promise<{ channel: ChannelView }> {
   const name = parseChannelName(input.name);
   if (input.own_nest !== undefined && input.own_nest !== null && typeof input.own_nest !== "boolean") {
@@ -525,6 +530,9 @@ export async function createChannel(
   await recordChannelCreator(caller.nestId, id, caller);
   if (ownNest) await syncContainerNest(caller.nestId, id);
   emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: isPrivate });
+  // Cold start (PO-1549): the nest agent's first message, once, at creation.
+  // Best effort: the channel works whatever happens there.
+  if (config.CHANNEL_OPENER && opts.opener !== false) await postOpener(caller.nestId, id, name, purpose);
   return { channel: (await getReadableChannel(caller, name)).view };
 }
 
@@ -634,6 +642,11 @@ export interface ChannelMessage {
   handoff?: Record<string, unknown>;
   /** An accept / done on a handoff, posted by whoever took it. */
   handoff_update?: Record<string, unknown>;
+  // ── Cold start in channels (PO-1549) ──
+  /** Written by the nest agent (server-set; never a person's message). */
+  nest_agent?: true;
+  /** The channel's first message, as THIS reader may see it. */
+  opener?: OpenerView;
 }
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
@@ -652,6 +665,7 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     const v = client[key];
     if (v && typeof v === "object" && !Array.isArray(v)) out[key] = v as Record<string, unknown>;
   }
+  if (client.nest_agent === true) out.nest_agent = true;
   return out;
 }
 
@@ -769,6 +783,11 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
     messageExtras(caller, channelName, rows),
     proposalStatuses(caller.nestId, reviewIds),
   ]);
+  // The first message (PO-1549) is rebuilt for this reader: only documents
+  // they can open, and the listening line only while the watch is active.
+  let listening: Promise<boolean> | null = null;
+  const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
+    openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
     rows.map(async (row, i) => {
       const client = clients[i] as ClientMetadata | undefined;
@@ -777,12 +796,14 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
+      const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
+      if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
       return {
         id: row.id,
         author: row.author,
         author_name: name,
         actor,
-        body: bodies[i],
+        body: marks.opener ? openerText(marks.opener) : bodies[i],
         created_at: row.created_at,
         cards: cards[i],
         // Model text names nobody: an @name in an answer is not a mention
