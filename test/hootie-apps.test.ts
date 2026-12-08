@@ -157,8 +157,8 @@ beforeEach(() => {
 
 describe("tools, helpers and prompt lines are documents", () => {
   it("the system seed defines the app tools, the launch tools, the App builder and the apps prompt", async () => {
-    const { systemDocs } = await import("../src/hootie/tool-docs.js");
-    const docs = await systemDocs();
+    const { systemSnapshot } = await import("../src/hootie/system-nest.js");
+    const docs = await systemSnapshot();
     expect(docs.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["app_edit", "app_files", "app_read", "app_write", "context_app_pin", "context_metacognition_list", "context_metacognition_run"]));
     expect(docs.tools.find((t) => t.name === "app_write")).toMatchObject({ binds_to: "primitive:app_write", writes: true });
     expect(docs.helpers).toEqual([expect.objectContaining({ title: "App builder", tools: ["app_files", "app_read", "app_write", "app_edit"], steps: 4 })]);
@@ -222,9 +222,10 @@ describe("pure parts", () => {
     expect(el("nest-write-token")!.textContent).toBe("null");
   });
   it("a helper's settings come from its tags; it never gets the task tool", async () => {
-    const { subagentSettings, MAX_STEPS } = await import("../src/hootie/task-provider.js");
-    expect(subagentSettings(["#tool:app_read", "tool:task", "steps:99"])).toEqual({ tools: ["app_read"], steps: MAX_STEPS });
-    expect(subagentSettings([]).tools).toEqual([]);
+    const { helperAgent, tagSettings, MAX_STEPS, DEFAULT_STEPS } = await import("../src/hootie/helper-agent.js");
+    const of = (tags: string[]) => helperAgent({ nestId: "n", id: "nodes/h", title: "H", ...tagSettings(tags) });
+    expect(of(["#tool:app_read", "tool:task", "steps:99"])).toMatchObject({ tools: ["app_read"], steps: MAX_STEPS });
+    expect(of([])).toMatchObject({ tools: [], steps: DEFAULT_STEPS });
   });
 });
 
@@ -461,7 +462,7 @@ describe("subagents", () => {
     const runs: any[] = [];
     let childTurn: any = null;
     let childTools: string[] = [];
-    const tool = taskTool(ctx, [{ nest: fern, id: helperId, title: "App builder", description: null, tools: [], steps: 3 }], {
+    const tool = taskTool(ctx, [{ nestId: fern.id, id: helperId, handle: null, title: "App builder", description: null, instructions: null, tools: [], steps: 3 }], {
       toolsFor: () => [{ name: "task" }, { name: "app_read" }] as any,
       run: async function* (p) {
         childTurn = p.turn;

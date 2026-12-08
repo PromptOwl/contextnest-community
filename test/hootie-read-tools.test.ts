@@ -377,9 +377,8 @@ describe("H1 allowlist (AC-H1-02, MN4-a)", () => {
     // The rest of the turn runs with tool_choice none, and round 2's calls are not run.
     expect(modelRounds[1].toolChoice).toBe("none");
     expect(modelRounds.slice(1).every((r) => r.toolChoice === "none" || r.tools.length === 0)).toBe(true);
-    // No status line for a call that was refused (the server's own
-    // broadening of a thin first pass may still say what IT searched).
-    expect(events.filter((e) => e.event === "status" && e.data.tool !== "broaden")).toEqual([]);
+    // No status line for a call that was refused.
+    expect(events.filter((e) => e.event === "status")).toEqual([]);
     // No proposal or action events — degraded mode.
     expect(events.some((e) => e.event === "action" || e.event === "proposal")).toBe(false);
     expect(done(events).answer_only).toBe("rejected_call");
@@ -565,42 +564,14 @@ describe("H1 status lines carry no existence signal (AC-H1-04 as amended, MN2-b;
 
 });
 
-describe("H1 searched-before-saying-no (AC-H1-05)", () => {
-  it("a thin first pass the model answers 'not found' to gets a broadened search before the final answer", async () => {
+describe("a thin first pass (PO-1756: no server-side second look)", () => {
+  it("the model's answer stands: one round, no search the model didn't ask for", async () => {
     scriptedRounds = [{ text: "The nest doesn't say." }];
-    scriptedAnswer = "Nov 6 — [[Pilot Plan]].";
     const { events } = await chat(priya, "when does testing begin?");
-    const order = events.map((e) => e.event);
-    const thin = events.findIndex((e) => e.event === "status" && e.data.text === "First pass was thin. Searched again more broadly");
-    expect(thin).toBeGreaterThan(-1);
-    expect(thin).toBeLessThan(order.indexOf("done"));
-    expect(modelRounds).toHaveLength(2);
-    expect(modelRounds[1].system).toContain("PILOT_SENTINEL");
-    const d = done(events);
-    expect(d.trail).toEqual(expect.objectContaining({ broadened: true }));
-    expect(d.answer).toBe("Nov 6 — [[Pilot Plan]].");
-    expect(d.cited.map((n: any) => n.id)).toEqual([pilotId]);
-  });
-
-  it("when the model already searched again, nothing more is run", async () => {
-    scriptedRounds = [
-      { calls: [{ name: "context_search", input: { query: "test schedule" } }] },
-      { text: "The nest doesn't say." },
-    ];
-    const { events } = await chat(priya, "when does testing begin?");
-    expect(modelRounds).toHaveLength(2);
-    expect(statusTexts(events)).not.toContain("First pass was thin. Searched again more broadly");
-    expect(done(events).trail).toEqual(expect.objectContaining({ searches: 1, broadened: false }));
-  });
-
-  it("a question about an open document is answered from it: no broadening, one round", async () => {
-    scriptedRounds = [{ text: "It starts with real customers." }];
-    // Owner, not Priya: her questions in this file sit near the chat rate limit.
-    const { text } = await chatRaw(owner, { message: "when does testing begin?", node_id: pilotId });
-    const events = parseSse(text);
     expect(modelRounds).toHaveLength(1);
-    expect(statusTexts(events)).not.toContain("First pass was thin. Searched again more broadly");
-    expect(done(events).trail).toEqual(expect.objectContaining({ broadened: false }));
+    expect(events.some((e) => e.event === "status")).toBe(false);
+    expect(done(events).trail).toEqual({ searches: 0, reads: 0 });
+    expect(done(events).answer).toBe("The nest doesn't say.");
   });
 });
 
@@ -977,26 +948,16 @@ describe("security r1 F8 — the wall-clock cap is a deadline", () => {
     expect(events.some((e) => e.event === "error")).toBe(false);
   });
 
-  it("security r2: past the deadline, the no-tools fallback runs no broadening search", async () => {
+  it("security r2: past the deadline, the no-tools fallback runs no further round", async () => {
     rejectTools = true;
     try {
       // The gateway takes 50 ms to refuse tools; the deadline passes first.
       const { events } = await withDeadline(10, () => chat(priya, "when does testing begin?"));
-      expect(events.some((e) => e.event === "status" && e.data.tool === "broaden")).toBe(false);
-      expect(done(events).trail.broadened).toBe(false);
+      expect(events.some((e) => e.event === "status")).toBe(false);
       expect(modelRounds).toHaveLength(1);
     } finally {
       rejectTools = false;
     }
-  });
-
-  it("the broadened re-answer is inside the same deadline", async () => {
-    scriptedRounds = [{ text: "The nest doesn't say." }, { hold: true }];
-    const started = Date.now();
-    const { events } = await withDeadline(500, () => chat(priya, "when does testing begin?"));
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(modelRounds).toHaveLength(2);
-    expect(done(events).answer).toContain("I stopped looking after");
   });
 });
 
@@ -1087,16 +1048,6 @@ describe("removed from the nest mid-question: the call never runs, no further ro
     emptyDone(events);
     expect(text).not.toContain("Launch checklist");
     for (const r of modelRounds) expect(JSON.stringify(r.messages)).not.toContain("Launch checklist (nodes");
-  });
-
-  it("the searched-before-no broadening (H1) is gated too: removed after a thin answer, no broadening and an empty done", async () => {
-    scriptedRounds = [{ text: "The nest doesn't say.", after: removeOmar }];
-    scriptedAnswer = "never";
-    const { text, events } = await chat(omar, "when does testing begin?", scratch);
-    expect(modelRounds).toHaveLength(1);
-    expect(events.some((e) => e.event === "status")).toBe(false);
-    emptyDone(events);
-    expect(text).not.toContain("never");
   });
 
   it("control: still a member, the same reads run", async () => {

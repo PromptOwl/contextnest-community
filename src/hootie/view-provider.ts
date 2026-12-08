@@ -62,5 +62,5 @@ export function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = ()
 
 export const provider: Provider = {
   id: "view",
-  tools: (ctx) => [showViewTool(ctx, (nest, id) => ctx.gathered.nodes.find((n) => n.nest_id === nest && n.id === id))],
+  load: (ctx) => ({ tools: [showViewTool(ctx, (nest, id) => ctx.gathered.nodes.find((n) => n.nest_id === nest && n.id === id))] }),
 };

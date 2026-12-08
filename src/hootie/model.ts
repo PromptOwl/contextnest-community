@@ -93,7 +93,7 @@ const noToolModels = new Set<string>();
 const toolSuspects = new Set<string>();
 
 /** The model or gateway refused a request because it carried tools. The
- *  caller answers without them (Hootie: a deterministic broadening pass). */
+ *  caller answers without them. */
 export class ToolsRejectedError extends Error {
   constructor() {
     super("The model refused a request with tools.");

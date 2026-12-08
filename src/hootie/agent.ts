@@ -49,10 +49,8 @@ export interface HootieTool {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
-  /** Which budget a call spends (§3.12). */
-  kind: ToolKind;
-  /** What the model hears when that budget is spent (default: no more reads). */
-  budgetRefusal?: string;
+  /** Which budget a call spends (§3.12); a tool that runs others (call_tool) says per call. */
+  kind: ToolKind | ((input: unknown) => ToolKind);
   /** The server's check before anything runs: input shape and every id it
    *  names against the turn's allowlist. Fixed-copy error, or null. */
   validate?(input: unknown): string | null;
@@ -64,6 +62,15 @@ export interface HootieTool {
 
 /** What the model hears when its searches are spent. */
 export const SEARCHES_SPENT = "No more searches for this question. Answer with the documents you have.";
+
+/** What the model hears when a budget is spent, by kind (default: reads). */
+const SPENT: Record<string, string> = {
+  search: SEARCHES_SPENT,
+  lookup: "No more people lookups for this question. Answer with what you have.",
+};
+
+/** The budget one call spends. */
+export const kindOf = (tool: Pick<HootieTool, "kind">, input: unknown): ToolKind => (typeof tool.kind === "function" ? tool.kind(input) : tool.kind);
 
 export type AgentEvent =
   | { type: "text"; text: string }
@@ -184,8 +191,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         content = invalid;
         isError = true;
         turn.rejectedCall = true;
-      } else if (calls >= maxCalls || !spend(turn, tool.kind)) {
-        content = tool.budgetRefusal ?? "No more reads for this question. Answer with what you have.";
+      } else if (calls >= maxCalls || !spend(turn, kindOf(tool, call.input))) {
+        content = SPENT[kindOf(tool, call.input)] ?? "No more reads for this question. Answer with what you have.";
         isError = true;
       } else {
         // Before the status line too: someone removed hears nothing more.

@@ -2,15 +2,18 @@
  * hand_off (Agents room, PO-1655): the lead agent of a crew task passes part
  * of the work to another agent the PERSON tagged in the same message.
  *
- * A provider, not a branch in the loop: one tool, offered only to the lead of
- * a crew (crew.ts), only naming the crew's other members. Nothing runs when
- * it is called: the call records the handoff, and after the lead has answered
- * the crew posts it in the thread ("Handing off to @x: …") and runs that
- * agent next. So an agent never reaches an agent the person didn't name, and
- * a handed-off agent gets no hand_off (depth 1).
+ * A primitive, bound by its tool document like any other
+ * (seeds/_hootie-system/tools/hand_off.md, and prompts/hand_off.md for its
+ * line; the system nest's approved versions once there are some). It exists
+ * only on a crew lead's turn (crew.ts sets `crew`), and names only the
+ * crew's other members. Nothing runs when it is called: the call records
+ * the handoff, and after the lead has answered the crew posts it in the
+ * thread ("Handing off to @x: …") and runs that agent next. So an agent
+ * never reaches an agent the person didn't name, and a handed-off agent
+ * gets no hand_off (depth 1).
  */
-import type { HootieTool, ToolOutput } from "../hootie/agent.js";
-import { systemDoc } from "../hootie/system-nest.js";
+import type { ToolOutput } from "../hootie/agent.js";
+import type { Primitive } from "../hootie/tool-docs.js";
 
 export const HAND_OFF_TOOL = "hand_off";
 export const MAX_BRIEF = 1000;
@@ -25,30 +28,29 @@ export interface RecordedHandoff {
   brief: string;
 }
 
-/**
- * The tool and its prompt line, from the system documents
- * (seeds/_hootie-system/tools/hand_off.md, prompts/hand_off.md; the
- * system nest's approved version once there is one). The code
- * supplies only the executor and the crew's handles; no document, no tool.
- */
-export async function handoffProvider(p: { targets: CrewTarget[]; out: RecordedHandoff[] }): Promise<{ tools: HootieTool[]; lines: string[] }> {
-  if (p.targets.length === 0) return { tools: [], lines: [] };
-  const [tool, prompt] = await Promise.all([systemDoc(`tools/${HAND_OFF_TOOL}`), systemDoc(`prompts/${HAND_OFF_TOOL}`)]);
-  if (!tool || tool.meta.binds_to !== `primitive:${HAND_OFF_TOOL}`) return { tools: [], lines: [] };
-  const schema = structuredClone((tool.meta.input_schema ?? { type: "object", properties: {} }) as { properties?: Record<string, Record<string, unknown>> });
-  if (schema.properties?.to) schema.properties.to.enum = p.targets.map((t) => t.handle);
-  const agents = p.targets.map((t) => `${t.name} (@${t.handle})`).join(", ");
-  return {
-    tools: [{ name: HAND_OFF_TOOL, description: tool.body, input_schema: schema as HootieTool["input_schema"], ...handOff(p) }],
-    lines: prompt ? [prompt.body.split("{agents}").join(agents)] : [],
-  };
+/** A crew lead's turn: who it may hand to, and where its handoffs are recorded. */
+export interface Crew {
+  targets: CrewTarget[];
+  out: RecordedHandoff[];
+}
+
+/** The hand_off primitive for this turn: none unless it leads a crew with someone to hand to. */
+export function handOffPrimitive(crew: Crew | undefined): Record<string, Primitive> {
+  return crew?.targets.length ? { [HAND_OFF_TOOL]: handOff(crew) } : {};
 }
 
 /** The executor (the primitive the document binds to). */
-function handOff(p: { targets: CrewTarget[]; out: RecordedHandoff[] }): Pick<HootieTool, "kind" | "validate" | "status" | "run"> {
+function handOff(p: Crew): Primitive {
   const by = new Map(p.targets.map((t) => [t.handle, t]));
   const handleOf = (input: unknown) => String((input as { to?: unknown } | null)?.to ?? "").trim().replace(/^@/, "").toLowerCase();
   return {
+    writes: false,
+    // The model sees only the crew's handles.
+    narrow: (schema) => {
+      const to = (schema.properties as Record<string, Record<string, unknown>> | undefined)?.to;
+      if (to) to.enum = p.targets.map((t) => t.handle);
+      return schema;
+    },
     // A handoff reads nothing; it spends from the reads budget so it is capped like any call.
     kind: "read",
     validate(input) {
