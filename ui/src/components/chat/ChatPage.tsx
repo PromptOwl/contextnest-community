@@ -27,6 +27,7 @@ import { ReasonDialog } from "../governance";
 import { ChannelNavProvider } from "./channel-nav";
 import { ChannelMenu, MembersButton } from "./ChannelMenu";
 import { ChatIntro } from "./ChatIntro";
+import { DmNestBar } from "./DmNestBar";
 import { MembersPanel } from "./MembersPanel";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { ChatSheet, SheetClose } from "./ChatSheet";
@@ -414,7 +415,14 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       onOpenNode={onOpenNode}
       onRegisterAgent={onRegisterAgent}
       lag={list.lag}
-      banner={<ChatIntro me={me?.email ?? null} />}
+      banner={
+        <>
+          {channel.conversation?.kind === "dm" && channel.conversation.members.filter((m) => m.kind === "person").length === 2 && (
+            <DmNestBar nestId={nestId} conversationId={channel.conversation.id} />
+          )}
+          <ChatIntro me={me?.email ?? null} />
+        </>
+      }
       typingLine={data.live.typingLine}
       onType={data.live.onType}
       online={data.live.online}

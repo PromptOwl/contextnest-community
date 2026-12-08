@@ -2939,6 +2939,29 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("108_schedule_time_of_day");
   }
+
+  // 109 — a one-on-one's shared nest needs both people's yes (PO-1556). One
+  //   row per dm: asked → on (both agreed) | declined (30-day cooldown) →
+  //   stopped. The nest itself is a container_nests row of kind 'dm'.
+  if (!hasMigration("109_container_nest_consents")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+    `);
+    recordMigration("109_container_nest_consents");
+  }
 }
 
 /**

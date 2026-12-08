@@ -3394,6 +3394,19 @@ A conversation node is listed to its members by `GET /nodes`, `ctx` and `context
 - **Sync.** The nest's collaborator rows are brought in line after every change, and the gate above never waits for them. If a sync stops halfway, the rows hold the smaller set, `sync_pending` stays set, and the next read of the channel retries.
 - **Server admin view (D-N1, proposed).** `GET /admin/chat-nests` (server admin; `403` otherwise) → `{ "nests": [{ "nest_id", "name", "documents", "created_at", "sync_pending" }] }`: name and size only. No titles, no members, no content; the admin cannot open the nest. Not on MCP. Org-wide ledgers and the people roster leave the nest out for anyone who cannot read it.
 - **Delivery.** It is treated as a sealed nest: no Slack/Teams/webhook posts, no emails, no agent wake-ups; inbox rows only to people who can read it.
+
+#### A one-on-one's shared nest, only when both say yes (PO-1556)
+
+A direct message between two people (not a group, not with an agent) can keep a shared nest. Off by default.
+
+- **GET** `/nests/:nestId/conversations/:uuid/nest` → `{ conversation, status: "none"|"asked"|"on"|"declined"|"stopped", asked_by, asked_at, agreed_by, agreed_at, stopped_by, can_ask_after, waiting_on_you, nest: { id, name } | null, rule }`. Members only (`404` otherwise). MCP `context_conversations { action: "nest", conversation }`.
+- **POST** the same path `{ "action": "ask" }`, `{ "action": "answer", "yes": true|false }`, `{ "action": "stop" }`. **A signed-in browser session only**: an API key (any key, so every agent and MCP client) gets `403` ("Only a signed-in person…"). MCP `nest_ask`, `nest_answer`, `nest_stop` are refused the same way.
+- **Ask**: nothing is made. The other person gets an inbox note. `409` while an ask is open, while it is on, and for 30 days after the other said no (`can_ask_after`; the one who said no may ask).
+- **Yes**: a new nest named "<asker> and <answerer>", owned by the asker, readable by the two only. It starts empty: nothing said before the yes is copied, and a thread that started before the yes cannot be promoted into it (`409`). Promote of later threads and the nest agent's new-document proposals land there.
+- **Stop** (either): read-only for both; both keep reading. Ask and yes again: writable again, same nest.
+- **Someone leaves the parent nest**: they lose the shared nest at once; the other keeps read access and nothing new is saved.
+- **Delete** a document in it: the other person gets an inbox note.
+- Hidden from the parent nest's owner and admins, server admins (`GET /admin/chat-nests` lists channel nests only) and every other key. Direct sharing is refused (`403`).
 - **POST** `/channels/:name/private` `{ "private": true | false }` → `{ "channel" }` (the nest's owner or an admin who can read it — so, on a private one, a member; `403` otherwise). Making a public channel private puts the caller on its list beside whoever had joined; making it public keeps the list.
 
 #### Notification preferences — `/me/chat/preferences`

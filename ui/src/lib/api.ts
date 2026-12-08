@@ -6087,3 +6087,32 @@ export const startDistill = (nestId: string, url: string) =>
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** A browser navigation (OAuth redirect), not a fetch. */
 export const slackConnectUrl = (nestId: string) => `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`;
+
+// ─── A one-on-one's shared nest (PO-1556) ───────────────────────────────
+
+export interface DmNestState {
+  conversation: string;
+  status: "none" | "asked" | "on" | "declined" | "stopped";
+  asked_by: string | null;
+  asked_at: string | null;
+  agreed_by: string[];
+  agreed_at: string | null;
+  stopped_by: string | null;
+  can_ask_after: string | null;
+  waiting_on_you: boolean;
+  nest: { id: string; name: string } | null;
+  /** What both people are told before they agree. */
+  rule: string;
+}
+
+const dmNestPath = (nestId: string, conversationId: string) =>
+  `/nests/${nestId}/conversations/${encodeURIComponent(conversationId.split("/").pop() ?? conversationId)}/nest`;
+
+export async function getDmNest(nestId: string, conversationId: string) {
+  return request<DmNestState>(dmNestPath(nestId, conversationId));
+}
+
+/** Ask, answer or stop. The server takes these from a signed-in session only. */
+export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
+  return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
+}
