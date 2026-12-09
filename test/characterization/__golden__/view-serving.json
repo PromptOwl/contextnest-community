@@ -95,8 +95,8 @@
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": null,
     "cacheControl": null,
-    "bodySha256": "62ecf4f14668a445e88d1ab3280f2e068b3a9608a5d8a05b72209e5179482511",
-    "bodyLength": 3637
+    "bodySha256": "11a60994db4d5ed85c0a495edb7182f56513ed64c6f3a758490836e0be1cb2b0",
+    "bodyLength": 3653
   },
   "document /p/:slug/view": {
     "status": 200,
@@ -106,8 +106,8 @@
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": null,
     "cacheControl": null,
-    "bodySha256": "6f4ced131e30eded1f5773185c1e02e7cace424743da0f2f13e65c05f5463c3f",
-    "bodyLength": 1349
+    "bodySha256": "1da0155246ee13f3ebc8b77b4cd1730595026f61fb2ff720a0597a703686a4d5",
+    "bodyLength": 1365
   },
   "document ?format=raw": {
     "status": 200,
