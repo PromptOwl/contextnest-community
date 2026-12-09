@@ -108,12 +108,29 @@ export interface SeedManifest {
   /** never_terms: the seed's synonyms for its never_propose categories (data, S7-R2 L5). */
   listener: { propose_folders: string[]; domain_tags: string[]; never_propose: string[]; never_terms: string[] };
   nodes: SeedNodeRef[];
+  /** Table nodes (PO-1618): CSV, the header row (schema) and any sample rows. */
+  tables: SeedNodeRef[];
+  /** View nodes (PO-1618): a dashboard; one with an `html` block is an app. Its
+   *  blocks that name a template item are rewired to the new nest's ids on apply. */
+  views: SeedNodeRef[];
+  /** Artifact nodes (PO-1618): a raw HTML page (an app's code). */
+  artifacts: SeedNodeRef[];
 }
+
+/** The item lists a seed carries as nodes, in apply order (views last: they name the others). */
+export const CARRIED_KINDS = ["nodes", "tables", "artifacts", "views"] as const;
+export type CarriedKind = (typeof CARRIED_KINDS)[number];
+/** The node type each carried list writes (`nodes` keep the default document type). */
+export const CARRIED_TYPE: Record<CarriedKind, string | null> = { nodes: null, tables: "table", artifacts: "artifact", views: "view" };
+/** Every node a seed writes or reads, whatever list it is in. */
+export const allSeedNodes = (m: Pick<SeedManifest, CarriedKind>): SeedNodeRef[] => CARRIED_KINDS.flatMap((k) => m[k]);
 
 /** One seed node's content (title + body), as loaded from disk or a library nest. */
 export interface SeedNodeContent {
   title: string;
   body: string;
+  /** A view's `view:` frontmatter block, as written in the template (not yet rewired). */
+  view?: unknown;
 }
 
 export class SeedInvalidError extends Error {}
@@ -150,6 +167,9 @@ const TOP_KEYS = new Set([
   "channels",
   "hire",
   "distill",
+  "tables",
+  "views",
+  "artifacts",
 ]);
 const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const HANDLE_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -254,26 +274,33 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
   }
 
   const nodes: SeedNodeRef[] = [];
-  for (const n of arr(m.nodes, "nodes")) {
-    const x = (typeof n === "string" ? { id: n } : n && typeof n === "object" ? n : bad("each node is an id or {id, target}")) as Record<string, unknown>;
-    for (const k of Object.keys(x)) if (!["id", "target"].includes(k)) bad(`unknown node key "${k}"`);
-    const nid = typeof x.id === "string" ? x.id : bad("node id is required");
-    if (!nid.startsWith(seedRoot) || !safeSegments(nid, 6)) bad(`node "${nid}" is outside ${seedRoot}`);
-    const rel = nid.slice(seedRoot.length);
-    if (!rel || rel === "seed") bad(`node "${nid}" is the manifest itself`);
-    if (reservedLeaf(rel)) bad(`node "${nid}" uses a reserved name`);
-    const rawTarget = x.target === undefined ? rel : x.target;
-    const target: string = typeof rawTarget === "string" ? rawTarget : bad(`node "${nid}": target must be text`);
-    if (target !== CONTEXT_TARGET) {
-      if (!safeSegments(target, 5)) bad(`node "${nid}": target "${target}" isn't a safe relative path`);
-      if (reservedLeaf(target)) bad(`node "${nid}": target "${target}" uses a reserved name`);
-      const folder = folderOfTarget(target);
-      if (folder !== "/" && !declared.has(folder)) bad(`node "${nid}" targets folder "${folder}", which the manifest doesn't declare`);
+  const parseList = (field: CarriedKind, allowContext: boolean): SeedNodeRef[] => {
+    const out: SeedNodeRef[] = [];
+    for (const n of arr(m[field], field)) {
+      const x = (typeof n === "string" ? { id: n } : n && typeof n === "object" ? n : bad(`each of ${field} is an id or {id, target}`)) as Record<string, unknown>;
+      for (const k of Object.keys(x)) if (!["id", "target"].includes(k)) bad(`unknown ${field} key "${k}"`);
+      const nid = typeof x.id === "string" ? x.id : bad(`${field}: id is required`);
+      if (!nid.startsWith(seedRoot) || !safeSegments(nid, 6)) bad(`node "${nid}" is outside ${seedRoot}`);
+      const rel = nid.slice(seedRoot.length);
+      if (!rel || rel === "seed") bad(`node "${nid}" is the manifest itself`);
+      if (reservedLeaf(rel)) bad(`node "${nid}" uses a reserved name`);
+      const rawTarget = x.target === undefined ? rel : x.target;
+      const target: string = typeof rawTarget === "string" ? rawTarget : bad(`node "${nid}": target must be text`);
+      if (target === CONTEXT_TARGET && !allowContext) bad(`${field} entry "${nid}" can't be the nest instructions`);
+      if (target !== CONTEXT_TARGET) {
+        if (!safeSegments(target, 5)) bad(`node "${nid}": target "${target}" isn't a safe relative path`);
+        if (reservedLeaf(target)) bad(`node "${nid}": target "${target}" uses a reserved name`);
+        const folder = folderOfTarget(target);
+        if (folder !== "/" && !declared.has(folder)) bad(`node "${nid}" targets folder "${folder}", which the manifest doesn't declare`);
+      }
+      const seen = [...nodes, ...out];
+      if (seen.some((o) => o.id === nid)) bad(`node "${nid}" is listed twice`);
+      if (seen.some((o) => o.target === target)) bad(`two nodes target "${target}"`);
+      out.push({ id: nid, target });
     }
-    if (nodes.some((o) => o.id === nid)) bad(`node "${nid}" is listed twice`);
-    if (nodes.some((o) => o.target === target)) bad(`two nodes target "${target}"`);
-    nodes.push({ id: nid, target });
-  }
+    return out;
+  };
+  nodes.push(...parseList("nodes", true));
   let thesis: string | null = null;
   if (m.thesis !== undefined && m.thesis !== null) {
     thesis = typeof m.thesis === "string" ? m.thesis : bad("thesis must be a node id");
@@ -302,7 +329,16 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
       nodes.push({ id: d, target: DISTILL_TARGET });
     }
   }
+  // Tables, artifacts and views (PO-1618): nodes of their type, same id and target rules.
+  const tables = parseList("tables", false);
+  nodes.push(...tables);
+  const artifacts = parseList("artifacts", false);
+  nodes.push(...artifacts);
+  const views = parseList("views", false);
+  nodes.push(...views);
   if (nodes.length > SEED_MAX_NODES) bad(`more than ${SEED_MAX_NODES} nodes`);
+  const carried = new Set([...tables, ...artifacts, ...views].map((n) => n.id));
+  const plainNodes = nodes.filter((n) => !carried.has(n.id));
 
   const description = m.description === undefined || m.description === null ? null : str(m.description, "description", 1, 600);
   const recipe = parseRecipe(m.recipe);
@@ -356,7 +392,10 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
     definitions,
     thesis,
     listener: { propose_folders: [...new Set(propose)], domain_tags: [...new Set(domainTags)], never_propose: [...new Set(never)], never_terms: [...new Set(neverTerms)] },
-    nodes,
+    nodes: plainNodes,
+    tables,
+    views,
+    artifacts,
   };
 }
 
@@ -442,15 +481,18 @@ export function boardConfigFor(b: Pick<SeedBoard, "stages">): Record<string, unk
 }
 
 /** Total size check across manifest + node bodies + definitions (AC-SEED-05). */
-export function assertSeedSize(manifestText: string, m: SeedManifest, contents: Map<string, SeedNodeContent>): void {
+export function assertSeedSize(manifestText: string, m: Pick<SeedManifest, CarriedKind>, contents: Map<string, SeedNodeContent>): void {
   let bytes = Buffer.byteLength(manifestText, "utf8");
-  for (const n of m.nodes) {
+  for (const n of allSeedNodes(m)) {
     const c = contents.get(n.id);
     if (!c) bad(`node "${n.id}" is listed but missing from the seed`);
     if (!c!.title.trim() || c!.title.length > 200) bad(`node "${n.id}" needs a title of at most 200 characters`);
     // CONTEXT.md gets the same validation as any instructions save (S7-R2 L6).
     if (n.target === CONTEXT_TARGET && !c!.body.trim()) bad(`node "${n.id}" is the nest instructions and can't be empty`);
+    if (m.views.some((v) => v.id === n.id) && (c!.view === undefined || c!.view === null)) bad(`view "${n.id}" has no view: block`);
+    if ((m.tables.some((t) => t.id === n.id) || m.artifacts.some((a) => a.id === n.id)) && !c!.body.trim()) bad(`node "${n.id}" is empty`);
     bytes += Buffer.byteLength(c!.title, "utf8") + Buffer.byteLength(c!.body, "utf8");
+    if (c!.view !== undefined) bytes += Buffer.byteLength(JSON.stringify(c!.view) ?? "", "utf8");
   }
   if (bytes > SEED_MAX_BYTES) bad(`the seed is over ${SEED_MAX_BYTES / 1024} KB in total`);
 }
@@ -490,4 +532,90 @@ export function decideItem(input: {
 /** A short line for the bundled-seed lint (AC-SEED-06): the folder names a manifest declares. */
 export function folderNames(m: SeedManifest): string[] {
   return [...new Set(m.folders.flatMap((f) => f.path.replace(/\/$/, "").split("/")))];
+}
+
+// ─── views: rewiring a template's ids to the new nest's (PO-1618) ───────────
+
+/** JSON with sorted keys, so two equal view blocks hash the same whatever their key order. */
+export function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+/** What a view item's hash covers: its body and its (rewired) view block. */
+export const viewText = (body: string, view: unknown) => `${normBody(body)}\n${canonicalJson(view)}`;
+
+/** Block kinds whose option names ONE node, and the option that names it. */
+const REF_OPTIONS: Record<string, string> = { md: "ref", html: "ref", metric: "ref", data: "binding" };
+/** Block kinds whose option is a selector (its node atoms are rewired). */
+const SELECT_OPTIONS: Record<string, string> = { list: "select", summary: "select" };
+const SELECTOR_NODE_ATOM = /((?:contextnest:\/\/)?\/?)nodes\/seeds\/([a-z0-9][a-z0-9-]{0,62})\/([A-Za-z0-9_\-/*.]+)/g;
+
+/**
+ * A template view's block list with every id that names a template item
+ * (`nodes/seeds/<id>/<path>`, with or without `contextnest://`) replaced by
+ * the item's id in the new nest (`nodes/<target>`). Ids that name anything
+ * else are the nest's own and stay. Pure; a ref into the template that names
+ * no item it carries, or into another template, refuses the seed.
+ *
+ * `targets` maps a path inside the seed (`work/requests`) to its target.
+ */
+export function rewireView(view: unknown, seedId: string, targets: ReadonlyMap<string, string>, label: string): unknown {
+  if (!view || typeof view !== "object" || Array.isArray(view)) bad(`view "${label}": the view: block must be a mapping with blocks`);
+  const out = JSON.parse(JSON.stringify(view)) as { blocks?: unknown };
+  if (!Array.isArray(out.blocks)) bad(`view "${label}": the view: block needs a blocks list`);
+  const where = (i: number) => `view "${label}" block ${i + 1}`;
+  const mapPath = (seed: string, rel: string, i: number, folderOk: boolean): string => {
+    if (seed !== seedId) bad(`${where(i)} names another template ("seeds/${seed}/")`);
+    const clean = rel.replace(/\.md$/, "");
+    const wild = /(\/\*+|\/)$/.exec(clean);
+    if (wild && folderOk) {
+      // Path for path: the folder must hold carried items, and none of them may move.
+      const dir = clean.slice(0, wild.index + 1);
+      const under = [...targets].filter(([p]) => p.startsWith(dir));
+      if (!under.length || under.some(([p, t]) => p !== t)) bad(`${where(i)}: "nodes/seeds/${seed}/${clean}" must name a folder of carried items that keep their paths`);
+      return `nodes/${clean}`;
+    }
+    const t = targets.get(clean);
+    if (t === undefined) bad(`${where(i)}: "nodes/seeds/${seed}/${clean}" names nothing the template carries`);
+    return `nodes/${t}`;
+  };
+  (out.blocks as unknown[]).forEach((b, i) => {
+    if (!b || typeof b !== "object") return;
+    const block = b as Record<string, unknown>;
+    for (const [kind, opt] of Object.entries(REF_OPTIONS)) {
+      const o = block[kind] as Record<string, unknown> | undefined;
+      if (!o || typeof o !== "object" || typeof o[opt] !== "string") continue;
+      const ref = o[opt] as string;
+      const scheme = ref.startsWith("contextnest://") ? "contextnest://" : "";
+      const path = ref.slice(scheme.length).replace(/^\/+/, "");
+      const m = /^nodes\/seeds\/([^/]+)\/(.+)$/.exec(path);
+      if (m) o[opt] = scheme + mapPath(m[1], m[2], i, false);
+    }
+    for (const [kind, opt] of Object.entries(SELECT_OPTIONS)) {
+      const o = block[kind] as Record<string, unknown> | undefined;
+      if (!o || typeof o !== "object" || typeof o[opt] !== "string") continue;
+      o[opt] = (o[opt] as string).replace(SELECTOR_NODE_ATOM, (_all, pre: string, seed: string, rel: string) => pre + mapPath(seed, rel, i, true));
+    }
+  });
+  return out;
+}
+
+/** The path inside the seed → target, for every node the seed carries (CONTEXT.md excluded). */
+export function seedTargets(m: Pick<SeedManifest, "id" | CarriedKind>): Map<string, string> {
+  const root = `seeds/${m.id}/`;
+  return new Map(allSeedNodes(m).filter((n) => n.target !== CONTEXT_TARGET).map((n) => [n.id.slice(root.length), n.target]));
+}
+
+/** Does this (rewired or not) view block have an html block — is it an app? */
+export function viewIsApp(view: unknown): boolean {
+  const blocks = (view as { blocks?: unknown } | null)?.blocks;
+  return Array.isArray(blocks) && blocks.some((b) => !!b && typeof b === "object" && "html" in (b as object));
 }

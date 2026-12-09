@@ -15,9 +15,12 @@
  */
 /**
  * What a seed can write (PO-1411 adds a recipe's board, channel and task
- * stages to the S3 four). Widening this list needs migration 103 below.
+ * stages to the S3 four; PO-1618 adds tables, views and artifacts). Widening
+ * this list needs a rebuild migration (103, then 110) below.
  */
-export const SEED_ITEM_KINDS = ["folder", "node", "context", "definition", "board", "channel", "task_rules"] as const;
+export const SEED_ITEM_KINDS = ["folder", "node", "context", "definition", "board", "channel", "task_rules", "table", "view", "artifact"] as const;
+/** The newest kind: a table whose CHECK lacks it needs the rebuild. */
+export const SEED_ITEM_NEWEST_KIND = "artifact";
 const SEED_ITEM_KINDS_SQL = SEED_ITEM_KINDS.map((k) => `'${k}'`).join(", ");
 
 /**
@@ -51,7 +54,7 @@ export function seedItemKindsPostgres(): string {
     DO $$ BEGIN
       IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'surface_seed_items'::regclass
                   AND conname = 'surface_seed_items_kind_check'
-                  AND pg_get_constraintdef(oid) NOT LIKE '%task_rules%') THEN
+                  AND pg_get_constraintdef(oid) NOT LIKE '%''${SEED_ITEM_NEWEST_KIND}''%') THEN
         ALTER TABLE surface_seed_items DROP CONSTRAINT surface_seed_items_kind_check;
         ALTER TABLE surface_seed_items ADD CONSTRAINT surface_seed_items_kind_check CHECK (kind IN (${SEED_ITEM_KINDS_SQL}));
       END IF;

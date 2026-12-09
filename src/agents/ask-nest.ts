@@ -71,6 +71,7 @@ import { displayNames, namedActor } from "../channels/message-meta.js";
 import { readableTime } from "../stream/promote.js";
 import { justWritten } from "../mentions/mention-index.js";
 import { HOOTIE_ALIASES, HOOTIE_HANDLE } from "./reserved.js";
+import { hootieAnswersInChannels } from "./hootie-in-channels.js";
 import { proposalTools, PROPOSAL_PROMPT_LINES, type PendingProposal } from "./proposal-tools.js";
 import { fileProposal, type ProposalView } from "./proposals.js";
 
@@ -137,6 +138,31 @@ export interface AskResult {
 
 // ─── Addressing ─────────────────────────────────────────────────────────
 
+/**
+ * The nest agent, when this message asks it a question by one of its handles
+ * (its name now or an old one): it answers like Hootie, as itself. A
+ * "@<agent> remember this" is the listener's ask (memory/watcher.ts), not a
+ * question; a stopped agent answers nothing, and neither does one a member
+ * turned off in this channel (its off notice says it is not reading here).
+ */
+async function nestAgentAsked(nestId: string, channel: string | null, body: string): Promise<Speaker | null> {
+  const { getNestAgent, nestAgentHandles } = await import("../channels/nest-agent.js");
+  const agent = await getNestAgent(nestId).catch(() => null);
+  if (!agent?.enabled) return null;
+  if (agent.config.channels?.some((c) => c.channel === channel && !c.enabled)) return null;
+  const h = nestAgentHandles(agent);
+  const handles = new Set([h.handle, ...h.previous]);
+  if (!extractMentions(body).some((n) => handles.has(n.toLowerCase()))) return null;
+  const { askIn } = await import("../memory/watcher.js");
+  if (askIn(body, agent.persona.name, [...handles])) return null;
+  return { email: agent.persona.email, name: agent.persona.name };
+}
+
+/** Will a message posted in this channel start a nest-agent answer? (The post's `wake: "sent"`.) */
+export async function nestAgentWillAnswer(nestId: string, channel: string | null, body: string): Promise<boolean> {
+  return hootieAnswersInChannels() && !mentionsHootie(body) && !!(await nestAgentAsked(nestId, channel, body));
+}
+
 /** Does this message address Hootie? (`@hootie` or `@nest`, outside code.) */
 export function mentionsHootie(body: string): boolean {
   return extractMentions(body || "").some((n) => HOOTIE_ALIASES.has(n.toLowerCase()));
@@ -155,6 +181,15 @@ interface Place {
   nodeId: string;
   channel: string | null;
   threadId: string | null;
+  /** Who answers there: Hootie (unset), or the nest agent when the message
+   *  @mentioned it (PO-1550 follow-up) — the same turn, posted as the agent. */
+  speaker?: Speaker;
+}
+
+/** The nest agent answering in a thread: its persona login and name. */
+export interface Speaker {
+  email: string;
+  name: string;
 }
 
 /**
@@ -358,14 +393,20 @@ export async function postHootieMessage(params: {
   askedBy: string;
   body: string;
   extra?: Record<string, unknown>;
+  /** The nest agent answering instead of Hootie: authored by its persona,
+   *  marked `nest_agent` (both server-only), still a model answer for the asker. */
+  speaker?: Speaker;
 }): Promise<{ thread_id: string; message_id: string }> {
-  const { nestId, nodeId, threadId, askedBy, body } = params;
-  const client = hootieMessageClient(askedBy, params.extra);
+  const { nestId, nodeId, threadId, askedBy, body, speaker } = params;
+  const author = speaker?.email ?? HOOTIE_HANDLE;
+  const client = speaker
+    ? ({ model_answer: true, for: askedBy, nest_agent: true, ...params.extra } as unknown as ClientMetadata)
+    : hootieMessageClient(askedBy, params.extra);
   const thread = threadId
-    ? await addComment(nestId, nodeId, threadId, HOOTIE_HANDLE, body, client)
-    : await createThread(nestId, nodeId, { body, anchor: null }, HOOTIE_HANDLE, client);
+    ? await addComment(nestId, nodeId, threadId, author, body, client)
+    : await createThread(nestId, nodeId, { body, anchor: null }, author, client);
   await syncAnnotationsNode(nestId, nodeId, askedBy).catch(() => {});
-  return { thread_id: thread.id, message_id: justWritten(thread, HOOTIE_HANDLE) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
+  return { thread_id: thread.id, message_id: justWritten(thread, author) ?? thread.comments[thread.comments.length - 1]?.id ?? "" };
 }
 
 /** The "I couldn't answer" line, bounded. */
@@ -474,6 +515,7 @@ async function answerAndMaybePost(
         threadId: place.threadId,
         askedBy: caller.userEmail,
         body,
+        ...(place.speaker ? { speaker: place.speaker } : {}),
         extra: {
           citations: cited,
           trail: JSON.stringify(outcome.trail),
@@ -538,15 +580,22 @@ export function triggerHootieForMessage(params: {
   baseUrl?: string;
 }): void {
   const { nestId, nodeId, threadId, commentId, body, authorEmail, authorUserId } = params;
-  if (!config.EXPERIMENTAL_AGENT_STREAM || !config.HOOTIE_ENABLED) return;
-  if (!mentionsHootie(body)) return;
-  if (!resolveModelCredential()) return;
+  if (!hootieAnswersInChannels()) return;
+  // Hootie (`@hootie`, `@nest`), else the nest agent when the message asks it
+  // something by its handle (PO-1550 follow-up). Nothing else is a question.
+  const toHootie = mentionsHootie(body);
+  if (!toHootie && extractMentions(body).length === 0) return;
   const caller: AskCaller = { nestId, userId: authorUserId, userEmail: authorEmail, baseUrl: params.baseUrl ?? config.PUBLIC_BASE_URL ?? "" };
   const place: Place = { nodeId, channel: channelNameOf(nodeId), threadId };
-  const refuse = (reason: string) => postHootieMessage({ nestId, nodeId, threadId, askedBy: authorEmail, body: couldNotAnswer(reason) });
+  const refuse = (reason: string) => postHootieMessage({ nestId, nodeId, threadId, askedBy: authorEmail, body: couldNotAnswer(reason), ...(place.speaker ? { speaker: place.speaker } : {}) });
   void track(async (signal) => {
     let reserved = false;
     try {
+      if (!toHootie) {
+        const speaker = await nestAgentAsked(nestId, place.channel, body);
+        if (!speaker) return;
+        place.speaker = speaker;
+      }
       // Asked as a member who can read this channel, now: the post route
       // checked it a moment ago, and the turn re-checks on every round.
       if (!(await isNestMember(nestId, authorUserId)) || !(await canOpenNode(nestId, nodeId, authorUserId, authorEmail))) return;
@@ -581,7 +630,7 @@ export function triggerHootieForMessage(params: {
       if (err instanceof AccessLostError) return;
       console.error("[ask-nest] turn failed", nestId, threadId, err);
       const reason = err instanceof AppError ? err.message : "something went wrong.";
-      await postHootieMessage({ nestId, nodeId, threadId, askedBy: authorEmail, body: couldNotAnswer(reason) }).catch(() => {});
+      await postHootieMessage({ nestId, nodeId, threadId, askedBy: authorEmail, body: couldNotAnswer(reason), ...(place.speaker ? { speaker: place.speaker } : {}) }).catch(() => {});
     } finally {
       if (reserved) releaseSlot(nestId);
     }

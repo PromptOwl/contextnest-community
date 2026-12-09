@@ -75,6 +75,11 @@ export async function fileProposal(params: {
     const { chatNestForContainer } = await import("../chat/chat-nests.js");
     const own = await chatNestForContainer(nestId, nodeId);
     if (own) {
+      try {
+        await (await import("../chat/dm-nests.js")).assertDmThreadSavable(own, threadId);
+      } catch (err) {
+        return failed(err instanceof Error ? err.message : "the shared nest is not on.");
+      }
       if (pending.kind !== "create_node") return failed("this channel keeps its own nest, so nothing from it is added to documents outside it.");
       const target = own.nest_id;
       if (!(await canCreateInNest(target, askedBy))) return failed("you can read this channel's nest but not create in it; ask a writer to propose this.");
