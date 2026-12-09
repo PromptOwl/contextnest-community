@@ -254,7 +254,8 @@ export async function createStarterApp(
   const table = await attempt(1, async (n) => (await create(starterTablePayload(appTitles(clean, n).table, opts.folder))).node.id);
   made.push(appTitles(clean, table.n).table);
   const page = await attempt(table.n, async (n) =>
-    (await create(starterArtifactPayload(appTitles(clean, n).page, clean, opts.folder))).node.id,
+    // The page's heading is the app's numbered name ("Leads 2"), not the typed one.
+    (await create(starterArtifactPayload(appTitles(clean, n).page, appTitles(clean, n).view, opts.folder))).node.id,
   );
   made.push(appTitles(clean, page.n).page);
   const ref = { tableId: table.out, tableTitle: made[0], artifactId: page.out, pageTitle: made[1] };
