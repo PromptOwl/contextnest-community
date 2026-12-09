@@ -121,10 +121,6 @@ export interface StreamFilters {
   author?: string[];
   /** Lower bound on the version's timestamp, "YYYY-MM-DD HH:MM:SS" (UTC). */
   since?: string;
-  /** Documents only: no chat container (a conversation under
-   *  nodes/conversations/, a #channel under nodes/channels/). A nest's Stream
-   *  asks for this (PO-1629): a DM is not a document. */
-  documentsOnly?: boolean;
   /** "agent": versions whose write named an agent (`client.agent`);
    *  "human": versions that named none (po-1214). */
   source?: "agent" | "human";
@@ -206,13 +202,6 @@ export function summarize(body: string, title?: string): string {
  * unindexed scan over the filtered rows, bounded by the since-window and the
  * nest scope; revisit with a stored flag if node_versions grows large.
  */
-/** Not a chat container: a conversation, or a #channel-tagged direct child of
- *  nodes/channels/ (a plain document filed under channels/ stays). */
-const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
-  AND NOT (v.node_id LIKE 'nodes/channels/%' AND v.node_id NOT LIKE 'nodes/channels/%/%'
-    AND EXISTS (SELECT 1 FROM node_tag_index ct
-                 WHERE ct.nest_id = v.nest_id AND ct.node_id = v.node_id AND ct.tag_name = 'channel')))`;
-
 export const AGENT_SQL = `(v.client_json LIKE '%"agent":"%' AND v.client_json NOT LIKE '%"agent":""%')`;
 
 /** A stored client block as a post shows it: `agent` is a name, so a
@@ -370,7 +359,6 @@ export async function getDocStream(params: {
       where.push("v.created_at >= ?");
       params.push(f.since);
     }
-    if (f.documentsOnly) where.push(DOCUMENTS_ONLY_SQL);
     return { where, params };
   };
   // Facet counts run over exactly this; the page and total add the filters.

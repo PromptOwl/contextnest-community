@@ -1619,12 +1619,12 @@ export async function listNestFolders(
   const counts = new Map<string, number>();
   const whole = opts.caller ? await wholeNestRead(nestId, opts.caller.userId, opts.caller.userEmail) : null;
   const narrowed = opts.caller !== undefined && !whole;
-  // Counted over what the caller can read — also for a member who reads every
-  // document but is not in some DM or private channel (PO-1636).
-  const folderCounts =
-    narrowed || whole?.hiddenChat.size
-      ? await readableFolderCounts(nestId, opts.caller!.userId, opts.caller!.userEmail)
-      : await indexedFolderCounts(nestId);
+  // Counted over what the caller can read; a member who reads every document
+  // keeps the indexed count, less the DMs and private channels they are not in
+  // (PO-1636).
+  const folderCounts = narrowed
+    ? await readableFolderCounts(nestId, opts.caller!.userId, opts.caller!.userEmail)
+    : await indexedFolderCounts(nestId, whole?.hiddenChat);
   // Directories first, so a folder holding nothing is still a folder; the
   // mirror's counts below win wherever it knows the folder. Not for a narrowed
   // caller: an empty or wholly-restricted folder says nothing they may read.

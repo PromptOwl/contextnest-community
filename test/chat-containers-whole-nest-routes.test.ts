@@ -14,6 +14,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import JSZip from "jszip";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit } from "./helpers.js";
+import { flushAccessLog } from "../src/governance/access-log.js";
+import { getDb } from "../src/db/client.js";
+import { handleToolCall } from "../src/mcp/tools.js";
+import { engineCache } from "../src/nodes/engine.js";
 
 type User = { apiKey: string; userId: string; email: string };
 
@@ -123,6 +127,23 @@ describe("PO-1636 denied: GET /export?format=bundle to the same member", () => {
     expect(names).toContain(`${dmId}.md`);
     expect(names).toContain(`${SECRET}.md`);
   });
+
+  it("says the checkpoint chain was left out, and only then", async () => {
+    const head = async (u: User) =>
+      (await app.request(`/nests/${nestId}/export?format=bundle`, { headers: authed(u.apiKey) })).headers.get("X-Bundle-Checkpoints");
+    expect(await head(wendy)).toBe("omitted");
+    expect(await head(alice)).toBeNull(); // in every chat: the full bundle
+  });
+
+  it("the export is still in the access log", async () => {
+    await bundle(wendy);
+    await flushAccessLog();
+    const rows = await getDb().all(
+      "SELECT 1 FROM node_access_events WHERE nest_id = ? AND action = 'export' AND user_email = ?",
+      [nestId, wendy.email],
+    );
+    expect(rows.length).toBeGreaterThan(0);
+  });
 });
 
 describe("PO-1636 denied: GET /folders counts to the same member", () => {
@@ -228,6 +249,17 @@ describe("PO-1636 denied: the structure compliance report to the same member", (
       expect(paths).toEqual(expect.arrayContaining([dmId.replace(/^nodes\//, ""), "channels/secret", "channels/general"]));
     }
   });
+
+  it("a closed structure does not name the conversations folder to her either", async () => {
+    // conversations/ is not declared, so the folder itself breaks the rules.
+    const closed = { structure: { enforce: false, closed: true }, folders: { channels: { file_name: "{slug}" } } };
+    const put = await jsonRequest(app, "PUT", `/nests/${nestId}/structure`, closed, owner.apiKey);
+    expect(put.status, JSON.stringify(put.data)).toBe(200);
+    const chat = (paths: string[]) => paths.filter((p) => p === "conversations" || p.startsWith("conversations/"));
+    for (const paths of await reports(wendy)) expect(chat(paths)).toEqual([]);
+    for (const paths of await reports(alice)) expect(chat(paths)).not.toEqual([]);
+    expect((await jsonRequest(app, "PUT", `/nests/${nestId}/structure`, RULES, owner.apiKey)).status).toBe(200);
+  });
 });
 
 describe("PO-1636 denied: MCP context_overview to the same member", () => {
@@ -247,4 +279,23 @@ describe("PO-1636 denied: MCP context_overview to the same member", () => {
     expect(text).not.toContain(dmId);
     expect(text).not.toContain("channels/secret");
   });
+
+  it("nor to a narrowed reader: a public reader of a public nest is not told its chats exist", async () => {
+    const open = (await jsonRequest(app, "POST", "/nests", { name: "Open" }, owner.apiKey)).data.nest.id;
+    expect((await jsonRequest(app, "POST", `/nests/${open}/collaborators`, { email: alice.email, permission: "write" }, owner.apiKey)).status).toBeLessThan(300);
+    expect((await jsonRequest(app, "POST", `/nests/${open}/nodes`, { title: "Open Notes", content: "# Notes" }, owner.apiKey)).status).toBe(201);
+    expect((await jsonRequest(app, "POST", `/nests/${open}/channels`, { name: "hush", private: true, purpose: "Need to know" }, alice.apiKey)).status).toBeLessThan(300);
+    expect((await jsonRequest(app, "POST", `/nests/${open}/conversations`, { members: [owner.email] }, alice.apiKey)).status).toBe(201);
+    const vis = await jsonRequest(app, "PATCH", `/nests/${open}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey);
+    expect(vis.status, JSON.stringify(vis.data)).toBeLessThan(300);
+    await resetAuthRateLimit();
+    const stranger = await registerUser(app, "stranger@po1636b.test", "Stranger"); // never a collaborator
+    const { storage, query, versions } = await (engineCache as any).get(open);
+    const text = (await handleToolCall("context_overview", {}, {
+      storage, queryEngine: query, versionManager: versions, nestId: open, userId: stranger.userId, userEmail: stranger.email,
+    } as any)) as unknown;
+    const out = JSON.stringify(text);
+    expect(out).toContain("Open Notes");
+    expect(out).not.toContain("not visible to you");
+  }, 60_000);
 });

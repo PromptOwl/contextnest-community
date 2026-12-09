@@ -688,7 +688,7 @@ queryRoutes.get("/export", async (c) => {
     const zip = await exportNestBundle(nestId, includeDrafts, narrow, whole?.hiddenChat);
     recordNodeAccess({
       nestId,
-      wholeNest: !narrow && !whole?.hiddenChat.size,
+      wholeNest: !narrow,
       action: "export",
       surface: "api",
       userId: bundleUser,
@@ -700,6 +700,9 @@ queryRoutes.get("/export", async (c) => {
     return c.body(zip, 200, {
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="${filename}"`,
+      // The checkpoint chain lists every document id, so it stays behind for a
+      // caller who may not read them all; the importer starts a new chain.
+      ...(narrow || whole?.hiddenChat.size ? { "X-Bundle-Checkpoints": "omitted" } : {}),
     });
   }
 

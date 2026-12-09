@@ -26,7 +26,7 @@ import {
 } from "@promptowl/contextnest-engine";
 import type { AuthEnv } from "../auth/middleware.js";
 import { ForbiddenError, ValidationError } from "../shared/errors.js";
-import { wholeNestRead, resolveCallerEmail, type WholeNestRead } from "../governance/access-guard.js";
+import { wholeNestRead, isChatFolder, resolveCallerEmail, type WholeNestRead } from "../governance/access-guard.js";
 import { canManageStewards } from "../governance/stewardship-service.js";
 import { getDb } from "../db/client.js";
 import { engineApi, opContext } from "../nodes/engine.js";
@@ -107,9 +107,13 @@ async function assertReadsWholeNest(c: Context<AuthEnv>, nestId: string): Promis
 }
 
 /** The report less the DMs and private channels this caller is not in
- *  (PO-1636). A violation's path is content-relative: no `nodes/`. */
+ *  (PO-1636). A chat path (a chat, or a chat folder) is named only when the
+ *  caller is in a chat at or under it. A violation's path has no `nodes/`. */
 function withoutHiddenChat<T extends { path: string }>(violations: T[], whole: WholeNestRead): T[] {
-  return whole.hiddenChat.size ? violations.filter((v) => !whole.hiddenChat.has(`nodes/${v.path}`)) : violations;
+  if (!whole.hiddenChat.size) return violations;
+  const named = (p: string) =>
+    [...whole.readableChat].some((id) => id === `nodes/${p}` || id.startsWith(`nodes/${p}/`));
+  return violations.filter((v) => !isChatFolder(v.path) || named(v.path));
 }
 
 /** The saved rule blocks as YAML, for the read-only "View YAML" panel. */

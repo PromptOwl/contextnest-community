@@ -2472,7 +2472,7 @@ Downloads a `.zip` of the nest's documents to move it to another ContextNest hos
 
 - `?includeDrafts=1` — also export unapproved draft documents. Default: approved/published only.
 
-The bundle holds only what the caller can read. A direct message or a private channel they are not in leaves no file and no history in it; the nest's checkpoint chain (which lists every document) is then left out as well, and the importer starts a new one.
+The bundle holds only what the caller can read. A direct message or a private channel they are not in leaves no file and no history in it; the nest's checkpoint chain (which lists every document) is then left out as well, and the importer starts a new one. Such a bundle carries the response header `X-Bundle-Checkpoints: omitted`.
 
 Identities/attribution and the governance overlay (stewards, reviews, comments, definitions, edges, grants) do **not** travel; the importer owns and re-governs the fresh nest.
 

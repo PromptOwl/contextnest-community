@@ -318,6 +318,18 @@ export interface WholeNestRead {
    *  every document is not reading every chat: a whole-nest view drops these,
    *  from its rows and from its counts. Empty in a nest with no chat. */
   hiddenChat: Set<string>;
+  /** The chat containers this caller is in: what may name a chat folder. */
+  readableChat: Set<string>;
+}
+
+/** Every node id under a chat folder, from the index: one small indexed query. */
+export async function chatContainerIds(nestId: string): Promise<string[]> {
+  const rows = (await getDb().all(
+    `SELECT node_id AS id FROM node_index
+      WHERE nest_id = ? AND (${CHAT_FOLDERS.map(() => "node_id LIKE ?").join(" OR ")})`,
+    [nestId, ...CHAT_FOLDERS.map((f) => `nodes/${f}/%`)],
+  )) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
 }
 
 /**
@@ -338,16 +350,12 @@ export async function wholeNestRead(
   userEmail: string,
 ): Promise<WholeNestRead | null> {
   if (!(await readsEveryDocument(nestId, userId, userEmail))) return null;
-  // Only the chat containers are run past the guard: one small indexed query,
-  // and nothing more in a nest that has no chat.
-  const chat = (await getDb().all(
-    `SELECT node_id AS id FROM node_index
-      WHERE nest_id = ? AND (${CHAT_FOLDERS.map(() => "node_id LIKE ?").join(" OR ")})`,
-    [nestId, ...CHAT_FOLDERS.map((f) => `nodes/${f}/%`)],
-  )) as Array<{ id: string }>;
-  if (chat.length === 0) return { hiddenChat: new Set() };
+  // Only the chat containers are run past the guard, and nothing more in a
+  // nest that has no chat.
+  const chat = (await chatContainerIds(nestId)).map((id) => ({ id }));
+  if (chat.length === 0) return { hiddenChat: new Set(), readableChat: new Set() };
   const readable = new Set((await filterAccessible(nestId, userId, userEmail, chat)).map((n) => n.id));
-  return { hiddenChat: new Set(chat.map((n) => n.id).filter((id) => !readable.has(id))) };
+  return { hiddenChat: new Set(chat.map((n) => n.id).filter((id) => !readable.has(id))), readableChat: readable };
 }
 
 /** Not exported: on its own this is the shortcut that skipped the chat member
