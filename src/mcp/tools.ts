@@ -1563,7 +1563,7 @@ export const TOOL_DEFINITIONS = [
     // governance tables, so there is no upstream descriptor to import.
     name: "context_request_access",
     description:
-      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself.",
+      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself; that returns a receipt with no request id.",
     inputSchema: {
       type: "object" as const,
       properties: {

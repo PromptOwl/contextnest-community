@@ -505,9 +505,10 @@ export interface InviteAskReceipt {
  * invite notification and billing check), with `invited_by` naming the
  * member who asked.
  *
- * The answer never depends on whether the address has an account (tenancy
- * audit 2026-12-05): a server can host several organizations, and an asker
- * must not learn whether another organization's people are here. So every
+ * The response body never depends on whether the address has an account
+ * (tenancy audit 2026-12-05). The cap (filed asks only) and response time can
+ * still hint; the route needs the people directory on, which lists every
+ * account anyway. So every
  * ask that gets past the checks about the ASKER (roster, nest, directory,
  * a well-formed address, their own cap) answers the same 201 receipt, and
  * what happens behind it differs:

@@ -180,10 +180,12 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect(pending.filter((p) => p.requested_by === sal.email)).toHaveLength(1);
   });
 
-  it("EX-10: an editor cannot approve; Sal cannot ask to be invited into a nest they cannot see", async () => {
+  it("EX-10: an editor or viewer cannot approve; Sal cannot ask or invite into a nest they cannot see", async () => {
     const pending = (await get(priya, `/nests/${nestId}/access-requests`)).data.requests as Array<{ id: string; requested_by: string }>;
     const req = pending.find((p) => p.requested_by === sal.email)!;
     expect((await post(dana, `/nests/${nestId}/access-requests/${req.id}/approve`, {})).status).toBe(403);
+    expect((await post(vic, `/nests/${nestId}/access-requests/${req.id}/approve`, {})).status).toBe(403);
+    expect((await post(sal, `/nests/${nestId}/collaborators`, { email: sam.email, permission: "read" })).status).toBe(404);
     expect((await post(sal, `/nests/${nestId}/access-requests`, { invite_email: sam.email })).status).toBe(404);
     expect((await post(sal, `/nests/${nestId}/access-requests`, { invite_email: sal.email })).status).toBe(404);
   });
@@ -295,14 +297,17 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     } else {
       expect(r.status).toBeGreaterThanOrEqual(400);
     }
-    // Not on the roster: may not ask to invite either.
+    // Not on the roster: may not ask to invite, nor invite directly.
     expect((await post(visitor, `/nests/${pub}/access-requests`, { invite_email: sal.email })).status).toBeGreaterThanOrEqual(400);
+    expect((await post(visitor, `/nests/${pub}/collaborators`, { email: sal.email, permission: "read" })).status).toBeGreaterThanOrEqual(400);
   });
 
   it("EX-9: a chat container nest (PO-1555 container_nests) offers no invite and takes no invite ask", async () => {
     const box = (await post(priya, "/nests", { name: "leads" })).data.nest.id as string;
     expect((await post(priya, `/nests/${box}/collaborators`, { email: vic.email, permission: "read" })).status).toBe(201);
     const page = await post(priya, `/nests/${box}/nodes`, { title: "Leads", content: "leads" });
+    // Filed while the nest still took invites; approving after it became a container is refused.
+    expect((await post(vic, `/nests/${box}/access-requests`, { invite_email: sal.email })).status).toBe(201);
     const { getDb } = await import("../src/db/client.js");
     const db = getDb();
     // container_nests is development's table since #672 (migration 107_container_nests).
@@ -326,6 +331,11 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect(r.not_in_nest ?? []).toEqual([]);
     const ask = await post(vic, `/nests/${box}/access-requests`, { invite_email: sal.email });
     expect(ask.status).toBe(409);
+    const early = ((await get(priya, `/nests/${box}/access-requests`)).data.requests as Array<{ id: string; requested_by: string }>).find(
+      (p) => p.requested_by === sal.email,
+    )!;
+    expect((await post(priya, `/nests/${box}/access-requests/${early.id}/approve`, {})).status).toBe(409);
+    expect((await get(sal, `/nests/${box}`)).status).toBe(404);
   });
 
   it("EX-11: with the people directory off, a typed address confirms nothing", async () => {
@@ -427,6 +437,15 @@ describe("PO-1625 follow-up: an invite ask reveals nothing about another organiz
     expect(a.status).toBe(201);
     expect(blank(a.text, "someone@acme.test")).toBe(blank(b.text, "noone@nowhere.test"));
     expect((await raw(gil, `/nests/${globex}/access-requests`, { invite_email: "not-an-address" })).status).toBe(400);
+  });
+
+  it("the owner's own invite ask is filed but does not notify that owner", async () => {
+    const asked = async () => (await inbox(carol)).filter((n) => n.kind === "access_requested" && n.nest_id === globex).length;
+    const before = await asked();
+    expect((await post(carol, `/nests/${globex}/access-requests`, { invite_email: visitor.email })).status).toBe(201);
+    const pending = (await get(carol, `/nests/${globex}/access-requests`)).data.requests as Array<{ requested_by: string }>;
+    expect(pending.map((p) => p.requested_by)).toContain(visitor.email);
+    expect(await asked()).toBe(before);
   });
 
   it("EX-13: MCP context_request_access answers the same for both", async () => {
