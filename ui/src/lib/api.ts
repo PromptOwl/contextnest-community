@@ -137,8 +137,8 @@ async function request<T = any>(
   // query layer owns the path-to-key mapping (see invalidateForPath there).
   const method = (options.method ?? "GET").toUpperCase();
   if (method !== "GET") readCacheHooks?.invalidatePath(path);
-  // A write that @mentioned someone who can't open the nest (PO-1625): one
-  // listener (MentionInviteHost) asks "Invite Sal?" right after it. The
+  // A write that named someone who lacks access (PO-1625, PO-1788): one
+  // listener (MentionInviteHost) asks right after it whether to add them. The
   // caller's own handling of the response is unchanged.
   const invite = mentionInviteFrom(path, method, data);
   if (invite && typeof window !== "undefined") {
@@ -2608,12 +2608,14 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 // ─── Access requests (CU-wdqcq041jn) ─────────────────────────────────────
 
 /** PO-1625: ask the nest's owners to invite someone a mention named who is
- *  not in the nest. Read access; nothing changes until an owner approves. */
-export async function requestInvite(nestId: string, email: string, note?: string) {
+ *  not in the nest (read access). PO-1788: with `nodeId`, for someone already
+ *  in the nest, ask that they may edit that document. Nothing changes until an
+ *  owner approves. */
+export async function requestInvite(nestId: string, email: string, note?: string, nodeId?: string) {
   // The same receipt whether or not the address has an account: no id, no "created".
   return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
     method: "POST",
-    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}) }),
+    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}), ...(nodeId ? { node_id: nodeId } : {}) }),
   });
 }
 

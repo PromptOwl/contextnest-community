@@ -2638,8 +2638,9 @@ async function createNodeOnce(
         nextBody: node.body || "",
         actorEmail: userEmail,
       });
-      // PO-1625: who it named that is not in the nest. Reported, never granted.
-      inviteOffer = await mentionInviteOffer({ nestId, nodeId: id, names: newMentions("", node.body || ""), actorEmail: userEmail });
+      // PO-1625/PO-1788: who it named (or assigned) that lacks access. Reported, never granted.
+      const named = newMentions("", node.body || "");
+      inviteOffer = await mentionInviteOffer({ nestId, nodeId: id, names: createdAssignee ? [...named, createdAssignee] : named, actorEmail: userEmail });
     }
     return { node, version: savedVersion, inviteOffer };
   });
@@ -3650,8 +3651,10 @@ export async function updateNode(
           nextBody: node.body || "",
           actorEmail: userEmail,
         });
-        // PO-1625: who the save newly named that is not in the nest.
-        inviteOffer = await mentionInviteOffer({ nestId, nodeId, names: newMentions(previousBody, node.body || ""), actorEmail: userEmail });
+        // PO-1625/PO-1788: who the save newly named (or assigned) that lacks access.
+        const named = newMentions(previousBody, node.body || "");
+        const assigned = nextAssignee && nextAssignee !== priorAssignee ? [nextAssignee] : [];
+        inviteOffer = await mentionInviteOffer({ nestId, nodeId, names: [...named, ...assigned], actorEmail: userEmail });
       }
 
       return { node, version: responseVersion, inviteOffer };
