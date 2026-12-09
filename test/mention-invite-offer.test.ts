@@ -15,7 +15,7 @@ import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLi
 
 const enc = encodeURIComponent;
 type User = { apiKey: string; userId: string; email: string };
-type Off = { name: string; email: string; display_name: string };
+type Off = { name: string; email: string; display_name: string; in_nest: boolean; can_add: string[] };
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -54,17 +54,31 @@ async function inbox(u: User): Promise<Array<{ kind: string; message?: string; n
 }
 
 const emails = (off: Off[] | undefined) => (off ?? []).map((o) => o.email.toLowerCase());
+// PO-1788 replaced not_in_nest / invite_action with needs_access: "share" is an outsider's
+// can_add holding "nest", "ask" is an empty can_add. Everyone listed here is outside the nest.
+const outsiders = (r: { needs_access?: Off[] } | undefined) => (r?.needs_access ?? []).filter((o) => o.in_nest === false);
+const canShare = (r: { needs_access?: Off[] } | undefined, email: string) => {
+  const p = (r?.needs_access ?? []).find((o) => o.email.toLowerCase() === email);
+  expect(p, JSON.stringify(r?.needs_access)).toBeTruthy();
+  expect(p!.in_nest).toBe(false);
+  return p!.can_add.includes("nest");
+};
+const mustAsk = (r: { needs_access?: Off[] } | undefined, email: string) => {
+  const p = (r?.needs_access ?? []).find((o) => o.email.toLowerCase() === email);
+  expect(p, JSON.stringify(r?.needs_access)).toBeTruthy();
+  expect(p!.can_add).toEqual([]);
+};
 
 async function postInBuilds(u: User, body: string) {
   const r = await post(u, `/nests/${nestId}/nodes/${enc(BUILDS)}/annotations`, { body });
   expect(r.status, JSON.stringify(r.data)).toBe(201);
-  return r.data as { not_in_nest?: Off[]; invite_action?: string | null; mentions?: unknown[] };
+  return r.data as { needs_access?: Off[]; node_id?: string; nest_level?: string; mentions?: unknown[] };
 }
 
 async function commentOnDoc(u: User, body: string, nest = nestId, node = docId) {
   const r = await post(u, `/nests/${nest}/nodes/${enc(node)}/annotations`, { body });
   expect(r.status, JSON.stringify(r.data)).toBe(201);
-  return r.data as { not_in_nest?: Off[]; invite_action?: string | null };
+  return r.data as { needs_access?: Off[]; node_id?: string; nest_level?: string };
 }
 
 async function removeCollaborator(email: string) {
@@ -114,16 +128,19 @@ afterAll(() => {
 describe("PO-1625: a mention of someone outside the nest offers an explicit invite", () => {
   it("EX-1: an editor mentions Sal in a channel: told Sal is not in the nest, may share; nothing granted", async () => {
     const r = await postInBuilds(alex, `Can you look at the build, @${sal.email}?`);
-    expect(emails(r.not_in_nest)).toEqual([sal.email]);
-    expect(r.not_in_nest![0].display_name).toBe("Sal Outsider");
-    expect(r.invite_action).toBe("share");
+    expect(emails(r.needs_access)).toEqual([sal.email]);
+    expect(r.needs_access![0].display_name).toBe("Sal Outsider");
+    expect(canShare(r, sal.email)).toBe(true);
+    expect(r.nest_level).toBe("read");
+    expect(r).not.toHaveProperty("not_in_nest");
+    expect(r).not.toHaveProperty("invite_action");
     expect(await collaborators()).not.toContain(sal.email);
     expect((await get(sal, `/nests/${nestId}`)).status).toBe(404);
   });
 
   it("EX-12: a member who is mentioned is not listed (control)", async () => {
     const r = await postInBuilds(alex, `@${dana.email} and @${sal.email}`);
-    expect(emails(r.not_in_nest)).toEqual([sal.email]);
+    expect(emails(r.needs_access)).toEqual([sal.email]);
   });
 
   it("EX-2: the editor invites through the share route: Sal is a reader and gets the normal invite", async () => {
@@ -134,14 +151,14 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect((await inbox(sal)).some((n) => n.kind === "nest_invite" && n.nest_id === nestId)).toBe(true);
     // Once in, a new mention does not list them.
     const again = await postInBuilds(alex, `@${sal.email} welcome`);
-    expect(emails(again.not_in_nest)).toEqual([]);
+    expect(emails(again.needs_access)).toEqual([]);
     await removeCollaborator(sal.email);
   });
 
   it("EX-3: a viewer mentions Sal and asks an owner: one pending request, owner told, Sal not told", async () => {
     const r = await commentOnDoc(vic, `@${sal.email} should see this`);
-    expect(emails(r.not_in_nest)).toEqual([sal.email]);
-    expect(r.invite_action).toBe("ask");
+    expect(emails(outsiders(r))).toEqual([sal.email]);
+    mustAsk(r, sal.email);
     // A viewer cannot share directly.
     expect((await post(vic, `/nests/${nestId}/collaborators`, { email: sal.email, permission: "read" })).status).toBe(403);
 
@@ -229,8 +246,8 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
 
   it("EX-6: a document comment and a document body mention report Sal too", async () => {
     const c = await commentOnDoc(alex, `cc @${sal.email}`);
-    expect(emails(c.not_in_nest)).toEqual([sal.email]);
-    expect(c.invite_action).toBe("share");
+    expect(emails(outsiders(c))).toEqual([sal.email]);
+    expect(canShare(c, sal.email)).toBe(true);
 
     const saved = await jsonRequest(
       app,
@@ -240,12 +257,12 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
       alex.apiKey,
     );
     expect(saved.status, JSON.stringify(saved.data)).toBe(200);
-    expect(emails(saved.data.not_in_nest)).toEqual([sal.email]);
-    expect(saved.data.invite_action).toBe("share");
+    expect(emails(outsiders(saved.data))).toEqual([sal.email]);
+    expect(canShare(saved.data, sal.email)).toBe(true);
 
     const made = await post(alex, `/nests/${nestId}/nodes`, { title: "Handover", content: `Hand over to @${sal.email}` });
     expect(made.status, JSON.stringify(made.data)).toBe(201);
-    expect(emails(made.data.not_in_nest)).toEqual([sal.email]);
+    expect(emails(outsiders(made.data))).toEqual([sal.email]);
     expect(await collaborators()).not.toContain(sal.email);
   });
 
@@ -261,19 +278,20 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
       alex.apiKey,
     );
     expect(edited.status, JSON.stringify(edited.data)).toBe(200);
-    expect(emails(edited.data.not_in_nest)).toEqual([sal.email]);
-    expect(edited.data.invite_action).toBe("share");
+    expect(emails(edited.data.needs_access)).toEqual([sal.email]);
+    expect(canShare(edited.data, sal.email)).toBe(true);
+    expect(edited.data.nest_level).toBe("read");
     expect(await collaborators()).not.toContain(sal.email);
   });
 
-  it("EX-7: MCP reports not_in_nest and files the invite ask", async () => {
+  it("EX-7: MCP reports needs_access and files the invite ask", async () => {
     const c = await tool(alex, "context_comment", { id: docId, body: `@${sal.email} over MCP` });
-    expect(emails(c.structuredContent?.not_in_nest)).toEqual([sal.email]);
-    expect(c.structuredContent?.invite_action).toBe("share");
+    expect(emails(outsiders(c.structuredContent))).toEqual([sal.email]);
+    expect(canShare(c.structuredContent, sal.email)).toBe(true);
     expect(textOf(c)).toContain("context_share_nest");
 
     const v = await tool(vic, "context_comment", { id: docId, body: `@${sal.email} over MCP` });
-    expect(v.structuredContent?.invite_action).toBe("ask");
+    mustAsk(v.structuredContent, sal.email);
     expect(textOf(v)).toContain("context_request_access");
 
     const ask = await tool(vic, "context_request_access", { invite: sal.email, note: "MCP ask" });
@@ -292,8 +310,8 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect(page.status).toBe(201);
     const r = await post(visitor, `/nests/${pub}/nodes/${enc(page.data.node.id)}/annotations`, { body: `@${sal.email} look` });
     if (r.status === 201) {
-      expect(r.data.not_in_nest ?? []).toEqual([]);
-      expect(r.data.invite_action ?? null).toBeNull();
+      expect(r.data.needs_access).toBeUndefined();
+      expect(r.data).not.toHaveProperty("nest_level");
     } else {
       expect(r.status).toBeGreaterThanOrEqual(400);
     }
@@ -327,8 +345,8 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
       [box, nestId, LEADS, priya.userId, now],
     );
     const r = await commentOnDoc(priya, `@${sal.email}`, box, page.data.node.id);
-    expect(r.invite_action ?? null).toBeNull();
-    expect(r.not_in_nest ?? []).toEqual([]);
+    expect(r.needs_access).toBeUndefined();
+    expect(r).not.toHaveProperty("nest_level");
     const ask = await post(vic, `/nests/${box}/access-requests`, { invite_email: sal.email });
     expect(ask.status).toBe(409);
     const early = ((await get(priya, `/nests/${box}/access-requests`)).data.requests as Array<{ id: string; requested_by: string }>).find(
@@ -342,8 +360,8 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     process.env.PEOPLE_SUGGEST_ALL_USERS = "false";
     try {
       const r = await postInBuilds(alex, `@${sal.email} ping`);
-      expect(r.not_in_nest ?? []).toEqual([]);
-      expect(r.invite_action ?? null).toBeNull();
+      expect(r.needs_access).toBeUndefined();
+      expect(r).not.toHaveProperty("nest_level");
     } finally {
       process.env.PEOPLE_SUGGEST_ALL_USERS = "true";
     }
