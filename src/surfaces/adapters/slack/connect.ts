@@ -334,7 +334,12 @@ async function finish(c: C, row: StateRow, install: InstallRow, clientId: string
     }
     return done(c, 409, `You're already connected as @${await slackName(target.id, err.existing.surface_user_id)}. ${NOTHING} Disconnect first to connect a different Slack account.`, {}, { link: ACCOUNT_LINK });
   }
-  if (teamName && teamName !== target.team_name) await getDb().run("UPDATE surface_installs SET team_name = ? WHERE id = ?", [teamName, target.id]);
+  // The link is made: a failure to refresh the workspace's display name must not turn that into an error.
+  if (teamName && teamName !== target.team_name) {
+    await getDb()
+      .run("UPDATE surface_installs SET team_name = ? WHERE id = ?", [teamName, target.id])
+      .catch((err) => logCaught("connect", err, { install: target.id, call: "team_name" }, "warn"));
+  }
 
   const label = teamName || target.team_name || target.team_id;
   const message = `Connected as @${profile.display_name || slackUserId} in ${label}.`;
