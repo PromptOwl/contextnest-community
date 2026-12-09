@@ -134,6 +134,11 @@ export const HISTORICAL_MIGRATIONS = [
   "104_surface_link_token_nest",
   "105_hired_agent_owner_id",
   "106_surface_max_auto_judges",
+  "107_container_nests",
+  "108_schedule_time_of_day",
+  "109_container_nest_consents",
+  "110_seed_item_carried_kinds",
+  "111_access_request_invited_by",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1603,8 +1608,9 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
       ON node_changes(nest_id, node_id, created_at);
   `);
 
-  // Migration 103 parity: a seed also writes boards, channels and task stages
-  // (PO-1411). A fresh table already has the wider CHECK; an older one swaps it once.
+  // Migration 103 and 110 parity: a seed also writes boards, channels and task
+  // stages (PO-1411), and tables, views and artifacts (PO-1618). A fresh table
+  // already has the widest CHECK; an older one swaps it once.
   await db.exec(seedItemKindsPostgres());
 
   // Migration 104 parity: the nest a link token came from.
@@ -1617,6 +1623,54 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 106 parity: the cross-server cap on automatic judge runs (PO-1600).
   await db.exec("ALTER TABLE surface_settings ADD COLUMN IF NOT EXISTS max_auto_judges INTEGER NOT NULL DEFAULT 3;");
+
+  // Migration 107 parity: a private channel's own nest (PO-1555).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS container_nests (
+      nest_id TEXT PRIMARY KEY REFERENCES nests(id) ON DELETE CASCADE,
+      parent_nest_id TEXT NOT NULL,
+      container_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      sync_pending INTEGER NOT NULL DEFAULT 0,
+      sync_error TEXT,
+      synced_at TEXT,
+      UNIQUE (parent_nest_id, container_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_container_nests_parent ON container_nests(parent_nest_id);
+  `);
+
+  // Migration 108 parity: a schedule at a time of day (PO-1558).
+  await db.exec(`
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS at_time TEXT;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS weekday INTEGER;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS time_zone TEXT;
+  `);
+
+  // Migration 109 parity: two-person consent for a one-on-one's nest (PO-1556).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS container_nest_consents (
+        parent_nest_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        asked_by TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        answered_by TEXT,
+        answered_at TEXT,
+        agreed_at TEXT,
+        stopped_by TEXT,
+        stopped_at TEXT,
+        declined_until TEXT,
+        PRIMARY KEY (parent_nest_id, container_id)
+      );
+  `);
+
+  // Migration 111 parity: who asked an owner to invite someone else (PO-1625).
+  await db.exec(`
+    ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS invited_by TEXT;
+    CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;
+  `);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

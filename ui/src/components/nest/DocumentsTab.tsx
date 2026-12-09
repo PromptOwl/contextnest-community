@@ -50,6 +50,7 @@ import {
 } from "../governance";
 import { PublishDialog } from "../PublishDialog";
 import { shareDocumentLink } from "../../lib/share-link";
+import { usePublicLinkConfirm } from "../SharePublicLinkConfirm";
 import { ShareTargetDialog } from "../ShareTargetDialog";
 import { folderGrantTarget } from "../../lib/folder-target";
 import { checkFolderPath } from "../../lib/folder-path";
@@ -258,6 +259,8 @@ export function DocumentsTab({
   }, [deletionRequests]);
 
   const [publishNode, setPublishNode] = useState<any | null>(null);
+  // Share public link asks before a document becomes public (PO-1631).
+  const { confirmPublic, dialog: publicLinkDialog } = usePublicLinkConfirm();
   // Share's Manage opens the Publish dialog on its Links tab.
   const [publishTab, setPublishTab] = useState<"new" | "links">("new");
   const [submitNode, setSubmitNode] = useState<any | null>(null);
@@ -1292,6 +1295,7 @@ export function DocumentsTab({
                                     setPublishTab("links");
                                     setPublishNode(node);
                                   },
+                                  confirmPublic,
                                 })
                               }
                             >
@@ -2260,6 +2264,7 @@ export function DocumentsTab({
         />
       )}
 
+      {publicLinkDialog}
       {publishNode && (
         <PublishDialog
           nestId={nestId}

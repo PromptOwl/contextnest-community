@@ -59,6 +59,11 @@ export const CHANNEL_TOOL_DEFINITIONS = [
         name: { type: "string", description: 'Channel name, e.g. "ops" (pins, mark_read, create, archive, unarchive).' },
         purpose: { type: "string", description: "What the channel is for (create). Stored as the channel node's body." },
         private: { type: "boolean", description: "create: a private channel — its members only (you first); invite with context_channel_members." },
+        own_nest: {
+          type: "boolean",
+          description:
+            "create: a private channel that keeps its own nest. What its members save lands there, and only the channel's members read it; the nest's people follow the channel.",
+        },
         include_archived: { type: "boolean", description: "list: include archived channels." },
       },
     },
@@ -235,9 +240,11 @@ export async function runChannelTool(
       return { text: `Marked ${data.channel.title} read.`, data };
     }
     if (action === "create") {
-      const data = await createChannel({ ...caller, client: ctx.client }, { name: args.name, purpose: args.purpose, private: args.private });
+      const data = await createChannel({ ...caller, client: ctx.client }, { name: args.name, purpose: args.purpose, private: args.private, own_nest: args.own_nest });
       return {
-        text: `Created ${data.channel.title} (${data.channel.id}). Post with context_comment { channel: "${data.channel.name}", body }.`,
+        text: `Created ${data.channel.title} (${data.channel.id}).${
+          data.channel.nest ? ` It keeps its own nest, "${data.channel.nest.name}" (${data.channel.nest.id}): only the channel's members read it.` : ""
+        } Post with context_comment { channel: "${data.channel.name}", body }.`,
         data,
       };
     }

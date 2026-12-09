@@ -47,6 +47,7 @@ export function ChatComposer({
   compact,
   status,
   className,
+  onRegisterAgent,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -64,6 +65,8 @@ export function ChatComposer({
   /** A live line ("Walt is typing…") in the hint's place while there is one. */
   status?: string | null;
   className?: string;
+  /** An owner or admin: the empty @-list offers to register an agent (PO-1557). */
+  onRegisterAgent?: (typed: string) => void;
 }) {
   const [sending, setSending] = useState(false);
   const touch = useMediaQuery(COARSE_POINTER);
@@ -93,6 +96,7 @@ export function ChatComposer({
           members={people}
           agents={agents}
           extras={extras}
+          onRegisterAgent={onRegisterAgent}
           value={value}
           onValueChange={onChange}
           placeholder={placeholder}

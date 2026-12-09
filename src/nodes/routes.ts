@@ -1,3 +1,4 @@
+import { viewAppInfo } from "../views/app-mode.js";
 import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
 import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
@@ -384,7 +385,7 @@ nodeRoutes.post("/", async (c) => {
     if (pending) return c.json(heldWriteResponse(nestId, pending), 202);
   }
 
-  const { node } = await createNode(
+  const { node, inviteOffer } = await createNode(
     nestId,
     {
       title: body.title,
@@ -417,6 +418,8 @@ nodeRoutes.post("/", async (c) => {
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),
+    // PO-1625: people the document named who are not in the nest.
+    ...(inviteOffer ?? {}),
     stewards: resolved.length > 0
       ? resolved.map((r) => ({
         email: r.steward.userEmail,
@@ -831,6 +834,13 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // The block list (refs, selectors) goes to writers only: views/core.ts treats
   // denied and missing refs alike, and handing a reader the refs would undo that.
   const viewBlock = node.frontmatter?.view;
+  // Everyone who can read a view learns two booleans, never a ref: whether
+  // its layout has an html block (an app the UI can open on its own,
+  // `…/view/hosted?mode=app`), and whether its author made App the default
+  // with the `#view:app` tag.
+  if (response.type === "view") {
+    (response as any).view_app = viewAppInfo(viewBlock, (response as any).tags ?? node.frontmatter?.tags);
+  }
   if (
     response.type === "view" &&
     viewBlock &&
@@ -988,7 +998,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     }
   }
 
-  const { node, version: responseVersion } = await updateNode(
+  const { node, version: responseVersion, inviteOffer } = await updateNode(
     nestId,
     nodeId,
     {
@@ -1019,6 +1029,8 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),
+    // PO-1625: people the save newly named who are not in the nest.
+    ...(inviteOffer ?? {}),
   });
 });
 

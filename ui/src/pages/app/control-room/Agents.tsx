@@ -12,10 +12,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { getRollups, listSurfacesBindings, registerAgent } from "../../../lib/api";
+import { getRollups, listSurfacesBindings } from "../../../lib/api";
+import { RegisterAgentDialog } from "../../../components/RegisterAgentDialog";
 import { ListenerSettings } from "./ListenerSettings";
 import { SOURCE_LABEL, SOURCE_TEXT, agentRows, fmtWhen, usd, withIdleListeners, type AgentRow } from "../../../lib/control-room-overview";
 import { AgentIcon, Card, CardHead, EmptyState, ErrorLine, Loading, Mono, ToneBadge } from "./parts";
@@ -188,94 +186,7 @@ curl -s -X PATCH -H "Authorization: Bearer $NEST_KEY" \\
           </Button>
         </div>
       </div>
-      <RegisterDialog open={open} onOpenChange={setOpen} scope={scope} onManageKeys={onManageKeys} />
+      <RegisterAgentDialog open={open} onOpenChange={setOpen} nests={scope.nests} defaultNest={scope.nestId} onManageKeys={onManageKeys} />
     </Card>
-  );
-}
-
-function RegisterDialog({ open, onOpenChange, scope, onManageKeys }: { open: boolean; onOpenChange: (o: boolean) => void; scope: ControlRoomScope; onManageKeys: () => void }) {
-  const [nest, setNest] = useState<string>(scope.nestId ?? scope.nests[0]?.id ?? "");
-  const [name, setName] = useState("");
-  const [runtime, setRuntime] = useState("claude-code");
-  const [description, setDescription] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ node_id: string; created: boolean } | null>(null);
-  useEffect(() => {
-    if (open) {
-      setNest(scope.nestId ?? scope.nests[0]?.id ?? "");
-      setError(null);
-      setDone(null);
-    }
-  }, [open, scope.nestId, scope.nests]);
-  const submit = async (ev: React.FormEvent) => {
-    ev.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await registerAgent(nest, { name: name.trim(), runtime: runtime.trim() || undefined, description: description.trim() || undefined });
-      setDone(r);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't register the agent.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Register an agent</DialogTitle>
-          <DialogDescription>Creates an agent document in the nest's agents/ folder. Owner or admin of the nest.</DialogDescription>
-        </DialogHeader>
-        {done ? (
-          <div className="space-y-3 text-sm" data-testid="cr-register-done">
-            <p>
-              {done.created ? "Registered" : "Already registered"} as <Mono>{done.node_id}</Mono>. Next, create a key for {scope.nestName(nest)} with write access and use it in the agent's hook.
-            </p>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
-                Done
-              </Button>
-              <Button onClick={onManageKeys}>Create a nest key</Button>
-            </DialogFooter>
-          </div>
-        ) : (
-          <form onSubmit={submit} className="space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="cr-reg-nest">Nest</Label>
-              <select id="cr-reg-nest" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={nest} onChange={(e) => setNest(e.target.value)}>
-                {scope.nests.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="cr-reg-name">Name</Label>
-              <Input id="cr-reg-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Claude Code (Priya's laptop)" maxLength={120} required />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="cr-reg-runtime">Runs on</Label>
-              <Input id="cr-reg-runtime" value={runtime} onChange={(e) => setRuntime(e.target.value)} placeholder="claude-code" maxLength={40} pattern="[a-z0-9_-]{1,40}" />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="cr-reg-desc">What it does</Label>
-              <Input id="cr-reg-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Coding agent. Reports each session as a run." maxLength={1000} />
-            </div>
-            {error && <ErrorLine text={error} />}
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={busy || !name.trim() || !nest}>
-                {busy ? "Registering…" : "Register"}
-              </Button>
-            </DialogFooter>
-          </form>
-        )}
-      </DialogContent>
-    </Dialog>
   );
 }

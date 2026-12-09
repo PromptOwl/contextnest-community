@@ -11,7 +11,9 @@
  *
  *   /nests/:nestId/channels                 channelMembershipRoutes (beside channels/routes.ts)
  *     GET  /:name/members                   → { channel, private, members }
- *     POST /:name/members { member }        → { channel, private, members }    (writers or channel members)
+ *     POST /:name/members { member, confirm_nest? } → { channel, private, members } (writers or channel members;
+ *                                             409 nest_notice first when the channel keeps its own nest, PO-1555)
+ *     POST /:name/remove { member }         → { channel, private, members }    (owner/admin, PO-1555)
  *     POST /:name/join                      → { channel }                      (public channels)
  *     POST /:name/leave                     → { left: true, channel }
  *     POST /:name/private { private }       → { channel }                      (owner/admin)
@@ -55,7 +57,8 @@ import {
   markConversationRead,
   readConversation,
 } from "./conversations.js";
-import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, setChannelPrivate } from "./members.js";
+import { answerDmNest, askDmNest, dmNestState, stopDmNest } from "./dm-nests.js";
+import { inviteChannelMember, joinChannel, leaveChannel, listChannelMembers, removeChannelMember, setChannelPrivate } from "./members.js";
 import { getNestChatSettings, nestChatEnabled, setNestChat } from "./settings.js";
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS, typing } from "./presence.js";
 import { canReadContainer, getPreferences, setPreference } from "./preferences.js";
@@ -120,6 +123,19 @@ conversationRoutes.get("/:cid", async (c) =>
   ),
 );
 
+// PO-1556: a one-on-one's shared nest. GET is the state; POST
+// { action: "ask" | "answer" (with yes) | "stop" } from a signed-in browser
+// session only (EX-6): an API key, an agent or MCP is refused.
+conversationRoutes.get("/:cid/nest", async (c) => c.json(await dmNestState(await caller(c), param(c, "cid"))));
+conversationRoutes.post("/:cid/nest", async (c) => {
+  const body = await jsonObject(c);
+  const who = { ...(await caller(c)), session: c.get("apiKeyId") === null && c.get("principalKind") === "human" };
+  const action = String(body.action ?? "");
+  if (action === "ask") return c.json(await askDmNest(who, param(c, "cid")));
+  if (action === "answer") return c.json(await answerDmNest(who, param(c, "cid"), body.yes));
+  if (action === "stop") return c.json(await stopDmNest(who, param(c, "cid")));
+  throw new ValidationError('action must be "ask", "answer" or "stop"');
+});
 conversationRoutes.post("/:cid/read", async (c) => c.json(await markConversationRead(await caller(c), param(c, "cid"))));
 conversationRoutes.post("/:cid/leave", async (c) => c.json(await leaveConversation(await caller(c), param(c, "cid"))));
 conversationRoutes.post("/:cid/members", async (c) => {
@@ -132,7 +148,11 @@ conversationRoutes.post("/:cid/members", async (c) => {
 channelMembershipRoutes.get("/:name/members", async (c) => c.json(await listChannelMembers(await caller(c), param(c, "name"))));
 channelMembershipRoutes.post("/:name/members", async (c) => {
   const body = await jsonObject(c);
-  return c.json(await inviteChannelMember(await caller(c), param(c, "name"), body.member));
+  return c.json(await inviteChannelMember(await caller(c), param(c, "name"), body.member, { confirmNest: body.confirm_nest }));
+});
+channelMembershipRoutes.post("/:name/remove", async (c) => {
+  const body = await jsonObject(c);
+  return c.json(await removeChannelMember(await caller(c), param(c, "name"), body.member));
 });
 channelMembershipRoutes.post("/:name/join", async (c) => c.json(await joinChannel(await caller(c), param(c, "name"))));
 channelMembershipRoutes.post("/:name/leave", async (c) => c.json(await leaveChannel(await caller(c), param(c, "name"))));

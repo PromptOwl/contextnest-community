@@ -297,6 +297,9 @@ export async function createStewardRecord(params: {
   if (params.users.length === 0) {
     throw new Error("At least one user is required");
   }
+  // A channel's own nest (PO-1555): its readers are the channel's members, so
+  // no steward row either (review R4).
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(params.nestId);
 
   // Pick the right target column for the scope.
   let nodePattern: string | undefined;
@@ -1161,22 +1164,39 @@ function decideApproval(
     };
   }
 
-  // Path 2 — ownership/super-admin without a steward role. Approval is gated by
-  // the nest's allow_self_approve flag: off -> approvals go to assigned
-  // reviewers; on -> the owner may approve anything, including own submissions.
-  if (isOwner || isSuper) {
-    if (allowSelf) {
+  // Path 2 — the nest owner without a steward role. The owner holds approval
+  // authority over other people's work whatever the flag says (PO-1630: the
+  // owner is the implicit steward of a nest with no delegated reviewers, and
+  // Assign Steward refuses to make them one). allow_self_approve governs only
+  // their OWN submission: off -> separation of duties, on -> they may approve
+  // it too (seeding).
+  if (isOwner) {
+    if (isOwnSubmission && !allowSelf) {
       return {
-        allowed: true,
-        reason: isOwner ? "nest owner (self-approve enabled)" : "super admin",
-        role: isOwner ? "owner" : "super_admin",
+        allowed: false,
+        reason:
+          "You submitted this version for review, so you can't approve it yourself while self-approve is off. Ask a reviewer or admin to approve it, or enable self-approve in nest settings (e.g. while seeding).",
+        role: "owner",
       };
+    }
+    return {
+      allowed: true,
+      reason: isOwnSubmission ? "nest owner (self-approve enabled)" : "nest owner",
+      role: "owner",
+    };
+  }
+
+  // Path 2b — a server super-admin who is neither owner nor steward: unchanged
+  // by PO-1630. Approval follows the nest's allow_self_approve flag.
+  if (isSuper) {
+    if (allowSelf) {
+      return { allowed: true, reason: "super admin", role: "super_admin" };
     }
     return {
       allowed: false,
       reason:
         "Approvals go to assigned reviewers while self-approve is off. Enable self-approve in nest settings to approve directly (e.g. while seeding), or add a reviewer steward.",
-      role: isOwner ? "owner" : "super_admin",
+      role: "super_admin",
     };
   }
 
