@@ -18,7 +18,7 @@
  * skips the work behind the rest), an explicit `limit` caps every section,
  * and `actingAs` adds the threads that tag the agent this call is acting as.
  */
-import { listVisibleNests, nestAllowsSelfApprove } from "../nests/service.js";
+import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
@@ -82,16 +82,12 @@ async function canApproveInNest(nestId: string, email: string): Promise<boolean>
   const now = Date.now();
   const hit = approveCache.get(key);
   if (hit && hit.exp > now) return hit.ok;
-  // MUST mirror canUserApprove's nest-level gate, not the pure canApproveWith:
-  // admin/reviewer approve always, but a BARE owner (no admin/reviewer steward
-  // role) can only approve when the nest allows self-approve. Using
-  // canApproveWith here — which treats "owner" as always approve-capable — put
-  // a dead Approve button back in front of owners who delegated approval to a
-  // reviewer and left self-approve off (the default SoD setup). Fetch the flag
-  // only for the owner-only case so reviewers/admins skip the extra read.
+  // MUST mirror canUserApprove's nest-level gate (decideApproval): admin,
+  // reviewer and the owner approve other people's work. The owner does so
+  // whatever allow_self_approve says (PO-1630); the flag only lets them approve
+  // their OWN submission, which SoD keeps out of this bucket anyway.
   const roles = await resolveUserRoles(nestId, email);
-  let ok = roles.includes("admin") || roles.includes("reviewer");
-  if (!ok && roles.includes("owner")) ok = await nestAllowsSelfApprove(nestId);
+  const ok = roles.includes("admin") || roles.includes("reviewer") || roles.includes("owner");
   // Cheap bound: sweep expired entries when the map grows, so a long-running
   // server polling /me/work across many (nest, user) pairs doesn't accumulate
   // stale keys forever. O(n) but only past a threshold, amortized to nothing.

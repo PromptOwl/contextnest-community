@@ -2042,7 +2042,7 @@ export function DocumentEditor({
   // Mirrors server-side canUserApprove:
   //   admin (collaborator/steward) -> approve anything
   //   reviewer steward             -> approve
-  //   bare owner                   -> ONLY when the nest allows self-approve
+  //   bare owner                   -> approve others' work (PO-1630)
   // SoD: you can't approve a review YOU submitted — unless you're the owner
   // and the nest allows self-approve (the seeding switch).
   const isOwnSubmission = isOwnPendingReview;
@@ -2062,7 +2062,7 @@ export function DocumentEditor({
   const effectivePrime = effectiveAlwaysInclude || (prime === null ? primeByTag : prime);
   const canFlagPrime = isOwner || hasAdminApprove;
   const canApproveCapability =
-    hasAdminApprove || hasReviewerRole || (isOwner && allowSelfApprove);
+    hasAdminApprove || hasReviewerRole || isOwner;
   // Mirrors the server's canDecideExternalEdit (PO-1193): on a governed nest
   // an edit made outside the app is decided by whoever may approve the
   // document, on an open nest by whoever may edit it. Everyone else still
