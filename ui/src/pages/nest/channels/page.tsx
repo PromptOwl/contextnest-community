@@ -12,6 +12,7 @@ export default function ChatNestPage() {
       onBack={nest.leaveNest}
       channel={nest.channel ?? null}
       thread={nest.thread ?? null}
+      message={nest.message ?? null}
       onLocation={(loc, opts) => nest.setChannelLocation?.(loc, opts)}
       onOpenNode={nest.openDocument}
       onOpenDocumentThread={nest.openDocumentThread}

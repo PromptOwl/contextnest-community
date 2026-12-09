@@ -5,8 +5,8 @@
  * pointer. Actions sit in a small toolbar at the message's top-right, shown
  * for the message under the pointer or holding focus, floating just above
  * it so it never covers the name or the text; on a touch screen one menu per message takes their place.
- * A post also carries its thread summary and its markers (resolved,
- * promoted).
+ * A post also carries its markers (resolved, promoted); its thread is drawn
+ * under it by `InlineThread`.
  */
 import { forwardRef, useState, type ReactNode } from "react";
 import { CheckCircle2, CornerUpRight, Lightbulb, Link2, ListChecks, MessageSquare, Pin, RotateCcw, Trash2, type LucideIcon } from "lucide-react";
@@ -14,9 +14,9 @@ import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu
 import { cn } from "@/lib/utils";
 import type { ChannelMessage, ChannelPost } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
-import { threadSummary, timeLabel } from "../../lib/chat-grouping";
+import { timeLabel } from "../../lib/chat-grouping";
 import { tombstoneLine } from "../../lib/chat-messages";
-import { formatServerDate, relTime } from "../../lib/dates";
+import { formatServerDate } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
 import { Avatar, MessageBody } from "./MessageBody";
 import { OpenerCard, SuggestionCard } from "./NestAgent";
@@ -39,13 +39,8 @@ export interface MessageRowProps {
   last?: boolean;
   /** The actions offered, in order; empty hides the toolbar. */
   actions?: MessageAction[];
-  /** Keep the toolbar visible (the open thread's post). */
-  pinnedActions?: boolean;
   /** Arrived here by a link: flash once. */
   highlight?: boolean;
-  /** A post: its thread summary opens the thread. */
-  onOpenThread?: () => void;
-  threadOpen?: boolean;
   onOpenNode?: (nodeId: string) => void;
   /** Rendered under the body (reactions, cards the caller adds). */
   children?: ReactNode;
@@ -60,14 +55,13 @@ export interface MessageRowProps {
 const isPost = (m: ChannelMessage | ChannelPost): m is ChannelPost => "status" in m && "reply_count" in m;
 
 export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function MessageRow(
-  { message, first, last, actions = [], pinnedActions, highlight, onOpenThread, threadOpen, onOpenNode, children, editing, onSaveEdit, onCancelEdit, className, testId },
+  { message, first, last, actions = [], highlight, onOpenNode, children, editing, onSaveEdit, onCancelEdit, className, testId },
   ref,
 ) {
   const deleted = message.deleted === true;
   const who = authorOf(message);
   const post = isPost(message) ? message : null;
   const resolved = post?.status === "resolved";
-  const summary = post ? threadSummary(post, post.last_reply_at ? relTime(post.last_reply_at) : null) : null;
   const menu: OverflowAction[] = actions.map((a) => ({ label: a.label, icon: a.icon, onSelect: a.onSelect, destructive: a.destructive }));
   const time = timeLabel(message.created_at);
   const full = formatServerDate(message.created_at) || message.created_at;
@@ -166,21 +160,6 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
             ))}
           </div>
         )}
-        {post && summary && onOpenThread && (
-          <button
-            type="button"
-            onClick={onOpenThread}
-            aria-expanded={threadOpen}
-            className={cn(
-              "mt-1 inline-flex items-center gap-1.5 rounded-md py-0.5 pr-2 text-xs font-medium text-primary hover:underline",
-              threadOpen && "underline",
-            )}
-            data-testid="post-thread-toggle"
-          >
-            <MessageSquare className="h-3.5 w-3.5" aria-hidden />
-            {summary}
-          </button>
-        )}
       </div>
 
       {actions.length > 0 && !deleted && !editing && (
@@ -189,7 +168,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
           <div
             className={cn(
               "absolute -top-4 right-3 z-10 hidden items-center gap-0.5 rounded-md border bg-background p-0.5 shadow-sm sm:flex",
-              !pinnedActions && "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:hidden",
+              "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:hidden",
             )}
             role="toolbar"
             aria-label="Message actions"
@@ -282,7 +261,7 @@ export function messageActions(input: {
   onSetResolved?: (resolved: boolean) => void;
 }): MessageAction[] {
   const out: MessageAction[] = [];
-  if (input.onReply) out.push({ id: "reply", label: "Reply in thread", icon: MessageSquare, onSelect: input.onReply });
+  if (input.onReply) out.push({ id: "reply", label: "Reply", icon: MessageSquare, onSelect: input.onReply });
   if (input.post && input.canPost && input.onSetResolved) {
     const resolved = input.post.status === "resolved";
     out.push(

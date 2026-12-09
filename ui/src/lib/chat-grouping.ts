@@ -141,9 +141,16 @@ export function buildConversation<M extends ChannelMessage>(
   return rows;
 }
 
-/** "3 replies · 2m ago" under a post; null without replies. */
-export function threadSummary(post: { reply_count: number }, lastReplyRel: string | null): string | null {
-  if (post.reply_count <= 0) return null;
-  const n = post.reply_count === 1 ? "1 reply" : `${post.reply_count} replies`;
-  return lastReplyRel ? `${n} · ${lastReplyRel}` : n;
+/**
+ * The replies drawn under a post (PO-1790): its newest ones while the thread
+ * is collapsed, with how many are hidden above them; every reply once the
+ * thread is expanded and read (`full`, oldest first).
+ */
+export function inlineThread(
+  post: { reply_count: number; latest_replies?: ChannelMessage[] },
+  full: readonly ChannelMessage[] | null,
+): { replies: ChannelMessage[]; hidden: number } {
+  if (full) return { replies: [...full], hidden: 0 };
+  const replies = post.latest_replies ?? [];
+  return { replies, hidden: Math.max(0, post.reply_count - replies.length) };
 }

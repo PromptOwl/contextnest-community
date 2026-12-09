@@ -1,6 +1,6 @@
 /**
  * AC-C3-03 (PO-1200): the conversation's rows — chronological order, author
- * groups within five minutes, date lines, the "New" line, thread summaries.
+ * groups within five minutes, date lines, the "New" line.
  */
 import { describe, expect, it } from "vitest";
 import type { ChannelMessage } from "./api";
@@ -11,7 +11,6 @@ import {
   dateLabel,
   newLineAnchor,
   sortChronological,
-  threadSummary,
 } from "./chat-grouping";
 
 const at = (iso: string) => iso.replace("T", " ").replace("Z", "");
@@ -102,13 +101,5 @@ describe("AC-C3-03 the New line", () => {
     expect(rows.map((r) => r.kind)).toEqual(["date", "message", "message", "message", "new", "message"]);
     expect((rows[3] as { last: boolean }).last).toBe(true);
     expect((rows[5] as { first: boolean }).first).toBe(true);
-  });
-});
-
-describe("AC-C3-03 thread summary", () => {
-  it("counts replies and says when the last one was", () => {
-    expect(threadSummary({ reply_count: 0 }, "2m ago")).toBeNull();
-    expect(threadSummary({ reply_count: 1 }, "2m ago")).toBe("1 reply · 2m ago");
-    expect(threadSummary({ reply_count: 3 }, null)).toBe("3 replies");
   });
 });

@@ -30,9 +30,9 @@ export interface AppNav {
   /** A change My Work should open beside its list on arrival (from a link to
    *  a nest's old Review tab, or See changes on a document). */
   initialReview?: { nestId: string; nodeId: string } | null;
-  /** Open a channel with one thread open (a My Work channel mention), in-app. */
-  /** A nest's chat, at a channel or conversation and thread when given. */
-  openChannel: (nestId: string, nestName: string, channel?: string | null, thread?: string | null) => void;
+  /** A nest's chat, in-app, at a channel or conversation, with a thread
+   *  expanded and one message in it highlighted when given (a mention). */
+  openChannel: (nestId: string, nestName: string, channel?: string | null, thread?: string | null, message?: string | null) => void;
   /** Keys are minted and rotated on their own page, never inline. */
   manageKeys: () => void;
   /** Return to the page this one was opened from (the header bell), if any. */

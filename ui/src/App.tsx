@@ -218,10 +218,12 @@ type View =
       isAnonOwned: boolean;
       readerMode?: boolean;
       isArchived?: boolean;
-      /** The selected channel and the open thread (?channel=&thread=), so a
-       *  reload, Back/Forward and a copied link restore the same view. */
+      /** The selected channel, the expanded thread and the message a link
+       *  named (?channel=&thread=&message=), so a reload, Back/Forward and a
+       *  copied link restore the same view. */
       channel?: string;
       thread?: string;
+      message?: string;
     }
   | {
       page: "board";
@@ -1090,7 +1092,7 @@ export default function App() {
     open: (t) => {
       const nav = appNavRef.current;
       if (!nav) return;
-      if (t.kind === "channel") nav.openChannel(t.nestId, t.nestName, t.channel, t.thread);
+      if (t.kind === "channel") nav.openChannel(t.nestId, t.nestName, t.channel, t.thread, t.message);
       else if (t.kind === "document") nav.openReview(t.nestId, t.nestName, t.nodeId, t.thread ? { thread: t.thread } : undefined);
       else if (t.kind === "review") nav.openReviewPane(t.nestId, t.nestName, t.nodeId);
       else setView({ page: "dashboard", tab: "my-work" });
@@ -1161,7 +1163,7 @@ export default function App() {
         }),
       // A channel mention in My Work: in-app, straight to the thread. The
       // nest read is cached, and says whether the caller owns the nest.
-      openChannel: (nestId, nestName, channel, thread) => {
+      openChannel: (nestId, nestName, channel, thread, message) => {
         // The row was clicked on a page worth coming Back to. A page opened
         // directly (a bookmark, a reload) has no view on its history entry,
         // and the first move away from such an entry reuses it; give it its
@@ -1173,7 +1175,7 @@ export default function App() {
           .fetchQuery(reads.nest(nestId))
           .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
           .catch(() => ({ isOwner: false, isAnonOwned: false }))
-          .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
+          .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined, message: (thread && message) || undefined }));
       },
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
     }),
@@ -2372,6 +2374,7 @@ export default function App() {
             folder: v.page === "structure" ? v.folder : undefined,
             channel: v.page === "channels" ? v.channel : undefined,
             thread: v.page === "channels" ? v.thread : undefined,
+            message: v.page === "channels" ? v.message : undefined,
             // Not a guarded navigation (the page holds no unsaved document),
             // and functional so it never writes over a newer view.
             setChannelLocation: (loc: { channel: string | null; thread?: string | null }, opts?: { replace?: boolean }) => {
@@ -2380,7 +2383,7 @@ export default function App() {
               const to = nextChannelLocation(viewRef.current, v.nestId, loc);
               if (!to) return;
               if (opts?.replace) replaceNextRef.current = true;
-              setViewNow((cur) => (cur.page === "channels" && cur.nestId === v.nestId ? { ...cur, ...to } : cur));
+              setViewNow((cur) => (cur.page === "channels" && cur.nestId === v.nestId ? { ...cur, ...to, message: undefined } : cur));
             },
           };
           return (

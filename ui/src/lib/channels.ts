@@ -26,6 +26,8 @@ export function channelPollInterval(lastErrorStatus: number | undefined): number
 export const TIMELINE_PAGE = 50;
 /** The most one timeline read may ask for. */
 export const TIMELINE_MAX = 200;
+/** Replies a timeline post carries while its thread is collapsed (the server's LATEST_REPLIES). */
+export const LATEST_REPLIES = 2;
 
 /** What the page holds for the open channel. */
 export interface TimelineState {
@@ -80,6 +82,7 @@ export function hasNewActivity(
  * it to the top. A message the timeline already reflects is skipped, so a
  * full re-read that raced this one cannot count a reply twice. `missing` says
  * a reply belonged to a post that is not loaded: the caller re-reads.
+ * A reply also joins its post's `latest_replies` (the newest two).
  */
 export function applyNewMessages(
   posts: ChannelPost[],
@@ -94,7 +97,7 @@ export function applyNewMessages(
       if (at !== -1) continue;
       const { thread_id, reply: _reply, ...message } = m;
       next = [
-        { ...message, id: thread_id, status: "open", reply_count: 0, last_reply_at: null, last_activity_at: m.created_at, promoted: [] },
+        { ...message, id: thread_id, status: "open", reply_count: 0, last_reply_at: null, last_activity_at: m.created_at, promoted: [], latest_replies: [] },
         ...next,
       ];
       added += 1;
@@ -106,11 +109,14 @@ export function applyNewMessages(
     }
     const post = next[at];
     if (m.created_at <= (post.last_activity_at ?? post.last_reply_at ?? post.created_at)) continue;
+    const { thread_id: _thread, reply: _reply, ...reply } = m;
     const bumped: ChannelPost = {
       ...post,
       reply_count: post.reply_count + 1,
       last_reply_at: m.created_at,
       last_activity_at: m.created_at,
+      // What shows under the post while its thread is collapsed (PO-1790).
+      latest_replies: [...(post.latest_replies ?? []), reply].slice(-LATEST_REPLIES),
     };
     next = [bumped, ...next.slice(0, at), ...next.slice(at + 1)];
     added += 1;

@@ -156,7 +156,7 @@ describe("what alerts", () => {
     shown[0].click();
     expect(c.unseen).toBe(0);
     expect(focusWindow).toHaveBeenCalled();
-    expect(open).toHaveBeenCalledWith({ kind: "channel", nestId: "n-fern", nestName: "Fernhill", channel: "general", thread: "t1" });
+    expect(open).toHaveBeenCalledWith({ kind: "channel", nestId: "n-fern", nestName: "Fernhill", channel: "general", thread: "t1", message: "c1" });
   });
 
   it("EX-3: a direct-message mention opens the conversation; a document mention opens the document thread", () => {
@@ -173,7 +173,7 @@ describe("what alerts", () => {
     expect(shown.map((s) => s.body)).toEqual(["Fernhill, direct message", "Fernhill, Plan"]);
     shown[0].click();
     shown[1].click();
-    expect(open).toHaveBeenNthCalledWith(1, { kind: "channel", nestId: "n-fern", nestName: "Fernhill", channel: "~u1", thread: "t2" });
+    expect(open).toHaveBeenNthCalledWith(1, { kind: "channel", nestId: "n-fern", nestName: "Fernhill", channel: "~u1", thread: "t2", message: "c2" });
     expect(open).toHaveBeenNthCalledWith(2, { kind: "document", nestId: "n-fern", nestName: "Fernhill", nodeId: "nodes/plan", thread: "t3" });
   });
 

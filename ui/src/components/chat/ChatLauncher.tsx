@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, ChevronDown, Expand, Hash, Lock, PanelRightClose } from "lucide-react";
+import { Check, ChevronDown, Expand, Hash, Lock, PanelRightClose } from "lucide-react";
 import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -30,7 +30,6 @@ import { Conversation } from "./Conversation";
 import { noticeMentions, useMessageExtras } from "./MessageExtras";
 import { PromoteDialog } from "./PromoteDialog";
 import { ConversationSkeleton, EmptyState, ErrorState } from "./States";
-import { ThreadPane } from "./ThreadPane";
 import { useChannels } from "./useChannels";
 
 const SLIDE_OVER_WIDTH = 480;
@@ -102,13 +101,13 @@ function AskHootie() {
 
 export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: () => void; onOpenFull: (channel: string | null, thread: string | null) => void; onOpenNode: (nodeId: string) => void }) {
   const [selected, setSelected] = useState<string | null>(null);
+  // The thread shown in full under its post (PO-1790).
   const [thread, setThread] = useState<string | null>(null);
   const data = useChannels(p.nestId, selected, thread);
   const { list, channel, timeline, actions } = data;
   const { adminStatus } = useAuth();
   const me = adminStatus?.me?.email ?? null;
   const [draft, setDraft] = useState("");
-  const [replyDraft, setReplyDraft] = useState("");
   const [promoting, setPromoting] = useState<ChannelPost | null>(null);
   const openNode = useRef(p.onOpenNode);
   openNode.current = p.onOpenNode;
@@ -136,7 +135,7 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
     };
   }, [push]);
 
-  // Escape closes the thread first, then the slide-over.
+  // Escape closes the slide-over (an open reply box takes its own first).
   const onCloseRef = useRef(p.onClose);
   onCloseRef.current = p.onClose;
   useEffect(() => {
@@ -144,17 +143,15 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.closest("[role=dialog]") || t.closest("[role=menu]") || t.closest("[role=listbox]"))) return;
-      if (thread) setThread(null);
-      else onCloseRef.current();
+      onCloseRef.current();
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
-  }, [thread]);
+  }, []);
 
   const notify = noticeMentions;
   const meta = useQuery(reads.nest(p.nestId));
   const extras = useMessageExtras({ channel, actions, permission: (meta.data as { permission?: string } | undefined)?.permission ?? null });
-  const openPost = timeline.state?.posts.find((x) => x.id === thread) ?? data.thread.data?.post ?? null;
   const copyLink = (post: ChannelPost, messageId?: string) =>
     void copyTextWithToast(`${window.location.origin}${channelThreadLink(p.nestId, channel?.name ?? selected ?? "", post.id, messageId)}`, "Link copied");
   const ordered = orderByActivity(list.live);
@@ -173,11 +170,6 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
         className={cn("fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l bg-background shadow-2xl animate-in slide-in-from-right duration-200 motion-reduce:animate-none", !push && "w-full sm:w-[480px]")}
       >
         <header className="flex h-12 shrink-0 items-center gap-1 border-b px-2">
-          {thread ? (
-            <button type="button" onClick={() => setThread(null)} aria-label="Back to the channel" className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
-              <ArrowLeft className="h-4 w-4" aria-hidden />
-            </button>
-          ) : null}
           <AskHootie />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -265,35 +257,6 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
             <ErrorState title={conv ? "Couldn't load this conversation" : `Couldn't load #${selected}`} detail={timeline.error} onRetry={timeline.retry} className="m-4" />
           ) : !channel || !timeline.state ? (
             <ConversationSkeleton compact />
-          ) : thread ? (
-            <ThreadPane
-              nestId={p.nestId}
-              channel={channel}
-              post={openPost}
-              thread={data.thread}
-              canManage={list.canManage}
-              people={data.roster.people}
-              agents={data.roster.agents}
-              draft={replyDraft}
-              onDraft={setReplyDraft}
-              onReply={async (post, body) => {
-                try {
-                  notify(await actions.reply(post, body));
-                } catch (e) {
-                  fail("Could not post the reply")(e);
-                  throw e;
-                }
-              }}
-              onSetResolved={(post, to) => void actions.setResolved(post.id, to).catch(fail("Could not update the thread"))}
-              onPromote={setPromoting}
-              onCopyLink={copyLink}
-              onOpenNode={p.onOpenNode}
-              onClose={() => setThread(null)}
-              rail="folded"
-              extraActions={extras.extraActions}
-              renderUnder={extras.renderUnder}
-              rowProps={extras.rowProps}
-            />
           ) : (
             <Conversation
               key={channel.name}
@@ -305,7 +268,8 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
               canManage={false}
               people={data.roster.people}
               agents={data.roster.agents}
-              openThread={null}
+              expanded={thread}
+              thread={data.thread}
               highlightThread={null}
               draft={draft}
               onDraft={setDraft}
@@ -317,10 +281,18 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
                   throw e;
                 }
               }}
-              onOpenThread={(post) => setThread(post.id)}
+              onReply={async (post, body) => {
+                try {
+                  notify(await actions.reply(post, body));
+                } catch (e) {
+                  fail("Could not post the reply")(e);
+                  throw e;
+                }
+              }}
+              onExpand={(post) => setThread(post?.id ?? null)}
               onSetResolved={(post, to) => void actions.setResolved(post.id, to).catch(fail("Could not update the thread"))}
               onPromote={setPromoting}
-              onCopyLink={(post) => copyLink(post)}
+              onCopyLink={copyLink}
               onLoadMore={() => actions.loadMore().catch(fail("Could not load older posts"))}
               onOpenNode={p.onOpenNode}
               lag={list.lag}
