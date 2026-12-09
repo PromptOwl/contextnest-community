@@ -133,17 +133,21 @@ async function matchedRows(since: string): Promise<Row[]> {
   )) as Row[];
 }
 
-/** People already named in a review notification for this nest, by lowercased email. */
-async function alreadyNamed(nestId: string, emails: string[]): Promise<Set<string>> {
+/** Earlier review notification text, lowercased and joined, by nest id. */
+async function earlierReviews(): Promise<Map<string, string>> {
   const notes = (await getDb().all(
-    "SELECT message FROM notifications WHERE nest_id = ? AND kind = ?",
-    [nestId, MENTION_READER_REVIEW_KIND],
-  )) as Array<{ message: string }>;
-  const text = notes.map((n) => n.message.toLowerCase()).join("\n");
-  return new Set(emails.filter((e) => text.includes(`(${e.toLowerCase()})`)).map((e) => e.toLowerCase()));
+    "SELECT nest_id, message FROM notifications WHERE kind = ?",
+    [MENTION_READER_REVIEW_KIND],
+  )) as Array<{ nest_id: string; message: string }>;
+  const byNest = new Map<string, string>();
+  for (const n of notes) byNest.set(n.nest_id, `${byNest.get(n.nest_id) ?? ""}\n${n.message.toLowerCase()}`);
+  return byNest;
 }
 
-/** The owner's notice. Every person is named as "Name (email)" — the idempotency marker. */
+/**
+ * The owner's notice. Every person is named as "Name (email)" — the idempotency
+ * marker. Do not change the "(email)" format: the re-run check matches it.
+ */
 export function reviewMessage(nestName: string, people: Array<{ email: string; name: string | null }>): string {
   const list = people.map((p) => `${p.name?.trim() || p.email} (${p.email.toLowerCase()})`).join(", ");
   const who = people.length === 1 ? "1 person" : `${people.length} people`;
@@ -180,11 +184,12 @@ export async function runMentionReaderReview(opts: { apply?: boolean; since?: st
     });
   }
 
+  const earlier = byNest.size ? await earlierReviews() : new Map<string, string>();
   let ownersNotified = 0;
   let skipped = 0;
   for (const nest of byNest.values()) {
-    const named = await alreadyNamed(nest.nestId, nest.people.map((p) => p.email));
-    for (const p of nest.people) p.alreadyNotified = named.has(p.email.toLowerCase());
+    const text = earlier.get(nest.nestId) ?? "";
+    for (const p of nest.people) p.alreadyNotified = text.includes(`(${p.email.toLowerCase()})`);
     const fresh = nest.people.filter((p) => !p.alreadyNotified);
     skipped += nest.people.length - fresh.length;
     if (!apply || fresh.length === 0) continue;
