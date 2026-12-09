@@ -29,7 +29,7 @@ import {
   type SuggestionMeta,
 } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
-import { insertOrIgnore, insertOrReplace, nowExpr } from "../db/sql.js";
+import { insertOrIgnore, insertOrReplace, jsonTextValues, nowExpr } from "../db/sql.js";
 import type { Querier, SqlParam } from "../db/adapter.js";
 import { folderOfId } from "../shared/node-id.js";
 
@@ -434,13 +434,17 @@ export async function readIndexedNodes(
  */
 export async function indexedFolderCounts(
   nestId: string,
+  /** Node ids left out of the counts (the chats a caller is not in). */
+  exclude: ReadonlySet<string> = new Set(),
 ): Promise<Array<{ path: string; count: number }>> {
-  const rows = (await getDb().all(
+  const db = getDb();
+  const rows = (await db.all(
     `SELECT folder, COUNT(*) AS count FROM node_index
       WHERE nest_id = ? AND folder <> ''
         AND frontmatter_json NOT LIKE '%"archived":{%'
+        ${exclude.size ? `AND node_id NOT IN (${jsonTextValues(db)})` : ""}
       GROUP BY folder`,
-    [nestId],
+    exclude.size ? [nestId, JSON.stringify([...exclude])] : [nestId],
   )) as Array<{ folder: string; count: number | string }>;
   return rows.map((r) => ({ path: r.folder, count: Number(r.count) }));
 }

@@ -79,7 +79,8 @@ import {
   resolveCallerEmail,
   filterAccessible,
   canReadNode,
-  readsWholeNest,
+  wholeNestRead,
+  isChatFolder,
   ownDraftIds,
 } from "../governance/access-guard.js";
 import { isPublicReader } from "../shared/access.js";
@@ -1553,6 +1554,18 @@ async function vaultFolderPaths(
 }
 
 /**
+ * The folders the directory walk adds to a whole-nest tree, document or not —
+ * less the chat container folders: those are named only by a chat the caller
+ * can read in them (the counts below), never as an empty folder (PO-1636).
+ */
+async function emptyFolderPaths(
+  nestId: string,
+  opts: { folder?: string; recursive?: boolean } = {},
+): Promise<string[]> {
+  return (await vaultFolderPaths(nestId, opts)).filter((p) => !isChatFolder(p));
+}
+
+/**
  * Direct document counts per folder over only the documents this caller can
  * read — the narrowed counterpart of `indexedFolderCounts`. Same document set
  * and exclusions as the census, so the two trees agree for every caller.
@@ -1604,17 +1617,19 @@ export async function listNestFolders(
   if (opts.folder !== undefined) assertSafeFolder(opts.folder);
   await ensureNodeIndex(nestId);
   const counts = new Map<string, number>();
-  const narrowed =
-    opts.caller !== undefined &&
-    !(await readsWholeNest(nestId, opts.caller.userId, opts.caller.userEmail));
+  const whole = opts.caller ? await wholeNestRead(nestId, opts.caller.userId, opts.caller.userEmail) : null;
+  const narrowed = opts.caller !== undefined && !whole;
+  // Counted over what the caller can read; a member who reads every document
+  // keeps the indexed count, less the DMs and private channels they are not in
+  // (PO-1636).
   const folderCounts = narrowed
     ? await readableFolderCounts(nestId, opts.caller!.userId, opts.caller!.userEmail)
-    : await indexedFolderCounts(nestId);
+    : await indexedFolderCounts(nestId, whole?.hiddenChat);
   // Directories first, so a folder holding nothing is still a folder; the
   // mirror's counts below win wherever it knows the folder. Not for a narrowed
   // caller: an empty or wholly-restricted folder says nothing they may read.
   if (!narrowed) {
-    for (const path of await vaultFolderPaths(nestId, opts)) counts.set(path, 0);
+    for (const path of await emptyFolderPaths(nestId, opts)) counts.set(path, 0);
   }
   for (const { path, count } of folderCounts) {
     counts.set(path, count);
@@ -1726,11 +1741,11 @@ export async function nestCensus(
   // only for a caller who reads every document. For anyone narrowed (a public
   // reader, a scoped steward) the walk would name folders that hold only what
   // they cannot open, so their tree is the folders of `visible` alone; same
-  // rule as listNestFolders, and the same readsWholeNest predicate, so a
+  // rule as listNestFolders, and the same wholeNestRead predicate, so a
   // narrowed caller who happens to reach every existing document still gets the
   // same tree here as from /folders.
-  if (await readsWholeNest(nestId, userId, userEmail)) {
-    for (const path of await vaultFolderPaths(nestId)) paths.add(path);
+  if (await wholeNestRead(nestId, userId, userEmail)) {
+    for (const path of await emptyFolderPaths(nestId)) paths.add(path);
   }
   // Same roll-up the folders endpoint uses — the two describe the same tree
   // and must not drift.

@@ -23,6 +23,7 @@ import {
   canReadNode,
   canRequestDeletion,
   filterAccessible,
+  chatContainerIds,
   readableDeletionRequests,
   seesOwnDraft,
   versionHistoryScope,
@@ -3156,7 +3157,11 @@ async function runTool(
         .join("\n\n");
       // Say so when governance is hiding things, rather than quietly reporting
       // a smaller vault than the one that exists.
-      const withheld = total - visible.length;
+      // …but a DM or a private channel the caller is not in is never counted,
+      // whoever asks: the number would tell how many such chats exist (PO-1636).
+      const shown = new Set(visible.map((n) => n.id));
+      const unseenChat = (await chatContainerIds(nestId)).filter((id) => !shown.has(id)).length;
+      const withheld = total - visible.length - unseenChat;
       const note = withheld > 0 ? `\n_${withheld} node(s) not visible to you._\n` : "";
       return `# Vault Overview\n**Total nodes:** ${visible.length}\n${note}\n## Types\n${fmt(types)}\n\n## Tags\n${fmt(tags)}\n\n## All Nodes\n\n${nodeList}`;
     }
