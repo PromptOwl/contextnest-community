@@ -12,12 +12,30 @@ export const MENTION_LIST_GAP_PX = 4;
 
 export type MentionListSide = "below" | "above";
 
+type Span = { top: number; bottom: number };
+
+/** `view` is the visible area the list must fit in (see visibleArea). */
 export function mentionListSide(
-  box: { top: number; bottom: number },
-  viewportHeight: number,
+  box: Span,
+  view: Span,
   listHeight: number = MENTION_LIST_MAX_PX,
 ): MentionListSide {
-  const below = viewportHeight - box.bottom;
+  const below = view.bottom - box.bottom;
   if (below >= listHeight + MENTION_LIST_GAP_PX) return "below";
-  return box.top > below ? "above" : "below";
+  return box.top - view.top > below ? "above" : "below";
+}
+
+/**
+ * The window, cut down to every scrolling or clipping parent of `el`: a list
+ * that leaves a thread panel's box is hidden even when the window has room.
+ */
+export function visibleArea(el: Element | null, win: Window = window): Span {
+  const view = { top: 0, bottom: win.innerHeight };
+  for (let p = el?.parentElement; p; p = p.parentElement) {
+    if (!/auto|scroll|hidden|clip/.test(win.getComputedStyle(p).overflowY)) continue;
+    const r = p.getBoundingClientRect();
+    view.top = Math.max(view.top, r.top);
+    view.bottom = Math.min(view.bottom, r.bottom);
+  }
+  return view;
 }

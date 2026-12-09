@@ -9,13 +9,12 @@
  *
  * The list is anchored to the box rather than the caret: a textarea gives no
  * caret rect without mirroring its content into a hidden div, and a comment
- * box is a few lines tall — the panel sits directly under it either way.
- * Under it when it fits; when the box sits at the bottom of the window (a
- * channel's message box) and there is more room above, it opens upward
- * (PO-1632, mention-list-side.ts).
+ * box is a few lines tall. The list opens under the box when it fits; when
+ * the box sits at the bottom of the window or of a scrolling panel and there
+ * is more room above, it opens upward (PO-1632, mention-list-side.ts).
  */
 import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { mentionListSide, type MentionListSide } from "../lib/mention-list-side";
+import { mentionListSide, visibleArea, type MentionListSide } from "../lib/mention-list-side";
 import {
   detectTrigger,
   matchAgents,
@@ -181,7 +180,7 @@ export const MentionTextarea = forwardRef<
     if (!showList) return;
     const box = boxRef.current?.getBoundingClientRect();
     if (!box) return;
-    setSide(mentionListSide(box, window.innerHeight, listRef.current?.offsetHeight));
+    setSide(mentionListSide(box, visibleArea(boxRef.current), listRef.current?.offsetHeight));
   }, [showList, results.length]);
 
   return (
