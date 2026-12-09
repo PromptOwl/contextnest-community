@@ -14,7 +14,6 @@ import { parseServerDate } from "../../lib/dates";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
 import { ChatComposer } from "./ChatComposer";
 import { MessageRow, type MessageAction, type MessageRowProps } from "./MessageRow";
-import { ErrorState } from "./States";
 
 export interface ThreadRead {
   data: { post: ChannelPost; replies: ChannelMessage[] } | null;
@@ -88,7 +87,13 @@ export function InlineThread(p: InlineThreadProps) {
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> Loading replies…
         </p>
       ) : p.expanded && p.read?.error ? (
-        <ErrorState title="Couldn't load the replies" detail={p.read.error} onRetry={p.read.retry} className="my-1" />
+        <p className="flex min-h-8 flex-wrap items-center gap-x-2 text-xs text-muted-foreground" role="alert" data-testid="thread-error">
+          <span className="font-medium text-destructive">Couldn't load the replies</span>
+          <span className="[overflow-wrap:anywhere]">{p.read.error}</span>
+          <button type="button" onClick={p.read.retry} className="font-medium text-primary hover:underline">
+            Try again
+          </button>
+        </p>
       ) : (
         rows.length > 0 && (
           <div className="-ml-4 border-l" role="list" aria-label={`Replies to ${name}`}>
