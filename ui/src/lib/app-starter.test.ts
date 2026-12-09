@@ -77,6 +77,14 @@ describe("EX-3: a title in use gets the next number", () => {
     expect(out.title).toBe("Leads 2");
   });
 
+  it("Leads is taken: the Leads 2 page's heading says Leads 2, not Leads (E2E run 2026-12-09)", async () => {
+    const { create, calls } = fakeCreate({ taken: ["Leads data"] });
+    await createStarterApp(create, "Leads");
+    const page = calls.find((c) => c.title === "Leads 2 page");
+    expect(page?.content).toContain("<h1>Leads 2</h1>");
+    expect(page?.content).toContain("<title>Leads 2</title>");
+  });
+
   it("only the view's title is taken: the table and page keep the plain name", async () => {
     const { create } = fakeCreate({ taken: ["Leads"] });
     const out = await createStarterApp(create, "Leads");
