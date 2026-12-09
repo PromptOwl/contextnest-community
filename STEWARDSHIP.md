@@ -31,6 +31,8 @@ A reviewer approves or rejects; editing needs the editor role or write access to
 > **Authors can't approve their own work.** Even a reviewer-level steward can't approve a version they themselves authored. Separation of duties, enforced server-side. The one exception is the nest owner while `allow_self_approve` is on (below).
 
 > **The nest owner always approves other people's work.** With no delegated stewards the owner is the implicit reviewer, so a governed nest works the day review is turned on. `allow_self_approve` only decides whether the owner may also approve their **own** submissions.
+>
+> For the owner this is a soft control, not a security boundary: the owner can turn `allow_self_approve` on at any time. Like a nest admin, the owner can also approve an edit made outside the app (it has no in-app submitter), use **Edit & approve** on someone else's submission, and approve a draft that their own agent or another account they control submitted (an agent's submission is not attributed to the person who runs it).
 
 ## Scope — who governs what
 

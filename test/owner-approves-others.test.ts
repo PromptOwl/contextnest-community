@@ -70,7 +70,8 @@ describe("PO-1630: with self-approve off and no stewards, the owner approves oth
     const id = await draft(dana, "Campaign");
     expect(await queueVerdict(id, priya)).toBe(true);
     const can = await call("GET", `/nodes/${id}/can-approve`, undefined, priya);
-    if (can.status === 200) expect(can.data.allowed).toBe(true);
+    expect(can.status).toBe(200);
+    expect(can.data.allowed).toBe(true);
     const res = await approve(id, priya);
     expect(res.status, res.data?.error).toBe(200);
     expect(res.data.review.status).toBe("approved");
@@ -135,9 +136,10 @@ describe("PO-1630: with self-approve off and no stewards, the owner approves oth
     });
   });
 
-  it("EX-3 once self-approve is on, the owner approves their own draft (seeding)", async () => {
+  it("EX-3 once self-approve is on, the owner approves their own draft", async () => {
+    const id = await draft(priya, "Priya Notes");
     expect((await call("PATCH", "/settings", { allow_self_approve: true }, priya)).status).toBe(200);
-    const res = await approve("nodes/priya-doc", priya);
+    const res = await approve(id, priya);
     expect(res.status, res.data?.error).toBe(200);
     expect(res.data.review.status).toBe("approved");
   });
