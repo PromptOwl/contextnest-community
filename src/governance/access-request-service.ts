@@ -80,7 +80,7 @@ export interface AccessRequest {
   /** The agent run that filed it, when one did (migration 060). */
   run_id: string | null;
   /** PO-1625: the member who asked an owner to invite the requester after
-   *  mentioning them (migration 110). Null when the requester asked for
+   *  mentioning them (migration 111). Null when the requester asked for
    *  themselves. The requester never asked and is not told about it. */
   invited_by: string | null;
   /** Human label: the document title, the folder path, or the nest name. */

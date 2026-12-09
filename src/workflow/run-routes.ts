@@ -24,7 +24,7 @@ import { resolveNestPermission, permissionLevel } from "../shared/access.js";
 import { isSuspended, getSuspensionReason, getOfflineLock } from "../auth/license.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { requireWorkflowPlane } from "./edge-type-routes.js";
-import { appendRunStep, replayableRun, type RunRequestShape } from "./run-service.js";
+import { appendRunStep, replayableRun, hidesServerRuns, NOT_SERVER_RUN, type RunRequestShape } from "./run-service.js";
 import {
   AGENT_API_VERSION,
   AgentRunStartBody,
@@ -476,6 +476,10 @@ runListRoutes.get("/", requireWorkflowPlane, async (c) => {
   const db = getDb();
   let sql = "SELECT * FROM runs WHERE nest_id = ?";
   const args: unknown[] = [nestId];
+  if (hidesServerRuns(c.get("nestPermission"))) {
+    sql += ` AND ${NOT_SERVER_RUN}`;
+    args.push(SERVER_CLAIM);
+  }
   const agent = c.req.query("agent");
   const status = c.req.query("status");
   if (agent) {
@@ -560,6 +564,8 @@ async function loadRunWithPermission(
     // existence rather than confirm it with a 403 (no cross-nest oracle).
     throw new NotFoundError("Run not found");
   }
+  // A metacognition agent's runs are owner/admin only; below that they don't exist.
+  if (run.claimed_by === SERVER_CLAIM && hidesServerRuns(perm)) throw new NotFoundError("Run not found");
   // A read-only key only reads, whatever its owner may do — the nest gate's
   // rule. Without it, a read key could append steps (and decision verdicts),
   // close runs, or fetch a bundle with the nest's env values.

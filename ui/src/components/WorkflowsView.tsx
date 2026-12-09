@@ -87,6 +87,7 @@ import { NodeTypeIcon } from "./NestView";
 import { NestPageHeader } from "./NestPageHeader";
 import { MetacognitionPanel, RunCost } from "./MetacognitionPanel";
 import { canManageMetacognition } from "../lib/metacognition-form";
+import { WEEKDAYS } from "../lib/keep-current";
 
 interface Props {
   nestId: string;
@@ -2699,7 +2700,9 @@ function SchedulesPanel({ nestId }: { nestId: string }) {
                 {labelOf(s.agent_node)}
               </span>
               <Badge variant="secondary" className="text-[10px] shrink-0">
-                every {everyLabel(s.every_minutes)}
+                {s.at_time
+                  ? `${s.weekday !== null ? `${WEEKDAYS[s.weekday]}s` : "daily"} at ${s.at_time} (${s.time_zone})`
+                  : `every ${everyLabel(s.every_minutes)}`}
               </Badge>
               {s.max_runs !== null && (
                 <Badge variant="outline" className="text-[10px] shrink-0" title="Stops automatically after this many runs">

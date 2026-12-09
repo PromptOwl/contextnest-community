@@ -7,6 +7,7 @@ import * as api from "../../../lib/api";
 import {
   NOTIFICATIONS_PREVIEW_COUNT,
   dismissNotification,
+  notificationTarget,
   visibleNotifications,
 } from "../../../lib/notifications-preview";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -518,8 +519,9 @@ export default function MyWorkPage() {
       ...prev,
       notifications: dismissNotification(prev.notifications ?? [], n.id),
     }));
-    if (n.node_id) onOpenReview(n.nest_id, n.nest_name, n.node_id);
-    else onSelectNest(n.nest_id, n.nest_name, false, false);
+    const target = notificationTarget(n);
+    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name, target.nodeId);
+    else onSelectNest(n.nest_id, n.nest_name, false, false, undefined, target.tab);
   };
 
   const dropWorkItem = (w: api.WorkItem) => {

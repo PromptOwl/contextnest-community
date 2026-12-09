@@ -226,6 +226,8 @@ export async function deleteMessage(caller: ActingCaller, channel: unknown | nul
     // (mention-notify.ts; the excerpt goes only into email and connector
     // deliveries, which are already sent).
   });
+  // Cold start story 3 (PO-1551, EX-17): a card made from this message is withdrawn.
+  await (await import("./suggestion-card.js")).withdrawCardsFrom(caller.nestId, located.node.id, located.row.id, caller.userEmail);
   const row = (await db.get(
     "SELECT deleted_at, deleted_by, deleted_reason FROM annotation_comments WHERE id = ?",
     [located.row.id],

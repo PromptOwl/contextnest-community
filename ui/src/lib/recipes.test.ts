@@ -46,6 +46,29 @@ describe("recipeSummary (AC8, AC9: what you get on the card)", () => {
     });
     expect(recipeSummary(r)).toEqual(["Build pipeline board, 3 stages", "3 starter documents", "1 channel", "1 agent to hire"]);
   });
+  it("PO-1618 EX-14: counts tables, dashboards and apps (a view with an html block is an app)", () => {
+    const r = recipe({
+      id: "lib:team-tracker",
+      source: "library",
+      gets: {
+        folders: ["work/"],
+        documents: [],
+        instructions: false,
+        definitions: 0,
+        boards: [],
+        channels: [],
+        agents: [],
+        distill: false,
+        tables: ["Requests"],
+        views: [
+          { title: "Dashboard", app: true },
+          { title: "Overview", app: false },
+        ],
+        artifacts: ["Requests app"],
+      },
+    });
+    expect(recipeSummary(r)).toEqual(["1 table", "1 dashboard", "1 app"]);
+  });
   it("Blank says it adds nothing", () => {
     expect(recipeSummary(recipe({ id: BLANK_RECIPE_ID }))).toEqual(["Nothing added. Start from an empty nest."]);
   });
@@ -61,6 +84,39 @@ describe("ordering and the create parameter", () => {
 });
 
 describe("appliedSummary", () => {
+  it("PO-1618: counts tables, dashboards and apps the template created", () => {
+    const s = appliedSummary(
+      {
+        id: "lib:team-tracker",
+        status: "applied",
+        items: [
+          { kind: "table", target: "nodes/work/requests", action: "created" },
+          { kind: "artifact", target: "nodes/work/requests-app", action: "created" },
+          { kind: "view", target: "nodes/work/dashboard", action: "created" },
+        ],
+        drafts: 0,
+        suggested_agents: [],
+      },
+      "Team tracker",
+    );
+    expect(s).toBe("Team tracker is set up: 1 table, 1 dashboard, 1 page.");
+  });
+  it("PO-1618: says which template items were skipped, and why", () => {
+    const s = appliedSummary(
+      {
+        id: "lib:team-tracker",
+        status: "applied",
+        items: [
+          { kind: "table", target: "nodes/work/requests", action: "skipped", note: "Tables are off on this server." },
+          { kind: "view", target: "nodes/work/dashboard", action: "created" },
+        ],
+        drafts: 0,
+        suggested_agents: [],
+      },
+      "Team tracker",
+    );
+    expect(s).toBe("Team tracker is set up: 1 dashboard. 1 item skipped: Tables are off on this server.");
+  });
   it("counts what was made and says when channels were skipped", () => {
     const s = appliedSummary(
       {

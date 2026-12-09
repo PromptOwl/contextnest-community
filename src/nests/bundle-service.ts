@@ -43,18 +43,34 @@ function walkFiles(root: string): string[] {
   return out;
 }
 
+/** The document a `.versions` path is the history of (`<folder>/.versions/
+ *  <slug>/…` → `<folder>/<slug>`), or null for the nest's own chain files
+ *  (`.versions/.checkpoints/…`, `.versions/chain_events.yaml`), which name
+ *  every document of the nest. */
+function historyOwner(segs: string[]): string | null {
+  const i = segs.indexOf(".versions");
+  const slug = segs[i + 1];
+  if (!slug || slug.startsWith(".") || segs.length < i + 3) return null;
+  return [...segs.slice(0, i), slug].join("/");
+}
+
 /**
  * Build the export .zip for a nest. Caller must have already gated the request
  * (any nest reader — viewer and up). `includeDrafts` adds unapproved draft
  * documents; when false, only approved/published documents are exported.
  * `narrow` is for a caller without whole-nest read: it cuts the documents to
  * the ones they can read, and `.versions/**` is left out because that history
- * holds every version of every document, drafts too.
+ * holds every version of every document, drafts too. `hiddenChat` is for a
+ * caller who reads every document: the DMs and private channels they are not
+ * in (`wholeNestRead`) leave neither a file nor their history in the zip, and
+ * the nest's own checkpoint chain (which lists every document) stays behind;
+ * the importer starts a new one, as it does for any bundle without it.
  */
 export async function exportNestBundle(
   nestId: string,
   includeDrafts: boolean,
   narrow?: (docs: ContextNode[]) => Promise<ContextNode[]>,
+  hiddenChat: ReadonlySet<string> = new Set(),
 ): Promise<ArrayBuffer> {
   const db = getDb();
   const approvedRows = (await db.all(
@@ -67,7 +83,8 @@ export async function exportNestBundle(
 
   const { storage } = await engineCache.get(nestId);
   const discovered = await storage.discoverDocuments();
-  const docs = narrow ? await narrow(discovered) : discovered;
+  const readable = hiddenChat.size ? discovered.filter((d) => !hiddenChat.has(d.id)) : discovered;
+  const docs = narrow ? await narrow(readable) : readable;
 
   const zip = new JSZip();
   let count = 0;
@@ -121,10 +138,16 @@ export async function exportNestBundle(
   // would break exports with no compile-time signal — track replacing this with
   // an engine-exported "export version history" API upstream.
   const nestPath = resolveNestPath(nestId);
+  const history = (segs: string[]): boolean => {
+    if (narrow || !segs.includes(".versions")) return false;
+    if (hiddenChat.size === 0) return true;
+    const owner = historyOwner(segs);
+    return owner !== null && !hiddenChat.has(owner);
+  };
   for (const rel of walkFiles(nestPath)) {
     const segs = rel.split("/");
     const keep =
-      (!narrow && segs.includes(".versions")) ||
+      history(segs) ||
       rel === ".context/config.yaml" ||
       rel === "CONTEXT.md";
     if (!keep) continue;

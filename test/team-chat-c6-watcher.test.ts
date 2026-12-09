@@ -220,11 +220,14 @@ describe("AC-C6-09: adding the agent to a channel", () => {
     expect(saved.data.watch.enabled).toBe(true);
     expect(saved.data.watch.active).toBe(false);
     expect(saved.data.watch.inactive_reason).toMatch(/model key/i);
-    // SEC-C6-06: a member sees that it can't run, not why (the key state, the admin's email).
+    // SEC-C6-06, narrowed by cold start story 2 (PO-1550, EX-6): a member is
+    // told it cannot run because no model key is set up, never the server's
+    // setup (gateway, runner key) or the admin's email.
     const asMember = await getWatch(alice);
     expect(asMember.status).toBe(200);
     expect(asMember.data.watch.active).toBe(false);
-    expect(asMember.data.watch.inactive_reason).not.toMatch(/model key/i);
+    expect(asMember.data.watch.inactive_reason).toBe("No model key is set up for this nest, so it cannot read or suggest.");
+    expect(asMember.data.watch.inactive_reason).not.toMatch(/gateway|runner|Settings/i);
     expect(JSON.stringify(asMember.data)).not.toContain(owner.email);
     // A run with no key is a logged skip, not an error, and calls no model.
     await open(alice, "@nest remember this: the worker restarts at 02:00 UTC every night.");
@@ -235,9 +238,14 @@ describe("AC-C6-09: adding the agent to a channel", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("MCP context_channel_watch is an admin tool with get, set and run", async () => {
+  it("MCP context_channel_watch: get for members, set and run for owner/admin", async () => {
     expect(await listToolNames(owner.apiKey)).toContain("context_channel_watch");
-    expect(await listToolNames(alice.apiKey)).not.toContain("context_channel_watch");
+    // Cold start story 2 (PO-1550, D4 PROPOSED): members read it and may turn it off.
+    expect(await listToolNames(alice.apiKey)).toContain("context_channel_watch");
+    const refused = await callTool(alice.apiKey, "context_channel_watch", { channel: "ops", action: "set", enabled: true, mode: "quiet" });
+    expect(refused.isError).toBe(true);
+    const run = await callTool(alice.apiKey, "context_channel_watch", { channel: "ops", action: "run" });
+    expect(run.isError).toBe(true);
     const set = await callTool(owner.apiKey, "context_channel_watch", { channel: "ops", action: "set", enabled: true, mode: "quiet" });
     expect(set.isError, set.text).toBe(false);
     expect(set.data.watch.mode).toBe("quiet");
@@ -284,12 +292,14 @@ describe("AC-C6-10: a quiet-window run proposes through the persona's draft + re
     expect(on.status).toBe(200);
     const before = await authorsInChannel();
 
-    // Drain what earlier cases left unprocessed: the batch is everything
-    // since the cursor, and only a real run moves the cursor.
+    // What earlier cases left while it was off is never read: turning it on
+    // starts the cursor now (cold start story 2, PO-1550, EX-4).
     script = [verdict({ verdict: "no_op", reason: "chatter", items: [] })];
     const drained = await runWatch(owner);
     expect(drained.status, JSON.stringify(drained.data)).toBe(200);
-    expect(drained.data.result.ran).toBe(true);
+    expect(drained.data.result.ran).toBe(false);
+    expect(requests).toHaveLength(0);
+    script = [];
     requests = [];
 
     await open(alice, "ok 👍");

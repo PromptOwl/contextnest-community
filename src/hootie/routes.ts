@@ -75,6 +75,7 @@ import {
 import { effectiveHootieBrand } from "./brand.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { recordOutbound } from "../notify/outbound-log.js";
+import { HOOTIE_APP_RECIPE } from "../views/app-recipe.js";
 
 export const hootieRoutes = new Hono<AuthEnv>();
 
@@ -686,6 +687,8 @@ export function buildSystemPrompt(params: {
         ]
       : ["If the documents do not answer the question, say so plainly and, if you can, point to which document comes closest or what to search for. Do not guess."]),
     ...extraTools,
+    // How to build an app (PO-1614): product steps, allowed without a document.
+    HOOTIE_APP_RECIPE,
     "Be concise and direct. Use short paragraphs or a short list; no preamble.",
     "Names written as @someone in the message are colleagues the person is looping in — they are not questions for you, and you should not address them.",
     anchor

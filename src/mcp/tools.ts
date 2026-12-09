@@ -23,6 +23,7 @@ import {
   canReadNode,
   canRequestDeletion,
   filterAccessible,
+  chatContainerIds,
   readableDeletionRequests,
   seesOwnDraft,
   versionHistoryScope,
@@ -182,6 +183,7 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
@@ -635,9 +637,9 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   "context_metacognition_configure",
   "context_metacognition_run",
   "context_metacognition_remove",
-  // The channel watcher (team chat C6, PO-1199) is the metacognition agent
-  // with a channel trigger: setting and running it is owner/admin too.
-  "context_channel_watch",
+  // The channel watcher (team chat C6, PO-1199) is NOT listed here since cold
+  // start story 2 (PO-1550): any member reads its state and may turn it off
+  // (D4, PROPOSED); the handler refuses everything else below owner/admin.
   // Surfaces (bindings, identity links): only advertised while
   // FEATURE_SURFACES is on (mcp/routes.ts); re-checked per call.
   ...SURFACES_ADMIN_TOOL_NAMES,
@@ -1043,7 +1045,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_create",
     description:
-      "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person.",
+      "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person. " +
+      APP_RECIPE,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1133,7 +1136,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_update",
     description:
-      "Update an existing node — replace or append content, set tags, set task fields (assignee, due, priority, parent), move it through its lifecycle. Whether the edit publishes is decided by this nest's stewardship rules, not by the caller. The result gives the document's web app link: that is the link to hand a person.",
+      "Update an existing node — replace or append content, set tags, set task fields (assignee, due, priority, parent), move it through its lifecycle. Whether the edit publishes is decided by this nest's stewardship rules, not by the caller. The result gives the document's web app link: that is the link to hand a person. " +
+      APP_RECIPE_UPDATE_HINT,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -3160,7 +3164,11 @@ async function runTool(
         .join("\n\n");
       // Say so when governance is hiding things, rather than quietly reporting
       // a smaller vault than the one that exists.
-      const withheld = total - visible.length;
+      // …but a DM or a private channel the caller is not in is never counted,
+      // whoever asks: the number would tell how many such chats exist (PO-1636).
+      const shown = new Set(visible.map((n) => n.id));
+      const unseenChat = (await chatContainerIds(nestId)).filter((id) => !shown.has(id)).length;
+      const withheld = total - visible.length - unseenChat;
       const note = withheld > 0 ? `\n_${withheld} node(s) not visible to you._\n` : "";
       return `# Vault Overview\n**Total nodes:** ${visible.length}\n${note}\n## Types\n${fmt(types)}\n\n## Tags\n${fmt(tags)}\n\n## All Nodes\n\n${nodeList}`;
     }

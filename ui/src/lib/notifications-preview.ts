@@ -30,3 +30,18 @@ export function dismissNotification<T extends { id: string }>(
 ): T[] {
   return notifications.filter((x) => x.id !== id);
 }
+
+/**
+ * Where opening a notification goes: the document it names, else the nest.
+ * The PO-1623 notice about readers an @mention added opens the nest on its
+ * Collaborators tab, where the owner removes or keeps each person.
+ */
+export type NotificationTarget =
+  | { to: "doc"; nodeId: string }
+  | { to: "nest"; tab?: "collaborators" };
+
+export function notificationTarget(n: { kind: string; node_id?: string | null }): NotificationTarget {
+  if (n.node_id) return { to: "doc", nodeId: n.node_id };
+  if (n.kind === "mention_reader_review") return { to: "nest", tab: "collaborators" };
+  return { to: "nest" };
+}

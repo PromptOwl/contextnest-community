@@ -290,7 +290,7 @@ export const SURFACES_TOOL_DEFINITIONS = [
   {
     name: "context_surfaces_seed_apply",
     description:
-      "Apply a seed to this nest (the POST /surfaces/seeds/apply twin): its folders, documents, CONTEXT.md, glossary definitions and thesis, and the listener settings " +
+      "Apply a seed to this nest (the POST /surfaces/seeds/apply twin): its folders, documents, CONTEXT.md, glossary definitions and thesis, tables, views (dashboards and apps, rewired to this nest's ids) and HTML artifacts, and the listener settings " +
       "(folders it proposes into, domain tags, never-propose categories) for every conversation bound here. Idempotent: anything a person edited is kept (kept_human_edit); " +
       "a newer seed version updates untouched items only with upgrade: true. With an org-mirror layer it also proposes people and areas from bound conversations, as reviews. " +
       "On a nest that holds agent writes for confirmation, only an allowlisted credential may apply. dry_run: true previews without writing. Owner/admin only, on your own full credential.",
