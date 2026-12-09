@@ -1138,8 +1138,8 @@ export default function App() {
   // instead of props, so App renders every page the same way.
   const appNav = useMemo<AppNav>(
     () => ({
-      openNest: (id, name, isOwner, isAnonOwned, isArchived) =>
-        setView({ page: "nest", nestId: id, nestName: name, isOwner, isAnonOwned, isArchived }),
+      openNest: (id, name, isOwner, isAnonOwned, isArchived, tab) =>
+        setView({ page: "nest", nestId: id, nestName: name, isOwner, isAnonOwned, isArchived, ...(tab ? { tab } : {}) }),
       openReview: (nestId, nestName, nodeId, opts) =>
         setView({
           page: "document",
