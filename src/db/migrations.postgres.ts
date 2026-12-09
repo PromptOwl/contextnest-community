@@ -138,6 +138,7 @@ export const HISTORICAL_MIGRATIONS = [
   "108_schedule_time_of_day",
   "109_container_nest_consents",
   "110_seed_item_carried_kinds",
+  "111_access_request_invited_by",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1663,6 +1664,12 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
         declined_until TEXT,
         PRIMARY KEY (parent_nest_id, container_id)
       );
+  `);
+
+  // Migration 111 parity: who asked an owner to invite someone else (PO-1625).
+  await db.exec(`
+    ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS invited_by TEXT;
+    CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;
   `);
 
   // Migration 005 parity: anon-owned nests default to public visibility.

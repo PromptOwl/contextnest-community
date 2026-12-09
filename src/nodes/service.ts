@@ -69,6 +69,8 @@ import {
 } from "../governance/prime-service.js";
 import { getPendingReview, repointPendingReview } from "../governance/review-service.js";
 import { notifyMentions as sendMentions } from "../governance/mention-notify.js";
+import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
+import { newMentions } from "../shared/mentions.js";
 import {
   resolveUserRoles,
   stewardDocumentCreator,
@@ -2043,6 +2045,9 @@ async function assertHead(nestId: string, nodeId: string, expectHead: number | u
 export interface NodeMutationResult {
   node: ContextNode;
   version: number;
+  /** PO-1625: people the write newly named who cannot open the document, and
+   *  the explicit invite the writer may send or ask for. Null or absent when none. */
+  inviteOffer?: InviteOffer | null;
 }
 
 /**
@@ -2624,6 +2629,7 @@ async function createNodeOnce(
       });
     }
     // Everything a new document mentions is new.
+    let inviteOffer: InviteOffer | null = null;
     if (opts.notifyMentions !== false) {
       await notifyMentions({
         nestId,
@@ -2632,8 +2638,10 @@ async function createNodeOnce(
         nextBody: node.body || "",
         actorEmail: userEmail,
       });
+      // PO-1625: who it named that is not in the nest. Reported, never granted.
+      inviteOffer = await mentionInviteOffer({ nestId, nodeId: id, names: newMentions("", node.body || ""), actorEmail: userEmail });
     }
-    return { node, version: savedVersion };
+    return { node, version: savedVersion, inviteOffer };
   });
 }
 
@@ -3633,6 +3641,7 @@ export async function updateNode(
       }
       // Awaited, like the other inbox fan-outs: it swallows its own failures,
       // and a local insert is cheaper than a save that returns before it lands.
+      let inviteOffer: InviteOffer | null = null;
       if (opts.notifyMentions !== false) {
         await notifyMentions({
           nestId,
@@ -3641,9 +3650,11 @@ export async function updateNode(
           nextBody: node.body || "",
           actorEmail: userEmail,
         });
+        // PO-1625: who the save newly named that is not in the nest.
+        inviteOffer = await mentionInviteOffer({ nestId, nodeId, names: newMentions(previousBody, node.body || ""), actorEmail: userEmail });
       }
 
-      return { node, version: responseVersion };
+      return { node, version: responseVersion, inviteOffer };
     } catch (err) {
       // One boundary: domain errors (NotFound/Locked/Validation) pass through
       // with their intended messages; engine/internal faults become a generic

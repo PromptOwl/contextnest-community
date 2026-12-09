@@ -259,6 +259,8 @@ export async function buildMyWork(params: {
     target_type: r.target_type,
     level: r.level,
     run_id: r.run_id ?? null,
+    // PO-1625: an invite one member asked the owners for; requested_by is the invitee.
+    invited_by: r.invited_by ?? null,
   });
   type WorkItem =
     | ReturnType<typeof toItem>

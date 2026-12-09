@@ -175,6 +175,7 @@ import { channelsHint } from "./channel-tools.js";
 import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
+import { inviteOfferLine } from "../mentions/invite-offer.js";
 import { actingAgentHandle, markMentionDone } from "../mentions/mention-index.js";
 import { HEADLESS_READER_TOOLS, headlessToolRefusal, isHeadlessIdentity } from "../auth/headless.js";
 import * as headless from "../auth/headless.js";
@@ -188,6 +189,7 @@ import {
   accessTargetTitle,
   canDecideAccessRequests,
   createAccessRequest,
+  createInviteRequest,
   decideAccessRequest,
   listAccessRequests,
   type AccessTarget,
@@ -1561,7 +1563,7 @@ export const TOOL_DEFINITIONS = [
     // governance tables, so there is no upstream descriptor to import.
     name: "context_request_access",
     description:
-      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one.",
+      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself; that returns a receipt with no request id.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1581,6 +1583,11 @@ export const TOOL_DEFINITIONS = [
         note: {
           type: "string",
           description: "Why you need it — this is what the owner/admin judges.",
+        },
+        invite: {
+          type: "string",
+          description:
+            "Instead of asking for yourself: the email of someone outside the nest you mentioned and want an owner to invite (read access). Use when a write reported them under not_in_nest and you cannot share the nest yourself.",
         },
       },
     },
@@ -4036,7 +4043,8 @@ async function runTool(
         ? `Replied on "${label}", in thread ${thread.id}.`
         : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
-      return { text: reached ? `${said}\n${reached}` : said, data: posted };
+      const invite = inviteOfferLine(posted.not_in_nest && posted.invite_action ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action } : null);
+      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: posted };
     }
 
     case "context_create": {
@@ -4158,11 +4166,12 @@ async function runTool(
           }
           throw err;
         }
-        const { node, version } = made;
+        const { node, version, inviteOffer } = made;
         const created = settableTaskFields(node.frontmatter.metadata);
         const tableRefs = await tableRefReport(nestId, node, ctx.userId, ctx.userEmail);
+        const invite = inviteOfferLine(inviteOffer);
         return {
-          text: `Created node: **${args.title}** (${node.id}) — status: ${node.frontmatter.status}${taskFieldsProse(created)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, node.id)}`,
+          text: `Created node: **${args.title}** (${node.id}) — status: ${node.frontmatter.status}${taskFieldsProse(created)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, node.id)}${invite ? `\n${invite}` : ""}`,
           // checkpoint is null by construction: this server seals nothing —
           // a write becomes live through steward review, not a checkpoint.
           data: {
@@ -4172,6 +4181,7 @@ async function runTool(
             checkpoint: null,
             ...created,
             ...(tableRefs ? { table_refs: tableRefs } : {}),
+            ...(inviteOffer ?? {}),
           },
         };
       });
@@ -4252,11 +4262,12 @@ async function runTool(
         }
         throw err;
       }
-      const { node: updated, version } = result;
+      const { node: updated, version, inviteOffer } = result;
       const fields = settableTaskFields(updated.frontmatter.metadata);
       const tableRefs = await tableRefReport(nestId, updated, ctx.userId, ctx.userEmail);
+      const invite = inviteOfferLine(inviteOffer);
       return {
-        text: `Updated node: **${updated.frontmatter.title}** — v${version}, status: ${updated.frontmatter.status}${taskFieldsProse(fields)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, updated.id)}`,
+        text: `Updated node: **${updated.frontmatter.title}** — v${version}, status: ${updated.frontmatter.status}${taskFieldsProse(fields)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, updated.id)}${invite ? `\n${invite}` : ""}`,
         // checkpoint null — see context_create.
         data: {
           id: updated.id,
@@ -4265,6 +4276,7 @@ async function runTool(
           checkpoint: null,
           ...fields,
           ...(tableRefs ? { table_refs: tableRefs } : {}),
+          ...(inviteOffer ?? {}),
         },
       };
     }
@@ -4957,6 +4969,31 @@ async function runTool(
     }
 
     case "context_request_access": {
+      // PO-1625: ask an owner to invite someone a mention reported as not in the nest.
+      if (typeof args.invite === "string" && args.invite.trim()) {
+        try {
+          // The same answer whether or not the address has an account (see createInviteRequest).
+          const receipt = await createInviteRequest({
+            nestId,
+            askerId: userId,
+            askerEmail: userEmail,
+            inviteEmail: args.invite,
+            note: args.note,
+            baseUrl: ctx.baseUrl,
+          });
+          return {
+            text: `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
+            data: receipt,
+          };
+        } catch (err) {
+          const e = err as { statusCode?: number; message?: string };
+          if (e.statusCode === 404) return toolError(e.message ?? "Not found", "DOCUMENT_NOT_FOUND");
+          if (e.statusCode === 400 || e.statusCode === 409 || e.statusCode === 429) {
+            return toolError(e.message ?? "Invalid request", "VALIDATION_FAILED");
+          }
+          throw err;
+        }
+      }
       let targetType: "node" | "folder" | "nest";
       let targetId: string | undefined;
       if (args.nest === true) {

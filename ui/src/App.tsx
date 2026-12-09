@@ -26,6 +26,7 @@ import { TopBarTools } from "./components/TopBarTools";
 import { HeaderRibbon } from "./components/HeaderRibbon";
 import { ribbonTarget, type RibbonKey } from "./lib/header-ribbon";
 import { RequestAccessHost } from "./components/RequestAccessDialog";
+import { MentionInviteHost } from "./components/MentionInviteHost";
 import { BillingConfirmHost } from "./components/BillingConfirmDialog";
 import { HootiePanel, type HootieScope } from "./components/HootiePanel";
 import { ChatLauncher } from "./components/chat/ChatLauncher";
@@ -1479,6 +1480,8 @@ export default function App() {
       )}
       {/* A refused write anywhere offers "Request access?" (CU-wdqcq041jn). */}
       <RequestAccessHost />
+      {/* A mention of someone outside the nest offers an explicit invite (PO-1625). */}
+      <MentionInviteHost />
       {/* A role change that raises someone's billed class asks first (CU-wdqcq04t06). */}
       <BillingConfirmHost />
     </>
