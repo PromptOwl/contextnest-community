@@ -166,7 +166,7 @@ test.describe('Chat: inline replies', () => {
     await expect(input).toBeVisible();
     await expect(input).toHaveValue('');
     // Stored as a reply in that thread.
-    const thread = await seeded.api.thread(seeded.nestId, 'general', seeded.posts.lunch);
+    const thread = await secondary_user.chatApi.thread(seeded.nestId, 'general', seeded.posts.lunch);
     expect(thread.replies.map((r) => r.body)).toContain("I'm in");
   });
 
@@ -281,7 +281,7 @@ test.describe('Chat: inline replies', () => {
     await input.pressSequentially(' have a look');
     await input.press('Enter');
     await expect(chat.replies(seeded.posts.mention)).toHaveCount(1);
-    const thread = await seeded.api.thread(seeded.nestId, 'general', seeded.posts.mention);
+    const thread = await secondary_user.chatApi.thread(seeded.nestId, 'general', seeded.posts.mention);
     const mentions = thread.replies[0]?.mentions ?? [];
     expect(mentions.some((m) => m.kind === 'person' && m.display_name === seeded.priyaName)).toBe(true);
   });
