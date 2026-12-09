@@ -682,6 +682,33 @@ describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
       warn.mockRestore();
     }
   });
+
+  it("one person can't switch off or disconnect another person's link", async () => {
+    const pat = await reg("pat@acme.test", "Pat");
+    const nedId = (await one("SELECT id FROM users WHERE email = ?", ["ned@acme.test"])).id;
+    const [before] = await activeLinks(nedId);
+    const sw = await jsonRequest(app, "PATCH", "/surfaces/slack/connection", { install_id: installId, approvals_dm: false }, pat.apiKey);
+    expect(sw.status).toBe(404);
+    const del = await jsonRequest(app, "DELETE", `/surfaces/slack/connection?install_id=${installId}`, undefined, pat.apiKey);
+    expect(del.status).toBe(404);
+    const [after] = await activeLinks(nedId);
+    expect(after).toMatchObject({ id: before.id, status: "active", approvals_dm: before.approvals_dm });
+  });
+
+  it("two sign-ins racing for one Slack user: the database keeps one active link", async () => {
+    // linkByOAuth checks, then inserts. The unique index on active links is what stops the loser of a race;
+    // createLink turns the violation into a 409 (ConflictError), not a 500.
+    const nedId = (await one("SELECT id FROM users WHERE email = ?", ["ned@acme.test"])).id;
+    const patId = (await one("SELECT id FROM users WHERE email = ?", ["pat@acme.test"])).id;
+    const [link] = await activeLinks(nedId);
+    await expect(
+      db().run(
+        "INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method, status) VALUES (?, ?, ?, 'slack', 'U_NED', ?, 'oauth', 'active')",
+        ["race-link", link.org_id, installId, patId],
+      ),
+    ).rejects.toThrow(/unique/i);
+    expect(await activeLinks(patId)).toHaveLength(0);
+  });
 });
 
 describe("migration 111 on a database from before Connect Slack", () => {

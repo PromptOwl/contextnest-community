@@ -123,7 +123,7 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
 
 ## 9. Slack app changes (F)
 
-- **F1.** Add `openid`, `email` and `profile` to `oauth_config.scopes.user` in the manifest (`src/surfaces/adapters/slack/manifest.ts` and `docs/surfaces/slack-app-manifest.json`). Slack's main Sign in with Slack guide lists only a Redirect URL under app setup, but its "Setting up Sign in with Slack links" page says: "Add the following user scopes to your app setup in Slack. openid, email, profile". Declaring them is the documented path. This changes the manifest's "no user scopes" rule (Surfaces PRD §5.4, cited at the top of `manifest.ts`), so it **needs sign-off (S2)**. If a test shows Slack accepts the scopes undeclared, the manifest keeps "no user scopes".
+- **F1.** Add `openid`, `email` and `profile` to `oauth_config.scopes.user` in the manifest (`src/surfaces/adapters/slack/manifest.ts` and `docs/surfaces/slack-app-manifest.json`). Slack's main Sign in with Slack guide lists only a Redirect URL under app setup, but its "Setting up Sign in with Slack links" page says: "Add the following user scopes to your app setup in Slack. openid, email, profile". Declaring them is the documented path. This changes the manifest's "no user scopes" rule (Surfaces PRD §5.4, cited at the top of `manifest.ts`), so it **needs sign-off (S2)**. Until the real-workspace test (§12) is done, the manifest declares them. If that test shows Slack accepts the scopes undeclared, the declaration is removed and the manifest keeps "no user scopes".
 - **F2. Installs must not ask for them.** The manifest reference describes `oauth_config.scopes.user` as the user scopes "to request upon app installation". Slack also says a flow that mixes Sign in with Slack user scopes with other scopes is a scope conflict (`invalid_scope`). This server's own install link names only the bot scopes (`scope=` in `startOAuth`, no `user_scope`), so it isn't affected. Two changes in Control room:
   - The by-hand guide (`SlackAppCard.tsx`) gains a row: "In OAuth & Permissions → User Token Scopes, add: openid, email, profile".
   - Its last step, "use Install App → Reinstall to Workspace", changes to "Open Slack to approve". Slack's own button may ask for every declared scope at once and fail with the conflict above.
@@ -133,7 +133,7 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
 
 ## 10. Shared channels (G)
 
-There are two kinds of shared channel: channels shared with another company (Slack Connect), and channels shared between workspaces of one Enterprise Grid organization. The app treats both as external (`channels.ts:75`), and this release keeps that.
+There are two kinds of shared channel: channels shared with another company (Slack Connect), and channels shared between workspaces of one Enterprise Grid organization. The app treats both as external (`is_ext_shared` in `listInstallChannels`, `src/surfaces/adapters/slack/channels.ts`), and this release keeps that.
 
 The rule: nothing from the nest is posted in a shared channel, anything your people do there happens privately, and outside people get nothing and can't start anything.
 
@@ -150,7 +150,7 @@ For the features in this PRD and the later phases:
 - **G3.** Link previews, if ever added, are never shown in shared channels.
 - **G4.** Save to nest (later phase): messages written by outside people are refused. The draft records that it came from a shared channel, and the confirmation is private.
 - **G5. Fixes for existing behaviour:**
-  - The disconnect notice says "by an administrator" in shared channels instead of the admin's name or email (`lifecycle-service.ts:218`).
+  - The disconnect notice says "by an administrator" in shared channels instead of the admin's name or email (the channel notice in `disconnectInstall`, `src/surfaces/services/lifecycle-service.ts`).
   - Webhook setup (the server-wide webhook and per-nest webhook connectors) warns: "Don't point this at a channel shared with another company." Review lines carry titles, submitter emails and notes, and the server can't tell from the URL whether a channel is shared.
 
 ## 11. Other decisions in Slack (H)
