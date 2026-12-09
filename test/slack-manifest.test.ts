@@ -112,6 +112,8 @@ describe("F4: a Slack app that isn't updated yet", () => {
 
   it("a non-distributed app used in another workspace says to sign in to the connected workspace", async () => {
     expect(connectErrorMessage("invalid_team_for_non_distributed_app")).toMatch(/workspace your team connected/);
+    // Any other code: the generic message names it and says how to try again.
+    expect(connectErrorMessage("server_error")).toMatch(/^Slack returned an error: server_error\..*click Connect Slack on your Account page\.$/);
     const r = await app.request("/surfaces/slack/oauth/callback/connect?error=invalid_team_for_non_distributed_app&state=x", { headers: { Cookie: await login(root.email), Accept: "application/json" } });
     expect(r.status).toBe(400);
     expect((await r.json()).message).toMatch(/workspace your team connected/);
