@@ -153,10 +153,12 @@ describe("PO-1641: wikilinks on a published page", () => {
     expect(mainOf(launchHtml)).toMatch(/^<h1[^>]*>Launch Plan<\/h1>/);
   });
 
-  it("the sandboxed /view render resolves the same way", async () => {
+  it("the sandboxed /view render resolves the same way, and opens a link in a new tab, not inside the comment frame", async () => {
     const res = await app.request(`/p/${launchSlug}/view`);
     const html = await res.text();
-    expect(html).toContain(`<a href="/p/${pricingSlug}">our pricing</a>`);
+    expect(html).toContain(`<a target="_blank" rel="noopener" href="/p/${pricingSlug}">our pricing</a>`);
     expect(html).not.toContain("confidential");
+    // The unframed page keeps a plain link.
+    expect(launchHtml).toContain(`<a href="/p/${pricingSlug}">our pricing</a>`);
   });
 });
