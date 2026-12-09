@@ -4043,7 +4043,7 @@ async function runTool(
         ? `Replied on "${label}", in thread ${thread.id}.`
         : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
-      const invite = inviteOfferLine(posted.not_in_nest ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action ?? null } : null);
+      const invite = inviteOfferLine(posted.not_in_nest && posted.invite_action ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action } : null);
       return { text: [said, reached, invite].filter(Boolean).join("\n"), data: posted };
     }
 

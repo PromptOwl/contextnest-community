@@ -2607,8 +2607,6 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 
 // ─── Access requests (CU-wdqcq041jn) ─────────────────────────────────────
 
-/** Ask for write access to a document, folder or the nest. 201 = filed,
- *  200 = the pending one already there (`created: false`). */
 /** PO-1625: ask the nest's owners to invite someone a mention named who is
  *  not in the nest. Read access; nothing changes until an owner approves. */
 export async function requestInvite(nestId: string, email: string, note?: string) {
@@ -2619,6 +2617,8 @@ export async function requestInvite(nestId: string, email: string, note?: string
   });
 }
 
+/** Ask for write access to a document, folder or the nest. 201 = filed,
+ *  200 = the pending one already there (`created: false`). */
 export async function requestAccess(
   nestId: string,
   target: AccessTarget,

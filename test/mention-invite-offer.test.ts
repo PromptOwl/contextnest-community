@@ -7,7 +7,7 @@
  * they cannot share, asks an owner with an access request. Nothing is granted
  * by the mention itself.
  *
- * Example ids are the ones on the ticket (EX-1 … EX-12). Fernhill seed: Priya
+ * Example ids are the ones on the ticket (EX-1 … EX-13). Fernhill seed: Priya
  * owner, Alex editor (+ reviewer steward), Dana editor, Vic viewer, Sal no access.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";

@@ -59,7 +59,7 @@ export interface PostedMessage {
    *  may be told (see mentions/invite-offer.ts). Absent when none. */
   not_in_nest?: OffNestPerson[];
   /** What the poster may do about them: share the nest, or ask an owner. */
-  invite_action?: InviteAction | null;
+  invite_action?: InviteAction;
 }
 
 export async function fanOutPostedMessage(params: {
@@ -155,7 +155,7 @@ export async function fanOutPostedMessage(params: {
 
 /** PO-1625: the invite offer's fields for a response, or nothing. */
 export function inviteFields(p: Pick<PostedMessage, "not_in_nest" | "invite_action">): Partial<PostedMessage> {
-  return p.not_in_nest?.length ? { not_in_nest: p.not_in_nest, invite_action: p.invite_action ?? null } : {};
+  return p.not_in_nest?.length ? { not_in_nest: p.not_in_nest, invite_action: p.invite_action } : {};
 }
 
 /** The outcomes in one line, for a tool's text result; "" when none. */

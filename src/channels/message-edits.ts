@@ -57,7 +57,7 @@ export interface EditedMessage {
   mentions: MentionOutcome[];
   /** PO-1625: people the edit ADDED who are not in the nest, and the invite on offer. */
   not_in_nest?: OffNestPerson[];
-  invite_action?: InviteAction | null;
+  invite_action?: InviteAction;
 }
 
 export async function editMessage(

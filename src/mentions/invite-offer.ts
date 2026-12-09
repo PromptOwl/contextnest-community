@@ -43,22 +43,19 @@ export type InviteAction = "share" | "ask";
 
 export interface InviteOffer {
   not_in_nest: OffNestPerson[];
-  invite_action: InviteAction | null;
+  invite_action: InviteAction;
 }
 
 /**
  * May this nest take an invite at all? Not a chat container nest (PO-1555,
  * #672): its readers follow the channel's members, and nobody adds one
- * directly. Until #672 is merged the table does not exist, and every nest
- * takes invites. Any other error answers false (fail closed: no offer).
+ * directly. An error answers false (fail closed: no offer).
  */
 export async function nestTakesInvites(nestId: string): Promise<boolean> {
   try {
     return !(await getDb().get("SELECT 1 AS x FROM container_nests WHERE nest_id = ? LIMIT 1", [nestId]));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/no such table:\s*container_nests\b|relation "container_nests" does not exist/i.test(msg)) return true;
-    console.warn("[mentions] container nest lookup failed; no invite offered", nestId, msg);
+    console.warn("[mentions] container nest lookup failed; no invite offered", nestId, err instanceof Error ? err.message : String(err));
     return false;
   }
 }

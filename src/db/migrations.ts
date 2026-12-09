@@ -2973,7 +2973,7 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("110_seed_item_carried_kinds");
   }
 
-  // 111 (108 to 110 are taken by PO-1558, PO-1556 and PO-1618): an access request one member files
+  // 111: an access request one member files
   //   for someone else, "ask an owner to invite Sal" after a mention (PO-1625).
   //   requester_id/requested_by stay the person who would get access;
   //   invited_by is the member who asked. Null on every request someone made
