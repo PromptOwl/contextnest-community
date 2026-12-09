@@ -9,6 +9,7 @@ import {
   buildConversation,
   continuesGroup,
   dateLabel,
+  inlineThread,
   newLineAnchor,
   sortChronological,
 } from "./chat-grouping";
@@ -101,5 +102,48 @@ describe("AC-C3-03 the New line", () => {
     expect(rows.map((r) => r.kind)).toEqual(["date", "message", "message", "message", "new", "message"]);
     expect((rows[3] as { last: boolean }).last).toBe(true);
     expect((rows[5] as { first: boolean }).first).toBe(true);
+  });
+});
+
+
+// ─── PO-1790 inline replies: what shows under a post ──────────────────────
+
+describe("PO-1790 inlineThread: the replies under a post", () => {
+  const r = (n: number) => msg(`r${n}`, n % 2 ? "dana@x" : "sam@x", `2026-11-09T10:0${n}:00.000Z`);
+  const all = [r(1), r(2), r(3), r(4), r(5)];
+
+  it("EX-6 collapsed: the latest two, oldest first, and 3 hidden", () => {
+    const out = inlineThread({ reply_count: 5, latest_replies: [r(4), r(5)] }, null);
+    expect(out.replies.map((m) => m.id)).toEqual(["r4", "r5"]);
+    expect(out.hidden).toBe(3);
+  });
+
+  it("EX-7 expanded: every reply in order, nothing hidden", () => {
+    const out = inlineThread({ reply_count: 5, latest_replies: [r(4), r(5)] }, all);
+    expect(out.replies.map((m) => m.id)).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+    expect(out.hidden).toBe(0);
+  });
+
+  it("EX-1 no replies: nothing to show, nothing hidden", () => {
+    expect(inlineThread({ reply_count: 0, latest_replies: [] }, null)).toEqual({ replies: [], hidden: 0 });
+    // An older server that sends no latest_replies at all.
+    expect(inlineThread({ reply_count: 0 }, null)).toEqual({ replies: [], hidden: 0 });
+  });
+
+  it("EX-6 one or two replies: all shown collapsed, nothing hidden", () => {
+    expect(inlineThread({ reply_count: 1, latest_replies: [r(1)] }, null)).toEqual({ replies: [r(1)], hidden: 0 });
+    expect(inlineThread({ reply_count: 2, latest_replies: [r(1), r(2)] }, null)).toEqual({ replies: [r(1), r(2)], hidden: 0 });
+  });
+
+  it("EX-6 missing latest_replies with replies counted: everything is hidden behind the toggle", () => {
+    expect(inlineThread({ reply_count: 4 }, null)).toEqual({ replies: [], hidden: 4 });
+  });
+
+  it("EX-6 hidden never goes below 0 (a count that lags the replies)", () => {
+    expect(inlineThread({ reply_count: 1, latest_replies: [r(4), r(5)] }, null).hidden).toBe(0);
+  });
+
+  it("EX-7 expanded with an empty full read: no replies, nothing hidden", () => {
+    expect(inlineThread({ reply_count: 0, latest_replies: [] }, [])).toEqual({ replies: [], hidden: 0 });
   });
 });
