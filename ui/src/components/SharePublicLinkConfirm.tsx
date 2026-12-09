@@ -6,7 +6,7 @@
  * share flow (lib/share-link.ts) a promise to await, so every entry point —
  * the document's ⋯ menu and the Documents list row menu — asks the same way.
  */
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,6 +42,10 @@ export function usePublicLinkConfirm(): {
       }),
     [],
   );
+
+  // Unmounted with the question open (e.g. browser Back): answer "no", or the
+  // share stays in flight and the menu item does nothing until a reload.
+  useEffect(() => () => resolver.current?.(false), []);
 
   const copy = title !== null ? publicLinkConfirmCopy(title) : null;
   const dialog = (

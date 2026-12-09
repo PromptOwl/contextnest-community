@@ -14,4 +14,8 @@ describe("PO-1631: Share public link asks first everywhere", () => {
     expect(s).toMatch(/shareDocumentLink\(\{[\s\S]*?confirmPublic[\s\S]*?\}\)/);
     expect(s).toContain("usePublicLinkConfirm");
   });
+
+  it("an open question is answered no when its page unmounts, so Share public link never goes dead", () => {
+    expect(src("./SharePublicLinkConfirm.tsx")).toMatch(/useEffect\(\(\) => \(\) => resolver\.current\?\.\(false\), \[\]\)/);
+  });
 });
