@@ -674,8 +674,9 @@ describe("markdown rendering", () => {
     );
     const html = await (await app.request(`/p/${created.data.publish.slug}`)).text();
 
-    expect(html).toContain("<h1>Rendered Doc</h1>");
-    expect(html).toContain("<h2>Summary</h2>");
+    // Headings carry anchor ids (PO-1641: `[[doc#section]]` links land on them).
+    expect(html).toMatch(/<h1 id="rendered-doc">Rendered Doc<\/h1>/);
+    expect(html).toMatch(/<h2 id="summary">Summary<\/h2>/);
     expect(html).toContain("<strong>Prepared for:</strong>");
     expect(html).toContain("<li>first point</li>");
     expect(html).toContain("<table>");
@@ -683,7 +684,7 @@ describe("markdown rendering", () => {
     expect(html).not.toContain("## Summary");
     expect(html).not.toContain("**Prepared for:**");
     // Title comes from the body's own H1; don't print it twice.
-    expect(html.match(/<h1>Rendered Doc<\/h1>/g)?.length).toBe(1);
+    expect(html.match(/<h1[^>]*>Rendered Doc<\/h1>/g)?.length).toBe(1);
   });
 });
 

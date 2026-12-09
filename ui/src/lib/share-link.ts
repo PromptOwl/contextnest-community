@@ -2,7 +2,8 @@
  * One-click Share (PO-1365): "Share public link" in a document's menu.
  *
  *   - the document already has a working public link → copy it;
- *   - it has none → publish it with the Publish dialog's own defaults, copy the
+ *   - it has none → ask first (PO-1631: making something public is never one
+ *     click), then publish it with the Publish dialog's own defaults, copy the
  *     link, and say exactly what became public, with Undo and Manage.
  *
  * It is a shortcut over the same REST routes the Publish dialog calls
@@ -71,7 +72,21 @@ export function shareLinkGate(mode: api.PublishMode): string {
 export type ShareOutcome =
   | { kind: "existing"; link: string }
   | { kind: "published"; link: string }
+  | { kind: "cancelled" }
   | { kind: "refused"; reason: string };
+
+/** The question asked before a document becomes public (PO-1631), in the
+ *  nest Private/Public menu's pattern: what becomes public, to whom, and how
+ *  to take it back. */
+export function publicLinkConfirmCopy(title: string): { title: string; body: string; confirm: string } {
+  return {
+    title: `Make “${title}” public?`,
+    body:
+      "Anyone with the link will be able to read the approved version of this document, without signing in. " +
+      "Drafts stay private. You can remove the link at any time from Publish → Links.",
+    confirm: "Make public",
+  };
+}
 
 export interface ShareRequest {
   nestId: string;
@@ -79,6 +94,10 @@ export interface ShareRequest {
   title: string;
   /** Opens the Publish dialog for this document (its Links tab manages them). */
   onManage: () => void;
+  /** Asks the person before a new public link is made (PO-1631). Resolves
+   *  true to go ahead. Not asked when a link already exists: copying it makes
+   *  nothing new public. */
+  confirmPublic: (title: string) => Promise<boolean>;
 }
 
 const linkOf = (p: api.Publication, link?: string) =>
@@ -96,7 +115,7 @@ export function shareDocumentLink(req: ShareRequest): Promise<ShareOutcome> {
   return run;
 }
 
-async function share({ nestId, nodeId, title, onManage }: ShareRequest): Promise<ShareOutcome> {
+async function share({ nestId, nodeId, title, onManage, confirmPublic }: ShareRequest): Promise<ShareOutcome> {
   const manage = { label: "Manage", onClick: onManage };
   try {
     const { publishes } = await api.listPublications(nestId);
@@ -111,6 +130,7 @@ async function share({ nestId, nodeId, title, onManage }: ShareRequest): Promise
       return { kind: "existing", link };
     }
 
+    if (!(await confirmPublic(title))) return { kind: "cancelled" };
     const created = await api.createPublication(nestId, { node_id: nodeId, ...ONE_CLICK_DEFAULTS });
     const link = linkOf(created.publish, created.link);
     const copied = await copyText(link);

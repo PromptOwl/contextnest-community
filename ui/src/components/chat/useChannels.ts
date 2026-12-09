@@ -359,8 +359,15 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
         await rereadOpen();
         return r;
       },
-      create: async (name: string, purpose: string, isPrivate = false) =>
-        (await api.createChannel(nestId, { name, purpose: purpose || undefined, ...(isPrivate ? { private: true } : {}) })).channel,
+      create: async (name: string, purpose: string, isPrivate = false, ownNest = false) =>
+        (
+          await api.createChannel(nestId, {
+            name,
+            purpose: purpose || undefined,
+            ...(isPrivate || ownNest ? { private: true } : {}),
+            ...(ownNest ? { own_nest: true } : {}),
+          })
+        ).channel,
       setArchived: async (name: string, to: boolean) => {
         const r = await api.archiveChannel(nestId, name, to);
         await qc.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
@@ -416,10 +423,10 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
         await qc.invalidateQueries({ queryKey: convKey });
         return keyOfConversationId(r.conversation.id) ?? r.conversation.id;
       },
-      addMember: async (member: string) => {
+      addMember: async (member: string, confirmNest = false) => {
         if (!container) return;
         if (container.kind === "conversation") await api.addConversationMember(nestId, container.uuid, member);
-        else await api.inviteChannelMember(nestId, container.name, member);
+        else await api.inviteChannelMember(nestId, container.name, member, confirmNest);
       },
       leave: async () => {
         if (!container) return;

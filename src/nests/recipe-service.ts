@@ -9,7 +9,7 @@
  * the seed engine's items, with its idempotency and human-edit rules.
  */
 import { NotFoundError, ValidationError } from "../shared/errors.js";
-import { CONTEXT_TARGET, DISTILL_TARGET, type SeedAgent } from "../surfaces/core/seed-manifest.js";
+import { CONTEXT_TARGET, DISTILL_TARGET, viewIsApp, type SeedAgent } from "../surfaces/core/seed-manifest.js";
 import { applySeed, listRecipeSeedsFor, loadSeed, type ApplyResult, type LoadedSeed } from "../surfaces/services/seed-service.js";
 
 export const BLANK_RECIPE_ID = "blank";
@@ -34,6 +34,12 @@ export interface RecipeView {
     agents: SeedAgent[];
     /** The recipe brings its own distill ontology (what a distill writes, in what order). */
     distill: boolean;
+    /** Table titles (PO-1618). */
+    tables: string[];
+    /** Views: dashboards, and apps (a view with an html block). */
+    views: Array<{ title: string; app: boolean }>;
+    /** HTML artifact titles (the pages apps run). */
+    artifacts: string[];
   };
 }
 
@@ -44,7 +50,7 @@ const BLANK: RecipeView = {
   description: null,
   version: 1,
   source: "none",
-  gets: { folders: [], documents: [], instructions: false, definitions: 0, boards: [], channels: [], agents: [], distill: false },
+  gets: { folders: [], documents: [], instructions: false, definitions: 0, boards: [], channels: [], agents: [], distill: false, tables: [], views: [], artifacts: [] },
 };
 
 function viewOf(s: LoadedSeed): RecipeView {
@@ -65,6 +71,9 @@ function viewOf(s: LoadedSeed): RecipeView {
       channels: m.channels.map((c) => ({ ...c })),
       agents: m.agents.map((a) => ({ ...a, channels: [...a.channels] })),
       distill: !!m.distill,
+      tables: m.tables.map((n) => s.contents.get(n.id)?.title ?? n.target),
+      views: m.views.map((n) => ({ title: s.contents.get(n.id)?.title ?? n.target, app: viewIsApp(s.contents.get(n.id)?.view) })),
+      artifacts: m.artifacts.map((n) => s.contents.get(n.id)?.title ?? n.target),
     },
   };
 }

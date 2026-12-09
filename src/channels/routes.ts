@@ -31,9 +31,11 @@ import { Hono, type Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { attributeRequest } from "../shared/client-metadata.js";
-import { ValidationError } from "../shared/errors.js";
+import { ForbiddenError, ValidationError } from "../shared/errors.js";
 import {
+  channelPostRefusal,
   createChannel,
+  getReadableChannel,
   listChannels,
   listKnownAgents,
   markChannelRead,
@@ -41,6 +43,8 @@ import {
   setChannelArchived,
 } from "./channel-service.js";
 import { channelMessageRoutes } from "./message-routes.js";
+import { decideCard, locateCard } from "./suggestion-card.js";
+import { retryOpener } from "./opener.js";
 
 export const channelRoutes = new Hono<AuthEnv>();
 export const agentHandleRoutes = new Hono<AuthEnv>();
@@ -82,7 +86,7 @@ channelRoutes.post("/", async (c) => {
   const who = await caller(c);
   const result = await createChannel(
     { ...who, client: attributeRequest(c, body.client) },
-    { name: body.name, purpose: body.purpose, private: body.private },
+    { name: body.name, purpose: body.purpose, private: body.private, own_nest: body.own_nest },
   );
   return c.json(result, 201);
 });
@@ -91,6 +95,32 @@ channelRoutes.post("/", async (c) => {
 // before `/:name` so GET /channels/search is the search, not a channel read
 // ("search" is a reserved channel name).
 channelRoutes.route("/", channelMessageRoutes);
+
+// Cold start (PO-1549, EX-9): "Try again" on a first message that could not
+// look. Any member who may post here; read tier (app.ts isChannelMessageAction).
+//   POST /channels/:name/messages/:messageId/opener → { ok: true } (re-read for the per-reader view)
+channelRoutes.post("/:name/messages/:messageId/opener", async (c) => {
+  const who = await caller(c);
+  const { node, view } = await getReadableChannel(who, channelParam(c));
+  const refusal = await channelPostRefusal(who.nestId, node.id, who.userId, who.userEmail);
+  if (refusal) throw new ForbiddenError(refusal.error);
+  return c.json(await retryOpener(who, node.id, view.name, view.purpose ?? "", c.req.param("messageId")!));
+});
+
+// Cold start story 3 (PO-1551): a person decides the nest agent's suggestion
+// card. Any member who may post here (a viewer is 403, EX-4; an agent is 403,
+// EX-20); the review rules decide what an approval does (EX-3). Read tier
+// (app.ts isChannelMessageAction): the service checks every right.
+//   POST /channels/:name/messages/:messageId/card { decision: "approve" | "edit" | "dismiss", content? }
+channelRoutes.post("/:name/messages/:messageId/card", async (c) => {
+  const who = await caller(c);
+  const { node } = await getReadableChannel(who, channelParam(c));
+  const refusal = await channelPostRefusal(who.nestId, node.id, who.userId, who.userEmail);
+  if (refusal) throw new ForbiddenError(refusal.error);
+  const loc = await locateCard(who.nestId, node.id, c.req.param("messageId")!);
+  const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  return c.json(await decideCard(who, loc, b.decision, { content: b.content, baseUrl: new URL(c.req.url).origin }));
+});
 
 /** `:name` may be a node id, so it arrives URL-encoded. */
 function channelParam(c: any): string {

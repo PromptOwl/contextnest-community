@@ -1,3 +1,4 @@
+import { viewAppInfo, viewAppLine } from "../views/app-mode.js";
 import { isPersonaEmail } from "../metacognition/managed.js";
 import type {
   NestStorage,
@@ -22,6 +23,7 @@ import {
   canReadNode,
   canRequestDeletion,
   filterAccessible,
+  chatContainerIds,
   readableDeletionRequests,
   seesOwnDraft,
   versionHistoryScope,
@@ -173,6 +175,7 @@ import { channelsHint } from "./channel-tools.js";
 import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
+import { inviteOfferLine } from "../mentions/invite-offer.js";
 import { actingAgentHandle, markMentionDone } from "../mentions/mention-index.js";
 import { HEADLESS_READER_TOOLS, headlessToolRefusal, isHeadlessIdentity } from "../auth/headless.js";
 import * as headless from "../auth/headless.js";
@@ -180,11 +183,13 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
   canDecideAccessRequests,
   createAccessRequest,
+  createInviteRequest,
   decideAccessRequest,
   listAccessRequests,
   type AccessTarget,
@@ -504,6 +509,8 @@ export interface McpToolContext {
 export const MCP_READ_TOOLS = new Set<string>([
   // Server appearance (PO-1430): the navigation rail color.
   "context_appearance",
+  // App pins (PO-1613): listing the app tiles on Home or a nest's front.
+  "context_app_pins",
   // Surfaces read models (S2b): My pending, proposals, the commit audit, budget.
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.
@@ -630,9 +637,9 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   "context_metacognition_configure",
   "context_metacognition_run",
   "context_metacognition_remove",
-  // The channel watcher (team chat C6, PO-1199) is the metacognition agent
-  // with a channel trigger: setting and running it is owner/admin too.
-  "context_channel_watch",
+  // The channel watcher (team chat C6, PO-1199) is NOT listed here since cold
+  // start story 2 (PO-1550): any member reads its state and may turn it off
+  // (D4, PROPOSED); the handler refuses everything else below owner/admin.
   // Surfaces (bindings, identity links): only advertised while
   // FEATURE_SURFACES is on (mcp/routes.ts); re-checked per call.
   ...SURFACES_ADMIN_TOOL_NAMES,
@@ -1038,7 +1045,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_create",
     description:
-      "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person.",
+      "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person. " +
+      APP_RECIPE,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1128,7 +1136,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_update",
     description:
-      "Update an existing node — replace or append content, set tags, set task fields (assignee, due, priority, parent), move it through its lifecycle. Whether the edit publishes is decided by this nest's stewardship rules, not by the caller. The result gives the document's web app link: that is the link to hand a person.",
+      "Update an existing node — replace or append content, set tags, set task fields (assignee, due, priority, parent), move it through its lifecycle. Whether the edit publishes is decided by this nest's stewardship rules, not by the caller. The result gives the document's web app link: that is the link to hand a person. " +
+      APP_RECIPE_UPDATE_HINT,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1554,7 +1563,7 @@ export const TOOL_DEFINITIONS = [
     // governance tables, so there is no upstream descriptor to import.
     name: "context_request_access",
     description:
-      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one.",
+      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself; that returns a receipt with no request id.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1574,6 +1583,11 @@ export const TOOL_DEFINITIONS = [
         note: {
           type: "string",
           description: "Why you need it — this is what the owner/admin judges.",
+        },
+        invite: {
+          type: "string",
+          description:
+            "Instead of asking for yourself: the email of someone outside the nest you mentioned and want an owner to invite (read access). Use when a write reported them under not_in_nest and you cannot share the nest yourself.",
         },
       },
     },
@@ -3150,7 +3164,11 @@ async function runTool(
         .join("\n\n");
       // Say so when governance is hiding things, rather than quietly reporting
       // a smaller vault than the one that exists.
-      const withheld = total - visible.length;
+      // …but a DM or a private channel the caller is not in is never counted,
+      // whoever asks: the number would tell how many such chats exist (PO-1636).
+      const shown = new Set(visible.map((n) => n.id));
+      const unseenChat = (await chatContainerIds(nestId)).filter((id) => !shown.has(id)).length;
+      const withheld = total - visible.length - unseenChat;
       const note = withheld > 0 ? `\n_${withheld} node(s) not visible to you._\n` : "";
       return `# Vault Overview\n**Total nodes:** ${visible.length}\n${note}\n## Types\n${fmt(types)}\n\n## Tags\n${fmt(tags)}\n\n## All Nodes\n\n${nodeList}`;
     }
@@ -3489,6 +3507,9 @@ async function runTool(
         lastEditLine,
         // Prose only, for the same reason (PO-1336).
         webUrl ? `**Web link (for people):** ${webUrl}` : null,
+        // App mode (prose only, like the lines above): whether the view has
+        // an app and how it opens; the author sets it with the view:app tag.
+        node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -4022,7 +4043,8 @@ async function runTool(
         ? `Replied on "${label}", in thread ${thread.id}.`
         : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
-      return { text: reached ? `${said}\n${reached}` : said, data: posted };
+      const invite = inviteOfferLine(posted.not_in_nest && posted.invite_action ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action } : null);
+      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: posted };
     }
 
     case "context_create": {
@@ -4144,11 +4166,12 @@ async function runTool(
           }
           throw err;
         }
-        const { node, version } = made;
+        const { node, version, inviteOffer } = made;
         const created = settableTaskFields(node.frontmatter.metadata);
         const tableRefs = await tableRefReport(nestId, node, ctx.userId, ctx.userEmail);
+        const invite = inviteOfferLine(inviteOffer);
         return {
-          text: `Created node: **${args.title}** (${node.id}) — status: ${node.frontmatter.status}${taskFieldsProse(created)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, node.id)}`,
+          text: `Created node: **${args.title}** (${node.id}) — status: ${node.frontmatter.status}${taskFieldsProse(created)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, node.id)}${invite ? `\n${invite}` : ""}`,
           // checkpoint is null by construction: this server seals nothing —
           // a write becomes live through steward review, not a checkpoint.
           data: {
@@ -4158,6 +4181,7 @@ async function runTool(
             checkpoint: null,
             ...created,
             ...(tableRefs ? { table_refs: tableRefs } : {}),
+            ...(inviteOffer ?? {}),
           },
         };
       });
@@ -4238,11 +4262,12 @@ async function runTool(
         }
         throw err;
       }
-      const { node: updated, version } = result;
+      const { node: updated, version, inviteOffer } = result;
       const fields = settableTaskFields(updated.frontmatter.metadata);
       const tableRefs = await tableRefReport(nestId, updated, ctx.userId, ctx.userEmail);
+      const invite = inviteOfferLine(inviteOffer);
       return {
-        text: `Updated node: **${updated.frontmatter.title}** — v${version}, status: ${updated.frontmatter.status}${taskFieldsProse(fields)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, updated.id)}`,
+        text: `Updated node: **${updated.frontmatter.title}** — v${version}, status: ${updated.frontmatter.status}${taskFieldsProse(fields)}${tableRefProse(tableRefs)}${html ? `\n${htmlWriteNotice(html)}` : ""}${webLinkProse(ctx, updated.id)}${invite ? `\n${invite}` : ""}`,
         // checkpoint null — see context_create.
         data: {
           id: updated.id,
@@ -4251,6 +4276,7 @@ async function runTool(
           checkpoint: null,
           ...fields,
           ...(tableRefs ? { table_refs: tableRefs } : {}),
+          ...(inviteOffer ?? {}),
         },
       };
     }
@@ -4943,6 +4969,31 @@ async function runTool(
     }
 
     case "context_request_access": {
+      // PO-1625: ask an owner to invite someone a mention reported as not in the nest.
+      if (typeof args.invite === "string" && args.invite.trim()) {
+        try {
+          // The same answer whether or not the address has an account (see createInviteRequest).
+          const receipt = await createInviteRequest({
+            nestId,
+            askerId: userId,
+            askerEmail: userEmail,
+            inviteEmail: args.invite,
+            note: args.note,
+            baseUrl: ctx.baseUrl,
+          });
+          return {
+            text: `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
+            data: receipt,
+          };
+        } catch (err) {
+          const e = err as { statusCode?: number; message?: string };
+          if (e.statusCode === 404) return toolError(e.message ?? "Not found", "DOCUMENT_NOT_FOUND");
+          if (e.statusCode === 400 || e.statusCode === 409 || e.statusCode === 429) {
+            return toolError(e.message ?? "Invalid request", "VALIDATION_FAILED");
+          }
+          throw err;
+        }
+      }
       let targetType: "node" | "folder" | "nest";
       let targetId: string | undefined;
       if (args.nest === true) {
