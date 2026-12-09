@@ -69,12 +69,12 @@ export const ONBOARDING_TOOL_DEFINITIONS = [
   {
     name: "context_distill",
     description:
-      "Distills a public https site or public GitHub repo into a nest with the nest's distill ontology (a versioned document in the nest). Every document lands as a draft for the person to review before agents read it. With a model on the server it starts a job (poll context_onboarding with its job_id); without one it returns the prompt for you to run yourself. A private GitHub repo works after the caller connects GitHub in a browser, on the Distill page of this server; when that step is needed, the answer has the page URL.",
+      "Distills a public https site, a GitHub repo, or a Google Drive folder or file into a nest with the nest's distill ontology (a versioned document in the nest). The server runs the same distill as its Distill page. Every document lands as a draft for the person to review before agents read it. With a model on the server it starts a job (poll context_onboarding with its job_id); without one it returns the prompt for you to run yourself. A private GitHub repo or a Google Drive link works after the caller connects GitHub or Google Drive in a browser, on the Distill page of this server; when that step is needed, the answer has the page URL.",
     inputSchema: {
       type: "object" as const,
       properties: {
         nest: { type: "string", description: "Nest (id, name or slug) to write into. You need edit access." },
-        url: { type: "string", description: "Public https URL of a site or a github.com repo." },
+        url: { type: "string", description: "https URL of a site, a github.com repo (a branch or tag as /tree/<ref>), or a Google Drive folder or file link." },
       },
       required: ["nest", "url"],
     },
@@ -97,8 +97,8 @@ interface Ctx {
 }
 
 /** Refusals that a person clears on the Distill page, in a browser. */
-const CONNECT_CODES = new Set(["github_repo_not_found", "connection_stale", "connection_error"]);
-const connectHint = (ctx: Ctx) => `Open ${ctx.baseUrl.replace(/\/+$/, "")}/distill in a browser to connect or refresh GitHub.`;
+const CONNECT_CODES = new Set(["github_repo_not_found", "connection_stale", "connection_error", "connection_missing"]);
+const connectHint = (ctx: Ctx) => `Open ${ctx.baseUrl.replace(/\/+$/, "")}/distill in a browser to connect or refresh GitHub or Google Drive.`;
 
 const json = (text: string, data: unknown): ToolResult => ({ text, data } as ToolResult);
 

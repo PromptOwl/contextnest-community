@@ -198,13 +198,14 @@ function DistillCard({ state, onOpenNest, onManageKeys }: { state: OnboardingSta
           <Sparkles className="h-4 w-4 text-muted-foreground" aria-hidden /> Distill a source
         </CardTitle>
         <CardDescription>
-          Turn a repository, a site, a Google Drive folder, or content that your agent reads with MCP into a first set of linked documents. Each document is a draft until you approve it.
+          Turn a repository, a site or a Google Drive folder into a first set of linked documents, here or from your own agent over MCP. Each document is a draft until you approve it.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {nest ? (
           <DistillForm
             nestId={nest.id}
+            nestName={nest.name}
             target={async () => nest}
             initial={{ source: null, repo: "", ref: "" }}
             jobId={jobId}

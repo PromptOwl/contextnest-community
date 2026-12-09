@@ -96,7 +96,7 @@ export default function DistillPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6" data-testid="distill-page">
-      <PageTitle icon={Sparkles} title="Distill" description="Turn a repository, a site, a Google Drive folder, or content that your agent reads with MCP into a first set of linked documents. Each document is a draft until a person approves it." />
+      <PageTitle icon={Sparkles} title="Distill" description="Turn a repository, a site or a Google Drive folder into a first set of linked documents, once or on a schedule, here or from your own agent over MCP. Each document is a draft until a person approves it." />
 
       <div className="space-y-1.5">
         <Label>Nest</Label>
@@ -118,6 +118,7 @@ export default function DistillPage() {
 
       <DistillForm
         nestId={nestId}
+        nestName={nestId && nestId !== NEW_NEST ? nestName(nestId) : null}
         target={target}
         initial={back}
         jobId={opened}

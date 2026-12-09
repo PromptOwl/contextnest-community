@@ -20,6 +20,18 @@ export interface DriveRef {
 
 const openUrl = (id: string) => `https://drive.google.com/open?id=${id}`;
 
+/**
+ * The Drive id in a Google Drive or Google Docs link: drive.google.com/drive/folders/<id>,
+ * drive.google.com/file/d/<id>, drive.google.com/open?id=<id>, docs.google.com/document/d/<id>.
+ * Null for any other address.
+ */
+export function parseDriveUrl(url: URL): string | null {
+  const host = url.hostname.toLowerCase();
+  if (host !== "drive.google.com" && host !== "docs.google.com") return null;
+  const id = /\/(?:folders|d)\/([A-Za-z0-9_-]+)/.exec(url.pathname)?.[1] ?? url.searchParams.get("id") ?? "";
+  return VALID_DRIVE_ID.test(id) ? id : null;
+}
+
 export const gdriveSource: DistillSource<DriveRef> = {
   kind: "gdrive",
   parse(input) {

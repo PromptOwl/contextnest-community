@@ -7,7 +7,6 @@ import {
   distillPath,
   lastRunText,
   newNestName,
-  parseMcpArgs,
   pickNest,
   providerOfSource,
   readDistillReturn,
@@ -108,12 +107,6 @@ describe("the schedule helpers", () => {
     expect(lastRunText({ ...s, last_success_at: "2026-06-10T08:05:00Z", last_drafts: 1 })).toBe("Last run: 1 draft.");
     expect(lastRunText({ ...s, last_success_at: "2026-06-10T08:05:00Z", last_drafts: 4 })).toBe("Last run: 4 drafts.");
   });
-  it("parseMcpArgs gives a JSON object, or null", () => {
-    expect(parseMcpArgs("")).toEqual({});
-    expect(parseMcpArgs("   ")).toEqual({});
-    expect(parseMcpArgs(' {"query": "roadmap", "limit": 5} ')).toEqual({ query: "roadmap", limit: 5 });
-    for (const bad of ["[1, 2]", "null", "42", '"text"', "{query: roadmap}", "{"]) expect(parseMcpArgs(bad), bad).toBeNull();
-  });
 });
 
 describe("the connect messages", () => {
@@ -134,12 +127,10 @@ describe("the connect messages", () => {
   });
 });
 
-describe("the new nest name for gdrive and mcp_server", () => {
-  it("names a new nest after the Drive item or the MCP tool", () => {
+describe("the new nest name for gdrive", () => {
+  it("names a new nest after the Drive item", () => {
     expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01", name: " Team notes " }, [])).toBe("Team notes");
     expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01", name: "Team notes" }, ["team notes"])).toBe("Team notes 2");
     expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01" }, [])).toBe("Distill");
-    expect(newNestName({ kind: "mcp_server", url: "https://mcp.notion.test/mcp", tool: "search" }, [])).toBe("search");
-    expect(newNestName({ kind: "mcp_server", url: "https://mcp.notion.test/mcp", tool: "" }, [])).toBe("Distill");
   });
 });

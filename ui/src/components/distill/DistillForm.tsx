@@ -30,6 +30,7 @@ export const nextRunText = (iso: string | null) =>
 
 export function DistillForm({
   nestId,
+  nestName,
   target,
   initial,
   jobId,
@@ -39,6 +40,8 @@ export function DistillForm({
 }: {
   /** The value of the nest picker (it can be NEW_NEST). null: no nest to distill into. */
   nestId: string | null;
+  /** The name of the chosen nest, or null (a new nest). */
+  nestName: string | null;
   /** The nest to write into. It makes the nest when it does not exist yet. */
   target: (source: DistillSourceInput) => Promise<{ id: string; name: string }>;
   /** The form values that came back from a provider. */
@@ -119,57 +122,59 @@ export function DistillForm({
 
   return (
     <div className="space-y-4" data-testid="distill-form">
-      <div className="space-y-3 rounded-md border p-3" data-testid="distill-repeat">
-        <div className="flex items-center gap-2">
-          <Switch id="distill-repeat" checked={repeat} onCheckedChange={setRepeat} disabled={busy} />
-          <Label htmlFor="distill-repeat">Repeat on a schedule</Label>
-        </div>
-        {repeat && (
-          <>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5 sm:col-span-3">
-                <Label htmlFor="distill-repeat-name">Name</Label>
-                <Input id="distill-repeat-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="Meet notes" disabled={busy} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="distill-repeat-kind">How often</Label>
-                <select id="distill-repeat-kind" className={SELECT} value={timing.kind} disabled={busy} onChange={(e) => setTiming({ ...timing, kind: e.target.value as RepeatForm["kind"] })}>
-                  <option value="hours">Every few hours</option>
-                  <option value="day">Every day</option>
-                  <option value="week">Every week</option>
-                </select>
-              </div>
-              {timing.kind === "hours" ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="distill-repeat-hours">Hours between runs</Label>
-                  <Input id="distill-repeat-hours" type="number" min={1} max={168} value={timing.hours} disabled={busy} onChange={(e) => setTiming({ ...timing, hours: Number(e.target.value) })} />
+      {!distillSources.find((s) => s.kind === tab)?.noForm && (
+        <div className="space-y-3 rounded-md border p-3" data-testid="distill-repeat">
+          <div className="flex items-center gap-2">
+            <Switch id="distill-repeat" checked={repeat} onCheckedChange={setRepeat} disabled={busy} />
+            <Label htmlFor="distill-repeat">Repeat on a schedule</Label>
+          </div>
+          {repeat && (
+            <>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5 sm:col-span-3">
+                  <Label htmlFor="distill-repeat-name">Name</Label>
+                  <Input id="distill-repeat-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="Meet notes" disabled={busy} />
                 </div>
-              ) : (
                 <div className="space-y-1.5">
-                  <Label htmlFor="distill-repeat-time">Time</Label>
-                  <Input id="distill-repeat-time" type="time" value={timing.time} disabled={busy} onChange={(e) => setTiming({ ...timing, time: e.target.value })} />
-                </div>
-              )}
-              {timing.kind === "week" && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="distill-repeat-day">Day</Label>
-                  <select id="distill-repeat-day" className={SELECT} value={timing.weekday} disabled={busy} onChange={(e) => setTiming({ ...timing, weekday: Number(e.target.value) })}>
-                    {WEEKDAYS.map((d, i) => (
-                      <option key={d} value={i}>
-                        {d}
-                      </option>
-                    ))}
+                  <Label htmlFor="distill-repeat-kind">How often</Label>
+                  <select id="distill-repeat-kind" className={SELECT} value={timing.kind} disabled={busy} onChange={(e) => setTiming({ ...timing, kind: e.target.value as RepeatForm["kind"] })}>
+                    <option value="hours">Every few hours</option>
+                    <option value="day">Every day</option>
+                    <option value="week">Every week</option>
                   </select>
                 </div>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {timing.kind === "hours" ? "The first run starts within a minute. " : `Times are in your time zone, ${timeZone}. `}
-              Each run reads only content that is new since the last run, and puts its drafts into a folder with the name and the date of the run. The server runs it, so it needs the model key of the server.
-            </p>
-          </>
-        )}
-      </div>
+                {timing.kind === "hours" ? (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="distill-repeat-hours">Hours between runs</Label>
+                    <Input id="distill-repeat-hours" type="number" min={1} max={168} value={timing.hours} disabled={busy} onChange={(e) => setTiming({ ...timing, hours: Number(e.target.value) })} />
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="distill-repeat-time">Time</Label>
+                    <Input id="distill-repeat-time" type="time" value={timing.time} disabled={busy} onChange={(e) => setTiming({ ...timing, time: e.target.value })} />
+                  </div>
+                )}
+                {timing.kind === "week" && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="distill-repeat-day">Day</Label>
+                    <select id="distill-repeat-day" className={SELECT} value={timing.weekday} disabled={busy} onChange={(e) => setTiming({ ...timing, weekday: Number(e.target.value) })}>
+                      {WEEKDAYS.map((d, i) => (
+                        <option key={d} value={i}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {timing.kind === "hours" ? "The first run starts within a minute. " : `Times are in your time zone, ${timeZone}. `}
+                Each run reads only content that is new since the last run, and puts its drafts into a folder with the name and the date of the run. The server runs it, so it needs the model key of the server.
+              </p>
+            </>
+          )}
+        </div>
+      )}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList aria-label="Source" className="h-auto flex-wrap">
@@ -181,7 +186,7 @@ export function DistillForm({
         </TabsList>
         {distillSources.map(({ kind, Panel }) => (
           <TabsContent key={kind} value={kind} className="pt-2">
-            <Panel nestId={nestId} initial={initial} busy={busy} problem={failed} onStart={(s) => void start(s)} submitLabel={repeat ? "Save schedule" : undefined} repeat={repeat} />
+            <Panel nestId={nestId} nestName={nestName} initial={initial} busy={busy} problem={failed} onStart={(s) => void start(s)} submitLabel={repeat ? "Save schedule" : undefined} />
           </TabsContent>
         ))}
       </Tabs>

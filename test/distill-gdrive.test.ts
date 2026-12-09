@@ -1,12 +1,17 @@
 /**
  * The Google Drive connection and distill source (src/connections/google/drive.ts,
- * src/distill/sources/gdrive.ts). Each example D1 … D6 is one test with the same id.
+ * src/distill/sources/gdrive.ts) and the Drive links of the URL entries
+ * (POST /onboarding/distill, MCP context_distill). Each example D1 … D6 and
+ * U1 … U4 is one test with the same id.
  *
- * The app is real. Google is a fake: behind guardedFetch for the routes, and
- * the `fetchImpl` of the source for a direct read.
+ * The app is real. Google is a fake: behind guardedFetch for the routes and
+ * the jobs, and the `fetchImpl` of the source for a direct read. The model is
+ * a fake behind createTurn.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestApp, jsonRequest, registerUser, resetAuthRateLimit, setupTestEnv } from "./helpers";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { authed, createTestApp, jsonRequest, registerUser, resetAuthRateLimit, settleSeals, setupTestEnv } from "./helpers";
+import { parseDriveUrl } from "../src/distill/sources/gdrive.js";
+import { sourceFromUrl } from "../src/distill/sources/index.js";
 
 // ─── the fake Google ────────────────────────────────────────────────────────
 
@@ -56,6 +61,8 @@ const google = {
       if (form?.grant_type === "refresh_token" && google.refreshTokens.has(form.refresh_token!)) return json({ access_token: "ya29.live", expires_in: 3599, scope: DRIVE_SCOPE });
       return json({ error: "invalid_grant", error_description: "Token has been expired or revoked." }, 400);
     }
+    // No other host is fake here (a GitHub read in U4 is a 404).
+    if (url.host !== "www.googleapis.com") return json({ message: "Not Found" }, 404);
     if (!/^Bearer ya29\./.test(google.calls.at(-1)!.auth ?? "")) return json({ error: { code: 401 } }, 401);
     if (url.pathname === "/drive/v3/about") return json({ user: { emailAddress: "pat@gmail.test", permissionId: "perm-123" } });
     const meta = ({ text: _t, parent: _p, ...f }: DriveItem) => f;
@@ -83,6 +90,8 @@ const google = {
 const BASE = "https://nest.gdrive.test";
 const SETTINGS = { GOOGLE_DRIVE_CLIENT_ID: "client-123.apps.googleusercontent.com", GOOGLE_DRIVE_CLIENT_SECRET: "google-secret-0123456789", PUBLIC_BASE_URL: BASE };
 const MODEL_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"];
+/** The server's own model gateway. Only U3 and U4 set it: D6 needs a server with no model. */
+const MODEL_ENV = { ANTHROPIC_API_KEY: "sk-own-gateway", ANTHROPIC_BASE_URL: "https://llm.own.test" };
 const shellKeys = Object.fromEntries(MODEL_KEYS.map((k) => [k, process.env[k]]));
 
 const FOLDER = "folder_team_notes_01";
@@ -107,22 +116,50 @@ beforeAll(async () => {
     ...(await vi.importActual<typeof import("../src/metacognition/net.js")>("../src/metacognition/net.js")),
     guardedFetch: () => google.fetch,
   }));
+  vi.doMock("../src/metacognition/model.js", async () => ({
+    ...(await vi.importActual<typeof import("../src/metacognition/model.js")>("../src/metacognition/model.js")),
+    createTurn: async (params: any) => {
+      const reply = /PASS 2 of 2/.test(params.request.system)
+        ? {
+            nodes: [
+              { title: `Team notes overview ${++modelRuns}`, type: "overview", tags: ["notes"], body: "The widget ships in June." },
+              { title: `Widgets ${modelRuns}`, type: "component", tags: ["widgets"], body: "Widgets are blue." },
+            ],
+          }
+        : { notes: [{ type: "overview", title: "Team notes", facts: ["The widget ships in June"], source: "Roadmap" }] };
+      return { content: [{ type: "text", text: JSON.stringify(reply) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } };
+    },
+  }));
   env = setupTestEnv();
-  // A model key of the shell of the developer must not give the server a model (D6).
-  for (const k of MODEL_KEYS) delete process.env[k];
   Object.assign(process.env, SETTINGS);
   app = await createTestApp("key");
 });
 afterAll(async () => {
+  await settle();
+  await settleSeals();
   vi.doUnmock("../src/metacognition/net.js");
+  vi.doUnmock("../src/metacognition/model.js");
   for (const k of Object.keys(SETTINGS)) delete process.env[k];
-  for (const [k, v] of Object.entries(shellKeys)) if (v !== undefined) process.env[k] = v;
+  for (const [k, v] of Object.entries(shellKeys)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   await env.cleanup();
 });
-beforeEach(() => {
+beforeEach(async () => {
   google.reset();
   Object.assign(process.env, SETTINGS);
+  // A model key of the shell of the developer, or of U3 and U4, must not give D6 a model.
+  for (const k of MODEL_KEYS) delete process.env[k];
+  await resetAuthRateLimit();
 });
+afterEach(() => settle());
+
+let modelRuns = 0;
+async function settle() {
+  const { settleDistills } = await import("../src/distill/service.js");
+  await settleDistills();
+}
 
 const db = async () => (await import("../src/db/client.js")).getDb();
 const all = async (sql: string, params: unknown[] = []) => (await (await db()).all(sql, params as any)) as Array<Record<string, any>>;
@@ -147,6 +184,16 @@ async function connectWith(p: Person, code: string): Promise<Response> {
   return get(`/connections/google/callback?${new URLSearchParams({ code, state })}`, asBrowser(p));
 }
 const source = async () => (await import("../src/distill/sources/gdrive.js")).gdriveSource;
+/** One call of a tool on the server MCP endpoint. The answer is the JSON-RPC text. */
+async function mcp(key: string, name: string, args: Record<string, unknown>): Promise<string> {
+  const res = await app.request("/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...authed(key) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return res.text();
+}
+const FOLDER_LINK = `https://drive.google.com/drive/folders/${FOLDER}`;
 
 // ─── the examples ───────────────────────────────────────────────────────────
 
@@ -307,5 +354,83 @@ describe("Google Drive", () => {
     expect(r.data.code).toBe("private_needs_server_model");
     expect(await all("SELECT id FROM distill_jobs WHERE user_id = ?", [p.userId])).toEqual([]);
     expect(google.calls).toEqual([]);
+  });
+
+  // ─── the Drive links of the URL entries ──────────────────────────────────
+
+  it("U1 parseDriveUrl reads the id of each Drive link form, and gives null for other addresses", () => {
+    const id = "1AbC-dEf_GhIjKlMnOp";
+    for (const link of [
+      `https://drive.google.com/drive/folders/${id}`,
+      `https://drive.google.com/drive/folders/${id}?usp=sharing`,
+      `https://drive.google.com/drive/u/0/folders/${id}`,
+      `https://drive.google.com/file/d/${id}/view?usp=drive_link`,
+      `https://drive.google.com/open?id=${id}`,
+      `https://docs.google.com/document/d/${id}/edit`,
+    ]) {
+      expect(parseDriveUrl(new URL(link)), link).toBe(id);
+    }
+    for (const link of [
+      "https://drive.google.com/drive/my-drive",
+      `https://example.com/drive/folders/${id}`,
+      `https://drive.google.com.example.com/drive/folders/${id}`,
+      `https://github.com/acme/widgets/file/d/${id}`,
+      // An id that is too short for Drive.
+      "https://drive.google.com/drive/folders/abc",
+      "https://drive.google.com/open?id=a%27b%27cdefghijk",
+    ]) {
+      expect(parseDriveUrl(new URL(link)), link).toBeNull();
+    }
+  });
+
+  it("U2 sourceFromUrl gives gdrive for a Drive link, github for a GitHub repository and site for another address", () => {
+    const drive = sourceFromUrl(FOLDER_LINK);
+    expect(drive.source.kind).toBe("gdrive");
+    expect(drive.ref).toEqual({ id: FOLDER, name: FOLDER_LINK });
+    expect(drive.source.locator(drive.ref)).toBe(`Google Drive: ${FOLDER_LINK}`);
+    expect(sourceFromUrl(`https://docs.google.com/document/d/${DOC}/edit`).ref).toMatchObject({ id: DOC });
+    expect(sourceFromUrl("https://github.com/acme/widgets").source.kind).toBe("github");
+    expect(sourceFromUrl("https://acme.test/docs").source.kind).toBe("site");
+    expect(() => sourceFromUrl("http://drive.google.com/drive/folders/folder_team_notes_01")).toThrow(/Only https/);
+  });
+
+  it("U3 POST /onboarding/distill with a Drive link: 409 connection_missing with no connection; with a connection and a model key, a gdrive job", async () => {
+    const p = await person();
+    Object.assign(process.env, MODEL_ENV);
+    const none = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: p.nestId, url: FOLDER_LINK }, p.apiKey);
+    expect(none.status, JSON.stringify(none.data)).toBe(409);
+    expect(none.data.code).toBe("connection_missing");
+    expect(none.data.error).toMatch(/Connect Google Drive first/);
+    expect(await all("SELECT id FROM distill_jobs WHERE user_id = ?", [p.userId])).toEqual([]);
+    expect(google.calls).toEqual([]);
+
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    driveFolder();
+    const started = await jsonRequest(app, "POST", "/onboarding/distill", { nest_id: p.nestId, url: FOLDER_LINK }, p.apiKey);
+    expect(started.status, JSON.stringify(started.data)).toBe(202);
+    expect(started.data).toMatchObject({ mode: "server", job: { source_kind: "gdrive", url: `Google Drive: ${FOLDER_LINK}`, nest_id: p.nestId } });
+    await settle();
+    const job = (await jsonRequest(app, "GET", `/distill/jobs/${started.data.job.id}`, undefined, p.apiKey)).data.job;
+    expect(job.status, job.error).toBe("done");
+    expect(job.nodes).toHaveLength(2);
+    expect(google.calls.map((c) => c.url)).toContain(`${DRIVE}/files/${DOC}/export?mimeType=text/plain`);
+  });
+
+  it("U4 MCP context_distill with a personal read-write key: a GitHub URL starts a github job in GET /distill/jobs; a Drive link with no connection gives the connect hint", async () => {
+    const p = await person();
+    Object.assign(process.env, MODEL_ENV);
+    const text = await mcp(p.apiKey, "context_distill", { nest: p.nestId, url: "https://github.com/acme/widgets" });
+    expect(text).toMatch(/Distill started \(job [0-9a-f-]{36}\)/);
+    const id = /job ([0-9a-f-]{36})/.exec(text)![1];
+    await settle();
+    const jobs = (await jsonRequest(app, "GET", "/distill/jobs", undefined, p.apiKey)).data.jobs as any[];
+    expect(jobs.find((j) => j.id === id)).toMatchObject({ source_kind: "github", url: "https://github.com/acme/widgets", nest_id: p.nestId });
+
+    const drive = await mcp(p.apiKey, "context_distill", { nest: p.nestId, url: FOLDER_LINK });
+    expect(drive).toContain("Connect Google Drive first");
+    expect(drive).toContain(`${BASE}/distill in a browser to connect or refresh GitHub or Google Drive.`);
+    expect(drive).not.toMatch(/Distill started/);
+    expect((await jsonRequest(app, "GET", "/distill/jobs", undefined, p.apiKey)).data.jobs).toHaveLength(1);
   });
 });

@@ -122,7 +122,6 @@ export function newNestName(source: { kind: string } & Record<string, unknown>, 
   let raw = "";
   if (source.kind === "github") raw = repoName(text(source.repo)).split("/").filter(Boolean).pop() ?? "";
   else if (source.kind === "gdrive") raw = text(source.name);
-  else if (source.kind === "mcp_server") raw = text(source.tool);
   else if (source.kind === "site") {
     try {
       raw = new URL(text(source.url)).hostname.replace(/^www\./, "");
@@ -182,14 +181,4 @@ export function lastRunText(s: { last_error: string | null; last_success_at: str
   if (!s.last_success_at) return "Not run yet.";
   const n = s.last_drafts ?? 0;
   return n ? `Last run: ${n} draft${n === 1 ? "" : "s"}.` : "Last run: nothing new.";
-}
-
-/** The JSON object of the MCP tool arguments, or null when the text is not one. */
-export function parseMcpArgs(text: string): Record<string, unknown> | null {
-  try {
-    const v = JSON.parse(text.trim() || "{}") as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }

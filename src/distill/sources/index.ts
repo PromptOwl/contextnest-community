@@ -1,14 +1,14 @@
 /** The source registry of the distill: one entry for each adapter. */
 import { OutboundBlockedError } from "../../metacognition/net.js";
 import { AppError, ValidationError } from "../../shared/errors.js";
-import { gdriveSource } from "./gdrive.js";
+import { gdriveSource, parseDriveUrl } from "./gdrive.js";
 import { githubSource } from "./github.js";
-import { mcpServerSource, mcpSource } from "./mcp.js";
+import { mcpSource } from "./mcp.js";
 import { siteSource } from "./site.js";
 import type { DistillSource, FetchLike, SourceContext, SourceDoc } from "./types.js";
 import { defaultFetch, parseGithubRepo, validateDistillUrl } from "./web.js";
 
-const SOURCES: DistillSource[] = [githubSource, siteSource, gdriveSource, mcpSource, mcpServerSource];
+const SOURCES: DistillSource[] = [githubSource, siteSource, gdriveSource, mcpSource];
 
 /** One checked input: the adapter and the reference that it parsed. */
 export interface ParsedSource {
@@ -24,9 +24,16 @@ export function parseSource(input: unknown): ParsedSource {
   return { source, ref: source.parse(raw) };
 }
 
-/** The old `{ url }` input: a GitHub repository URL goes to `github`, all else to `site`. */
+/**
+ * The `{ url }` input (POST /onboarding/distill, MCP context_distill): a GitHub
+ * repository URL goes to `github`, a Google Drive folder or file link to
+ * `gdrive`, all else to `site`.
+ */
 export function sourceFromUrl(url: unknown): ParsedSource {
-  const source = parseGithubRepo(validateDistillUrl(url)) ? githubSource : siteSource;
+  const checked = validateDistillUrl(url);
+  const driveId = parseDriveUrl(checked);
+  if (driveId) return { source: gdriveSource, ref: gdriveSource.parse({ id: driveId, name: checked.toString() }) };
+  const source = parseGithubRepo(checked) ? githubSource : siteSource;
   return { source, ref: source.parse({ url }) };
 }
 

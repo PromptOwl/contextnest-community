@@ -38,7 +38,7 @@ export interface SourceContext {
 }
 
 export interface DistillSource<Ref = any> {
-  /** "site" | "github" | "gdrive" | "mcp" | "mcp_server". */
+  /** "site" | "github" | "gdrive" | "mcp". */
   kind: string;
   /** Only the person's own agent can read this source: always the agent prompt, never a server run. */
   agentOnly?: boolean;
@@ -52,7 +52,7 @@ export interface DistillSource<Ref = any> {
    * A cheap refusal before a job row exists. Uses no network. `private`:
    * only the server can read it, so the agent prompt is no fallback.
    */
-  preflight?(ref: Ref, userId: string, nestId: string): Promise<{ private: boolean }>;
+  preflight?(ref: Ref, userId: string): Promise<{ private: boolean }>;
   fetch(ref: Ref, ctx: SourceContext): Promise<SourceDoc>;
   /**
    * A schedule runs with nobody present. When a private read of this source

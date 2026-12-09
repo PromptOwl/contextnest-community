@@ -484,11 +484,11 @@ export async function startDistill(opts: StartOptions): Promise<StartDistillResu
   if (!perm || perm === "none") throw new AppError(404, "Nest not found.");
   if (perm === "read") throw new AppError(403, "You need edit access to this nest to distill into it.");
   const credential = config.DISTILL_ENABLED ? distillCredential(await storedEnvValues(opts.nestId)) : null;
-  const pre = await parsed.source.preflight?.(parsed.ref, opts.userId, opts.nestId);
+  const pre = await parsed.source.preflight?.(parsed.ref, opts.userId);
   if (pre?.private && !credential) {
     throw new CodedError(
       409,
-      "This server has no model key for the distill, and only the server can read this source (a private repository, Google Drive or an MCP server). Ask a server admin to set the model gateway in Server settings.",
+      "This server has no model key for the distill, and only the server can read this source (a private repository or Google Drive). Ask a server admin to set the model gateway in Server settings.",
       "private_needs_server_model",
     );
   }

@@ -1,5 +1,5 @@
 /**
- * The Distill page — CN-DISTILL-001 … CN-DISTILL-005
+ * The Distill page — CN-DISTILL-001 … CN-DISTILL-006
  *
  * Page under test: ui/src/pages/app/distill/ (route `/distill`) with the source
  * tabs in ui/src/lib/distill-sources.tsx.
@@ -9,7 +9,11 @@
  * - No case reads GitHub and no case spends a model key: the answers of
  *   `/distill/jobs`, the job and `/connections` are served in the browser of
  *   the test. The refusal in CN-DISTILL-001 and the agent prompts in
- *   CN-DISTILL-004 and CN-DISTILL-005 are answers of the real server.
+ *   CN-DISTILL-005 and CN-DISTILL-006 are answers of the real server.
+ * - The agent prompt shows only when the server has no model key. On a server
+ *   with a model key a start runs a real job, so CN-DISTILL-005 and
+ *   CN-DISTILL-006 skip there (`distill.mode` of `GET /onboarding`).
+ * - The MCP tab (CN-DISTILL-004) has no form: it shows the server MCP endpoint.
  * - The suite skips when the server under test does not ship the page
  *   (`GET /distill/jobs` answers 404).
  */
@@ -79,7 +83,14 @@ test.describe('Distill page', () => {
     return starts;
   }
 
-  const start = (page) => page.getByTestId('distill-page').getByRole('button', { name: 'Distill', exact: true }).click();
+  const distillButton = (page) => page.getByTestId('distill-page').getByRole('button', { name: 'Distill', exact: true });
+  const start = (page) => distillButton(page).click();
+
+  /** The server distills with its own model key: a start runs a real job there, and no agent prompt shows. */
+  async function serverHasModel(page) {
+    const res = await page.request.get('/onboarding');
+    return res.ok() && (await res.json()).distill?.mode === 'server';
+  }
 
   test('CN-DISTILL-001: the rail opens the page, and a private address is refused in place', async ({ primary_user }) => {
     const { page } = primary_user;
@@ -146,18 +157,69 @@ test.describe('Distill page', () => {
     await expect(page.getByTestId('distill-next-step')).toHaveText('Refresh the GitHub connection');
   });
 
-  test('CN-DISTILL-004: the MCP tab gives a prompt for the own agent with the nest MCP URL, and starts no run', async ({ primary_user }) => {
+  test('CN-DISTILL-004: the MCP tab shows the server MCP endpoint, the command and example asks, and has no form', async ({ primary_user }) => {
     const { page } = primary_user;
+    const writes = [];
+    page.on('request', (r) => {
+      if (r.method() !== 'GET' && /^\/(distill\/(jobs|schedules)|onboarding\/distill)/.test(new URL(r.url()).pathname)) writes.push(`${r.method()} ${r.url()}`);
+    });
     await page.goto(`/distill?into=${nest.id}&source=mcp`);
     await expect(page.getByTestId('distill-tab-mcp')).toHaveAttribute('aria-selected', 'true');
-    const get = page.getByRole('button', { name: 'Get the agent prompt', exact: true });
-    await expect(get, 'no text, no prompt').toBeDisabled();
-    await page.locator('#distill-mcp-what').fill('the Notion page "Roadmap"');
-    await get.click();
+    const endpoint = `${new URL(page.url()).origin}/mcp`;
+    const panel = page.getByTestId('distill-mcp-endpoint');
+    await expect(panel).toContainText(endpoint);
+    // With MCP OAuth off, an Authorization header follows the URL.
+    await expect(panel).toContainText(`claude mcp add --transport http contextnest ${endpoint}`);
+    await expect(panel).toContainText(`Distill https://github.com/owner/repo into the nest "${nest.name}".`);
+    await expect(panel).toContainText('Distill the Google Drive folder https://drive.google.com/drive/folders/');
+    await expect(panel.getByRole('button', { name: 'Copy MCP endpoint' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Copy command' })).toBeVisible();
+
+    // No form: no Repeat box, no start and no agent prompt.
+    await expect(page.getByTestId('distill-repeat')).toHaveCount(0);
+    await expect(distillButton(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Get the agent prompt' })).toHaveCount(0);
+    await expect(page.getByTestId('distill-agent-prompt')).toHaveCount(0);
+    // A tab with a form has the Repeat box again.
+    await page.getByTestId('distill-tab-site').click();
+    await expect(page.getByTestId('distill-repeat')).toBeVisible();
+    expect(writes, 'the MCP tab starts nothing').toEqual([]);
+  });
+
+  test('CN-DISTILL-005: with no nest chosen, the picker offers a new nest, and the distill creates it with the name of the source', async ({ primary_user, commonFunction }) => {
+    const { page } = primary_user;
+    test.skip(await serverHasModel(page), 'The server has a model key: a start reads GitHub and spends the key.');
+    // An AUTO_ name: the orphan sweep removes the nest if the delete below does not run.
+    // The GitHub tab names the nest after the repository and keeps its case (the Site tab uses the lower-case host).
+    const name = commonFunction.generateEntityName('distill-new');
+    await page.goto('/distill?source=github');
+    await expect(page.getByTestId('distill-nest-select')).toContainText('Create a new nest');
+    await expect(page.getByText('The distill creates a new nest with the name of the source.')).toBeVisible();
+    await page.locator('#distill-github-repo').fill(`acme/${name}`);
+    await start(page);
+    await expect(page.getByTestId('distill-agent-prompt')).toContainText(`Distill https://github.com/acme/${name} into my ContextNest nest "${name}"`);
+    await expect(page.getByTestId('distill-nest-select'), 'the new nest is the choice from now on').toContainText(name);
+
+    const listed = await (await page.request.get('/nests')).json();
+    const created = listed.nests.find((n) => n.name === name);
+    expect(created, 'the server has the new nest').toBeTruthy();
+    expect((await page.request.delete(`/nests/${created.id}`)).ok()).toBe(true);
+  });
+
+  test('CN-DISTILL-006: with no model key on the server, the Site tab gives a prompt for the own agent with the nest MCP URL, and starts no run', async ({ primary_user }) => {
+    const { page } = primary_user;
+    test.skip(await serverHasModel(page), 'The server has a model key: a start runs on the server, and no agent prompt shows.');
+    await page.goto(`/distill?into=${nest.id}&source=site`);
+    await expect(page.getByTestId('distill-tab-site')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('distill-nest-select')).toContainText(nest.name);
+    await expect(distillButton(page), 'no address, no start').toBeDisabled();
+    await page.locator('#distill-site-url').fill('https://example.com/');
+    await start(page);
     const prompt = page.getByTestId('distill-agent-prompt');
-    await expect(prompt).toContainText('Your own agent reads this source with its MCP servers.');
-    await expect(prompt).toContainText(`Distill the Notion page "Roadmap" into my ContextNest nest "${nest.name}"`);
-    await expect(prompt).toContainText('1. Read the Notion page "Roadmap" with your own tools: your MCP servers');
+    // "This server has no model key …" or "Server-side distill is off …": both end the same.
+    await expect(prompt).toContainText('your own agent runs the distill');
+    await expect(prompt).toContainText(`Distill https://example.com/ into my ContextNest nest "${nest.name}"`);
+    await expect(prompt).toContainText('1. Fetch https://example.com/ with your own web tool.');
     await expect(page.getByTestId('distill-progress')).toHaveCount(0);
 
     // The agent must be connected to this nest: its MCP URL and the Connect dialog are next to the prompt.
@@ -166,23 +228,5 @@ test.describe('Distill page', () => {
     await expect(connect).toContainText(`/nests/${nest.id}/mcp`);
     await connect.getByRole('button', { name: 'Connect an agent' }).click();
     await expect(page.getByRole('dialog').getByText(`Connect to ${nest.name}`)).toBeVisible();
-  });
-
-  test('CN-DISTILL-005: with no nest chosen, the picker offers a new nest, and the distill creates it with the name of the source', async ({ primary_user, commonFunction }) => {
-    const { page } = primary_user;
-    // An AUTO_ name: the orphan sweep removes the nest if the delete below does not run.
-    const name = commonFunction.generateEntityName('distill-new');
-    await page.goto('/distill?source=mcp');
-    await expect(page.getByTestId('distill-nest-select')).toContainText('Create a new nest');
-    await expect(page.getByText('The distill creates a new nest with the name of the source.')).toBeVisible();
-    await page.locator('#distill-mcp-what').fill(name);
-    await page.getByRole('button', { name: 'Get the agent prompt', exact: true }).click();
-    await expect(page.getByTestId('distill-agent-prompt')).toContainText(`into my ContextNest nest "${name}"`);
-    await expect(page.getByTestId('distill-nest-select'), 'the new nest is the choice from now on').toContainText(name);
-
-    const listed = await (await page.request.get('/nests')).json();
-    const created = listed.nests.find((n) => n.name === name);
-    expect(created, 'the server has the new nest').toBeTruthy();
-    expect((await page.request.delete(`/nests/${created.id}`)).ok()).toBe(true);
   });
 });

@@ -119,8 +119,17 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 |---|---|
 | `distill-page` | The Distill page |
 | `distill-nest-select` | Nest picker |
-| `distill-tab-{kind}` | Source tab (`github`, `site`, `mcp`) |
-| `connection-card-{provider}` | Connection card; not shown without the GitHub App |
+| `distill-tab-{kind}` | Source tab (`github`, `site`, `gdrive`, `mcp`) |
+| `distill-form` | The shared distill form: the Repeat box, the tabs, the progress (also on the welcome screen) |
+| `distill-repeat` | Repeat on a schedule: name, how often, time and day; not shown on the MCP tab |
+| `distill-mcp-endpoint` | MCP tab: the server MCP endpoint, the Claude Code command and example asks |
+| `distill-gdrive-off` | Google Drive tab when the server has no Google client |
+| `distill-gdrive-files` | List of the Drive folders and files that match the search |
+| `distill-gdrive-picked` | The Drive folder or file to distill, with Change |
+| `distill-job` | The job on show: its source, progress and drafts |
+| `distill-schedules` | The schedules of the person: Run now, Pause or Resume, Delete |
+| `welcome-distill` | Welcome screen card with the distill form |
+| `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
 | `distill-github-repos` | List of the connected repositories |
 | `distill-private-notice` | Notice for a private repository |
