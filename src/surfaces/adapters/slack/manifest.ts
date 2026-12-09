@@ -1,15 +1,19 @@
 /**
  * The Slack app manifest (PRD §5.4): least-privilege bot scopes, no mpim:*.
+ * S2a ships only what it uses: no im:history / message.im / Messages tab (DM
+ * capture is S2b) and no team:read (oauth.v2.access already returns the team)
+ * — security round 2 INFO; the bot events ingestion needs, interactivity on,
+ * App Home on.
+ *
  * User scopes: only Sign in with Slack's `openid email profile`, which Connect
  * Slack (PO-1762, slack-approvals PRD F1) asks for in each person's own
  * sign-in. No install link ever asks for them: Slack refuses Sign in with
  * Slack scopes next to any other scope (F2), so the install names bot scopes
- * only. S2a ships only what it uses: no im:history /
- * message.im / Messages tab (DM capture is S2b) and no team:read
- * (oauth.v2.access already returns the team) — security round 2 INFO; the bot events ingestion needs, interactivity on, App
- * Home on. Generated per install so the request URLs carry the install id;
- * the hosted app uses the same lists. docs/surfaces/slack-app-manifest.json
- * is the same manifest with placeholder URLs, for the customer-owned app.
+ * only.
+ *
+ * Generated per install so the request URLs carry the install id; the hosted
+ * app uses the same lists. docs/surfaces/slack-app-manifest.json is the same
+ * manifest with placeholder URLs, for the customer-owned app.
  */
 import { isPrivateHost } from "../../../shared/private-host.js";
 
