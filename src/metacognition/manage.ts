@@ -10,7 +10,7 @@
  */
 import { DocumentNotFoundError } from "@promptowl/contextnest-engine";
 import { config } from "../config.js";
-import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { permissionLevel, resolveNestPermission, type NestPermission } from "../shared/access.js";
 import { getDb } from "../db/client.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
@@ -24,6 +24,7 @@ import { resolveExportBody, agentInstructionsBody } from "../nodes/readable-body
 import { listAgents, getAgent, upsertAgent, deleteAgent, type MetacognitionAgent } from "./store.js";
 import { agentStats } from "./stats.js";
 import { assertNotManaged, listenerFoldersView, managedAgents, type ManagedBy } from "./managed.js";
+import { isNestAgentNode, withAgentConfigLock } from "../channels/nest-agent.js";
 
 export const NOT_ENABLED =
   "Metacognition agents are not enabled on this server. An admin can turn them on with FEATURE_METACOGNITION=true (and FEATURE_WORKFLOW_PLANE=true).";
@@ -82,6 +83,7 @@ export function agentView(a: MetacognitionAgent, managed?: ManagedBy) {
     model: a.config.model,
     // Configs saved before notify existed have no block: off.
     notify: a.config.notify ?? { recipients: [], channels: [], max_per_run: CAPS.max_notifications.default },
+    cost_limit_usd: a.config.cost_limit_usd ?? null,
     // The owner: who set it up (or took it over when they could no longer
     // run it). Saving the settings does not change it.
     configured_by: a.created_by,
@@ -174,13 +176,34 @@ export async function configureAgent(opts: {
   body: Record<string, unknown>;
   savedBy: string;
 }) {
+  return withAgentConfigLock(opts.nestId, () => saveAgentConfig(opts));
+}
+
+async function saveAgentConfig(opts: { nestId: string; nodeId: string; body: Record<string, unknown>; savedBy: string }) {
   // The channels it watches (team chat C6) are set through the channel
   // watch route, so a settings save that doesn't mention them keeps them.
-  const body =
-    opts.body.channels === undefined
-      ? { ...opts.body, channels: (await getAgent(opts.nestId, assertSafeNodeId(opts.nodeId)))?.config.channels }
-      : opts.body;
+  // Same for the monthly cost limit (PO-1558): only an explicit null clears it.
+  const nestAgent = isNestAgentNode(opts.nodeId);
+  const prior = (await getAgent(opts.nestId, assertSafeNodeId(opts.nodeId)))?.config;
+  const body = {
+    ...opts.body,
+    ...(opts.body.channels === undefined ? { channels: prior?.channels } : {}),
+    ...(opts.body.cost_limit_usd === undefined ? { cost_limit_usd: prior?.cost_limit_usd ?? null } : {}),
+  };
   const { nodeId, config: parsed, enabled } = await validateAgentConfig(opts.nestId, opts.nodeId, body);
+  // The nest agent is renamed only through PUT /nest-agent (its name checks and history, PO-1550).
+  if (nestAgent && prior) {
+    if (parsed.persona.name !== prior.persona.name) throw new ValidationError("Rename the nest agent from the channel header (PUT /nest-agent).");
+    parsed.naming = prior.naming;
+    parsed.dismissed = prior.dismissed; // EX-12 (PO-1551): kept by its own route, like the name
+  }
+  // Who turned a watch off, and since when it is on (PO-1550), are set by the server, never by the body.
+  const now = new Date().toISOString();
+  parsed.channels = parsed.channels?.map(({ off_by: _b, off_at: _a, on_since: _s, ...c }) => {
+    const was = prior?.channels?.find((p) => p.channel === c.channel);
+    if (c.enabled) return { ...c, on_since: was?.enabled ? was.on_since : now };
+    return { ...c, ...(was?.enabled ? { off_by: opts.savedBy, off_at: now } : { off_by: was?.off_by, off_at: was?.off_at }), on_since: was?.on_since };
+  });
   const agent = await upsertAgent({
     nestId: opts.nestId,
     nodeId,
@@ -196,11 +219,13 @@ export async function configureAgent(opts: {
 export async function removeAgent(nestId: string, rawNodeId: string): Promise<void> {
   const nodeId = assertSafeNodeId(rawNodeId);
   await assertNotManaged(nestId, nodeId);
+  // The nest agent (cold start, PO-1549/PO-1550) wrote messages in channels and is named by the nest: turn it off per channel instead.
+  if (isNestAgentNode(nodeId)) throw new ConflictError("The nest agent stays. Turn it off in a channel from the channel header instead.");
   if (!(await deleteAgent(nestId, nodeId))) throw new NotFoundError(`${nodeId} is not a metacognition agent`);
 }
 
 /** Start a run: the same one-at-a-time 409 and hourly start limit wherever it is triggered. */
-export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown }) {
+export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown; dryRun?: boolean }) {
   // Loaded on use, as run-routes, hooks and the scheduler do: the run loop
   // pulls in the model client, which nothing that only gates needs.
   const { startMetacognitionRun } = await import("./service.js");
@@ -209,8 +234,9 @@ export async function runAgent(opts: { nestId: string; nodeId: string; triggered
     nodeId: assertSafeNodeId(opts.nodeId),
     triggeredBy: opts.triggeredBy,
     inputs: opts.inputs,
+    dryRun: opts.dryRun,
   });
-  return { run_id: runId, executes: "server" as const };
+  return { run_id: runId, executes: "server" as const, ...(opts.dryRun ? { dry_run: true } : {}) };
 }
 
 export async function agentStatsFor(nestId: string, rawNodeId: string, opts: { days?: number; limit?: number }) {

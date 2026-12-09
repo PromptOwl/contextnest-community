@@ -70,7 +70,7 @@ nestLedgerRoutes.get("/", requireWorkflowPlane, async (c) => {
   consumeAgentRate("reads", { apiKeyId: c.get("apiKeyId"), userId: c.get("userId") });
   const nestId = c.req.param("nestId")!;
   const q = parseOr422(LedgerQuery, c.req.query());
-  return c.json(await listLedger(nestScope(nestId, c.get("userId"), canSeeDetail(c)), q));
+  return c.json(await listLedger(nestScope(nestId, c.get("userId"), canSeeDetail(c), c.get("nestPermission")), q));
 });
 
 nestLedgerRoutes.get("/export", requireWorkflowPlane, async (c) => {
@@ -96,7 +96,7 @@ nestLedgerRoutes.get("/export", requireWorkflowPlane, async (c) => {
     });
   let out: { body: string; rows: number };
   try {
-    out = await exportLedger(nestScope(nestId, c.get("userId"), canSeeDetail(c)), q, format);
+    out = await exportLedger(nestScope(nestId, c.get("userId"), canSeeDetail(c), c.get("nestPermission")), q, format);
   } catch (err) {
     await audit(`decision ledger export failed (${format})`).catch((e) =>
       console.error(`[ledger] auditing a failed export in nest ${nestId} failed: ${e instanceof Error ? e.name : "error"}`),
@@ -121,7 +121,7 @@ nestRollupRoutes.get("/", requireWorkflowPlane, async (c) => {
   consumeAgentRate("reads", { apiKeyId: c.get("apiKeyId"), userId: c.get("userId") });
   const nestId = c.req.param("nestId")!;
   const q = parseOr422(RollupsQuery, c.req.query());
-  return c.json(await rollups(nestScope(nestId, c.get("userId"), canSeeDetail(c)), q, `/nests/${nestId}/ledger`));
+  return c.json(await rollups(nestScope(nestId, c.get("userId"), canSeeDetail(c), c.get("nestPermission")), q, `/nests/${nestId}/ledger`));
 });
 
 // ─── Org-wide: /ledger, /ledger/:entryId, /rollups ────────────────────────
@@ -156,7 +156,7 @@ orgLedgerRoutes.get("/:entryId", requireWorkflowPlane, async (c) => {
   const perm = config.AUTH_MODE === "open" ? "owner" : await resolveNestPermission(nestId, c.get("userId"));
   if (permissionLevel(perm) < permissionLevel("read")) throw new NotFoundError("Ledger entry not found");
   const detail = permissionLevel(perm) >= permissionLevel("write") && c.get("keyCapability") !== "read";
-  return c.json(await ledgerTrace(nestScope(nestId, c.get("userId"), detail), entryId));
+  return c.json(await ledgerTrace(nestScope(nestId, c.get("userId"), detail, perm), entryId));
 });
 
 export const orgRollupRoutes = new Hono<AuthEnv>();

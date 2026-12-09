@@ -24,12 +24,12 @@ import { cardRoutes } from "./stream/card-routes.js";
 import { agentWebhookRoutes } from "./stream/agent-webhook-routes.js";
 import { hireRoutes, recommendationRoutes } from "./hire/routes.js";
 import { promoteRoutes } from "./stream/promote-routes.js";
-import { decisionRoutes, memoryChannelRoutes, memoryThreadRoutes } from "./memory/routes.js";
+import { decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
 import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { dropPersonalPinsIfGone } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -1125,6 +1125,8 @@ export function createApp(): Hono<AuthEnv> {
     experimental_agent_stream_enabled: config.EXPERIMENTAL_AGENT_STREAM,
     // The team chat harness (PO-1197). The agent-stream field above is its alias.
     team_chat_enabled: config.TEAM_CHAT_ENABLED,
+    // Cold start story 2 (PO-1550, decision D3 PROPOSED): new public channels start with the nest agent on.
+    channel_agent_default_on: config.CHANNEL_AGENT_DEFAULT_ON,
     subagent_max_depth: config.SUBAGENT_MAX_DEPTH,
     subagent_max_children: config.SUBAGENT_MAX_CHILDREN,
     trace_retention_days: config.TRACE_RETENTION_DAYS,
@@ -1183,6 +1185,17 @@ export function createApp(): Hono<AuthEnv> {
     if (!(await serverAdminAllowed(c)))
       return c.json({ error: "Only the server admin can view this." }, 403);
     return c.json(await currentServerSettings());
+  });
+
+  // Private channels' own nests (PO-1555, D-N1 PROPOSED): a server admin
+  // sees each one's name and size, when it was made and whether a member
+  // sync is pending. Never titles, members or content; they cannot open it.
+  app.use("/admin/chat-nests", flexAuthMiddleware);
+  app.get("/admin/chat-nests", async (c) => {
+    if (!(await serverAdminAllowed(c)))
+      return c.json({ error: "Only the server admin can view this." }, 403);
+    const { adminChatNests } = await import("./chat/chat-nests.js");
+    return c.json({ nests: await adminChatNests() });
   });
 
   // Newer release on npm, and the command that updates this install.
@@ -1722,6 +1735,10 @@ export function createApp(): Hono<AuthEnv> {
       const on = "team_chat_enabled" in body ? !!body.team_chat_enabled : !!body.experimental_agent_stream_enabled;
       pending.push({ name: "TEAM_CHAT_ENABLED", value: on ? "true" : null });
       pending.push({ name: "EXPERIMENTAL_AGENT_STREAM", value: on ? "true" : null });
+    }
+    // Cold start story 2 (PO-1550, decision D3 PROPOSED). Default OFF; off clears the row.
+    if ("channel_agent_default_on" in body) {
+      pending.push({ name: "CHANNEL_AGENT_DEFAULT_ON", value: body.channel_agent_default_on ? "true" : null });
     }
 
     // Experimental: document pins (CU-wdqcq02crw). Default OFF — enabling
@@ -2727,6 +2744,23 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
+  // GET /me/apps — the caller's Home apps (PO-1613): their own pins on views
+  // that are apps, across every nest they still read (src/nodes/doc-pins.ts
+  // listHomeApps). Behind the document pins switch, like /nests/:id/pins:
+  // off → 404. Pin and unpin are the existing POST/DELETE /nests/:id/pins
+  // with scope "user".
+  app.get("/me/apps", async (c) => {
+    if (!config.EXPERIMENTAL_DOC_PINS) {
+      return c.json({ error: DOC_PINS_OFF }, 404);
+    }
+    const userId = c.get("userId");
+    if (!(await licensedReadsAllowed())) {
+      const denial = await readOnlyDenial(userId);
+      if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
+    }
+    return c.json({ apps: await listHomeApps(userId) });
+  });
+
   // Watcher notifications — read + mark-read (auth via the /me/* middleware).
   app.get("/me/notifications", async (c) => {
     const me = await resolveCallerEmail(c.get("userId"));
@@ -2747,6 +2781,8 @@ export function createApp(): Hono<AuthEnv> {
   // so left=false — the invite still clears, the nest stays.
   app.post("/me/nests/:nestId/leave", async (c) => {
     const nestId = c.req.param("nestId");
+    // A channel's own nest (PO-1555): leave the channel to leave it.
+    await (await import("./chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
     const me = await resolveCallerEmail(c.get("userId"));
     const db = getDb();
     const info = await db.run(
@@ -2761,6 +2797,8 @@ export function createApp(): Hono<AuthEnv> {
     // (CU-wdqcq02crw) — unless they still reach the nest another way (a team,
     // a share grant). One rule with collaborator removal.
     if (info.changes > 0) await dropPersonalPinsIfGone(nestId, c.get("userId"));
+    // Leaving a nest is leaving its channels' own nests too (PO-1555).
+    if (info.changes > 0) await (await import("./chat/chat-nests.js")).syncChatNestsOfParent(nestId);
     return c.json({ left: info.changes > 0 });
   });
 
@@ -3582,6 +3620,13 @@ export function createApp(): Hono<AuthEnv> {
     //   POST /nests/:id/channels/:name/read
     const isChannelReadMark =
       parts.length === 4 && parts[1] === "channels" && parts[3] === "read" && c.req.method === "POST";
+    // Turning the channel's agent OFF is for any member, a read-only one
+    // included (cold start story 2, PO-1550; decision D4, PROPOSED). The
+    // service refuses everything but `enabled: false` below owner/admin, and
+    // says who can turn it on. Exact segments:
+    //   PUT /nests/:id/channels/:name/watch
+    const isChannelWatchSet =
+      parts.length === 4 && parts[1] === "channels" && parts[3] === "watch" && c.req.method === "PUT";
     // Acting on a channel message (PO-1196: react, edit or delete one's own,
     // pin, save) is for every person added to the nest, a read-only
     // collaborator included, so these stay at read tier; the service applies
@@ -3772,6 +3817,7 @@ export function createApp(): Hono<AuthEnv> {
       !isDocPinsPath &&
       !isAnnotationAction &&
       !isChannelReadMark &&
+      !isChannelWatchSet &&
       !isChannelMessageAction &&
       !isChatAction &&
       !isMemoryAction &&
@@ -4158,6 +4204,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId/threads", memoryThreadRoutes);
   nestsApp.route("/:nestId/decisions", decisionRoutes);
   nestsApp.route("/:nestId/channels", memoryChannelRoutes);
+  // Cold start story 2 (PO-1550): the nest agent's name.
+  nestsApp.route("/:nestId/nest-agent", nestAgentRoutes);
   // The nest in the conversation (team chat C7, PO-1198): ask, agent
   // profiles, handoffs. Behind the channels switch (middleware above).
   nestsApp.route("/:nestId", agentRoutes);

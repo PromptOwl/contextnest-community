@@ -156,14 +156,12 @@ it("hides approve-inbox items from an editor, shows them to a reviewer", async (
   expect(approve.status).toBe(403);
 });
 
-it("bare owner sees the inbox item only when self-approve is on", async () => {
-  // Owner with NO reviewer/admin steward role. canUserApprove gates such an
-  // owner behind allow_self_approve: OFF → approvals go to reviewers (owner
-  // can't approve → item must be hidden); ON → owner can approve → item shows.
-  // Guards the regression where a pure role check (canApproveWith) treated
-  // "owner" as always approve-capable and put a dead button back in front of
-  // owners who delegated approval. Both nests are read in ONE /me/work call so
-  // the 30s approve-cache can't make the two assertions race.
+it("bare owner sees a teammate's submission whether self-approve is on or off (PO-1630)", async () => {
+  // Owner with NO reviewer/admin steward role. canUserApprove lets the owner
+  // approve other people's work whatever allow_self_approve says (the flag
+  // only covers the owner's OWN submissions), so the item shows either way and
+  // its Approve works. Both nests are read in ONE /me/work call so the 30s
+  // approve-cache can't make the two assertions race.
   const mkNest = async (name: string, selfApprove: boolean) => {
     const { data } = await jsonRequest(app, "POST", "/nests", { name }, alice.apiKey);
     const id = data.nest.id;
@@ -190,8 +188,10 @@ it("bare owner sees the inbox item only when self-approve is on", async () => {
   await submitDoc(bob, onNest, "on-doc");
 
   const { data } = await jsonRequest(app, "GET", "/me/work", undefined, alice.apiKey);
-  // Bare owner, self-approve OFF → hidden (approving it would 403).
-  expect(data.items.some((w: any) => w.nest_id === offNest)).toBe(false);
+  // Bare owner, self-approve OFF → shown: the owner approves others' work.
+  expect(data.items.some((w: any) => w.nest_id === offNest)).toBe(true);
+  const approved = await jsonRequest(app, "POST", `/nests/${offNest}/nodes/nodes/off-doc/approve`, { note: "ok" }, alice.apiKey);
+  expect(approved.status).toBe(200);
   // Bare owner, self-approve ON → shown.
   expect(data.items.some((w: any) => w.nest_id === onNest)).toBe(true);
 });

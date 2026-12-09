@@ -2,8 +2,8 @@
  * GET /nodes/:id/approvers — who besides the caller could approve the
  * caller's submission (CU-wdqcq02t1r). The list must be exactly what the
  * approve gate allows: the submitter never appears, a reviewer steward and the
- * owner do, an editor doesn't, and a solo owner with self-approve off learns
- * that nobody can.
+ * owner do (the owner whatever self-approve says, PO-1630), an editor doesn't,
+ * and a solo owner with self-approve off learns that nobody else can.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
@@ -61,18 +61,18 @@ beforeAll(async () => {
 afterAll(() => env.cleanup());
 
 describe("GET /approvers", () => {
-  it("lists the reviewer for an editor's submission — not the submitter, not a bare owner", async () => {
-    // A bare owner approves only while self-approve is on (decideApproval).
+  it("lists the reviewer and the owner for an editor's submission — not the submitter", async () => {
+    // A bare owner approves other people's work with self-approve off (PO-1630).
     const { status, data } = await approvers(alice, nestId, "nodes/plan");
     expect(status).toBe(200);
-    expect(data.approvers).toEqual([{ email: rex.email, name: "Rex" }]);
+    expect(emails(data)).toEqual([owner.email, rex.email]);
     // Well under the candidate cap, so the list is complete.
     expect(data.truncated).toBe(false);
   });
 
-  it("is computed for the caller as submitter: the reviewer asking hears nobody else can", async () => {
+  it("is computed for the caller as submitter: the reviewer asking hears only the owner", async () => {
     const { data } = await approvers(rex, nestId, "nodes/plan");
-    expect(data.approvers).toEqual([]);
+    expect(data.approvers).toEqual([{ email: owner.email, name: "Owner" }]);
   });
 
   it("includes the owner once the nest allows self-approve", async () => {

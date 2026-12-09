@@ -16,7 +16,7 @@ import { trackEvent } from "../telemetry/tracker.js";
 import {
   resolveCallerEmail,
   filterAccessible,
-  readsWholeNest,
+  wholeNestRead,
 } from "../governance/access-guard.js";
 import {
   resolveContext,
@@ -615,20 +615,25 @@ queryRoutes.get("/comment-counts", async (c) => {
   const userId = c.get("userId");
   const userEmail = await resolveCallerEmail(userId);
   const counts = await countThreadsByNode(nestId);
-  if (await readsWholeNest(nestId, userId, userEmail)) return c.json({ counts });
-  const readable = new Set(
-    (
-      await filterAccessible(
-        nestId,
-        userId,
-        userEmail,
-        Object.keys(counts).map((id) => ({ id })),
-      )
-    ).map((n) => n.id),
-  );
+  // A member who reads every document still is not told of a DM or a private
+  // channel they are not in (PO-1636).
+  const whole = await wholeNestRead(nestId, userId, userEmail);
+  if (whole && whole.hiddenChat.size === 0) return c.json({ counts });
+  const readable = whole
+    ? null
+    : new Set(
+        (
+          await filterAccessible(
+            nestId,
+            userId,
+            userEmail,
+            Object.keys(counts).map((id) => ({ id })),
+          )
+        ).map((n) => n.id),
+      );
   return c.json({
     counts: Object.fromEntries(
-      Object.entries(counts).filter(([id]) => readable.has(id)),
+      Object.entries(counts).filter(([id]) => (readable ? readable.has(id) : !whole!.hiddenChat.has(id))),
     ),
   });
 });
@@ -668,8 +673,11 @@ queryRoutes.get("/export", async (c) => {
     // bundle: new ones are dropped by filterAccessible, and a pending edit
     // ships its approved body (security round 2, M1a).
     const seesDrafts = await seesSurfaceDrafts(nestId, bundleUser);
+    // A member who reads every document keeps the whole bundle and its
+    // history, less the DMs and private channels they are not in (PO-1636).
+    const whole = await wholeNestRead(nestId, bundleUser, bundleEmail);
     const narrow =
-      (await readsWholeNest(nestId, bundleUser, bundleEmail)) && seesDrafts
+      whole && seesDrafts
         ? undefined
         : async (docs: ContextNode[]) => {
             const ok = await filterAccessible(nestId, bundleUser, bundleEmail, docs);
@@ -677,7 +685,7 @@ queryRoutes.get("/export", async (c) => {
             const edits = await surfaceEditsHiddenFor(nestId, bundleUser);
             return Promise.all(ok.map(async (d) => (isHidden(edits, d.id) ? { ...d, body: await approvedReadableBody(nestId, d.id) } : d)));
           };
-    const zip = await exportNestBundle(nestId, includeDrafts, narrow);
+    const zip = await exportNestBundle(nestId, includeDrafts, narrow, whole?.hiddenChat);
     recordNodeAccess({
       nestId,
       wholeNest: !narrow,
@@ -692,6 +700,9 @@ queryRoutes.get("/export", async (c) => {
     return c.body(zip, 200, {
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="${filename}"`,
+      // The checkpoint chain lists every document id, so it stays behind for a
+      // caller who may not read them all; the importer starts a new chain.
+      ...(narrow || whole?.hiddenChat.size ? { "X-Bundle-Checkpoints": "omitted" } : {}),
     });
   }
 

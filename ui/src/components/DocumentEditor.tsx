@@ -116,6 +116,7 @@ import { FolderSelect } from "./FolderSelect";
 import { ShareNestDialog } from "./ShareNestDialog";
 import { PublishDialog } from "./PublishDialog";
 import { shareDocumentLink } from "../lib/share-link";
+import { usePublicLinkConfirm } from "./SharePublicLinkConfirm";
 import { ShareTargetDialog } from "./ShareTargetDialog";
 import { DocPinControl } from "./nest/DocPins";
 import { AnnotationsPanel } from "./AnnotationsPanel";
@@ -305,6 +306,8 @@ export function DocumentEditor({
   // Which tab the Publish dialog opens on: "links" from Share's Manage, where
   // the link already exists and the job is to change or remove it.
   const [showPublish, setShowPublish] = useState<false | "new" | "links">(false);
+  // Share public link asks before a document becomes public (PO-1631).
+  const { confirmPublic, dialog: publicLinkDialog } = usePublicLinkConfirm();
   // The edit actions (Publish, Save draft, Submit) go in the app top bar, after
   // New document, where the bar shows (md and up). On a phone the top bar is
   // hidden, so they stay in the sticky bar at the bottom. One place at a time.
@@ -2039,7 +2042,7 @@ export function DocumentEditor({
   // Mirrors server-side canUserApprove:
   //   admin (collaborator/steward) -> approve anything
   //   reviewer steward             -> approve
-  //   bare owner                   -> ONLY when the nest allows self-approve
+  //   bare owner                   -> approve others' work (PO-1630)
   // SoD: you can't approve a review YOU submitted — unless you're the owner
   // and the nest allows self-approve (the seeding switch).
   const isOwnSubmission = isOwnPendingReview;
@@ -2059,7 +2062,7 @@ export function DocumentEditor({
   const effectivePrime = effectiveAlwaysInclude || (prime === null ? primeByTag : prime);
   const canFlagPrime = isOwner || hasAdminApprove;
   const canApproveCapability =
-    hasAdminApprove || hasReviewerRole || (isOwner && allowSelfApprove);
+    hasAdminApprove || hasReviewerRole || isOwner;
   // Mirrors the server's canDecideExternalEdit (PO-1193): on a governed nest
   // an edit made outside the app is decided by whoever may approve the
   // document, on an open nest by whoever may edit it. Everyone else still
@@ -2262,6 +2265,7 @@ export function DocumentEditor({
                 nodeId,
                 title: title.trim() || "Untitled",
                 onManage: () => setShowPublish("links"),
+                confirmPublic,
               }),
           };
         case "publish":
@@ -2483,6 +2487,7 @@ export function DocumentEditor({
           }}
         />
       )}
+      {publicLinkDialog}
       {showPublish && (
         <PublishDialog
           nestId={nestId}
@@ -2803,7 +2808,7 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} />}
+          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
           {/* A view with an app: Page | App, and Full screen. */}
           <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing

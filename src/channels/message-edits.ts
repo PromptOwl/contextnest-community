@@ -17,6 +17,7 @@
  * rows, reactions, pins and saves go at once, so it leaves My Work and
  * search; its edit history is deleted with it.
  */
+import { mentionInviteOffer, type InviteAction, type OffNestPerson } from "../mentions/invite-offer.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
@@ -54,6 +55,9 @@ export interface EditedMessage {
   message: ChannelNewMessage;
   /** What each @name in the new text reaches; `notified` only for names the edit added. */
   mentions: MentionOutcome[];
+  /** PO-1625: people the edit ADDED who are not in the nest, and the invite on offer. */
+  not_in_nest?: OffNestPerson[];
+  invite_action?: InviteAction;
 }
 
 export async function editMessage(
@@ -134,7 +138,8 @@ export async function editMessage(
 
   // Re-read, so the view carries the stored body and edited_at.
   const message = await viewOf(caller, await locateMessage(caller, channel, located.row.id));
-  return { message, mentions: await outcomes(caller, nodeId, body, added, reached, wakes) };
+  const offer = await mentionInviteOffer({ nestId, nodeId, names: added, actorEmail: caller.userEmail, actorUserId: caller.userId });
+  return { message, mentions: await outcomes(caller, nodeId, body, added, reached, wakes), ...(offer ?? {}) };
 }
 
 async function outcomes(
@@ -221,6 +226,8 @@ export async function deleteMessage(caller: ActingCaller, channel: unknown | nul
     // (mention-notify.ts; the excerpt goes only into email and connector
     // deliveries, which are already sent).
   });
+  // Cold start story 3 (PO-1551, EX-17): a card made from this message is withdrawn.
+  await (await import("./suggestion-card.js")).withdrawCardsFrom(caller.nestId, located.node.id, located.row.id, caller.userEmail);
   const row = (await db.get(
     "SELECT deleted_at, deleted_by, deleted_reason FROM annotation_comments WHERE id = ?",
     [located.row.id],

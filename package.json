@@ -1,6 +1,6 @@
 {
   "name": "@promptowl/contextnest-community",
-  "version": "4.2.0",
+  "version": "4.4.0",
   "description": "ContextNest Community Edition — self-hosted context governance server for AI workflows. Commercial software by Promptowl LLC.",
   "private": false,
   "type": "module",
@@ -60,6 +60,7 @@
     "eval:surfaces": "tsx scripts/eval-surfaces.ts",
     "load:surfaces": "vitest run --config vitest.load.config.ts",
     "site:export": "tsx scripts/site-export.ts",
+    "admin:mention-readers": "tsx scripts/notify-mention-readers.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:playwright": "playwright test --project=test-suite",

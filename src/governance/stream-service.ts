@@ -34,7 +34,7 @@
 
 import { getDb } from "../db/client.js";
 import type { SqlParam } from "../db/adapter.js";
-import { filterAccessible, readsWholeNest } from "./access-guard.js";
+import { filterAccessible, wholeNestRead } from "./access-guard.js";
 import { jsonTextValues } from "../db/sql.js";
 import { isPublicReader } from "../shared/access.js";
 import { ensureNodeIndex } from "../nodes/node-index.js";
@@ -152,6 +152,10 @@ interface NestScope {
   nestId: string;
   /** null = every document in the nest. */
   nodeIds: string[] | null;
+  /** Left out of a whole-nest scope: the private channels and conversations
+   *  this caller is not in (C2), or every chat container for a server admin
+   *  never added to the nest — what filterAccessible drops. */
+  excludeIds?: string[];
   /** Public reader: approved/published versions only, no authors. */
   publicOnly: boolean;
 }
@@ -238,8 +242,11 @@ async function scopeFor(
   // The common case — a member who reads the whole nest — needs no document
   // list at all: the version rows' join to node_index already limits the
   // stream to documents that exist.
-  if (await readsWholeNest(nestId, userId, userEmail)) {
-    return { nestId, nodeIds: null, publicOnly: false };
+  const whole = await wholeNestRead(nestId, userId, userEmail);
+  if (whole) {
+    // Reading every document is not reading every chat: a DM or a private
+    // channel belongs to its members (PO-1636).
+    return { nestId, nodeIds: null, publicOnly: false, ...(whole.hiddenChat.size ? { excludeIds: [...whole.hiddenChat] } : {}) };
   }
   const rows = (await getDb().all(
     "SELECT node_id AS id FROM node_index WHERE nest_id = ?",
@@ -274,6 +281,10 @@ function scopeClause(scopes: NestScope[]): { sql: string; params: SqlParam[] } {
     if (s.nodeIds) {
       p += ` AND v.node_id IN (${jsonTextValues(db)})`;
       params.push(JSON.stringify(s.nodeIds));
+    }
+    if (s.excludeIds?.length) {
+      p += ` AND v.node_id NOT IN (${jsonTextValues(db)})`;
+      params.push(JSON.stringify(s.excludeIds));
     }
     if (s.publicOnly) p += " AND v.status IN ('approved', 'published')";
     parts.push(`(${p})`);

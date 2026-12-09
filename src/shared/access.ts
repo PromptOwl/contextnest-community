@@ -265,8 +265,12 @@ async function resolveNestAccessRaw(
             u.email_verified_at AS caller_email_verified_at,
             (SELECT 1 FROM headless_readers hr
                WHERE hr.nest_id = n.id AND hr.user_id = ?
-               LIMIT 1) AS headless_hit
+               LIMIT 1) AS headless_hit,
+            cn.parent_nest_id AS chat_parent,
+            cn.container_id AS chat_container,
+            cn.kind AS chat_kind
        FROM nests n
+       LEFT JOIN container_nests cn ON cn.nest_id = n.id
        LEFT JOIN users u ON u.id = ?
        LEFT JOIN nest_collaborators nc
          ON nc.nest_id = n.id AND nc.user_id = ?
@@ -289,6 +293,9 @@ async function resolveNestAccessRaw(
         org_contributions: string | null;
         org_domains: string | null;
         caller_email_verified_at: string | null;
+        chat_parent: string | null;
+        chat_container: string | null;
+        chat_kind: string | null;
       }
     | undefined;
 
@@ -327,6 +334,13 @@ async function resolveNestAccessRaw(
     // return (owner, admin, team member, collaborator above read) holds more.
     orgContributor: false,
   };
+
+  // 00. A private channel's own nest (PO-1555): the channel's members and
+  //     nobody else. Resolved before every other path, so no admin override,
+  //     team, steward, share, visibility, headless key or agent opens it.
+  if (row.chat_parent && row.chat_container) {
+    return resolveChatNestAccess(base, row, userId);
+  }
 
   // 0. A headless access key (CU-wdqcq0314u). Its service identity is never an
   //    owner, collaborator, steward or team member — the reader row is its
@@ -466,6 +480,83 @@ async function resolveNestAccessRaw(
     });
 
   return { ...base, permission: best, isPublicReader, orgContributor };
+}
+
+/**
+ * A channel nest (chat/chat-nests.ts): the stored row (owner, or a
+ * collaborator row the channel sync keeps) AND, live, the channel's member
+ * grant held by a person added to the parent nest, on a channel that still
+ * exists and is still private. Capped at the caller's parent tier (write or
+ * read) and read-only while the channel or the parent nest is archived.
+ * Every miss is `none`; a server admin who misses is flagged `sealedAdmin`
+ * (name and size only, D-N1) so the sealed-nest delete path applies.
+ */
+async function resolveChatNestAccess(
+  base: Omit<NestAccess, "rawPermission" | "permission" | "isPublicReader">,
+  row: {
+    owner_id: string;
+    caller_email: string | null;
+    caller_is_service: number | null;
+    collab_permission: NestPermission | null;
+    chat_parent: string | null;
+    chat_container: string | null;
+    chat_kind?: string | null;
+  },
+  userId: string,
+): Promise<Omit<NestAccess, "rawPermission">> {
+  const closed = { ...base, isSteward: false, hasGrant: false, permission: "none" as NestPermission, isPublicReader: false };
+  const stored: NestPermission = row.caller_is_service
+    ? "none"
+    : row.owner_id === userId
+      ? "owner"
+      : row.collab_permission === "admin"
+        ? "write"
+        : (row.collab_permission ?? "none");
+  const email = row.caller_is_service ? null : row.caller_email;
+  const serverAdmin = isLicenseAdminEmail(email) || (!!email && isSuperAdmin(email));
+  const refuse = () => (serverAdmin ? { ...closed, sealedAdmin: true } : closed);
+  if (stored === "none") return refuse();
+
+  // The live half. The parent is never itself a channel nest (refused at
+  // creation), so this recursion is one level deep.
+  const parent = await resolveNestAccess(row.chat_parent!, userId);
+  if (!parent.exists || !isChatMember(parent)) return refuse();
+  const live = (await getDb().get(
+    `SELECT (SELECT 1 FROM grants g WHERE g.nest_id = ? AND g.user_id = ? AND g.target_type = 'document' AND g.target = ? LIMIT 1) AS member,
+            (SELECT 1 FROM node_tag_index t WHERE t.nest_id = ? AND t.node_id = ? AND t.tag_name = 'private' LIMIT 1) AS priv,
+            (SELECT 1 FROM node_tag_index t WHERE t.nest_id = ? AND t.node_id = ? AND t.tag_name = 'archived' LIMIT 1) AS archived`,
+    [row.chat_parent, userId, row.chat_container, row.chat_parent, row.chat_container, row.chat_parent, row.chat_container],
+  )) as { member: number | null; priv: number | null; archived: number | null } | undefined;
+  if (!live?.member || !live.priv) return refuse();
+
+  let tier: NestPermission = PERMISSION_LEVELS[parent.rawPermission] >= PERMISSION_LEVELS.write ? "write" : "read";
+  // A one-on-one's nest (PO-1556): written only while both people agree and
+  // both are still here. Stopped (EX-4) or the other person gone (EX-7): the
+  // one who remains reads what was saved, and nothing new is saved.
+  if (row.chat_kind === "dm") {
+    // One read for the consent, the member count and the other person. The
+    // other's parent access is resolved only while the nest is on.
+    const pair = (await getDb().get(
+      `SELECT (SELECT status FROM container_nest_consents c WHERE c.parent_nest_id = ? AND c.container_id = ?) AS status,
+              (SELECT COUNT(*) FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?) AS members,
+              (SELECT g.user_id FROM grants g WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ? AND g.user_id <> ? LIMIT 1) AS other`,
+      [row.chat_parent, row.chat_container, row.chat_parent, row.chat_container, row.chat_parent, row.chat_container, userId],
+    )) as { status: string | null; members: number; other: string | null } | undefined;
+    const writable =
+      pair?.status === "on" &&
+      Number(pair.members) === 2 &&
+      !!pair.other &&
+      isChatMember(await resolveNestAccess(row.chat_parent!, pair.other));
+    if (!writable) tier = "read";
+  }
+  // The owner too is capped at the tier: a viewer there (or a one-on-one
+  // without both people's yes) only reads here.
+  const permission: NestPermission = stored === "owner" && tier === "write" ? "owner" : PERMISSION_LEVELS[stored] <= PERMISSION_LEVELS[tier] ? stored : tier;
+  return {
+    ...closed,
+    permission,
+    archived: base.archived || parent.archived || !!live.archived,
+  };
 }
 
 export async function resolveNestPermission(

@@ -7,6 +7,7 @@ import * as api from "../../../lib/api";
 import {
   NOTIFICATIONS_PREVIEW_COUNT,
   dismissNotification,
+  notificationTarget,
   visibleNotifications,
 } from "../../../lib/notifications-preview";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -433,7 +434,11 @@ export default function MyWorkPage() {
     setApprovingAccessId(w.request_id!);
     try {
       await api.approveAccessRequest(w.nest_id, w.request_id!);
-      toast.success(`${w.requested_by} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`);
+      toast.success(
+        w.invited_by
+          ? `${w.requested_by} is invited to "${w.title}"`
+          : `${w.requested_by} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
+      );
       dropWorkItem(w);
     } catch (err: any) {
       toast.error(err?.message || "Couldn't approve the request");
@@ -514,8 +519,9 @@ export default function MyWorkPage() {
       ...prev,
       notifications: dismissNotification(prev.notifications ?? [], n.id),
     }));
-    if (n.node_id) onOpenReview(n.nest_id, n.nest_name, n.node_id);
-    else onSelectNest(n.nest_id, n.nest_name, false, false);
+    const target = notificationTarget(n);
+    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name, target.nodeId);
+    else onSelectNest(n.nest_id, n.nest_name, false, false, undefined, target.tab);
   };
 
   const dropWorkItem = (w: api.WorkItem) => {
@@ -616,8 +622,10 @@ export default function MyWorkPage() {
       </p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground/80">{w.requested_by}</span>{" "}
-        {w.type === "access"
+        <span className="font-medium text-foreground/80">{w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}</span>{" "}
+        {w.type === "access" && w.invited_by
+          ? `asked to invite ${w.requested_by} to view this nest`
+          : w.type === "access"
           ? `asked for ${w.level === "read" ? "view" : "edit"} access`
           : isArchiveAsk(w)
             ? "asked to archive this nest"
@@ -883,7 +891,7 @@ export default function MyWorkPage() {
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
                       path={w.node_id}
-                      who={queue === "mine" ? w.nest_name : w.requested_by}
+                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${w.requested_by}` : w.requested_by}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
                       onOpen={() => openRow(w)}

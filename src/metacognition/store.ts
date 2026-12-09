@@ -164,6 +164,18 @@ export async function deleteAgent(nestId: string, nodeId: string): Promise<boole
   return res.changes > 0;
 }
 
+/**
+ * triggered_by prefix of a test run (PO-1558 EX-3). Like "schedule:", it keeps
+ * who started it; test runs never feed the agent's memory or its
+ * nothing-changed baseline.
+ */
+export const TEST_PREFIX = "test:";
+
+/** The person in triggered_by, without the test-run marker: for text a person or the model reads. */
+export function startedBy(triggeredBy: string): string {
+  return triggeredBy.startsWith(TEST_PREFIX) ? triggeredBy.slice(TEST_PREFIX.length) : triggeredBy;
+}
+
 /** Is the run row one the server claimed for a metacognition agent? */
 export function isServerRun(run: { claimed_by?: string | null }): boolean {
   return run.claimed_by === SERVER_CLAIM;

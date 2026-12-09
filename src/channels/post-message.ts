@@ -31,7 +31,7 @@ import { canOpenNode, notifyComment } from "../governance/mention-notify.js";
 import { indexPostedMessage, justWritten } from "../mentions/mention-index.js";
 import { wakeForPostedMessage, type WakeOutcome } from "../stream/agent-wake.js";
 import { canSeeRoster, listNestPeople } from "../nests/people-service.js";
-import { isChannelNode } from "./channel-node.js";
+import { channelNameOf, isChannelNode } from "./channel-node.js";
 import { normHandle, resolveBodyMentions } from "./message-meta.js";
 import { indexBroadcast } from "./broadcast.js";
 // Team chat harness C2 (PO-1197): conversations, the live event, 'all' subscribers.
@@ -39,6 +39,8 @@ import { isConversationId } from "../chat/containers.js";
 import { afterPostedMessage, indexConversationAgents } from "../chat/hooks.js";
 import { recordMessageLinks } from "../memory/links.js";
 import { onPostedMessage as watchPostedMessage } from "../memory/watcher.js";
+import { mentionInviteOffer, type InviteAction, type OffNestPerson } from "../mentions/invite-offer.js";
+import { extractMentions } from "../shared/mentions.js";
 
 export type MentionOutcome =
   | { name: string; kind: "person"; display_name: string; notified: boolean }
@@ -53,6 +55,11 @@ export interface PostedMessage {
   /** The message just written (null only if it can't be told apart). */
   comment_id: string | null;
   mentions: MentionOutcome[];
+  /** PO-1625: people the message named who cannot open it, when the poster
+   *  may be told (see mentions/invite-offer.ts). Absent when none. */
+  not_in_nest?: OffNestPerson[];
+  /** What the poster may do about them: share the nest, or ask an owner. */
+  invite_action?: InviteAction;
 }
 
 export async function fanOutPostedMessage(params: {
@@ -121,7 +128,13 @@ export async function fanOutPostedMessage(params: {
       mentions.push({ name: m.name, kind: "person", display_name: p.name?.trim() || p.email, notified });
       continue;
     }
-    const wake = wakes.get(normHandle(m.name));
+    // The nest agent answers a question it is @mentioned in, in a channel
+    // (PO-1550 follow-up): its wake-up is that answer being started. Not for
+    // "@agent remember this" (the listener's ask) or a channel where it is off.
+    const nestAgent = !!m.agent?.nest_agent && !!m.agent.wakeable;
+    const answers =
+      nestAgent && channel && !conversation && commentId && (await (await import("../agents/ask-nest.js")).nestAgentWillAnswer(nestId, channelNameOf(nodeId), body));
+    const wake = nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
     if (m.agent || wake === "sent") {
       mentions.push({ name: m.name, kind: "agent", wake: wake ?? (m.agent?.wakeable ? "skipped" : "no_webhook") });
     } else {
@@ -131,7 +144,18 @@ export async function fanOutPostedMessage(params: {
   // A dm's agent is addressed without an @: its outcome too, so a held-back wake isn't silent.
   const listed = new Set(mentions.map((m) => normHandle(m.name)));
   for (const [handle, wake] of wakes) if (!listed.has(handle)) mentions.push({ name: handle, kind: "agent", wake });
+  // PO-1625: who it named that is not in the nest, and the explicit invite on offer.
+  // A DM (conversation) has its own member list: not offered there.
+  if (!conversation) {
+    const offer = await mentionInviteOffer({ nestId, nodeId, names: extractMentions(body || ""), actorEmail: authorEmail, actorUserId: params.authorUserId });
+    if (offer) Object.assign(posted, offer);
+  }
   return posted;
+}
+
+/** PO-1625: the invite offer's fields for a response, or nothing. */
+export function inviteFields(p: Pick<PostedMessage, "not_in_nest" | "invite_action">): Partial<PostedMessage> {
+  return p.not_in_nest?.length ? { not_in_nest: p.not_in_nest, invite_action: p.invite_action } : {};
 }
 
 /** The outcomes in one line, for a tool's text result; "" when none. */
