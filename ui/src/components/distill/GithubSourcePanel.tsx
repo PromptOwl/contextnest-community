@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 const CONNECTIONS_KEY = ["connections"] as const;
 const LINK = "inline-flex items-center gap-1 underline-offset-2 hover:underline";
 
-export function GithubSourcePanel({ nestId, initial, busy, problem, onStart }: SourcePanelProps) {
+export function GithubSourcePanel({ nestId, initial, busy, problem, onStart, submitLabel }: SourcePanelProps) {
   const qc = useQueryClient();
   const [repo, setRepo] = useState(initial.repo);
   const [ref, setRef] = useState(initial.ref);
@@ -134,7 +134,7 @@ export function GithubSourcePanel({ nestId, initial, busy, problem, onStart }: S
 
         <Button type="submit" disabled={!nestId || !repo.trim() || busy}>
           {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />}
-          Distill
+          {submitLabel ?? "Distill"}
         </Button>
         <NextStep code={problem?.code ?? null} connection={connection} connectHref={connectHref} />
       </form>

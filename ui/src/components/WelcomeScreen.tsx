@@ -8,7 +8,8 @@
  *   2. Connect a harness — Local (one tile per agent client, each with the
  *                         nest's MCP URL and the connect proof: the server saw
  *                         a real read), Central lite, Central durable
- *   3. Fill it          — write, distill a site or repo, or connect Slack
+ *   3. Fill it          — write, distill a source (the form of the Distill
+ *                         page), or connect Slack
  *
  * Pure logic lives in lib/onboarding.ts; every server call is /onboarding/*.
  * Motion is tied to real events only: a spinner while a request or a poll is
@@ -32,10 +33,9 @@ import {
 } from "../lib/onboarding";
 import { HOOTIE_OPEN_EVENT } from "../lib/hootie-panel";
 import { distillPath } from "../lib/distill";
-import { DistillAgentPrompt, DistillProgress, useDistillJob } from "./distill/DistillProgress";
+import { DistillForm } from "./distill/DistillForm";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { RecipePicker, useRecipes } from "./recipes/RecipePicker";
 import { HarnessStep } from "./recipes/HarnessStep";
@@ -187,68 +187,41 @@ function TilePanel({ tile, state, onOpenNest, onManageKeys }: { tile: HarnessTil
   );
 }
 
-function DistillCard({ state, onOpenNest }: { state: OnboardingState; onOpenNest: Props["onOpenNest"] }) {
+/** The same form as the Distill page, into the nest of this person. */
+function DistillCard({ state, onOpenNest, onManageKeys }: { state: OnboardingState; onOpenNest: Props["onOpenNest"]; onManageKeys: () => void }) {
   const nest = state.nest;
-  const [url, setUrl] = useState("");
-  const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
-  const [agentPrompt, setAgentPrompt] = useState<{ reason: string; prompt: string } | null>(null);
-  const job = useDistillJob(jobId);
-  const running = job.data?.job.status === "running" || (!!jobId && !job.data);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!nest || !url.trim()) return;
-    setStarting(true);
-    setAgentPrompt(null);
-    try {
-      const out = await api.startDistill(nest.id, url.trim());
-      if (out.mode === "server") setJobId(out.job.id);
-      else setAgentPrompt({ reason: out.reason, prompt: out.prompt });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "The distill could not start.");
-    } finally {
-      setStarting(false);
-    }
-  };
-
   return (
-    <Card>
+    <Card className="md:col-span-2" data-testid="welcome-distill">
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <Sparkles className="h-4 w-4 text-muted-foreground" aria-hidden /> Distill a site or repo
+          <Sparkles className="h-4 w-4 text-muted-foreground" aria-hidden /> Distill a source
         </CardTitle>
         <CardDescription>
-          Give a public site or a public GitHub repo. {state.distill.mode === "server" ? "This server writes a first set of linked documents into your nest as drafts. You review them before your agents can use them." : "You get a prompt to give your connected agent."}
+          Turn a repository, a site, a Google Drive folder, or content that your agent reads with MCP into a first set of linked documents. Each document is a draft until you approve it.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <form onSubmit={submit} className="flex gap-2">
-          <Input
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://example.com or github.com/owner/repo"
-            aria-label="Site or repo URL"
-            disabled={!nest || running}
-            inputMode="url"
-          />
-          <Button type="submit" disabled={!nest || !url.trim() || starting || running}>
-            {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Distill"}
-          </Button>
-        </form>
-        {jobId && (
-          <DistillProgress job={job.data?.job}>
-            {nest && (
+        {nest ? (
+          <DistillForm
+            nestId={nest.id}
+            target={async () => nest}
+            initial={{ source: null, repo: "", ref: "" }}
+            jobId={jobId}
+            onJobId={setJobId}
+            onManageKeys={onManageKeys}
+            drafts={() => (
               <Button variant="outline" size="sm" onClick={() => onOpenNest(nest)}>
                 Review the drafts <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
               </Button>
             )}
-          </DistillProgress>
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">Create your nest first.</p>
         )}
-        {agentPrompt && <DistillAgentPrompt {...agentPrompt} />}
         {nest && (
           <a className="inline-block text-xs text-muted-foreground underline-offset-2 hover:underline" href={distillPath({ into: nest.id })}>
-            More sources
+            Open the Distill page for recent runs and schedules
           </a>
         )}
       </CardContent>
@@ -480,7 +453,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onManageKe
               </Button>
             </CardContent>
           </Card>
-          <DistillCard state={state} onOpenNest={onOpenNest} />
+          <DistillCard state={state} onOpenNest={onOpenNest} onManageKeys={onManageKeys} />
           <SlackCard state={state} />
         </div>
       </Step>

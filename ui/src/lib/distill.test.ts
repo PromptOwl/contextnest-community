@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { NEW_NEST, distillPath, newNestName, pickNest, readDistillReturn, repoName, writableNests } from "./distill";
+import {
+  NEW_NEST,
+  PROVIDER_NAMES,
+  connectErrorText,
+  describeTiming,
+  distillPath,
+  lastRunText,
+  newNestName,
+  parseMcpArgs,
+  pickNest,
+  providerOfSource,
+  readDistillReturn,
+  repeatTiming,
+  repoName,
+  writableNests,
+} from "./distill";
 import { nestIdFromLocation } from "./nest-url";
 
 describe("the Distill page address", () => {
@@ -62,5 +77,69 @@ describe("the nest picker", () => {
       "all the notes of the support team about the refund process",
     );
     expect(newNestName({ kind: "site", url: "" }, [])).toBe("Distill");
+  });
+});
+
+describe("the schedule helpers", () => {
+  const none = { every_minutes: null, at_time: null, weekday: null, time_zone: null };
+  it("describeTiming says the repeat in words", () => {
+    expect(describeTiming({ ...none, every_minutes: 60 })).toBe("Every hour");
+    expect(describeTiming({ ...none, every_minutes: 360 })).toBe("Every 6 hours");
+    expect(describeTiming({ ...none, every_minutes: 90 })).toBe("Every 90 minutes");
+    expect(describeTiming({ ...none, at_time: "09:00", time_zone: "Europe/London" })).toBe("Every day at 09:00 (Europe/London)");
+    expect(describeTiming({ ...none, at_time: "09:00", weekday: 1, time_zone: "Europe/London" })).toBe("Every Monday at 09:00 (Europe/London)");
+    expect(describeTiming({ ...none, at_time: "18:30", weekday: 0, time_zone: "America/New_York" })).toBe("Every Sunday at 18:30 (America/New_York)");
+  });
+  it("repeatTiming gives the timing of POST /distill/schedules", () => {
+    const form = { hours: 6, time: "09:00", weekday: 3 };
+    expect(repeatTiming({ ...form, kind: "hours" }, "Europe/London")).toEqual({ every_minutes: 360 });
+    expect(repeatTiming({ ...form, kind: "hours", hours: 1.5 }, "Europe/London")).toEqual({ every_minutes: 90 });
+    expect(repeatTiming({ ...form, kind: "day" }, "Europe/London")).toEqual({ at_time: "09:00", time_zone: "Europe/London", weekday: null });
+    expect(repeatTiming({ ...form, kind: "week" }, "Asia/Tokyo")).toEqual({ at_time: "09:00", time_zone: "Asia/Tokyo", weekday: 3 });
+  });
+  it("lastRunText says how the last run ended", () => {
+    const s = { last_error: null, last_success_at: null, last_drafts: null, enabled: true, failures: 0 };
+    expect(lastRunText(s)).toBe("Not run yet.");
+    expect(lastRunText({ ...s, last_error: "The site answered 500.", failures: 1 })).toBe("Last run failed: The site answered 500.");
+    expect(lastRunText({ ...s, last_error: "The site answered 500.", failures: 3, enabled: false })).toBe("Paused after 3 failed runs: The site answered 500.");
+    // Switched off by the person, not paused by failures.
+    expect(lastRunText({ ...s, last_error: "The site answered 500.", failures: 1, enabled: false })).toBe("Last run failed: The site answered 500.");
+    expect(lastRunText({ ...s, last_success_at: "2026-06-10T08:05:00Z", last_drafts: 0 })).toBe("Last run: nothing new.");
+    expect(lastRunText({ ...s, last_success_at: "2026-06-10T08:05:00Z", last_drafts: 1 })).toBe("Last run: 1 draft.");
+    expect(lastRunText({ ...s, last_success_at: "2026-06-10T08:05:00Z", last_drafts: 4 })).toBe("Last run: 4 drafts.");
+  });
+  it("parseMcpArgs gives a JSON object, or null", () => {
+    expect(parseMcpArgs("")).toEqual({});
+    expect(parseMcpArgs("   ")).toEqual({});
+    expect(parseMcpArgs(' {"query": "roadmap", "limit": 5} ')).toEqual({ query: "roadmap", limit: 5 });
+    for (const bad of ["[1, 2]", "null", "42", '"text"', "{query: roadmap}", "{"]) expect(parseMcpArgs(bad), bad).toBeNull();
+  });
+});
+
+describe("the connect messages", () => {
+  it("connectErrorText names Google Drive for the google provider, and GitHub by default", () => {
+    expect(connectErrorText("denied", "google")).toBe("You cancelled on Google Drive. Nothing was connected.");
+    expect(connectErrorText("oauth", "google")).toBe("Google Drive did not complete the sign-in, or did not give read access. Connect again.");
+    expect(connectErrorText("not_configured", "google")).toBe("Google Drive is not set up on this server. Ask a server admin.");
+    expect(connectErrorText("session", "google")).toMatch(/before Google Drive returned/);
+    expect(connectErrorText("denied")).toBe("You cancelled on GitHub. Nothing was connected.");
+    expect(connectErrorText("denied", "dropbox")).toBe("You cancelled on the provider. Nothing was connected.");
+    expect(connectErrorText("no_such_code", "google")).toBe("The connection was not completed. Connect again.");
+    expect(PROVIDER_NAMES).toEqual({ github: "GitHub", google: "Google Drive" });
+  });
+  it("providerOfSource maps the gdrive tab to google, and each other tab to github", () => {
+    expect(providerOfSource("gdrive")).toBe("google");
+    expect(providerOfSource("github")).toBe("github");
+    expect(providerOfSource(null)).toBe("github");
+  });
+});
+
+describe("the new nest name for gdrive and mcp_server", () => {
+  it("names a new nest after the Drive item or the MCP tool", () => {
+    expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01", name: " Team notes " }, [])).toBe("Team notes");
+    expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01", name: "Team notes" }, ["team notes"])).toBe("Team notes 2");
+    expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01" }, [])).toBe("Distill");
+    expect(newNestName({ kind: "mcp_server", url: "https://mcp.notion.test/mcp", tool: "search" }, [])).toBe("search");
+    expect(newNestName({ kind: "mcp_server", url: "https://mcp.notion.test/mcp", tool: "" }, [])).toBe("Distill");
   });
 });

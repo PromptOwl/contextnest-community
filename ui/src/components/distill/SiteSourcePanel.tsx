@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { SourcePanelProps } from "../../lib/distill-sources";
 
-export function SiteSourcePanel({ nestId, busy, onStart }: SourcePanelProps) {
+export function SiteSourcePanel({ nestId, busy, onStart, submitLabel }: SourcePanelProps) {
   const [url, setUrl] = useState("");
   return (
     <form
@@ -23,7 +23,7 @@ export function SiteSourcePanel({ nestId, busy, onStart }: SourcePanelProps) {
       </div>
       <Button type="submit" disabled={!nestId || !url.trim() || busy}>
         {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />}
-        Distill
+        {submitLabel ?? "Distill"}
       </Button>
     </form>
   );

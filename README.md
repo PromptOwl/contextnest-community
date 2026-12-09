@@ -90,7 +90,7 @@ For redistribution, hosted-service, OEM, or regulated-industry licensing, contac
 
 ## First five minutes
 
-1. **Create a nest.** A new account with no nest opens on **Getting started**: one click makes your own nest, connects your agents and fills it (write, distill a public site or GitHub repo, or connect Slack). The **Distill** page does the same for any nest you can edit, and for a private GitHub repository after you connect GitHub. Otherwise use the Nests page, or **Import folder** to bring in Markdown you already have.
+1. **Create a nest.** A new account with no nest opens on **Getting started**: one click makes your own nest, connects your agents and fills it (write, distill a public site or GitHub repo, or connect Slack). The **Distill** page does the same for any nest you can edit, for a private GitHub repository after you connect GitHub, for a Google Drive folder after you connect Google Drive, and for an MCP server. A distill can also repeat on a schedule (for example, your meeting notes each day), and each run reads only what is new. Otherwise use the Nests page, or **Import folder** to bring in Markdown you already have.
 2. **Write a document.** `[[Title]]` links another document, `@name` mentions a person, tags go under the title. Every save is a version.
 3. **Turn on stewardship** (nest Settings) if you want review. Saves become drafts; **Submit for review**; a steward approves or rejects. Alone? Allow self-approve and you get the history without the ceremony.
 4. **Connect an agent.** Inside a nest, **Connect** (bottom of the sidebar) gives you the MCP URL and a REST snippet; **Add with AI** (nest overview) is a prompt that has an agent write context in. Mint a key under Workspace → API keys.
@@ -166,7 +166,7 @@ The **Community Edition** column is the Free and Self-Hosted plans. Enterprise f
 | Team chat (`TEAM_CHAT_ENABLED`) — channels, private channels, direct and group messages, reactions, pins, saved messages, search, presence and live updates, for people and agents alike | ✅ | ✅ |
 | Agents in the conversation — `@hootie` answers in a thread, agents are hired from a catalog, @mentions wake an agent's webhook, a thread becomes a decision or task node, **Remember this** turns chat into reviewed knowledge | ✅ | ✅ |
 | Control room (with Surfaces on) — decision ledger of every agent decision, rollups, agent event API, guided Slack setup | ✅ | ✅ |
-| Getting started — first-run onboarding: own nest, connect agents, distill a site or repo into drafts | ✅ | ✅ |
+| Getting started — first-run onboarding: own nest, connect agents, distill a site, repo, Google Drive folder or MCP server into drafts, once or on a schedule | ✅ | ✅ |
 | One-click public link for a document, with link previews in Slack and chat | ✅ | ✅ |
 | Review queue in My Work — Request changes vs Reject, bulk approve, a plain "What changed" summary | ✅ | ✅ |
 | Archive documents — out of lists, search and AI retrieval, history kept, restore any time | ✅ | ✅ |

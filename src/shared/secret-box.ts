@@ -62,6 +62,7 @@ const SECRET_SETTINGS = new Set([
   "SURFACES_SLACK_HOSTED_SIGNING_SECRET",
   "GITHUB_APP_CLIENT_SECRET",
   "GITHUB_APP_PRIVATE_KEY",
+  "GOOGLE_DRIVE_CLIENT_SECRET",
 ]);
 
 export function isSecretSetting(name: string): boolean {

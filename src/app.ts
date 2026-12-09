@@ -98,9 +98,10 @@ import { metacognitionRoutes } from "./metacognition/routes.js";
 import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
-import { distillRoutes } from "./distill/routes.js";
+import { distillRoutes, distillScheduleRoutes } from "./distill/routes.js";
 import { connectionCallbackRoutes, connectionRoutes } from "./connections/routes.js";
 import { githubEnabled, validPrivateKey } from "./connections/github/app.js";
+import { driveEnabled } from "./connections/google/drive.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
@@ -1130,6 +1131,10 @@ export function createApp(): Hono<AuthEnv> {
     github_app_client_id: config.GITHUB_APP_CLIENT_ID ?? "",
     github_app_client_secret_set: !!config.GITHUB_APP_CLIENT_SECRET,
     github_app_private_key_set: !!config.GITHUB_APP_PRIVATE_KEY,
+    // The Google OAuth client for Drive on the Distill page; the secret is presence only.
+    google_drive_ready: driveEnabled(),
+    google_drive_client_id: config.GOOGLE_DRIVE_CLIENT_ID ?? "",
+    google_drive_client_secret_set: !!config.GOOGLE_DRIVE_CLIENT_SECRET,
     experimental_doc_stream_enabled: config.EXPERIMENTAL_DOC_STREAM,
     experimental_doc_pins: config.EXPERIMENTAL_DOC_PINS,
     experimental_agent_stream_enabled: config.EXPERIMENTAL_AGENT_STREAM,
@@ -1729,6 +1734,9 @@ export function createApp(): Hono<AuthEnv> {
       ["github_app_slug", "GITHUB_APP_SLUG", /^[a-z0-9][a-z0-9-]{0,99}$/i, "The slug is the last part of github.com/apps/<slug>."],
       ["github_app_client_id", "GITHUB_APP_CLIENT_ID", /^[A-Za-z0-9._-]{1,100}$/, "The client ID is a single value with no spaces."],
       ["github_app_client_secret", "GITHUB_APP_CLIENT_SECRET", /^\S{1,256}$/, "The client secret is a single value with no spaces."],
+      // The Google OAuth client of the Drive source.
+      ["google_drive_client_id", "GOOGLE_DRIVE_CLIENT_ID", /^[A-Za-z0-9._-]{1,200}$/, "The client ID is a single value with no spaces, such as 1234-abc.apps.googleusercontent.com."],
+      ["google_drive_client_secret", "GOOGLE_DRIVE_CLIENT_SECRET", /^\S{1,256}$/, "The client secret is a single value with no spaces."],
     ] as const) {
       if (!(key in body)) continue;
       const v = typeof body[key] === "string" ? body[key].trim() : "";
@@ -2999,6 +3007,8 @@ export function createApp(): Hono<AuthEnv> {
   // here may match it: a Hono "/distill/*" would.
   app.use("/distill/jobs/*", flexAuthMiddleware);
   app.route("/distill/jobs", distillRoutes);
+  app.use("/distill/schedules/*", flexAuthMiddleware);
+  app.route("/distill/schedules", distillScheduleRoutes);
 
   // Source connections. The browser return is mounted BEFORE the auth
   // middleware: its handler reads the session cookie itself.

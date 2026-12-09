@@ -352,4 +352,6 @@ export const githubSource: DistillSource<GithubRef> = {
   preflight: async (ref, userId) => ({ private: (await accessOf(ref, userId))?.repo.private ?? false }),
   fetch: fetchGithub,
   limits: { maxChunks: MAX_REPO_CHUNKS },
+  // The server stores no GitHub token of the person, so only the browser can renew the 24-hour check.
+  noPrivateSchedule: "A schedule cannot read a private repository: GitHub checks your access again in the browser each day. Schedule a public repository, or distill this one by hand.",
 };

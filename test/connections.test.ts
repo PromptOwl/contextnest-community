@@ -707,6 +707,8 @@ describe("connections", () => {
       const r = await routes(asBrowser(owner));
       expect(JSON.parse(r.list.text).providers).toEqual([
         { id: "github", enabled: true, connected: true, account_label: "octo-label", verified_at: expect.any(String), stale: false, error: null, manage_url: "https://github.com/apps/nest-distill/installations/new" },
+        // No GOOGLE_DRIVE_CLIENT_ID or GOOGLE_DRIVE_CLIENT_SECRET in this suite.
+        { id: "google", enabled: false, connected: false, account_label: null, verified_at: null, stale: false, error: null, manage_url: null },
       ]);
       expect(r.begin.status).toBe(302);
       expect(r.begin.location).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize/);

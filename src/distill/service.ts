@@ -35,7 +35,7 @@
  *   - Secrets: redactSecrets runs on the text of a repository before a model
  *     call, and on every title, tag and body before the write.
  */
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { getDb } from "../db/client.js";
@@ -51,7 +51,7 @@ import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/
 import { resolveNestPermission } from "../shared/access.js";
 import { redactSecrets } from "./redact.js";
 import { parseSource, readSource, sourceFromUrl, type ParsedSource } from "./sources/index.js";
-import { CHUNK_CHARS, MAX_CHUNKS, type FetchLike, type SourceDoc } from "./sources/types.js";
+import { CHUNK_CHARS, MAX_CHUNKS, type FetchLike, type SourceDoc, type SourceSection } from "./sources/types.js";
 import { decodeEntities, defaultFetch } from "./sources/web.js";
 
 // ─── limits ──────────────────────────────────────────────────────────────────
@@ -441,6 +441,29 @@ export async function listDistillJobs(userId: string, limit = 10): Promise<Disti
 /** Jobs running in this process (the MAX_SERVER_JOBS cap is per process). */
 let runningJobs = 0;
 
+/** A run of a saved distill (schedules.ts): nobody is present to take an agent prompt. */
+export interface ScheduledRun {
+  /** The folder of this run's drafts. */
+  folder: string;
+  /** Hashes of the sections that earlier runs sent to the model. */
+  seen: Set<string>;
+  /** Called once when the job ends. It must not throw. */
+  onFinish: (outcome: RunOutcome) => Promise<void>;
+}
+
+export type RunOutcome = { ok: true; drafts: number; consumed: string[] } | { ok: false; error: string };
+
+export interface StartOptions {
+  nestId: string;
+  userId: string;
+  userEmail: string;
+  /** `{ kind, … }`. Without it, `url` is the source. */
+  source?: unknown;
+  url?: unknown;
+  fetchImpl?: FetchLike;
+  run?: ScheduledRun;
+}
+
 export type StartDistillResult =
   | { mode: "server"; job: DistillJob }
   | { mode: "agent"; reason: string; prompt: string; ontology_id: string };
@@ -455,26 +478,25 @@ export type StartDistillResult =
  * limit, all before the ontology is written into the nest. The hourly run is spent only once the
  * job row exists, so a failed INSERT costs nothing.
  */
-export async function startDistill(opts: {
-  nestId: string;
-  userId: string;
-  userEmail: string;
-  /** `{ kind, … }`. Without it, `url` is the source. */
-  source?: unknown;
-  url?: unknown;
-  fetchImpl?: FetchLike;
-}): Promise<StartDistillResult> {
+export async function startDistill(opts: StartOptions): Promise<StartDistillResult> {
   const parsed = opts.source === undefined ? sourceFromUrl(opts.url) : parseSource(opts.source);
   const perm = await resolveNestPermission(opts.nestId, opts.userId).catch(() => null);
   if (!perm || perm === "none") throw new AppError(404, "Nest not found.");
   if (perm === "read") throw new AppError(403, "You need edit access to this nest to distill into it.");
   const credential = config.DISTILL_ENABLED ? distillCredential(await storedEnvValues(opts.nestId)) : null;
-  const pre = await parsed.source.preflight?.(parsed.ref, opts.userId);
+  const pre = await parsed.source.preflight?.(parsed.ref, opts.userId, opts.nestId);
   if (pre?.private && !credential) {
     throw new CodedError(
       409,
-      "This server has no model key for the distill, and the prompt for your own agent cannot read a private repository. Ask a server admin to set the model gateway in Server settings.",
+      "This server has no model key for the distill, and only the server can read this source (a private repository, Google Drive or an MCP server). Ask a server admin to set the model gateway in Server settings.",
       "private_needs_server_model",
+    );
+  }
+  if (opts.run && (!credential || parsed.source.agentOnly)) {
+    throw new CodedError(
+      409,
+      parsed.source.agentOnly ? "Only your own agent can read this source, so a schedule cannot run it." : "This server has no model key for the distill now, so a schedule cannot run.",
+      "needs_server_model",
     );
   }
   if (!credential || parsed.source.agentOnly) {
@@ -528,7 +550,7 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 async function claimAndRun(
-  opts: { nestId: string; userId: string; userEmail: string; fetchImpl?: FetchLike },
+  opts: StartOptions,
   parsed: ParsedSource,
   credential: ModelCredential,
 ): Promise<StartDistillResult> {
@@ -591,14 +613,25 @@ export async function settleDistills(): Promise<void> {
 async function runJob(
   id: string,
   parsed: ParsedSource,
-  opts: { nestId: string; userId: string; userEmail: string; fetchImpl?: FetchLike },
+  opts: StartOptions,
   credential: ModelCredential,
   ontology: string,
 ): Promise<void> {
   try {
-    const doc = await readSource(parsed, { userId: opts.userId, fetchImpl: opts.fetchImpl ?? defaultFetch() });
-    const chunks = chunkSource(doc, parsed.source.limits?.maxChunks);
-    if (!chunks.length || chunks.every((c) => c.trim().length < 50)) throw new ValidationError("The page has too little text to distill.");
+    const doc = await readSource(parsed, { userId: opts.userId, nestId: opts.nestId, fetchImpl: opts.fetchImpl ?? defaultFetch() });
+    const maxChunks = parsed.source.limits?.maxChunks ?? MAX_CHUNKS;
+    // A scheduled run reads only the sections that no earlier run sent to the model.
+    // 90%: the chunker adds a source line to each section, and a section that it cuts is still marked seen.
+    const fresh = opts.run ? newSections(doc.sections, opts.run.seen, Math.floor(maxChunks * CHUNK_CHARS * 0.9)) : null;
+    const consumed = fresh?.map((f) => f.hash) ?? [];
+    const chunks = chunkSource(fresh ? { ...doc, sections: fresh.map((f) => f.section) } : doc, maxChunks);
+    if (!chunks.length || chunks.every((c) => c.trim().length < 50)) {
+      if (!opts.run) throw new ValidationError("The page has too little text to distill.");
+      // Nothing new, or too little to distill: a good run with no drafts and no model call.
+      await update(id, { status: "done", phase: "done", done_steps: 0, total_steps: 0, nodes: [] });
+      await opts.run.onFinish({ ok: true, drafts: 0, consumed });
+      return;
+    }
     const model = hootieModel(credential);
     // Steps: each chunk, the organize pass, then each write (added once known).
     await update(id, { phase: "extracting", done_steps: 0, total_steps: chunks.length + 1 });
@@ -612,7 +645,7 @@ async function runJob(
     if (!nodes.length) throw new ValidationError("The model returned no documents for this source.");
     const total = chunks.length + 1 + nodes.length;
     await update(id, { phase: "writing", done_steps: chunks.length + 1, total_steps: total });
-    const folder = `distilled/${(doc.folder ?? doc.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "source"}`;
+    const folder = opts.run?.folder ?? `distilled/${folderSlug(doc.folder ?? doc.title) || "source"}`;
     const written: DistillJob["nodes"] = [];
     for (const n of nodes) {
       try {
@@ -634,6 +667,7 @@ async function runJob(
     }
     if (!written.length) throw new ValidationError("No documents could be written into the nest.");
     await update(id, { status: "done", phase: "done", done_steps: total, total_steps: total, nodes: written });
+    await opts.run?.onFinish({ ok: true, drafts: written.length, consumed });
   } catch (err) {
     const message =
       err instanceof AppError
@@ -644,5 +678,31 @@ async function runJob(
     if (!(err instanceof AppError)) console.error(`[distill] ${id} failed`, err instanceof Error ? err.message : err);
     const error_code = err instanceof CodedError ? err.code : null;
     await update(id, { status: "failed", phase: "failed", error: message, error_code }).catch((e) => console.error(`[distill] ${id}: could not record the failure`, e));
+    await opts.run?.onFinish({ ok: false, error: message });
   }
+}
+
+/** A folder name from free text: lower case, a-z, 0-9 and "-", at most 60 characters. */
+export function folderSlug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
+}
+
+export const sectionHash = (s: SourceSection) => createHash("sha256").update(`${s.locator}\n${s.text}`).digest("hex").slice(0, 16);
+
+/**
+ * The sections that are not in `seen`, in order, up to about `budget`
+ * characters (always at least one). The rest wait for the next run, so a
+ * section is marked seen only when it went to the model.
+ */
+export function newSections(sections: SourceSection[], seen: Set<string>, budget: number): Array<{ section: SourceSection; hash: string }> {
+  const out: Array<{ section: SourceSection; hash: string }> = [];
+  let used = 0;
+  for (const section of sections) {
+    const hash = sectionHash(section);
+    if (seen.has(hash)) continue;
+    if (out.length && used + section.text.length > budget) break;
+    out.push({ section, hash });
+    used += section.text.length;
+  }
+  return out;
 }

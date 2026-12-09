@@ -5,7 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
-import { DISTILL_JOB_COLUMNS } from "../distill/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -2981,6 +2981,13 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("111_source_connections")) {
     db.exec(CONNECTIONS_DDL);
     recordMigration("111_source_connections");
+  }
+
+  // 112: saved distills with a schedule (src/distill/schedules.ts).
+  //   Shared DDL with Postgres (src/distill/schema-ddl.ts).
+  if (!hasMigration("112_distill_schedules")) {
+    db.exec(DISTILL_SCHEDULES_DDL);
+    recordMigration("112_distill_schedules");
   }
 }
 

@@ -7,6 +7,14 @@
  *   GET  /distill/jobs                          the last jobs of the caller
  *   GET  /distill/jobs/:id                      one job, for its owner
  *
+ * Saved distills with a schedule, mounted at /distill/schedules:
+ *
+ *   GET    /distill/schedules                    the schedules of the caller
+ *   POST   /distill/schedules                    {name, nest_id, source, every_minutes | at_time, time_zone, weekday?}
+ *   PATCH  /distill/schedules/:id                {name?, enabled?, every_minutes? | at_time?…}
+ *   DELETE /distill/schedules/:id
+ *   POST   /distill/schedules/:id/run            run it now
+ *
  * POST /onboarding/distill and the MCP tool context_distill call the same service.
  */
 import { Hono, type Context } from "hono";
@@ -16,6 +24,7 @@ import { getDb } from "../db/client.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { CodedError, AppError } from "../shared/errors.js";
 import { getDistillJob, listDistillJobs, startDistill, TooManyRequestsError } from "./service.js";
+import { createSchedule, deleteSchedule, listSchedules, runScheduleNow, updateSchedule } from "./schedules.js";
 
 type C = Context<AuthEnv>;
 
@@ -63,4 +72,56 @@ distillRoutes.get("/:id", async (c) => {
   const job = await getDistillJob(c.req.param("id"), c.get("userId"));
   if (!job) return c.json({ error: "Not found" }, 404);
   return c.json({ job });
+});
+
+export const distillScheduleRoutes = new Hono<AuthEnv>();
+
+distillScheduleRoutes.use(
+  "*",
+  personalGate({ what: "distill schedules", writes: (c) => c.req.method !== "GET", createsContent: (c) => c.req.method === "POST" }),
+);
+
+/** A schedule writes into a nest and spends a model key with nobody present: the person's own full credential only. */
+const SCHEDULE_CREDENTIAL = "Schedules need your own full credential (a browser session or a read-write key).";
+
+distillScheduleRoutes.get("/", async (c) => c.json({ schedules: await listSchedules(c.get("userId")) }));
+
+distillScheduleRoutes.post("/", async (c) => {
+  if (!credentialMayContribute(c)) return c.json({ error: SCHEDULE_CREDENTIAL }, 403);
+  try {
+    const b = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    return c.json({ schedule: await createSchedule(c.get("userId"), b) }, 201);
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+distillScheduleRoutes.patch("/:id", async (c) => {
+  if (!credentialMayContribute(c)) return c.json({ error: SCHEDULE_CREDENTIAL }, 403);
+  try {
+    const b = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    return c.json({ schedule: await updateSchedule(c.req.param("id"), c.get("userId"), b) });
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+distillScheduleRoutes.delete("/:id", async (c) => {
+  if (!credentialMayContribute(c)) return c.json({ error: SCHEDULE_CREDENTIAL }, 403);
+  try {
+    await deleteSchedule(c.req.param("id"), c.get("userId"));
+    return c.json({ deleted: true });
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+distillScheduleRoutes.post("/:id/run", async (c) => {
+  if (!credentialMayContribute(c)) return c.json({ error: SCHEDULE_CREDENTIAL }, 403);
+  try {
+    const out = await runScheduleNow(c.req.param("id"), c.get("userId"));
+    return c.json(out, out.mode === "server" ? 202 : 200);
+  } catch (err) {
+    return fail(c, err);
+  }
 });

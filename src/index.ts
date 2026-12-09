@@ -354,6 +354,10 @@ ${config.AUTH_MODE === "key" ? `
     .then((n) => n && console.log(`[distill] closed ${n} job(s) left running by a previous process`))
     .catch((err) => console.error("[distill] orphan sweep failed", err));
 
+  // Saved distills on a schedule: a 60-second check in this process. It reads
+  // DISTILL_ENABLED on each pass, so the admin switch works at runtime.
+  void import("./distill/schedules.js").then((m) => m.startDistillScheduler());
+
   // Rate-limit bucket GC — bounded keys can still accumulate across a long
   // uptime; sweep expired buckets every 10 minutes.
   setInterval(() => sweepStale(), 10 * 60_000).unref?.();

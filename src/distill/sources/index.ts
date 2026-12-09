@@ -1,13 +1,14 @@
 /** The source registry of the distill: one entry for each adapter. */
 import { OutboundBlockedError } from "../../metacognition/net.js";
 import { AppError, ValidationError } from "../../shared/errors.js";
+import { gdriveSource } from "./gdrive.js";
 import { githubSource } from "./github.js";
-import { mcpSource } from "./mcp.js";
+import { mcpServerSource, mcpSource } from "./mcp.js";
 import { siteSource } from "./site.js";
 import type { DistillSource, FetchLike, SourceContext, SourceDoc } from "./types.js";
 import { defaultFetch, parseGithubRepo, validateDistillUrl } from "./web.js";
 
-const SOURCES: DistillSource[] = [githubSource, siteSource, mcpSource];
+const SOURCES: DistillSource[] = [githubSource, siteSource, gdriveSource, mcpSource, mcpServerSource];
 
 /** One checked input: the adapter and the reference that it parsed. */
 export interface ParsedSource {

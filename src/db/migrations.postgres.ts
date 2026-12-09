@@ -5,7 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
-import { DISTILL_JOB_COLUMNS } from "../distill/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -141,6 +141,7 @@ export const HISTORICAL_MIGRATIONS = [
   "109_container_nest_consents",
   "110_distill_sources",
   "111_source_connections",
+  "112_distill_schedules",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1674,6 +1675,9 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 111 parity: source connections.
   await db.exec(CONNECTIONS_DDL);
+
+  // Migration 112 parity: saved distills with a schedule.
+  await db.exec(DISTILL_SCHEDULES_DDL);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

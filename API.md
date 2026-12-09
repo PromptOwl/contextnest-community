@@ -321,7 +321,7 @@ Browser only. Redirects to `/surfaces/slack/hosted/oauth/self-serve`, which star
 The API of the Distill page (`/distill`). `POST /onboarding/distill` and the MCP tool `context_distill` start the same jobs with a URL. The bare path `/distill` is the app page and has no API handler. A nest-scoped key gets `403` on every route.
 
 ### POST `/distill/jobs`
-Body `{ nest_id, source }`. `source` is `{ kind: "github", repo, ref? }`, `{ kind: "site", url }` or `{ kind: "mcp", what }`. `repo` is `owner/repo`, `github.com/owner/repo`, a full GitHub URL or `git@github.com:owner/repo.git`; `ref` is a branch, a tag or a commit. The answers and the limits are those of `POST /onboarding/distill`.
+Body `{ nest_id, source }`. `source` is `{ kind: "github", repo, ref? }`, `{ kind: "site", url }`, `{ kind: "gdrive", id, name? }`, `{ kind: "mcp", what }` or `{ kind: "mcp_server", url, tool, args?, auth_env? }`. `repo` is `owner/repo`, `github.com/owner/repo`, a full GitHub URL or `git@github.com:owner/repo.git`; `ref` is a branch, a tag or a commit. The answers and the limits are those of `POST /onboarding/distill`.
 
 `{ kind: "mcp", what }` is content outside ContextNest that the caller's own agent reads with its MCP servers, for example `the Notion page "Roadmap"` (`what`: 1 to 500 characters, one line). The server never connects to those servers and never runs this distill: the answer is always `200 { mode: "agent", reason, prompt, ontology_id }`, with or without a model key, and no job is made. The agent reads the content, follows the nest's ontology and writes the documents with `context_create` and `publish: false`, so each one is a draft for review. Every agent prompt asks for `publish: false`.
 
@@ -346,12 +346,41 @@ A problem that GitHub reports during the job (for example a `404`) is in `error`
 ### GET `/distill/jobs/:id`
 `{ job }`. Your own jobs only.
 
+`{ kind: "gdrive", id, name? }` is a Google Drive folder or file of the caller, read with the caller's Google Drive connection (see Source connections). `id` is the Drive id (10 to 200 of `A-Z a-z 0-9 _ -`); `name` is only the text of the job row. A folder gives its 20 last-changed Google Docs, plain text and Markdown files (not its subfolders); a file over 2 MB is left out. Only the server reads Drive, so without a model key the answer is `409 { code: "private_needs_server_model" }`. No Google Drive connection is `409 { code: "connection_missing" }`. The files are read inside the job: a connection that Google refuses then fails the job with `error_code: "connection_error"`, and a file of a folder that Drive refuses is left out of the run.
+
+`{ kind: "mcp_server", url, tool, args?, auth_env? }` is one call of `tool` with `args` (a JSON object, at most 4,000 characters) on a remote MCP server (Streamable HTTP). The server makes the call itself, so a schedule can run it. `url` follows the rules of a site URL: `https`, port 443, a public host, checked again at connect time. The text of the answer is the source. The call is made inside the job: an error answer, a missing token value or a server that does not answer fails the job with that message. `auth_env` names a nest environment value that starts with `MCP_`; its value goes to the MCP server as a bearer token. Only a nest owner or admin may name one (`403` otherwise), checked on each start. Without a model key the answer is `409 { code: "private_needs_server_model" }`.
+
+### Distill schedules
+
+A saved distill: a source, a nest, a name and a time, for one person. The server runs it with nobody present, in server mode only, as its owner. Each run:
+
+1. reads the source and keeps only the sections (pages, files, Drive files, the MCP answer) that no earlier run of this schedule sent to the model, up to the size of one run; the rest waits for the next run;
+2. with nothing new, ends as a `done` job with 0 drafts and makes no model call;
+3. writes its drafts into its own folder, `distilled/<name>/<YYYY-MM-DD-HHMM>`, in the time zone of the schedule (UTC for an interval).
+
+The runs are normal jobs: they show in `GET /distill/jobs`, count against the 3 runs an hour, and wait while another distill of the owner runs. A busy refusal is tried again on the next check (every 60 seconds). Any other failure waits for the next time; the third failure in a row pauses the schedule. The check skips a nest that is archived, and does nothing while `DISTILL_ENABLED` is off or the server is read-only. A nest-scoped key gets `403` on every route; a read-only key gets `403` on every write. Writes need the person's own full credential.
+
+### GET `/distill/schedules`
+`{ schedules: [{ id, name, nest_id, source, locator, every_minutes, at_time, weekday, time_zone, enabled, next_due_at, last_run_at, last_success_at, last_job_id, last_drafts, last_error, failures, created_at }] }`: the caller's own schedules. `last_drafts` is the number of drafts of the last good run (`0`: nothing new).
+
+### POST `/distill/schedules`
+Body `{ name, nest_id, source, every_minutes }` or `{ name, nest_id, source, at_time, time_zone, weekday? }`, and `enabled?`. `name`: 1 to 80 characters; it also names the folder of the drafts. `every_minutes`: 60 to 10,080; a new interval schedule runs at the next check. `at_time` is `"HH:MM"` (24-hour) in the IANA `time_zone`; `weekday` is 0 (Sunday) to 6, or `null` for each day; a new time-of-day schedule waits for its time. `source` is a `source` of `POST /distill/jobs`. `201 { schedule }`. Refusals: `400 { code: "needs_server_read" }` for a source that only the caller's agent reads (`mcp`); `409 { code: "needs_server_model" }` when the nest has no model key for the distill or the distill is off; `400 { code: "private_not_schedulable" }` for a private GitHub repository (its access check needs the browser each day); `403` without edit access to the nest; `409` past 20 schedules for each person.
+
+### PATCH `/distill/schedules/:id`
+Body `{ name?, enabled?, every_minutes? | at_time?, time_zone?, weekday? }`. Switching a paused schedule on checks it again like a create and clears its failures. `{ schedule }`.
+
+### DELETE `/distill/schedules/:id`
+`{ deleted: true }`. The drafts of earlier runs stay in the nest.
+
+### POST `/distill/schedules/:id/run`
+Runs the schedule now, also when it is paused. The time of the next run does not change. The answers are those of `POST /distill/jobs`.
+
 ## 1c. Source connections
 
-A connection belongs to one person and gives no other person a read. GitHub is the only provider. Each server needs its own GitHub App (see `GITHUB_APP_ID` in CONFIGURATION.md). A nest-scoped key gets `403` on every route.
+A connection belongs to one person and gives no other person a read. The providers are `github` and `google` (Google Drive). Each server needs its own GitHub App (see `GITHUB_APP_ID` in CONFIGURATION.md) and its own Google OAuth client (see `GOOGLE_DRIVE_CLIENT_ID`). A nest-scoped key gets `403` on every route.
 
 ### GET `/connections`
-`{ providers: [{ id, enabled, connected, account_label, verified_at, stale, error, manage_url }] }`. `enabled` is true when the server has the credentials and the caller can use them. `stale` is true when the last check is older than 24 hours.
+`{ providers: [{ id, enabled, connected, account_label, verified_at, stale, error, manage_url }] }`. `enabled` is true when the server has the credentials and the caller can use them. `stale` is true when the last GitHub check is older than 24 hours. It is always false for `google`: Google checks the access on each read.
 
 ### GET `/connections/:provider/start?return_to=`
 Browser only: an API key gets `403`. Redirects to the provider. `return_to` is a path of this app. 10 starts an hour for each person. A refusal redirects to `return_to` with `connect_error` (`not_configured`, `base_url` or `rate_limited`).
@@ -359,11 +388,14 @@ Browser only: an API key gets `403`. Redirects to the provider. `return_to` is a
 ### GET `/connections/:provider/callback`
 The browser return. The state is bound to the browser session, lives 10 minutes, and is used once, before the code is exchanged. Redirects to `return_to` with `connected=<provider>`, or with `connect_error` (`session`, `state`, `denied`, `oauth` or `no_installation`). `installation_id` in the query is ignored. The token of the person is used for this one request and is not stored.
 
+### GET `/connections/google/files?q=`
+`{ files: [{ id, name, kind, modified_at }] }`: at most 30 folders, Google Docs, plain text and Markdown files of the caller's Drive whose name contains `q` (all when `q` is empty), the last changed first. `kind` is `folder` or `file`. Needs the person's own full credential. The Google connection stores the person's refresh token, encrypted at rest; the access token lives for one read. A refresh that Google refuses marks the connection in error: connect again.
+
 ### GET `/connections/github/repos?q=`
 `{ repos: [{ full_name, private, default_branch }], total, truncated }`: at most 50 repositories of the snapshot that the last connect made. Needs the person's own full credential. `truncated` is true when the snapshot stopped at 20 installations or 1,000 repositories.
 
 ### DELETE `/connections/:provider`
-Removes the connection. The app stays installed on GitHub until the person removes it there.
+Removes the connection and its stored token. The GitHub App stays installed on GitHub, and the Google grant stays in the Google account, until the person removes it there.
 
 ## 2. Nests
 

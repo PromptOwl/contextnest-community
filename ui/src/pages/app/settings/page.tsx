@@ -137,6 +137,8 @@ const TABS: {
       "github_app_client_id",
       "github_app_client_secret",
       "github_app_private_key",
+      "google_drive_client_id",
+      "google_drive_client_secret",
       "experimental_doc_stream_enabled",
       "experimental_doc_pins",
       "team_chat_enabled",
@@ -470,6 +472,45 @@ function GenerateBufferKey({ isSet, onKey }: { isSet: boolean; onKey: (key: stri
 }
 
 /** The registration steps of the GitHub App (Distill page), with the callback URL of this server. */
+function GoogleDriveGuide({ baseUrl }: { baseUrl: string | null | undefined }) {
+  const callback = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/connections/google/callback` : null;
+  return (
+    <details className="rounded-md border px-3 py-2 text-sm" data-testid="google-drive-guide">
+      <summary className="cursor-pointer font-medium">How to make the Google client</summary>
+      <ol className="mt-2 list-decimal space-y-2 pl-5 text-foreground/80">
+        <li>
+          In the Google Cloud console, open a project and turn on the Google Drive API.
+        </li>
+        <li>
+          Set up the OAuth consent screen. Add the scope <code className="rounded bg-muted px-1 text-xs">drive.readonly</code>.
+        </li>
+        <li>
+          Choose the audience. "Internal" (Google Workspace only) needs no Google review. An "External" app in "Testing" status gets tokens that stop after 7 days, so schedules stop too. An "External" app in production needs Google verification, because <code className="rounded bg-muted px-1 text-xs">drive.readonly</code> is a restricted scope.
+        </li>
+        <li>
+          Open{" "}
+          <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer" className="underline">
+            Credentials
+          </a>{" "}
+          and create an OAuth client ID of the type "Web application".
+        </li>
+        {callback ? (
+          <li>
+            Add this authorized redirect URI:
+            <div className="mt-1 flex min-w-0 items-center gap-2">
+              <code className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs">{callback}</code>
+              <CopyButton text={callback} toastMessage="Copied" />
+            </div>
+          </li>
+        ) : (
+          <li className="text-red-800">Set Public base URL in the Basic tab first. The redirect URI is built from it.</li>
+        )}
+        <li>Copy the client ID and the client secret into the fields below.</li>
+      </ol>
+    </details>
+  );
+}
+
 function GithubAppGuide({ baseUrl }: { baseUrl: string | null | undefined }) {
   const callback = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/connections/github/callback` : null;
   return (
@@ -775,7 +816,8 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
         k === "surfaces_slack_hosted_client_secret" ||
         k === "surfaces_slack_hosted_signing_secret" ||
         k === "github_app_client_secret" ||
-        k === "github_app_private_key"
+        k === "github_app_private_key" ||
+        k === "google_drive_client_secret"
       ) {
         const v = draft[k];
         return (typeof v === "string" && v.trim() !== "") || v === null;
@@ -1527,6 +1569,39 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                   onChange={(v) => set({ github_app_private_key: v })}
                   placeholder="-----BEGIN RSA PRIVATE KEY-----"
                   error={fieldErrors.github_app_private_key}
+                />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Google Drive for Distill</CardTitle>
+                <CardDescription>
+                  Lets a person connect Google Drive on the Distill page and
+                  distill a Drive folder or file, also on a schedule. It is on
+                  when both values are set.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-sm">{settings?.google_drive_ready ? "On" : "Off: not all values are set."}</p>
+                <GoogleDriveGuide baseUrl={draft.public_base_url} />
+                <div className="space-y-1.5">
+                  <Label htmlFor="google-drive-client-id">Client ID</Label>
+                  <TextField
+                    id="google-drive-client-id"
+                    error={fieldErrors.google_drive_client_id}
+                    value={draft.google_drive_client_id ?? ""}
+                    placeholder="1234-abc.apps.googleusercontent.com"
+                    onChange={(v) => set({ google_drive_client_id: v })}
+                  />
+                </div>
+                <SecretField
+                  id="google-drive-client-secret"
+                  label="Client secret"
+                  isSet={!!settings?.google_drive_client_secret_set}
+                  value={draft.google_drive_client_secret}
+                  onChange={(v) => set({ google_drive_client_secret: v })}
+                  error={fieldErrors.google_drive_client_secret}
                 />
               </CardContent>
             </Card>

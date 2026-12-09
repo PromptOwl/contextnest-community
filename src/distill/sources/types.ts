@@ -32,11 +32,13 @@ export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Res
 
 export interface SourceContext {
   userId: string;
+  /** The nest of the distill. Empty for a read with no nest (fetchSource). */
+  nestId?: string;
   fetchImpl: FetchLike;
 }
 
 export interface DistillSource<Ref = any> {
-  /** "site" | "github" | "mcp". */
+  /** "site" | "github" | "gdrive" | "mcp" | "mcp_server". */
   kind: string;
   /** Only the person's own agent can read this source: always the agent prompt, never a server run. */
   agentOnly?: boolean;
@@ -46,8 +48,17 @@ export interface DistillSource<Ref = any> {
   parse(input: Record<string, unknown>): Ref;
   /** The text for the job row and for the source line of each draft. */
   locator(ref: Ref): string;
-  /** A cheap refusal before a job row exists. Uses no network. */
-  preflight?(ref: Ref, userId: string): Promise<{ private: boolean }>;
+  /**
+   * A cheap refusal before a job row exists. Uses no network. `private`:
+   * only the server can read it, so the agent prompt is no fallback.
+   */
+  preflight?(ref: Ref, userId: string, nestId: string): Promise<{ private: boolean }>;
   fetch(ref: Ref, ctx: SourceContext): Promise<SourceDoc>;
+  /**
+   * A schedule runs with nobody present. When a private read of this source
+   * needs the person in a browser, this is the refusal for a schedule of a
+   * private reference (preflight says which are private).
+   */
+  noPrivateSchedule?: string;
   limits?: { maxChunks?: number };
 }

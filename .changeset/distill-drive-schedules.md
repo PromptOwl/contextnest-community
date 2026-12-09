@@ -1,0 +1,5 @@
+---
+"@promptowl/contextnest-community": minor
+---
+
+Distill on a schedule, from Google Drive and from an MCP server. The welcome screen now shows the same distill form as the Distill page. A new Google Drive tab distills a Drive folder (its 20 last-changed Docs, text and Markdown files) or one file, with the person's Google Drive connection (`GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET`, also under Settings → Features). In the MCP tab, "This server reads it" calls one tool on a remote MCP server (`kind: "mcp_server"`); a nest token (`MCP_…` env value) is for nest owners and admins only. "Repeat on a schedule" saves a distill with a name and a time: every N hours, each day or one day each week, in the person's time zone. Each run reads only content that is new since the last run, writes its drafts into `distilled/<name>/<date-time>`, and with nothing new makes no model call. The Distill page lists the schedules with Run now, Pause and Delete; the third failed run in a row pauses a schedule. New: `/distill/schedules` routes, `GET /connections/google/files`, migration 112. A schedule cannot read a private GitHub repository or use the agent prompt.

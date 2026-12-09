@@ -6,6 +6,7 @@
  *   GET    /connections/:provider/callback browser return (no auth middleware)
  *   DELETE /connections/:provider          remove the connection
  *   GET    /connections/github/repos?q=    repositories from the snapshot
+ *   GET    /connections/google/files?q=    Drive folders and readable files
  *
  * A connection belongs to one person. It gives no other person a read.
  */
@@ -17,6 +18,8 @@ import { credentialMayContribute } from "../governance/org-contribution.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { originMismatch, publicUrlProblem } from "../surfaces/adapters/slack/manifest.js";
 import type { GithubSnapshot } from "./github/app.js";
+import { FOLDER_MIME, READABLE_MIMES, driveAccessToken, listDriveFiles } from "./google/drive.js";
+import { fail } from "../distill/routes.js";
 
 /**
  * GitHub only sends the browser back to the callback and never calls this
@@ -119,7 +122,7 @@ connectionRoutes.get("/", async (c) => {
         connected: !!conn,
         account_label: conn?.account_label ?? null,
         verified_at: conn?.verified_at ?? null,
-        stale: conn ? isStale(conn) : false,
+        stale: conn && !p.liveCheck ? isStale(conn) : false,
         error: conn?.status === "error" ? (conn.error ?? "Connect again.") : null,
         manage_url: enabled ? p.manageUrl() : null,
       };
@@ -162,4 +165,21 @@ connectionRoutes.get("/github/repos", async (c) => {
   const all = (conn.data.installations ?? []).flatMap((i) => i.repos).map((r) => ({ full_name: `${r.owner}/${r.name}`, private: r.private, default_branch: r.default_branch }));
   const found = all.filter((r) => r.full_name.toLowerCase().includes(q)).sort((a, b) => a.full_name.localeCompare(b.full_name));
   return c.json({ repos: found.slice(0, MAX_REPO_ROWS), total: found.length, truncated: !!conn.data.truncated });
+});
+
+const MAX_DRIVE_ROWS = 30;
+
+connectionRoutes.get("/google/files", async (c) => {
+  // Names of private files: the person's own full credential only.
+  if (!credentialMayContribute(c)) return c.json({ error: "This list needs your own full credential (a browser session or a read-write key)." }, 403);
+  const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+  try {
+    const token = await driveAccessToken(c.get("userId"));
+    const files = await listDriveFiles(token, { nameContains: q || undefined, mimes: [FOLDER_MIME, ...READABLE_MIMES], pageSize: MAX_DRIVE_ROWS });
+    return c.json({
+      files: files.map((f) => ({ id: f.id, name: f.name, kind: f.mimeType === FOLDER_MIME ? "folder" : "file", modified_at: f.modifiedTime })),
+    });
+  } catch (err) {
+    return fail(c, err);
+  }
 });

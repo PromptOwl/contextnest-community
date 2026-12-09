@@ -52,20 +52,26 @@ export function repoName(input: string): string {
   return m ? `${m[1]}/${m[2]!.replace(/\.git$/, "")}` : text;
 }
 
+/** The name of each provider of src/connections/providers.ts, for messages. */
+export const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", google: "Google Drive" };
+
+/** The provider of a source tab: the connect link of that tab names the tab as `source`. */
+export const providerOfSource = (source: string | null) => (source === "gdrive" ? "google" : "github");
+
 /** The text for each `connect_error` code of the server (src/connections/routes.ts). */
-const CONNECT_ERRORS: Record<string, string> = {
-  session: "Your session ended before GitHub returned. Sign in and connect again.",
-  state: "That connect link expired or started in a different browser. Connect again from this page.",
-  denied: "You cancelled on GitHub. Nothing was connected.",
-  oauth: "GitHub did not complete the sign-in. Connect again.",
-  no_installation: "GitHub shows no installation of the app for your account. If your organization must approve the app, connect again after the approval.",
-  not_configured: "GitHub is not set up on this server. Ask a server admin.",
-  base_url: "The public base URL of this server is not the address that you opened, or GitHub cannot return to it. Ask a server admin to correct it in Server settings.",
-  rate_limited: "Too many connect attempts. Try again in an hour.",
+const CONNECT_ERRORS: Record<string, (name: string) => string> = {
+  session: (n) => `Your session ended before ${n} returned. Sign in and connect again.`,
+  state: () => "That connect link expired or started in a different browser. Connect again from this page.",
+  denied: (n) => `You cancelled on ${n}. Nothing was connected.`,
+  oauth: (n) => `${n} did not complete the sign-in, or did not give read access. Connect again.`,
+  no_installation: () => "GitHub shows no installation of the app for your account. If your organization must approve the app, connect again after the approval.",
+  not_configured: (n) => `${n} is not set up on this server. Ask a server admin.`,
+  base_url: (n) => `The public base URL of this server is not the address that you opened, or ${n} cannot return to it. Ask a server admin to correct it in Server settings.`,
+  rate_limited: () => "Too many connect attempts. Try again in an hour.",
 };
 
-export function connectErrorText(code: string): string {
-  return CONNECT_ERRORS[code] ?? "The connection was not completed. Connect again.";
+export function connectErrorText(code: string, provider = "github"): string {
+  return CONNECT_ERRORS[code]?.(PROVIDER_NAMES[provider] ?? "the provider") ?? "The connection was not completed. Connect again.";
 }
 
 export interface WritableNest {
@@ -115,6 +121,8 @@ export function newNestName(source: { kind: string } & Record<string, unknown>, 
   const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
   let raw = "";
   if (source.kind === "github") raw = repoName(text(source.repo)).split("/").filter(Boolean).pop() ?? "";
+  else if (source.kind === "gdrive") raw = text(source.name);
+  else if (source.kind === "mcp_server") raw = text(source.tool);
   else if (source.kind === "site") {
     try {
       raw = new URL(text(source.url)).hostname.replace(/^www\./, "");
@@ -134,5 +142,54 @@ export function newNestName(source: { kind: string } & Record<string, unknown>, 
   for (let i = 1; ; i++) {
     const name = i === 1 ? base : `${base} ${i}`;
     if (!used.has(slug(name))) return name;
+  }
+}
+
+// ─── schedules ───────────────────────────────────────────────────────────────
+
+export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** The Repeat fields of the distill form. */
+export interface RepeatForm {
+  /** Every few hours, each day at a time, or one day each week at a time. */
+  kind: "hours" | "day" | "week";
+  hours: number;
+  /** "HH:MM", 24-hour. */
+  time: string;
+  /** 0 = Sunday. */
+  weekday: number;
+}
+
+export type ScheduleTiming = { every_minutes: number } | { at_time: string; time_zone: string; weekday: number | null };
+
+/** The timing of POST /distill/schedules (src/distill/schedules.ts). */
+export function repeatTiming(f: RepeatForm, timeZone: string): ScheduleTiming {
+  if (f.kind === "hours") return { every_minutes: Math.round(f.hours * 60) };
+  return { at_time: f.time, time_zone: timeZone, weekday: f.kind === "week" ? f.weekday : null };
+}
+
+/** "Every 6 hours", "Every day at 09:00 (Europe/London)", "Every Monday at 09:00 (…)". */
+export function describeTiming(s: { every_minutes: number | null; at_time: string | null; weekday: number | null; time_zone: string | null }): string {
+  if (s.at_time) return `${s.weekday === null ? "Every day" : `Every ${WEEKDAYS[s.weekday] ?? "week"}`} at ${s.at_time} (${s.time_zone})`;
+  const m = s.every_minutes ?? 0;
+  if (m % 60) return `Every ${m} minutes`;
+  return m === 60 ? "Every hour" : `Every ${m / 60} hours`;
+}
+
+/** The last run of a schedule, in a few words. */
+export function lastRunText(s: { last_error: string | null; last_success_at: string | null; last_drafts: number | null; enabled: boolean; failures: number }): string {
+  if (s.last_error) return !s.enabled && s.failures >= 3 ? `Paused after ${s.failures} failed runs: ${s.last_error}` : `Last run failed: ${s.last_error}`;
+  if (!s.last_success_at) return "Not run yet.";
+  const n = s.last_drafts ?? 0;
+  return n ? `Last run: ${n} draft${n === 1 ? "" : "s"}.` : "Last run: nothing new.";
+}
+
+/** The JSON object of the MCP tool arguments, or null when the text is not one. */
+export function parseMcpArgs(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text.trim() || "{}") as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
   }
 }

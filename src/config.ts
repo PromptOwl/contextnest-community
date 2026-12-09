@@ -846,6 +846,17 @@ export const config = {
     return process.env.DISTILL_SERVER_KEY_ONLY === "true";
   },
   /**
+   * The Google OAuth web client of this server, for the Distill page. A
+   * person connects Google Drive with it, so a Drive folder or file can be
+   * distilled. The feature is on when both are set. Editable via /admin/settings.
+   */
+  get GOOGLE_DRIVE_CLIENT_ID(): string | null {
+    return process.env.GOOGLE_DRIVE_CLIENT_ID || null;
+  },
+  get GOOGLE_DRIVE_CLIENT_SECRET(): string | null {
+    return process.env.GOOGLE_DRIVE_CLIENT_SECRET || null;
+  },
+  /**
    * The GitHub App of this server, for the Distill page. A person connects a
    * GitHub account with it, so a private repository can be distilled. The
    * feature is on when all five are set. Editable via /admin/settings.

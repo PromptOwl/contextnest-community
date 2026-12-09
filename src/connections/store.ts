@@ -1,7 +1,7 @@
 /** The connection store: one row for each person and provider. */
 import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
-import { encryptSecret } from "../shared/secret-box.js";
+import { decryptSecret, encryptSecret } from "../shared/secret-box.js";
 
 /** A private read needs a check that is younger than this. */
 export const CHECK_MAX_AGE_MS = 24 * 60 * 60_000;
@@ -52,6 +52,19 @@ export async function saveConnection(
        secret_enc = excluded.secret_enc, status = 'active', error = NULL, verified_at = excluded.verified_at, updated_at = excluded.updated_at`,
     [randomUUID(), userId, provider, c.accountId, c.accountLabel, JSON.stringify(c.data), c.secret ? await encryptSecret(c.secret) : null, now, now, now],
   );
+}
+
+/** The stored secret of a connection (a refresh token), or null when it has none. */
+export async function getConnectionSecret(userId: string, provider: string): Promise<string | null> {
+  const r = (await getDb().get("SELECT secret_enc FROM source_connections WHERE user_id = ? AND provider = ?", [userId, provider])) as
+    | { secret_enc: string | null }
+    | undefined;
+  return r?.secret_enc ? decryptSecret(r.secret_enc) : null;
+}
+
+/** The provider accepted the connection again just now. */
+export async function markConnectionChecked(userId: string, provider: string): Promise<void> {
+  await getDb().run("UPDATE source_connections SET verified_at = ?, updated_at = ? WHERE user_id = ? AND provider = ?", [iso(), iso(), userId, provider]);
 }
 
 export async function markConnectionError(userId: string, provider: string, error: string): Promise<void> {

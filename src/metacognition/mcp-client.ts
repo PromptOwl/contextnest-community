@@ -27,7 +27,7 @@ export interface McpConnection {
   close(): Promise<void>;
 }
 
-export type McpConnector = (server: McpServerConfig, token: string | null) => Promise<McpConnection>;
+export type McpConnector = (server: McpServerConfig, token: string | null, opts?: { publicOnly?: boolean }) => Promise<McpConnection>;
 
 const TIMEOUT_MS = 30_000;
 /** Cap on the text one tool call hands back to the model. */
@@ -35,7 +35,7 @@ export const MAX_RESULT_CHARS = 20_000;
 /** Cap on any one HTTP response from an MCP server, before parsing. */
 const MAX_RESPONSE_BYTES = 2_000_000;
 
-const realConnector: McpConnector = async (server, token) => {
+const realConnector: McpConnector = async (server, token, opts) => {
   if (!urlAllowed(server.url)) throw new Error(`MCP server "${server.name}" has a URL this server may not call`);
   const transport = new StreamableHTTPClientTransport(new URL(server.url), {
     requestInit: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
@@ -43,7 +43,8 @@ const realConnector: McpConnector = async (server, token) => {
     // redirects — see net.ts.
     // `as any`: the SDK's FetchLike is typed against the DOM fetch overloads;
     // guardedFetch takes the subset the transport actually passes.
-    fetch: guardedFetch({ maxBytes: MAX_RESPONSE_BYTES, timeoutMs: TIMEOUT_MS }) as any,
+    // publicOnly: the fence stays up even when the metacognition dev switch opens it (distill).
+    fetch: guardedFetch({ maxBytes: MAX_RESPONSE_BYTES, timeoutMs: TIMEOUT_MS, ...(opts?.publicOnly ? { allowPrivate: false } : {}) }) as any,
   });
   const client = new Client({ name: "contextnest-metacognition", version: "1.0.0" });
   await client.connect(transport, { timeout: TIMEOUT_MS });
@@ -75,6 +76,11 @@ let connector: McpConnector = realConnector;
 /** Tests only: replace how connections are made (null restores the real one). */
 export function setMcpConnector(fn: McpConnector | null): void {
   connector = fn ?? realConnector;
+}
+
+/** One connection outside a run pool. The caller closes it. */
+export function connectMcp(server: McpServerConfig, token: string | null, opts?: { publicOnly?: boolean }): Promise<McpConnection> {
+  return connector(server, token, opts);
 }
 
 /** Per-run pool: one connection per server, all closed by `closeAll`. */

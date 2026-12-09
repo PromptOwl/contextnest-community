@@ -54,7 +54,8 @@ describe("/distill/jobs", () => {
 
   it.each([
     [{}, /source\.kind must be one of: github, site/],
-    [{ source: { kind: "gdrive" } }, /source\.kind must be one of/],
+    [{ source: { kind: "notion" } }, /source\.kind must be one of/],
+    [{ source: { kind: "gdrive" } }, /source\.id must be the id of a Google Drive folder or file/],
     [{ source: "https://acme.test" }, /source\.kind must be one of/],
     [{ source: { kind: "site" } }, /Give a URL/],
     [{ source: { kind: "site", url: "https://169.254.169.254/" } }, /private or local/],
