@@ -41,7 +41,7 @@ import {
   toTimelineState,
   type TimelineState,
 } from "../../lib/channels";
-import { containerNodeId, keyOfConversationId, listPollInterval, parseContainerKey, type ChatEffect, type Container } from "../../lib/chat-live";
+import { containerNodeId, keyOfConversationId, listPollInterval, parseContainerKey, rereadsFor, type ChatEffect, type Container } from "../../lib/chat-live";
 import { messageIdOf, reactionToggle } from "../../lib/chat-messages";
 import { keys, reads } from "../../lib/queries";
 import { useChatEvents, usePresence, useTyping } from "./useChatLive";
@@ -165,11 +165,8 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
             patchRows(e.key, () => 0, false);
             break;
           case "reread":
-            if (e.key === selected) {
-              if (!e.stream) void qc.invalidateQueries({ queryKey: timelineKey });
-              // A streamed write never cancels a re-read in flight: under a
-              // fast stream that would restart it forever (PO-1661).
-              if (threadId === e.thread) void qc.invalidateQueries({ queryKey: threadKey }, { cancelRefetch: !e.stream });
+            for (const r of rereadsFor(e, { selected, threadId })) {
+              void qc.invalidateQueries({ queryKey: r.what === "timeline" ? timelineKey : threadKey }, { cancelRefetch: r.cancelRefetch });
             }
             break;
           case "refetch":

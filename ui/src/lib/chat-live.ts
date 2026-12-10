@@ -68,8 +68,7 @@ export type ChatEffect =
   | { kind: "pull" }
   | { kind: "bump"; key: string }
   | { kind: "zero"; key: string }
-  /** `stream`: a Hootie answer being written (PO-1661) — only the open
-   *  thread re-reads; the final change re-reads the timeline too. */
+  /** `stream`: a Hootie answer being written (PO-1661); see rereadsFor. */
   | { kind: "reread"; key: string; thread: string; stream?: true }
   | { kind: "refetch"; what: "channels" | "conversations" | "members" }
   | { kind: "typing"; key: string; who: string }
@@ -135,6 +134,22 @@ export function chatEffects(e: ChatEvent, ctx: { me: string | null; openKey: str
     default:
       return [{ kind: "none" }];
   }
+}
+
+/**
+ * What a re-read touches. The timeline always re-reads: with inline replies
+ * (PO-1790) a collapsed thread's latest replies live in its post there, so a
+ * streamed Hootie answer (PO-1661) shows as it is written. The open thread
+ * re-reads too. A streamed write never cancels a read in flight: under a fast
+ * stream that would restart it forever.
+ */
+export function rereadsFor(
+  e: Extract<ChatEffect, { kind: "reread" }>,
+  ctx: { selected: string | null; threadId: string | null },
+): Array<{ what: "timeline" | "thread"; cancelRefetch: boolean }> {
+  if (e.key !== ctx.selected) return [];
+  const cancelRefetch = !e.stream;
+  return [{ what: "timeline", cancelRefetch }, ...(ctx.threadId === e.thread ? [{ what: "thread" as const, cancelRefetch }] : [])];
 }
 
 /** The stream's refresh pace: slow while the stream is the fast path,
