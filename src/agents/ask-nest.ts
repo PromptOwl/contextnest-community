@@ -42,8 +42,9 @@ import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { hasEntitlement } from "../auth/entitlements.js";
-import { resolveModelCredential, hootieModel, resolveGatewayModel, ownModelRoute } from "../shared/model-credential.js";
-import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
+import { hootieModel, resolveModelCredential } from "../shared/model-credential.js";
+import type { ModelRouteTrace } from "../shared/model-route.js";
+import { hootieRoute, runTurn as runRounds } from "../hootie/runner.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -53,7 +54,7 @@ import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
-import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
+import { dataFenceTag, AccessLostError } from "../hootie/agent.js";
 import { resolvePrincipal } from "../hootie/principal.js";
 import { canStillAsk } from "../hootie/access.js";
 import { PROVIDERS, toolsFor, type ProviderContext } from "../hootie/providers/index.js";
@@ -61,7 +62,7 @@ import { assemble } from "../hootie/context.js";
 import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
 import { buildSystemPrompt } from "../hootie/prompt.js";
 import { inertAnswer } from "../hootie/inert.js";
-import { describeModelError, ModelRefusedError, ToolsRejectedError } from "../hootie/model.js";
+import { describeModelError, ModelRefusedError } from "../hootie/model.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { channelNameOf, isChannelNode } from "../channels/channel-node.js";
 import { channelPostRefusal, getReadableChannel, isNestMember } from "../channels/channel-service.js";
@@ -275,15 +276,10 @@ interface TurnOutcome {
  */
 async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
-  const baseCredential = resolveModelCredential();
-  if (!baseCredential) throw new NoModelKeyError();
-  const picked = hootieModel(baseCredential);
-  const gatewayModel = await resolveGatewayModel(baseCredential, picked);
-  const own = baseCredential.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
-  const credential = own?.credential ?? baseCredential;
-  const callModel = own?.model ?? gatewayModel;
-  // One route for the turn: Hootie's fallback to PromptOwl's gateway (po-1419).
-  const route = new ModelRoute(credential, callModel, own ? { fallbackModel: gatewayModel } : {});
+  // The turn's model (runner.ts): Hootie's fallback to PromptOwl's gateway (po-1419).
+  const hr = await hootieRoute();
+  if (!hr) throw new NoModelKeyError();
+  const { route } = hr;
 
   const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
   const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
@@ -317,38 +313,26 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   trackEvent("hootie.ask_nest", { nestId, context_nodes: gathered.nodes.length, in_thread: conversation.length > 0 });
 
   let answer = "";
-  const respond = async (canSearch: boolean) => {
-    for await (const ev of runAgent({
-      apiKey: credential.apiKey,
-      model: callModel,
-      baseUrl: credential.baseUrl,
-      route,
-      ...promptFor(canSearch),
+  const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
+  try {
+    // The rounds (runner.ts); the reply is posted whole, so the sink only
+    // keeps the text (for a cut-short turn's partial answer).
+    const out = await runRounds(hr, {
+      prompt: promptFor,
       turns: [{ role: "user", content: question }],
-      tools: canSearch ? tools : [],
+      tools,
       turn,
       fenceTag,
       signal,
       stillAllowed,
-    })) {
-      if (signal.aborted) return;
-      if (ev.type === "status") answer = "";
-      else if (ev.type === "text") answer += ev.text;
-    }
-  };
-  const trail = () => ({ searches: turn.used.search, reads: turn.used.read, stopped: turn.exhausted });
-  try {
-    try {
-      await respond(true);
-    } catch (err) {
-      if (!(err instanceof ToolsRejectedError)) throw err;
-      answer = "";
-      if (!signal.aborted) await respond(false);
-    }
-    if (signal.aborted && !turn.exhausted) {
-      turn.exhausted = true;
-    }
-    if (turn.exhausted) answer += `${answer.trim() ? "\n\n" : ""}${stoppedLine(turn)}`;
+      // The thread's clock is the caller's signal: running out ends the looking.
+      timedOut: () => signal.aborted,
+      sink: (ev) => {
+        if (ev.type === "status") answer = "";
+        else if (ev.type === "text") answer += ev.text;
+      },
+    });
+    answer = out.answer;
   } catch (err) {
     if (err instanceof AccessLostError) throw err;
     if (signal.aborted) {

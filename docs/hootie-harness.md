@@ -304,3 +304,80 @@ turn's loop on its model route) and an optional `onRun(run: HelperRun)`,
 called on start, after each step and at the end with
 `{ run_id, parent_turn_id, user_id, agent, started_at, steps[], status,
 result }`. Show a run only to its `user_id`.
+
+## runner.ts: how every turn reaches the model (step 4)
+
+Home and a nest's panel (`routes.ts`), a conversation thread and MCP ask
+(`agents/ask-nest.ts`), and a helper's child turn (`task-provider.ts`) all go
+through one module. Each caller keeps only what it does with the events: its
+sink.
+
+```ts
+hootieRoute(): Promise<{ picked; route: ModelRoute } | null>   // the one model setup (po-1419 fallback)
+loop(hr, { system, cacheBreak?, turns, tools, turn, fenceTag, signal, stillAllowed }): AsyncGenerator<AgentEvent>
+runTurn(hr, { prompt(canSearch), turns, tools, turn, fenceTag, signal, stillAllowed,
+              sink(ev), refused?(), again?(answer), proposed?(), timedOut?() }): Promise<{ answer; toolsRefused }>
+HELPER_RESERVE_MS   // what a helper leaves its parent to answer (TaskKit.until)
+```
+
+`runTurn` runs the rounds every caller had its own copy of:
+- tools first;
+- without tools when the model or its gateway refuses them (`refused` looks
+  further first);
+- again without tools when `again` says the first answer should be re-done
+  (the panel's thin-retrieval broadening);
+- the stopped-looking line when the budget or the clock ended the looking.
+
+An answer is never re-run for what it says. A retry for "said it proposed,
+proposed nothing" was removed (PO-1720): only the answer's wording could
+trigger it, so "Dana proposed the new pricing" did, and the second round
+could put a card in front of the person that nobody asked for.
+
+A helper's clock is the lesser of its own budget and the parent's `until`,
+so a helper never spends the time its parent needs to answer.
+
+## Next: one tool stack (F2) and metacognition on the loop (F5)
+
+Not built yet. This is the plan, so whoever picks it up starts from the code
+as it now stands.
+
+**F2: a nest's panel runs on Home's providers.** The cost is about 600 lines
+deleted and about 60 added.
+1. The panel already resolves a one-nest principal
+   (`resolvePrincipal(…, { nestId })`). Turn on the `mcp` and `docs`
+   providers when `principal.nestId` is set, without `proposals`. The panel
+   gets reads only until it renders the confirm card; the @mention card is
+   filed after the turn and is unaffected.
+2. In `admitCall`, default `nest` when the principal has exactly one nest. A
+   `{title}` resolves against `allowNestNodes` in that nest, which carries
+   over the panel's title admission.
+3. Keep `search_nest`'s "only what's new": when the op is `context_search`,
+   pass its results through `Gathered.take` in `runEntry`. This is one branch.
+4. Delete `tools.ts` (553 lines), `status.ts`, the `nest` provider and its
+   `tools-nest` prompt document, and `turn.ts`'s `allowNodes`,
+   `allowBoards`, `admitNodeId`, `admitNodeRef` and `admitBoard`. Then the
+   `seen` cast in `routes.ts` goes too.
+5. Port the tests. `hootie-read-tools.test.ts` becomes admitCall/runEntry
+   cases. `hootie-chat`, `hootie-model`, `agents-c7` and `model-fallback`
+   script `context_search` / `context_get` in place of `search_nest` /
+   `get_node`, about 40 calls. The status lines become the MCP provider's.
+6. Verify that the panel's answers still cite only what the person read,
+   and check the existence-oracle rule for status lines (security r1 F1).
+
+**F5: metacognition on the one loop.** The cost is about 400–600 lines
+saved, and the blast radius is higher.
+1. Move model setup into `runner.ts` `hootieRoute()` and its tuned-then-plain
+   fallback. `metacognition/model.ts` `createTurn` keeps only the
+   whole-message call. Fold the judge's and the watcher's `new ModelRoute`
+   in as well.
+2. Give `runAgent` an `onRound(usage)` hook and a per-round call cap.
+   Metacognition's token, step and time caps and its step notes become that
+   hook.
+3. Make metacognition's tools providers that act as the persona:
+   - reads through `callAs`;
+   - drafts through one `fileDraft()`, taken from `metacognition/tools.ts`
+     and shared with `agents/proposals.ts`;
+   - outside tools through one pooled MCP provider, which
+     `external-provider` also uses.
+4. Pausing an agent: add an `enabled`-only path, because
+   `context_metacognition_configure` replaces every setting.
