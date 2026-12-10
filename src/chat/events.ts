@@ -57,6 +57,9 @@ export interface StoredChatEvent {
 
 export interface ChatSubscriber {
   userId: string;
+  /** The subscriber's email, lower case, when the topic needs it (a person's
+   *  own stream: work-events.ts matches inbox rows by email). */
+  email?: string;
   deliver: (ev: StoredChatEvent) => void;
   /** Ends this subscriber's stream: the newest stream wins at the cap. */
   end?: () => void;
@@ -134,10 +137,17 @@ export function personTopic(userId: string): string {
   return `${PERSON_TOPIC}${userId}`;
 }
 
-/** Everyone with a personal stream open right now (on this instance). */
-export function connectedPeople(): string[] {
-  const out: string[] = [];
-  for (const [topic, subs] of subscribers) if (topic.startsWith(PERSON_TOPIC) && subs.size > 0) out.push(topic.slice(PERSON_TOPIC.length));
+/** Everyone with a personal stream open right now (on this instance), with
+ *  the email their newest stream opened with. Read from the live subscribers,
+ *  so nothing outlives the streams. */
+export function connectedPeople(): Array<{ id: string; email: string }> {
+  const out: Array<{ id: string; email: string }> = [];
+  for (const [topic, subs] of subscribers) {
+    if (!topic.startsWith(PERSON_TOPIC)) continue;
+    let email: string | undefined;
+    for (const s of subs) email = s.email ?? email;
+    if (email) out.push({ id: topic.slice(PERSON_TOPIC.length), email });
+  }
   return out;
 }
 

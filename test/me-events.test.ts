@@ -135,6 +135,16 @@ describe("PO-1681 GET /me/events", () => {
     await p.close();
   });
 
+  it("who is connected, and their email, lives on the open streams only", async () => {
+    const { connectedPeople } = await import("../src/chat/events.js");
+    const p = await listen(priya);
+    await p.next("hello");
+    expect(connectedPeople()).toContainEqual({ id: priya.userId, email: priya.email.toLowerCase() });
+    await p.close();
+    await tick(100);
+    expect(connectedPeople().map((x) => x.id)).not.toContain(priya.userId);
+  });
+
   it("EX-2 an approval and a rejection reach the submitter", async () => {
     const d = await listen(dana);
     await d.next("hello");

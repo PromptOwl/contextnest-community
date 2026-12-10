@@ -1054,7 +1054,12 @@ test.describe('My Work', () => {
       }
 
       // ── One of two is refused: a warning that says how many and why ──
-      // From a freshly loaded inbox, as a second sitting would be.
+      // From a freshly loaded inbox, as a second sitting would be. The live
+      // stream (PO-1681) is held off here: with it, the withdrawal below
+      // reaches this inbox at once and the row is gone before the click, so
+      // the server-side refusal this step checks never happens. Without it
+      // the inbox is a snapshot, as on another instance or a dropped stream.
+      await myWork.page.route('**/me/events', (route) => route.abort());
       await myWork.goto();
       await myWork.rowCheckbox(rejected.title).click();
       await myWork.rowCheckbox(withdrawn.title).click();

@@ -28,6 +28,8 @@ export interface EventStreamOptions {
   /** The bus topic: a nest id for chat. */
   topic: string;
   userId: string;
+  /** Kept on the subscriber for topics that match people by email. */
+  email?: string;
   /** Extra fields for the `hello` event (it always carries `resume`). */
   hello: Record<string, unknown>;
   /** May this subscriber be sent this event? Default: yes. */
@@ -61,6 +63,7 @@ export async function serveEventStream(c: Context, opts: EventStreamOptions): Pr
     let wake: (() => void) | null = null;
     const unsubscribe = subscribeChat(topic, {
       userId,
+      email: opts.email,
       deliver: (ev) => {
         queue.push(ev);
         wake?.();
