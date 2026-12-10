@@ -47,6 +47,7 @@ import { MentionTextarea } from "./MentionTextarea";
 import { useChatSummary } from "./chat/ChatEntry";
 import { nestChat } from "@/lib/chat-harness";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
+import { preloadDocumentPage, useSourcePrefetch } from "@/lib/source-prefetch";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import hootieIcon from "../assets/hootie.svg";
 import { hootieNoKeyCopy } from "../lib/model-key-copy";
@@ -789,6 +790,13 @@ export function AnswerBubble({
   // A row a card already shows needs no second chip under the answer.
   const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned, ...c.items, ...c.external].map((r) => `${r.nest_id}:${r.node_id}`) : c.kind === "view" ? [`${c.nest_id}:${c.node_id}`] : [])));
   const cited = (message.cited ?? []).filter((n) => !inCards.has(`${n.nest_id}:${n.id}`));
+  const prefetch = useSourcePrefetch();
+  // An answer with sources: the document page's code loads in the background,
+  // so opening one doesn't wait for it (PO-1662).
+  const hasSources = !message.pending && cited.length > 0;
+  useEffect(() => {
+    if (hasSources) void preloadDocumentPage();
+  }, [hasSources]);
   if (message.failed) {
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
@@ -843,6 +851,9 @@ export function AnswerBubble({
               key={`${n.nest_id ?? ""}:${n.id}`}
               type="button"
               onClick={() => onOpenNode(n.nest_id ?? nestId, n.id)}
+              onPointerEnter={() => prefetch.warm(n.nest_id ?? nestId)}
+              onFocus={() => prefetch.warm(n.nest_id ?? nestId)}
+              onPointerDown={() => prefetch.press(n.nest_id ?? nestId, n.id)}
               className="inline-flex max-w-full items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
               title={n.nest_name ? `${n.title} · ${n.nest_name}` : n.id}
             >
