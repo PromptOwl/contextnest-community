@@ -3348,6 +3348,9 @@ export interface ChannelMessage {
   opener?: ChannelOpener;
   /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
   proposal?: ChannelSuggestion;
+  /** A Hootie answer that proposed changes: the one confirm card, open until
+   *  the asker confirms, cancels or it expires. `card` only for the asker. */
+  confirm?: { open: boolean; count: number; card: import("../../../src/hootie/cards").ConfirmCard | null };
 }
 
 /** The nest agent's suggestion card (cold start story 3, PO-1551). */

@@ -20,6 +20,7 @@ import { formatServerDate, relTime } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
 import { Avatar, MessageBody } from "./MessageBody";
 import { OpenerCard, SuggestionCard } from "./NestAgent";
+import { ChannelConfirm } from "./ChannelConfirm";
 
 export interface MessageAction {
   id: string;
@@ -142,6 +143,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
           </>
         )}
         {!deleted && <ArtifactCards cards={message.cards} />}
+        {!deleted && message.confirm && <ChannelConfirm confirm={message.confirm} askedBy={who.onBehalfOf} />}
         {!deleted && children}
         {post && (resolved || (post.promoted?.length ?? 0) > 0) && (
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">

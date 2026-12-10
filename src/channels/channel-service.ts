@@ -80,7 +80,6 @@ import { emitChatEvent } from "../chat/events.js";
 import { isConversationId, isPrivateChannel, isContainerMember, memberContainers, privateContainerIds, PRIVATE_TAG } from "../chat/containers.js";
 import { conversationPostRefusal } from "../chat/conversations.js";
 import { recordChannelCreator } from "../chat/members.js";
-import { proposalStatuses } from "../agents/proposals.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
 import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
@@ -92,6 +91,8 @@ import {
   syncChatNest,
   syncContainerNest,
 } from "../chat/chat-nests.js";
+import type { ConfirmCard } from "../hootie/cards.js";
+import { HOOTIE_HANDLE } from "../agents/reserved.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
 
@@ -646,8 +647,13 @@ export interface ChannelMessage {
   asked_by?: string;
   /** The nodes the server verified the answer cites; only with `model_answer`. */
   citations?: Array<{ id: string; title: string }>;
-  /** A proposal card: a write Hootie wanted to make, waiting for a writer. */
+  /** A proposal card from before the one confirm card (a review-queue
+   *  draft); kept so old threads read back as they were. */
   proposal?: Record<string, unknown>;
+  /** The changes this answer proposed (confirm.ts): open until the asker
+   *  confirms or cancels them, or they expire. `card` only for the asker,
+   *  while open — nobody else sees what it would change. */
+  confirm?: { open: boolean; count: number; card: ConfirmCard | null };
   /** The outcome of a proposal (approved / rejected), posted by the decider. */
   proposal_outcome?: Record<string, unknown>;
   /** A handoff: this message hands the thread to a person or an agent. */
@@ -775,6 +781,21 @@ async function openingsFor(
   return out;
 }
 
+/** The live status of each review an old proposal card names, in one query
+ *  — scoped to the nest the cards are read in, so a review id can never be
+ *  looked up across nests whatever a stored card says. */
+async function proposalStatuses(nestId: string, reviewIds: string[]): Promise<Map<string, { status: string; decided_by: string | null; decided_at: string | null }>> {
+  const out = new Map<string, { status: string; decided_by: string | null; decided_at: string | null }>();
+  const ids = [...new Set(reviewIds.filter(Boolean))].slice(0, 500);
+  if (ids.length === 0) return out;
+  const rows = (await getDb().all(
+    `SELECT id, status, resolved_by, resolved_at FROM review_requests WHERE nest_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+    [nestId, ...ids],
+  )) as Array<{ id: string; status: string; resolved_by: string | null; resolved_at: string | null }>;
+  for (const r of rows) out.set(r.id, { status: r.status, decided_by: r.resolved_by, decided_at: r.resolved_at });
+  return out;
+}
+
 /**
  * Rows → messages, in one pass per concern: display names, the actor seam,
  * which @names resolved, and the reader's artifact cards. Same order out as in.
@@ -798,12 +819,15 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   // needed too (C7). A card's status is read live from its review request.
   const askedFor = clients.map((c) => (c?.model_answer === true && typeof c.for === "string" ? c.for : "")).filter(Boolean);
   const reviewIds = clients.map((c) => String((c?.proposal as { review_id?: unknown } | undefined)?.review_id ?? "")).filter(Boolean);
-  const [names, mentions, cards, extras, statuses] = await Promise.all([
+  const batchIds = clients.map((c) => String((c?.confirm as { batch?: unknown } | undefined)?.batch ?? "")).filter(Boolean);
+  const [names, mentions, cards, extras, statuses, open] = await Promise.all([
     displayNames([...rows.map((r) => r.author), ...askedFor]),
     bodyMentions(caller.nestId, bodies, { broadcast: true }),
     resolveMessageCards(caller, bodies),
     messageExtras(caller, channelName, rows),
     proposalStatuses(caller.nestId, reviewIds),
+    // Loaded on use: Hootie's modules reach back into the channel path.
+    batchIds.length ? import("../hootie/confirm.js").then((m) => m.openBatches(batchIds)) : new Map<string, string>(),
   ]);
   // The first message (PO-1549) is rebuilt for this reader: only documents
   // they can open, and the listening line only while the watch is active.
@@ -838,6 +862,14 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
+      // Only Hootie's own answer carries a card (a server-only key, and
+      // checked again here: nobody else's message ever shows one).
+      const stored = !row.deleted_at && row.author === HOOTIE_HANDLE && marks.model_answer && (client as Record<string, unknown> | undefined)?.confirm;
+      if (stored && typeof stored === "object") {
+        const card = stored as ConfirmCard;
+        const bound = open.get(String(card.batch ?? ""));
+        marks.confirm = { open: !!bound, count: Array.isArray(card.actions) ? card.actions.length : 0, card: bound && bound === caller.userId ? card : null };
+      }
       return {
         id: row.id,
         author: row.author,
