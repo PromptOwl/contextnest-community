@@ -232,6 +232,9 @@ type View =
       readerMode?: boolean;
       /** Nest is archived — opened from the Archived section, read-only. */
       isArchived?: boolean;
+      /** The card to bring into view and mark: a task opened from Home's
+       *  My tasks (PO-1628 EX-31). */
+      focusCard?: string;
     }
   | {
       /** Nest-scoped activity trace (owner/nest-admin) — ActivityTracePage
@@ -1175,7 +1178,28 @@ export default function App() {
           .catch(() => ({ isOwner: false, isAnonOwned: false }))
           .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
       },
+      // Home rail (PO-1628): a decision opens its nest's Stream; a task its
+      // card on that nest's Board (EX-31). The cached nest read says whether
+      // the caller owns the nest.
+      openPage: (tab) => setView({ page: "dashboard", tab }),
+      openNestTab: (nestId, nestName, tab) => {
+        void qc
+          .fetchQuery(reads.nest(nestId))
+          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+          .catch(() => ({ isOwner: false, isAnonOwned: false }))
+          .then((caps) => setView({ page: "nest", nestId, nestName, ...caps, tab }));
+      },
+      openTask: (nestId, nestName, nodeId) => {
+        void qc
+          .fetchQuery(reads.nest(nestId))
+          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+          .catch(() => ({ isOwner: false, isAnonOwned: false }))
+          .then((caps) => setView({ page: "board", nestId, nestName, ...caps, focusCard: nodeId }));
+      },
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
+      // The nest's New dialog, as the top bar's New document opens it (PO-1615).
+      openNewDocument: (nestId, nestName, isOwner) =>
+        setView({ page: "nest", nestId, nestName, isOwner, isAnonOwned: false, tab: "documents", newDocRequest: Date.now() }),
     }),
     [setView, qc],
   );
@@ -2370,6 +2394,7 @@ export default function App() {
             openFolder: (folder: string) =>
               setView({ page: "nest", nestId: v.nestId, nestName: v.nestName, isOwner: v.isOwner, isAnonOwned: v.isAnonOwned, initialFolder: folder, tab: "documents" }),
             folder: v.page === "structure" ? v.folder : undefined,
+            focusCard: v.page === "board" ? v.focusCard : undefined,
             channel: v.page === "channels" ? v.channel : undefined,
             thread: v.page === "channels" ? v.thread : undefined,
             // Not a guarded navigation (the page holds no unsaved document),

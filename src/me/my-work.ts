@@ -25,6 +25,7 @@ import { resolveUserRoles } from "../governance/stewardship-service.js";
 import { listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
 import { listAssignedTo } from "../nodes/assigned-service.js";
+import { listExternalDecisions } from "./external-decisions.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { isCommentMentionNotice } from "../governance/mention-notify.js";
 import { SAVED_PAGE_DEFAULT, listSaved, type SavedList } from "../channels/saved.js";
@@ -36,8 +37,10 @@ import { chatUnreadSummary } from "../chat/unread.js";
 /** The sections of My Work, in the order an agent reads them. `saved` (the
  *  caller's saved channel messages, PO-1196) exists only while
  *  EXPERIMENTAL_AGENT_STREAM is on; `chat` (the team chat unread summary,
- *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. */
-export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat"] as const;
+ *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. `external` (pending
+ *  external edits the caller may decide, PO-1628) is returned only when asked
+ *  for by name: the Home rail's Needs your decision reads it beside `items`. */
+export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "external"] as const;
 export type MyWorkSection = (typeof MY_WORK_SECTIONS)[number];
 
 /** The sections that exist right now (the switches decide `saved` and `chat`). */
@@ -142,6 +145,8 @@ export async function buildMyWork(params: {
   const { userId, limit, offset, mentionsLimit, mentionsOffset, onlyNestId } = params;
   const sections = params.sections?.length ? params.sections : null;
   const want = (s: MyWorkSection) => !sections || sections.includes(s);
+  // Opt-in sections: computed only when named (the default inbox is unchanged).
+  const wantNamed = (s: MyWorkSection) => !!sections && sections.includes(s);
   // Reviews, deletion flags and access requests fill `items` and `waiting`.
   const wantQueue = want("items") || want("waiting");
   const me = await resolveCallerEmail(userId);
@@ -457,8 +462,16 @@ export async function buildMyWork(params: {
           return undefined;
         })
       : undefined;
+  // External edits the caller may decide (PO-1628), only when asked for.
+  const external = wantNamed("external")
+    ? await listExternalDecisions(userId, me, nestName).catch((err) => {
+        console.error("[me/work] external edits list failed", err);
+        return [];
+      })
+    : null;
   const full = {
     ...(chat ? { chat } : {}),
+    ...(external ? { external: cap(external) } : {}),
     items: cap(items),
     waiting: cap(waiting),
     notifications: cap(notifications),

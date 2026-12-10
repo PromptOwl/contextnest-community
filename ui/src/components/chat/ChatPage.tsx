@@ -64,13 +64,16 @@ interface Props {
   /** Chat across every nest (One chat 2): the caller draws the list, and gets
    *  the per-nest actions that list needs. */
   sidebar?: (tools: { newChannel: (() => void) | null; newMessage: (() => void) | null }) => ReactNode;
+  /** Where the caller wants that list: Home keeps it behind its button up to
+   *  a wider screen than a nest's chat does. Default: by the window's width. */
+  sidebarAs?: "inline" | "sheet";
 }
 
 const fail = (fallback: string) => (e: unknown) => {
   toast.error((e as Error | undefined)?.message || fallback);
 };
 
-function useViewportWidth(): number {
+export function useViewportWidth(): number {
   const [w, setW] = useState(() => (typeof window === "undefined" ? 1440 : window.innerWidth));
   useEffect(() => {
     const on = () => setW(window.innerWidth);
@@ -99,14 +102,14 @@ function usePageTop(): [React.RefObject<HTMLDivElement>, number] {
   return [ref, top];
 }
 
-export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar }: Props) {
+export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar, sidebarAs }: Props) {
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
   const { adminStatus, agentStreamEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
-  const layout = paneLayout(width);
+  const layout = { ...paneLayout(width), ...(sidebarAs ? { sidebar: sidebarAs } : {}) };
   const mentionsQuery = useQuery(reads.myMentions());
   const mentions = useMemo(() => mentionsForNest(mentionsQuery.data?.mentions, nestId), [mentionsQuery.data, nestId]);
   // C1: who may delete whose message, and the saved count for the sidebar.
@@ -206,6 +209,10 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const unreadAtOpen = useRef<{ channel: string; unread: number } | null>(null);
   const row = (selected?.startsWith("~") ? data.conversations.rows : (list.data?.channels ?? [])).find((c) => c.name === selected) ?? null;
   if (selected && row && unreadAtOpen.current?.channel !== selected) unreadAtOpen.current = { channel: selected, unread: row.unread };
+
+  // A caller's own list picks a channel through the caller: close the sheet
+  // that held it once the pick lands.
+  useEffect(() => setSidebarSheet(false), [selected]);
 
   const select = (name: string) => {
     clicked.current = null;
