@@ -2984,6 +2984,24 @@ export function runMigrations(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
     recordMigration("111_access_request_invited_by");
   }
+
+  // 113: indexes for the review path (PO-1685). Every notifications query
+  //   matches the person with LOWER(user_email), which idx_notifications_user
+  //   (raw column) could not serve, so it is replaced; approve clears a
+  //   review's inbox rows by subject_id inside the node write lock; and the
+  //   document stream pages node_versions newest-first. Each was a full scan
+  //   that grew with the server's history. 112 is left to other open branches;
+  //   ids are matched by their full string, so the gap is harmless.
+  if (!hasMigration("113_review_path_indexes")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_notifications_user;
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+        ON notifications(LOWER(user_email), read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
+    `);
+    recordMigration("113_review_path_indexes");
+  }
 }
 
 /**
