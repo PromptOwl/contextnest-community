@@ -108,7 +108,9 @@ class NestArchivePage {
   /** Open the nest's Settings: More settings on the Setup page since One nest shape (PO-1627, PO-1635). */
   async openSettings() {
     this._log('Opening Setup → More settings');
-    await this.page.getByTestId('nest-setup').click();
+    // Already on Setup (an old ?tab= link opens it), the header with the
+    // Setup button is hidden: only click it from another view.
+    if (!(await this.page.getByTestId('nest-setup-page').isVisible())) await this.page.getByTestId('nest-setup').click();
     const more = this.page.getByTestId('nest-setup-more');
     if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
   }
