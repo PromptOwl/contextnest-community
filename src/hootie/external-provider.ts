@@ -228,6 +228,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
         typeOf: () => null,
         personOf: await nameOfPerson(ctx),
         removes: effect === "remove",
+        outside: true,
       });
       return propose(ctx, {
         tool: `${server.config.name}/${c.tool}`,

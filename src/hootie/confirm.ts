@@ -52,7 +52,8 @@ export function confirmPolicy(name: string, args: Record<string, unknown> = {}):
   // What a call does can sit in its action or in the status it sets
   // (`context_update { status: "archived" }` archives).
   const says = (v: unknown) => typeof v === "string" && REMOVAL.test(v.toLowerCase());
-  if (REMOVAL.test(name) || says(args.action) || says(args.status) || changesAccess(name, args)) return "confirm-strong";
+  // …or in the decision it makes (`context_external_edit_decide { decision: "reject" }` throws the edit away).
+  if (REMOVAL.test(name) || says(args.action) || says(args.status) || says(args.decision) || changesAccess(name, args)) return "confirm-strong";
   return "confirm";
 }
 

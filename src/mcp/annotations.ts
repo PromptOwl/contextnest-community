@@ -48,7 +48,9 @@ const reads = (row: ToolClassification, ...readActions: string[]): ToolClassific
 /** Marks a tool whose calls (all, or those `when` picks) change who can see
  *  or reach something. */
 const access = (row: ToolClassification, when?: (args: Record<string, unknown>) => boolean): ToolClassification => ({ ...row, access: when ?? true });
-const actionIs = (...actions: string[]) => (a: Record<string, unknown>) => actions.includes(String(a.action));
+// Every handler lower-cases the action before it acts on it, so the rules do too:
+// "Invite" is an invite (rollup 5 red team, F1).
+const actionIs = (...actions: string[]) => (a: Record<string, unknown>) => actions.includes(String(a.action).toLowerCase());
 
 export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   // ─── Server level ───────────────────────────────────────────────────────
@@ -257,7 +259,7 @@ const UNCLASSIFIED = { readOnlyHint: false, destructiveHint: true, openWorldHint
 export function isReadCall(name: string, args: Record<string, unknown> = {}): boolean {
   const row = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name] : undefined;
   if (!row) return false;
-  return row.readOnlyHint || (typeof args.action === "string" && (row.readActions ?? []).includes(args.action));
+  return row.readOnlyHint || (typeof args.action === "string" && (row.readActions ?? []).includes(args.action.toLowerCase()));
 }
 
 /** Does the tool reach outside the nest (another service, the network)? A
