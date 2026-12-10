@@ -1,6 +1,8 @@
 /**
  * The Home rail (PO-1628, One nest shape story 4; mock frame 1), top to
- * bottom: My tasks, Needs your decision, Apps, Pinned nests.
+ * bottom: My tasks, Needs your decision, Apps, Pinned nests. PO-1634 adds
+ * Pinned (documents pinned to my Home, as list rows) between Apps and Pinned
+ * nests, drawn only when there is one.
  *
  * My tasks and Needs your decision are one read, `GET /me/work?sections=
  * assigned,decisions` (MCP: context_my_work with the same sections), so
@@ -35,6 +37,7 @@ import {
 } from "../lib/home-rail";
 import { useChatSummary } from "./chat/ChatEntry";
 import { HomeApps } from "./HomeApps";
+import { PinnedDocList } from "./nest/DocPins";
 
 const DUE_TONE = {
   late: "bg-red-50 text-red-700",
@@ -81,6 +84,10 @@ export interface HomeRailViewProps {
   pinned: PinnedNestRow[];
   /** The Apps section's body (HomeApps); null draws the empty line. */
   apps: ReactNode;
+  /** Documents pinned to my Home (PO-1634): rows under Pinned. */
+  pinnedDocs?: api.HomeDocument[];
+  onOpenPinnedDoc?: (d: api.HomeDocument) => void;
+  onUnpinDoc?: (d: api.HomeDocument) => void;
   markingDone: string | null;
   onOpenTask: (t: api.AssignedItem) => void;
   onMarkDone: (t: api.AssignedItem) => void;
@@ -160,6 +167,23 @@ export function HomeRailView(p: HomeRailViewProps) {
         {p.apps ?? <Empty text={RAIL_EMPTY.apps} />}
       </Section>
 
+      {!!p.pinnedDocs?.length && (
+        <Section title="Pinned" testId="home-rail-pinned-docs">
+          <PinnedDocList
+            rows={p.pinnedDocs.map((d) => ({
+              key: `${d.nest_id}:${d.node_id}`,
+              testId: "home-rail-pinned-doc",
+              title: d.title,
+              sub: d.nest_name,
+              hint: "Pinned to your Home",
+              onOpen: () => p.onOpenPinnedDoc?.(d),
+              onUnpin: p.onUnpinDoc ? () => p.onUnpinDoc!(d) : undefined,
+              unpinLabel: `Unpin ${d.title} from my Home`,
+            }))}
+          />
+        </Section>
+      )}
+
       <Section title="Pinned nests" testId="home-rail-pinned" action={{ label: "All nests", run: p.onAllNests }}>
         {p.pinned.length === 0 ? <Empty text={RAIL_EMPTY.pinned} /> : (
           <ul className="space-y-0.5">
@@ -209,7 +233,9 @@ export function HomeRailCount() {
 export function HomeRail() {
   const nav = useAppNav();
   const qc = useQueryClient();
+  const { docPinsEnabled } = useAuth();
   const { work, tasks, decisions, decisionTotal, decisionsByNest } = useRailWork();
+  const homePins = useQuery({ ...reads.homeApps(), enabled: docPinsEnabled });
   const nests = useQuery(reads.nestList());
   const chat = useChatSummary();
   const pinned = pinnedNestRows(nests.data?.nests ?? [], chat.data, decisionsByNest);
@@ -249,6 +275,11 @@ export function HomeRail() {
       decisionTotal={decisionTotal}
       pinned={pinned}
       apps={<HomeApps nests={nests.data?.nests ?? []} variant="rail" />}
+      pinnedDocs={docPinsEnabled ? homePins.data?.documents : undefined}
+      onOpenPinnedDoc={(d) => nav.openReview(d.nest_id, d.nest_name, d.node_id)}
+      onUnpinDoc={(d) => {
+        api.unpinDoc(d.nest_id, d.node_id, "user").catch((e: any) => toast.error(e?.message || "Couldn't unpin"));
+      }}
       markingDone={markingDone}
       onOpenTask={(t) => (nav.openTask ? nav.openTask(t.nest_id, t.nest_name, t.node_id) : nav.openReview(t.nest_id, t.nest_name, t.node_id))}
       onMarkDone={(t) => void markDone(t)}

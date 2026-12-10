@@ -1486,7 +1486,13 @@ export interface DocPin {
   pinned_at: string;
   /** A view that is an app (PO-1613): shown as a tile, opens as the app. */
   app?: boolean;
+  /** What it is (PO-1634). Absent from older servers: read it with pinKind(). */
+  kind?: PinKind;
+  /** A tile (everything but a document). */
+  tile?: boolean;
 }
+/** What a pin is (PO-1634): the first five are tiles, a document is a row. */
+export type PinKind = "app" | "view" | "table" | "artifact" | "board" | "document";
 export interface DocPins {
   /** Pinned for everyone, in the steward's order. */
   editorial: DocPin[];
@@ -1508,16 +1514,27 @@ export async function unpinDoc(nestId: string, nodeId: string, scope: DocPinScop
   const q = new URLSearchParams({ node_id: nodeId, scope });
   return request<{ unpinned: boolean }>(`/nests/${nestId}/pins?${q}`, { method: "DELETE" });
 }
-/** One app pinned to my Home (PO-1613). */
+/** One tile pinned to my Home (PO-1613; every kind since PO-1634). */
 export interface HomeApp {
   nest_id: string;
   nest_name: string;
   node_id: string;
   title: string;
   pinned_at: string;
+  kind?: Exclude<PinKind, "document">;
+}
+/** One document pinned to my Home (PO-1634): a row under Pinned. */
+export interface HomeDocument {
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  type: string;
+  pinned_at: string;
 }
 export async function getHomeApps() {
-  return request<{ apps: HomeApp[] }>("/me/apps");
+  const r = await request<{ apps: HomeApp[]; documents?: HomeDocument[] }>("/me/apps");
+  return { apps: r.apps, documents: r.documents ?? [] };
 }
 export async function reorderDocPins(nestId: string, nodeIds: string[]) {
   return request<DocPins>(`/nests/${nestId}/pins/order`, {

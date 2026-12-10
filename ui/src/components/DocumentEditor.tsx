@@ -2573,6 +2573,8 @@ export function DocumentEditor({
           // keeps its own History button, so that entry is left out here.
           onShareNest={canShare && !isArchived ? () => setShowShare(true) : undefined}
           visibilityControl={visibilityControl}
+          // PO-1634: an artifact (a dashboard, a deck) pins as a tile.
+          pinControl={<DocPinControl nestId={nestId} nodeId={nodeId} isApp label="this artifact" />}
           actions={buildMoreActions({ includeVersionHistory: false })}
         />
         {moreActionDialogs}
@@ -2808,7 +2810,15 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
+          {/* PO-1634: views and tables pin as tiles too; documents as a list. */}
+          {!isNew && (
+            <DocPinControl
+              nestId={nestId}
+              nodeId={nodeId}
+              isApp={!!viewApp?.available || nodeType === "view" || nodeType === "table"}
+              label={viewApp?.available ? "this app" : nodeType === "view" ? "this view" : nodeType === "table" ? "this table" : undefined}
+            />
+          )}
           {/* A view with an app: Page | App, and Full screen. */}
           <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing

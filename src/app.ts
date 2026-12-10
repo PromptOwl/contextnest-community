@@ -29,7 +29,7 @@ import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomePins } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -2744,8 +2744,8 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
-  // GET /me/apps — the caller's Home apps (PO-1613): their own pins on views
-  // that are apps, across every nest they still read (src/nodes/doc-pins.ts
+  // GET /me/apps — the caller's Home pins (PO-1613, PO-1634): their own pins
+  // (tiles in `apps`, documents in `documents`), across every nest they still read (src/nodes/doc-pins.ts
   // listHomeApps). Behind the document pins switch, like /nests/:id/pins:
   // off → 404. Pin and unpin are the existing POST/DELETE /nests/:id/pins
   // with scope "user".
@@ -2758,7 +2758,9 @@ export function createApp(): Hono<AuthEnv> {
       const denial = await readOnlyDenial(userId);
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
-    return c.json({ apps: await listHomeApps(userId) });
+    // PO-1634: `apps` are every tile kind (apps, views, tables, artifacts,
+    // boards); `documents` are the rows under Home's Pinned.
+    return c.json(await listHomePins(userId));
   });
 
   // Watcher notifications — read + mark-read (auth via the /me/* middleware).
