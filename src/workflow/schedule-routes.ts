@@ -5,6 +5,7 @@
  * manage the rows. Feature-gated like the rest of the workflow plane.
  */
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { v4 as uuid } from "uuid";
 import type { AuthEnv } from "../auth/middleware.js";
 import { getDb } from "../db/client.js";
@@ -13,7 +14,7 @@ import { ValidationError, NotFoundError, ConflictError } from "../shared/errors.
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { requireWorkflowPlane } from "./edge-type-routes.js";
-import { isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
+import { isMetacognitionAgent, managesMetacognition, requireMetacognitionAdmin } from "../metacognition/manage.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "./schedule-time.js";
 
 const RUNNABLE_TYPES = ["agent", "skill"];
@@ -104,6 +105,16 @@ function parseEvery(v: unknown): number {
   return n;
 }
 
+/**
+ * A metacognition (keep-current) agent's schedule is its owner's and admins'
+ * business on every route, not only create and change (PO-1725): to anyone
+ * else it is not listed, and deleting it answers as a schedule that isn't
+ * there. It says when the agent spends a key, and removing it stops the agent.
+ */
+async function hiddenFromCaller(c: Context<AuthEnv>, nestId: string, agentNode: string): Promise<boolean> {
+  return !managesMetacognition(c.get("nestPermission")) && (await isMetacognitionAgent(nestId, agentNode));
+}
+
 export const scheduleRoutes = new Hono<AuthEnv>();
 // Per-route gating (not use("*")) — see the LinearRouter note in edge-routes.
 
@@ -114,7 +125,9 @@ scheduleRoutes.get("/", requireWorkflowPlane, async (c) => {
     "SELECT * FROM schedules WHERE nest_id = ? ORDER BY created_at",
     [nestId],
   )) as ScheduleRow[];
-  return c.json({ count: rows.length, schedules: rows.map(toResponse) });
+  const shown: ScheduleRow[] = [];
+  for (const row of rows) if (!(await hiddenFromCaller(c, nestId, row.agent_node))) shown.push(row);
+  return c.json({ count: shown.length, schedules: shown.map(toResponse) });
 });
 
 // POST /nests/:nestId/schedules { agent_node, every_minutes, enabled? }
@@ -195,7 +208,6 @@ scheduleRoutes.patch("/:id", requireWorkflowPlane, async (c) => {
   )) as ScheduleRow | undefined;
   if (!row) throw new NotFoundError("Schedule not found");
   // Retuning or switching on a metacognition agent's schedule: owner/admin.
-  // (Deleting one, which only stops spend, stays at write.)
   if (await isMetacognitionAgent(nestId, row.agent_node)) requireMetacognitionAdmin(c.get("nestPermission"));
 
   const every =
@@ -226,11 +238,11 @@ scheduleRoutes.delete("/:id", requireWorkflowPlane, async (c) => {
   const nestId = c.req.param("nestId")!;
   const id = c.req.param("id")!;
   const db = getDb();
-  const row = await db.get(
-    "SELECT id FROM schedules WHERE id = ? AND nest_id = ?",
+  const row = (await db.get(
+    "SELECT id, agent_node FROM schedules WHERE id = ? AND nest_id = ?",
     [id, nestId],
-  );
-  if (!row) throw new NotFoundError("Schedule not found");
+  )) as { id: string; agent_node: string } | undefined;
+  if (!row || (await hiddenFromCaller(c, nestId, row.agent_node))) throw new NotFoundError("Schedule not found");
   await db.run("DELETE FROM schedules WHERE id = ?", [id]);
   return c.json({ deleted: true });
 });
