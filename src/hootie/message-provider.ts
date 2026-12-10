@@ -13,7 +13,9 @@
  * conversation op uses), only in a nest the person was added to and where
  * chat is on. Nothing here widens it.
  */
-import { resolveMemberSpecs } from "../chat/containers.js";
+import { isConversationId, isPrivateChannel, resolveMemberSpecs } from "../chat/containers.js";
+import { getThread } from "../annotations/service.js";
+import { getNodeForCaller } from "../nodes/service.js";
 import type { HootieTool } from "./tools.js";
 import { callAs, nameOfPerson, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
@@ -130,7 +132,12 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
         recipients = [`#${c.channel.replace(/^#/, "")} in ${nest.name}`];
         args = { channel: c.channel, body };
       } else {
-        recipients = [`A thread reply in ${nest.name}`];
+        // Name where the reply lands (rollup 5 red team, F2): a thread id can
+        // come from anything Hootie read, so the card says which channel,
+        // conversation or document it is, and only one this person can read.
+        const place = await threadPlace(nest, c.thread!, ctx.principal);
+        if (!place) return { content: "That thread isn't one the person can reply in here.", isError: true };
+        recipients = [place];
         args = { thread: c.thread, body };
       }
       const nameOf = await nameOfPerson(ctx);
@@ -153,6 +160,21 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
       });
     },
   };
+}
+
+/** Where a thread lives, in words, or null when it is not in this nest or the person can't read it. */
+async function threadPlace(nest: ReadableNest, threadId: string, who: { userId: string; email: string }): Promise<string | null> {
+  const t = await getThread(threadId).catch(() => null);
+  if (!t || t.nestId !== nest.id) return null;
+  const node = await getNodeForCaller(nest.id, { id: t.nodeId }, who.userId, who.email).catch(() => null);
+  if (!node) return null;
+  if (isConversationId(t.nodeId)) return `A reply in your conversation "${node.frontmatter.title}" in ${nest.name}`;
+  if (t.nodeId.startsWith("nodes/channels/")) {
+    const name = t.nodeId.slice("nodes/channels/".length);
+    const priv = await isPrivateChannel(nest.id, t.nodeId).catch(() => true);
+    return `A thread reply in ${priv ? `${name} (private)` : `#${name}`} in ${nest.name}`;
+  }
+  return `A reply on "${node.frontmatter.title}" in ${nest.name}`;
 }
 
 /** Confirm sends it: a new conversation for a direct message, else the channel or thread. */

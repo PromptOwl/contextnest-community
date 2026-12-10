@@ -18,7 +18,7 @@
  * from the same rule as before — free text, never what the change is aimed
  * at — and a field that names a person is aimed at them, so it is fixed.
  */
-import { changesAccess, toolTitle } from "../mcp/annotations.js";
+import { changesAccess, toolTitle, TOOL_CLASSIFICATION } from "../mcp/annotations.js";
 import type { ConfirmAction } from "./cards.js";
 
 type Field = ConfirmAction["fields"][number];
@@ -36,6 +36,9 @@ export interface PresentInput {
   /** An email → that person's name, from the people this person can
    *  @mention; null keeps the email (never an invented name). */
   personOf: (email: string) => string | null;
+  /** A tool on an outside server: its arguments are its own, so none is
+   *  hidden and no product tool's wording applies, whatever its name. */
+  outside?: boolean;
 }
 
 export interface Presented {
@@ -46,7 +49,7 @@ export interface Presented {
 }
 
 /** Arguments that pick the target or steer the op: never free text. */
-const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility"]);
+const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility", "decision"]);
 /** Not rows of their own: the nest is the card's nest line, and the client
  *  stamp is Hootie's, not the model's. Every other argument that runs is
  *  shown, so nobody confirms something the card did not say. */
@@ -184,8 +187,11 @@ function valueOf(v: unknown, p: PresentInput, key = ""): string {
  * changes.
  */
 export function presentAction(p: PresentInput & { removes?: boolean }): Presented {
-  const op = OPS[p.tool] ?? {};
-  const hide = new Set([...HIDDEN, ...(op.hide ?? [])]);
+  // Only our own tools get our wording and hide `nest`/`client`: on an outside
+  // tool those are its arguments, and every argument that runs gets a row.
+  const ours = !p.outside && (Object.hasOwn(OPS, p.tool) || Object.hasOwn(TOOL_CLASSIFICATION, p.tool) || p.tool === "send_message");
+  const op = ours ? (OPS[p.tool] ?? {}) : {};
+  const hide = new Set(ours ? [...HIDDEN, ...(op.hide ?? [])] : []);
   const fields: Field[] = [];
   const labelOf = (key: string) => {
     const l = op.labels?.[key];
