@@ -13,6 +13,7 @@ const base = {
   error: false,
   tasks: [],
   decisions: [],
+  decisionTotal: 0,
   pinned: [],
   apps: null,
   markingDone: null,
@@ -55,12 +56,22 @@ describe("EX-20: the rail shows My tasks, Needs your decision, Apps, Pinned nest
     const html = renderToStaticMarkup(
       <HomeRailView
         {...base}
-        decisions={[{ key: "k", kind: "external", nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/sop", title: "sops/customer-onboarding", sub: "Made outside the app · Fernhill", at: "x" }]}
+        decisions={[{ key: "k", kind: "external_edit", nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/sop", title: "sops/customer-onboarding", sub: "Made outside the app · Fernhill", at: "x" }]}
+        decisionTotal={1}
       />,
     );
     expect(html).toContain("sops/customer-onboarding");
     expect(html).toContain("Made outside the app · Fernhill");
     expect(html).toMatch(/data-testid="home-rail-decisions-count"[^>]*>1</);
+  });
+
+  // Recording 07 (2026-12-07): every count of what waits is the one number,
+  // never the length of the rows read (My Work sends at most 100).
+  it("the count is the total that waits, not the rows read", () => {
+    const row = { key: "k", kind: "review" as const, nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/a", title: "A", sub: "Draft · Fernhill", at: "x" };
+    const html = renderToStaticMarkup(<HomeRailView {...base} decisions={[row]} decisionTotal={120} />);
+    expect(html).toMatch(/data-testid="home-rail-decisions-count"[^>]*>120</);
+    expect(html).toContain("119 more in each nest");
   });
 });
 

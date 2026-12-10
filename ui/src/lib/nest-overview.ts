@@ -61,7 +61,10 @@ export function overviewFacts(input: {
   total: number;
   folderCount: number;
   editedThisWeek: number;
-  governance?: { pending: number; approved: number; reviewable: number };
+  /** `needsDecision` is the Stream's own count of what waits on this viewer
+   *  (needs_decision, decision-service waitingOn): the one number the Stream,
+   *  its tab and Home show, never the length of a fetched page. */
+  governance?: { pending: number; approved: number; needsDecision: number };
 }): OverviewFact[] {
   const facts: OverviewFact[] = [{ key: "documents", text: plural(input.total, "document") }];
   if (input.folderCount > 0) facts.push({ key: "folders", text: plural(input.folderCount, "folder") });
@@ -72,24 +75,9 @@ export function overviewFacts(input: {
     facts.push({ key: "ai-ready", text: `${g.approved} AI ready`, ...(g.approved > 0 ? { tone: "ok" as const } : {}) });
     // Opens the queue too — a count you can't click reads as a dead end (CU-wdqcq04wnu).
     if (g.pending > 0) facts.push({ key: "pending", text: `${g.pending} pending review`, tone: "warn", action: "review" });
-    if (g.reviewable > 0) facts.push({ key: "review", text: `${g.reviewable} waiting on your review`, action: "review" });
+    if (g.needsDecision > 0) facts.push({ key: "review", text: `${g.needsDecision} waiting on your decision`, action: "review" });
   }
   return facts;
-}
-
-/**
- * Why pending reviews aren't in the caller's queue, in plain words — the old
- * "N outside your scope" told an author nothing (CU-wdqcq02t1r). `ownBlocked`
- * is the caller's own submissions they may not approve (separation of duties).
- */
-export function queueBreakdown(input: { pending: number; reviewable: number; ownBlocked: number }): string | null {
-  const others = Math.max(0, input.pending - input.reviewable - input.ownBlocked);
-  const parts: string[] = [];
-  if (input.ownBlocked > 0) {
-    parts.push(`${input.ownBlocked} you submitted — someone else must approve ${input.ownBlocked === 1 ? "it" : "them"}`);
-  }
-  if (others > 0) parts.push(`${others} assigned to other reviewers`);
-  return parts.length ? parts.join(" · ") : null;
 }
 
 export type EmptyStateAction = "new" | "import" | "ai";

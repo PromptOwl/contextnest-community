@@ -25,7 +25,7 @@ import { resolveUserRoles } from "../governance/stewardship-service.js";
 import { listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
 import { listAssignedTo } from "../nodes/assigned-service.js";
-import { listExternalDecisions } from "./external-decisions.js";
+import { waitingOnAcross } from "../governance/decision-service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { isCommentMentionNotice } from "../governance/mention-notify.js";
 import { SAVED_PAGE_DEFAULT, listSaved, type SavedList } from "../channels/saved.js";
@@ -37,10 +37,11 @@ import { chatUnreadSummary } from "../chat/unread.js";
 /** The sections of My Work, in the order an agent reads them. `saved` (the
  *  caller's saved channel messages, PO-1196) exists only while
  *  EXPERIMENTAL_AGENT_STREAM is on; `chat` (the team chat unread summary,
- *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. `external` (pending
- *  external edits the caller may decide, PO-1628) is returned only when asked
- *  for by name: the Home rail's Needs your decision reads it beside `items`. */
-export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "external"] as const;
+ *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. `decisions` (what waits
+ *  on the caller's decision in each nest: exactly what that nest's Stream
+ *  counts, decision-service waitingOn) is returned only when asked for by
+ *  name: the Home rail's Needs your decision is this list (PO-1628, PO-1629). */
+export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "decisions"] as const;
 export type MyWorkSection = (typeof MY_WORK_SECTIONS)[number];
 
 /** The sections that exist right now (the switches decide `saved` and `chat`). */
@@ -462,16 +463,20 @@ export async function buildMyWork(params: {
           return undefined;
         })
       : undefined;
-  // External edits the caller may decide (PO-1628), only when asked for.
-  const external = wantNamed("external")
-    ? await listExternalDecisions(userId, me, nestName).catch((err) => {
-        console.error("[me/work] external edits list failed", err);
-        return [];
+  // What waits on the caller's decision, nest by nest, only when asked for.
+  const decisions = wantNamed("decisions")
+    ? await waitingOnAcross({ userId, userEmail: me, nestName }).catch((err) => {
+        console.error("[me/work] decisions list failed", err);
+        return { items: [], total: 0, byNest: {} };
       })
     : null;
   const full = {
     ...(chat ? { chat } : {}),
-    ...(external ? { external: cap(external) } : {}),
+    // The rows are a page; `decisions_total` and `decisions_by_nest` are the
+    // counts (each nest's Stream count), which every count of them shows.
+    ...(decisions
+      ? { decisions: cap(decisions.items), decisions_total: decisions.total, decisions_by_nest: decisions.byNest }
+      : {}),
     items: cap(items),
     waiting: cap(waiting),
     notifications: cap(notifications),
@@ -502,6 +507,7 @@ export async function buildMyWork(params: {
   if (wantQueue) out.pagination = full.pagination;
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
+  if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
   return out;
 }
 

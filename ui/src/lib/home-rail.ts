@@ -4,11 +4,11 @@
  * the node-only vitest setup.
  *
  * Every row comes from a server read that is already limited to what the
- * viewer may read or decide (`GET /me/work?sections=assigned,items,external`,
+ * viewer may read or decide (`GET /me/work?sections=assigned,decisions`,
  * `GET /nests`, the chat unread summary). Nothing here widens it: a count is
  * the length of a list the viewer was given, never a total from elsewhere.
  */
-import type { AssignedItem, WorkItem } from "./api";
+import type { AssignedItem, HomeDecision } from "./api";
 
 /** One line each when a section has nothing (EX-22): no empty boxes. */
 export const RAIL_EMPTY = {
@@ -61,20 +61,7 @@ export function railTasks(assigned: AssignedItem[] | undefined): AssignedItem[] 
     .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999"));
 }
 
-/** A pending external edit the viewer may decide (`external` in My Work). */
-export interface ExternalDecision {
-  type: "external";
-  nest_id: string;
-  nest_name: string;
-  node_id: string;
-  title: string;
-  suggestion_id: string;
-  source: string;
-  detected_by: string;
-  detected_at: string;
-}
-
-export type DecisionKind = "review" | "deletion" | "access" | "external";
+export type DecisionKind = HomeDecision["kind"];
 
 export interface DecisionRow {
   key: string;
@@ -87,76 +74,34 @@ export interface DecisionRow {
   at: string;
 }
 
-const KIND_WORD: Record<Exclude<DecisionKind, "external">, string> = {
+const KIND_WORD: Record<Exclude<DecisionKind, "external_edit">, string> = {
   review: "Draft",
   deletion: "Delete request",
   access: "Access request",
 };
 
-/** Needs your decision: reviews, deletion and access requests, and external
- *  edits, as one list, newest first (`newestWaitingFirst`). */
-export function decisionRows(items: WorkItem[] | undefined, external: ExternalDecision[] | undefined): DecisionRow[] {
-  const rows: DecisionRow[] = [
-    ...(items ?? []).map((i) => ({
-      key: `${i.type}:${i.nest_id}:${i.request_id ?? i.node_id}`,
-      kind: i.type as DecisionKind,
-      nest_id: i.nest_id,
-      nest_name: i.nest_name,
-      node_id: i.node_id,
-      title: i.title,
-      // By display name, the email only when they set none (follow-up 2026-12-05).
-      sub: `${KIND_WORD[i.type] ?? "Request"} · from ${i.requested_by_name?.trim() || i.requested_by} · ${i.nest_name}`,
-      at: i.requested_at,
-    })),
-    ...(external ?? []).map((e) => ({
-      key: `external:${e.nest_id}:${e.suggestion_id}`,
-      kind: "external" as const,
-      nest_id: e.nest_id,
-      nest_name: e.nest_name,
-      node_id: e.node_id,
-      title: e.title,
-      sub: `Made outside the app · ${e.nest_name}`,
-      at: e.detected_at,
-    })),
-  ];
-  return rows.sort(newestWaitingFirst);
-}
-
-/** Reviews carry SQL timestamps ("2026-12-04 08:00:00", UTC), external
- *  edits ISO ones: compared as instants, not strings. */
-function instant(s: string): number {
-  const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`);
-  return Number.isNaN(t) ? 0 : t;
-}
-
-const TITLE_ORDER = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-
 /**
- * The order of what waits on a decision: newest first. SQL stamps a request
- * to the second, so a batch submitted together shares one; inside a second
- * the title decides, descending with numbers compared as numbers, so a
- * numbered batch reads 54, 53 … 01 like the rest of the list (it read 45,
- * 46, 47 … before: recording 07, 2026-12-07). The key last, so the order
- * never depends on the order the rows arrived in.
+ * Needs your decision: My Work's `decisions` section as rail rows, in the
+ * server's order. The server decides what is in it (for each nest, what that
+ * nest's Stream counts) and its order (decision-service `newestWaitingFirst`,
+ * the Stream's order too); this only words each row. A click opens the
+ * nest's Stream, where every kind is decided.
  */
-export function newestWaitingFirst(
-  a: { at: string; title: string; key: string },
-  b: { at: string; title: string; key: string },
-): number {
-  return instant(b.at) - instant(a.at) || TITLE_ORDER.compare(b.title, a.title) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-}
-
-export type DecisionTarget = { to: "nest-tab"; tab: "stream" | "external-edits" } | { to: "review-pane" };
-
-/**
- * Where a decision opens: its nest's Stream (One nest shape: decisions live
- * there). While a server has no Stream, it opens where the decision is made
- * today: the nest's External edits tab, or the review pane in My Work.
- */
-export function decisionTarget(row: Pick<DecisionRow, "kind">, streamOn: boolean): DecisionTarget {
-  if (streamOn) return { to: "nest-tab", tab: "stream" };
-  if (row.kind === "external") return { to: "nest-tab", tab: "external-edits" };
-  return { to: "review-pane" };
+export function decisionRows(decisions: HomeDecision[] | undefined): DecisionRow[] {
+  return (decisions ?? []).map((d) => ({
+    key: `${d.nest_id}:${d.id}`,
+    kind: d.kind,
+    nest_id: d.nest_id,
+    nest_name: d.nest_name,
+    node_id: d.document_id,
+    title: d.title,
+    // By display name, the email only when they set none (follow-up 2026-12-05).
+    sub:
+      d.kind === "external_edit"
+        ? `Made outside the app · ${d.nest_name}`
+        : `${KIND_WORD[d.kind]} · from ${d.by_name?.trim() || d.by || "someone"} · ${d.nest_name}`,
+    at: d.at,
+  }));
 }
 
 export interface PinnedNestRow {
@@ -176,7 +121,9 @@ export interface PinnedNestRow {
 export function pinnedNestRows(
   nests: Array<{ id: string; name?: string | null; pinned?: boolean }>,
   chat: { nests: Array<{ nest_id: string; unread: number }> } | null | undefined,
-  decisions: Array<Pick<DecisionRow, "nest_id">>,
+  /** What waits per nest: My Work's `decisions_by_nest`, each nest's Stream
+   *  count (not the rows the rail read, which stop at 100). */
+  decisionsByNest: Record<string, number> | undefined,
 ): PinnedNestRow[] {
   const unread = new Map((chat?.nests ?? []).map((n) => [n.nest_id, n.unread]));
   return nests
@@ -185,6 +132,6 @@ export function pinnedNestRows(
       id: n.id,
       name: String(n.name ?? n.id),
       newCount: unread.get(n.id) ?? 0,
-      decideCount: decisions.filter((d) => d.nest_id === n.id).length,
+      decideCount: decisionsByNest?.[n.id] ?? 0,
     }));
 }

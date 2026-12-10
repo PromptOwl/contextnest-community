@@ -7,7 +7,7 @@ import { NestViewSwitch } from "../../../components/nest/NestViewSwitch";
 import { NestPageHeader } from "../../../components/NestPageHeader";
 import { NestPinButton } from "../../../components/NestPinButton";
 import { deriveNestCaps } from "../../../lib/nest-caps";
-import { nestSetupAllowed } from "../../../lib/nest-tabs";
+import { nestSetupAllowed, nestStreamAllowed } from "../../../lib/nest-tabs";
 import { useNestPage } from "../../../lib/nest-page-context";
 import { reads } from "../../../lib/queries";
 
@@ -34,6 +34,8 @@ function NestChatHeader() {
   // Setup is for people who can change the nest; a read-only member gets the
   // three views and no Setup (EX-6).
   const canSeeSetup = !!caps && nestSetupAllowed({ isReadOnly: caps.isReadOnly, grantOnly: !!(meta as any)?.grant_only });
+  // What waits on this viewer's decision (PO-1629): the same count the nest page shows.
+  const decisions = useQuery({ ...reads.nestDecisionCount(nest.nestId), enabled: !!meta && !(meta as any)?.grant_only });
   return (
     // The nest page's own padding (App gives Documents and Stream px-8 py-6;
     // Chat runs edge to edge), so the name sits in the same place (PO-1627).
@@ -46,8 +48,9 @@ function NestChatHeader() {
           <NestViewSwitch
             value="chat"
             chatAvailable
-            // What waits on this viewer's decision: Stream's count, story 2 (PO-1629).
-            streamCount={0}
+            streamAvailable={nestStreamAllowed({ grantOnly: !!(meta as any)?.grant_only, isReaderView: false })}
+            // What waits on this viewer's decision (PO-1629): the same count the nest page shows.
+            streamCount={decisions.data?.needs_decision ?? 0}
             onSelect={(v) => nest.openNest({ tab: v })}
           />
         }

@@ -1,9 +1,11 @@
 /**
  * PO-1628 (One nest shape, story 4): the Home rail reads My tasks and Needs
- * your decision from My Work — `GET /me/work?sections=assigned,items,external`
- * and its MCP twin `context_my_work`. `external` is new: the pending external
- * edits (text typed into a file behind the server's back) that the caller may
- * decide, across every nest they can read.
+ * your decision from My Work — `GET /me/work?sections=assigned,decisions`
+ * and its MCP twin `context_my_work`. `decisions` is what waits on the caller
+ * in every nest they can read: for each nest, exactly what that nest's Stream
+ * counts under Needs your decision (one function, `waitingOn`; red team
+ * 2026-12-07). It replaced the `external` section, which listed external
+ * edits only and sat beside a second list of reviews.
  *
  * The rule under test (epic rule 1): nobody learns of a task or a decision
  * they cannot read or decide, not in the rail and not in its counts. A task or
@@ -11,8 +13,9 @@
  *
  *   EX-30 / EX-20  My tasks: open tasks assigned to me, due first, each with its nest
  *   EX-29 (style)  a nest the viewer lost access to: its task and its decision vanish
- *   external       only edits the caller may decide; only when asked for
- *   parity         MCP context_my_work returns the same `external` and `assigned`
+ *   decisions      only what the caller may decide; only when asked for
+ *   parity         MCP context_my_work returns the same `decisions` and `assigned`;
+ *                  each nest's rows are that nest's Stream count
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -68,7 +71,7 @@ async function task(nest: string, title: string, assignee: string, due: string |
 }
 
 const rail = async (u: User) =>
-  must(get("/me/work?sections=assigned,items,external&limit=100", u), 200);
+  must(get("/me/work?sections=assigned,decisions&limit=100", u), 200);
 
 async function rpc(path: string, method: string, params: Record<string, unknown>, apiKey: string) {
   const res = await app.request(path, {
@@ -139,59 +142,93 @@ describe("EX-20 / EX-30: My tasks lists my open tasks in every nest, due first, 
   });
 });
 
-describe("Needs your decision: external edits the caller may decide (new `external` section)", () => {
+describe("Needs your decision: what the caller may decide (the `decisions` section)", () => {
   it("the owner sees the pending external edits she may decide, each with its nest and document", async () => {
     const w = await rail(priya);
-    const rows = (w.external as any[]).map((e) => [e.nest_name, e.node_id]).sort();
+    const rows = (w.decisions as any[]).map((e) => [e.nest_name, e.document_id]).sort();
     expect(rows).toEqual(
       [
         ["Juniper rollout", PLAYBOOK],
         ["Open notes", NOTES],
       ].sort(),
     );
-    const one = (w.external as any[]).find((e) => e.node_id === PLAYBOOK);
-    expect(one).toMatchObject({ type: "external", nest_id: juniper, title: "Rollout playbook" });
+    const one = (w.decisions as any[]).find((e) => e.document_id === PLAYBOOK);
+    expect(one).toMatchObject({ kind: "external_edit", nest_id: juniper, title: "Rollout playbook", can_decide: true });
     expect(typeof one.suggestion_id).toBe("string");
-    expect(typeof one.detected_at).toBe("string");
+    expect(typeof one.at).toBe("string");
   });
 
   it("(denied) an edit the owner may not approve (self-approve off, no reviewer role) is not listed, not even its title", async () => {
     const w = await rail(priya);
-    expect(JSON.stringify(w.external)).not.toContain(POLICY);
-    expect(JSON.stringify(w.external)).not.toContain("Escalation policy");
+    expect(JSON.stringify(w.decisions)).not.toContain(POLICY);
+    expect(JSON.stringify(w.decisions)).not.toContain("Escalation policy");
   });
 
   it("an editor on a governed nest may not approve, so its edit is not listed; on the open nest an editor decides, so it is", async () => {
     const w = await rail(dana);
-    expect((w.external as any[]).map((e) => e.node_id)).toEqual([NOTES]);
+    expect((w.decisions as any[]).map((e) => e.document_id)).toEqual([NOTES]);
   });
 
   it("a reader is shown nothing to decide", async () => {
     const w = await rail(vic);
-    expect(w.external).toEqual([]);
-    expect(w.items).toEqual([]);
+    expect(w.decisions).toEqual([]);
   });
 
-  it("is only computed when asked for: the default My Work has no `external` section", async () => {
+  it("is only computed when asked for: the default My Work has no `decisions` section", async () => {
     const w = await must(get("/me/work", priya), 200);
-    expect(w).not.toHaveProperty("external");
+    expect(w).not.toHaveProperty("decisions");
+  });
+
+  it("the old `external` section is gone: one list, not two", async () => {
+    await must(get("/me/work?sections=external", priya), 400);
   });
 });
 
 describe("parity: MCP context_my_work returns the rail's sections", () => {
-  it("returns the same `assigned` and `external` rows as REST", async () => {
+  it("returns the same `assigned` and `decisions` rows as REST", async () => {
     const rest = await rail(priya);
     const body = await rpc(
       `/nests/${fernhill}/mcp`,
       "tools/call",
-      { name: "context_my_work", arguments: { sections: ["assigned", "items", "external"], limit: 100 } },
+      { name: "context_my_work", arguments: { sections: ["assigned", "decisions"], limit: 100 } },
       priya.apiKey,
     );
     const data = body?.result?.structuredContent;
     expect(body?.result?.isError, JSON.stringify(body)).not.toBe(true);
     expect(data.assigned).toEqual(rest.assigned);
-    expect(data.external).toEqual(rest.external);
+    expect(data.decisions).toEqual(rest.decisions);
+    expect(String(body.result.content[0].text)).toMatch(/Needs your decision \(2\)/);
     expect(String(body.result.content[0].text)).toMatch(/Made outside the app/);
+  });
+});
+
+describe("Home and Stream give one number (red team 2026-12-07, finding 7)", () => {
+  const streamCount = async (nest: string, u: User) => (await must(get(`/nests/${nest}/stream?count=1`, u), 200)).needs_decision as number;
+  const railCount = async (nest: string, u: User) => ((await rail(u)).decisions as any[]).filter((d) => d.nest_id === nest).length;
+
+  it("a draft in review, a deletion request and an outside edit: the rail lists for each nest what its Stream counts", async () => {
+    // Juniper has review on and lets its owner approve.
+    const draft = (await must(post(`/nests/${juniper}/nodes`, { title: "Granite kickoff notes", content: "# Granite kickoff notes" }, priya), 201)).node.id;
+    await must(post(`/nests/${juniper}/nodes/${draft}/submit-review`, {}, priya));
+    // Dana asks for a document in Fernhill to be deleted; its owner decides.
+    await must(post(`/nests/${fernhill}/nodes/${POLICY}/request-deletion`, { reason: "Superseded" }, dana));
+    for (const u of [priya, dana, vic]) {
+      for (const nest of [fernhill, juniper, openNest]) {
+        const s = await jsonRequest(app, "GET", `/nests/${nest}/stream?count=1`, undefined, u.apiKey);
+        const expected = s.status === 200 ? (s.data.needs_decision as number) : 0;
+        expect(await railCount(nest, u), `${u.email} in ${nest}`).toBe(expected);
+      }
+    }
+    // And it is not a tautology of zeros: the owner has all three kinds.
+    const kinds = ((await rail(priya)).decisions as any[]).map((d) => d.kind).sort();
+    expect(kinds).toContain("external_edit");
+    expect(kinds).toContain("deletion");
+    expect(await streamCount(fernhill, priya)).toBeGreaterThan(0);
+  });
+
+  it("(denied) the deletion request is not in the rail of someone who does not decide it", async () => {
+    expect(JSON.stringify((await rail(vic)).decisions)).not.toContain("Superseded");
+    expect(((await rail(dana)).decisions as any[]).filter((d) => d.kind === "deletion")).toEqual([]);
   });
 });
 

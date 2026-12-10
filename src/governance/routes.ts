@@ -7,6 +7,7 @@
  */
 
 import { personaNames } from "../metacognition/managed.js";
+import { DECISION_FILTERS, nestDecisions, parseDecisionFilter, parseDecisionPaging } from "./decision-service.js";
 import { isChannelId, isChannelNode } from "../channels/channel-node.js";
 import { Hono } from "hono";
 import { recordNodeAccess } from "./access-log.js";
@@ -625,6 +626,39 @@ governanceRoutes.get("/feed", async (c) => {
     includeResolved: c.req.query("resolved") === "include",
   });
   return c.json({ ...result, filter, limit, offset });
+});
+
+// GET /nests/:nestId/stream?filter=needs|everything|documents|apps|agents|outside|people
+//   &limit=&offset=            a page of changes (30, at most 100); the next
+//                              page starts at the answer's activity_next_offset
+//   &pending_limit=&pending_offset=   a page of what is pending (50, at most 100)
+// The nest's Stream (PO-1629): drafts in review and edits made outside the
+// app with whether the caller may decide each, the deletion and access
+// requests the caller decides, the latest verdicts, and the nest's document
+// stream, filtered to documents the caller can read. `needs_decision` counts
+// only what the caller may decide (decision-service `waitingOn`). ?count=1
+// answers with that count alone, for the Stream badge.
+governanceRoutes.get("/stream", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const raw = c.req.query("filter");
+  const filter = raw === undefined ? "everything" : parseDecisionFilter(raw);
+  if (!filter) throw new ValidationError(`filter must be one of ${DECISION_FILTERS.join(", ")}`);
+  const countOnly = c.req.query("count") === "1";
+  const result = await nestDecisions({
+    nestId,
+    userId: c.get("userId"),
+    userEmail: await getUserEmail(c),
+    filter,
+    countOnly,
+    paging: parseDecisionPaging({
+      limit: c.req.query("limit"),
+      offset: c.req.query("offset"),
+      pending_limit: c.req.query("pending_limit"),
+      pending_offset: c.req.query("pending_offset"),
+    }),
+  });
+  if (countOnly) return c.json({ needs_decision: result.needs_decision });
+  return c.json(result);
 });
 
 // GET /nests/:nestId/agent-activity?scope=agents|all&agent=&limit=&offset=

@@ -130,8 +130,8 @@ type View =
       tab?: string;
       /** Setup's open section (tab "setup"), mirrored to ?section=. */
       section?: string;
-      /** Open this change in the Review tab's side pane on arrival. Used with
-       *  tab: "review". The pane itself owns ?review= once it is open. */
+      /** A ?review=<node> link: NestView opens that document, where the
+       *  draft is reviewed (the Review tab is Stream now, PO-1629). */
       initialReview?: string;
       /** Stamp from the top bar's New document button. NestView opens its dialog on a new value. */
       newDocRequest?: number;
@@ -820,12 +820,11 @@ export default function App() {
       // Documents, so a copied link opens what they were looking at.
       if (view.tab) params.set("tab", view.tab);
       else params.delete("tab");
-      if (view.tab === "setup" && view.section) params.set("section", view.section);
+      // Setup's section, or Stream's filter (PO-1629).
+      if ((view.tab === "setup" || view.tab === "stream") && view.section) params.set("section", view.section);
       else params.delete("section");
-      // ?review= (the change open in the review pane) only means something
-      // where the review queue is: Stream (PO-1627); NestView writes it, App
-      // drops it everywhere else.
-      if (view.tab !== "review" && view.tab !== "stream") params.delete("review");
+      // ?review=<node> opens that document (NestView); it is not kept.
+      params.delete("review");
     } else if (
       // Nest views ride in the path (/nest/<id>/<segment>) — the registry
       // page owns its segment; trace is the one non-registry sub-page.
@@ -1246,17 +1245,6 @@ export default function App() {
       // The activity log is a Setup section now (PO-1627).
       tab: "setup",
       section: "activity",
-    });
-  }, [view, setView]);
-
-  // The review queue is My Work now. A link to a nest's Review tab (an old
-  // bookmark, an email, a Slack message) lands there with the change open.
-  useEffect(() => {
-    if (view.page !== "nest" || view.tab !== "review") return;
-    setView({
-      page: "dashboard",
-      tab: "my-work",
-      ...(view.initialReview ? { openReview: { nestId: view.nestId, nodeId: view.initialReview } } : {}),
     });
   }, [view, setView]);
 
@@ -1880,9 +1868,7 @@ export default function App() {
                 isOwner={"isOwner" in view ? !!view.isOwner : false}
                 activeView={
                   view.page === "nest"
-                    ? view.tab === "review" || view.tab === "external-edits"
-                      ? view.tab
-                      : DEFAULT_NEST_TAB
+                    ? DEFAULT_NEST_TAB
                     : view.page === "document"
                       ? null
                       : nestPageForView(view.page)?.id ?? null
@@ -2188,7 +2174,6 @@ export default function App() {
                 isAnonOwned: view.isAnonOwned,
                 initialFolder: opts?.folder,
                 initialThreadId: opts?.thread,
-                returnTo: view.tab === "review" ? view : undefined,
               })
             }
             onOpenTrace={() =>

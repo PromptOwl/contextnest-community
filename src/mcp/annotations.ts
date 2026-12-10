@@ -148,6 +148,8 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
 
   // ─── Nest administration ────────────────────────────────────────────────
   context_headless: overwrite("Manage headless publishing", "Dispatches status, enable, disable, create_key and revoke_key; disabling pauses and revoking removes keys. The token goes only to the caller."),
+  context_nest_stream: read("Read the nest's Stream", "Lists drafts in review, edits made outside the app, recent decisions and changes the caller can read (PO-1629)."),
+  context_external_edit_decide: overwrite("Decide an outside edit", "Accepting commits an edit made outside the app as the document's new version; rejecting discards it."),
   context_opens_on: overwrite("Set the opening view", "Reads, or (owner/admin) replaces, which view the nest opens on: Chat, Documents or Stream."),
   context_set_visibility: overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet."),
   // Public links (PO-1365): /p/<slug> pages on the open web.

@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
+  STREAM_FILTERS,
+  STREAM_FILTER_LABELS,
+  defaultStreamFilter,
+  streamFilterFromParam,
   DEFAULT_NEST_TAB,
   DEFAULT_NEST_VIEW,
   NEST_TABS,
@@ -10,6 +14,7 @@ import {
   nestOpeningTab,
   nestOpensOn,
   nestSetupAllowed,
+  nestStreamAllowed,
   nestTabFromParam,
   nestTabOpening,
   nestTabTarget,
@@ -75,7 +80,7 @@ describe("EX-2: a nest with no choice made opens on Documents", () => {
 
 describe("EX-3: an old ?tab=activity link lands on Stream", () => {
   it("Given ?tab=activity, then Stream", () => {
-    expect(nestTabTarget("activity")).toEqual({ tab: "stream" });
+    expect(nestTabTarget("activity")).toEqual({ tab: "stream", section: "everything" });
   });
 });
 
@@ -83,6 +88,37 @@ describe("EX-4: old ?tab=external-edits and ?tab=review links land on Stream", (
   it("Given either, then Stream", () => {
     expect(nestTabTarget("external-edits")?.tab).toBe("stream");
     expect(nestTabTarget("review")?.tab).toBe("stream");
+  });
+  it("Given ?tab=review, then the Needs your decision filter (PO-1629)", () => {
+    expect(nestTabTarget("review")).toEqual({ tab: "stream", section: "needs" });
+  });
+  it("Given ?tab=external-edits, then the Made outside the app filter (PO-1629)", () => {
+    expect(nestTabTarget("external-edits")).toEqual({ tab: "stream", section: "outside" });
+  });
+});
+
+describe("Stream filters (PO-1629) ride in ?section= on the stream tab", () => {
+  it("Given ?tab=stream&section=agents, then Stream on Agents", () => {
+    expect(nestTabTarget("stream", "agents")).toEqual({ tab: "stream", section: "agents" });
+  });
+  it("Given an unknown filter, then Stream with none named", () => {
+    expect(nestTabTarget("stream", "bogus")).toEqual({ tab: "stream" });
+    expect(streamFilterFromParam("collaborators")).toBeUndefined();
+  });
+  it("lists the seven filters in the mock's order, with their labels", () => {
+    expect(STREAM_FILTERS.map((f) => STREAM_FILTER_LABELS[f])).toEqual([
+      "Needs your decision",
+      "Everything",
+      "Documents",
+      "Apps and tables",
+      "Agents",
+      "Made outside the app",
+      "People",
+    ]);
+  });
+  it("opens on Needs your decision when anything waits, else on Everything", () => {
+    expect(defaultStreamFilter(2)).toBe("needs");
+    expect(defaultStreamFilter(0)).toBe("everything");
   });
 });
 
@@ -97,7 +133,7 @@ describe("EX-5: old ?tab=settings, collaborators and instructions links open the
   });
   it("Given a tab change to a retired slug inside the app, then it opens what replaced it", () => {
     expect(nestTabOpening("collaborators")).toEqual({ tab: "setup", section: "collaborators", fieldsOpen: false });
-    expect(nestTabOpening("activity")).toEqual({ tab: "stream", fieldsOpen: false });
+    expect(nestTabOpening("activity")).toEqual({ tab: "stream", section: "everything", fieldsOpen: false });
   });
 });
 
@@ -197,5 +233,19 @@ describe("Red team 2026-12-07: a tag chip, folder crumb or search opens Document
   it("Given nothing named (no tab, no tags, empty folder and search), then nothing: the nest lands where its owner picked", () => {
     expect(nestOpeningTab({})).toBeUndefined();
     expect(nestOpeningTab({ tab: null, tags: [], folder: "", search: "" })).toBeUndefined();
+  });
+});
+
+describe("Red team 2026-12-07: a share-grant-only reader has no Stream", () => {
+  it("Given someone who reads the nest only through a share grant, then Stream is not offered", () => {
+    expect(nestStreamAllowed({ grantOnly: true, isReaderView: false })).toBe(false);
+  });
+  it("Given a member (a read-only one too), then Stream is offered; never in the reader view", () => {
+    expect(nestStreamAllowed({ grantOnly: false, isReaderView: false })).toBe(true);
+    expect(nestStreamAllowed({ grantOnly: false, isReaderView: true })).toBe(false);
+  });
+  it("Given a nest that opens on Stream and a viewer with no Stream, then it lands on Documents", () => {
+    expect(nestLandingView("stream", true, false)).toBe("documents");
+    expect(nestLandingView("stream", true, true)).toBe("stream");
   });
 });

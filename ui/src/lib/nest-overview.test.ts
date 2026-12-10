@@ -3,26 +3,9 @@
  * loaded documents group into the folder index, and what the one-line
  * summary under "Contents" says (the stat cards it replaces).
  */
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
-import { capFolderDocs, emptyStateActions, folderCollapsed, groupNodesByFolder, overviewFacts, queueBreakdown } from "./nest-overview";
-
-describe("queueBreakdown (why pending reviews aren't yours to approve)", () => {
-  it("names your own submission instead of 'outside your scope' (CU-wdqcq02t1r)", () => {
-    expect(queueBreakdown({ pending: 1, reviewable: 0, ownBlocked: 1 })).toBe(
-      "1 you submitted — someone else must approve it",
-    );
-    expect(queueBreakdown({ pending: 3, reviewable: 0, ownBlocked: 2 })).toBe(
-      "2 you submitted — someone else must approve them · 1 assigned to other reviewers",
-    );
-  });
-  it("says nothing when every pending review is yours to act on", () => {
-    expect(queueBreakdown({ pending: 2, reviewable: 2, ownBlocked: 0 })).toBeNull();
-    expect(queueBreakdown({ pending: 0, reviewable: 0, ownBlocked: 0 })).toBeNull();
-  });
-  it("counts the rest as other reviewers' work", () => {
-    expect(queueBreakdown({ pending: 4, reviewable: 1, ownBlocked: 0 })).toBe("3 assigned to other reviewers");
-  });
-});
+import { capFolderDocs, emptyStateActions, folderCollapsed, groupNodesByFolder, overviewFacts } from "./nest-overview";
 
 describe("groupNodesByFolder (the Overview / reader index)", () => {
   const nodes = [
@@ -100,7 +83,7 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
       total: 5,
       folderCount: 2,
       editedThisWeek: 0,
-      governance: { pending: 2, approved: 3, reviewable: 0 },
+      governance: { pending: 2, approved: 3, needsDecision: 0 },
     });
     expect(facts.map((f) => [f.text, f.tone ?? null])).toEqual([
       ["5 documents", null],
@@ -111,27 +94,43 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
   });
 
   it("the caller's own review queue is an action, shown only when there is something to review", () => {
-    const none = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 0, approved: 5, reviewable: 0 } });
+    const none = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 0, approved: 5, needsDecision: 0 } });
     expect(none.find((f) => f.action === "review")).toBeUndefined();
     // Zero pending is not news on a governed nest either.
     expect(none.map((f) => f.text)).toEqual(["5 documents", "5 AI ready"]);
-    const some = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, reviewable: 1 } });
-    expect(some[some.length - 1]).toMatchObject({ text: "1 waiting on your review", action: "review" });
+    const some = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, needsDecision: 1 } });
+    expect(some[some.length - 1]).toMatchObject({ text: "1 waiting on your decision", action: "review" });
+  });
+
+  // Recording 07 (2026-12-07): the header said "50 waiting on your review"
+  // while the Stream, its tab and the Home rail said 56. The header counted
+  // the review queue the page fetched (cut at 50); it now shows the Stream's
+  // own count (needs_decision, decision-service waitingOn), worded as the
+  // Stream and MCP word it.
+  it("the waiting fact is the Stream's Needs your decision count, past 50", () => {
+    const facts = overviewFacts({ total: 58, folderCount: 0, editedThisWeek: 0, governance: { pending: 56, approved: 3, needsDecision: 56 } });
+    expect(facts.find((f) => f.key === "review")).toMatchObject({ text: "56 waiting on your decision", action: "review" });
+  });
+
+  it("NestView feeds the header the Stream's count, not the length of the fetched queue", () => {
+    const view = readFileSync(new URL("../components/NestView.tsx", import.meta.url), "utf8");
+    expect(view).toMatch(/needsDecision: decisionCount/);
+    expect(view).not.toMatch(/reviewableQueue\.length/);
   });
 
   it("the pending count opens the review queue too (CU-wdqcq04wnu)", () => {
-    const facts = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, reviewable: 0 } });
+    const facts = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, needsDecision: 0 } });
     expect(facts.find((f) => f.key === "pending")).toMatchObject({ text: "2 pending review", tone: "warn", action: "review" });
   });
 
   it("no green dot on zero: a governed nest with nothing approved yet must not look healthy", () => {
-    const facts = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 0, approved: 0, reviewable: 0 } });
+    const facts = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 0, approved: 0, needsDecision: 0 } });
     expect(facts.find((f) => f.key === "ai-ready")).toMatchObject({ text: "0 AI ready" });
     expect(facts.find((f) => f.key === "ai-ready")?.tone).toBeUndefined();
   });
 
   it("every fact has a stable, unique key", () => {
-    const facts = overviewFacts({ total: 5, folderCount: 2, editedThisWeek: 1, governance: { pending: 2, approved: 3, reviewable: 1 } });
+    const facts = overviewFacts({ total: 5, folderCount: 2, editedThisWeek: 1, governance: { pending: 2, approved: 3, needsDecision: 1 } });
     expect(new Set(facts.map((f) => f.key)).size).toBe(facts.length);
   });
 });

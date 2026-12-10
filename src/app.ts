@@ -3321,6 +3321,10 @@ export function createApp(): Hono<AuthEnv> {
         isCommentPath ||
         isActivityPath ||
         isFeedPath ||
+        // The nest's Stream (PO-1629) holds the review queue and the feed:
+        // licensed like both, even on GET. Exact segment, so a node slugged
+        // "stream" stays an ordinary node read.
+        (parts.length === 2 && parts[1] === "stream") ||
         isDeletionQueuePath ||
         isAgentActivityPath ||
         // Document pins (CU-wdqcq02crw) are a curation surface, licensed like
