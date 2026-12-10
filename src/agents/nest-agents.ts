@@ -25,6 +25,8 @@
  * name. Only the one agent that runs has its body read.
  */
 import { engineCache } from "../nodes/engine.js";
+import { getApprovedVersions } from "../governance/version-service.js";
+import { approvedBodyOrNull } from "../nodes/readable-body.js";
 import { ensureNodeIndex, readIndexedNodes } from "../nodes/node-index.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { normHandle } from "../channels/message-meta.js";
@@ -85,8 +87,21 @@ export async function nestAgentFor(nestId: string, handle: string, viewer: { use
   const d = (await nestAgentDocs(nestId)).find((x) => x.handle === h);
   if (!d || !(await canOpenNode(nestId, d.id, viewer.userId, viewer.email).catch(() => false))) return null;
   try {
-    const { storage } = await engineCache.get(nestId);
-    const body = String((await storage.readDocument(d.id)).body ?? "").trim();
+    // Its instructions are what was approved, never a writer's draft on top
+    // (rollup 7 red team, C9): the approved version when there is one, else
+    // the working text only while it is itself published.
+    const approved = (await getApprovedVersions(nestId)).has(d.id);
+    let body: string;
+    if (approved) {
+      const text = await approvedBodyOrNull(nestId, d.id);
+      if (text == null) return null;
+      body = text.trim();
+    } else {
+      const { storage } = await engineCache.get(nestId);
+      const doc = await storage.readDocument(d.id);
+      if ((doc.frontmatter as { status?: unknown } | undefined)?.status !== "published") return null;
+      body = String(doc.body ?? "").trim();
+    }
     return { ...d, instructions: body.length > MAX_INSTRUCTIONS ? `${body.slice(0, MAX_INSTRUCTIONS)}…` : body };
   } catch {
     return null;

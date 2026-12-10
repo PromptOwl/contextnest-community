@@ -557,7 +557,8 @@ registerExecutor("mcp", async (args, at) => {
   }
   for (const id of namedNodes(args)) at.touched.add(mine(id));
   const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
-  if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
+  // A refusal comes back as plain text too: never reported as done (W3).
+  if (typeof out === "string") return /^(This API key|Nest not found or not accessible)/.test(out) ? { text: out, isError: true } : out;
   return out.isError ? { text: out.text, isError: true } : out.text;
 });
 

@@ -156,7 +156,9 @@ export function propose(
   p: Proposal,
 ): ToolOutput {
   if (!ctx.proposals) return { content: `${p.tool} writes; writing is not available here. Tell the person what you would change.`, isError: true };
-  if (p.nest && p.nest.permission === "read" && !p.readerMay && !READER_WRITES.has(p.tool)) return { content: readOnlyHere(p.nest), isError: true };
+  // A reader, and a guest with only document grants ("none": the grant is
+  // not a nest write), get no card for a nest write (rollup 7 red team, W3).
+  if (p.nest && (p.nest.permission === "read" || p.nest.permission === "none") && !p.readerMay && !READER_WRITES.has(p.tool)) return { content: readOnlyHere(p.nest), isError: true };
   if (p.nest && MCP_ADMIN_TOOLS.has(p.tool) && !manages(p.nest)) return { content: ownerOnlyHere(p.nest), isError: true };
   if (changesAccess(p.tool, p.args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
   const line = ctx.proposals.add(
