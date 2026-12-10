@@ -115,7 +115,16 @@ export interface SeedManifest {
   views: SeedNodeRef[];
   /** Artifact nodes (PO-1618): a raw HTML page (an app's code). */
   artifacts: SeedNodeRef[];
+  /** Retired (PO-1620): no longer offered for new nests; nests already made from it keep everything. */
+  retired: boolean;
+  /** Who it is offered to (PO-1620): "org" (this server) or "marketplace" (reserved; never served yet). */
+  scope: SeedScope;
 }
+
+export const SEED_SCOPES = ["org", "marketplace"] as const;
+export type SeedScope = (typeof SEED_SCOPES)[number];
+/** Is this seed offered for new nests (the picker, recipes and a fresh apply)? */
+export const seedOffered = (m: Pick<SeedManifest, "retired" | "scope">): boolean => !m.retired && m.scope === "org";
 
 /** The item lists a seed carries as nodes, in apply order (views last: they name the others). */
 export const CARRIED_KINDS = ["nodes", "tables", "artifacts", "views"] as const;
@@ -170,6 +179,8 @@ const TOP_KEYS = new Set([
   "tables",
   "views",
   "artifacts",
+  "retired",
+  "scope",
 ]);
 const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const HANDLE_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -341,6 +352,8 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
   const plainNodes = nodes.filter((n) => !carried.has(n.id));
 
   const description = m.description === undefined || m.description === null ? null : str(m.description, "description", 1, 600);
+  if (m.retired !== undefined && typeof m.retired !== "boolean") bad("retired must be true or false");
+  const scope: SeedScope = m.scope === undefined ? "org" : (SEED_SCOPES as readonly unknown[]).includes(m.scope) ? (m.scope as SeedScope) : bad(`scope must be one of ${SEED_SCOPES.join(", ")}`);
   const recipe = parseRecipe(m.recipe);
   const boards = parseBoards(m.boards);
   const channels = parseChannels(m.channels);
@@ -396,6 +409,8 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
     tables,
     views,
     artifacts,
+    retired: m.retired === true,
+    scope,
   };
 }
 

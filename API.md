@@ -365,6 +365,24 @@ Response (200): `{ "status": "saved" | "partial" | "dry_run", "template": { "id"
 - **All-or-nothing validation:** the manifest is parsed and size-checked by the seed engine's own rules before any write (more than 50 items or 50 folders: `422`). `dry_run: true` returns the same result and writes nothing. A write that fails for one item is `action: "failed"` and `status: "partial"`.
 - MCP twin: `context_template_save` on the server-level `/mcp`.
 
+### GET `/templates/libraries`
+Server admins manage templates (PO-1620). Every template on the server, grouped as the New nest picker groups them:
+```json
+{ "built_in": [TemplateRow], "libraries": [{ "nest_id": "...", "name": "...", "governed": true, "templates": [TemplateRow] }], "marketplace": { "available": false } }
+```
+`TemplateRow` is `{ id, recipe_id, title, description, version, source: "bundled"|"library", library_nest_id, scope: "org"|"marketplace", retired, status, pending_reviews, gets }`. `status` is `published` (approved and offered), `draft` (saved, never approved: `version` and `gets` null), `retired`, `marketplace` (reserved, never offered) or `invalid` (the approved manifest doesn't load; `error` says why). `gets` is the same shape as `GET /recipes`. `pending_reviews` counts the open reviews on the template's documents. Server admins only (`403`); not with a nest-scoped key. MCP: `context_template_libraries`.
+
+### POST `/templates/libraries` · DELETE `/templates/libraries/:nestId`
+Add a library nest `{ "nest_id": "..." }` (it must exist, `404`, and have review on, `422`), or stop using one. Both answer `{ "seed_library_nests": [...] }`; they edit the same list as `PATCH /surfaces/settings` `seed_library_nests`, without the Surfaces flags. Removing a library takes its templates off the picker; its documents, and every nest made from them, are untouched. Removing a nest that is not a library is `404`. Server admins only, on their own full credential. MCP: `context_template_library_add`, `context_template_library_remove`.
+
+### POST `/templates/retire`
+```json
+{ "library_nest_id": "...", "template_id": "acme-ops", "retired": true }
+```
+Retire a library template (`retired: false` brings it back). Writes `retired: true` into the template's manifest (or removes it), keeping the rest of the document as written, as a draft submitted for review: it takes effect when a reviewer approves it in the library. Response: `{ template_id, library_nest_id, retired, status: "draft"|"unchanged", manifest_id, review_id }`. Server admin with write access to the library (`403`); a nest that is not a library is `422` (built-in templates ship with the server and can't be retired here); no such template is `404`. MCP: `context_template_retire`.
+
+**Manifest fields (PO-1620):** `retired: true|false` (default false) and `scope: org|marketplace` (default `org`). A retired or `marketplace` template is left out of `GET /recipes` and `GET /surfaces/seeds`, a create with it as `recipe` is `404` "Recipe not found", and a fresh `POST /surfaces/seeds/apply` is `422`. A nest that already applied it may still re-apply or upgrade it; nothing in a nest made from a template changes when it is retired. `marketplace` is reserved: it is never served yet.
+
 ### POST `/nests/import`
 Imports a folder the browser read, as `{ path, content }` files. Large folders upload in chunks: `{ name, files, partial: true }` creates the nest and stages the first chunk, `{ nestId, files }` stages each further chunk, `{ nestId, finalize: true }` registers the documents. `{ name, files }` with no flags is a one-shot import.
 
