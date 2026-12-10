@@ -2266,6 +2266,9 @@ export default function App() {
               ...opts,
             });
           return (
+            // The app full screen with Hootie beside it draws Hootie's cards,
+            // which open documents through the app's navigation.
+            <AppNavProvider value={appNav}>
             <DocumentEditor
               sidebarCollapsed={docSidebarCollapsed}
               onToggleSidebar={() => {
@@ -2408,6 +2411,7 @@ export default function App() {
               }
               initialTitle={doc.initialTitle}
             />
+            </AppNavProvider>
           );
         })()}
         {/* Nest views from the registry (Board, Graph, Definitions, Workflows):
