@@ -7,10 +7,10 @@
  * by others since their mark — the same number the channel list shows), and
  * the open @mentions of theirs in chat containers; summed per nest and in
  * total. One aggregate query per nest over the message index; the channel
- * set comes from the cached document listing, as the channel list's does.
+ * set comes from node_index (the channels/ folder), never a crawl of the nest.
  */
 import { config } from "../config.js";
-import { engineCache } from "../nodes/engine.js";
+import { ensureNodeIndex, readIndexedNodes } from "../nodes/node-index.js";
 import { filterAccessible } from "../governance/access-guard.js";
 import { listVisibleNests } from "../nests/service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
@@ -103,10 +103,15 @@ async function build(
     const caller = { nestId, userId, userEmail: email };
     let channelIds: string[] = [];
     try {
-      const { storage } = await engineCache.get(nestId);
-      const docs = (await storage.discoverDocuments()).filter((d) => isChannelDoc(d) && !hasTag(d, ARCHIVED_TAG));
+      // From the DB mirror, as the document list reads it: the nest's
+      // channels/ folder, not a crawl of every file in the nest (PO-1687).
+      await ensureNodeIndex(nestId);
+      const docs = (await readIndexedNodes(nestId, { folder: "channels" })).filter(
+        (d) => d.frontmatter.status !== "rejected" && isChannelDoc(d) && !hasTag(d, ARCHIVED_TAG),
+      );
       channelIds = (await filterAccessible(nestId, userId, email, docs)).map((d) => d.id);
-    } catch {
+    } catch (err) {
+      console.warn(`[chat] unread: channel list failed for nest ${nestId}`, err);
       channelIds = [];
     }
     const convIds = [...(await memberContainers(nestId, userId))].filter(isConversationId);
