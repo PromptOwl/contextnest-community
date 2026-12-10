@@ -619,3 +619,51 @@ export function viewIsApp(view: unknown): boolean {
   const blocks = (view as { blocks?: unknown } | null)?.blocks;
   return Array.isArray(blocks) && blocks.some((b) => !!b && typeof b === "object" && "html" in (b as object));
 }
+
+/**
+ * The reverse of rewireView, for "save a nest as a template" (PO-1619): a
+ * nest view's ids that name an item the template carries (`nodes/<rel>`,
+ * with or without `contextnest://`) become the template's own ids
+ * (`nodes/seeds/<seedId>/<rel>`). A ref to a document of the nest that the
+ * template leaves out returns `{ needs }` — the view would show something the
+ * template does not carry. Refs to nothing in the nest stay as written.
+ */
+export function templatizeView(
+  view: unknown,
+  seedId: string,
+  carried: ReadonlySet<string>,
+  inNest: ReadonlySet<string>,
+): { view: unknown } | { needs: string } {
+  const out = JSON.parse(JSON.stringify(view ?? null)) as { blocks?: unknown } | null;
+  if (!out || !Array.isArray(out.blocks)) return { view: out };
+  let needs: string | null = null;
+  const map = (rel: string, folderOk: boolean): string | null => {
+    const clean = rel.replace(/\.md$/, "");
+    if (folderOk && /(\/\*+|\/)$/.test(clean)) return `nodes/seeds/${seedId}/${clean}`;
+    if (carried.has(clean)) return `nodes/seeds/${seedId}/${clean}`;
+    if (inNest.has(clean)) needs ??= `nodes/${clean}`;
+    return null;
+  };
+  for (const b of out.blocks as unknown[]) {
+    if (!b || typeof b !== "object") continue;
+    const block = b as Record<string, unknown>;
+    for (const [kind, opt] of Object.entries(REF_OPTIONS)) {
+      const o = block[kind] as Record<string, unknown> | undefined;
+      if (!o || typeof o !== "object" || typeof o[opt] !== "string") continue;
+      const ref = o[opt] as string;
+      const scheme = ref.startsWith("contextnest://") ? "contextnest://" : "";
+      const m = /^nodes\/(.+)$/.exec(ref.slice(scheme.length).replace(/^\/+/, ""));
+      const to = m ? map(m[1], false) : null;
+      if (to) o[opt] = scheme + to;
+    }
+    for (const [kind, opt] of Object.entries(SELECT_OPTIONS)) {
+      const o = block[kind] as Record<string, unknown> | undefined;
+      if (!o || typeof o !== "object" || typeof o[opt] !== "string") continue;
+      o[opt] = (o[opt] as string).replace(/((?:contextnest:\/\/)?\/?)nodes\/([A-Za-z0-9_\-/*.]+)/g, (all, pre: string, rel: string) => {
+        const to = map(rel, true);
+        return to ? pre + to : all;
+      });
+    }
+  }
+  return needs ? { needs } : { view: out };
+}

@@ -222,7 +222,7 @@ function splitFile(text: string, fallbackTitle: string): SeedNodeContent {
  * the new nest's ids — passes the engine's view schema, an artifact is not
  * empty. Throws SeedInvalidError (→ 422) on the first violation.
  */
-function assertCarried(m: SeedManifest, contents: Map<string, SeedNodeContent>): void {
+export function assertCarried(m: SeedManifest, contents: Map<string, SeedNodeContent>): void {
   for (const n of m.tables) {
     try {
       parseTable(contents.get(n.id)!.body);
@@ -278,7 +278,7 @@ async function libraryReadable(libraryNestId: string, userId: string): Promise<b
 }
 
 /** The approved version of a library node: its title and body, or null. */
-async function approvedNode(libraryNestId: string, nodeId: string): Promise<SeedNodeContent | null> {
+export async function approvedNode(libraryNestId: string, nodeId: string): Promise<SeedNodeContent | null> {
   const approved = await getApprovedVersion(libraryNestId, nodeId);
   if (approved == null) return null;
   try {
@@ -447,17 +447,25 @@ export async function listRecipeSeedsFor(userId: string): Promise<LoadedSeed[]> 
 
 /** The agents every seed applied to this nest suggests (for the C10 recommendations), read with the caller's access. */
 export async function suggestedAgentsFor(nestId: string, userId: string): Promise<SeedAgent[]> {
+  const out: SeedAgent[] = [];
+  for (const s of await appliedSeedsFor(nestId, userId)) {
+    for (const a of s.manifest.agents) if (!out.some((o) => o.handle === a.handle)) out.push(a);
+  }
+  return out;
+}
+
+/** Every seed applied to this nest, in apply order, that the caller can still read. */
+export async function appliedSeedsFor(nestId: string, userId: string): Promise<LoadedSeed[]> {
   const rows = (await getDb().all("SELECT seed_id, library_nest_id FROM surface_seed_applications WHERE nest_id = ? ORDER BY applied_at, seed_id", [nestId])) as Array<{
     seed_id: string;
     library_nest_id: string | null;
   }>;
-  const out: SeedAgent[] = [];
+  const out: LoadedSeed[] = [];
   for (const r of rows) {
     try {
-      const s = await loadSeed({ seedId: r.seed_id, libraryNestId: r.library_nest_id, userId });
-      for (const a of s.manifest.agents) if (!out.some((o) => o.handle === a.handle)) out.push(a);
+      out.push(await loadSeed({ seedId: r.seed_id, libraryNestId: r.library_nest_id, userId }));
     } catch {
-      /* a seed the caller can no longer read suggests nothing */
+      /* a seed the caller can no longer read gives nothing */
     }
   }
   return out;
@@ -465,7 +473,7 @@ export async function suggestedAgentsFor(nestId: string, userId: string): Promis
 
 // ─── listener ───────────────────────────────────────────────────────────────
 
-interface ListenerSettings {
+export interface ListenerSettings {
   propose_folders: string[];
   people_folders: string[];
   admin_folders: string[];
@@ -490,7 +498,7 @@ function listenerSettingsOf(m: SeedManifest): ListenerSettings {
 }
 
 /** The union of every seed applied to a nest (in apply order), or null when none. */
-async function nestListenerSettings(nestId: string): Promise<ListenerSettings | null> {
+export async function nestListenerSettings(nestId: string): Promise<ListenerSettings | null> {
   const rows = (await getDb().all("SELECT listener_json FROM surface_seed_applications WHERE nest_id = ? ORDER BY applied_at, seed_id", [nestId])) as Array<{
     listener_json: string;
   }>;
