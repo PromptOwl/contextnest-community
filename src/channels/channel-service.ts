@@ -806,6 +806,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   });
   const cardNames = cardPeople.length ? await displayNames(cardPeople) : new Map<string, string>();
   const cardName = (email: unknown) => (email ? (cardNames.get(String(email).toLowerCase()) ?? null) : null);
+  let offered: Promise<boolean> | null = null;
   const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
     openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
@@ -825,6 +826,12 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
           asked_by_name: cardName(marks.proposal.asked_by),
           can_decide: await (canDecide ??= readerMayDecide(caller, channelName)),
         };
+        // Story 4 (PO-1552): saved by Approve always (with Undo for whom it may), or offered.
+        const { readerAutoFields, approveAlwaysOffered } = await import("./approve-always.js");
+        Object.assign(
+          marks.proposal,
+          await readerAutoFields(caller, marks.proposal as any, () => (offered ??= approveAlwaysOffered(caller, channelIdFor(channelName)).catch(() => false))),
+        );
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);

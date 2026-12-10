@@ -17,6 +17,12 @@
  * filed: Approve / Edit first / Not worth saving, an edit as minus and plus
  * lines, who approved, Retry when the save failed. All text is plain text
  * (EX-14); the buttons wrap on a phone (EX-21).
+ *
+ * Story 4 (PO-1552): "Approve always here" on the card (only for a person who
+ * may approve, EX-7), explained before it is on; a card it saved says so and
+ * offers Undo (EX-1, EX-9); Undo after someone changed it shows what would be
+ * lost and asks again (EX-10); `ApproveAlwaysRow` in the agent's panel shows
+ * it and turns it off (EX-11); `ApproveAlwaysList` in nest settings (EX-14).
  */
 import { useEffect, useState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
@@ -27,10 +33,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import {
+  getApproveAlways,
   getChannelWatch,
   getNode,
   renameNestAgent,
+  setApproveAlways,
   setChannelWatchEnabled,
+  type ApproveAlwaysView,
   type ChannelOpener,
   type ChannelOpenerDoc,
   type ChannelSuggestion,
@@ -223,6 +232,8 @@ export function AgentPanel({
   onOpenChange,
   onRename,
   onSetEnabled,
+  approveAlways,
+  onSetApproveAlways,
 }: {
   channel: string;
   state: ChannelWatchState;
@@ -230,6 +241,9 @@ export function AgentPanel({
   onOpenChange: (open: boolean) => void;
   onRename: (name: string) => Promise<void>;
   onSetEnabled: (enabled: boolean) => Promise<void>;
+  /** Story 4 (PO-1552): Approve always in this channel, when the server answers. */
+  approveAlways?: ApproveAlwaysView | null;
+  onSetApproveAlways?: (enabled: boolean) => Promise<void>;
 }) {
   const { name } = agentLineState(state);
   const w = state.watch;
@@ -286,6 +300,15 @@ export function AgentPanel({
         <p className="text-sm text-muted-foreground">
           {lastCheck} {pays}
         </p>
+        {approveAlways && (
+          <ApproveAlwaysRow
+            view={approveAlways}
+            busy={busy}
+            onSet={(on) => void run(async () => {
+              await onSetApproveAlways?.(on);
+            })}
+          />
+        )}
         {!state.permissions.can_turn_off && !state.permissions.can_turn_on && !w?.enabled && (
           <p className="text-xs text-muted-foreground">Only the nest's owner or an admin can turn it on.</p>
         )}
@@ -319,6 +342,42 @@ export function AgentPanel({
   );
 }
 
+/** "Mar 3": a short date in the reader's locale. */
+function shortDate(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** Story 4 (PO-1552): Approve always in this channel, in the agent's panel. */
+export function ApproveAlwaysRow({ view, busy, onSet }: { view: ApproveAlwaysView; busy: boolean; onSet: (on: boolean) => void }) {
+  return (
+    <div className="rounded border p-3 text-sm" data-testid="approve-always-row" data-on={view.on ? "true" : "false"}>
+      <p className="font-medium">Approve always</p>
+      {view.on ? (
+        <p className="text-muted-foreground">
+          {view.mine ? "On for you" : `On for ${view.holder_name}`} since {shortDate(view.since)}. Ends {shortDate(view.expires_at)}. New documents only; never edits or governed documents.{" "}
+          {view.saved_last_hour} of {view.limit_per_hour} saves used this hour.
+        </p>
+      ) : (
+        <p className="text-muted-foreground">Off. Each suggestion waits for a person.{view.refusal && !view.can_turn_on ? ` ${view.refusal}` : ""}</p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {view.can_turn_off && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => onSet(false)} data-testid="approve-always-off">
+            Turn off Approve always
+          </Button>
+        )}
+        {view.can_turn_on && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => onSet(true)} data-testid="approve-always-on">
+            Approve always here
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The channel's agent, wired: the header line, the panel, the notices. No
  * line in a direct or group message (EX-9), and none where the server has
@@ -344,6 +403,13 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
   const refresh = () => qc.invalidateQueries({ queryKey: keys.channelWatch(nestId, name0) });
   // A first watch starts in asks mode; turning an existing one back on keeps its mode.
   const toggle = useMutation({ mutationFn: (on: boolean) => setChannelWatchEnabled(nestId, name0, on, !q.data?.watch), onSuccess: refresh });
+  // Story 4 (PO-1552): Approve always here (absent on servers without it: no row).
+  const aa = useQuery({
+    queryKey: keys.approveAlways(nestId, name0),
+    queryFn: () => getApproveAlways(nestId, name0),
+    enabled: !dm && open,
+    retry: false,
+  });
   if (dm || !channel || !q.data) return { line: null, banner: null };
   const s = q.data;
   const { name, state } = agentLineState(s);
@@ -358,6 +424,11 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
           onOpenChange={setOpen}
           onSetEnabled={async (on) => {
             await toggle.mutateAsync(on);
+          }}
+          approveAlways={aa.data?.approve_always ?? null}
+          onSetApproveAlways={async (on) => {
+            await setApproveAlways(nestId, name0, on);
+            await qc.invalidateQueries({ queryKey: keys.approveAlways(nestId, name0) });
           }}
           onRename={async (next) => {
             await renameNestAgent(nestId, next);
@@ -404,6 +475,10 @@ export function sourcesLine(card: ChannelSuggestion, agentName: string): string 
 export function cardStateLine(card: ChannelSuggestion): { text: string; tone: "ok" | "muted" | "error" } | null {
   if (card.withdrawn === "dismissed") return { text: "Not worth saving. It will not be suggested again.", tone: "muted" };
   if (card.withdrawn === "source_deleted") return { text: "Withdrawn: a message it came from was deleted.", tone: "muted" };
+  // Story 4 (PO-1552): undone, or saved by Approve always.
+  if (card.undone) return { text: "Undone. The document is archived; its history is kept.", tone: "muted" };
+  if (card.status === "approved" && card.auto)
+    return { text: `Saved by Approve always for ${card.auto_by_name ?? "a reviewer"}${card.auto.at ? `, ${clockTime(card.auto.at)}` : ""}.`, tone: "ok" };
   if (card.status === "approved") return { text: `Approved by ${card.decided_by_name ?? "a reviewer"}${card.decided_at ? `, ${clockTime(card.decided_at)}` : ""}`, tone: "ok" };
   if (card.status === "rejected") return { text: `Turned down by ${card.decided_by_name ?? "a reviewer"}.`, tone: "muted" };
   if (card.status !== "pending") return { text: "No longer waiting for anyone.", tone: "muted" };
@@ -422,15 +497,22 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
   const open = card.status === "pending" && !card.withdrawn;
   const canDecide = open && card.can_decide !== false && !!nav?.decideCard;
   const isEdit = card.kind === "edit";
-  const run = async (decision: "approve" | "edit" | "dismiss", content?: string) => {
+  // Story 4 (PO-1552): Approve always is explained before it is turned on; Undo asks again when someone changed it since.
+  const [askAlways, setAskAlways] = useState(false);
+  const [lost, setLost] = useState<string[] | null>(null);
+  const run = async (decision: "approve" | "edit" | "dismiss" | "approve_always" | "undo", content?: string, confirm?: boolean) => {
     if (!nav?.decideCard) return;
     setBusy(decision);
     setError(null);
     try {
-      await nav.decideCard(messageId, decision, content);
+      await nav.decideCard(messageId, decision, content, confirm);
       setEditing(false);
+      setAskAlways(false);
+      setLost(null);
     } catch (err) {
-      setError((err as Error)?.message || "That did not work. Try again.");
+      const body = (err as { body?: { needs_confirm?: boolean; lost?: Array<{ text: string }> } }).body;
+      if (decision === "undo" && body?.needs_confirm) setLost((body.lost ?? []).map((d) => d.text));
+      else setError((err as Error)?.message || "That did not work. Try again.");
     } finally {
       setBusy(null);
     }
@@ -506,13 +588,61 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
             {state.text}
           </p>
         )}
+        {open && card.auto_note && (
+          <p className="mt-2 text-xs text-muted-foreground" data-testid="suggestion-auto-note">
+            {card.auto_note}
+          </p>
+        )}
         {error && (
           <p className="mt-2 text-sm text-destructive" role="alert" data-testid="suggestion-error">
             {error}
           </p>
         )}
+        {askAlways && (
+          <div className="mt-2 rounded border bg-muted/40 p-3 text-sm" data-testid="approve-always-explain">
+            <p>
+              Approve always: from now on, {agentName ?? "the nest agent"}&apos;s new documents in this channel, from talk you take part in, are saved under your name, without asking you. When you did not speak, a person who can approve decides. Never edits. Never
+              governed documents. At most a few an hour. Each one is posted here with Undo. You can turn it off at any time; it ends by itself after 90 days.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button size="sm" disabled={!!busy} onClick={() => void run("approve_always")} data-testid="approve-always-confirm">
+                {busy === "approve_always" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
+                Approve this and always here
+              </Button>
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setAskAlways(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+        {lost && (
+          <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-950/40" role="alert" data-testid="undo-confirm">
+            <p>Someone changed it after it was saved. Undo archives it with these changes:</p>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {(lost.length ? lost : ["(changes not shown)"]).map((l, i) => (
+                <li key={i} className="whitespace-pre-wrap break-words">
+                  {l}
+                </li>
+              ))}
+            </ul>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button size="sm" variant="destructive" disabled={!!busy} onClick={() => void run("undo", undefined, true)} data-testid="undo-confirm-button">
+                Undo anyway
+              </Button>
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setLost(null)}>
+                Keep it
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {card.status === "approved" && (
+          {card.can_undo && !lost && (
+            <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void run("undo")} data-testid="suggestion-undo">
+              {busy === "undo" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
+              Undo
+            </Button>
+          )}
+          {card.status === "approved" && !card.undone && (
             <Button variant="ghost" size="sm" onClick={() => nav?.openNode(card.node_id)} data-testid="suggestion-open">
               Open document
             </Button>
@@ -530,6 +660,11 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void run("dismiss")} data-testid="suggestion-dismiss">
                 {isEdit ? "Not right" : "Not worth saving"}
               </Button>
+              {card.can_approve_always && !card.error && !askAlways && (
+                <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setAskAlways(true)} data-testid="suggestion-approve-always">
+                  Approve always here
+                </Button>
+              )}
             </>
           )}
           {canDecide && editing && (

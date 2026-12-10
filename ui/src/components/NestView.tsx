@@ -37,6 +37,7 @@ import { GenerateContextModal } from "./GenerateContextModal";
 import { groupNodesByFolder, queueBreakdown } from "@/lib/nest-overview";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { NestSettingsModal } from "./NestSettingsModal";
+import { ApproveAlwaysPanel } from "./nest/ApproveAlwaysPanel";
 import { PushConfirmationModal } from "./PushConfirmationModal";
 import { untilTime } from "../lib/dates";
 import { ReaderView } from "./ReaderView";
@@ -1970,6 +1971,8 @@ export function NestView({
             <Suspense fallback={null}>
               <NestChatPanel nestId={nestId} canManage={canManageGovernance && !isReadOnly} />
             </Suspense>
+            {/* Cold start story 4 (PO-1552, EX-14): every Approve always in the nest (owner/admin), or your own, with Off. */}
+            {!isReadOnly && <ApproveAlwaysPanel nestId={nestId} />}
             {!grantOnly && (
               <section className="space-y-2" aria-labelledby="settings-fields">
                 <h2 id="settings-fields" className="text-base font-semibold">Fields and task rules</h2>

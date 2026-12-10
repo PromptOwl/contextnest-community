@@ -3319,13 +3319,68 @@ export interface ChannelSuggestion {
   error?: string;
   /** May THIS reader decide it (a person who can edit; never a viewer or an agent). */
   can_decide?: boolean;
+  // ── Approve always (story 4, PO-1552) ──
+  /** Saved by Approve always: under whose approval and when. */
+  auto?: { by: string; at: string; version?: number | null };
+  auto_by_name?: string | null;
+  /** Undone: archived, its history kept. */
+  undone?: { by: string; at: string };
+  /** May THIS reader Undo it (the holder or an owner/admin, within a day). */
+  can_undo?: boolean;
+  /** Is "Approve always" offered to THIS reader on this card. */
+  can_approve_always?: boolean;
+  /** Approve always was on, but this one asks: why. */
+  auto_note?: string;
+}
+
+/** Approve always in one channel (story 4, PO-1552). */
+export interface ApproveAlwaysView {
+  channel: string;
+  on: boolean;
+  mine: boolean;
+  holder_name: string | null;
+  since: string | null;
+  expires_at: string | null;
+  can_turn_on: boolean;
+  can_turn_off: boolean;
+  refusal: string | null;
+  saved_last_hour: number;
+  limit_per_hour: number;
+  days: number;
+}
+
+export async function getApproveAlways(nestId: string, channel: string) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`);
+}
+
+/** On: a person signed in to the app who may approve. Off: the holder, an owner or admin. */
+export async function setApproveAlways(nestId: string, channel: string, enabled: boolean) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export interface ApproveAlwaysEntry {
+  user_name: string;
+  user_email: string;
+  channel: string;
+  since: string;
+  expires_at: string;
+}
+
+/** Every Approve always in the nest (owner or admin), or your own. */
+export async function listApproveAlways(nestId: string) {
+  return request<{ approve_always: ApproveAlwaysEntry[]; all: boolean }>(`/nests/${nestId}/approve-always`);
 }
 
 /** Decide a suggestion card: approve, edit first (with the full text), or not worth saving. */
-export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) {
-  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed"; node_id: string }>(
+export type CardDecision = "approve" | "edit" | "dismiss" | "approve_always" | "undo";
+
+export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: CardDecision, content?: string, confirm?: boolean) {
+  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed" | "undone"; node_id: string }>(
     `/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/card`,
-    { method: "POST", body: JSON.stringify(content === undefined ? { decision } : { decision, content }) },
+    { method: "POST", body: JSON.stringify({ decision, ...(content === undefined ? {} : { content }), ...(confirm ? { confirm: true } : {}) }) },
   );
 }
 
