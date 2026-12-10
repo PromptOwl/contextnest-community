@@ -100,7 +100,8 @@ export const MEMORY_TOOL_DEFINITIONS = [
       'Without a model key the setting saves but is inactive. "name" shows the nest agent\'s name and naming history; "rename" names it (owner or admin, never an agent; 1-40 characters, not a person\'s or another agent\'s name). ' +
       '"decide" decides the nest agent\'s suggestion card message_id in the channel as you: decision "approve" (a reviewer publishes it; otherwise it waits in the review queue), "edit" (with content: your text, then approve) or "dismiss" (not worth saving; not suggested again). An agent key is refused. ' +
       '"approve_always" shows Approve always in the channel (who has it, since when, saves this hour); "approve_always_off" turns it off (the holder, an owner or admin, or any key or agent). Turning it ON is for a person signed in to the app only, never over MCP. ' +
-      '"decide" with decision "undo" undoes a save Approve always made (the document is archived, its history kept; confirm: true when someone edited it since).',
+      '"decide" with decision "undo" undoes a save Approve always made (the document is archived, its history kept; confirm: true when someone edited it since). ' +
+      '"get" also shows the cheap check (story 5, server setting CHANNEL_TURN_CHECK): every few messages, counts today (checks, yes, full runs, suggestions; cost for owners and admins), and whether the daily limit was reached and when it resets.',
     inputSchema: {
       type: "object" as const,
       properties: {

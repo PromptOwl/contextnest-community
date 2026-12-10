@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ApproveAlwaysView, ChannelOpener, ChannelSuggestion, ChannelWatchState } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { ChannelNavProvider } from "./channel-nav";
-import { AgentLine, AgentOffNotice, AgentReadsNotice, ApproveAlwaysRow, EMPTY_STARTS, OpenerCard, SuggestionCard, agentLineState, agentLineText } from "./NestAgent";
+import { AgentChecksPausedNotice, AgentLine, AgentOffNotice, AgentReadsNotice, ApproveAlwaysRow, checksLine, EMPTY_STARTS, OpenerCard, SuggestionCard, agentLineState, agentLineText } from "./NestAgent";
 
 // Cold start in channels, story 1 (PO-1549): the first message as a reader sees it.
 const base: ChannelOpener = {
@@ -293,5 +293,22 @@ describe("PO-1552 Approve always (UI)", () => {
     const off = renderToStaticMarkup(<ApproveAlwaysRow view={aaView({ refusal: "You cannot approve documents in this nest, so Approve always is not offered." })} busy={false} onSet={() => {}} />);
     expect(off).toContain("Off. Each suggestion waits for a person.");
     expect(off).not.toContain("Approve always here");
+  });
+});
+
+describe("PO-1553 a cheap check every few turns (UI)", () => {
+  const checks = { on: true, every: 3, per_day: 200, used_today: 200, today: { checks: 12, yes: 2, failed: 0, full_runs: 2, proposals: 1 }, cost_usd_today: 0.0123, limit_reached: true, resets_at: "2026-12-05T00:00:00.000Z" };
+  it("EX-5: the header says the daily limit was reached, when it resets, and that asking still works", () => {
+    const html = renderToStaticMarkup(<AgentChecksPausedNotice name="Fernhill agent" perDay={200} resetsAt={checks.resets_at} />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain("used today&#x27;s 200 checks");
+    expect(html).toContain("It starts again at");
+    expect(html).toContain("Asking it to remember still works");
+  });
+  it("the panel's counter: checks against suggestions; cost only when the server sends it (owners and admins)", () => {
+    expect(checksLine(checks)).toBe("Checks every 3 messages. Today here: 12 checks, 2 said yes, 1 suggestion. About $0.01 today.");
+    expect(checksLine({ ...checks, cost_usd_today: null })).toBe("Checks every 3 messages. Today here: 12 checks, 2 said yes, 1 suggestion.");
+    expect(checksLine({ ...checks, on: false })).toBeNull();
+    expect(checksLine(undefined)).toBeNull();
   });
 });

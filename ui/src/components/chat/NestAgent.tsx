@@ -45,6 +45,7 @@ import {
   type ChannelSuggestion,
   type ChannelSummary,
   type ChannelWatchState,
+  type ChannelTurnChecks,
 } from "../../lib/api";
 import { keys } from "../../lib/queries";
 import { useChannelNav } from "./channel-nav";
@@ -200,6 +201,27 @@ export function AgentOffNotice({ name, channel, offBy, offAt }: { name: string; 
   );
 }
 
+/** Story 5 (PO-1553, EX-5): checks paused for the day, and when they start again. */
+export function checksPausedText(name: string, perDay: number, resetsAt: string): string {
+  return `${name} has used today's ${perDay} checks in this nest, so it is not checking as you talk. It starts again at ${clockTime(resetsAt)}. Asking it to remember still works.`;
+}
+
+export function AgentChecksPausedNotice({ name, perDay, resetsAt }: { name: string; perDay: number; resetsAt: string }) {
+  return (
+    <p className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground" role="status" data-testid="agent-checks-paused">
+      {checksPausedText(name, perDay, resetsAt)}
+    </p>
+  );
+}
+
+/** Story 5: the panel's line about the cheap check, counts only (cost for owners and admins). */
+export function checksLine(c: ChannelTurnChecks | undefined): string | null {
+  if (!c?.on) return null;
+  const t = c.today;
+  const cost = c.cost_usd_today !== null ? ` About $${c.cost_usd_today.toFixed(2)} today.` : "";
+  return `Checks every ${c.every} messages. Today here: ${t.checks} ${t.checks === 1 ? "check" : "checks"}, ${t.yes} said yes, ${t.proposals} ${t.proposals === 1 ? "suggestion" : "suggestions"}.${cost}`;
+}
+
 /** Told once, before writing, that an agent reads this channel (EX-8). */
 export function AgentReadsNotice({ name, channel, onDismiss }: { name: string; channel: string; onDismiss: () => void }) {
   return (
@@ -300,6 +322,11 @@ export function AgentPanel({
         <p className="text-sm text-muted-foreground">
           {lastCheck} {pays}
         </p>
+        {checksLine(w?.checks) && (
+          <p className="text-sm text-muted-foreground" data-testid="agent-checks-line">
+            {checksLine(w?.checks)}
+          </p>
+        )}
         {approveAlways && (
           <ApproveAlwaysRow
             view={approveAlways}
@@ -440,6 +467,8 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
     banner:
       state === "off" && s.watch?.off_by ? (
         <AgentOffNotice name={name} channel={channel.name} offBy={s.watch.off_by} offAt={s.watch.off_at} />
+      ) : state === "listening" && s.watch?.checks?.limit_reached ? (
+        <AgentChecksPausedNotice name={name} perDay={s.watch.checks.per_day} resetsAt={s.watch.checks.resets_at} />
       ) : state === "listening" && !seen ? (
         <AgentReadsNotice
           name={name}

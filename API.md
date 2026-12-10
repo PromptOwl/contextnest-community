@@ -3682,6 +3682,26 @@ One person lets the nest agent's **new documents** in **one public channel** be 
 - Cards carry `proposal.auto { by, at, version }`, `auto_by_name`, `undone { by, at }`, and per reader `can_undo` and `can_approve_always`. The person gets one inbox note per save (`approve_always_saved`, in My Work).
 - MCP: `context_channel_watch` actions `approve_always` (read) and `approve_always_off`; `decide` with `undo`. No way to turn it on over MCP.
 
+#### The cheap check every few messages (cold start story 5, PO-1553)
+
+Server setting `CHANNEL_TURN_CHECK=true` (off by default; see CONFIGURATION.md). In a channel an agent watches, in either mode, every `CHANNEL_TURN_CHECK_EVERY` messages (default 3) one small model call answers yes or no. A yes starts the full run with `trigger: "turns"` (it reads the newest batch since its cursor, and in asks mode it stands in for the ask). The full run keeps every rule it had; the check can only start it.
+
+- Joined: at most one check a minute per channel. Two server processes check once (a compare-and-set in `stream_marks`, kind `turn_check`).
+- An ask ("@nest remember this") skips the check and starts the count again.
+- `CHANNEL_TURN_CHECK_PER_DAY` checks per nest per UTC day. Past it, no check until midnight UTC.
+- A failed check is recorded and nothing is posted; in quiet mode the quiet window still runs.
+- Each check is a `runs` row: `triggered_by: "check:<channel>"`, `trace: { kind: "turn_check", answer: "yes"|"no"|null, messages, model, usage, est_cost_usd, reason_code? }`. Never message text. Check rows do not count toward `METACOGNITION_STARTS_PER_HOUR`.
+
+`GET /nests/:nestId/channels/:name/watch` → `watch.checks`:
+
+```json
+{ "on": true, "every": 3, "per_day": 200, "used_today": 14,
+  "today": { "checks": 9, "yes": 2, "failed": 0, "full_runs": 2, "proposals": 1 },
+  "cost_usd_today": 0.0031, "limit_reached": false, "resets_at": "2026-12-05T00:00:00.000Z" }
+```
+
+`cost_usd_today` is for owners and admins; `null` for everyone else. `watch.last_run.trigger` may be `"turns"`. MCP: `context_channel_watch` action `get` includes the same.
+
 #### The nest agent's name — `/nests/:nestId/nest-agent` (team chat on)
 
 - **GET** → `{ "nest_agent": { "name", "default_name", "named", "handle", "previous_handles", "history": [{ "name", "previous", "by", "at" }], "can_rename" } }` (any person added to the nest; `404` otherwise). Unnamed it is "<nest name> agent".
