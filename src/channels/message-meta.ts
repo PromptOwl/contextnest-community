@@ -29,6 +29,7 @@ import { extractMentions, resolveMention } from "../shared/mentions.js";
 import { deserializeClient, parseClientMetadata, type ClientMetadata } from "../shared/client-metadata.js";
 import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
 import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
+import { hootieAnswersInChannels, isHootieAlias } from "../agents/hootie-in-channels.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
 import { hiredAgentHandles } from "../agents/principals.js";
@@ -272,6 +273,13 @@ export async function resolveBodyMentions(
       const person = people.get(name.toLowerCase());
       if (person) {
         row.push({ name, person });
+        continue;
+      }
+      // `@hootie` / `@nest` where Hootie answers in channels (PO-1650): the
+      // nest's assistant, never "matched nobody". Not a known agent: no one
+      // can claim the handle, and the agent lists stay as they are (C7).
+      if (isHootieAlias(name) && hootieAnswersInChannels()) {
+        row.push({ name, agent: { handle: normHandle(name), wakeable: true } });
         continue;
       }
       agents ??= new Map(

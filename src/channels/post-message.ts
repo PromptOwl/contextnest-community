@@ -107,6 +107,10 @@ export async function fanOutPostedMessage(params: {
   // "@hootie …" in a channel (C7, PO-1198): the nest answers in the thread, as
   // this person, in the background. Channels only — DMs to Hootie are deferred
   // (C2 conversations). The answer it posts never comes back through here.
+  const { hootieAnswersInChannels, isHootieAlias } = await import("../agents/hootie-in-channels.js");
+  // Whether this message asks Hootie a question it will answer (PO-1650): its
+  // mention outcome then says the wake-up was sent.
+  const hootieAsked = channel && !conversation && !!commentId && hootieAnswersInChannels();
   if (channel && !conversation && commentId) {
     const { triggerHootieForMessage } = await import("../agents/ask-nest.js");
     triggerHootieForMessage({ nestId, nodeId, threadId: thread.id, commentId, body, authorEmail, authorUserId: params.authorUserId, baseUrl });
@@ -134,7 +138,10 @@ export async function fanOutPostedMessage(params: {
     const nestAgent = !!m.agent?.nest_agent && !!m.agent.wakeable;
     const answers =
       nestAgent && channel && !conversation && commentId && (await (await import("../agents/ask-nest.js")).nestAgentWillAnswer(nestId, channelNameOf(nodeId), body));
-    const wake = nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
+    // Hootie (PO-1650) and the nest agent (PO-1550) each say "sent" only when they will answer.
+    const wake = isHootieAlias(m.name)
+      ? hootieAsked ? "sent" : "skipped"
+      : nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
     if (m.agent || wake === "sent") {
       mentions.push({ name: m.name, kind: "agent", wake: wake ?? (m.agent?.wakeable ? "skipped" : "no_webhook") });
     } else {
