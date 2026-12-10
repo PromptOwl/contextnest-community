@@ -521,6 +521,62 @@ export function bodyOnly(nodeId: string, raw: string): string {
 }
 
 /**
+ * The reviewable properties of a document (PO-1678): what the review pane
+ * compares beside the body. Read through toNodeResponse so tags and titles are
+ * normalized exactly as every other read shows them.
+ */
+export type VersionProperties = Pick<NodeResponse, "title" | "type" | "tags" | "description" | "fields"> & {
+  /** Every other frontmatter key a person can change, by key. */
+  other?: Record<string, unknown>;
+};
+
+/** Frontmatter the server stamps on a save, or that `propertiesOfNode` names
+ *  itself: never a reviewable change. Anything not listed here is compared, so
+ *  a key added later shows up in review rather than reading as "unchanged". */
+const NOT_REVIEWED_FRONTMATTER = new Set([
+  "title", "type", "tags", "description", "metadata",
+  "status", "version", "author", "created_at", "updated_at", "checksum",
+]);
+const NOT_REVIEWED_METADATA = new Set(["fields", "assigned_at", "moved_at", "completed_at"]);
+
+function otherFrontmatter(fm: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const take = (source: unknown, skip: Set<string>) => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return;
+    for (const [k, v] of Object.entries(source as Record<string, unknown>)) {
+      if (skip.has(k) || v === undefined || v === null) continue;
+      // YAML reads a bare 2026-10-10 as a Date — the day is what was written.
+      out[k] = v instanceof Date ? v.toISOString().slice(0, 10) : v;
+    }
+  };
+  take(fm, NOT_REVIEWED_FRONTMATTER);
+  take(fm.metadata, NOT_REVIEWED_METADATA);
+  return out;
+}
+
+export function propertiesOfNode(node: ContextNode): VersionProperties {
+  const r = toNodeResponse(node);
+  const other = otherFrontmatter(node.frontmatter as unknown as Record<string, unknown>);
+  return {
+    title: r.title,
+    type: r.type,
+    tags: r.tags,
+    ...(r.description != null ? { description: r.description } : {}),
+    ...(r.fields ? { fields: r.fields } : {}),
+    ...(Object.keys(other).length > 0 ? { other } : {}),
+  };
+}
+
+/** propertiesOfNode for raw version bytes; unparseable → null. */
+export function propertiesOfRaw(nodeId: string, raw: string): VersionProperties | null {
+  try {
+    return propertiesOfNode(parseDocument(`${nodeId}.md`, raw, nodeId));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Custom field values stored in a reconstructed version's frontmatter. A read
  * that serves an approved version takes its fields from HERE: the live file
  * may hold an unapproved draft's values. Unparseable → no values (fail closed).
