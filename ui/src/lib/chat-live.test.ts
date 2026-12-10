@@ -140,3 +140,21 @@ describe("AC-C3-12 levels and unread", () => {
     expect(unreadForNest(undefined, "n1")).toBe(0);
   });
 });
+
+describe("a streamed Hootie answer with inline replies (PO-1661 + PO-1790)", () => {
+  it("re-reads the timeline too, since a collapsed thread's latest replies live there, and never cancels a read in flight", async () => {
+    const { rereadsFor } = await import("./chat-live");
+    const stream = { kind: "reread", key: "ops", thread: "t1", stream: true } as const;
+    expect(rereadsFor(stream, { selected: "ops", threadId: null })).toEqual([{ what: "timeline", cancelRefetch: false }]);
+    expect(rereadsFor(stream, { selected: "ops", threadId: "t1" })).toEqual([
+      { what: "timeline", cancelRefetch: false },
+      { what: "thread", cancelRefetch: false },
+    ]);
+    const settled = { kind: "reread", key: "ops", thread: "t1" } as const;
+    expect(rereadsFor(settled, { selected: "ops", threadId: "t1" })).toEqual([
+      { what: "timeline", cancelRefetch: true },
+      { what: "thread", cancelRefetch: true },
+    ]);
+    expect(rereadsFor(stream, { selected: "other", threadId: "t1" })).toEqual([]);
+  });
+});
