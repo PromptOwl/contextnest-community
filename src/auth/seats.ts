@@ -183,6 +183,9 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
     (c) => c.next !== "viewer" && c.userId !== ANON_USER_ID && RANK[c.next] > RANK[c.from ?? "viewer"],
   );
   // Service identities (access keys, agent personas) are never billed, so they never take a seat.
+  // Skipping them before the confirm is not an account oracle (review of #704):
+  // their addresses are reserved `.invalid` ones (access-key-…@headless.invalid,
+  // persona-…@agents.invalid, …@contextnest.invalid) that belong to no person.
   const ids = raises.map((c) => c.userId).filter((id): id is string => !!id);
   if (ids.length) {
     const svc = (await getDb().all(

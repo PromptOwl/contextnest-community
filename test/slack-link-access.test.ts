@@ -204,7 +204,9 @@ describe("PO-1624 slack_link_access: what a Slack link does to nest access", () 
       [installId, priya.userId, nest, new Date().toISOString()],
     );
     const sal = await person("Sal Sealed");
-    await linkFrom(nest, sal);
+    const r = await linkFrom(nest, sal);
+    // Review of #692: no "ask an owner" for a sealed DM nest; the plain pre-PO-1624 message.
+    expect(r.ok && r.message).toBe(I.CLICK_AGAIN);
     expect(await collabRow(nest, sal.userId)).toBeUndefined();
     expect(await requests(nest, sal.userId)).toHaveLength(0);
   });
@@ -225,6 +227,32 @@ describe("PO-1624 slack_link_access: what a Slack link does to nest access", () 
     await linkFrom(nest, sal);
     expect(await collabRow(nest, sal.userId)).toBeUndefined();
     expect(await requests(nest, sal.userId)).toHaveLength(0);
+  });
+
+  // Rollup 4 (PO-1779), review findings 3 and 5 on #692.
+  it("after a denial, a re-link files nothing new, says to ask an owner, and the link still stands", async () => {
+    const sal = await person("Sal Denied");
+    await linkFrom(fernhill, sal);
+    const [req] = await requests(fernhill, sal.userId);
+    const no = await jsonRequest(app, "POST", `/nests/${fernhill}/access-requests/${req.id}/deny`, {}, priya.apiKey);
+    expect(no.status, JSON.stringify(no.data)).toBe(200);
+    await DB.getDb().run("UPDATE surface_identity_links SET status = 'revoked' WHERE community_user_id = ?", [sal.userId]);
+    const again = await linkFrom(fernhill, sal);
+    expect(again.ok).toBe(true);
+    expect(again.ok && again.message).toMatch(/ask an owner/i);
+    expect((await requests(fernhill, sal.userId)).filter((r: any) => r.status === "pending")).toHaveLength(0);
+    expect(await collabRow(fernhill, sal.userId)).toBeUndefined();
+  });
+
+  it("the access-request route ignores a viaSurfaceLink key in the body: a nest the caller cannot see stays a 404", async () => {
+    const hidden = await newNest("Fernhill Hidden");
+    await resetAuthRateLimit();
+    const outsider = await registerUser(app, `outsider-${randomUUID().slice(0, 6)}@else.test`, "Out");
+    const r = await jsonRequest(app, "POST", `/nests/${hidden}/access-requests`, { target_type: "nest", level: "read", viaSurfaceLink: true, via_surface_link: true }, outsider.apiKey);
+    const control = await jsonRequest(app, "POST", `/nests/${randomUUID()}/access-requests`, { target_type: "nest", level: "read" }, outsider.apiKey);
+    expect(r.status).toBe(404);
+    expect(r.status).toBe(control.status);
+    expect(await requests(hidden, outsider.userId)).toHaveLength(0);
   });
 
   it("EX-10: Vic, already a viewer, links in any mode → nothing changes, no request", async () => {

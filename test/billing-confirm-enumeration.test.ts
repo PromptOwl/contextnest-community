@@ -119,6 +119,32 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     expect(existing.content[0].text).toMatch(/viewer → editor/);
   });
 
+  // Rollup 4 (PO-1779), review finding 4 on #704: a document grant confirms an
+  // unknown address up front and a known one inside createGrant. Pin that both
+  // answer alike and that an unconfirmed share mints no invited account.
+  it("a document grant, REST and MCP context_grant: the same 409 for both, and no invited account is made", async () => {
+    const doc = JSON.parse((await req("POST", `/nests/${globexNest}/nodes`, { title: "Globex Plan", content: "plan" }, carol, true)).text);
+    const target = doc.node?.id ?? doc.id;
+    expect(target).toBeTruthy();
+    const { getDb } = await import("../src/db/client.js");
+    const users = async () => Number(((await getDb().get("SELECT COUNT(*) AS n FROM users")) as { n: number | string }).n);
+    const before = await users();
+    const grant = (email: string) =>
+      req("POST", `/nests/${globexNest}/grants`, { target_type: "document", target, email, role: "write" }, carol);
+    const existing = await grant(alice.email);
+    const missing = await grant(NOBODY);
+    expect(existing.status).toBe(409);
+    expect(blank(existing.text, alice.email)).toBe(blank(missing.text, NOBODY));
+    expect(existing.text).not.toContain(alice.userId);
+    const mExisting = await mcp(carol.apiKey, globexNest, "context_grant", { email: alice.email, target_type: "document", target, role: "write" });
+    const mMissing = await mcp(carol.apiKey, globexNest, "context_grant", { email: NOBODY, target_type: "document", target, role: "write" });
+    expect(mExisting.isError).toBe(true);
+    expect(blank(JSON.stringify(mExisting), alice.email)).toBe(blank(JSON.stringify(mMissing), NOBODY));
+    expect(await users()).toBe(before);
+    const none = await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [NOBODY]);
+    expect(none).toBeUndefined();
+  });
+
   it("EX-5: confirmed, Alice joins and is still billed once", async () => {
     const { countBilled } = await import("../src/auth/seats.js");
     const before = await countBilled();

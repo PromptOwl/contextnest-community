@@ -515,7 +515,7 @@ export async function redeemLinkToken(input: { token: string; userId: string; no
 }
 
 /** What a link did to the person's access to the card's nest (PO-1624). */
-export type LinkAccessOutcome = "member" | "granted" | "requested" | "none";
+export type LinkAccessOutcome = "member" | "granted" | "requested" | "none" | "neutral";
 
 export const LINK_ACCESS_MESSAGE: Record<LinkAccessOutcome, string> = {
   member: CLICK_AGAIN,
@@ -523,6 +523,9 @@ export const LINK_ACCESS_MESSAGE: Record<LinkAccessOutcome, string> = {
   requested:
     "Linked. You do not have access to this nest yet, so we asked the owners of the nest to give you view access. You get a notice when they decide.",
   none: "Linked. You do not have access to this nest. Ask an owner to share it with you.",
+  // A nest a link never opens (sealed DM, a channel's own nest) or a fault
+  // before we knew: say nothing about access, as before PO-1624.
+  neutral: CLICK_AGAIN,
 };
 
 /**
@@ -552,10 +555,10 @@ async function isContainerNest(nestId: string): Promise<boolean> {
 async function applyLinkAccess(nestId: string, userId: string, email: string): Promise<LinkAccessOutcome> {
   try {
     if ((await resolveNestPermission(nestId, userId)) !== "none") return "member";
-    if (await surfacesPersonalOwner(nestId)) return "none";
+    if (await surfacesPersonalOwner(nestId)) return "neutral";
     const { sealedNest } = await import("../sealed.js");
-    if (await sealedNest(nestId)) return "none";
-    if (await isContainerNest(nestId)) return "none";
+    if (await sealedNest(nestId)) return "neutral";
+    if (await isContainerNest(nestId)) return "neutral";
     const { nestSlackLinkAccess } = await import("../../nests/service.js");
     const mode = await nestSlackLinkAccess(nestId);
     if (mode === "off") return "none";
@@ -577,9 +580,10 @@ async function applyLinkAccess(nestId: string, userId: string, email: string): P
     return "requested";
   } catch (err) {
     // A denial cooldown (429), the pending cap or an archived nest: the link
-    // stands, and the person is told to ask an owner.
+    // stands, and the person is told to ask an owner. Any other fault says
+    // nothing about access (review of #692): we may not know they lack it.
     logCaught("identity", err, { nest: nestId, call: "link_access" }, "warn");
-    return "none";
+    return err instanceof AppError ? "none" : "neutral";
   }
 }
 

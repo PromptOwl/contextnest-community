@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { setupTestEnv, createTestApp, registerUser, jsonRequest } from "./helpers.js";
+import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
 
 // Red team 2026-12-07, L3 (PO-1726): a conversation's or a private channel's
 // member list is rows that outlive a person's place in the nest, and
@@ -68,6 +68,10 @@ describe("a chat container opens only to someone still in the nest (PO-1726)", (
     expect((await say(app, nestId, dana, dmId, "@mallory the severance numbers")).status).toBe(201);
     expect((await say(app, nestId, dana, channelId, "@mallory the list")).status).toBe(201);
     expect(await notices(mallory.email)).toEqual([]);
+    // The stale share rows are the cause: they are still there, and no longer open anything.
+    const { getDb } = await import("../src/db/client.js");
+    const stale = (await getDb().all("SELECT target FROM grants WHERE nest_id = ? AND user_id = ?", [nestId, mallory.userId])) as Array<{ target: string }>;
+    expect(stale.length, "stale rows outlive the removal").toBeGreaterThan(0);
     const { canOpenNode } = await import("../src/governance/mention-notify.js");
     expect(await canOpenNode(nestId, dmId, mallory.userId, mallory.email)).toBe(false);
     expect(await canOpenNode(nestId, channelId, mallory.userId, mallory.email)).toBe(false);
@@ -81,5 +85,22 @@ describe("a chat container opens only to someone still in the nest (PO-1726)", (
     expect(g.status, JSON.stringify(g.data)).toBe(201);
     const { canOpenNode } = await import("../src/governance/mention-notify.js");
     expect(await canOpenNode(nestId, doc.data.node.id, mallory.userId, mallory.email)).toBe(true);
+    // End to end (review of #753): a comment mention on that document reaches her.
+    expect((await say(app, nestId, owner, doc.data.node.id, "@mallory please sign off")).status).toBe(201);
+    expect(await notices(mallory.email)).toEqual([doc.data.node.id]);
+  });
+
+  it("a reader who reaches a public nest only through its visibility is not told about a channel's mentions (review of #753)", async () => {
+    const { app, owner, dana, nestId } = await setup();
+    await resetAuthRateLimit();
+    const visitor = await registerUser(app, "visitor@elsewhere.test", "Vera Visitor");
+    const pub = await jsonRequest(app, "PATCH", `/nests/${nestId}`, { visibility: "public" }, owner.apiKey);
+    expect(pub.status, JSON.stringify(pub.data)).toBeLessThan(300);
+    const ch = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "general-chat" }, dana.apiKey);
+    expect(ch.status, JSON.stringify(ch.data)).toBeLessThan(300);
+    const { canOpenNode } = await import("../src/governance/mention-notify.js");
+    expect(await canOpenNode(nestId, "nodes/channels/general-chat", visitor.userId, visitor.email)).toBe(false);
+    expect((await say(app, nestId, dana, "nodes/channels/general-chat", "@visitor hello")).status).toBe(201);
+    expect(await notices(visitor.email)).toEqual([]);
   });
 });
