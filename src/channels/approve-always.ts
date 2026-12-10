@@ -51,7 +51,7 @@ import { isContainerMember, isPrivateContainer, addPersonMember } from "../chat/
 import { channelNameOf } from "./channel-node.js";
 import { displayNames } from "./message-meta.js";
 import { getNestAgent, NEST_AGENT_FOLDER, NEST_AGENT_NODE } from "./nest-agent.js";
-import { lineDiff, locateCard, refreshCard, rememberDismissal, saveMark, suggestionKey, type CardLocation, type SuggestionMark } from "./suggestion-card.js";
+import { lineDiff, locateCard, refreshCard, rememberDismissal, saveMark, suggestionKey, withCardLock, type CardLocation, type SuggestionMark } from "./suggestion-card.js";
 
 const KIND = "approve_always";
 /** It ends by itself after this many days (PROPOSED in the ticket). */
@@ -357,8 +357,13 @@ export async function maybeApproveAlways(opts: {
   } catch {
     return "asked";
   }
+  // Every card write is under the card's lock, on the card as it is now: a
+  // Dismiss or a withdrawal that landed meanwhile is never overwritten (red team, rollup 8).
   const ask = async (why: string) => {
-    await saveMark(loc, { auto_note: why }).catch(() => {});
+    await withCardLock(opts.messageId, async () => {
+      const fresh = await locateCard(nestId, channelId, opts.messageId);
+      if (!fresh.mark.withdrawn) await saveMark(fresh, { auto_note: why });
+    }).catch(() => {});
     return "asked" as const;
   };
   try {
@@ -410,24 +415,39 @@ export async function maybeApproveAlways(opts: {
       return await ask(`Approve always paused: ${limit} saved in the last hour. A person decides this one.`);
     }
     if (approveAlwaysTestHooks.beforeSave) await approveAlwaysTestHooks.beforeSave();
-    // EX-15: read again just before the save. Off wins.
-    const still = await consentFor(nestId, channelId);
-    if (!still || still.user_id !== c.user_id) return await ask("Approve always was turned off. A person decides this one.");
-    // Publish exactly the version the card showed (PO-1552 review). If the
-    // draft moved on, nothing is saved: the card is refreshed to the draft as
-    // it is now, and a person decides.
-    const now = await getCurrentVersion(nestId, opts.nodeId);
-    if (now !== loc.mark.version) {
-      await refreshCard(nestId, loc, {
-        auto_note: "The draft changed after this card was made, so Approve always did not save it. The card shows it as it is now: a person decides.",
-      }).catch(() => ask("The draft changed after this card was made, so Approve always did not save it. A person decides this one."));
-      return "asked";
-    }
-    await approve({ nestId, nodeId: opts.nodeId, approvedBy: c.user_email, note: `Approved by Approve always for ${c.user_name} in #${c.channel}`, baseUrl: opts.baseUrl ?? config.PUBLIC_BASE_URL });
-    const at = new Date().toISOString();
-    // The version it saved: Undo compares against it (EX-10).
-    const savedVersion = await getCurrentVersion(nestId, opts.nodeId).catch(() => null);
-    await saveMark(loc, { auto: { by: c.user_email, at, version: savedVersion }, auto_note: undefined, error: undefined });
+    // From here on, under the card's lock and on the card as it is now (red
+    // team, rollup 8): a person's Dismiss, or a withdrawal, that landed during
+    // the checks above wins, and nothing is written over it.
+    const outcome = await withCardLock(opts.messageId, async (): Promise<"saved" | "asked" | "withdrawn"> => {
+      loc = await locateCard(nestId, channelId, opts.messageId);
+      if (loc.mark.withdrawn) return "withdrawn";
+      // Already holding the lock: write the note directly (ask would wait on itself).
+      const askLocked = async (why: string) => {
+        await saveMark(loc, { auto_note: why }).catch(() => {});
+        return "asked" as const;
+      };
+      // EX-15: read again just before the save. Off wins.
+      const still = await consentFor(nestId, channelId);
+      if (!still || still.user_id !== c.user_id) return await askLocked("Approve always was turned off. A person decides this one.");
+      // Publish exactly the version the card showed (PO-1552 review). If the
+      // draft moved on, nothing is saved: the card is refreshed to the draft as
+      // it is now, and a person decides.
+      const now = await getCurrentVersion(nestId, opts.nodeId);
+      if (now !== loc.mark.version) {
+        await refreshCard(nestId, loc, {
+          auto_note: "The draft changed after this card was made, so Approve always did not save it. The card shows it as it is now: a person decides.",
+        }).catch(() => askLocked("The draft changed after this card was made, so Approve always did not save it. A person decides this one."));
+        return "asked";
+      }
+      await approve({ nestId, nodeId: opts.nodeId, approvedBy: c.user_email, note: `Approved by Approve always for ${c.user_name} in #${c.channel}`, baseUrl: opts.baseUrl ?? config.PUBLIC_BASE_URL });
+      const at = new Date().toISOString();
+      // The version it saved: Undo compares against it (EX-10).
+      const savedVersion = await getCurrentVersion(nestId, opts.nodeId).catch(() => null);
+      await saveMark(loc, { auto: { by: c.user_email, at, version: savedVersion }, auto_note: undefined, error: undefined });
+      return "saved";
+    });
+    if (outcome === "withdrawn") return "none";
+    if (outcome === "asked") return "asked";
     // EX-5: the person is told, once, in their inbox (My Work), with the way back.
     await insertNotification({
       nestId,

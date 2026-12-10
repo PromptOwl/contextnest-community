@@ -1089,6 +1089,9 @@ export async function readChannel(
         WHERE t.nest_id = ? AND t.node_id = ?
           AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))
           AND c.created_at < ${nowMsExpr(db)}
+          -- An answer still being written (PO-1661) is not "new" yet: it is
+          -- handed out once, when it settles (its time moves then).
+          AND (c.client_json IS NULL OR c.client_json NOT LIKE '%"streaming":true%')
         ORDER BY c.created_at ASC, c.id ASC
         LIMIT ?`,
       [caller.nestId, node.id, cursor.at, cursor.at, cursor.id, limit + 1],

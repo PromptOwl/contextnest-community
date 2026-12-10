@@ -26,6 +26,7 @@
  * read and another channel member can't.
  */
 import { getDb } from "../db/client.js";
+import { nowMsExpr } from "../db/sql.js";
 import { serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { emitChatEvent } from "../chat/events.js";
 import { createThread, addComment, syncAnnotationsNode } from "../annotations/service.js";
@@ -121,7 +122,9 @@ export class ThreadAnswer {
     this.stop();
     await this.writing;
     const client = { ...this.place.client, ...extra } as unknown as ClientMetadata;
-    await this.write(body, client, undefined);
+    // Settled now: its time moves to now, so a since-reader (context_channel_read
+    // since, which skips streaming messages) gets the answer (red team, rollup 8).
+    await this.write(body, client, undefined, true);
     await syncAnnotationsNode(this.place.nestId, this.place.nodeId, this.place.askedBy).catch(() => {});
     return { thread_id: this.threadId, message_id: this.messageId };
   }
@@ -152,13 +155,12 @@ export class ThreadAnswer {
     this.writing = this.writing.then(() => this.write(body, client, "stream")).catch(() => {});
   }
 
-  private async write(body: string, client: ClientMetadata, change: "stream" | undefined): Promise<void> {
-    await getDb().run("UPDATE annotation_comments SET body = ?, client_json = ? WHERE id = ? AND thread_id = ?", [
-      body,
-      serializeClient(client),
-      this.messageId,
-      this.threadId,
-    ]);
+  private async write(body: string, client: ClientMetadata, change: "stream" | undefined, settled = false): Promise<void> {
+    const db = getDb();
+    await db.run(
+      `UPDATE annotation_comments SET body = ?, client_json = ?${settled ? `, created_at = ${nowMsExpr(db)}` : ""} WHERE id = ? AND thread_id = ?`,
+      [body, serializeClient(client), this.messageId, this.threadId],
+    );
     this.changed(change);
   }
 

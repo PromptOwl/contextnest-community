@@ -311,10 +311,15 @@ export function decideCard(
   input: { content?: unknown; baseUrl?: string; confirm?: unknown; signedIn?: boolean },
 ): Promise<CardResult & { approve_always?: unknown; stopped?: boolean }> {
   // One decision per card at a time (EX-7), each on the card as it is now: two taps never overwrite each other.
-  return withNodeWriteLock(cardLockKey(loc.messageId), async () => decide(caller, await locateCard(caller.nestId, loc.channelId, loc.messageId), decision, input));
+  return withCardLock(loc.messageId, async () => decide(caller, await locateCard(caller.nestId, loc.channelId, loc.messageId), decision, input));
 }
 
 const cardLockKey = (messageId: string) => `suggestion-card::${messageId}`;
+
+/** Run fn holding one card's lock: decisions, withdrawals and Approve always's save never overlap on a card. */
+export function withCardLock<T>(messageId: string, fn: () => Promise<T>): Promise<T> {
+  return withNodeWriteLock(cardLockKey(messageId), fn);
+}
 
 async function decide(
   caller: Caller,
@@ -443,7 +448,7 @@ export async function withdrawCardsFrom(nestId: string, channelId: string, delet
       const mark = client?.proposal as SuggestionMark | undefined;
       if (client?.nest_agent !== true || !mark || mark.withdrawn || !mark.sources?.message_ids?.includes(deletedMessageId)) continue;
       const persona = (await getNestAgent(nestId))?.persona.email ?? by;
-      await withNodeWriteLock(cardLockKey(r.id), async () => {
+      await withCardLock(r.id, async () => {
         // Checked under the card's lock: a decision a moment ago wins.
         if ((await reviewRow(nestId, mark.review_id))?.status !== "pending") return;
         await cancelReview({ nestId, nodeId: mark.node_id, cancelledBy: persona }).catch(() => {});
