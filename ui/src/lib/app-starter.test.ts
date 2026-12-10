@@ -97,6 +97,20 @@ describe("EX-3: a title in use gets the next number", () => {
   });
 });
 
+describe("only a title clash moves to the next number (#683 review)", () => {
+  it("a 409 for any other reason is not retried: it stops at once and says why", async () => {
+    const calls: NodePayload[] = [];
+    const create = async (p: NodePayload) => {
+      calls.push(p);
+      throw Object.assign(new Error("This nest is being moved. Try again in a minute."), { status: 409 });
+    };
+    const err = await createStarterApp(create, "Leads").catch((e) => e);
+    expect(err).toBeInstanceOf(StarterAppError);
+    expect(String(err.message)).toMatch(/being moved/);
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("EX-6: App needs tables, artifacts and views on the server", () => {
   it("offered only when all three are on", () => {
     const on = { typeTableEnabled: true, typeArtifactEnabled: true, typeViewEnabled: true };
