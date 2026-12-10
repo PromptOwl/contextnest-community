@@ -14,6 +14,16 @@ export const HIRED_AGENT_OWNER_BACKFILL = `
     SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
   ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
 
+/**
+ * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
+ * Slack account link makes the person a reader) as `automatic`; every other
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 114.
+ * Decision to flip: drop this UPDATE and every existing nest asks the owner.
+ */
+export const SLACK_LINK_ACCESS_BACKFILL = `
+  UPDATE nests SET slack_link_access = 'automatic'
+   WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
+
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -2983,6 +2993,17 @@ export function runMigrations(db: Database.Database): void {
     if (!cols.some((c) => c.name === "invited_by")) db.exec("ALTER TABLE access_requests ADD COLUMN invited_by TEXT");
     db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
     recordMigration("111_access_request_invited_by");
+  }
+
+  // 114: what a Slack account link does to nest access (PO-1624): ask_owner
+  //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
+  //   PR; 112 and 113 are taken by open branches (Hootie home, review-path
+  //   indexes in rollup 3).
+  if (!hasMigration("114_nest_slack_link_access")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
+    })();
+    recordMigration("114_nest_slack_link_access");
   }
 }
 

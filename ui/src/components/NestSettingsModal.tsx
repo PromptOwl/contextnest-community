@@ -34,6 +34,7 @@ import {
 import * as api from "../lib/api";
 import { SystemsPanel } from "./nest/SystemsPanel";
 import { AgentWebhooksPanel } from "./nest/AgentWebhooksPanel";
+import { SlackLinkAccessPanel } from "./nest/SlackLinkAccessPanel";
 
 interface NestSettingsModalProps {
   nestId: string;
@@ -715,6 +716,7 @@ export function NestSettingsModal({
           {/* Acts on its own (each change saves immediately), not via Save. */}
           {canManageStewardship && <SystemsPanel nestId={nestId} />}
           {canManageStewardship && <AgentWebhooksPanel nestId={nestId} />}
+          {canManageStewardship && <SlackLinkAccessPanel nestId={nestId} />}
         </div>
 
         <DialogFooter>
