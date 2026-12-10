@@ -375,7 +375,7 @@ Response (201 one-shot, 200 finalize):
 ```json
 { "nest": { ... }, "permission": "owner" | "admin" | "write" | "read", "org_contributor": false }
 ```
-404 if caller has no permission. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
+404 if caller has no permission. `setup` is who gets the nest's Setup page and which sections, by `GET /nests/:nestId/setup`'s own rule: `{ "role": "owner" | "editor", "sections": [...] }`, or `null` for someone that route refuses (a read-only member, whatever steward role they hold; a share-grant-only reader). The app shows its Setup entry by this field alone. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
 
 ### PATCH `/nests/:nestId` (owner/admin)
 Rename a nest and/or change its description.
@@ -451,6 +451,32 @@ Pins live in `node_pins` (migration 071). A deleted document takes its pins with
 { "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/pipeline-board", "title": "Pipeline board", "pinned_at": "…" }] }
 ```
 A view you can no longer read (a revoked grant, a removed share) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home apps; `nest`: the app tiles pinned to that nest's front for everyone, that you can see; offered to read-only keys) and `context_app_pin` `{ nest, node, target: "home" | "nest", pinned? }` (a view that is not an app is refused; `target: "nest"` needs the same curators as `scope: "nest"`).
+
+### GET `/nests/:nestId/setup`
+
+What the nest's Setup page shows (PO-1635), in one read: the five sections in order, Template, Sources, Agents, Who can read it, Where it opens. Nothing new is stored; each part is read under the gate its own store already has. MCP twin: `context_nest_setup` (a read tool; same service, same answer).
+
+- **Owner or nest admin:** `role: "owner"`, all five `sections`, `template` (the recipes applied when the nest was made), Slack conversations bound to the nest with `connected` / `can_connect`, every distill of the nest, the keep-current (metacognition) agents, and `opens_on`.
+- **Editor:** `role: "editor"`, `sections: ["sources", "agents", "access"]`; `template`, `sources.slack`, `agents.list` and `opens_on` are `null`; `distills` lists only the distills this person ran; `access.can_change` is `false`.
+- **Read-only member:** `403`. **No access:** `404`, nothing about the nest.
+
+```json
+{
+  "nest_id": "…",
+  "role": "owner",
+  "sections": ["template", "sources", "agents", "access", "opens-on"],
+  "template": { "blank": false, "applied": [{ "id": "operations", "name": "Operations", "purpose": "…", "version": 1 }] },
+  "sources": {
+    "slack": { "connected": true, "can_connect": false, "conversations": [{ "name": "deals", "kind": "public_channel", "status": "active" }] },
+    "distills": [{ "url": "https://fernhill.example/", "status": "done", "at": "…", "drafts": 9, "runs": 1, "mine": true }]
+  },
+  "agents": { "available": true, "can_manage": true, "list": [{ "node_id": "nodes/curator", "name": "Curator", "enabled": true, "managed_by_slack": false }] },
+  "access": { "visibility": "private", "people": 5, "review_on": true, "can_change": true },
+  "opens_on": "documents"
+}
+```
+
+Changes go through the routes that already make them: recipes, `POST /onboarding/distill`, `/nests/:nestId/metacognition`, collaborators and instructions, and `PATCH /nests/:nestId/settings` (`opens_on`).
 
 ### GET `/nests/:nestId/settings`
 ```json

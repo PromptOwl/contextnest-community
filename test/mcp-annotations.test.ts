@@ -47,6 +47,8 @@ const READ_ONLY = [
   "context_channel_knowledge",
   // My Work (PO-1180): the caller's own queue.
   "context_my_work",
+  // The nest's Setup page (PO-1635): a read.
+  "context_nest_setup",
   // Hire (PO-1201): the catalog and the hired list are derived views.
   "context_hire_catalog",
   "context_hired_agents",
@@ -276,6 +278,7 @@ async function allDefinedNames(): Promise<string[]> {
   const { HIRE_TOOL_DEFINITIONS } = await import("../src/mcp/hire-tools.js");
   const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
   const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
+  const { NEST_SETUP_TOOL_DEFINITION } = await import("../src/mcp/nest-setup-tool.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -286,6 +289,7 @@ async function allDefinedNames(): Promise<string[]> {
     ...STREAM_TOOL_DEFINITIONS,
     OPENS_ON_TOOL_DEFINITION,
     ...NEST_STREAM_TOOL_DEFINITIONS,
+    NEST_SETUP_TOOL_DEFINITION,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,

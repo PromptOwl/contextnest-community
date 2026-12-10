@@ -21,9 +21,11 @@ interface Props {
   /** Chat is on in this nest; when it isn't, the Chat choice says so. */
   chatOffered: boolean;
   onSaved: (view: NestViewKey) => void;
+  /** Inside the Setup page, which titles the section itself (PO-1635). */
+  bare?: boolean;
 }
 
-export function NestOpensOnPicker({ nestId, nestName, value, canEdit, chatOffered, onSaved }: Props) {
+export function NestOpensOnPicker({ nestId, nestName, value, canEdit, chatOffered, onSaved, bare }: Props) {
   const qc = useQueryClient();
   const current = nestOpensOn(value);
   const [saving, setSaving] = useState<NestViewKey | null>(null);
@@ -47,13 +49,15 @@ export function NestOpensOnPicker({ nestId, nestName, value, canEdit, chatOffere
   };
 
   return (
-    <section aria-labelledby="setup-opens-on" className="space-y-3" data-testid="nest-opens-on">
-      <div className="space-y-1">
-        <h2 id="setup-opens-on" className="text-base font-semibold">
-          Where it opens
-        </h2>
-        <p className="text-sm text-muted-foreground">What people see first when they open {nestName}.</p>
-      </div>
+    <section aria-labelledby={bare ? "setup-opens-on-title" : "setup-opens-on"} className="space-y-3" data-testid="nest-opens-on">
+      {!bare && (
+        <div className="space-y-1">
+          <h2 id="setup-opens-on" className="text-base font-semibold">
+            Where it opens
+          </h2>
+          <p className="text-sm text-muted-foreground">What people see first when they open {nestName}.</p>
+        </div>
+      )}
       <div role="radiogroup" aria-label="Where it opens" className="flex flex-wrap gap-2">
         {NEST_VIEW_KEYS.map((v) => {
           const checked = current === v;

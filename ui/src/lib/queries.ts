@@ -48,6 +48,7 @@ export const keys = {
   nest: (nestId: string) => [...keys.nests, "detail", nestId] as const,
 
   settings: (nestId: string) => [...keys.nest(nestId), "settings"] as const,
+  setup: (nestId: string) => [...keys.nest(nestId), "setup"] as const,
   // CONTEXT.md and its history (CU-wdqcq05mty). Revisions sit under it, so a
   // save that drops the instructions drops the history with them.
   instructions: (nestId: string) => [...keys.nest(nestId), "instructions"] as const,
@@ -834,6 +835,13 @@ export const reads = {
     queryOptions({
       queryKey: keys.settings(nestId),
       queryFn: () => api.getNestSettings(nestId),
+      staleTime: STALE.reference,
+    }),
+  // The nest's Setup page in one read (PO-1635).
+  setup: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.setup(nestId),
+      queryFn: () => api.getNestSetup(nestId),
       staleTime: STALE.reference,
     }),
   nodes: (nestId: string) =>

@@ -1,5 +1,6 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
+import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
@@ -670,6 +671,9 @@ nestRoutes.get("/:nestId", async (c) => {
     roles: grant_only ? ["viewer"] : roles,
     myStewards,
     grant_only,
+    // Who gets Setup and which sections (GET /nests/:id/setup's own rule), or
+    // null: the app shows the Setup entry by this and nothing else.
+    setup: grant_only ? null : setupAccessOf(access.permission),
     // A person added to the nest (channelAccess's rule); a client shows channels when true.
     member,
     // Team chat (C2, PO-1197) is on for this caller here: the server switch,
@@ -796,6 +800,15 @@ nestRoutes.post("/:nestId/restore", async (c) => {
   await requireNestCaretaker(nestId, c.get("userId"), "restore");
   await restoreNest(nestId);
   return c.json({ restored: true });
+});
+
+// GET /nests/:nestId/setup — what the nest's Setup page shows (PO-1635): the
+// template, sources, agents, who can read it and where it opens, each part
+// under the gate its own store has. Owner/admin: all five sections; editor:
+// Sources, Agents, a read-only Who can read it; viewer 403; no access 404.
+// MCP twin: context_nest_setup.
+nestRoutes.get("/:nestId/setup", async (c) => {
+  return c.json(await nestSetup(c.req.param("nestId")!, c.get("userId")));
 });
 
 // GET /nests/:nestId/settings — read nest settings (stewardship enabled, etc.)

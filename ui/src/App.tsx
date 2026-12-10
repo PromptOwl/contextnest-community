@@ -40,7 +40,7 @@ import { track } from "./lib/analytics";
 import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath, nestViewFromLocation } from "./lib/nest-url";
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
-import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget } from "./lib/nest-tabs";
+import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget, retiredNestPageTarget } from "./lib/nest-tabs";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -659,6 +659,22 @@ export default function App() {
           });
           return;
         }
+        // A nest page tab that moved into Setup (PO-1635): Workflows' old
+        // Agents tab (?tab=agents) opens Setup on Agents.
+        const movedToSetup = subPage ? retiredNestPageTarget(subPage, params.get("tab")) : undefined;
+        if (movedToSetup) {
+          setView({
+            page: "nest",
+            nestId: nest.id,
+            nestName: nest.name,
+            isOwner,
+            isAnonOwned: false,
+            readerMode,
+            tab: movedToSetup.tab,
+            ...(movedToSetup.section ? { section: movedToSetup.section } : {}),
+          });
+          return;
+        }
         if (subPage) {
           setView({
             page: subPage,
@@ -1089,7 +1105,8 @@ export default function App() {
       // On the nest's own tabs the title right below names the nest, so the
       // breadcrumb does not repeat it. Board, Graph, Document and the other
       // nest views have no title row, so they keep it.
-      if (view.page === "nest") return [home, { label: leaf }];
+      // Setup has no nest title row (PO-1635, mock frame 5): Home › Fernhill › Setup.
+      if (view.page === "nest" && view.tab !== "setup") return [home, { label: leaf }];
       return [home, nest, { label: leaf }];
     }
     if (view.page === "docs") return [home, { label: "Docs" }];

@@ -7,7 +7,7 @@ import { NestViewSwitch } from "../../../components/nest/NestViewSwitch";
 import { NestPageHeader } from "../../../components/NestPageHeader";
 import { NestPinButton } from "../../../components/NestPinButton";
 import { deriveNestCaps } from "../../../lib/nest-caps";
-import { nestSetupAllowed, nestStreamAllowed } from "../../../lib/nest-tabs";
+import { nestStreamAllowed } from "../../../lib/nest-tabs";
 import { useNestPage } from "../../../lib/nest-page-context";
 import { reads } from "../../../lib/queries";
 
@@ -31,9 +31,8 @@ function NestChatHeader() {
         isArchived: nest.isArchived || !!(meta.nest as any)?.archived_at,
       })
     : null;
-  // Setup is for people who can change the nest; a read-only member gets the
-  // three views and no Setup (EX-6).
-  const canSeeSetup = !!caps && nestSetupAllowed({ isReadOnly: caps.isReadOnly, grantOnly: !!(meta as any)?.grant_only });
+  // Who gets Setup is the server's answer on the nest read (GET /setup's rule).
+  const canSeeSetup = !!(meta as any)?.setup;
   // What waits on this viewer's decision (PO-1629): the same count the nest page shows.
   const decisions = useQuery({ ...reads.nestDecisionCount(nest.nestId), enabled: !!meta && !(meta as any)?.grant_only });
   return (
