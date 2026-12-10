@@ -110,7 +110,8 @@ export async function fanOutPostedMessage(params: {
   const { hootieAnswersInChannels, isHootieAlias } = await import("../agents/hootie-in-channels.js");
   // Whether this message asks Hootie a question it will answer (PO-1650): its
   // mention outcome then says the wake-up was sent.
-  const hootieAsked = channel && !conversation && !!commentId && hootieAnswersInChannels();
+  const hootieAsked =
+    channel && !conversation && !!commentId && hootieAnswersInChannels() && (await (await import("../agents/ask-nest.js")).hootieWillAnswer(body));
   if (channel && !conversation && commentId) {
     const { triggerHootieForMessage } = await import("../agents/ask-nest.js");
     triggerHootieForMessage({ nestId, nodeId, threadId: thread.id, commentId, body, authorEmail, authorUserId: params.authorUserId, baseUrl });

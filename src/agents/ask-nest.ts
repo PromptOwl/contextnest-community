@@ -170,6 +170,15 @@ export function mentionsHootie(body: string): boolean {
   return extractMentions(body || "").some((n) => HOOTIE_ALIASES.has(n.toLowerCase()));
 }
 
+/** Will Hootie answer this channel message? It addresses Hootie, and it is not
+ *  "@nest remember this" / "@hootie remember": that is the listener's ask
+ *  (memory/watcher.ts), not a question (rollup 8, #684 with #721). */
+export async function hootieWillAnswer(body: string): Promise<boolean> {
+  if (!mentionsHootie(body)) return false;
+  const { askIn } = await import("../memory/watcher.js");
+  return !askIn(body, "");
+}
+
 /** The question without its `@hootie` / `@nest` (and other @names). */
 function questionOf(body: string): string {
   return stripMentions(String(body ?? ""))
@@ -648,6 +657,7 @@ export function triggerHootieForMessage(params: {
   void track(async (signal) => {
     let reserved = false;
     try {
+      if (toHootie && !(await hootieWillAnswer(body))) return;
       if (!toHootie) {
         const speaker = await nestAgentAsked(nestId, place.channel, body);
         if (!speaker) return;
