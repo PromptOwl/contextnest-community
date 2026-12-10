@@ -3319,6 +3319,8 @@ export interface MessageReaction {
 
 export interface ChannelMessage {
   id: string;
+  /** What shaped a Hootie answer (PO-1657); only on Hootie's answers. */
+  shaped?: import("../../../src/hootie/cards").ShapedCard;
   /** The login (an email). */
   author: string;
   /** Display name; the email when the person has none. */
@@ -5529,7 +5531,7 @@ export interface HootieNode {
   nest_name?: string;
 }
 
-export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard } from "../../../src/hootie/cards";
+export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard, ShapedCard } from "../../../src/hootie/cards";
 export type { Briefing, BriefLine, NextStep, NodeRef } from "../../../src/hootie/briefing-types";
 
 /**
@@ -5611,6 +5613,8 @@ export async function chatWithHootie(
       model_fallback?: { reason: string; note: string } | null;
       /** Home (PO-1654): up to three follow-ups as chips. */
       next?: import("../../../src/hootie/briefing-types").NextStep[];
+      /** PO-1657: what shaped this answer. */
+      shaped?: import("../../../src/hootie/cards").ShapedCard;
     }) => void;
     error?: (message: string) => void;
   },

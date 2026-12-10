@@ -110,4 +110,43 @@ export interface ViewCard {
   app: boolean;
 }
 
-export type HootieCard = PlateCard | ConfirmCard | ViewCard;
+/**
+ * "What shaped this answer" (PO-1657): the governed layer under one answer,
+ * built from the turn record (turn.ts: layers, calls) and what the answer
+ * cited. Everything in it came from a read made as the asker this turn —
+ * never a name, title or count of anything they can't read.
+ */
+export interface ShapedCard {
+  kind: "shaped";
+  /** The instruction layers that framed the answer, org → nest → person. */
+  layers: Array<{
+    layer: "organization" | "nest" | "person";
+    title: string;
+    /** null: a draft under Try it. */
+    version: number | null;
+    nest_id: string;
+    node_id: string;
+    /** Where the layer opens: Settings or Account for the organization's
+     *  and the person's own, the document itself for a nest's. */
+    opens: "settings" | "account" | "node";
+  }>;
+  /** Skills Hootie read and followed. */
+  skills: Array<{ nest_id: string; nest_name: string | null; node_id: string; title: string; version: number | null }>;
+  /** The documents the answer cites, with the version read. */
+  sources: Array<{
+    nest_id: string;
+    nest_name: string | null;
+    node_id: string;
+    title: string;
+    version: number | null;
+    status: "published" | "draft";
+    /** Who approved the published version, by name. */
+    approved_by: string | null;
+  }>;
+  /** What Hootie did, in plain words (present.ts presentToolUse). */
+  tools: string[];
+  /** The permission line, fixed copy. */
+  note: string;
+}
+
+export type HootieCard = PlateCard | ConfirmCard | ViewCard | ShapedCard;

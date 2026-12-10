@@ -209,6 +209,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         try {
           const out = await tool.run(call.input, signal);
           ({ content, isError = false } = out);
+          turn?.calls.push({ tool: tool.name, input: call.input });
           if (out.card && !isError) yield { type: "card", card: out.card };
           // Whatever a tool hands back is data, an error as much as a
           // result: an outside tool's error text is the outside server's.

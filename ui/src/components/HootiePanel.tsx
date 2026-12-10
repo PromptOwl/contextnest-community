@@ -365,6 +365,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
               pending: false,
               status: undefined,
             });
+            // PO-1657: what shaped it, drawn by the card renderer, closed.
+            if (d.shaped) setMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, cards: [...(m.cards ?? []), d.shaped!] } : m)));
           },
           error: (text) => patch({ content: text, failed: true, pending: false }),
         },
@@ -875,7 +877,7 @@ export function AnswerBubble({
           </div>
         )}
       </div>
-      {message.cards?.map((card, i) => <HootieCard key={i} card={card} />)}
+      {message.cards?.filter((c) => c.kind !== "shaped").map((card, i) => <HootieCard key={i} card={card} />)}
       {cited.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="hootie-cited">
           {cited.map((n) => (
@@ -911,6 +913,8 @@ export function AnswerBubble({
           ))}
         </div>
       )}
+      {/* PO-1657: what shaped it — last, one quiet line until clicked. */}
+      {message.cards?.filter((c) => c.kind === "shaped").map((card, i) => <HootieCard key={`shaped-${i}`} card={card} />)}
       {/* po-1419: quiet, not an error: the answer is good, it came another way. */}
       {message.fallbackNote && (
         <p className="mt-1 text-[11px] text-muted-foreground" data-testid="hootie-fallback-note">
