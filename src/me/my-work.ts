@@ -22,11 +22,12 @@ import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
-import { listNotifications } from "../governance/notify-service.js";
+import { NOTIFICATIONS_PAGE, listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
 import { listAssignedTo } from "../nodes/assigned-service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { isCommentMentionNotice } from "../governance/mention-notify.js";
+import { myWorkTotals, type OpenRequest } from "./my-work-count.js";
 import { SAVED_PAGE_DEFAULT, listSaved, type SavedList } from "../channels/saved.js";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
@@ -410,11 +411,13 @@ export async function buildMyWork(params: {
   // inbox keeps listing every unread row, as it always has. A comment
   // "mentioned you" row is dropped only while the Mentions section shows an
   // open mention on that node (PO-1180); document-body mentions always stay.
-  const notifications = (want("notifications") ? await listNotifications(me, { unreadOnly: true, limit: 50 }) : []).filter(
+  // Every unread row is read once: the list shows a page, the count needs all.
+  const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
     (n: { nest_id: string; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
       !(isCommentMentionNotice(n) && mentionNodes.has(`${n.nest_id}\u0000${n.node_id ?? n.subject_id ?? ""}`)),
   );
+  const notifications = unreadNotices.slice(0, NOTIFICATIONS_PAGE);
   // Saved channel messages (PO-1196): the caller's own list, newest saved
   // first, over the same visible nests; only while channels are on.
   const saved: SavedList | null =
@@ -424,13 +427,11 @@ export async function buildMyWork(params: {
           return { saved: [], pagination: { total: 0, limit: SAVED_PAGE_DEFAULT, offset: 0, has_more: false } };
         })
       : null;
-  // The badge's share (CU-wdqcq0658p): the same total minus what waits on
-  // others — the caller's own pending reviews and the requests they filed.
-  // Plus every open mention (all pages), each counted once.
-  const waitingOnMeTotal =
+  // What waits on others is not the caller's to decide: their own pending
+  // reviews and the requests they filed come off (CU-wdqcq0658p).
+  const decidableTotal =
     reviewTotal + requestsShown - myReviewsTotal -
-    waiting.filter((i) => i.type === "deletion" || i.type === "access").length +
-    mentionsTotal;
+    waiting.filter((i) => i.type === "deletion" || i.type === "access").length;
   // Reviews filed as urgent that this caller can decide. Counted in SQL for
   // the same reason the totals above are: the page of items may be one row.
   // Overdue and urgent tasks come from `assigned`, which is not paged, so the
@@ -444,6 +445,20 @@ export async function buildMyWork(params: {
       ]);
   const urgentReviewsTotal = urgentApprovable - urgentMine;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
+  // The count (PO-1679), from everything rather than from the capped lists:
+  // the badge reads a limit=1 answer. What counts is defined in myWorkTotals.
+  const deciders: Record<OpenRequest, (nestId: string) => boolean> = {
+    review: (id) => !!nestApprove.get(id),
+    deletion: (id) => !!nestManage.get(id),
+    access: (id) => deciderNestIds.includes(id),
+  };
+  const totals = myWorkTotals({
+    decidable: decidableTotal,
+    openMentions: mentionsTotal,
+    openTasks: assigned.filter((a) => !a.done).length,
+    notices: unreadNotices,
+    decides: (request, nestId) => deciders[request](nestId),
+  });
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
   const chat =
     config.TEAM_CHAT_ENABLED && want("chat")
@@ -464,8 +479,9 @@ export async function buildMyWork(params: {
     notifications: cap(notifications),
     assigned: cap(assigned),
     mentions,
-    waiting_on_me_total: waitingOnMeTotal,
     urgent_reviews_total: urgentReviewsTotal,
+    // waiting_on_me_total, assigned_open_total, notifications_unread_total.
+    ...totals,
     pagination: {
       total: reviewTotal + requestsShown,
       limit,

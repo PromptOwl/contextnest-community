@@ -4755,6 +4755,11 @@ export async function getMyWork(opts?: {
     waiting_on_me_total?: number;
     /** Pending reviews filed as urgent that this caller can decide. */
     urgent_reviews_total?: number;
+    /** Every open task assigned to the caller, however many `assigned` holds (PO-1679). */
+    assigned_open_total?: number;
+    /** Unread notices that count, however many `notifications` holds. What
+     *  counts is defined once, in src/me/my-work-count.ts (PO-1679). */
+    notifications_unread_total?: number;
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
