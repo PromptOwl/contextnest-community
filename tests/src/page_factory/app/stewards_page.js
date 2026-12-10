@@ -65,6 +65,13 @@ class StewardsPage {
 
     // ── Document page ──────────────────────────────────────────────────────
     this.documentMenu = page.getByTestId('document-editor-more');
+    // Shown only once the document has loaded (the header and ⋯ menu show
+    // while it is still loading, so they don't tell a load apart from a 404).
+    this.documentTitle = page.getByTestId('document-editor-title');
+    // A document the viewer can't read (outside a steward's scope, deleted).
+    this.documentNotFound = page.getByTestId('document-not-found');
+    // The app's error boundary (ui/src/components/ErrorBoundary.tsx).
+    this.renderCrash = page.getByText('Something broke while rendering this page');
     this.editButton = page.getByTestId('document-editor-start-edit');
     this.editableBody = page.locator('[contenteditable="true"]');
     this.approveButton = this.main.getByRole('button', { name: 'Approve', exact: true });
@@ -125,12 +132,16 @@ class StewardsPage {
     await this.ownerRow.or(this.emptyRoster).first().waitFor({ state: 'visible' });
   }
 
-  /** Open one document and wait for it to load. */
+  /**
+   * Open one document and wait until its load has settled: the document is
+   * shown, or "Document not found", or the page crashed. Waiting for the ⋯
+   * menu alone is not enough: it shows while the document is still loading,
+   * before a 404 comes back (PO-1808). The caller asserts which one it got.
+   */
   async gotoDocument(nestId, nodeId) {
     this._log(`Opening ${nodeId}`);
     await this.page.goto(`/nest/${nestId}?doc=${encodeURIComponent(nodeId)}`);
-    await this.documentMenu.waitFor({ state: 'visible' });
-    await this.page.getByText('Loading document...').waitFor({ state: 'hidden' }).catch(() => {});
+    await this.documentTitle.or(this.documentNotFound).or(this.renderCrash).first().waitFor({ state: 'visible' });
   }
 
   // ── Nest ⋯ menu ────────────────────────────────────────────────────────────
