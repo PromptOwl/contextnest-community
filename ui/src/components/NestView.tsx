@@ -1059,7 +1059,8 @@ export function NestView({
       await api.approveNode(nestId, nodeId, note);
     } catch (err: any) {
       console.error("[NestView] approveNode failed", nestId, nodeId, err);
-      throw new Error(err?.message || "Approve failed");
+      // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Approve failed");
     }
     toast.success("Approved and published");
     // Drop the row now; reconcileSoon below reconciles in the background.
@@ -1072,7 +1073,8 @@ export function NestView({
       await api.rejectNode(nestId, nodeId, note);
     } catch (err: any) {
       console.error("[NestView] rejectNode failed", nestId, nodeId, err);
-      throw new Error(err?.message || "Request changes failed");
+      // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Request changes failed");
     }
     toast.success("Sent back to the author");
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
@@ -1083,7 +1085,8 @@ export function NestView({
     try {
       await api.rejectNode(nestId, nodeId, note, "reject");
     } catch (err: any) {
-      throw new Error(err?.message || "Reject failed");
+      // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Reject failed");
     }
     toast.success("Rejected");
     setReviewQueue((q) => q.filter((r) => r.nodeId !== nodeId));
