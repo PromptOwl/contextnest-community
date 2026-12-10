@@ -77,6 +77,16 @@ describe("PO-1638: a team roster reveals nothing about who has an account", () =
     expect(shared.text).not.toContain("registered");
   });
 
+  // Rollup 4 (PO-1779), review finding 1 on #705: a plain member, not only the owner.
+  it("a team member who is not its owner gets no flag on any read either", async () => {
+    const one = await raw("GET", `/teams/${teamId}`, undefined, alice);
+    const all = await raw("GET", "/teams", undefined, alice);
+    expect(one.status).toBe(200);
+    expect(one.text).toContain(NOBODY);
+    expect(one.text).not.toContain("registered");
+    expect(all.text).not.toContain("registered");
+  });
+
   it("EX-4: a server admin sees who has signed up", async () => {
     const res = await jsonRequest(app, "GET", `/teams/${teamId}`, undefined, host.apiKey);
     expect(res.status).toBe(200);
