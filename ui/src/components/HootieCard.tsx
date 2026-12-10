@@ -80,7 +80,7 @@ export function PlateCardView({
 }) {
   const open = { openTask: onOpenTask, openDecision: onOpenDecision };
   const tasks = railTasks(card.assigned as Parameters<typeof railTasks>[0]);
-  const decisions = decisionRows(card.items as Parameters<typeof decisionRows>[0], card.external);
+  const decisions = decisionRows(card.decisions as Parameters<typeof decisionRows>[0]);
   const shownTasks = tasks.slice(0, RAIL_TASKS_SHOWN);
   const shownDecisions = decisions.slice(0, RAIL_DECISIONS_SHOWN);
   return (

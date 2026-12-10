@@ -43,6 +43,8 @@ export function HootieAnswerMarkdown({
   // Resting on a source warms what opening it needs (PO-1662).
   const prefetch = useSourcePrefetch();
   const citedIds = new Set((cited ?? []).map((n) => n.id));
+  // A source opens in its own nest: on Home an answer cites several (PO-1643).
+  const nestOf = (id: string) => cited?.find((n) => n.id === id)?.nest_id ?? nestId;
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -55,10 +57,10 @@ export function HootieAnswerMarkdown({
           return (
             <button
               type="button"
-              onClick={() => onOpenNode(cited?.find((n) => n.id === id)?.nest_id ?? nestId, id)}
-              onPointerEnter={() => prefetch.warm(cited?.find((n) => n.id === id)?.nest_id ?? nestId)}
-              onFocus={() => prefetch.warm(cited?.find((n) => n.id === id)?.nest_id ?? nestId)}
-              onPointerDown={() => prefetch.press(cited?.find((n) => n.id === id)?.nest_id ?? nestId, id)}
+              onClick={() => onOpenNode(nestOf(id), id)}
+              onPointerEnter={() => prefetch.warm(nestOf(id))}
+              onFocus={() => prefetch.warm(nestOf(id))}
+              onPointerDown={() => prefetch.press(nestOf(id), id)}
               className="inline-flex items-center rounded-md border border-primary/20 bg-primary/5 px-1.5 py-0.5 align-baseline text-xs font-medium text-primary no-underline hover:bg-primary/10"
               data-testid="hootie-citation"
             >

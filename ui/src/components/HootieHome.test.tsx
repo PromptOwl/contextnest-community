@@ -53,8 +53,7 @@ describe("EX-32: the plate card is the rail's rows", () => {
       { nest_id: "n-jun", nest_name: "Juniper rollout", node_id: "nodes/kickoff", title: "Kickoff deck for Granite Partners", type: "task", due: "2026-12-11", priority: null, assigned_at: null },
       { nest_id: "n-fern", nest_name: "Fernhill", node_id: "nodes/redlines", title: "Redlines on the Bluewater DPA", type: "task", due: "2026-12-05", priority: null, assigned_at: null },
     ],
-    items: [{ type: "review", nest_id: "n-fern", nest_name: "Fernhill", node_id: "nodes/notes", title: "Juniper Health — account notes", requested_by: "dana@fernhill.test", requested_by_name: "Dana Ortiz", requested_at: "2026-12-05 08:00:00" }],
-    external: [],
+    decisions: [{ id: "review:r1", kind: "review" as const, nest_id: "n-fern", nest_name: "Fernhill", document_id: "nodes/notes", title: "Juniper Health — account notes", by: "dana@fernhill.test", by_name: "Dana Ortiz", at: "2026-12-05 08:00:00" }],
   };
   const html = renderToStaticMarkup(<PlateCardView card={card} today="2026-12-05" onOpenTask={noop} onOpenDecision={noop} />);
 
@@ -72,7 +71,7 @@ describe("EX-32: the plate card is the rail's rows", () => {
   });
 
   it("an empty plate says so in one line", () => {
-    const empty = renderToStaticMarkup(<PlateCardView card={{ kind: "plate", assigned: [], items: [], external: [] }} today="2026-12-05" onOpenTask={noop} onOpenDecision={noop} />);
+    const empty = renderToStaticMarkup(<PlateCardView card={{ kind: "plate", assigned: [], decisions: [] }} today="2026-12-05" onOpenTask={noop} onOpenDecision={noop} />);
     expect(empty).toContain("No tasks assigned to you.");
     expect(empty).not.toContain("Needs your decision");
   });

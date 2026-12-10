@@ -47,9 +47,9 @@ describe("PO-1662 source prefetch", () => {
     const answer = src("components/HootieAnswer.tsx");
     const panel = src("components/HootiePanel.tsx");
     for (const file of [answer, panel]) {
-      expect(file).toMatch(/onPointerEnter=\{\(\) => prefetch\.warm\(nestId\)\}/);
-      expect(file).toMatch(/onFocus=\{\(\) => prefetch\.warm\(nestId\)\}/);
-      expect(file).toMatch(/onPointerDown=\{\(\) => prefetch\.press\(nestId, /);
+      expect(file).toMatch(/onPointerEnter=\{\(\) => prefetch\.warm\(.*\)\}/);
+      expect(file).toMatch(/onFocus=\{\(\) => prefetch\.warm\(.*\)\}/);
+      expect(file).toMatch(/onPointerDown=\{\(\) => prefetch\.press\([^,]+, /);
       expect(file.match(/prefetch\.press\(/g)?.length).toBe(1);
     }
     expect(panel).toMatch(/if \(hasSources\) void preloadDocumentPage\(\)/);

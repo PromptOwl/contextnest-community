@@ -325,7 +325,7 @@ describe("EX-32 and H-A3: what's on my plate", () => {
     expect(rows).toEqual(expect.arrayContaining([[PRIYA_FERN_TASK, "Fernhill"], [PRIYA_JUN_TASK, "Juniper rollout"]]));
     expect(rows).toHaveLength(2);
     // The same rows the rail reads.
-    const rail = await jsonRequest(app, "GET", "/me/work?sections=assigned,items,external&limit=100", undefined, priya.apiKey);
+    const rail = await jsonRequest(app, "GET", "/me/work?sections=assigned,decisions&limit=100", undefined, priya.apiKey);
     expect(card.assigned.map((t: any) => t.node_id).sort()).toEqual(rail.data.assigned.map((t: any) => t.node_id).sort());
     expect(done(events).cited[0]).toMatchObject({ title: PRIYA_FERN_TASK, nest_name: "Fernhill" });
   });
@@ -335,7 +335,7 @@ describe("EX-32 and H-A3: what's on my plate", () => {
     const { text, events } = await chat(dana, "what's on my plate?");
     const card = events.find((e) => e.event === "card")!.data;
     expect(card.assigned.map((t: any) => t.title)).toEqual([DANA_JUN_TASK]);
-    expect(card.items).toEqual([]);
+    expect(card.decisions).toEqual([]);
     expectNoFernhill(text);
     expectNoFernhill(JSON.stringify(resultsAfter(0)));
   });

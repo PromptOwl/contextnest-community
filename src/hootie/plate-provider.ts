@@ -2,10 +2,10 @@
  * "What's on my plate?" (EX-32) — the Home rail's own read as a Hootie tool.
  *
  * It calls `buildMyWork` with the sections the rail asks GET /me/work for
- * (assigned, items, external), for the signed-in person, across every nest
+ * (assigned, decisions), for the signed-in person, across every nest
  * they can see — the same function, so Hootie answers with the rail's items.
  * Every row is already limited to what this person may read or decide
- * (my-work.ts, external-decisions.ts). The rows go to the model as text and
+ * (my-work.ts, decision-service.ts). The rows go to the model as text and
  * to the panel as a plate card (cards.ts), which the panel lays out with the
  * rail's functions; each row is allowlisted in its nest so the answer may
  * cite it.
@@ -16,16 +16,24 @@ import type { PlateCard } from "./cards.js";
 import { remember, type RegistryContext } from "./mcp-provider.js";
 import type { Provider } from "./providers/index.js";
 
-const SECTIONS = ["assigned", "items", "external"] as const;
+const SECTIONS = ["assigned", "decisions"] as const;
+
+const KIND_WORD: Record<PlateCard["decisions"][number]["kind"], string> = {
+  review: "review",
+  external_edit: "made outside the app",
+  deletion: "deletion request",
+  access: "access request",
+};
 
 export function plateText(card: PlateCard): string {
   const lines: string[] = [];
   lines.push(`## Tasks assigned to you, open (${card.assigned.length})`);
   for (const t of card.assigned) lines.push(`- ${t.title} (${t.node_id}) · nest ${t.nest_name}${t.due ? ` · due ${t.due}` : ""}${t.priority ? ` · ${t.priority}` : ""}`);
-  const decisions = card.items.length + card.external.length;
-  lines.push("", `## Waiting on your decision (${decisions})`);
-  for (const i of card.items) lines.push(`- ${i.type}: ${i.title} (${i.node_id}) · nest ${i.nest_name} · from ${i.requested_by_name?.trim() || i.requested_by}`);
-  for (const e of card.external) lines.push(`- made outside the app: ${e.title} (${e.node_id}) · nest ${e.nest_name}`);
+  lines.push("", `## Waiting on your decision (${card.decisions.length})`);
+  for (const d of card.decisions) {
+    const from = d.kind === "external_edit" ? "" : ` · from ${d.by_name?.trim() || d.by || "someone"}`;
+    lines.push(`- ${KIND_WORD[d.kind]}: ${d.title} (${d.document_id}) · nest ${d.nest_name}${from}`);
+  }
   lines.push("", "The person sees these rows as a card under your answer: don't repeat them all; say what matters most.");
   return lines.join("\n");
 }
@@ -52,11 +60,20 @@ export function plateTool(ctx: RegistryContext): HootieTool {
       const card: PlateCard = {
         kind: "plate",
         assigned: inScope((w as { assigned?: PlateCard["assigned"] }).assigned).filter((t) => !t.done),
-        items: inScope((w as { items?: PlateCard["items"] }).items),
-        external: inScope((w as { external?: PlateCard["external"] }).external),
+        decisions: inScope((w as { decisions?: PlateCard["decisions"] }).decisions).map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          nest_id: d.nest_id,
+          nest_name: d.nest_name,
+          document_id: d.document_id,
+          title: d.title,
+          at: d.at,
+          by: d.by,
+          by_name: d.by_name,
+        })),
       };
       for (const t of card.assigned) remember(ctx, { id: t.nest_id, name: t.nest_name }, t.node_id, t.title, t.type);
-      for (const r of [...card.items, ...card.external]) remember(ctx, { id: r.nest_id, name: r.nest_name }, r.node_id, r.title);
+      for (const d of card.decisions) remember(ctx, { id: d.nest_id, name: d.nest_name }, d.document_id, d.title);
       return { content: plateText(card), card };
     },
   };

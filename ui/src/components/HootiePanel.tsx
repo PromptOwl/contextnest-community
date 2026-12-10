@@ -788,7 +788,7 @@ export function AnswerBubble({
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
   // A row a card already shows needs no second chip under the answer.
-  const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned, ...c.items, ...c.external].map((r) => `${r.nest_id}:${r.node_id}`) : c.kind === "view" ? [`${c.nest_id}:${c.node_id}`] : [])));
+  const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned.map((r) => `${r.nest_id}:${r.node_id}`), ...c.decisions.map((d) => `${d.nest_id}:${d.document_id}`)] : c.kind === "view" ? [`${c.nest_id}:${c.node_id}`] : [])));
   const cited = (message.cited ?? []).filter((n) => !inCards.has(`${n.nest_id}:${n.id}`));
   const prefetch = useSourcePrefetch();
   // An answer with sources: the document page's code loads in the background,

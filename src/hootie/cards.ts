@@ -29,27 +29,18 @@ export interface PlateCard {
     assigned_at: string | null;
     done?: true;
   }>;
-  items: Array<{
-    type: string;
+  /** What waits on the person's decision: the Home rail's `decisions` rows
+   *  (decision-service.ts), the one list Home and every Stream count. */
+  decisions: Array<{
+    id: string;
+    kind: "review" | "external_edit" | "deletion" | "access";
     nest_id: string;
     nest_name: string;
-    node_id: string;
+    document_id: string;
     title: string;
-    requested_by: string;
-    requested_by_name?: string | null;
-    requested_at: string;
-    request_id?: string | null;
-  }>;
-  external: Array<{
-    type: "external";
-    nest_id: string;
-    nest_name: string;
-    node_id: string;
-    title: string;
-    suggestion_id: string;
-    source: string;
-    detected_by: string;
-    detected_at: string;
+    at: string;
+    by: string | null;
+    by_name: string | null;
   }>;
 }
 
