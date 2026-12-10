@@ -2993,6 +2993,25 @@ export function runMigrations(db: Database.Database): void {
     if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
     recordMigration("115_nest_opens_on");
   }
+
+  // 116: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  //   Was 108_hootie_batches, then 111_hootie_batches, on preview builds;
+  //   renumbered in rollup 5 to sit after the 111-115 ids development and
+  //   the other rollups take. The DDL is IF NOT EXISTS, so a
+  //   database that already ran it under the old id re-runs it harmlessly.
+  if (!hasMigration("116_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("116_hootie_batches");
+  }
 }
 
 /**

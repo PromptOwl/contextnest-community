@@ -28,7 +28,10 @@
  * the rest through `find_tools` / `call_tool` — the same entries, the same
  * executor.
  */
+import { createHash } from "crypto";
 import { config } from "../config.js";
+import { engineCache } from "../nodes/engine.js";
+import { assertSafeNodeId } from "../shared/node-id.js";
 import { MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
@@ -43,7 +46,7 @@ import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
-import { changesAccess, isReadCall, reachesOutside, toolTitle } from "../mcp/annotations.js";
+import { TOOL_CLASSIFICATION, isReadCall, reachesOutside, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./tools.js";
@@ -51,7 +54,8 @@ import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
-import { ACCESS_NOT_ASKED, askedForAccess, effectOf, type Proposals } from "./confirm.js";
+import { effectOf, propose, registerExecutor, type Proposals } from "./confirm.js";
+import { HOOTIE_CLIENT } from "./context.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
@@ -251,7 +255,7 @@ export async function callAs(
   name: string,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
-  ctx: Pick<RegistryContext, "principal" | "turn" | "client">,
+  ctx: { principal: Pick<Principal, "userId" | "email" | "baseUrl">; turn: { turnId: string }; client: RegistryContext["client"] },
   capability: "read" | "write",
 ): Promise<ToolResult> {
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
@@ -297,25 +301,6 @@ export async function runEntry(
 const refusedAsRead = (out: ToolOutput) =>
   out.content.includes(READ_ONLY_KEY_REFUSAL) || out.content.startsWith("This API key is read-only");
 
-/** What someone who only reads a nest may still ask for there (EX-35): to
- *  talk, to ask for access or a deletion, their own pins and preferences. */
-const READER_WRITES = new Set([
-  "context_comment",
-  "context_request_access",
-  "context_request_deletion",
-  "context_conversations",
-  "context_message",
-  "context_chat_preferences",
-  "context_presence",
-  "nest_pin",
-  "context_app_pin",
-]);
-
-/** EX-35, said before anything is proposed: fixed copy, naming only a nest
- *  the person can read. */
-export const readOnlyHere = (nest: ReadableNest) =>
-  `${nest.name} is read-only for this person: only its owner, an admin or an editor can change it. Say so, and offer to ask one for access (context_request_access, which you can propose).`;
-
 /**
  * A write the model asked for, as a proposal: the card's rows come from its
  * arguments, a document's text change shows before and after, and Confirm
@@ -327,9 +312,7 @@ export async function proposeEntry(
   nest: ReadableNest | null,
   ctx: RegistryContext,
 ): Promise<ToolOutput> {
-  if (!ctx.proposals) return { content: `${entry.name} writes; writing is not available here. Tell the person what you would change.`, isError: true };
-  if (nest && nest.permission === "read" && !READER_WRITES.has(entry.name)) return { content: readOnlyHere(nest), isError: true };
-  if (changesAccess(entry.name, args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
+  if (!ctx.proposals) return propose(ctx, { tool: entry.name, args, nest, title: "", fields: [] });
   const titleOf = (id: string) =>
     (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.principal.nests.get(id)?.name ?? null;
   const typeOf = (ref: string) => {
@@ -356,25 +339,64 @@ export async function proposeEntry(
     personOf: await nameOfPerson(ctx),
     removes: effect === "remove",
   });
-  const line = ctx.proposals.add(
-    {
-      tool: entry.name,
-      title: shown.title,
-      nest_id: nest?.id ?? null,
-      nest_name: nest?.name ?? null,
-      effect,
-      fields: shown.fields,
-      ...(shown.caution ? { caution: shown.caution } : {}),
-      ...(diff ? { diff } : {}),
-    },
+  // What a call that can overwrite or remove is aimed at, as it stands now:
+  // Confirm refuses if it has changed by then (headsOf).
+  const heads = nest && TOOL_CLASSIFICATION[entry.name]?.destructiveHint !== false ? await headsOf(nest.id, namedNodes(args)) : {};
+  return propose(ctx, {
+    tool: entry.name,
     args,
-    async (confirmed) => {
-      const out = await runEntry(entry, confirmed, nest, ctx, "write");
-      return out.isError ? { text: out.content, isError: true } : out.content;
-    },
-  );
-  return line ? { content: line } : { content: "Too many changes for one card. Propose the rest after the person confirms these.", isError: true };
+    nest,
+    title: shown.title,
+    fields: shown.fields,
+    effect,
+    ...(shown.caution ? { caution: shown.caution } : {}),
+    ...(diff ? { diff } : {}),
+    ...(Object.keys(heads).length ? { ref: { heads } } : {}),
+  });
 }
+
+/** The documents a call names by id. */
+const namedNodes = (args: Record<string, unknown>): string[] => [
+  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeIdValue)),
+];
+
+/**
+ * A fingerprint of each document as it stands: what a card that can
+ * overwrite or remove was drawn against. One rule for every such op: the
+ * proposal stores it, and Confirm runs only if it still matches, so a
+ * Confirm never overwrites an edit the card did not show. Server-side only.
+ */
+async function headsOf(nestId: string, ids: string[]): Promise<Record<string, string>> {
+  const { storage } = await engineCache.get(nestId);
+  const out: Record<string, string> = {};
+  for (const id of ids) {
+    const doc = await Promise.resolve()
+      .then(() => storage.readDocument(assertSafeNodeId(id)))
+      .catch(() => null);
+    out[id] = doc ? createHash("sha256").update(JSON.stringify(doc.frontmatter)).update("\0").update(doc.body ?? "").digest("hex") : "";
+  }
+  return out;
+}
+
+/** Fixed copy for a card that went stale. */
+export const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";
+
+/** Confirm runs an MCP proposal as the same op, with the write capability. */
+registerExecutor("mcp", async (args, at) => {
+  const nest = at.nestId ? ({ id: at.nestId } as ReadableNest) : null;
+  const heads = (at.ref.heads ?? {}) as Record<string, string>;
+  // Documents this same Confirm already changed are its own doing.
+  const mine = (id: string) => `${at.nestId}\u0000${id}`;
+  const check = Object.keys(heads).filter((id) => !at.touched.has(mine(id)));
+  if (nest && check.length) {
+    const now = await headsOf(nest.id, check);
+    if (check.some((id) => now[id] !== heads[id])) return { text: CHANGED_SINCE, isError: true };
+  }
+  for (const id of namedNodes(args)) at.touched.add(mine(id));
+  const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
+  if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
+  return out.isError ? { text: out.text, isError: true } : out.text;
+});
 
 /** Run a read now; send a write (or a dual tool's writing action) to the
  *  person for confirmation. */

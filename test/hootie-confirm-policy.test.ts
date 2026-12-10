@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import "../src/app.js";
-import { askedForAccess, confirmPolicy, effectOf, Proposals, confirmBatch, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
+import { askedForAccess, confirmPolicy, effectOf, Proposals, confirmBatch, registerExecutor, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
 import { presentAction } from "../src/hootie/present.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../src/mcp/annotations.js";
 
@@ -149,52 +149,56 @@ describe("PO-1733: the card shows every argument that runs", () => {
 });
 
 describe("a batch", () => {
-  const propose = (userId: string, effect: "add" | "remove" = "add", ran: string[] = []) => {
+  let ran: string[] = [];
+  registerExecutor("test", async (args) => {
+    ran.push(String(args.title));
+    return "ok";
+  });
+  const propose = async (userId: string, effect: "add" | "remove" = "add", into: string[] = []) => {
+    ran = into;
     const p = new Proposals(userId);
-    p.add({ tool: "context_create", title: "Create document", nest_id: "n1", nest_name: "N", effect, fields: [{ key: "title", label: "Title", value: "T", editable: true }] }, { nest: "n1", title: "T" }, async (args) => {
-      ran.push(String(args.title));
-      return "ok";
-    });
-    return p.commit()!;
+    p.add({ tool: "context_create", title: "Create document", nest_id: "n1", nest_name: "N", effect, fields: [{ key: "title", label: "Title", value: "T", editable: true }] }, { nest: "n1", title: "T" }, { run: "test" });
+    return (await p.commit())!;
   };
   const all = async () => true;
+  const as = (userId: string) => ({ userId, email: `${userId}@x.test`, baseUrl: "http://x" });
 
   it("runs once, with text edits only, for its owner", async () => {
     const ran: string[] = [];
-    const card = propose("u1", "add", ran);
-    expect(await confirmBatch({ userId: "u2", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).toEqual({ status: "expired" });
-    const out = await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1", edits: { title: "T2", nest: "elsewhere" } }], strong: false, stillInScope: all });
+    const card = await propose("u1", "add", ran);
+    expect(await confirmBatch({ who: as("u2"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).toEqual({ status: "expired" });
+    const out = await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1", edits: { title: "T2", nest: "elsewhere" } }], strong: false, stillInScope: all });
     expect(out).toEqual({ status: "done", results: [{ id: "a1", ok: true, text: "ok" }] });
     expect(ran).toEqual(["T2"]);
-    expect((await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).status).toBe("expired");
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).status).toBe("expired");
   });
 
   it("a removal without the second step runs nothing and keeps the card", async () => {
     const ran: string[] = [];
-    const card = propose("u1", "remove", ran);
+    const card = await propose("u1", "remove", ran);
     expect(card.strong).toBe(true);
-    expect((await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).status).toBe("needs_strong");
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).status).toBe("needs_strong");
     expect(ran).toEqual([]);
-    expect((await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: true, stillInScope: all })).status).toBe("done");
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: true, stillInScope: all })).status).toBe("done");
   });
 
   it("L1 (PO-1730): a repeated id runs once", async () => {
     const ran: string[] = [];
-    const card = propose("u1", "add", ran);
-    const out = await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }, { id: "a1" }, { id: "a1", edits: { title: "again" } }], strong: false, stillInScope: all });
+    const card = await propose("u1", "add", ran);
+    const out = await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }, { id: "a1" }, { id: "a1", edits: { title: "again" } }], strong: false, stillInScope: all });
     expect(out.status === "done" && out.results).toHaveLength(1);
     expect(ran).toHaveLength(1);
   });
 
   it("expires", async () => {
-    const card = propose("u1");
-    expect((await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all, now: Date.now() + BATCH_TTL_MS + 1 })).status).toBe("expired");
+    const card = await propose("u1");
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all, now: Date.now() + BATCH_TTL_MS + 1 })).status).toBe("expired");
   });
 
   it("a nest lost since the card was drawn: that action doesn't run", async () => {
     const ran: string[] = [];
-    const card = propose("u1", "add", ran);
-    const out = await confirmBatch({ userId: "u1", batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: async () => false });
+    const card = await propose("u1", "add", ran);
+    const out = await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: async () => false });
     expect(out).toEqual({ status: "done", results: [{ id: "a1", ok: false, text: GONE }] });
     expect(ran).toEqual([]);
   });

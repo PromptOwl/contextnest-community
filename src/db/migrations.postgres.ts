@@ -140,6 +140,7 @@ export const HISTORICAL_MIGRATIONS = [
   "110_seed_item_carried_kinds",
   "111_access_request_invited_by",
   "115_nest_opens_on",
+  "116_hootie_batches",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1675,6 +1676,17 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 115 parity: the view a nest opens on (PO-1627).
   await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS opens_on TEXT;");
+
+  // Migration 116 parity: Hootie's confirm cards (F8).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+  `);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

@@ -47,6 +47,7 @@ import { gatheredKey, type GatheredNode } from "./retrieval.js";
 import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
 import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
+import { registerExecutor } from "./confirm.js";
 import type { RegistryContext } from "./mcp-provider.js";
 
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
@@ -57,7 +58,7 @@ import { isNodeIdShaped } from "../shared/node-id.js";
 import { inertAnswer } from "./inert.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
-import { notifyCommentMentions } from "../governance/mention-notify.js";
+import { canOpenNode, notifyCommentMentions } from "../governance/mention-notify.js";
 import { extractMentions } from "../shared/mentions.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { tryConsume } from "../shared/rate-limit.js";
@@ -90,17 +91,6 @@ interface ChatBody {
   node_id?: unknown;
   history?: unknown;
 }
-
-/** Result of delivering the message's @mentions, reported in the done event. */
-type MentionOutcome =
-  | {
-      status: "posted";
-      node_id: string;
-      node_title: string;
-      thread_id: string;
-      notified: number;
-    }
-  | { status: "undeliverable"; reason: "no_anchor" | "channel" | "post_failed" };
 
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
 homeHootieRoutes.post("/chat", (c) => chat(c, null));
@@ -235,7 +225,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const colleagues = home && people ? people.colleaguesOf(home) : undefined;
   // Writes never run in the turn: each becomes a proposal, and the turn's
   // proposals reach the person as one card (confirm.ts).
-  const proposals = home ? new (await import("./confirm.js")).Proposals(userId) : null;
+  const { Proposals, propose } = await import("./confirm.js");
+  const proposals = home ? new Proposals(userId) : null;
   const providers = await import("./providers/index.js");
   const { tools, lines } = await providers.toolsFor({
     principal,
@@ -406,7 +397,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         // event and nothing else — no answer, no citations, no mention post.
         await stream.writeSSE({
           event: "done",
-          data: JSON.stringify({ answer: "", cited: [], mention: null }),
+          data: JSON.stringify({ answer: "", cited: [] }),
         });
         return;
       }
@@ -433,24 +424,30 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // matches).
     const cited = citedNodes(answer, citable());
 
-    let mention: MentionOutcome | null = null;
-    // In a nest, the comment goes on the open document, else the first one
-    // cited. On Home a tag is part of the request (people.ts namedLines): the
-    // model loops the person in through what it proposes — a message, an
-    // assignee — on the card, so nothing is posted here and nothing fails.
+    // In a nest, an @mention asks to loop someone in: the exchange as a
+    // comment on the open document (else the first one cited), proposed on
+    // the card like any other write. Never into a channel (PO-1179). On Home
+    // a tag is part of the request (people.ts namedLines).
     const mentionAnchor: GatheredNode | null = anchor ?? cited[0] ?? null;
-    if (nestId && mentionNames.length > 0) {
-      // Removed from the nest while the answer streamed: no comment is posted
-      // in their name and nobody is paged. The reason is the generic one —
-      // the outcome says nothing about why.
-      mention = (await stillAllowed())
-        ? await deliverMentions({ nestId, userEmail, baseUrl, message, answer, anchor: mentionAnchor })
-        : { status: "undeliverable", reason: "post_failed" };
+    const card = proposals ?? (nestId && mentionNames.length > 0 ? new Proposals(userId) : null);
+    if (card && nestId && mentionNames.length > 0 && mentionAnchor && !(await isChannelNode(nestId, mentionAnchor.id))) {
+      const body = mentionComment(message, answer);
+      propose({ proposals: card, turn }, {
+        tool: "context_comment",
+        args: { body },
+        nest: principal.nests.get(nestId) ?? null,
+        title: `Comment on ${mentionAnchor.title}`,
+        effect: "add",
+        fields: [{ key: "body", label: "Comment", value: body, editable: true, long: true }],
+        recipients: mentionNames.map((m) => `@${m}`),
+        run: "mention",
+        ref: { node_id: mentionAnchor.id, message },
+      });
     }
 
     // What the turn proposed to change, as one card — only while the
     // person still has the session that asked.
-    const confirmCard = proposals && (await stillAllowed()) ? proposals.commit() : null;
+    const confirmCard = card && (await stillAllowed()) ? await card.commit() : null;
     if (confirmCard) await stream.writeSSE({ event: "card", data: JSON.stringify(confirmCard) });
 
     await stream.writeSSE({
@@ -458,7 +455,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       data: JSON.stringify({
         answer,
         cited,
-        mention,
         // Answer-only: no tools this turn (the model connection refused
         // them) or no more after a refused call. The panel bannered the first.
         answer_only: answerOnly,
@@ -522,84 +518,47 @@ function normalizeHistory(raw: unknown): ModelTurn[] | null {
   return kept;
 }
 
-/**
- * Post the exchange as a comment on the anchor document so the people named
- * hear about it. The comment is the asker's, in their name: Hootie is the
- * medium, not the author. Best-effort like every other fan-out — a failure
- * here never fails the answer, it is reported in the done event instead.
- */
-async function deliverMentions(params: {
-  nestId: string;
-  userEmail: string;
-  baseUrl: string;
-  message: string;
-  answer: string;
-  anchor: ContextNodeSummary | null;
-}): Promise<MentionOutcome> {
-  const { nestId, userEmail, baseUrl, message, answer, anchor } = params;
-  if (!anchor) return { status: "undeliverable", reason: "no_anchor" };
-  // Never into a channel (PO-1179): a channel takes posts from the nest's
-  // writers, and this one is written for the asker, who may only read.
-  if (await isChannelNode(nestId, anchor.id)) return { status: "undeliverable", reason: "channel" };
+/** The exchange, as the comment a mention proposes: the asker's question
+ *  and the answer, made inert. */
+function mentionComment(message: string, answer: string): string {
   const name = effectiveHootieBrand().name;
-  const body = [
-    `**Asked ${name}:** ${message}`,
-    "",
-    `**${name} answered:**`,
-    inertAnswer(answer.trim()),
-  ].join("\n");
-  // Only the comment itself decides "posted": once createThread returns, a
-  // comment exists on the document, and that is what the outcome reports.
-  // The fan-out and the annotations projection are best-effort by their own
-  // contracts (each swallows its failures), and they sit OUTSIDE this try so
-  // a future edit that lets one of them throw can't relabel a comment that
-  // is already on the page as "post_failed".
-  let threadId: string;
-  try {
-    const thread = await createThread(
-      nestId,
-      anchor.id,
-      { body, anchor: null, snapshotVersion: null },
-      userEmail,
-    );
-    threadId = thread.id;
-    // Hootie writes under the asker's identity, but the words are the model's:
-    // log it as a persona message so the superadmin log can tell them apart.
-    await recordOutbound({
-      channel: "comment",
-      senderKind: "persona",
-      senderId: `${name} (for ${userEmail})`,
-      recipients: [`document:${anchor.id}`],
-      subject: `${name} answer on ${anchor.id}`,
-      body,
-      status: "sent",
-      nestId,
-      nodeId: anchor.id,
-    });
-  } catch (err) {
-    console.error("[hootie] mention comment failed", nestId, anchor.id, err);
-    return { status: "undeliverable", reason: "post_failed" };
-  }
-  // Recipients come from the ASKER's text, never the comment body: the body
-  // carries the model's answer, and a name the model wrote — echoed out of a
-  // retrieved document, or planted in one — would otherwise page a colleague
-  // in the asker's name. The comment still says the whole exchange.
-  const notified = await notifyCommentMentions({
-    nestId,
-    nodeId: anchor.id,
-    body: message,
-    actorEmail: userEmail,
-    baseUrl,
-  });
-  await syncAnnotationsNode(nestId, anchor.id, userEmail);
-  return {
-    status: "posted",
-    node_id: anchor.id,
-    node_title: anchor.title,
-    thread_id: threadId,
-    notified,
-  };
+  return [`**Asked ${name}:** ${message}`, "", `**${name} answered:**`, inertAnswer(answer.trim())].join("\n");
 }
+
+/**
+ * Confirm posts it, in the asker's name: Hootie is the medium, not the
+ * author. Recipients come from the ASKER's text (`ref.message`), never the
+ * comment: a name the model wrote — echoed out of a document, or planted in
+ * one — must not page a colleague in the asker's name.
+ */
+const NODE_GONE = "Not done: that document is no longer one you can open.";
+registerExecutor("mention", async (args, at) => {
+  const nestId = at.nestId!;
+  const nodeId = String(at.ref.node_id);
+  const body = String(args.body);
+  const name = effectiveHootieBrand().name;
+  // The document, asked again right before posting: the card may have
+  // waited while a share was taken away or the page became a channel.
+  if (!(await canOpenNode(nestId, nodeId, at.who.userId, at.who.email).catch(() => false)) || (await isChannelNode(nestId, nodeId))) {
+    return { text: NODE_GONE, isError: true };
+  }
+  await createThread(nestId, nodeId, { body, anchor: null, snapshotVersion: null }, at.who.email);
+  // The words are the model's: logged as a persona message.
+  await recordOutbound({
+    channel: "comment",
+    senderKind: "persona",
+    senderId: `${name} (for ${at.who.email})`,
+    recipients: [`document:${nodeId}`],
+    subject: `${name} answer on ${nodeId}`,
+    body,
+    status: "sent",
+    nestId,
+    nodeId,
+  });
+  const notified = await notifyCommentMentions({ nestId, nodeId, body: String(at.ref.message), actorEmail: at.who.email, baseUrl: at.who.baseUrl });
+  await syncAnnotationsNode(nestId, nodeId, at.who.email);
+  return notified ? `Posted; ${notified} notified.` : "Posted.";
+});
 
 /** What the panel shows under an answer that came from the fallback (po-1419). */
 const FALLBACK_WHY: Record<ModelRouteTrace["fallback"], string> = {

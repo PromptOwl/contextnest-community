@@ -5535,16 +5535,6 @@ export function confirmHootie(body: {
   return request("/hootie/confirm", { method: "POST", body: JSON.stringify(body) });
 }
 
-export type HootieMention =
-  | {
-      status: "posted";
-      node_id: string;
-      node_title: string;
-      thread_id: string;
-      notified: number;
-    }
-  | { status: "undeliverable"; reason: "no_anchor" | "channel" | "post_failed" };
-
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
  *  (`search_nest`, `get_node`, `board_items`, …) or `broaden` (the server's
  *  own broader search). `text` is a server template; `node`, when present,
@@ -5587,7 +5577,6 @@ export async function chatWithHootie(
     done?: (d: {
       answer: string;
       cited: HootieNode[];
-      mention: HootieMention | null;
       answer_only?: HootieAnswerOnly | null;
       trail?: { searches: number; reads: number; broadened: boolean };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
