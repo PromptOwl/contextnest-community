@@ -14,6 +14,7 @@ import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { linkCitations, type CitableNode } from "@/lib/hootie-panel";
+import { settlePartialMarkdown } from "../../../src/hootie/partial-markdown";
 
 /** The cited id a `#cite:` href names, or null (not a cite, malformed). */
 function citeId(href: string | undefined): string | null {
@@ -37,7 +38,9 @@ export function HootieAnswerMarkdown({
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
-  const source = linkCitations(content, cited);
+  // While it streams (no citations yet), an unfinished `**` or `[[` is
+  // settled instead of flashing as raw characters (PO-1661).
+  const source = linkCitations(cited === undefined ? settlePartialMarkdown(content) : content, cited);
   const citedIds = new Set((cited ?? []).map((n) => n.id));
   return (
     <ReactMarkdown

@@ -109,12 +109,16 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     if (toolCalls.length === 0 || spent || specs.length === 0) return;
 
     messages.push({ role: "assistant", content: assistant });
-    const results: unknown[] = [];
+    // One round's calls are independent (the model asked for them together,
+    // before seeing any result), so they run at once (PO-1661). Each is
+    // checked, budgeted and announced in the order asked; results go back in
+    // that order too.
+    type Slot = { id: string; content: string; isError: boolean; run?: () => Promise<{ content: string; isError: boolean }> };
+    const slots: Slot[] = [];
+    let announced = false;
     for (const call of toolCalls) {
       if (signal.aborted) return;
       const tool = byName.get(call.name);
-      let content: string;
-      let isError = false;
       let invalid: string | null = null;
       if (tool && turn && !turn.answerOnly) {
         try {
@@ -128,27 +132,28 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
       if (!tool) {
         // Counts against the cap too, or a model inventing names loops forever.
         calls++;
-        content = `There is no tool named ${call.name}.`;
-        isError = true;
+        slots.push({ id: call.id, content: `There is no tool named ${call.name}.`, isError: true });
         if (turn) turn.rejectedCall = true;
       } else if (turn?.answerOnly) {
-        content = "No more tool calls for this question. Answer with what you have.";
-        isError = true;
+        slots.push({ id: call.id, content: "No more tool calls for this question. Answer with what you have.", isError: true });
       } else if (invalid !== null) {
         // Malformed, or names something this turn never returned: not run,
         // and nothing more runs this turn (§3.1 degraded mode b).
-        content = invalid;
-        isError = true;
+        slots.push({ id: call.id, content: invalid, isError: true });
         turn!.rejectedCall = true;
       } else if (calls >= params.maxCalls || (turn && !spend(turn, tool.kind))) {
-        content =
-          tool.kind === "search"
-            ? "No more searches for this question. Answer with the documents you have."
-            : "No more reads for this question. Answer with what you have.";
-        isError = true;
+        slots.push({
+          id: call.id,
+          content:
+            tool.kind === "search"
+              ? "No more searches for this question. Answer with the documents you have."
+              : "No more reads for this question. Answer with what you have.",
+          isError: true,
+        });
       } else {
-        // Before the status line too: someone removed hears nothing more.
-        await gate();
+        // Before the first status line too: someone removed hears nothing more.
+        if (!announced) await gate();
+        announced = true;
         if (signal.aborted) return;
         calls++;
         let line: StatusLine;
@@ -160,22 +165,34 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           line = { text: "Looking in the nest" };
         }
         yield { type: "status", tool: tool.name, text: line.text, input: call.input, ...(line.node ? { node: line.node } : {}) };
-        if (signal.aborted) return;
-        // And again right before the run: writing the status line awaits
-        // the client, which can stall — the first check is not "now".
-        await gate();
-        if (signal.aborted) return;
-        try {
-          ({ content, isError = false } = await tool.run(call.input, signal));
-        } catch (err) {
-          console.error(`[hootie] tool ${call.name} failed`, err);
-          content = `${call.name} failed. Answer with the documents you have.`;
-          isError = true;
-        }
-        if (!isError) content = frameAsData(content, fence);
+        slots.push({
+          id: call.id,
+          content: "",
+          isError: false,
+          run: async () => {
+            try {
+              const { content, isError = false } = await tool.run(call.input, signal);
+              return { content: isError ? content : frameAsData(content, fence), isError };
+            } catch (err) {
+              console.error(`[hootie] tool ${call.name} failed`, err);
+              return { content: `${call.name} failed. Answer with the documents you have.`, isError: true };
+            }
+          },
+        });
       }
-      results.push({ type: "tool_result", tool_use_id: call.id, content, ...(isError ? { is_error: true } : {}) });
     }
+    if (signal.aborted) return;
+    if (announced) {
+      // And again right before the runs: writing the status lines awaits
+      // the client, which can stall — the first check is not "now".
+      await gate();
+      if (signal.aborted) return;
+      const outs = await Promise.all(slots.map((slot) => slot.run?.()));
+      outs.forEach((out, i) => {
+        if (out) Object.assign(slots[i], out);
+      });
+    }
+    const results = slots.map((slot) => ({ type: "tool_result", tool_use_id: slot.id, content: slot.content, ...(slot.isError ? { is_error: true } : {}) }));
     if (signal.aborted) return;
     messages.push({ role: "user", content: results });
   }

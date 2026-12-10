@@ -3295,6 +3295,10 @@ export interface ChannelMessage {
   opener?: ChannelOpener;
   /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
   proposal?: ChannelSuggestion;
+  /** Text a model wrote (a Hootie answer): rendered as untrusted text. */
+  model_answer?: true;
+  /** A Hootie answer still being written into the thread (PO-1661). */
+  streaming?: true;
 }
 
 /** The nest agent's suggestion card (cold start story 3, PO-1551). */

@@ -9,7 +9,7 @@
  * promoted).
  */
 import { forwardRef, useState, type ReactNode } from "react";
-import { CheckCircle2, CornerUpRight, Lightbulb, Link2, ListChecks, MessageSquare, Pin, RotateCcw, Trash2, type LucideIcon } from "lucide-react";
+import { CheckCircle2, CornerUpRight, Lightbulb, Link2, ListChecks, Loader2, MessageSquare, Pin, RotateCcw, Trash2, type LucideIcon } from "lucide-react";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
 import { cn } from "@/lib/utils";
 import type { ChannelMessage, ChannelPost } from "../../lib/api";
@@ -19,6 +19,7 @@ import { tombstoneLine } from "../../lib/chat-messages";
 import { formatServerDate, relTime } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
 import { Avatar, MessageBody } from "./MessageBody";
+import { WORKING_LINE } from "../../../../src/hootie/partial-markdown";
 import { OpenerCard, SuggestionCard } from "./NestAgent";
 
 export interface MessageAction {
@@ -126,6 +127,21 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
           <OpenerCard opener={message.opener} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
         ) : message.nest_agent && message.proposal ? (
           <SuggestionCard card={message.proposal} agentName={who.name} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
+        ) : message.streaming ? (
+          // A Hootie answer being written (PO-1661): the working line until
+          // its first words, then the words as they arrive.
+          <div data-streaming aria-busy="true">
+            {message.body === WORKING_LINE ? (
+              <p className="flex items-center gap-1.5 text-sm leading-5 text-muted-foreground" data-testid="hootie-working">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                {WORKING_LINE}
+              </p>
+            ) : (
+              <div data-answer-text>
+                <MessageBody body={message.body} mentions={message.mentions} cards={message.cards} />
+              </div>
+            )}
+          </div>
         ) : (
           <>
             <MessageBody body={message.body} mentions={message.mentions} cards={message.cards} />
