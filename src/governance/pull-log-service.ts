@@ -180,7 +180,7 @@ async function build(
       .map((r, i) => ({
         seq: num(r.seq) ?? i,
         nodeId: r.node_id,
-        title: titles.get(r.node_id) ?? null,
+        title: titles.get(r.node_id) || null,
         version: viewer.publicReader ? null : num(r.version),
         hop: num(r.hop),
         // A step reached from a document this caller can't read names nothing.

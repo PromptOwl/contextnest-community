@@ -16,6 +16,7 @@ import {
   jsonRequest,
 } from "./helpers.js";
 import { folderForNode } from "../src/governance/title-resolver.js";
+import { getDb } from "../src/db/client.js";
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -104,6 +105,16 @@ it("drops out of the list once submitted for review", async () => {
   // It moved to the inbox's "waiting on others" bucket, not nowhere.
   const { data } = await jsonRequest(app, "GET", "/me/work", undefined, alice.apiKey);
   expect(data.waiting.some((w: any) => w.node_id === nodeId)).toBe(true);
+});
+
+it("keeps an untitled draft in the list, shown by its id", async () => {
+  // Red-team proof on #748: the title map dropped untitled documents, and the
+  // list uses the map as its existence check, so the draft vanished.
+  const nodeId = await createDoc(alice, aliceNest, "Soon Untitled");
+  await getDb().run("UPDATE node_index SET title = '' WHERE nest_id = ? AND node_id = ?", [aliceNest, nodeId]);
+  const row = (await drafts(alice)).find((d: any) => d.node_id === nodeId);
+  expect(row).toBeTruthy();
+  expect(row.title).toBe(nodeId);
 });
 
 it("never leaks another user's drafts", async () => {
