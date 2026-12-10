@@ -52,7 +52,7 @@ import { failureText, hootieRoute, NoModelKeyError, runTurn } from "./runner.js"
 import { notASession } from "./session-only.js";
 import { CHAT_BUDGET, stoppedLine, turnDeadline } from "./turn.js";
 import { isNodeIdShaped } from "../shared/node-id.js";
-import { nextSteps, parseRef, REF_NOTE } from "./next-steps.js";
+import { nextSteps, parseRef, refNote } from "./next-steps.js";
 import { inertAnswer } from "./inert.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -193,7 +193,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     proposes: nestId === null,
     // A step's document (PO-1706): the turn reads it first, and the prompt says so.
     subject: ref ? { nestId: ref.nest_id, nodeId: ref.node_id } : null,
-    extraNotes: ref ? [REF_NOTE] : [],
+    extraNotes: ref ? [refNote(ref)] : [],
     // This message and the one before it: "yes, share it" answers a
     // question about sharing.
     request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => t.content), message].join("\n"),

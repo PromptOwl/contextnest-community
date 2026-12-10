@@ -62,7 +62,8 @@ export interface Briefing {
 }
 
 /** What a step (a chip, the briefing's Reassign) asks Hootie to do with a document. */
-export const STEP_ACTIONS = ["assign", "reassign", "pin", "make_task"] as const;
+/** `app`: not a chip — the person has a view's app open with Hootie beside it (ViewNodePage). */
+export const STEP_ACTIONS = ["assign", "reassign", "pin", "make_task", "app"] as const;
 export type StepAction = (typeof STEP_ACTIONS)[number];
 
 /**
@@ -89,6 +90,8 @@ export function stepAsk(action: StepAction, to?: string): string {
       return "Pin this view for the whole team.";
     case "make_task":
       return `Make a task from this document${to ? ` for ${to}` : ""}.`;
+    case "app":
+      return "What does this app do?";
   }
 }
 

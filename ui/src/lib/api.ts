@@ -4006,7 +4006,7 @@ export interface AgentWork {
 }
 
 export interface AgentThread {
-  nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  nest_id: string; nest_name: string; node_id: string; channel: string | null; channel_private?: boolean;
   kind: "channel" | "conversation" | "document"; thread_id: string;
   asked_by: string; task: string;
   agents: Array<{ handle: string; name: string }>;

@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { hootieChanged } from "@/lib/hootie-changes";
 import { confirmHootie, viewPageUrl, type ConfirmCard, type ConfirmResult, type HootieCard as Card, type ShapedCard, type ViewCard } from "@/lib/api";
 import { useAppNav } from "@/lib/app-nav";
 import { decisionRows, dueLabel, railTasks, RAIL_EMPTY, RAIL_TASKS_SHOWN, RAIL_DECISIONS_SHOWN } from "@/lib/home-rail";
@@ -27,7 +28,17 @@ export function HootieCard({ card }: { card: Card }) {
   if (card.kind === "plate") return <PlateCardView card={card} today={localToday()} onOpenTask={open.openTask} onOpenDecision={open.openDecision} />;
   // What was confirmed changed the nests: every list re-reads.
   if (card.kind === "confirm")
-    return <ConfirmCardView card={card} send={confirmHootie} onChanged={() => void qc.invalidateQueries()} renderAfter={(c) => <ViewCardOpen card={c} />} />;
+    return (
+      <ConfirmCardView
+        card={card}
+        send={confirmHootie}
+        onChanged={() => {
+          void qc.invalidateQueries();
+          hootieChanged();
+        }}
+        renderAfter={(c) => <ViewCardOpen card={c} />}
+      />
+    );
   if (card.kind === "view") return <ViewCardOpen card={card} />;
   if (card.kind === "shaped") return <ShapedCardOpen card={card} />;
   return null;

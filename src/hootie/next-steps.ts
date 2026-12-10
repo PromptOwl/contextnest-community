@@ -83,5 +83,13 @@ export function parseRef(v: unknown): NodeRef | null | undefined {
 
 /** What the model is told about a step's document. Fixed copy: no title
  *  and no id (an id is made from the title). The document is first below. */
+/** What the model is told when the person has a view's app open beside it
+ *  (the app-with-Hootie link). Fixed copy, like REF_NOTE. */
+export const APP_NOTE =
+  'The person has this app open beside you: the view that is the first one in the documents below. "This app", "the app", "it" or "this" in their message means that app and no other. Read and change its files with the app tools, naming the app by its title; every change waits on the person\'s Confirm, and the app reloads once it is made.';
+
+/** The note for a reference: the app beside Hootie, or a step's document. */
+export const refNote = (ref: { action: string }): string => (ref.action === "app" ? APP_NOTE : REF_NOTE);
+
 export const REF_NOTE =
   'The person pressed a button about one document: the first one in the documents below. "This task", "this view", "this document" or "this" in their message means that document and no other; name it to a tool by the id on its "Id:" line.';

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { AgentThread, AgentWork, AgentsRoom } from "../../lib/api";
 import { relTime } from "../../lib/dates";
+import { channelLabel } from "../../lib/channels";
 import { stepsLabel } from "./AgentWork";
 import { KeepCurrentHealth } from "./KeepCurrentHealth";
 
@@ -67,7 +68,7 @@ function ThreadRow({ t, showNest, onOpen }: { t: AgentThread; showNest: boolean;
           {t.handoffs.length > 0 && ` · ${t.handoffs.length} handoff${t.handoffs.length === 1 ? "" : "s"}`}
           {" · "}
           {showNest ? `${t.nest_name}, ` : ""}
-          {t.channel ? `#${t.channel}` : t.kind === "conversation" ? "direct message" : "document comment"} · {relTime(t.last_at)}
+          {t.channel ? channelLabel({ name: t.channel, private: t.channel_private }) : t.kind === "conversation" ? "direct message" : "document comment"} · {relTime(t.last_at)}
         </button>
         {open && (
           <>

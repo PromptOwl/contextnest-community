@@ -123,11 +123,14 @@ export interface HootiePanelProps {
   /** With no nest on the page or picked, ask across every nest the person
    *  can read (Home) instead of asking them to pick one. */
   home?: boolean;
+  /** Home, beside one view's app (the app-with-Hootie link): every message
+   *  is about that view (`ref.action: "app"`), and there is no briefing. */
+  subject?: { nestId: string; nodeId: string; title: string } | null;
 }
 
 const MAX_TURNS_SENT = 20;
 
-export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat, home = false }: HootiePanelProps) {
+export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat, home = false, subject = null }: HootiePanelProps) {
   const { hootieEnabled, hootieBrand, runnerKeyConfigured, modelKeyReason, isAdmin } = useAuth();
   const name = hootieBrand.name;
   const logo = hootieBrand.logo_url || hootieIcon;
@@ -333,12 +336,14 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const patch = (p: Partial<Message>) =>
       setMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, ...p } : m)));
 
+    // A step's document, else the app this panel sits beside.
+    const ref = about?.ref ?? (subject ? { action: "app" as const, nest_id: subject.nestId, node_id: subject.nodeId } : undefined);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
       await chatWithHootie(
         nestId,
-        { message, node_id: nodeId, history, ...(about && !nestId ? { ref: about.ref } : {}) },
+        { message, node_id: nodeId, history, ...(ref && !nestId ? { ref } : {}) },
         {
           delta: (text) =>
             setMessages((prev) =>
@@ -391,7 +396,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
       if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
-  }, [draft, busy, scope, across, override, page, messages, name]);
+  }, [draft, busy, scope, across, override, page, messages, name, subject]);
 
   if (!hootieEnabled) return null;
   // On without a key answers nothing. An admin still gets the launcher —
@@ -399,7 +404,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // dead owl is worse than none, so they see nothing until the key is there.
   if (!runnerKeyConfigured && !isAdmin) return null;
 
-  const scopeLabel = hootieScopeLabel({
+  const scopeLabel = subject ? `About ${subject.title}` : hootieScopeLabel({
     nestName: scope?.nestName ?? null,
     documentTitle: !override && page?.nodeId ? (nodeTitle ?? null) : undefined,
     across,
@@ -508,20 +513,22 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
               <div ref={listRef} className="flex-1 overflow-y-auto bg-muted/30 px-4 py-4">
                 {/* Home: Hootie speaks first (PO-1654); until it has, or when
                     the person turned it off, the usual welcome. */}
-                {home && !scope && (
+                {home && !scope && !subject && (
                   <div className={cn(briefed.on && "mb-4")}>
                     <HomeBriefing name={name} logo={logo} onAsk={(q, about) => void send(q, about)} onOpenNode={onOpenNode} onState={setBriefed} />
                   </div>
                 )}
-                {messages.length === 0 && !(home && !scope && briefed.on !== false) && (
+                {messages.length === 0 && !(home && !scope && !subject && briefed.on !== false) && (
                   <Welcome
                     name={name}
                     logo={logo}
                     greeting={hootieGreeting(hootieBrand)}
                     onDocument={!override && !!page?.nodeId}
-                    across={across}
+                    across={across && !subject}
                     subject={
-                      !scope
+                      subject
+                        ? subject.title
+                        : !scope
                         ? "your nests"
                         : !override && page?.nodeId
                           ? nodeTitle ?? "this document"
@@ -561,7 +568,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                     </li>
                   ))}
                 </ul>
-                {home && !scope && briefed.on && <HomeNudges known={briefed.known} onOpenNode={onOpenNode} />}
+                {home && !scope && !subject && briefed.on && <HomeNudges known={briefed.known} onOpenNode={onOpenNode} />}
               </div>
 
               <div className="border-t bg-background px-3 pb-2.5 pt-3">

@@ -30,7 +30,7 @@ import { HOOTIE_HANDLE } from "../agents/reserved.js";
 import { agentRuns, type AgentRunView } from "../agents/runs.js";
 import { controlHealth, type NestHealth } from "./control-health.js";
 import { readChecker } from "./my-agents.js";
-import { isConversationId } from "./containers.js";
+import { isConversationId, privateFlags } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
 
 /** `agents` itself is reserved (nodes/channels/agents.md reads as an AGENTS.md). */
@@ -45,6 +45,8 @@ export interface RoomThread {
   nest_name: string;
   node_id: string;
   channel: string | null;
+  /** A private channel is named without "#" (channelLabel, PO-1639). */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document";
   thread_id: string;
   /** Who started the thread (a display name) and what they asked. */
@@ -160,6 +162,8 @@ export async function agentsRoom(params: { userId: string; email: string; nestId
 
   // Each thread's first message: who asked, and what.
   const list = [...threads.values()];
+  const isPrivate = await privateFlags(list.filter((t) => t.channel).map((t) => `${t.nest_id}\u0000${t.node_id}`));
+  for (const t of list) if (isPrivate.get(`${t.nest_id}\u0000${t.node_id}`)) t.channel_private = true;
   const firsts = (await getDb().all(
     `SELECT c.thread_id, c.author, c.body, c.client_json FROM annotation_comments c
       JOIN (SELECT thread_id, MIN(created_at) AS at FROM annotation_comments
