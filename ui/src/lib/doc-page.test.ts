@@ -119,6 +119,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
   });
 
@@ -130,6 +131,7 @@ describe("doc page prefs", () => {
       commentsOpen: true,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     writeDocPagePrefs(s, { sidebarCollapsed: true });
     expect(readDocPagePrefs(s)).toEqual({
@@ -137,10 +139,22 @@ describe("doc page prefs", () => {
       commentsOpen: true,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     writeDocPagePrefs(s, { closedGroups: ["admin"] });
     expect(readDocPagePrefs(s).closedGroups).toEqual(["admin"]);
     expect(s.map.has(DOC_PAGE_PREFS_KEY)).toBe(true);
+  });
+
+  it("PO-1755 EX-4: a table document's Table | CSV choice is kept; the default is Table", () => {
+    const s = memory();
+    expect(readDocPagePrefs(s).tableView).toBe("table");
+    writeDocPagePrefs(s, { tableView: "csv" });
+    expect(readDocPagePrefs(s).tableView).toBe("csv");
+    writeDocPagePrefs(s, { commentsOpen: true });
+    expect(readDocPagePrefs(s).tableView).toBe("csv");
+    s.setItem(DOC_PAGE_PREFS_KEY, JSON.stringify({ tableView: "grid" }));
+    expect(readDocPagePrefs(s).tableView).toBe("table");
   });
 
   it("ignores garbage in storage and a storage that throws", () => {
@@ -153,6 +167,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     const throwing = {
       getItem: () => {
@@ -167,6 +182,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     expect(() => writeDocPagePrefs(throwing, { commentsOpen: true })).not.toThrow();
   });

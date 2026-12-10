@@ -4110,7 +4110,7 @@ export function DocumentEditor({
                             ? "Artifact HTML"
                             : effectiveType === "tool"
                               ? "Tool source (code)"
-                              : "Table data (CSV)"}
+                              : "Table data"}
                         </div>
                       )}
                       {compareVersion != null ? (

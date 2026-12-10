@@ -115,3 +115,24 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `graph-pull-hud` | Step readout over the canvas during a replay |
 | `graph-pull-edges` | The edges the replayed pull walked |
 | `graph-node` | A document node on the canvas (`data-node-id`, `data-pulled="true"` when lit) |
+
+## Table documents (`ui/src/components/TableViewer.tsx`, `TableSourceEditor.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `table-view-switch` | The Table / CSV switch (read and edit) |
+| `table-view-table` / `table-view-csv` | Its two buttons (`aria-pressed="true"` on the chosen one) |
+| `table-view` | The grid with its search, column filters and count |
+| `table-grid` / `table-grid-editor` | The read-only grid / the editable grid; each body row has `data-source-row` (its CSV data-row index) |
+| `table-search` | Search across all columns |
+| `table-filters-toggle` | Shows the column filter row (`table-filter-row`) |
+| `table-filter-<col>` | Contains filter of a text or date column |
+| `table-filter-min-<col>` / `table-filter-max-<col>` | Range filter of a `:number` column |
+| `table-sort-<col>` | Header sort: ascending, descending, off |
+| `table-view-clear` | Clears sort and filters |
+| `table-row-count` | "N rows", or "N of M rows" while filtered |
+| `table-csv-source` | The raw CSV in the read view |
+| `table-source-textarea` | The CSV source box in the editor |
+| `table-source-issues` | The type-mismatch warning (both views) |
+| `table-source-upload` | Replace from CSV / TSV |
+| `table-query-input` | The table-query box in the read view |
