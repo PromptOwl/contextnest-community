@@ -13,6 +13,7 @@ import { revokeAllHeadlessKeys } from "../auth/headless.js";
 import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
+import { assertNotSystemNest } from "./system-nest-guard.js";
 import { assertCanGrant, billingConfirmed } from "../auth/seats.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
@@ -952,18 +953,7 @@ async function listNestsRaw(
   )) as Nest[];
 }
 
-/** Where the Hootie system nest's id is kept (hootie/system-nest.ts). */
-export const SYSTEM_NEST_SETTING = "HOOTIE_SYSTEM_NEST";
-
-/**
- * The Hootie system nest holds what Hootie is told, for the whole server:
- * nobody deletes or archives it, over any surface. Here, in the service
- * every delete and archive goes through.
- */
-async function assertNotSystemNest(nestId: string): Promise<void> {
-  const row = (await getDb().get("SELECT value FROM server_settings WHERE key = ?", [SYSTEM_NEST_SETTING])) as { value: string | null } | undefined;
-  if (row?.value === nestId) throw new ValidationError("Hootie's system nest can't be deleted or archived: it holds what Hootie is told on this server.");
-}
+export { SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
 
 /**
  * Put a nest away: hidden and read-only, nothing deleted. Idempotent.
@@ -978,7 +968,7 @@ async function assertNotSystemNest(nestId: string): Promise<void> {
  * to prevent.
  */
 export async function archiveNest(nestId: string): Promise<void> {
-  await assertNotSystemNest(nestId);
+  await assertNotSystemNest(nestId, "delete");
   await getDb().transaction(async (tx) => {
     await tx.run(
       "UPDATE nests SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
@@ -1267,7 +1257,7 @@ export async function getNest(nestId: string): Promise<Nest | null> {
 
 export async function deleteNest(nestId: string): Promise<void> {
   const db = getDb();
-  await assertNotSystemNest(nestId);
+  await assertNotSystemNest(nestId, "delete");
 
   // Queued seals would write the nest's files back after the folder is gone:
   // drop them, and let a seal already running finish first.

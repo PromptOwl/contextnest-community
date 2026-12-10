@@ -12,7 +12,9 @@
 import type { Primitive } from "./tool-docs.js";
 import type { ReadableNest } from "./principal.js";
 import { callAs, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
-import { APP_FILES, appFileTitle, tableRowsOf, type AppFile } from "../views/app-recipe.js";
+import { engineCache } from "../nodes/engine.js";
+import { assertSafeNodeId } from "../shared/node-id.js";
+import { APP_FILES, appFilesOfView, appFileTitle, tableRowsOf, type AppFile } from "../views/app-recipe.js";
 
 const MAX_READ = 16_000;
 
@@ -44,6 +46,16 @@ export const fileBody = (served: string): string => served.replace(/^---\r?\n[\s
 
 export const isFile = (v: unknown): v is AppFile => v === "data" || v === "page" || v === "view";
 
+/** A view's layout from its own frontmatter (the person already read the
+ *  view through context_get, which does not carry it). Server-side only. */
+async function viewLayout(nestId: string, viewId: string): Promise<unknown> {
+  const { storage } = await engineCache.get(nestId);
+  const doc = await Promise.resolve()
+    .then(() => storage.readDocument(assertSafeNodeId(viewId)))
+    .catch(() => null);
+  return (doc?.frontmatter as { view?: unknown } | undefined)?.view ?? null;
+}
+
 /** The reads every app tool shares, bound to one turn. */
 export function appFiles(ctx: RegistryContext) {
 
@@ -69,14 +81,17 @@ export function appFiles(ctx: RegistryContext) {
     const byId = ref.startsWith("nodes/") && ctx.turn.allowedInNest(nest.id, ref);
     const view = byId ? await get(nest, { id: ref }) : await get(nest, { title: ref.trim() });
     if (view && view.type === "view") {
-      const files = /\*\*App files:\*\*([^\n]*)/.exec(view.text)?.[1] ?? "";
-      const table = /table (\S+)/.exec(files)?.[1];
-      const page = /page (\S+)/.exec(files)?.[1];
+      // The files the view's own blocks bind, never a line in its text: a
+      // view's body could name any document (rollup 6 red team, F6). And a
+      // file is an app's only if it is a table (data) or an artifact (page).
+      const { data: table, page } = appFilesOfView(await viewLayout(nest.id, view.id));
+      const data = table ? await get(nest, { id: table }) : null;
+      const pageFile = page ? await get(nest, { id: page }) : null;
       return {
         name: view.title,
         view,
-        data: table ? await get(nest, { id: table }) : null,
-        page: page ? await get(nest, { id: page }) : null,
+        data: data?.type === "table" ? data : null,
+        page: pageFile?.type === "artifact" ? pageFile : null,
       };
     }
     // Not built yet, or built only in part this far.

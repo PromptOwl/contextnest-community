@@ -314,7 +314,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   const seen: ProviderContext["seen"] = new Map();
   // Writes are proposals on the one card, bound to the asker (confirm.ts).
   const proposals = new Proposals(userId);
-  const { tools, lines } = await toolsFor({ principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered, ...(writes ? { proposals } : {}), request: question });
+  const { tools, lines } = await toolsFor({ principal, turn, client: HOOTIE_CLIENT, seen, message: question, question, gathered, ...(writes ? { proposals } : {}), request: question, shared: true });
   const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(n.id)).map(oneNest)];
   const promptFor = (canSearch: boolean) =>
     buildSystemPrompt({

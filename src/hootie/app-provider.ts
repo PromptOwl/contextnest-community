@@ -16,7 +16,7 @@ import type { ToolOutput } from "./agent.js";
 import type { Primitive } from "./tool-docs.js";
 import type { ConfirmAction } from "./cards.js";
 import type { ReadableNest } from "./principal.js";
-import { callAs, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
+import { callAs, CHANGED_SINCE, headsOf, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
 import { propose as proposeWrite, readOnlyHere, registerExecutor } from "./confirm.js";
 import { resolvePrincipal } from "./principal.js";
 import { TurnContext } from "./turn.js";
@@ -124,7 +124,7 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
           },
           existing ? "context_update" : "context_create",
           { content },
-          { op: "data", app: appName, existing: existing?.id ?? null },
+          { op: "data", app: appName, existing: existing?.id ?? null, ...(existing ? { heads: await headsOf(nest.id, [existing.id]) } : {}) },
         );
       }
       if (file === "page") {
@@ -143,7 +143,7 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
           },
           existing ? "context_update" : "context_create",
           { content },
-          { op: "page", app: appName, existing: existing?.id ?? null },
+          { op: "page", app: appName, existing: existing?.id ?? null, ...(existing ? { heads: await headsOf(nest.id, [existing.id]) } : {}) },
         );
       }
       // The view: binds the files as they stand when the person confirms,
@@ -228,7 +228,7 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
 
 /** What Confirm needs to run one app write: the proposal is data (confirm.ts). */
 type AppRef =
-  | { op: "data" | "page"; app: string; existing: string | null }
+  | { op: "data" | "page"; app: string; existing: string | null; heads?: Record<string, string> }
   | { op: "view"; app: string }
   | { op: "edit"; app: string; file: AppFile; fileId: string; all: boolean };
 
@@ -280,6 +280,16 @@ async function confirmApp(ctx: RegistryContext, nest: ReadableNest, ref: AppRef,
     const existing = ref.existing ? await get(nest, { id: ref.existing }) : null;
     const blockedNow = existing && (await waitingOnReview(nest, existing));
     if (blockedNow) return { text: blockedNow, isError: true as const };
+    // A whole-file replace runs only against the file the card was drawn on:
+    // a page edited or rows added since would be overwritten without being
+    // shown (rollup 6 red team, F4/F5). The same rule as every MCP write.
+    if (existing && ref.heads) {
+      const now = await headsOf(nest.id, [existing.id]);
+      if (now[existing.id] !== ref.heads[existing.id]) return { text: CHANGED_SINCE, isError: true as const };
+    }
+    if (existing && ref.op === "data" && tableRowsOf(existing.body).rows.length > 0) {
+      return { text: `${name}'s table has rows now. Change its columns with app_edit on the header line, so the rows stay.`, isError: true as const };
+    }
     const out = existing
       ? await callAs("context_update", { nest: nest.id, id: existing.id, content }, nest, ctx, "write")
       : await callAs("context_create", { nest: nest.id, title: appFileTitle(name, ref.op), type: ref.op === "data" ? "table" : "artifact", content, folder: appFolder(name) }, nest, ctx, "write");

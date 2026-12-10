@@ -155,6 +155,7 @@ export async function createGrant(params: {
   chatMembership?: boolean;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(nestId, "share");
   // A channel's own nest (PO-1555): no share grants into it.
   await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // A grant on a conversation or a private channel node IS its membership
