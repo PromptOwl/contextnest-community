@@ -501,6 +501,27 @@ describe("PO-1788: naming someone who cannot edit a document offers to add them"
     }
   });
 
+  // Rollup 4 red team, F2: with the directory off, the only choice the popup
+  // offers an editor for a roster member (Ask an owner) answered 400.
+  it("EX-15 with the people directory off, Ask an owner still works for someone on the roster; an outsider ask is still refused", async () => {
+    const node = await newDoc("Service Line EX-15 ask");
+    process.env.PEOPLE_SUGGEST_ALL_USERS = "false";
+    try {
+      const r = await save(alex, node, `@${dana.email} over to you`);
+      expect(entry(r.needs_access, dana.email)?.can_add).toEqual([]);
+      const ask = await post(alex, `/nests/${nestId}/access-requests`, { invite_email: dana.email, node_id: node });
+      expect(ask.status, JSON.stringify(ask.data)).toBe(201);
+      expect(ask.data.request.target_type).toBe("node");
+      expect(ask.data.request.level).toBe("write");
+      const outsider = await post(alex, `/nests/${nestId}/access-requests`, { invite_email: sal.email, node_id: node });
+      const nobody = await post(alex, `/nests/${nestId}/access-requests`, { invite_email: "nobody@nowhere.test", node_id: node });
+      expect(outsider.status).toBe(400);
+      expect(outsider.data).toEqual(nobody.data);
+    } finally {
+      process.env.PEOPLE_SUGGEST_ALL_USERS = "true";
+    }
+  });
+
   it("EX-16 a channel post keeps the nest offer at read level and never a document choice", async () => {
     const r = await comment(alex, BUILDS, `Build is red, @${sal.email} and @${dana.email}`);
     // Dana is in the nest and can read the channel: only Sal.

@@ -566,9 +566,6 @@ export async function createInviteRequest(params: {
   if (access.archived) {
     throw new ValidationError("This nest is archived, so it is read-only. Ask an owner to restore it.");
   }
-  if (!config.PEOPLE_SUGGEST_ALL_USERS) {
-    throw new ValidationError("Ask a nest owner or admin to share the nest from Collaborators.");
-  }
   const email = typeof params.inviteEmail === "string" ? params.inviteEmail.trim().toLowerCase() : "";
   if (!email) throw new ValidationError("invite_email is required");
   if (!isEmailish(email)) throw new ValidationError("Enter a valid email address.");
@@ -578,6 +575,13 @@ export async function createInviteRequest(params: {
   const rawNode = typeof params.nodeId === "string" ? params.nodeId.trim() : "";
   if (onRoster && !rawNode) {
     throw new ValidationError(`${email} is already in this nest.`);
+  }
+  // With the people directory off, asking for someone outside the nest would
+  // confirm an account exists, so it is refused, the same for every address.
+  // A roster member's document ask stays open (rollup 4 red team F2): the
+  // asker can see the roster, so it says nothing new.
+  if (!onRoster && !config.PEOPLE_SUGGEST_ALL_USERS) {
+    throw new ValidationError("Ask a nest owner or admin to share the nest from Collaborators.");
   }
   // PO-1788: a roster member who cannot edit this document. The asker must be
   // able to open it (they named the person on it); the request is for edit.

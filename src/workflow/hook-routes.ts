@@ -303,8 +303,11 @@ hookFireRoutes.post("/:token", async (c) => {
   }
 
   // A metacognition agent is executed by this server (claimed at creation);
-  // the hook's message reaches it as untrusted trigger input.
-  if (config.FEATURE_METACOGNITION && (await getAgent(hook.nest_id, hook.agent_node))?.enabled) {
+  // the hook's message reaches it as untrusted trigger input. A paused one does
+  // not fire (PO-1731, as the scheduler): its run would be unclaimed and never run.
+  const agent = config.FEATURE_METACOGNITION ? await getAgent(hook.nest_id, hook.agent_node) : null;
+  if (agent && !agent.enabled) throw new ConflictError("This agent is paused.");
+  if (agent) {
     const { startMetacognitionRun } = await import("../metacognition/service.js");
     const metaRun = await startMetacognitionRun({
       nestId: hook.nest_id,

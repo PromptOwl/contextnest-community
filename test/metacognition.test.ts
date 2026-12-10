@@ -1055,3 +1055,28 @@ describe("a keep-current agent's schedule and hooks are not there for anyone but
     expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${schedule}`, undefined, admin.apiKey)).status).toBe(200);
   });
 });
+
+// Rollup 4 red team, F1: PO-1731 stopped a paused agent's schedule, but its
+// inbound hook still made an unclaimed `running` run that nobody runs (it
+// fills the nest's run cap and shows in the editor's run list).
+describe("a paused keep-current agent's inbound hook does not fire either (PO-1731, rollup 4)", () => {
+  it("answers 409 and makes no run; resumed, the same hook fires", async () => {
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const h = await jsonRequest(app, "POST", `/nests/${nestId}/hooks`, { agent_node: "nodes/archivist", preset: "webhook" }, owner.apiKey);
+    expect(h.status, JSON.stringify(h.data)).toBe(201);
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, enabled: false }, owner.apiKey);
+    const { getDb } = await import("../src/db/client.js");
+    const runs = async () => Number(((await getDb().get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId])) as { n: number | string }).n);
+    const before = await runs();
+    const fire = () => app.request(`http://localhost/hooks/${h.data.hook.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "go" }) });
+    const paused = await fire();
+    expect(paused.status).toBe(409);
+    expect(await runs()).toBe(before);
+    script = [say("resumed")];
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const resumed = await fire();
+    expect(resumed.status).toBe(201);
+    expect(await runs()).toBe(before + 1);
+    await waitForRun((await resumed.json()).run_id);
+  });
+});
