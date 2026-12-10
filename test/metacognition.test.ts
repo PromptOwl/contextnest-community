@@ -747,6 +747,35 @@ describe("triggering", () => {
     expect(done.run.status).toBe("succeeded");
     expect(done.run.triggered_by).toBe(`schedule:${owner.email}`);
   });
+
+  // Red team 2026-12-07, M7 (PO-1731): a paused agent's schedule still fired
+  // and left a `running` run nobody claims; 50 of them fill the nest's cap.
+  it("PO-1731 EX-1 EX-2 a paused agent's schedule creates no run and does not move; resumed, it fires again", async () => {
+    const { schedulerTick } = await import("../src/workflow/scheduler.js");
+    const { getDb } = await import("../src/db/client.js");
+    const mine = async () =>
+      (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    const runs = async () =>
+      Number(((await getDb().get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = ?", [nestId, "nodes/archivist"])) as { n: number }).n);
+    const later = Date.now() + 61 * 60_000;
+
+    const paused = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, enabled: false }, owner.apiKey);
+    expect(paused.data.agent.enabled).toBe(false);
+    const before = await mine();
+    const runsBefore = await runs();
+    expect(await schedulerTick(later)).toEqual([]);
+    expect(await runs()).toBe(runsBefore);
+    const after = await mine();
+    expect(after.runs_created).toBe(before.runs_created);
+    expect(after.last_run_at).toBe(before.last_run_at);
+    expect(after.enabled).toBe(true);
+
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    script = [say("resumed ok")];
+    const created = await schedulerTick(later);
+    expect(created.length).toBe(1);
+    expect((await waitForRun(created[0])).run.status).toBe("succeeded");
+  });
 });
 
 describe("keys", () => {
