@@ -112,6 +112,9 @@ export interface McpRow {
   /** Comma-separated tool names, as typed. */
   tools: string;
   auth_env: string;
+  /** Comma-separated names of the allowed tools that only read: Hootie
+   *  runs these without asking; every other tool waits on a Confirm. */
+  reads?: string;
 }
 
 export interface FormState {
@@ -181,6 +184,7 @@ export function formFromConfig(node_id: string, enabled: boolean, c: Metacogniti
       url: m.url,
       tools: m.allowed_tools.join(", "),
       auth_env: m.auth_env ?? "",
+      ...(m.read_tools?.length ? { reads: m.read_tools.join(", ") } : {}),
     })),
     model: c.model ?? "",
     notify: toNotifyDraft(c.notify),
@@ -202,6 +206,7 @@ export function configFromForm(f: FormState): MetacognitionAgentConfig & { enabl
       url: r.url.trim(),
       allowed_tools: splitTools(r.tools),
       ...(r.auth_env.trim() ? { auth_env: r.auth_env.trim() } : {}),
+      ...(splitTools(r.reads ?? "").length ? { read_tools: splitTools(r.reads ?? "") } : {}),
     })),
     model: f.model.trim() || null,
     notify: toNotifyConfig(f.notify),

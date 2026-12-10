@@ -59,12 +59,13 @@ import type { RegistryContext } from "./mcp-provider.js";
  * module has finished loading, so neither side sees the other half-built.
  */
 export const homeModules = async () => {
-  const [scope, registry, plate, message, confirm, people] = await Promise.all([
+  const [scope, registry, plate, message, confirm, external, people] = await Promise.all([
     import("./scope.js"),
     import("./mcp-provider.js"),
     import("./plate-provider.js"),
     import("./message-provider.js"),
     import("./confirm.js"),
+    import("./external-provider.js"),
     import("./people.js"),
   ]);
   return {
@@ -73,6 +74,7 @@ export const homeModules = async () => {
     plateTool: plate.plateTool,
     sendMessageTool: message.sendMessageTool,
     Proposals: confirm.Proposals,
+    externalTools: external.externalTools,
     people,
   };
 };
@@ -385,7 +387,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   let tools: HootieTool[];
   let proposals: InstanceType<Awaited<ReturnType<typeof homeModules>>["Proposals"]> | null = null;
   if (home) {
-    const { mcpTools, plateTool, sendMessageTool, Proposals } = await homeModules();
+    const { mcpTools, plateTool, sendMessageTool, Proposals, externalTools } = await homeModules();
     // Writes never run in the turn: each becomes a proposal, and the turn's
     // proposals reach the person as one card (confirm.ts).
     proposals = new Proposals(userId);
@@ -409,6 +411,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       plateTool(registry),
       homePeople!.peopleTool(colleagues!, home),
       ...(config.TEAM_CHAT_ENABLED ? [sendMessageTool(registry)] : []),
+      // The connections belong to the nests' agents: offered while agents are on.
+      ...(config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION ? externalTools(registry) : []),
     ];
   } else {
     // Someone who reaches the nest only through document or folder shares has

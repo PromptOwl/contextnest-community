@@ -354,6 +354,14 @@ export function AdvancedSection({ form, update, prefilled }: SectionProps) {
                 <Button type="button" variant="ghost" size="icon" className="h-9 w-9" title="Remove" onClick={() => remove("mcp", i)}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
+                <Input
+                  className="sm:col-span-full"
+                  value={r.reads ?? ""}
+                  placeholder="Tools that only read: search"
+                  title="Hootie runs these without asking. Every other tool waits for a Confirm, whatever the server says about it."
+                  onChange={(e) => row("mcp", i, { reads: e.target.value })}
+                  data-testid="metacognition-mcp-reads"
+                />
               </div>
             ))}
             <Button

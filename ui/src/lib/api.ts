@@ -5870,7 +5870,7 @@ export interface MetacognitionAgentConfig {
   scope: { read: string[]; propose: string[] };
   caps: { max_steps: number; max_tokens: number; max_seconds: number; max_proposals: number; max_comments?: number };
   feeds: Array<{ name: string; url: string }>;
-  mcp_servers: Array<{ name: string; url: string; allowed_tools: string[]; auth_env?: string }>;
+  mcp_servers: Array<{ name: string; url: string; allowed_tools: string[]; auth_env?: string; read_tools?: string[] }>;
   model: string | null;
   /** Who it may notify (CU-wdqcq05rkq). Empty recipients = off. */
   notify?: MetacognitionNotifyConfig;
