@@ -24,7 +24,7 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { getAgent } from "../metacognition/store.js";
-import { isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
+import { agentsHiddenFrom, isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
 import { engineCache } from "../nodes/engine.js";
 import { ValidationError, NotFoundError, ConflictError } from "../shared/errors.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
@@ -85,7 +85,10 @@ hookNestRoutes.get("/", requireWorkflowPlane, async (c) => {
     `SELECT * FROM trigger_hooks WHERE nest_id = ?${agent ? " AND agent_node = ?" : ""} ORDER BY created_at`,
     agent ? [nestId, agent] : [nestId],
   )) as HookRow[];
-  return c.json({ count: rows.length, hooks: rows.map((r) => toResponse(c, r)) });
+  // A keep-current agent's hooks are the owner's and admins' (PO-1725).
+  const hidden = await agentsHiddenFrom(nestId, c.get("nestPermission"));
+  const shown = rows.filter((r) => !hidden.has(r.agent_node));
+  return c.json({ count: shown.length, hooks: shown.map((r) => toResponse(c, r)) });
 });
 
 // POST /nests/:nestId/hooks { agent_node, preset }
@@ -138,11 +141,13 @@ hookNestRoutes.delete("/:id", requireWorkflowPlane, async (c) => {
   const masked = id.match(/^(.{7})…(.{4})$/);
   const row = (await db.get(
     masked
-      ? "SELECT id FROM trigger_hooks WHERE nest_id = ? AND id LIKE ? AND id LIKE ?"
-      : "SELECT id FROM trigger_hooks WHERE nest_id = ? AND id = ?",
+      ? "SELECT id, agent_node FROM trigger_hooks WHERE nest_id = ? AND id LIKE ? AND id LIKE ?"
+      : "SELECT id, agent_node FROM trigger_hooks WHERE nest_id = ? AND id = ?",
     masked ? [nestId, `${masked[1]}%`, `%${masked[2]}`] : [nestId, id],
-  )) as { id: string } | undefined;
-  if (!row) throw new NotFoundError("Hook not found");
+  )) as { id: string; agent_node: string } | undefined;
+  if (!row || (await agentsHiddenFrom(nestId, c.get("nestPermission"))).has(row.agent_node)) {
+    throw new NotFoundError("Hook not found");
+  }
   await db.run("DELETE FROM trigger_hooks WHERE id = ?", [row.id]);
   return c.json({ deleted: true });
 });

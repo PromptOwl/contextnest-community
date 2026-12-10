@@ -46,6 +46,17 @@ export function managesMetacognition(perm: NestPermission | null | undefined): b
   return perm === "owner" || perm === "admin";
 }
 
+/**
+ * The keep-current agents whose schedules and inbound hooks this caller may
+ * not see, change or remove (PO-1725): none for the owner or an admin, all of
+ * the nest's for anyone else. To them those rows are not there: not listed,
+ * and a change or delete answers like a missing row. One read per request.
+ */
+export async function agentsHiddenFrom(nestId: string, perm: NestPermission | null | undefined): Promise<Set<string>> {
+  if (managesMetacognition(perm)) return new Set();
+  return new Set((await listAgents(nestId)).map((a) => a.node_id));
+}
+
 /** Owner or admin on the nest, or refuse. */
 export function requireMetacognitionAdmin(perm: NestPermission | null | undefined): void {
   if (!managesMetacognition(perm)) throw new ForbiddenError(ADMIN_ONLY);

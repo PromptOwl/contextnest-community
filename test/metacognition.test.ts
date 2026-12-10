@@ -994,3 +994,64 @@ describe("a keep-current agent's schedule is owner and admin only on every route
     expect((await list(owner)).data.count).toBe(0);
   });
 });
+
+// Rollup 4 (PO-1779), review findings on #751: PATCH still answered 403 (so an
+// editor could tell a schedule id belonged to a keep-current agent), the
+// agent's inbound hooks were listed to readers and revocable by writers, and
+// the admin (not owner) branch had no test. One gate now answers all of them.
+describe("a keep-current agent's schedule and hooks are not there for anyone but the owner and admins (PO-1725, rollup 4)", () => {
+  let admin: { apiKey: string; email: string; userId: string };
+  let schedule: string;
+  let hook: string;
+  const missingSchedule = "sch_00000000-0000-4000-8000-000000000000";
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    admin = await registerUser(app, "admin@acme.com", "Admin");
+    const add = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: admin.email, permission: "admin" }, owner.apiKey);
+    expect(add.status, JSON.stringify(add.data)).toBeLessThan(300);
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const mine = (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    schedule = mine?.id ?? (await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60, enabled: false }, owner.apiKey)).data.schedule.id;
+    const h = await jsonRequest(app, "POST", `/nests/${nestId}/hooks`, { agent_node: "nodes/archivist", preset: "webhook" }, owner.apiKey);
+    expect(h.status, JSON.stringify(h.data)).toBe(201);
+    hook = h.data.hook.id;
+  });
+
+  it("an editor's PATCH answers like a missing schedule, and changes nothing", async () => {
+    const before = (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.id === schedule);
+    const hidden = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${schedule}`, { every_minutes: 5 }, editor.apiKey);
+    const gone = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${missingSchedule}`, { every_minutes: 5 }, editor.apiKey);
+    expect(hidden.status).toBe(404);
+    expect(hidden.data).toEqual(gone.data);
+    const after = (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.id === schedule);
+    expect(after).toEqual(before);
+  });
+
+  it("an editor is not shown the agent's hooks, and their revoke answers like a missing hook", async () => {
+    // A reader never reaches the hooks list (write, unchanged).
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}/hooks`, undefined, reviewer.apiKey)).status).toBe(403);
+    const r = await jsonRequest(app, "GET", `/nests/${nestId}/hooks`, undefined, editor.apiKey);
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.data)).not.toContain("archivist");
+    const byAgent = await jsonRequest(app, "GET", `/nests/${nestId}/hooks?agent=nodes/archivist`, undefined, editor.apiKey);
+    expect(byAgent.data.count).toBe(0);
+    const hidden = await jsonRequest(app, "DELETE", `/nests/${nestId}/hooks/${hook}`, undefined, editor.apiKey);
+    const gone = await jsonRequest(app, "DELETE", `/nests/${nestId}/hooks/hk_00000000000000000000000000000000`, undefined, editor.apiKey);
+    expect(hidden.status).toBe(404);
+    expect(hidden.data).toEqual(gone.data);
+    const owners = await jsonRequest(app, "GET", `/nests/${nestId}/hooks?agent=nodes/archivist`, undefined, owner.apiKey);
+    expect(owners.data.count).toBe(1);
+  });
+
+  it("an admin who is not the owner lists, changes and deletes them", async () => {
+    const s = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, admin.apiKey);
+    expect(s.data.schedules.map((x: any) => x.id)).toContain(schedule);
+    const p = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${schedule}`, { every_minutes: 120 }, admin.apiKey);
+    expect(p.status, JSON.stringify(p.data)).toBe(200);
+    const h = await jsonRequest(app, "GET", `/nests/${nestId}/hooks?agent=nodes/archivist`, undefined, admin.apiKey);
+    expect(h.data.count).toBe(1);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/hooks/${h.data.hooks[0].id}`, undefined, admin.apiKey)).status).toBe(200);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${schedule}`, undefined, admin.apiKey)).status).toBe(200);
+  });
+});

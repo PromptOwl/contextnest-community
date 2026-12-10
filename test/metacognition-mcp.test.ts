@@ -556,8 +556,9 @@ describe("metacognition is owner/admin only on REST too", () => {
     const created = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60, enabled: false }, owner.apiKey);
     expect(created.status).toBe(201);
     const id = created.data.schedule.id;
+    // To a writer the schedule isn't there (PO-1725, rollup 4): 404, not 403.
     const patch = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { enabled: true, every_minutes: 5 }, editor.apiKey);
-    expect(patch.status).toBe(403);
+    expect(patch.status).toBe(404);
     const byOwner = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { every_minutes: 120 }, owner.apiKey);
     expect(byOwner.status).toBe(200);
     // Deleting it is owner/admin too (PO-1725): to a writer it isn't there.

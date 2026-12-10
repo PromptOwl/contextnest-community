@@ -116,7 +116,8 @@ describe("po-1558 one screen to set up an agent that keeps a nest current", () =
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: AGENT, every_minutes: 60 }, dana.apiKey)).status).toBe(403);
     const list = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, priya.apiKey);
     const id = list.data.schedules.find((s: any) => s.agent_node === AGENT).id;
-    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { every_minutes: 60 }, dana.apiKey)).status).toBe(403);
+    // To an editor the agent's schedule isn't there (PO-1725, rollup 4): 404, not 403.
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { every_minutes: 60 }, dana.apiKey)).status).toBe(404);
   });
 
   it("EX-7 (denied): Dana, an editor, and Vic, a viewer, cannot set up, change, test-run or limit the agent", async () => {
@@ -132,7 +133,10 @@ describe("po-1558 one screen to set up an agent that keeps a nest current", () =
         ["PATCH", `/nests/${nestId}/schedules/${id}`, { at_time: "09:00", time_zone: "UTC" }],
       ] as const) {
         const r = await jsonRequest(app, method, path, body, who.apiKey);
-        expect(r.status, `${who.email} ${method} ${path} ${JSON.stringify(body)}`).toBe(403);
+        // A viewer is refused at write (403). To an editor the agent's schedule
+        // isn't there, so PATCH answers 404 like a missing one (PO-1725, rollup 4).
+        const want = method === "PATCH" && who === dana ? 404 : 403;
+        expect(r.status, `${who.email} ${method} ${path} ${JSON.stringify(body)}`).toBe(want);
       }
     }
     // Nothing changed: no cost limit was saved.
