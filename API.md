@@ -1677,8 +1677,10 @@ Sets node status → `pending_review`. UI locks editing. A caller who reaches th
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve`
 ```json
-{ "note": "lgtm", "override": false }
+{ "note": "lgtm", "override": false, "baseVersion": 4 }
 ```
+- **`baseVersion` (the version the reviewer was shown).** Approve publishes the document's *current* version, and an author may revise a pending submission, so the current version can be newer than the one the reviewer read. Send the version you were shown (`version` of the node read or of the review-queue row). If the document has moved on, nothing is published, the review stays pending and the answer is **`409`** `{ "error": "This document changed since you opened it (you were shown v4, it is now v5). Read the new changes, then approve.", "code": "version_changed", "current_version": 5 }`. Read the document again and approve with the new version. The check runs under the document's write lock and after the permission checks, so a caller who may not approve gets the `403` and learns nothing about versions. A non-integer → `400`. **Without `baseVersion`** the current version is approved, as before; `review.version` in the response is the version that was approved. The app always sends it (review pane, Review tab, Stream card, editor). `approve-with-edits` and `PATCH` use the same name for the same thing.
+- MCP `context_approve` takes `base_version` with the same check (`Cannot approve: This document changed since you opened it …`). Without it the current version is approved and the answer names it (`Approved "<title>" v5`), so an agent can compare it with what it read; an agent that read a version should pass it.
 - Server checks caller has a steward row covering this node with `role = 'reviewer'`. **403 `Insufficient permissions`** otherwise.
 - Nest middleware allows `read`-perm collaborators through this path; per-row stewardship enforces real authorization.
 - `override: true` only honored for the super-admin license owner.
@@ -1747,7 +1749,9 @@ Returns ALL reviews for the nest (server does not gate by reviewer scope) — ex
 So Postman will see more rows than the UI; that's expected.
 
 ### POST `/nests/:nestId/review-queue/bulk`
-Body: `{ "nodeIds": ["nodes/a", "nodes/b"], "action": "approve" | "reject", "note": "..." }`
+Body: `{ "nodeIds": ["nodes/a", "nodes/b"], "action": "approve" | "reject", "note": "...", "baseVersions": { "nodes/a": 4, "nodes/b": 2 } }`
+
+`baseVersions` (approve only, optional): the version of each document the reviewer's list showed. A document whose current version differs fails on its own (`ok: false`, `error: "This document changed since you opened it …"`) and stays pending; the others are approved. A document left out of the map is approved at its current version. Same rule as `baseVersion` on the per-document route.
 
 One decision applied to several pending documents. Each item runs through the same `approve` / `reject` as the per-document routes, so permission resolution, state validation, history and notifications are identical — this is a wrapper, not a second governance path. A rejection still requires `note`, and there is no override: forcing past a refusal stays a per-document decision.
 
