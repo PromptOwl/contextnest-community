@@ -317,3 +317,14 @@ describe("red team (rollup 8): a since-poller gets the streamed answer", () => {
     expect(bodies).not.toContain("Looking in the nest…");
   });
 });
+
+describe("rollup 8: '@nest remember this' is the listener's ask, not a question for Hootie", () => {
+  it("Hootie does not answer it, so its reply never joins the batch Approve always reads (#684 with #721)", async () => {
+    const r = await post(alice, "The launch is on 12 March. @nest remember this");
+    expect(r.status).toBe(201);
+    await ask.settleNestAsks();
+    expect(hootieOf(await readThread(alice, r.data.thread.id))).toHaveLength(0);
+    // And the post does not claim a wake-up was sent.
+    expect((r.data.mentions ?? []).some((m: any) => m.wake === "sent")).toBe(false);
+  });
+});
