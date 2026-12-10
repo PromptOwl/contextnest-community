@@ -309,7 +309,8 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             // All nests: Hootie asks across every nest the person can read.
             home
             page={scoped === "all" ? null : { nestId: scoped, nestName: nests.find((n) => n.nest_id === scoped)!.nest_name }}
-            onOpenNode={(nestId, nodeId) => openReview(nestId, nests.find((n) => n.nest_id === nestId)?.nest_name ?? "", nodeId)}
+            // A cited source opens to be read, not edited (PO-1649).
+            onOpenNode={(nestId, nodeId) => openReview(nestId, nests.find((n) => n.nest_id === nestId)?.nest_name ?? "", nodeId, { read: true })}
           />
         )}
         {at("updates") && (
