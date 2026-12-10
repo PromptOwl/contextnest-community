@@ -107,7 +107,9 @@ export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: s
       }
     }
   }
-  if (!EPHEMERAL.has(String(event.type))) {
+  // A person's topic keeps no buffer: its events are bare "re-read" signals,
+  // and every open of that stream re-reads anyway (ui/src/lib/work-events.ts).
+  if (!EPHEMERAL.has(String(event.type)) && !nestId.startsWith(PERSON_TOPIC)) {
     let ring = rings.get(nestId);
     if (!ring) rings.set(nestId, (ring = []));
     ring.push(stored);
@@ -210,22 +212,29 @@ export function _subscriberCount(nestId: string, userId?: string): number {
 
 /**
  * May this person open one more stream on this topic right now? Only the
- * connect budget refuses. At the cap the newest stream wins: the oldest of
- * this person's streams is ended to make room (PO-1680). Behind a proxy that
- * hides hang-ups (Cloud Run) a stream the browser closed stays here until the
- * request timeout; refusing new streams then locked people out for minutes.
+ * connect budget refuses; the cap is applied by `endOldestStreams` once the
+ * new stream is admitted.
  */
 export function mayOpenStream(nestId: string, userId: string): "ok" | "too_fast" {
-  if (!tryConsume(`chat-stream:${nestId}:${userId}`, STREAM_CONNECT_BUDGET)) return "too_fast";
+  return tryConsume(`chat-stream:${nestId}:${userId}`, STREAM_CONNECT_BUDGET) ? "ok" : "too_fast";
+}
+
+/**
+ * The newest stream wins (PO-1680): past the per-person cap, end the oldest
+ * of this person's streams on the topic, never `keep` (the one just
+ * admitted). Called only after the new stream passed every check, so a
+ * refused open costs nobody a working stream. Behind a proxy that hides
+ * hang-ups (Cloud Run) a stream the browser closed stays here until the
+ * request timeout; refusing new streams then locked people out for minutes.
+ */
+export function endOldestStreams(nestId: string, userId: string, keep: ChatSubscriber): void {
   const subs = subscribers.get(nestId);
-  if (subs) {
-    // A Set iterates in insertion order: oldest first.
-    const mine = [...subs].filter((s) => s.userId === userId);
-    while (mine.length >= MAX_STREAMS_PER_USER) {
-      const oldest = mine.shift()!;
-      subs.delete(oldest);
-      oldest.end?.();
-    }
+  if (!subs) return;
+  // A Set iterates in insertion order: oldest first.
+  const older = [...subs].filter((s) => s.userId === userId && s !== keep);
+  while (older.length >= MAX_STREAMS_PER_USER) {
+    const oldest = older.shift()!;
+    subs.delete(oldest);
+    oldest.end?.();
   }
-  return "ok";
 }
