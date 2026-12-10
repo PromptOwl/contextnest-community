@@ -577,7 +577,13 @@ export async function approveMany(params: {
           // Refuse a document the reviewer did not see first (PO-1736): it
           // writes nothing. Then the same file/review alignment as single
           // approve, per document (PO-1683).
-          const changed = versionChangedSince(params.baseVersions?.[id], currentVersions.get(id) ?? 0);
+          const seen = params.baseVersions?.[id];
+          // A version the reviewer named but the server can't read is never
+          // treated as v0: refuse rather than guess.
+          const changed =
+            seen !== undefined && !currentVersions.has(id)
+              ? "Couldn't read this document's current version. Reload it and try again."
+              : versionChangedSince(seen, currentVersions.get(id) ?? 0);
           if (changed) {
             outcome.set(id, changed);
             continue;

@@ -2429,7 +2429,11 @@ async function resolveTargetNode(
   // that a private channel, a DM or someone's unpublished draft exists
   // (PO-1722).
   const readable = (node: ContextNode) =>
-    (opts.toDecide ? canSeeToDecide : canReadNode)(ctx.nestId, node.id, ctx.userId, ctx.userEmail).catch(() => false);
+    (opts.toDecide ? canSeeToDecide : canReadNode)(ctx.nestId, node.id, ctx.userId, ctx.userEmail).catch((err) => {
+      // Fail closed, but never silently: an outage must show in the logs.
+      console.error("[mcp] read gate failed", ctx.nestId, node.id, err);
+      return false;
+    });
 
   // An id IS the storage key, so read it directly. Ambiguity is impossible
   // here and a discoverDocuments() scan would parse every document in the
