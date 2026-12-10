@@ -19,8 +19,10 @@
  * is withheld (a draft not yet approved) or when it has no write token.
  */
 
-/** The tag that opens a view as its app by default (PO-1585). */
-export const APP_TAG = "view:app";
+import { VIEW_APP_TAG } from "./view-app-mode";
+
+/** The tag that opens a view as its app by default (PO-1585): one constant, in view-app-mode. */
+export const APP_TAG = VIEW_APP_TAG;
 /** The data block the starter binds, and the html block that shows it. */
 export const APP_DATA_BLOCK = "d";
 export const APP_HTML_BLOCK = "h";
