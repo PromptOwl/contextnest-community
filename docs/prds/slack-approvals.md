@@ -1,6 +1,6 @@
 # PRD: Approvals and Notifications in Slack
 
-**Status:** Proposed. Requirements agreed 2026-12-08. Two product sign-offs are still needed (§12). · **Owner:** Qaish · **Task:** [PO-1762](https://nest.promptowl.ai/nest/0918c6ae-07a2-4ba2-b0b8-cd8f254b23a2?doc=nodes%2Fprojects%2Ftasks%2Fcommunity-nest-reviewers-get-approval-requests-as-slack-dms-and-decide-them-there-after-they-connect) · **Builds on:** Surfaces (the Nest Slack app), governance review flow, `STEWARDSHIP.md`
+**Status:** Proposed. Requirements agreed 2026-12-08. Two product sign-offs (S1, S2) and one product decision (S3) are still needed (§12). · **Owner:** Qaish · **Task:** [PO-1762](https://nest.promptowl.ai/nest/0918c6ae-07a2-4ba2-b0b8-cd8f254b23a2?doc=nodes%2Fprojects%2Ftasks%2Fcommunity-nest-reviewers-get-approval-requests-as-slack-dms-and-decide-them-there-after-they-connect) · **Builds on:** Surfaces (the Nest Slack app), governance review flow, `STEWARDSHIP.md`
 
 ## 1. Problem
 
@@ -47,7 +47,7 @@ The Nest Slack app can already send DMs, handle button clicks and link a Slack u
 ## 4. Review requests by DM (A)
 
 - **A1.** When a document is submitted for review in a governed nest, each eligible reviewer with a linked Slack account (D9) gets a DM from the Nest app. This applies to every source: the editor, REST, `context_submit_review`, `ctx push`, agents and org contributors.
-- **A2.** Eligible means the people the reviewer email reaches today: every active reviewer steward resolved for the document (document, tag and nest scope). If none resolves, the nest owner is messaged. That is a change from today: `resolveStewardsForNode` drops the owner fallback, so in that case today's email reaches nobody. Without it, a nest with no reviewer stewards would message no one until the SLA's last step. The list is then filtered by `canUserApprove` and by whether the person can open the document. Never the submitter, an agent or a service user.
+- **A2.** Eligible means the people the reviewer email reaches today: every active reviewer steward resolved for the document (document, tag and nest scope). If none resolves, the nest owner is messaged. That is a change from today: `resolveStewardsForNode` drops the owner fallback, so in that case today's email reaches nobody. Without it, a nest with no reviewer stewards would message no one until the SLA's last step. The list is then filtered by `canUserApprove` and by whether the person can open the document. Never the submitter, an agent or a service user. The owner fallback lives in the DM recipient code, not in `resolveStewardsForNode`, so the reviewer email and the SLA steps don't change (whether the email should get the same fallback is open: S3).
 - **A3.** The message shows the nest name, document title, folder, version, the submitter, their note, the priority, and a Prime badge if the document is prime. No document text. Buttons: **Approve**, **Request changes**, **Reject**, **Open in ContextNest**.
 - **A4.** Request changes and Reject open a Slack dialog with a required note, as in the web app. Request changes calls `reject` with `kind: "changes"`, and Reject calls it with `kind: "reject"`. Edit & approve stays in the web app, through the Open button.
 - **A5.** Drafts Nest captured from Slack are skipped, because they already have a card in their channel.
@@ -58,14 +58,14 @@ The Nest Slack app can already send DMs, handle button clicks and link a Slack u
 - **B1.** A click acts as the linked ContextNest user, through `approve` and `reject` in review-service. Every rule applies unchanged: authors can't approve their own work, prime documents, admin-only folders, structure rules. Permission is checked again at click time.
 - **B2.** A button acts only on the version it was sent for. If the author has edited the submission since, the click is refused and the message changes to "Updated to vN. Review again".
 - **B3.** If the review was already decided or withdrawn, the click changes nothing and the message says who decided it and when.
-- **B4.** A click is accepted only from the install's workspace and from the recipient's own DM with the bot. Links made with Connect Slack (D4) skip the "Is this you?" check. It still applies to email-matched links.
+- **B4.** A click is accepted only from the install's workspace and from the recipient's own DM with the bot. Links made with Connect Slack (D4) skip only the "Is this you?" check, which still applies to email-matched links. The workspace and own-DM checks apply to every link.
 - **B5.** Every decision is recorded with the Slack user ID, as `surface_commits` does today, and the version history records the client as `slack`.
 
 ## 6. Keeping messages current (C)
 
 - **C1.** When a review is approved, sent back, rejected or withdrawn, from anywhere, every reviewer DM for it updates in place. The buttons are removed, and the message shows the outcome, who decided and when.
 - **C2.** The submitter, if linked, gets a DM with the decision and the reviewer's note. This mirrors today's in-app and email verdicts.
-- **C3.** If one person would get more than 5 requests within 2 minutes (a bulk submit or `ctx push`), they get one summary DM instead, linking to My Work.
+- **C3.** If one person would get more than 5 requests within 2 minutes (a bulk submit or `ctx push`), they get one summary DM instead, linking to My Work. The count is read from the DM records in the database (one row per DM sent, with its time), not from memory, so several server instances count the same.
 
 ## 7. Connecting Slack (D)
 
@@ -100,7 +100,7 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
   - If that Slack user is already linked to another ContextNest account, the link is refused with "ask an administrator".
   - If this person is already linked to another Slack user in that workspace, the link is refused: "You're already connected as @name. Disconnect first." Nothing is replaced. The Account page shows **Connect Slack** only when the person isn't connected, so this happens only when a link was made another way (for example by the installer link or email matching) in another tab.
 - **D4.** The link is recorded as method `oauth`, already confirmed.
-- **D5.** No Slack user token is kept. After reading who the person is, the server calls `auth.revoke` with the user token, which Slack documents as the way to sign someone out of a Sign in with Slack app. No refresh token is requested or stored. Nothing secret is stored per person.
+- **D5.** No Slack user token is kept. After reading who the person is, the server calls `auth.revoke` with the user token, which Slack documents as the way to sign someone out of a Sign in with Slack app. No refresh token is requested or stored. Nothing secret is stored per person. Order: the link is written first, then `auth.revoke` runs whatever the outcome; a failed revoke is logged and not retried. The token is only ever in memory for that one request, so if the server stops between the two steps the token stays valid at Slack, but nothing holds it.
 - **D6.** After connecting, the bot DMs a welcome: "You're connected. Review requests for the nests you review will come here." It says how to turn them off. The existing "your account was linked" email still goes out.
 - **D7.** Every "link your account" prompt starts this flow:
   - the App Home "Link my account" button;
@@ -109,7 +109,7 @@ Connect Slack follows the Google Drive plugin's connected-account model (`docs/p
   - "Get review requests in Slack" in the review email and on My Work.
 
   The email-matched `/link/:token` page is no longer issued for new links. Existing links keep working.
-- **D8.** Disconnecting, from the Account page or the App Home "Unlink" button, takes effect at once. DMs stop, and open DMs change to "No longer connected". Admins can still list and revoke links (Surfaces links), and the person is told.
+- **D8.** Disconnecting, from the Account page or the App Home "Unlink" button, takes effect at once. DMs stop, and open DMs change to "No longer connected". Admins can still list and revoke links (Surfaces links), and the person is told. A revoked link is never reused: Connect or Reconnect makes a new, confirmed link.
 - **D9.** DMs go to anyone with an active link, by any method, so installers and existing users aren't asked to link again.
 - **D10.** Email matching when someone clicks a channel card (drafts captured from Slack) stays as it is.
 
@@ -186,6 +186,7 @@ These use the same DM, buttons, in-place updates and rules as A–C.
 
 - **S1.** The Surfaces design rule "No DM nudges, ever" (`src/surfaces/services/home-service.ts`). This feature sends a DM per approval, so it needs an explicit exception.
 - **S2.** The manifest declares the user scopes `openid`, `email` and `profile` (F1), which ends the "no user scopes" rule in Surfaces PRD §5.4. They are identity-only scopes, are never requested at install (F2), and each Connect sign-in's user token is revoked within seconds (D5). Confirm this fits the least-privilege intent. If the real-workspace test shows Slack accepts them undeclared, the manifest is unchanged and only the short-lived token needs sign-off.
+- **S3.** Whether the reviewer email also falls back to the nest owner when no reviewer steward resolves (A2). Today it reaches nobody in that case. If yes, the fallback moves into a shared recipient function so email and Slack reach the same people.
 
 The roadmap already lists the related decision, what "signed in" means for a Slack identity, for Misha.
 
