@@ -38,7 +38,7 @@ import { isPublicReader } from "../shared/access.js";
 import { personaNames } from "../metacognition/managed.js";
 import { isAgentPrincipalEmail } from "../agents/principals.js";
 import { ValidationError } from "../shared/errors.js";
-import { filterAccessible, readableDeletionRequests } from "./access-guard.js";
+import { filterAccessible, readableAccessRequests, readableDeletionRequests } from "./access-guard.js";
 import * as reviews from "./review-service.js";
 import { canUserApproveMany, resolveUserRoles } from "./stewardship-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "./access-request-service.js";
@@ -487,7 +487,13 @@ async function pendingFor(v: Viewer): Promise<{ items: WaitingItem[]; pendingRev
   // ── Access requests: the nest's owner, its admins and server admins decide ──
   const accessAsks =
     !publicOnly && (openLocal || (await canDecideAccessRequests(nestId, userId)))
-      ? (await listAccessRequests({ nestId, status: "pending", limit: 500 })).filter((r) => r.requester_id !== userId)
+      ? openLocal
+        ? (await listAccessRequests({ nestId, status: "pending", limit: 500 })).filter((r) => r.requester_id !== userId)
+        : await readableAccessRequests(
+            userId,
+            email,
+            (await listAccessRequests({ nestId, status: "pending", limit: 500 })).filter((r) => r.requester_id !== userId),
+          )
       : [];
 
   const people = [
