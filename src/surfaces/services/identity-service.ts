@@ -417,6 +417,10 @@ export class ConnectRefused extends ConflictError {
  * - The Slack user linked to someone else: refused ("ask an administrator").
  * - This person linked to a different Slack user there: refused ("disconnect first").
  * - The same pair again: the existing link, unchanged.
+ *
+ * Two returns at the same moment can both pass these checks. The unique
+ * indexes on active links (one per Slack user, one per person) stop the second
+ * insert, and the loser gets the same answer as if it had come second.
  */
 export async function linkByOAuth(input: {
   installId: string;
@@ -425,22 +429,39 @@ export async function linkByOAuth(input: {
   surfaceEmail: string | null;
 }): Promise<{ link: LinkRow; created: boolean }> {
   const install = await installOrThrow(input.installId);
-  const existing = await activeLink(install.id, input.surfaceUserId);
+  const settled = await oauthLinkVerdict(install.id, input);
+  if (settled) return settled;
+  try {
+    const link = await createLink({
+      install,
+      surfaceUserId: input.surfaceUserId,
+      communityUserId: input.communityUserId,
+      method: "oauth",
+      confirmed: true,
+      surfaceEmail: input.surfaceEmail,
+    });
+    return { link, created: true };
+  } catch (err) {
+    if (!(err instanceof ConflictError)) throw err;
+    const raced = await oauthLinkVerdict(install.id, input);
+    if (raced) return raced;
+    throw err;
+  }
+}
+
+/** linkByOAuth's checks: the existing link for the same pair, a refusal, or null when the link may be made. */
+async function oauthLinkVerdict(
+  installId: string,
+  input: { surfaceUserId: string; communityUserId: string },
+): Promise<{ link: LinkRow; created: false } | null> {
+  const existing = await activeLink(installId, input.surfaceUserId);
   if (existing) {
     if (existing.community_user_id === input.communityUserId) return { link: existing, created: false };
     throw new ConnectRefused("linked_to_someone_else", "That Slack account is already linked to another ContextNest account. Ask an administrator to remove that link first.", existing);
   }
-  const other = await activeLinkForUser(install.id, input.communityUserId);
+  const other = await activeLinkForUser(installId, input.communityUserId);
   if (other) throw new ConnectRefused("already_connected", "You're already connected to another Slack account in this workspace. Disconnect first.", other);
-  const link = await createLink({
-    install,
-    surfaceUserId: input.surfaceUserId,
-    communityUserId: input.communityUserId,
-    method: "oauth",
-    confirmed: true,
-    surfaceEmail: input.surfaceEmail,
-  });
-  return { link, created: true };
+  return null;
 }
 
 /** The person's own switch for Slack DMs on one link (PO-1762 D1). */

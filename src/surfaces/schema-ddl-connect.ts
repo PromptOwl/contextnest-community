@@ -60,6 +60,31 @@ export function identityLinksRebuildSqlite(now: string): string {
   `;
 }
 
+/**
+ * One active link per person in a workspace. Every way a link is made already
+ * refuses a second one; this index makes that hold when two arrive at the same
+ * moment (two Connect Slack returns at once, PO-1762).
+ */
+export const ACTIVE_LINK_PER_USER_INDEX = "idx_surface_links_active_user";
+const ACTIVE_LINK_PER_USER_INDEX_SQL = `CREATE UNIQUE INDEX IF NOT EXISTS ${ACTIVE_LINK_PER_USER_INDEX} ON surface_identity_links(install_id, community_user_id) WHERE status = 'active'`;
+const PEOPLE_WITH_TWO_ACTIVE_LINKS_SQL =
+  "SELECT COUNT(*) AS n FROM (SELECT 1 FROM surface_identity_links WHERE status = 'active' GROUP BY install_id, community_user_id HAVING COUNT(*) > 1) d";
+
+/**
+ * Migration 112 (SQLite): add the per-person index. A database that already
+ * holds two active links for one person in a workspace (only an old race could
+ * make one) still migrates: the index is skipped and a warning gives the count.
+ */
+export function ensureActiveLinkPerUserIndexSqlite(db: { prepare(sql: string): { get(): unknown }; exec(sql: string): unknown }): boolean {
+  const { n } = db.prepare(PEOPLE_WITH_TWO_ACTIVE_LINKS_SQL).get() as { n: number };
+  if (n > 0) {
+    console.warn(`[migrations] 112: ${ACTIVE_LINK_PER_USER_INDEX} not created: ${n} person(s) have more than one active link in a workspace.`);
+    return false;
+  }
+  db.exec(ACTIVE_LINK_PER_USER_INDEX_SQL);
+  return true;
+}
+
 /** Migration 112 parity (Postgres): every step is idempotent, so it runs on each boot. */
 export function connectSlackPostgres(): string {
   return `
@@ -76,6 +101,13 @@ export function connectSlackPostgres(): string {
     ALTER TABLE surface_oauth_states ADD COLUMN IF NOT EXISTS nonce_hash TEXT;
     ALTER TABLE surface_oauth_states ADD COLUMN IF NOT EXISTS pkce_verifier TEXT;
     ALTER TABLE surface_installs ADD COLUMN IF NOT EXISTS team_name TEXT;
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM surface_identity_links WHERE status = 'active' GROUP BY install_id, community_user_id HAVING COUNT(*) > 1) THEN
+        ${ACTIVE_LINK_PER_USER_INDEX_SQL};
+      ELSE
+        RAISE WARNING '${ACTIVE_LINK_PER_USER_INDEX} not created: a person has more than one active link in a workspace';
+      END IF;
+    END $$;
   `;
 }
 

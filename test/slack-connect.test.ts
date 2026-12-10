@@ -647,8 +647,6 @@ describe("D1 / D8: the switch and Disconnect", () => {
   });
 });
 
-// ═══ Migration 112 on an existing database ═══════════════════════════════════
-
 describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
   const reg = async (email: string, name: string) => {
     await resetAuthRateLimit();
@@ -711,10 +709,128 @@ describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
   });
 });
 
+// ═══ Two Connect returns at once ═════════════════════════════════════════════
+
+describe("two Connect returns at once: the database keeps one active link, and the loser gets the right refusal", () => {
+  const reg = async (email: string, name: string) => {
+    await resetAuthRateLimit();
+    return registerUser(app, email, name);
+  };
+  const link = (surfaceUserId: string, communityUserId: string) =>
+    S.identity.linkByOAuth({ installId, surfaceUserId, communityUserId, surfaceEmail: null });
+  /**
+   * The other return wins the race: its link is written after this call's
+   * checks passed and just before this call's own insert, so the insert is
+   * what stops it (the unique indexes), on SQLite and Postgres alike.
+   */
+  const losingTo = async <T>(winner: [surfaceUserId: string, communityUserId: string], fn: () => Promise<T>) => {
+    const adapter = db();
+    const realRun = adapter.run.bind(adapter);
+    const orgId = (await one("SELECT org_id FROM surface_identity_links LIMIT 1")).org_id;
+    let raced = false;
+    const spy = vi.spyOn(adapter, "run").mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (!raced && /^\s*INSERT INTO surface_identity_links/.test(sql)) {
+        raced = true;
+        await realRun(
+          "INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method, status) VALUES (?, ?, ?, 'slack', ?, ?, 'oauth', 'active')",
+          [`winner-${winner[0]}`, orgId, installId, winner[0], winner[1]],
+        );
+      }
+      return realRun(sql, params as any[]);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await fn().then(
+        (value) => ({ value, error: undefined as unknown }),
+        (error: unknown) => ({ value: undefined, error }),
+      );
+      expect(raced).toBe(true);
+      return result;
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+    }
+  };
+  const activeFor = (surfaceUserId: string) =>
+    all("SELECT * FROM surface_identity_links WHERE install_id = ? AND surface_user_id = ? AND status = 'active'", [installId, surfaceUserId]);
+
+  it("two people for one Slack account: the loser is told it is linked to someone else, not a bare 409", async () => {
+    const ann = await reg("ann@acme.test", "Ann");
+    const bo = await reg("bo@acme.test", "Bo");
+    const { error } = await losingTo(["U_RACE1", bo.userId], () => link("U_RACE1", ann.userId));
+    expect(error).toBeInstanceOf(S.identity.ConnectRefused);
+    expect((error as { code: string }).code).toBe("linked_to_someone_else");
+    expect((await activeFor("U_RACE1")).map((l) => l.community_user_id)).toEqual([bo.userId]);
+  });
+
+  it("one person with two Slack accounts: the loser is told to disconnect first, and only one link stays", async () => {
+    const cy = await reg("cy@acme.test", "Cy");
+    const { error } = await losingTo(["U_RACE2", cy.userId], () => link("U_RACE3", cy.userId));
+    expect(error).toBeInstanceOf(S.identity.ConnectRefused);
+    expect((error as { code: string }).code).toBe("already_connected");
+    expect((await activeLinks(cy.userId)).map((l) => l.surface_user_id)).toEqual(["U_RACE2"]);
+  });
+
+  it("the same return twice (a double click): the second gets the first's link", async () => {
+    const di = await reg("di@acme.test", "Di");
+    const { value, error } = await losingTo(["U_RACE4", di.userId], () => link("U_RACE4", di.userId));
+    expect(error).toBeUndefined();
+    expect(value).toMatchObject({ created: false, link: { id: "winner-U_RACE4" } });
+    expect(await activeLinks(di.userId)).toHaveLength(1);
+  });
+
+  it("both at once, really concurrent: one active link either way", async () => {
+    const ed = await reg("ed@acme.test", "Ed");
+    const flo = await reg("flo@acme.test", "Flo");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const results = await Promise.allSettled([link("U_RACE5", ed.userId), link("U_RACE5", flo.userId)]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+      expect(lost.reason).toBeInstanceOf(S.identity.ConnectRefused);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await activeFor("U_RACE5")).toHaveLength(1);
+  });
+
+  it("the index holds one active link per person in a workspace", async () => {
+    const cyId = (await one("SELECT id FROM users WHERE email = ?", ["cy@acme.test"])).id;
+    const [cyLink] = await activeLinks(cyId);
+    await expect(
+      db().run(
+        "INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method, status) VALUES (?, ?, ?, 'slack', 'U_RACE9', ?, 'oauth', 'active')",
+        ["race-person", cyLink.org_id, installId, cyId],
+      ),
+    ).rejects.toThrow(/unique/i);
+  });
+});
+
+// ═══ Connected in two workspaces ═══════════════════════════════════════════════
+
+describe("a person connected in two workspaces says which one", () => {
+  it("PATCH and DELETE without install_id answer 422; with it, only that workspace's link changes", async () => {
+    const second = await installWorkspace("T2", "Beta");
+    // The installer is now linked in Acme and in Beta.
+    expect((await activeLinks(root.userId)).map((l) => l.install_id).sort()).toEqual([installId, second].sort());
+    const sw = await jsonRequest(app, "PATCH", "/surfaces/slack/connection", { approvals_dm: false }, root.apiKey);
+    expect(sw.status).toBe(422);
+    expect(sw.data.error).toMatch(/more than one Slack workspace/);
+    const del = await jsonRequest(app, "DELETE", "/surfaces/slack/connection", undefined, root.apiKey);
+    expect(del.status).toBe(422);
+    expect(await activeLinks(root.userId)).toHaveLength(2);
+    const ok = await jsonRequest(app, "DELETE", `/surfaces/slack/connection?install_id=${second}`, undefined, root.apiKey);
+    expect(ok.status).toBe(200);
+    expect((await activeLinks(root.userId)).map((l) => l.install_id)).toEqual([installId]);
+  });
+});
+
+// ═══ Migration 112 on an existing database ═══════════════════════════════════
+
 describe("migration 112 on a database from before Connect Slack", () => {
   it("rebuilds the links table: rows kept, approvals_dm on, method oauth allowed, indexes back", async () => {
     const { default: Database } = await import("better-sqlite3");
-    const { identityLinksRebuildSqlite, CONNECT_SLACK_SQLITE_COLUMNS } = await import("../src/surfaces/schema-ddl-connect.js");
+    const { identityLinksRebuildSqlite, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } = await import("../src/surfaces/schema-ddl-connect.js");
     const mem = new Database(":memory:");
     mem.pragma("foreign_keys = ON");
     // The tables as they were before 112 (the links CHECK without 'oauth', no new columns).
@@ -748,6 +864,7 @@ describe("migration 112 on a database from before Connect Slack", () => {
         const cols = mem.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
         if (!cols.some((c) => c.name === column)) mem.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
       }
+      expect(ensureActiveLinkPerUserIndexSqlite(mem)).toBe(true);
     })();
 
     expect(mem.prepare("SELECT id, method, auto_match_blocked, approvals_dm FROM surface_identity_links").all()).toEqual([
@@ -757,7 +874,9 @@ describe("migration 112 on a database from before Connect Slack", () => {
     // The one-active-link-per-Slack-user index is back.
     expect(() => mem.prepare("INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method) VALUES ('l3', 'default', 'i1', 'slack', 'U2', 'u1', 'oauth')").run()).toThrow(/UNIQUE/);
     const idx = (mem.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'surface_identity_links'").all() as Array<{ name: string }>).map((r) => r.name);
-    expect(idx).toEqual(expect.arrayContaining(["idx_surface_links_active", "idx_surface_links_user"]));
+    expect(idx).toEqual(expect.arrayContaining(["idx_surface_links_active", "idx_surface_links_user", "idx_surface_links_active_user"]));
+    // One active link per person in a workspace, too.
+    expect(() => mem.prepare("INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method) VALUES ('l4', 'default', 'i1', 'slack', 'U4', 'u1', 'oauth')").run()).toThrow(/UNIQUE/);
     // The foreign keys still hold (deleting a user removes their links).
     mem.prepare("DELETE FROM users WHERE id = 'u2'").run();
     expect(mem.prepare("SELECT COUNT(*) AS n FROM surface_identity_links WHERE community_user_id = 'u2'").get()).toEqual({ n: 0 });
@@ -765,6 +884,30 @@ describe("migration 112 on a database from before Connect Slack", () => {
       expect((mem.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((c) => c.name === column)).toBe(true);
     }
     expect(mem.pragma("foreign_key_check")).toEqual([]);
+    mem.close();
+  });
+
+  it("a database that already has two active links for one person still migrates; the per-person index is skipped with a warning", async () => {
+    const { default: Database } = await import("better-sqlite3");
+    const { identityLinksTableSql, ensureActiveLinkPerUserIndexSqlite } = await import("../src/surfaces/schema-ddl-connect.js");
+    const mem = new Database(":memory:");
+    mem.exec(`
+      CREATE TABLE users (id TEXT PRIMARY KEY);
+      CREATE TABLE surface_installs (id TEXT PRIMARY KEY, team_id TEXT);
+      ${identityLinksTableSql("(datetime('now'))")}
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO surface_installs VALUES ('i1', 'T1');
+      INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method) VALUES
+        ('a', 'default', 'i1', 'slack', 'U1', 'u1', 'explicit'), ('b', 'default', 'i1', 'slack', 'U2', 'u1', 'auto_email');
+    `);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(ensureActiveLinkPerUserIndexSqlite(mem)).toBe(false);
+      expect(warn.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/idx_surface_links_active_user not created: 1 person/));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(mem.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'idx_surface_links_active_user'").get()).toEqual({ n: 0 });
     mem.close();
   });
 });

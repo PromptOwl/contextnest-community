@@ -190,6 +190,8 @@ slackConnectRoutes.get("/connect/start", async (c) => {
   }
   const { clientId, clientSecret } = await appCreds(install);
   if (!clientId || !clientSecret) return done(c, 409, "An administrator must finish setting up the Slack app before you can connect.", {}, { link: ACCOUNT_LINK });
+  // An abuse guard, not a quota: the counter lives in this process's memory, so it resets on restart
+  // and each server instance counts on its own.
   if (!tryConsume(`slack-connect:${userId}`, CONNECT_LIMIT)) return done(c, 429, "Too many Connect Slack attempts. Try again in an hour.", {}, { link: ACCOUNT_LINK });
 
   const state = randomBytes(32).toString("base64url");

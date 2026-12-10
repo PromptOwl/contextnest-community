@@ -4,7 +4,7 @@ import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
-import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS } from "../surfaces/schema-ddl-connect.js";
+import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -2988,8 +2988,9 @@ export function runMigrations(db: Database.Database): void {
 
   // 112: Connect Slack (PO-1762). A person links their own Slack account with
   //   Sign in with Slack: link method `oauth`, the per-person DM switch, the
-  //   sign-in state's purpose, nonce hash and PKCE verifier, and the
-  //   workspace name. Same rebuild pattern as 103 for the CHECK.
+  //   sign-in state's purpose, nonce hash and PKCE verifier, the workspace
+  //   name, and a unique index for one active link per person in a
+  //   workspace. Same rebuild pattern as 103 for the CHECK.
   if (!hasMigration("112_surface_connect_slack")) {
     db.transaction(() => {
       const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_identity_links'").get() as { sql?: string } | undefined;
@@ -2998,6 +2999,7 @@ export function runMigrations(db: Database.Database): void {
         const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
         if (cols.length && !cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
       }
+      if (t?.sql) ensureActiveLinkPerUserIndexSqlite(db);
     })();
     recordMigration("112_surface_connect_slack");
   }
