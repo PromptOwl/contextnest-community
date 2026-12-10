@@ -3617,6 +3617,8 @@ export interface ChannelPost extends ChannelMessage {
   /** Newest message in the thread. */
   last_activity_at?: string;
   promoted?: ChannelPromotion[];
+  /** On a timeline: the thread's newest replies (at most 2), oldest first (PO-1790). */
+  latest_replies?: ChannelMessage[];
 }
 
 export interface ChannelList {

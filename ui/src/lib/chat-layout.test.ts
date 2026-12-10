@@ -1,24 +1,16 @@
 /**
- * AC-C3-05, AC-C3-07, AC-C3-10 (PO-1200): where the panes go at a width, the
+ * AC-C3-07, AC-C3-10 (PO-1200): where the channel list goes at a width, the
  * launcher's placement and gate, one side panel at a time, the jump pill.
  */
 import { describe, expect, it } from "vitest";
-import { RAIL_COLUMN_MIN, THREAD_BESIDE_MIN, jumpPill, launcherShown, paneLayout } from "./chat-layout";
+import { SIDEBAR_INLINE_MIN, jumpPill, launcherShown, paneLayout } from "./chat-layout";
 import { nextSidePanel } from "./side-panel";
 
-describe("AC-C3-05 / AC-C3-10 pane layout", () => {
-  it("a phone: everything is a sheet", () => {
-    expect(paneLayout(390)).toEqual({ sidebar: "sheet", thread: "sheet", rail: "folded" });
-  });
-  it("a laptop: the list inline, the thread a sheet until 1100", () => {
-    expect(paneLayout(1024)).toEqual({ sidebar: "inline", thread: "sheet", rail: "folded" });
-    expect(paneLayout(THREAD_BESIDE_MIN)).toEqual({ sidebar: "inline", thread: "beside", rail: "folded" });
-    expect(paneLayout(1440).thread).toBe("beside");
-    expect(paneLayout(1440).rail).toBe("folded");
-  });
-  it("a wide screen: the rail is its own column", () => {
-    expect(paneLayout(RAIL_COLUMN_MIN).rail).toBe("column");
-    expect(paneLayout(1920)).toEqual({ sidebar: "inline", thread: "beside", rail: "column" });
+describe("AC-C3-10 pane layout", () => {
+  it("a phone: the channel list is a sheet; a laptop and up: a column", () => {
+    expect(paneLayout(390)).toEqual({ sidebar: "sheet" });
+    expect(paneLayout(SIDEBAR_INLINE_MIN)).toEqual({ sidebar: "inline" });
+    expect(paneLayout(1920)).toEqual({ sidebar: "inline" });
   });
 });
 

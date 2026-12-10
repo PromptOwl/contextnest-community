@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { ChannelMessage, ChannelPost, ChannelSummary, MentionItem } from "./api";
-import { chatHref, filterChannels, mentionsForNest, orderByActivity, threadNodes, unreadElsewhere } from "./chat-sidebar";
+import { chatHref, filterChannels, mentionsForNest, orderByActivity, unreadElsewhere } from "./chat-sidebar";
 
 const ch = (name: string, over: Partial<ChannelSummary> = {}): ChannelSummary => ({
   id: `nodes/channels/${name}`,
@@ -61,32 +61,6 @@ describe("AC-C3-02 mentions are this nest's only", () => {
   it("keeps the server's order and drops other nests", () => {
     expect(mentionsForNest([m("n1", "t1"), m("n2", "t2"), m("n1", "t3")], "n1").map((x) => x.thread_id)).toEqual(["t1", "t3"]);
     expect(mentionsForNest(undefined, "n1")).toEqual([]);
-  });
-});
-
-describe("AC-C3-05 the nodes a thread touches", () => {
-  const card = (node_id: string, title: string, nest_id = "n1") =>
-    ({ link: `[[${node_id}]]`, resolved: true as const, kind: "node" as const, nest_id, node_id, title, type: "document", stage: null, status: "published", version: 1, url: "/x" });
-  const post: ChannelPost = {
-    id: "t1",
-    author: "a@x",
-    actor: { human: "A", agent: null, label: "A" },
-    body: "see [[nodes/plan]]",
-    created_at: "2026-11-09 10:00:00.000",
-    status: "open",
-    reply_count: 1,
-    last_reply_at: null,
-    cards: [card("nodes/plan", "Launch Plan"), { link: "[[nodes/gone]]", resolved: false }],
-    promoted: [{ kind: "decision", node_id: "nodes/decisions/ship", title: "Ship at $20" }],
-  };
-  const reply: ChannelMessage = { ...post, id: "r1", body: "and [[nodes/pricing]]", cards: [card("nodes/pricing", "Pricing Notes"), card("nodes/plan", "Launch Plan"), card("nodes/elsewhere", "Other", "n2")] };
-  it("promoted nodes first, then links once each, unresolved and other nests left out", () => {
-    expect(threadNodes(post, [reply], "n1")).toEqual([
-      { id: "nodes/decisions/ship", title: "Ship at $20", via: "decision" },
-      { id: "nodes/plan", title: "Launch Plan", via: "link" },
-      { id: "nodes/pricing", title: "Pricing Notes", via: "link" },
-    ]);
-    expect(threadNodes(null)).toEqual([]);
   });
 });
 

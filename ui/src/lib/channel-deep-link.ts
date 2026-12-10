@@ -43,7 +43,7 @@ export function readChannelDeepLink(search: string): { channel: string | null; t
  */
 export function writeChannelParams(
   params: URLSearchParams,
-  loc: { channel?: string | null; thread?: string | null },
+  loc: { channel?: string | null; thread?: string | null; message?: string | null },
 ): void {
   if (loc.channel?.startsWith("~")) {
     params.set("conversation", loc.channel.slice(1));
@@ -59,6 +59,7 @@ export function writeChannelParams(
     // A message only means something inside the thread it was linked in.
     if (params.get("thread") !== loc.thread) params.delete("message");
     params.set("thread", loc.thread);
+    if (loc.message) params.set("message", loc.message);
   } else {
     params.delete("thread");
     params.delete("message");

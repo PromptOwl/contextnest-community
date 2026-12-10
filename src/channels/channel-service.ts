@@ -698,6 +698,9 @@ export interface ChannelPost extends ChannelMessage {
   /** Nodes this thread touched — mentioned, promoted, remembered, corrected,
    *  proposed — that the reader can open (team chat C6, PO-1199). */
   related_nodes: RelatedNode[];
+  /** On a timeline: the thread's newest replies (at most LATEST_REPLIES),
+   *  oldest first, never the opening message (PO-1790). */
+  latest_replies?: ChannelMessage[];
 }
 
 /** A message in a "what is new since" read: flat, oldest first. */
@@ -898,14 +901,54 @@ export async function firstMessageIds(threadIds: string[]): Promise<Map<string, 
   return firsts;
 }
 
-/** Threads → posts (the opening message of each, plus its thread's counts). */
-async function toPosts(caller: Caller, hostNodeId: string, channelName: string, threads: ThreadRow[]): Promise<ChannelPost[]> {
+/** How many of a thread's newest replies the timeline carries under its post. */
+export const LATEST_REPLIES = 2;
+
+/** Each thread's newest replies, oldest first, never its opening message:
+ *  what a timeline shows under each post (PO-1790). One windowed query per
+ *  chunk, never every reply of every post. */
+async function latestRepliesFor(threads: Array<{ id: string; firstId: string }>): Promise<Map<string, CommentRow[]>> {
+  const out = new Map<string, CommentRow[]>();
+  const firstOf = new Map(threads.map((t) => [t.id, t.firstId]));
+  for (const ids of chunks(threads.map((t) => t.id))) {
+    // One more than shown: in a short thread the opening message is among them.
+    const rows = (await getDb().all(
+      `SELECT * FROM (
+         SELECT ${MESSAGE_COLUMNS}, ROW_NUMBER() OVER (PARTITION BY c.thread_id ORDER BY c.created_at DESC, c.id DESC) AS rn
+           FROM annotation_comments c WHERE c.thread_id IN (${marks(ids)})
+       ) latest WHERE latest.rn <= ? ORDER BY latest.created_at ASC, latest.id ASC`,
+      [...ids, LATEST_REPLIES + 1],
+    )) as Array<CommentRow & { rn?: unknown }>;
+    for (const { rn: _rn, ...row } of rows) {
+      if (row.id === firstOf.get(row.thread_id)) continue;
+      out.set(row.thread_id, [...(out.get(row.thread_id) ?? []), row].slice(-LATEST_REPLIES));
+    }
+  }
+  return out;
+}
+
+/** Threads → posts (the opening message of each, plus its thread's counts;
+ *  on a timeline, also its newest replies). */
+async function toPosts(
+  caller: Caller,
+  hostNodeId: string,
+  channelName: string,
+  threads: ThreadRow[],
+  opts: { latestReplies?: boolean } = {},
+): Promise<ChannelPost[]> {
   const openings = await openingsFor(threads.map((t) => t.id));
   // A thread is created with its opening message in one transaction, so a
   // thread without one does not occur; skip rather than invent a message.
   const kept = threads.filter((t) => openings.get(t.id)?.first);
   const firsts = kept.map((t) => openings.get(t.id)!.first!);
   const messages = await toMessages(caller, channelName, firsts);
+  const latest = new Map<string, ChannelMessage[]>();
+  if (opts.latestReplies) {
+    const rows = await latestRepliesFor(kept.filter((t) => openings.get(t.id)!.replies > 0).map((t) => ({ id: t.id, firstId: openings.get(t.id)!.first!.id })));
+    const flat = [...rows.values()].flat();
+    const built = await toMessages(caller, channelName, flat);
+    flat.forEach((row, i) => latest.set(row.thread_id, [...(latest.get(row.thread_id) ?? []), built[i]]));
+  }
   const promoted = await promotedFromThreads(caller, kept.map((t) => t.id));
   const related = await relatedNodesForThreads(caller, hostNodeId, kept.map((t) => t.id)).catch(() => new Map<string, RelatedNode[]>());
   return kept.map((t, i) => {
@@ -923,6 +966,7 @@ async function toPosts(caller: Caller, hostNodeId: string, channelName: string, 
       last_activity_at: o.lastReplyAt ?? t.created_at,
       promoted: promoted.get(t.id) ?? [],
       related_nodes: related.get(t.id) ?? [],
+      ...(opts.latestReplies ? { latest_replies: latest.get(t.id) ?? [] } : {}),
     };
   });
 }
@@ -1075,7 +1119,7 @@ export async function readChannel(
       LIMIT ? OFFSET ?`,
     [caller.nestId, node.id, limit, offset],
   )) as ThreadRow[];
-  const posts = await toPosts(caller, node.id, view.name, threads);
+  const posts = await toPosts(caller, node.id, view.name, threads, { latestReplies: true });
   const newest = (await db.get(
     `SELECT c.id FROM annotation_comments c
        JOIN annotation_threads t ON t.id = c.thread_id

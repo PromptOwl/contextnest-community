@@ -1,9 +1,10 @@
 /**
  * The team chat harness (PO-1200): the nest's channels beside the open
- * conversation, with the thread beside that. `useChannels` owns the data and
- * the refresh, the URL (through `location`) owns which channel and thread
- * are open, `paneLayout` says where each pane goes at this width, and each
- * part of the screen is its own component in this folder.
+ * conversation, each post's thread under it (PO-1790). `useChannels` owns the
+ * data and the refresh, the URL (through `location`) owns which channel is
+ * open and which thread shows in full, `paneLayout` says where the channel
+ * list goes at this width, and each part of the screen is its own component
+ * in this folder.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,7 +21,7 @@ import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
 import { initialChannel } from "../../lib/channels";
 import { paneLayout } from "../../lib/chat-layout";
-import { mentionsForNest, threadNodes, unreadElsewhere } from "../../lib/chat-sidebar";
+import { mentionsForNest, unreadElsewhere } from "../../lib/chat-sidebar";
 import { copyTextWithToast } from "../../lib/clipboard";
 import { keys, reads } from "../../lib/queries";
 import { ReasonDialog } from "../governance";
@@ -40,7 +41,6 @@ import { PinsButton } from "./PinsPanel";
 import { SavedPane } from "./SavedPane";
 import { SearchPane } from "./SearchPane";
 import { ConversationSkeleton, EmptyState, ErrorState, SidebarSkeleton } from "./States";
-import { ContextRail, ThreadPane } from "./ThreadPane";
 import { useChannels } from "./useChannels";
 import { useChannelAgent } from "./NestAgent";
 
@@ -53,10 +53,12 @@ interface Props {
   nestId: string;
   nestName: string;
   onBack: () => void;
-  /** The selected channel and open thread, from the URL. */
+  /** The selected channel and the thread shown in full, from the URL. */
   channel: string | null;
   thread: string | null;
-  /** Select a channel and/or open a thread; `replace` adds no Back stop. */
+  /** The message a link named inside that thread (a mention, a notification). */
+  message?: string | null;
+  /** Select a channel and/or expand a thread; `replace` adds no Back stop. */
   onLocation: (loc: ChannelLocation, opts?: { replace?: boolean }) => void;
   onOpenNode: (nodeId: string) => void;
   /** A document mention in the sidebar opens the document's thread. */
@@ -99,7 +101,7 @@ function usePageTop(): [React.RefObject<HTMLDivElement>, number] {
   return [ref, top];
 }
 
-export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar }: Props) {
+export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, message: linkedMessage, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar }: Props) {
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
@@ -172,7 +174,6 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   );
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
   const [promoting, setPromoting] = useState<ChannelPost | null>(null);
   const [archiving, setArchiving] = useState<ChannelSummary | null>(null);
@@ -193,16 +194,20 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     if (first) go.current({ channel: first }, { replace: true });
   }, [selected, list.data]);
 
-  // A thread opened by a click is just opened. One that arrives with the URL
-  // (a My Work mention, a copied link, Back/Forward) is scrolled to and flashed.
+  // A thread expanded by a click is just expanded. One that arrives with the
+  // URL (a My Work mention, a copied link, Back/Forward) is scrolled to and flashed.
   const clicked = useRef<string | null>(null);
   const [arrived, setArrived] = useState<string | null>(null);
   useEffect(() => {
     setArrived(openThread && openThread !== clicked.current ? openThread : null);
   }, [selected, openThread]);
   // A permalink's message (C1): from the address on arrival, from a search
-  // hit or a pin after; scrolled to and flashed in its thread.
-  const [message, setMessage] = useState(() => (typeof window === "undefined" ? null : readChannelDeepLink(window.location.search).message));
+  // hit or a pin after; scrolled to and flashed in its expanded thread.
+  const [message, setMessage] = useState(() => linkedMessage ?? (typeof window === "undefined" ? null : readChannelDeepLink(window.location.search).message));
+  // An in-app jump (My Work, a notification) names it after mount.
+  useEffect(() => {
+    if (linkedMessage) setMessage(linkedMessage);
+  }, [linkedMessage, openThread]);
 
   // The unread count the channel was opened with, for the "New" line.
   const unreadAtOpen = useRef<{ channel: string; unread: number } | null>(null);
@@ -214,15 +219,11 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     setSidebarSheet(false);
     go.current({ channel: name });
   };
-  const openThreadOf = (post: ChannelPost) => {
-    clicked.current = post.id;
-    go.current({ channel: selected, thread: post.id });
-  };
-  const closeThread = () => {
-    clicked.current = null;
-    go.current({ channel: selected, thread: null });
-    // Back to the message the thread came from.
-    if (openThread) document.getElementById(`message-${openThread}`)?.focus();
+  // Expanding a thread in place is no place to come Back to.
+  const expand = (post: ChannelPost | null) => {
+    clicked.current = post?.id ?? null;
+    setMessage(null);
+    go.current({ channel: selected, thread: post?.id ?? null }, { replace: true });
   };
 
   // Removed from what is open (left in another tab, or the list changed):
@@ -232,20 +233,6 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     if (data.live.closedKey === selected) go.current({ channel: list.data ? initialChannel(null, list.data) : null }, { replace: true });
     data.live.clearClosed();
   }, [data.live, selected, list.data]);
-
-  // Escape closes the thread pane (a sheet handles its own).
-  useEffect(() => {
-    if (!openThread || layout.thread !== "beside") return;
-    const on = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.closest("[role=dialog]") || t.closest("[role=menu]") || t.closest("[role=listbox]"))) return;
-      closeThread();
-    };
-    window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openThread, layout.thread, selected]);
 
   const notify = noticeMentions;
   const post = async (body: string) => {
@@ -321,7 +308,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     jumpTo(item.channel, item.thread_id, item.message.id);
   };
   const openHit = (hit: MessageSearchHit) => jumpTo(hit.channel, hit.thread_id, hit.message_id);
-  // Escape leaves Saved or a search (the thread pane handles its own).
+  // Escape leaves Saved or a search.
   useEffect(() => {
     if (!pane) return;
     const on = (e: KeyboardEvent) => {
@@ -338,9 +325,11 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     const convKey = m.kind === "conversation" ? keyOfConversationId(m.node_id) : null;
     if (convKey) {
       clicked.current = null;
+      setMessage(m.comment_id);
       go.current({ channel: convKey, thread: m.thread_id });
     } else if (m.kind === "channel" && m.channel) {
       clicked.current = null;
+      setMessage(m.comment_id);
       go.current({ channel: m.channel, thread: m.thread_id });
     } else if (onOpenDocumentThread) onOpenDocumentThread(m.node_id, m.thread_id);
     else onOpenNode(m.node_id);
@@ -372,36 +361,6 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   );
 
   const noChannels = !!list.data && list.live.length === 0 && !selected;
-  const openPost = timeline.state?.posts.find((p) => p.id === openThread) ?? data.thread.data?.post ?? null;
-  const threadRail = openThread && channel && layout.rail === "column";
-
-  const threadPane = openThread && channel && (
-    <ThreadPane
-      nestId={nestId}
-      channel={channel}
-      post={openPost}
-      thread={data.thread}
-      canManage={list.canManage}
-      people={data.roster.people}
-      agents={data.roster.agents}
-      draft={replyDrafts[openThread] ?? ""}
-      onDraft={(next) => setReplyDrafts((d) => ({ ...d, [openThread]: next }))}
-      onReply={reply}
-      onSetResolved={(p, to) => void actions.setResolved(p.id, to).catch(fail("Could not update the thread"))}
-      onPromote={setPromoting}
-      onCopyLink={copyLink}
-      onOpenNode={onOpenNode}
-      onClose={closeThread}
-      highlightMessage={message}
-      extraActions={extras.extraActions}
-      renderUnder={extras.renderUnder}
-      rowProps={extras.rowProps}
-      rail={layout.rail}
-      leading={layout.thread === "sheet" ? <SheetClose label="Close thread" /> : undefined}
-      className={layout.thread === "beside" ? "w-[23rem] shrink-0 border-l" : undefined}
-    />
-  );
-
   const conversation = pane?.kind === "saved" ? (
     <SavedPane onOpen={openSaved} onClose={() => setPane(null)} />
   ) : pane?.kind === "search" ? (
@@ -444,15 +403,18 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       canManage={list.canManage}
       people={data.roster.people}
       agents={data.roster.agents}
-      openThread={openThread}
+      expanded={openThread}
+      thread={data.thread}
       highlightThread={arrived}
+      highlightMessage={message}
       draft={drafts[channel.name] ?? ""}
       onDraft={(next) => setDrafts((d) => ({ ...d, [channel.name]: next }))}
       onPost={post}
-      onOpenThread={openThreadOf}
+      onReply={reply}
+      onExpand={expand}
       onSetResolved={(p, to) => void actions.setResolved(p.id, to).catch(fail("Could not update the thread"))}
       onPromote={setPromoting}
-      onCopyLink={(p) => copyLink(p)}
+      onCopyLink={copyLink}
       onLoadMore={() => actions.loadMore().catch(fail("Could not load older posts"))}
       onOpenNode={onOpenNode}
       onRegisterAgent={onRegisterAgent}
@@ -527,24 +489,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
               <div className="min-h-0 flex-1">{sidebar}</div>
             </ChatSheet>
           )}
-          <main className={cn("min-w-0 flex-1", openThread && layout.thread === "beside" && "min-w-[26rem]")}>{conversation}</main>
-          {layout.thread === "beside" ? (
-            threadPane
-          ) : (
-            <ChatSheet open={!!openThread && !!channel} onOpenChange={(o) => !o && closeThread()} side="right" title="Thread" width="min(100vw, 26rem)" testId="chat-thread-sheet">
-              {threadPane}
-            </ChatSheet>
-          )}
-          {threadRail && (
-            <aside className="w-56 shrink-0 border-l">
-              <ContextRail
-                nodes={threadNodes(data.thread.data?.post ?? openPost, data.thread.data?.replies ?? [], nestId)}
-                canPromote={list.canManage && !channel.archived && !!openPost}
-                onOpenNode={onOpenNode}
-                onPromote={() => openPost && setPromoting(openPost)}
-              />
-            </aside>
-          )}
+          <main className="min-w-0 flex-1">{conversation}</main>
         </div>
       </div>
 

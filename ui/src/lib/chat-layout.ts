@@ -1,29 +1,19 @@
 /**
- * Where the harness's panes go at a given width (PO-1200, AC-C3-05,
- * AC-C3-07, AC-C3-10), and where its launcher sits beside Hootie's. Pure, so
- * the page reads one answer and the rules are tested on numbers.
+ * Where the harness's channel list goes at a given width (PO-1200, AC-C3-07,
+ * AC-C3-10), and where its launcher sits beside Hootie's. Threads open in
+ * place under their post at every width (PO-1790). Pure, so the page reads
+ * one answer and the rules are tested on numbers.
  */
 
-/** At or above this the thread opens beside the conversation; below, a sheet. */
-export const THREAD_BESIDE_MIN = 1100;
-/** At or above this the context rail is its own column; below, it folds into
- *  the top of the thread pane. */
-export const RAIL_COLUMN_MIN = 1600;
 /** At or above this the channel list is a column; below, a sheet. */
 export const SIDEBAR_INLINE_MIN = 768;
 
 export interface PaneLayout {
   sidebar: "inline" | "sheet";
-  thread: "beside" | "sheet";
-  rail: "column" | "folded";
 }
 
 export function paneLayout(width: number): PaneLayout {
-  return {
-    sidebar: width >= SIDEBAR_INLINE_MIN ? "inline" : "sheet",
-    thread: width >= THREAD_BESIDE_MIN ? "beside" : "sheet",
-    rail: width >= RAIL_COLUMN_MIN ? "column" : "folded",
-  };
+  return { sidebar: width >= SIDEBAR_INLINE_MIN ? "inline" : "sheet" };
 }
 
 /** The launcher shows on a nest page when the switch is on, the caller is a

@@ -128,10 +128,10 @@ export default function ChatHome() {
   }, [current, summary.isLoading, summary.data]);
 
   const openRow = (r: ChatRow) => setPlace({ kind: "channel", nestId: r.nestId, nestName: r.nestName, channel: r.channel, thread: null });
-  const openThread = (nestId: string, nestName: string, channel: string, thread: string) => setPlace({ kind: "channel", nestId, nestName, channel, thread });
+  const openThread = (nestId: string, nestName: string, channel: string, thread: string, message?: string) => setPlace({ kind: "channel", nestId, nestName, channel, thread, message });
   const openMention = (m: api.MentionItem) => {
     const conv = m.kind === "conversation" ? keyOfConversationId(m.node_id) : null;
-    if (conv ?? m.channel) openThread(m.nest_id, m.nest_name, (conv ?? m.channel)!, m.thread_id);
+    if (conv ?? m.channel) openThread(m.nest_id, m.nest_name, (conv ?? m.channel)!, m.thread_id, m.comment_id);
     else openReview(m.nest_id, m.nest_name, m.node_id, { thread: m.thread_id });
   };
   const openAgentThread = (t: api.MyAgentThread) => {
@@ -208,7 +208,8 @@ export default function ChatHome() {
           onBack={() => {}}
           channel={current.channel}
           thread={current.thread}
-          onLocation={(loc) => setPlace({ ...current, channel: loc.channel ?? current.channel, thread: loc.thread ?? null })}
+          message={current.message ?? null}
+          onLocation={(loc) => setPlace({ ...current, channel: loc.channel ?? current.channel, thread: loc.thread ?? null, message: null })}
           onOpenNode={(nodeId) => openReview(current.nestId, current.nestName, nodeId)}
           onOpenDocumentThread={(nodeId, thread) => openReview(current.nestId, current.nestName, nodeId, { thread })}
           sidebar={list}
