@@ -55,6 +55,7 @@ import { foldersCoveredBy } from "../lib/reader";
 import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
 import { NestPinButton } from "./NestPinButton";
+import { NestDistillBadge } from "./distill/NestDistillBadge";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
 import { DEFAULT_NEST_TAB, nestTabOpening, nestViewMenuItems } from "../lib/nest-tabs";
 // Each tab is its own chunk, loaded when first opened.
@@ -1550,6 +1551,8 @@ export function NestView({
                 Imported
               </Badge>
             )}
+            {/* Distill schedules that write drafts into this nest (for editors). */}
+            {!initialLoad && !nestArchived && <NestDistillBadge nestId={nestId} />}
             {/* Same flag a doc/folder row gets — the requester's only sign their
               request is still waiting on an admin. An ARCHIVE ask is reversible,
               so it says so and drops the red: telling every viewer the nest is

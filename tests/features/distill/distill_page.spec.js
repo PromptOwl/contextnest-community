@@ -1,5 +1,5 @@
 /**
- * The Distill page — CN-DISTILL-001 … CN-DISTILL-007
+ * The Distill page — CN-DISTILL-001 … CN-DISTILL-008
  *
  * Page under test: ui/src/pages/app/distill/ (route `/distill`) with the source
  * tabs in ui/src/lib/distill-sources.tsx.
@@ -9,7 +9,8 @@
  * - No case reads GitHub and no case spends a model key: the answers of
  *   `/distill/jobs`, the job, `/connections` and `/distill/schedules` are
  *   served in the browser of the test. A real schedule needs a model key, and
- *   the server runs it, so CN-DISTILL-007 serves its schedule too. The refusal in CN-DISTILL-001 and the agent prompts in
+ *   the server runs it, so CN-DISTILL-007 and CN-DISTILL-008 serve their
+ *   schedule too. The refusal in CN-DISTILL-001 and the agent prompts in
  *   CN-DISTILL-005 and CN-DISTILL-006 are answers of the real server.
  * - The agent prompt shows only when the server has no model key. On a server
  *   with a model key a start runs a real job, so CN-DISTILL-005 and
@@ -251,7 +252,8 @@ test.describe('Distill page', () => {
     const name = commonFunction.generateEntityName('distill-new');
     await page.goto('/distill?source=github');
     await expect(page.getByTestId('distill-nest-select')).toContainText('Create a new nest');
-    await expect(page.getByText('The distill creates a new nest with the name of the source.')).toBeVisible();
+    // Empty name field: the distill names the new nest after the source.
+    await expect(page.getByTestId('distill-new-nest-name')).toHaveValue('');
     await page.locator('#distill-github-repo').fill(`acme/${name}`);
     await start(page);
     await expect(page.getByTestId('distill-agent-prompt')).toContainText(`Distill https://github.com/acme/${name} into my ContextNest nest "${name}"`);
@@ -304,7 +306,7 @@ test.describe('Distill page', () => {
     await expect(active).toHaveCount(1);
     await expect(active).toContainText('E2E weekly notes');
     await expect(active).toContainText('Every Monday at 09:00 (Europe/London)');
-    await expect(active).toContainText(nest.name);
+    await expect(active.getByTestId('distill-schedule-nest'), 'the card names the nest it writes into').toHaveText(nest.name);
 
     // Delete keeps the schedule, in Deleted. The filter stays on Active.
     await active.getByRole('button', { name: 'Delete the schedule E2E weekly notes', exact: true }).click();
@@ -329,4 +331,18 @@ test.describe('Distill page', () => {
     await expect(filter.locator('option')).toHaveText(['Active (0)', 'Inactive (1)', 'Deleted (0)', 'All (1)']);
     expect(writes).toEqual(['DELETE /distill/schedules/dsch_e2e', 'POST /distill/schedules/dsch_e2e/restore']);
   });
+
+  test('CN-DISTILL-008: /distill?view=schedules opens the Schedules tab, and a schedule card links to its nest', async ({ primary_user }) => {
+    const { page } = primary_user;
+    await serveSchedules(page, { schedules: [schedule(nest.id)] });
+    await page.goto('/distill?view=schedules');
+    await expect(page.getByTestId('distill-view-schedules')).toHaveAttribute('aria-selected', 'true');
+    await expect(page, 'the page removes view from the address').toHaveURL(/\/distill$/);
+    const link = page.getByTestId('distill-schedule-active').getByTestId('distill-schedule-nest');
+    await expect(link).toHaveText(nest.name);
+    await expect(link).toHaveAttribute('href', `/nest/${nest.id}`);
+    await link.click();
+    await expect(page, 'the link opens the nest in the app').toHaveURL(new RegExp(`/nest/${nest.id}`));
+  });
 });
+

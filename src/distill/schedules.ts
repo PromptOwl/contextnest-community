@@ -192,6 +192,56 @@ async function ownRow(id: string, userId: string): Promise<Row> {
   return r;
 }
 
+/** A schedule that writes into a nest, as the people of that nest see it. */
+export interface NestScheduleView extends Timing {
+  id: string;
+  name: string;
+  status: ScheduleStatus;
+  next_due_at: string | null;
+  source_kind: string;
+  /** The schedule is the caller's own. */
+  mine: boolean;
+  /** The owner's name, for a schedule of someone else. */
+  owner_name: string | null;
+  /** The source, for the caller's own schedule only: another person's source can be their private repository or Drive. */
+  locator: string | null;
+  last_success_at: string | null;
+  last_drafts: number | null;
+}
+
+/**
+ * The schedules that are not deleted and write into this nest, for a person
+ * who can edit it (they review the drafts). Others get an empty list.
+ */
+export async function nestSchedules(nestId: string, userId: string, permission: string | undefined): Promise<NestScheduleView[]> {
+  if (!["write", "admin", "owner"].includes(permission ?? "")) return [];
+  const rows = (await getDb().all(
+    `SELECT s.*, u.name AS owner_name FROM distill_schedules s LEFT JOIN users u ON u.id = s.user_id
+      WHERE s.nest_id = ? AND s.deleted_at IS NULL ORDER BY s.created_at, s.id`,
+    [nestId],
+  )) as Array<Row & { owner_name: string | null }>;
+  return rows.map((r) => {
+    const v = view(r);
+    const mine = r.user_id === userId;
+    return {
+      id: v.id,
+      name: v.name,
+      status: v.status,
+      every_minutes: v.every_minutes,
+      at_time: v.at_time,
+      weekday: v.weekday,
+      time_zone: v.time_zone,
+      next_due_at: v.next_due_at,
+      source_kind: (v.source as { kind?: string } | null)?.kind ?? "",
+      mine,
+      owner_name: mine ? null : r.owner_name || "Another member",
+      locator: mine ? v.locator : null,
+      last_success_at: v.last_success_at,
+      last_drafts: v.last_drafts,
+    };
+  });
+}
+
 /** A deleted row can only be restored or deleted for good. */
 function assertNotDeleted(r: Row): void {
   if (r.deleted_at) throw new CodedError(409, "This schedule is deleted. Restore it first.", "schedule_deleted");

@@ -10,6 +10,8 @@
 
 export interface DistillReturn {
   into: string | null;
+  /** The page tab to open: "schedules", or null for the Distill tab. */
+  view: string | null;
   source: string | null;
   repo: string;
   ref: string;
@@ -20,12 +22,13 @@ export interface DistillReturn {
   clean: string;
 }
 
-const PARAMS = ["into", "source", "repo", "ref", "connected", "connect_error"] as const;
+const PARAMS = ["into", "view", "source", "repo", "ref", "connected", "connect_error"] as const;
 
 export function readDistillReturn(search: string): DistillReturn {
   const p = new URLSearchParams(search);
   const out = {
     into: p.get("into"),
+    view: p.get("view"),
     source: p.get("source"),
     repo: p.get("repo") ?? "",
     ref: p.get("ref") ?? "",
@@ -38,7 +41,7 @@ export function readDistillReturn(search: string): DistillReturn {
 }
 
 /** The page address that brings the form values back after a connect. */
-export function distillPath(values: { into?: string | null; source?: string; repo?: string; ref?: string }): string {
+export function distillPath(values: { into?: string | null; view?: string; source?: string; repo?: string; ref?: string }): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(values)) if (v) p.set(k, v);
   const q = p.toString();

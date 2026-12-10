@@ -16,6 +16,10 @@
  *   POST   /distill/schedules/:id/restore        back from Deleted, paused
  *   POST   /distill/schedules/:id/run            run it now
  *
+ * And under a nest, behind the nest access check:
+ *
+ *   GET    /nests/:nestId/distill-schedules      the schedules that write into this nest
+ *
  * POST /onboarding/distill and the MCP tool context_distill call the same service.
  */
 import { Hono, type Context } from "hono";
@@ -25,7 +29,7 @@ import { getDb } from "../db/client.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { CodedError, AppError } from "../shared/errors.js";
 import { getDistillJob, listDistillJobs, startDistill, TooManyRequestsError } from "./service.js";
-import { createSchedule, deleteSchedule, listSchedules, restoreSchedule, runScheduleNow, updateSchedule } from "./schedules.js";
+import { createSchedule, deleteSchedule, listSchedules, nestSchedules, restoreSchedule, runScheduleNow, updateSchedule } from "./schedules.js";
 
 type C = Context<AuthEnv>;
 
@@ -135,3 +139,10 @@ distillScheduleRoutes.post("/:id/run", async (c) => {
     return fail(c, err);
   }
 });
+
+/** Mounted at /nests/:nestId/distill-schedules, after the nest access check. */
+export const nestDistillScheduleRoutes = new Hono<AuthEnv>();
+
+nestDistillScheduleRoutes.get("/", async (c) =>
+  c.json({ schedules: await nestSchedules(c.req.param("nestId")!, c.get("userId"), c.get("nestPermission")) }),
+);

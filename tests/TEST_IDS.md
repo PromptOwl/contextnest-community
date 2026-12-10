@@ -119,6 +119,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 |---|---|
 | `distill-page` | The Distill page |
 | `distill-nest-select` | Nest picker |
+| `distill-new-nest-name` | Name of the new nest, when the picker is on "Create a new nest"; empty uses the name of the source |
 | `distill-tab-{kind}` | Source tab (`github`, `site`, `gdrive`, `mcp`) |
 | `distill-form` | The shared distill form: the Repeat box, the tabs, the progress (also on the welcome screen) |
 | `distill-repeat` | Repeat on a schedule: name, how often, time and day; not shown on the MCP tab |
@@ -133,6 +134,9 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-schedules` | The schedules that the filter shows |
 | `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
 | `distill-schedules-empty` | Text when the filter shows no schedule |
+| `distill-schedule-nest` | The nest of a schedule card, as a link that opens the nest |
+| `nest-distill-schedules` | Nest header badge: "Scheduled (n)" or "Schedules paused"; shown to editors when schedules write into the nest |
+| `nest-distill-schedule-list` | The badge's list of those schedules, with a link to the Schedules tab |
 | `welcome-distill` | Welcome screen card with the distill form |
 | `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |

@@ -23,8 +23,16 @@ describe("the Distill page address", () => {
   it("brings the form values back, and removes them from the query", () => {
     const path = distillPath({ into: "n1", source: "github", repo: "acme/widgets", ref: "feature/x" });
     const got = readDistillReturn(`${path.slice("/distill".length)}&connected=github&keep=1`);
-    expect(got).toEqual({ into: "n1", source: "github", repo: "acme/widgets", ref: "feature/x", connected: "github", connectError: null, clean: "?keep=1" });
+    expect(got).toEqual({ into: "n1", view: null, source: "github", repo: "acme/widgets", ref: "feature/x", connected: "github", connectError: null, clean: "?keep=1" });
     expect(distillPath({})).toBe("/distill");
+  });
+  it("reads the page tab from view=schedules, and removes it from the query", () => {
+    expect(readDistillReturn("?view=schedules&keep=1")).toMatchObject({ view: "schedules", into: null, clean: "?keep=1" });
+    expect(readDistillReturn("?view=schedules")).toMatchObject({ view: "schedules", clean: "" });
+  });
+  it("U5 distillPath gives the Schedules tab address", () => {
+    expect(distillPath({ view: "schedules" })).toBe("/distill?view=schedules");
+    expect(readDistillReturn(distillPath({ view: "schedules" }).slice("/distill".length)).view).toBe("schedules");
   });
   it("does not read as a link to a nest, which would open the nest and not the page", () => {
     const url = new URL(distillPath({ into: "n1" }), "http://app.test");

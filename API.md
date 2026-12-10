@@ -374,6 +374,9 @@ The first delete pauses the schedule and marks it deleted: `{ deleted: true, per
 ### POST `/distill/schedules/:id/restore`
 Brings a deleted schedule back as `inactive` (paused); resuming it (`PATCH { enabled: true }`) checks it again like a create. `409` when the person already has 20 schedules that are not deleted. A schedule that is not deleted comes back unchanged. `{ schedule }`.
 
+### GET `/nests/:nestId/distill-schedules`
+`{ schedules: [{ id, name, status, every_minutes, at_time, weekday, time_zone, next_due_at, source_kind, mine, owner_name, locator, last_success_at, last_drafts }] }`: the schedules of every person that write drafts into this nest and are not deleted, oldest first. Behind the nest access check. Only a person who can edit the nest gets them; a reader gets `[]`. `mine` is true for the caller's own schedule. `owner_name` is the owner's name for another person's schedule (`"Another member"` when the name is empty). `locator` (the source) is given for the caller's own schedule only, because another person's source can be their private repository or Drive. The nest header shows a badge with this list.
+
 ### POST `/distill/schedules/:id/run`
 Runs the schedule now, also when it is paused. The time of the next run does not change. The answers are those of `POST /distill/jobs`. A deleted schedule is `409 { code: "schedule_deleted" }`.
 

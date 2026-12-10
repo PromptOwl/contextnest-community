@@ -98,7 +98,7 @@ import { metacognitionRoutes } from "./metacognition/routes.js";
 import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
-import { distillRoutes, distillScheduleRoutes } from "./distill/routes.js";
+import { distillRoutes, distillScheduleRoutes, nestDistillScheduleRoutes } from "./distill/routes.js";
 import { connectionCallbackRoutes, connectionRoutes } from "./connections/routes.js";
 import { githubEnabled, validPrivateKey } from "./connections/github/app.js";
 import { driveEnabled } from "./connections/google/drive.js";
@@ -4252,6 +4252,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId/ledger", nestLedgerRoutes);
   nestsApp.route("/:nestId/rollups", nestRollupRoutes);
   nestsApp.route("/:nestId/schedules", scheduleRoutes);
+  // The distill schedules that write into this nest (the nest header badge).
+  nestsApp.route("/:nestId/distill-schedules", nestDistillScheduleRoutes);
   nestsApp.route("/:nestId/metacognition", metacognitionRoutes);
   nestsApp.route("/:nestId/env", envRoutes);
   nestsApp.route("/:nestId/connectors", connectorRoutes);

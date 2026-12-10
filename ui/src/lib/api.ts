@@ -6174,6 +6174,27 @@ export const updateDistillSchedule = (id: string, body: { name?: string; enabled
   request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
 /** The first delete moves a schedule to Deleted; a delete of a deleted one removes it for good (`permanent`). */
 export const deleteDistillSchedule = (id: string) => request<{ deleted: true; permanent: boolean }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** A distill schedule that writes into a nest, as the people who edit that nest see it. */
+export interface NestDistillScheduleView {
+  id: string;
+  name: string;
+  status: "active" | "inactive";
+  every_minutes: number | null;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
+  next_due_at: string | null;
+  source_kind: string;
+  mine: boolean;
+  /** The owner's name, for a schedule of someone else. */
+  owner_name: string | null;
+  /** The source, for your own schedule only. */
+  locator: string | null;
+  last_success_at: string | null;
+  last_drafts: number | null;
+}
+export const listNestDistillSchedules = (nestId: string) =>
+  request<{ schedules: NestDistillScheduleView[] }>(`/nests/${encodeURIComponent(nestId)}/distill-schedules`);
 export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
 export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
 /** One source provider and the connection of the caller to it. */

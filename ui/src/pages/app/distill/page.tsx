@@ -13,6 +13,7 @@ import * as api from "../../../lib/api";
 import { useAppNav } from "../../../lib/app-nav";
 import { reads, useNests } from "../../../lib/queries";
 import { useAuth } from "../../../auth/AuthContext";
+import { ANON_USER_ID } from "../../../lib/constants";
 import { relTime } from "../../../lib/dates";
 import { sourceIcon, type DistillSourceInput } from "../../../lib/distill-sources";
 import { NEW_NEST, PROVIDER_NAMES, connectErrorText, newNestName, pickNest, providerOfSource, readDistillReturn, scheduleCounts, writableNests } from "../../../lib/distill";
@@ -21,12 +22,13 @@ import { DistillSchedules } from "../../../components/distill/DistillSchedules";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageTitle } from "@/components/ui/page-title";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export default function DistillPage() {
-  const { openReview, manageKeys } = useAppNav();
+  const { openReview, manageKeys, openNest } = useAppNav();
   const qc = useQueryClient();
   // Read once: the effect below removes these from the address.
   const [back] = useState(() => readDistillReturn(window.location.search));
@@ -46,11 +48,13 @@ export default function DistillPage() {
   const canCreate = authMode === "open" || isAdmin || health?.nest_creation === "everyone";
   const [chosen, setChosen] = useState<string | null>(back.into);
   const nestId = pickNest(chosen, nests, canCreate);
+  const [newName, setNewName] = useState("");
   const nestName = (id: string) => nestList.data?.nests.find((n: any) => n.id === id)?.name ?? "A nest you cannot open now";
 
   const target = async (source: DistillSourceInput) => {
     if (nestId !== NEW_NEST) return { id: nestId!, name: nestName(nestId!) };
-    const name = newNestName(source, (nestList.data?.nests ?? []).map((n: any) => n.name));
+    // The name the person typed, or one from the source.
+    const name = newName.trim() || newNestName(source, (nestList.data?.nests ?? []).map((n: any) => n.name));
     const id = (await api.createNest(name)).nest.id as string;
     // Chosen from now on: a second start, after a refusal, uses this nest.
     setChosen(id);
@@ -61,7 +65,7 @@ export default function DistillPage() {
   const jobs = useQuery({ queryKey: DISTILL_JOBS_KEY, queryFn: () => api.listDistillJobs() });
   const schedules = useQuery({ queryKey: DISTILL_SCHEDULES_KEY, queryFn: () => api.listDistillSchedules() });
   const activeSchedules = scheduleCounts(schedules.data?.schedules ?? []).active;
-  const [view, setView] = useState<"distill" | "schedules">("distill");
+  const [view, setView] = useState<"distill" | "schedules">(back.view === "schedules" ? "schedules" : "distill");
   const [opened, setOpened] = useState<string | null>(null);
   // A job in progress shows again after a reload, and stays open when it ends.
   const runningId = jobs.data?.jobs.find((j) => j.status === "running")?.id ?? null;
@@ -91,6 +95,10 @@ export default function DistillPage() {
         <TabsContent value="schedules" className="pt-4">
           <DistillSchedules
             nestName={nestName}
+            onOpenNest={(id) => {
+              const n = nestList.data?.nests.find((x: any) => x.id === id);
+              if (n) openNest(n.id, n.name, n.is_owner ?? false, n.user_id === ANON_USER_ID, !!n.archived_at);
+            }}
             onRun={(jobId) => {
               setOpened(jobId);
               setView("distill");
@@ -113,7 +121,19 @@ export default function DistillPage() {
               disabled={nests.length === 0 && !canCreate}
               testId="distill-nest-select"
             />
-            {nestId === NEW_NEST && <p className="text-xs text-muted-foreground">The distill creates a new nest with the name of the source.</p>}
+            {nestId === NEW_NEST && (
+              <div className="space-y-1.5 pt-1">
+                <Label htmlFor="distill-new-nest-name">Name of the new nest</Label>
+                <Input
+                  id="distill-new-nest-name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  maxLength={100}
+                  placeholder="Leave it empty to use the name of the source"
+                  data-testid="distill-new-nest-name"
+                />
+              </div>
+            )}
             {!nestList.isLoading && nests.length === 0 && !canCreate && <p className="text-xs text-muted-foreground">You have no nest with edit access. Ask an owner for edit access, or ask a server admin to create a nest.</p>}
           </div>
 

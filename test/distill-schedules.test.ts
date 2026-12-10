@@ -1,6 +1,6 @@
 /**
  * Saved distills with a schedule (src/distill/schedules.ts). Each example
- * S1 … S19 is one test with the same id.
+ * S1 … S19 and N1 … N6 is one test with the same id.
  *
  * The app is real. The sites are a fake behind guardedFetch, the model is a
  * fake behind createTurn, and the check runs with a fake `now`
@@ -109,9 +109,9 @@ const all = async (sql: string, params: unknown[] = []) => (await (await db()).a
 const run = async (sql: string, params: unknown[]) => (await db()).run(sql, params as any);
 const rowOf = async (id: string) => (await all("SELECT * FROM distill_schedules WHERE id = ?", [id]))[0]!;
 
-async function person(): Promise<Person> {
+async function person(name?: string): Promise<Person> {
   await resetAuthRateLimit();
-  const p = await registerUser(app, `s${++people}@schedules.test`);
+  const p = await registerUser(app, `s${++people}@schedules.test`, name);
   return { ...p, nestId: (await jsonRequest(app, "POST", "/onboarding/nest", {}, p.apiKey)).data.nest.id };
 }
 const create = (p: Person, body: Record<string, unknown> = {}, key = p.apiKey) =>
@@ -140,6 +140,12 @@ const listOf = async (p: Person) => (await jsonRequest(app, "GET", "/distill/sch
 const patch = (p: Person, id: string, body: Record<string, unknown>) => jsonRequest(app, "PATCH", `/distill/schedules/${id}`, body, p.apiKey);
 const del = (p: Person, id: string) => jsonRequest(app, "DELETE", `/distill/schedules/${id}`, undefined, p.apiKey);
 const restore = (p: Person, id: string) => jsonRequest(app, "POST", `/distill/schedules/${id}/restore`, {}, p.apiKey);
+/** GET /nests/:nestId/distill-schedules with a key. */
+const nestList = (key: string, nestId: string) => jsonRequest(app, "GET", `/nests/${nestId}/distill-schedules`, undefined, key);
+const share = async (owner: Person, who: Person, permission: "read" | "write") => {
+  const r = await jsonRequest(app, "POST", `/nests/${owner.nestId}/collaborators`, { email: who.email, permission }, owner.apiKey);
+  expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+};
 const jobsOf = (p: Person) => all("SELECT id FROM distill_jobs WHERE user_id = ?", [p.userId]);
 const T0 = Date.parse("2026-06-10T08:05:00Z");
 
@@ -568,4 +574,107 @@ describe("distill schedules", () => {
       expect(await all("SELECT id FROM schema_migrations WHERE id = '113_distill_schedule_deleted'")).toHaveLength(1);
     }
   });
+
+  // ─── the schedules that write into a nest ────────────────────────────────
+
+  it("N1 the nest owner sees their own schedule with mine: true, owner_name: null and its locator", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    const r = await nestList(p.apiKey, p.nestId);
+    expect(r.status).toBe(200);
+    // Exactly these fields: no source, no user id.
+    expect(r.data.schedules).toEqual([
+      {
+        id: s.id,
+        name: "Acme notes",
+        status: "active",
+        every_minutes: 60,
+        at_time: null,
+        weekday: null,
+        time_zone: null,
+        next_due_at: expect.any(String),
+        source_kind: "site",
+        mine: true,
+        owner_name: null,
+        locator: "https://acme.test/",
+        last_success_at: null,
+        last_drafts: null,
+      },
+    ]);
+  });
+
+  it("N2 an editor's schedule shows to the owner with the editor's name and no locator, and to the editor as theirs", async () => {
+    const owner = await person("Olive Owner");
+    const editor = await person("Eddie Editor");
+    await share(owner, editor, "write");
+    const own = await schedule(owner, { name: "Owner notes" });
+    const theirs = await schedule({ ...editor, nestId: owner.nestId }, { name: "Editor notes", source: { kind: "site", url: "https://private-notes.example.test/" } });
+
+    const seenByOwner = (await nestList(owner.apiKey, owner.nestId)).data.schedules as any[];
+    expect(seenByOwner).toHaveLength(2);
+    expect(seenByOwner.find((x) => x.id === own.id)).toMatchObject({ mine: true, owner_name: null, locator: "https://acme.test/" });
+    expect(seenByOwner.find((x) => x.id === theirs.id)).toMatchObject({ name: "Editor notes", mine: false, owner_name: "Eddie Editor", locator: null, source_kind: "site" });
+    expect(JSON.stringify(seenByOwner)).not.toContain("private-notes.example.test");
+
+    const seenByEditor = (await nestList(editor.apiKey, owner.nestId)).data.schedules as any[];
+    expect(seenByEditor.find((x) => x.id === theirs.id)).toMatchObject({ mine: true, owner_name: null, locator: "https://private-notes.example.test/" });
+    expect(seenByEditor.find((x) => x.id === own.id)).toMatchObject({ mine: false, owner_name: "Olive Owner", locator: null });
+
+    // A person with no name shows as "Another member".
+    await run("UPDATE users SET name = '' WHERE id = ?", [editor.userId]);
+    expect(((await nestList(owner.apiKey, owner.nestId)).data.schedules as any[]).find((x) => x.id === theirs.id)).toMatchObject({ owner_name: "Another member" });
+  });
+
+  it("N3 a person with read access gets an empty list; a person with no access gets 404 from the nest access check", async () => {
+    const owner = await person();
+    const reader = await person();
+    const outsider = await person();
+    await share(owner, reader, "read");
+    await schedule(owner);
+    expect((await nestList(owner.apiKey, owner.nestId)).data.schedules).toHaveLength(1);
+
+    expect(await nestList(reader.apiKey, owner.nestId)).toEqual({ status: 200, data: { schedules: [] } });
+    const refused = await nestList(outsider.apiKey, owner.nestId);
+    expect(refused.status).toBe(404);
+    expect(refused.data.error).toBe("Nest not found");
+    expect(JSON.stringify(refused.data)).not.toContain("Acme notes");
+    // The same answer as for a nest that does not exist.
+    expect((await nestList(outsider.apiKey, "no-such-nest")).data).toEqual(refused.data);
+  });
+
+  it("N4 a deleted schedule is not listed; a paused one is listed as inactive with next_due_at null", async () => {
+    const p = await person();
+    const kept = await schedule(p, { name: "Paused notes" });
+    const gone = await schedule(p, { name: "Deleted notes" });
+    expect((await patch(p, kept.id, { enabled: false })).status).toBe(200);
+    expect((await del(p, gone.id)).data.permanent).toBe(false);
+    const list = (await nestList(p.apiKey, p.nestId)).data.schedules as any[];
+    expect(list.map((x) => x.id)).toEqual([kept.id]);
+    expect(list[0]).toMatchObject({ status: "inactive", next_due_at: null });
+  });
+
+  it("N5 the schedules of other nests are not listed", async () => {
+    const p = await person();
+    const other = await jsonRequest(app, "POST", "/nests", { name: `Other nest ${people}` }, p.apiKey);
+    expect(other.status, JSON.stringify(other.data)).toBeLessThan(300);
+    const otherId = other.data.nest?.id ?? other.data.id;
+    const here = await schedule(p, { name: "Here" });
+    const there = await schedule({ ...p, nestId: otherId }, { name: "There" });
+    expect(((await nestList(p.apiKey, p.nestId)).data.schedules as any[]).map((x) => x.id)).toEqual([here.id]);
+    expect(((await nestList(p.apiKey, otherId)).data.schedules as any[]).map((x) => x.id)).toEqual([there.id]);
+  });
+
+  it("N6 a nest-scoped write key lists the schedules of its nest; a nest-scoped read key gets an empty list", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    const keyFor = async (capability: "read" | "write") =>
+      (await jsonRequest(app, "POST", "/auth/keys", { label: `k-${capability}`, nest_id: p.nestId, capability }, p.apiKey)).data.api_key as string;
+    // What the route gives now: the key acts for its maker, so the maker's own schedule is "mine", with its locator.
+    const write = await nestList(await keyFor("write"), p.nestId);
+    expect(write.status).toBe(200);
+    expect(write.data.schedules).toEqual([expect.objectContaining({ id: s.id, mine: true, owner_name: null, locator: "https://acme.test/" })]);
+    // A read key is capped at read: no list.
+    expect(await nestList(await keyFor("read"), p.nestId)).toEqual({ status: 200, data: { schedules: [] } });
+  });
 });
+

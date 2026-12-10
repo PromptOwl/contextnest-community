@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
+import { Boxes, Loader2 } from "lucide-react";
 import * as api from "../../lib/api";
 import { relTime } from "../../lib/dates";
 import { sourceIcon } from "../../lib/distill-sources";
@@ -29,7 +29,16 @@ const STATUS_BADGE: Record<api.DistillScheduleView["status"], { label: string; v
   deleted: { label: "Deleted", variant: "destructive" },
 };
 
-export function DistillSchedules({ nestName, onRun }: { nestName: (id: string) => string; onRun: (jobId: string) => void }) {
+export function DistillSchedules({
+  nestName,
+  onOpenNest,
+  onRun,
+}: {
+  nestName: (id: string) => string;
+  /** Opens the nest in the app. */
+  onOpenNest: (nestId: string) => void;
+  onRun: (jobId: string) => void;
+}) {
   const qc = useQueryClient();
   const [filter, setFilter] = useState<ScheduleFilter>("active");
   const schedules = useQuery({ queryKey: DISTILL_SCHEDULES_KEY, queryFn: () => api.listDistillSchedules() });
@@ -115,8 +124,24 @@ export function DistillSchedules({ nestName, onRun }: { nestName: (id: string) =
                     <span className="truncate">{s.name}</span>
                     <Badge variant={badge.variant}>{badge.label}</Badge>
                   </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {s.locator} · {nestName(s.nest_id)}
+                  <p className="truncate text-xs text-muted-foreground" title={s.locator}>
+                    {s.locator}
+                  </p>
+                  <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                    <Boxes className="h-3 w-3 shrink-0" aria-hidden />
+                    <span className="shrink-0">Nest:</span>
+                    <a
+                      className="truncate font-medium text-foreground underline-offset-2 hover:underline"
+                      href={`/nest/${encodeURIComponent(s.nest_id)}`}
+                      data-testid="distill-schedule-nest"
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                        e.preventDefault();
+                        onOpenNest(s.nest_id);
+                      }}
+                    >
+                      {nestName(s.nest_id)}
+                    </a>
                   </p>
                   <p className="truncate text-xs text-muted-foreground">
                     {describeTiming(s)} ·{" "}
