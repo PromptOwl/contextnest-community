@@ -26,6 +26,7 @@ import type { MentionMember } from "../MarkdownEditor/picker-match";
 import { ChatSheet, SheetClose } from "./ChatSheet";
 import { MemberAvatar, PeoplePicker, pickKey, type Candidate } from "./Presence";
 import { ErrorState } from "./States";
+import { channelLabel } from "../../lib/channels";
 
 function MemberList({ rows, testId, onRemove }: { rows: MemberRow[]; testId: string; onRemove?: (r: MemberRow) => void }) {
   return (
@@ -116,7 +117,7 @@ export function MembersPanel({
     }
   };
 
-  const title = conv ? (conv.kind === "dm" ? "In this conversation" : "In this group") : `Members of #${channel.name}`;
+  const title = conv ? (conv.kind === "dm" ? "In this conversation" : "In this group") : `Members of ${channelLabel(channel)}`;
 
   return (
     <ChatSheet open={open} onOpenChange={onOpenChange} side="right" title={title} width="min(100vw, 24rem)" testId="chat-members">

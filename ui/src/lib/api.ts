@@ -3728,6 +3728,8 @@ export interface SavedItem {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   message: ChannelNewMessage;
   saved_at: string;
@@ -3745,6 +3747,8 @@ export interface MessageSearchHit extends ChannelNewMessage {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   message_id: string;
   excerpt: string;
   highlights: Array<{ start: number; end: number }>;
@@ -3926,11 +3930,13 @@ export async function sendTyping(nestId: string, conversation: string) {
 export interface ChatUnread {
   total: number;
   mentions: number;
-  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number }>; conversations: Array<{ id: string; unread: number }> }>;
+  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number; /** PO-1639 */ private?: boolean }>; conversations: Array<{ id: string; unread: number }> }>;
 }
 
 export interface MyAgentThread {
   nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document"; thread_id: string; agents: string[];
   excerpt: string; at: string; answered: boolean;
 }
@@ -4808,6 +4814,8 @@ export interface MentionItem {
   node_id: string;
   title: string;
   channel: string | null;
+  /** A post in a private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   comment_id: string;
   excerpt: string;

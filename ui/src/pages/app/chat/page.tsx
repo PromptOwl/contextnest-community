@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Bot, Hash, ListTodo, MessageSquare, PanelLeft, Plus, Rss } from "lucide-react";
+import { AtSign, Bot, ListTodo, MessageSquare, PanelLeft, Plus, Rss } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ import { useAuth } from "../../../auth/AuthContext";
 import { useAppNav } from "../../../lib/app-nav";
 import { chatHomeLayout } from "../../../lib/chat-layout";
 import { keyOfConversationId } from "../../../lib/chat-live";
+import { channelLabel } from "../../../lib/channels";
 import { relTime } from "../../../lib/dates";
 import { chatRows, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
 import { addableNests } from "../../../lib/register-agent";
@@ -30,6 +31,7 @@ import { HootiePanel } from "../../../components/HootiePanel";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { AddAgentDialog } from "../../../components/AddAgentDialog";
 import hootieIcon from "../../../assets/hootie.svg";
+import { ChannelIcon } from "../../../components/chat/ChannelIcon";
 
 const PLACE_KEY = "chat-place";
 const SCOPE_KEY = "chat-scope";
@@ -230,7 +232,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
         {rows.nests.map((n) => (
           <Section key={n.nestId} title={n.nestName} action={tools?.newChannel && current?.kind === "channel" && current.nestId === n.nestId ? { label: `New channel in ${n.nestName}`, run: tools.newChannel } : null}>
             {n.channels.map((r) => (
-              <Row key={r.key} testId="one-chat-channel" icon={<Hash className={ICON} />} label={r.label} count={r.unread} active={current?.kind === "channel" && current.nestId === r.nestId && current.channel === r.channel} onClick={() => openRow(r)} />
+              <Row key={r.key} testId="one-chat-channel" icon={<ChannelIcon private={r.private} className={ICON} />} label={r.label} count={r.unread} active={current?.kind === "channel" && current.nestId === r.nestId && current.channel === r.channel} onClick={() => openRow(r)} />
             ))}
             {n.channels.length === 0 && !query && <p className="px-2 py-1 text-xs text-muted-foreground">No channels yet.</p>}
           </Section>
@@ -382,7 +384,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
                         <span className="ml-2 rounded border px-1 text-xs text-muted-foreground">for you</span>
                         <span className="ml-2 text-xs text-muted-foreground">
                           {t.nest_name}
-                          {t.channel ? `, #${t.channel}` : t.kind === "conversation" ? ", direct message" : ", document comment"} · {relTime(t.at)}
+                          {t.channel ? `, ${channelLabel({ name: t.channel, private: t.channel_private })}` : t.kind === "conversation" ? ", direct message" : ", document comment"} · {relTime(t.at)}
                         </span>
                       </p>
                       <p className="mt-0.5 break-words text-sm text-muted-foreground">{plainExcerpt(t.excerpt, adminStatus?.me ? [adminStatus.me] : [])}</p>

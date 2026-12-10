@@ -95,6 +95,16 @@ import {
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
 
+/** The body of a channel made without a purpose: a line that says what the
+ *  node is, so it reads sensibly in ctx / context_get. Not a purpose. */
+const standInBody = (name: string) => `Channel #${name}.`;
+/** The channel's purpose: its body, unless that is only the stand-in line. A
+ *  private channel is never named with "#" (PO-1639), and nobody wrote this. */
+function purposeOf(name: string, body: unknown): string {
+  const text = String(body ?? "").trim();
+  return text === standInBody(name) ? "" : text;
+}
+
 /** The longest purpose a channel keeps (its node body). */
 export const MAX_PURPOSE_LENGTH = 4000;
 export const DEFAULT_TIMELINE_LIMIT = 50;
@@ -333,7 +343,7 @@ function toView(
     name,
     title: String(node.frontmatter?.title ?? `#${name}`),
     type: "channel",
-    purpose: String(node.body ?? "").trim(),
+    purpose: purposeOf(name, node.body),
     archived: hasTag(node, ARCHIVED_TAG),
     post_count: stats?.count ?? 0,
     last_post_at: stats?.lastAt ?? null,
@@ -508,7 +518,7 @@ export async function createChannel(
       title: `#${name}`,
       // The body is the purpose; without one, a line that says what the node
       // is, so it reads sensibly in ctx / context_get.
-      content: purpose || `Channel #${name}.`,
+      content: purpose || standInBody(name),
       type: "document",
       // A private channel (C2) carries #private: its shares are its members.
       tags: [`#${CHANNEL_TAG}`, ...(isPrivate ? [`#${PRIVATE_TAG}`] : [])],
