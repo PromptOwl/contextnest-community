@@ -12,6 +12,7 @@ import type { HootieTool } from "./tools.js";
 import { NO_SUCH_NEST, NOT_ALLOWED_NODE, type RegistryContext } from "./mcp-provider.js";
 import { nestNodeKey } from "./turn.js";
 import type { ReadableNest } from "./principal.js";
+import type { Provider } from "./providers/index.js";
 
 /** A document read for the turn before the first round (retrieval), by Home key. */
 export type GatheredLookup = (nestId: string, id: string) => { id: string; title: string; type?: string | null } | undefined;
@@ -58,3 +59,9 @@ export function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = ()
     },
   };
 }
+
+export const provider: Provider = {
+  id: "view",
+  tools: (ctx) => [showViewTool(ctx, (nest, id) => ctx.gathered.nodes.find((n) => n.nest_id === nest && n.id === id))],
+  promptLines: () => ["When the person asks to see a view (a dashboard, board, table or app; type view), show it with show_view instead of retelling it."],
+};
