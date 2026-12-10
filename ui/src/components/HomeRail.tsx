@@ -20,6 +20,7 @@ import { FileText, GitBranch, KeyRound, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import * as api from "../lib/api";
 import { useAppNav } from "../lib/app-nav";
+import { useAuth } from "../auth/AuthContext";
 import { keys, reads } from "../lib/queries";
 import { markDoneTags } from "../lib/my-work-tasks";
 import { localToday } from "../lib/board-tasks";

@@ -101,8 +101,9 @@ beforeAll(async () => {
   await must(post(`/nests/${juniper}/nodes`, { title: "Rollout playbook", content: "# Rollout playbook" }, priya), 201);
   await must(post(`/nests/${openNest}/nodes`, { title: "Team notes", content: "# Team notes" }, priya), 201);
   for (const n of [fernhill, juniper]) await must(patch(`/nests/${n}/settings`, { stewardship_enabled: true }, priya));
-  // Juniper lets its owner approve her own nest's changes; Fernhill does not
-  // (the default: a bare owner hands approval to a reviewer).
+  // Juniper lets its owner approve her own nest's changes; Fernhill does not.
+  // Since PO-1630 (#698) the owner still decides an external edit with
+  // self-approve off (STEWARDSHIP.md), so both are hers to decide.
   await must(patch(`/nests/${juniper}/settings`, { allow_self_approve: true }, priya));
 
   danaCollab = (await must(post(`/nests/${fernhill}/collaborators`, { email: dana.email, permission: "write" }, priya))).collaborator.id;
@@ -148,6 +149,7 @@ describe("Needs your decision: what the caller may decide (the `decisions` secti
     const rows = (w.decisions as any[]).map((e) => [e.nest_name, e.document_id]).sort();
     expect(rows).toEqual(
       [
+        ["Fernhill", POLICY],
         ["Juniper rollout", PLAYBOOK],
         ["Open notes", NOTES],
       ].sort(),
@@ -158,8 +160,8 @@ describe("Needs your decision: what the caller may decide (the `decisions` secti
     expect(typeof one.at).toBe("string");
   });
 
-  it("(denied) an edit the owner may not approve (self-approve off, no reviewer role) is not listed, not even its title", async () => {
-    const w = await rail(priya);
+  it("(denied) an edit an editor may not approve (governed nest, no reviewer role) is not listed, not even its title", async () => {
+    const w = await rail(dana);
     expect(JSON.stringify(w.decisions)).not.toContain(POLICY);
     expect(JSON.stringify(w.decisions)).not.toContain("Escalation policy");
   });
@@ -197,7 +199,7 @@ describe("parity: MCP context_my_work returns the rail's sections", () => {
     expect(body?.result?.isError, JSON.stringify(body)).not.toBe(true);
     expect(data.assigned).toEqual(rest.assigned);
     expect(data.decisions).toEqual(rest.decisions);
-    expect(String(body.result.content[0].text)).toMatch(/Needs your decision \(2\)/);
+    expect(String(body.result.content[0].text)).toMatch(/Needs your decision \(3\)/);
     expect(String(body.result.content[0].text)).toMatch(/Made outside the app/);
   });
 });

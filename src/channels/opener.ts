@@ -66,6 +66,8 @@ export interface OpenerQuestion {
 export interface OpenerMark {
   state: "found" | "empty" | "error";
   channel: string;
+  /** A private channel is named without a "#" (PO-1639). */
+  private?: boolean;
   nest: string;
   docs: OpenerDoc[];
   questions: OpenerQuestion[];
@@ -182,7 +184,8 @@ async function everyoneCanRead(nestId: string, nodeId: string, readers: Reader[]
 /** Compose the first message's mark. Never throws: a failed search is `state: "error"`. */
 export async function composeOpener(nestId: string, channelId: string, channel: string, purpose: string): Promise<OpenerMark> {
   const nest = await nestNameOf(nestId);
-  const base: OpenerMark = { state: "empty", channel, nest, docs: [], questions: [] };
+  const priv = await isPrivateChannel(nestId, channelId).catch(() => false);
+  const base: OpenerMark = { state: "empty", channel, ...(priv ? { private: true } : {}), nest, docs: [], questions: [] };
   try {
     const [found, readers] = await Promise.all([candidates(nestId, channelWords(channel, purpose)), channelReaders(nestId, channelId)]);
     const docs: Array<OpenerDoc & { rawOwner: string | null }> = [];
@@ -217,13 +220,14 @@ function docLine(d: OpenerDoc): string {
 }
 
 /** The plain text of the first message as one reader sees it (MCP reads and the stored body use this). */
-export function openerText(v: Pick<OpenerView, "state" | "channel" | "nest" | "docs" | "questions" | "listening">): string {
+export function openerText(v: Pick<OpenerView, "state" | "channel" | "private" | "nest" | "docs" | "questions" | "listening">): string {
   const lines: string[] = [];
+  const label = v.private ? v.channel : `#${v.channel}`;
   if (v.state === "error") {
-    lines.push(`I could not look through ${v.nest} just now. Try again to see what it already knows about #${v.channel}.`);
+    lines.push(`I could not look through ${v.nest} just now. Try again to see what it already knows about ${label}.`);
   } else if (v.docs.length === 0) {
     lines.push(
-      `Nothing in ${v.nest} matches #${v.channel} yet.`,
+      `Nothing in ${v.nest} matches ${label} yet.`,
       "",
       "Three ways to start: link a document with [[ ]], paste a link, or ask a question.",
     );
@@ -326,6 +330,7 @@ export async function openerForReader(
   return {
     state: mark.state,
     channel: mark.channel,
+    ...(mark.private ? { private: true } : {}),
     nest: mark.nest,
     docs,
     // A reader who can see none of the documents is told nothing matches, not that some are hidden.

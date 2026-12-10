@@ -3390,6 +3390,8 @@ export interface ChannelOpenerDoc {
 export interface ChannelOpener {
   state: "found" | "empty" | "error";
   channel: string;
+  /** A private channel is named without a "#" (PO-1639). */
+  private?: boolean;
   nest: string;
   docs: ChannelOpenerDoc[];
   /** Tapped into the composer, never sent for the person. */
