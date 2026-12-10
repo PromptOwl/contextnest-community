@@ -10,8 +10,10 @@
  * those features existing.
  *
  * Subscribers are the SSE streams in routes.ts (`GET /nests/:id/chat/events`).
- * Each event gets an id from one process-wide counter and is kept in a short
- * per-nest ring buffer, so a client that reconnects with `Last-Event-ID` gets
+ * Each event gets an id from its topic's own counter (a nest, or one person's
+ * stream) and is kept in a short per-topic ring buffer. Ids count one topic
+ * only: a server-wide counter told every subscriber how busy everyone else
+ * was (PO-1727). A client that reconnects with `Last-Event-ID` gets
  * what it missed while the buffer still holds it, and a `reset` event when it
  * doesn't (then it re-reads with `?since=`). One process only: on a
  * horizontally scaled deployment a client sees the events of the instance it
@@ -55,17 +57,20 @@ export interface StoredChatEvent {
 export interface ChatSubscriber {
   userId: string;
   deliver: (ev: StoredChatEvent) => void;
+  /** Ends this subscriber's stream: the newest stream wins at the cap. */
+  end?: () => void;
 }
 
 /** Events kept per nest for Last-Event-ID resume. */
 export const RING_SIZE = 500;
-/** Open streams one person may hold per nest. */
+/** Open streams one person may hold per nest; a new one past this ends the oldest. */
 export const MAX_STREAMS_PER_USER = 5;
 /** New stream connections one person may open per minute (per nest). */
 export const STREAM_CONNECT_BUDGET = { max: 60, windowMs: 60_000 };
 const DEFAULT_HEARTBEAT_MS = 20_000;
 
-let seq = 0;
+/** The last id given out per topic. */
+const seqs = new Map<string, number>();
 const rings = new Map<string, StoredChatEvent[]>();
 const subscribers = new Map<string, Set<ChatSubscriber>>();
 let heartbeatOverride: number | null = null;
@@ -76,7 +81,9 @@ let heartbeatOverride: number | null = null;
 const EPHEMERAL = new Set<string>(["typing", "presence"]);
 
 export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: string } = {}): StoredChatEvent {
-  const stored: StoredChatEvent = { id: ++seq, nestId, at: Date.now(), event, ...(opts.only ? { only: opts.only } : {}) };
+  const id = latestEventId(nestId) + 1;
+  seqs.set(nestId, id);
+  const stored: StoredChatEvent = { id, nestId, at: Date.now(), event, ...(opts.only ? { only: opts.only } : {}) };
   if (!EPHEMERAL.has(String(event.type))) {
     let ring = rings.get(nestId);
     if (!ring) rings.set(nestId, (ring = []));
@@ -118,17 +125,18 @@ export function replaySince(nestId: string, lastId: string | undefined): { event
   const n = Number(lastId);
   if (!lastId || !Number.isFinite(n) || n < 0) return { events: [], tooOld: false };
   const ring = rings.get(nestId) ?? [];
-  if (n >= seq) return { events: [], tooOld: false };
-  // Complete only if nothing buffered for this nest was dropped after `n`:
+  if (n >= latestEventId(nestId)) return { events: [], tooOld: false };
+  // Complete only if nothing buffered for this topic was dropped after `n`:
   // the buffer must still reach back to `n` (ephemeral events are never in
-  // it, and other nests' ids interleave, so "the next id" is not the test).
+  // it, so "the next id" is not the test).
   if (ring.length === 0) return { events: [], tooOld: false };
   if (ring.length >= RING_SIZE && ring[0].id > n) return { events: [], tooOld: true };
   return { events: ring.filter((e) => e.id > n), tooOld: false };
 }
 
-export function latestEventId(): number {
-  return seq;
+/** The newest event id of one topic (0: none yet). */
+export function latestEventId(topic: string): number {
+  return seqs.get(topic) ?? 0;
 }
 
 export function heartbeatMs(): number {
@@ -150,9 +158,24 @@ export function _subscriberCount(nestId: string, userId?: string): number {
   return n;
 }
 
-/** May this person open one more stream on this nest right now? */
-export function mayOpenStream(nestId: string, userId: string): "ok" | "too_many" | "too_fast" {
-  if (_subscriberCount(nestId, userId) >= MAX_STREAMS_PER_USER) return "too_many";
+/**
+ * May this person open one more stream on this topic right now? Only the
+ * connect budget refuses. At the cap the newest stream wins: the oldest of
+ * this person's streams is ended to make room (PO-1680). Behind a proxy that
+ * hides hang-ups (Cloud Run) a stream the browser closed stays here until the
+ * request timeout; refusing new streams then locked people out for minutes.
+ */
+export function mayOpenStream(nestId: string, userId: string): "ok" | "too_fast" {
   if (!tryConsume(`chat-stream:${nestId}:${userId}`, STREAM_CONNECT_BUDGET)) return "too_fast";
+  const subs = subscribers.get(nestId);
+  if (subs) {
+    // A Set iterates in insertion order: oldest first.
+    const mine = [...subs].filter((s) => s.userId === userId);
+    while (mine.length >= MAX_STREAMS_PER_USER) {
+      const oldest = mine.shift()!;
+      subs.delete(oldest);
+      oldest.end?.();
+    }
+  }
   return "ok";
 }
