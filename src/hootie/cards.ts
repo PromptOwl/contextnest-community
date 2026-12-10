@@ -98,4 +98,19 @@ export interface ConfirmResult {
   text: string;
 }
 
-export type HootieCard = PlateCard | ConfirmCard;
+/**
+ * A nest's view shown inline (PO-1647): the panel frames the server's hosted
+ * view page — the renderer a view node already opens with — on the person's
+ * own session.
+ */
+export interface ViewCard {
+  kind: "view";
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  /** Only the view's app. */
+  app: boolean;
+}
+
+export type HootieCard = PlateCard | ConfirmCard | ViewCard;

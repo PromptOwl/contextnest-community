@@ -96,7 +96,8 @@ beforeAll(() => {
     return {
       ...actual,
       handleToolCall: async (tool: string, args: any, ctx: any) => {
-        mcpCalls.push({ tool, args: JSON.parse(JSON.stringify(args)), ctx: { ...ctx, storage: undefined, queryEngine: undefined, versionManager: undefined } });
+        // Home lists the nests' skills every turn (hootie-skills.test.ts covers it).
+        if (!(tool === "context_list" && args?.type === "skill")) mcpCalls.push({ tool, args: JSON.parse(JSON.stringify(args)), ctx: { ...ctx, storage: undefined, queryEngine: undefined, versionManager: undefined } });
         return actual.handleToolCall(tool, args, ctx);
       },
     };
