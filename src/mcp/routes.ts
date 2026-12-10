@@ -73,7 +73,7 @@ async function getCaller(
  * Every tool this endpoint defines right now, before any per-caller filter.
  * Read per request, so flipping a flag takes effect at once.
  */
-function nestToolDefinitions() {
+export function nestToolDefinitions() {
   // Advertise the workflow-plane tools only when the flag is on — the same
   // gate the REST requireWorkflowPlane middleware applies. Metacognition
   // tools need FEATURE_METACOGNITION as well (the REST requireMetacognition

@@ -5508,7 +5508,12 @@ export interface HootieNode {
   url?: string;
   tags: string[];
   type: string;
+  /** On Home (across nests): the nest the node is in. */
+  nest_id?: string;
+  nest_name?: string;
 }
+
+export type { HootieCard } from "../../../src/hootie/cards";
 
 export type HootieMention =
   | {
@@ -5547,8 +5552,9 @@ export interface HootieTurn {
  * Non-2xx responses (feature off, no key, 400, 429) throw the same ApiError
  * shape as request(), with the JSON body on `err.body`.
  */
+/** `nestId` null asks Home's Hootie, across every nest the person can read. */
 export async function chatWithHootie(
-  nestId: string,
+  nestId: string | null,
   body: { message: string; node_id?: string | null; history?: HootieTurn[] },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
@@ -5556,6 +5562,8 @@ export async function chatWithHootie(
     /** Hootie is working (searching the nest again). Text received before
      *  it is superseded: the answer starts over with the next delta. */
     status?: (s: HootieStatus) => void;
+    /** A tool handed the panel a card (src/hootie/cards.ts). */
+    card?: (c: import("../../../src/hootie/cards").HootieCard) => void;
     done?: (d: {
       answer: string;
       cited: HootieNode[];
@@ -5569,7 +5577,7 @@ export async function chatWithHootie(
   },
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/nests/${nestId}/chat`, {
+  const res = await fetch(nestId ? `${API_BASE}/nests/${nestId}/chat` : `${API_BASE}/hootie/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
@@ -5613,6 +5621,7 @@ export async function chatWithHootie(
     if (event === "meta") on.meta?.(payload);
     else if (event === "delta") on.delta?.(payload.text ?? "");
     else if (event === "status") on.status?.({ tool: String(payload.tool ?? ""), text: String(payload.text ?? "") });
+    else if (event === "card") on.card?.(payload);
     else if (event === "done") on.done?.(payload);
     else if (event === "error") on.error?.(payload.error ?? "Something went wrong.");
   };

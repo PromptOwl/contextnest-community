@@ -11,6 +11,13 @@ import {
   type ContextResult,
 } from "../nodes/context-service.js";
 import { artifactText, isHtmlBody, trimToTokens } from "./artifact-text.js";
+import { nestNodeKey } from "./turn.js";
+
+/** A node retrieved on Home carries the nest it came from; ids are unique
+ *  per nest only, so the nest is part of its identity there. */
+export type GatheredNode = ContextNodeSummary & { nest_id?: string; nest_name?: string };
+
+export const gatheredKey = (n: GatheredNode): string => (n.nest_id ? nestNodeKey(n.nest_id, n.id) : n.id);
 
 export type ContextBlock = ContextResult["blocks"][number];
 
@@ -35,18 +42,20 @@ export function defuseFence(text: string): string {
 }
 
 export class Gathered {
-  readonly nodes: ContextNodeSummary[] = [];
+  readonly nodes: GatheredNode[] = [];
   readonly blocks: string[] = [];
   private readonly seen = new Set<string>();
 
-  has(id: string): boolean {
-    return this.seen.has(id);
+  /** By id in one nest's turn, by `gatheredKey` on Home. */
+  has(key: string): boolean {
+    return this.seen.has(key);
   }
 
   /** Add one node with its (already model-shaped) block; false if known. */
-  add(node: ContextNodeSummary, block: string): boolean {
-    if (this.seen.has(node.id)) return false;
-    this.seen.add(node.id);
+  add(node: GatheredNode, block: string): boolean {
+    const key = gatheredKey(node);
+    if (this.seen.has(key)) return false;
+    this.seen.add(key);
     this.nodes.push(node);
     this.blocks.push(block);
     return true;
