@@ -641,6 +641,62 @@ export async function approveMany(params: {
   });
 }
 
+/** Who closed a pending row that a decision on a newer one left behind. */
+export const SUPERSEDED_BY_SYSTEM = "system:superseded";
+
+/**
+ * The one place a review row is resolved: approve (single and bulk), reject,
+ * withdraw and the system withdrawal all end here, under the node's lock.
+ *
+ * Sets the verdict on this row while it is still pending (false when someone
+ * else resolved it first), marks its "review requested" inbox rows read, and
+ * closes every OTHER pending row of the same document. There should be none:
+ * submitForReview refuses a second one. But that check runs under an
+ * in-process lock, so two server instances, or rows from an older build, can
+ * leave two; each decision used to resolve the newest and strand the rest in
+ * the queue for ever (PO-1686). The document was decided, so they are closed
+ * as superseded rather than left to be decided again.
+ */
+async function resolveReview(
+  reviewId: string,
+  verdict: {
+    status: "approved" | "rejected" | "cancelled";
+    by: string;
+    note?: string | null;
+    kind?: string | null;
+    override?: boolean;
+  },
+): Promise<boolean> {
+  const db = getDb();
+  const r = await db.run(
+    `UPDATE review_requests
+        SET status = ?, resolved_by = ?, resolved_at = ${nowExpr(db)},
+            resolution_note = ?, resolution_kind = ?, is_override = ?
+      WHERE id = ? AND status = 'pending'`,
+    [verdict.status, verdict.by, verdict.note ?? null, verdict.kind ?? null, verdict.override ? 1 : 0, reviewId],
+  );
+  if (r.changes === 0) return false;
+  // The request (and any SLA escalation of it) is answered.
+  await markReviewNotificationsRead(reviewId);
+
+  const others = (await db.all(
+    `SELECT o.id FROM review_requests o
+       JOIN review_requests r ON r.nest_id = o.nest_id AND r.node_id = o.node_id
+      WHERE r.id = ? AND o.id <> r.id AND o.status = 'pending'`,
+    [reviewId],
+  )) as Array<{ id: string }>;
+  for (const o of others) {
+    await db.run(
+      `UPDATE review_requests
+          SET status = 'cancelled', resolved_by = ?, resolved_at = ${nowExpr(db)}, resolution_note = ?
+        WHERE id = ? AND status = 'pending'`,
+      [SUPERSEDED_BY_SYSTEM, `Superseded by review ${reviewId} (${verdict.status})`, o.id],
+    );
+    await markReviewNotificationsRead(o.id);
+  }
+  return true;
+}
+
 /** Resolve the review, mark the reviewed version published, and pin it as approved. */
 async function markApproved(p: {
   nestId: string;
@@ -652,16 +708,8 @@ async function markApproved(p: {
   version: number;
 }): Promise<void> {
   const db = getDb();
-  await db.run(
-    `UPDATE review_requests
-     SET status = 'approved', resolved_by = ?, resolved_at = ${nowExpr(db)},
-         resolution_note = ?, is_override = ?
-     WHERE id = ?`,
-    [p.approvedBy, p.note || null, p.override ? 1 : 0, p.reviewId],
-  );
-  // The request (and any SLA escalation of it) is answered — single and bulk
-  // approve both land here.
-  await markReviewNotificationsRead(p.reviewId);
+  // Single and bulk approve both land here.
+  await resolveReview(p.reviewId, { status: "approved", by: p.approvedBy, note: p.note || null, override: p.override });
 
   // Update version status. We write 'published' (not 'approved') so the DB
   // mirrors the engine's terminal status — history.yaml/frontmatter record
@@ -849,13 +897,7 @@ export async function reject(params: {
       throw new ReviewRefusal(check.reason);
     }
 
-    await db.run(
-      `UPDATE review_requests
-     SET status = 'rejected', resolved_by = ?, resolved_at = ${nowExpr(db)}, resolution_note = ?, resolution_kind = ?
-     WHERE id = ?`,
-      [params.rejectedBy, params.note, kind, pending.id],
-    );
-    await markReviewNotificationsRead(pending.id);
+    await resolveReview(pending.id, { status: "rejected", by: params.rejectedBy, note: params.note, kind });
 
     await db.run(
       "UPDATE node_versions SET status = 'rejected' WHERE nest_id = ? AND node_id = ? AND version = ?",
@@ -1001,13 +1043,7 @@ export async function cancelReview(params: {
       }
     }
 
-    await db.run(
-      `UPDATE review_requests
-     SET status = 'cancelled', resolved_by = ?, resolved_at = ${nowExpr(db)}
-     WHERE id = ?`,
-      [params.cancelledBy, pending.id],
-    );
-    await markReviewNotificationsRead(pending.id);
+    await resolveReview(pending.id, { status: "cancelled", by: params.cancelledBy });
 
     await db.run(
       "UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?",
@@ -1045,13 +1081,8 @@ export async function withdrawReviewAsSystem(params: {
   return withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
     const pending = (await db.get("SELECT * FROM review_requests WHERE id = ? AND nest_id = ? AND status = 'pending'", [params.reviewId, params.nestId])) as any;
     if (!pending) return null;
-    const r = await db.run(
-      `UPDATE review_requests SET status = 'cancelled', resolved_by = ?, resolution_note = ?, resolved_at = ${nowExpr(db)}
-        WHERE id = ? AND status = 'pending'`,
-      [SYSTEM_WITHDRAWER, params.reason.slice(0, 200), pending.id],
-    );
-    if (r.changes === 0) return null;
-    await markReviewNotificationsRead(pending.id);
+    const resolved = await resolveReview(pending.id, { status: "cancelled", by: SYSTEM_WITHDRAWER, note: params.reason.slice(0, 200) });
+    if (!resolved) return null;
     await db.run("UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?", [params.nestId, pending.node_id, pending.version]);
     await alignFileWithReview(params.nestId, String(pending.node_id), "closed");
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
@@ -1073,6 +1104,8 @@ export async function getReviewQueue(params: {
   requestedByEmail?: string;
   /** Only requests filed at this priority (My Work's urgent count). */
   priority?: ReviewRequestPriority;
+  /** Only this document's requests (the review pane reading the one it shows). */
+  nodeId?: string;
   limit?: number;
   offset?: number;
 }): Promise<{ requests: ReviewRequest[]; total: number }> {
@@ -1115,6 +1148,11 @@ export async function getReviewQueue(params: {
   if (params.priority) {
     whereClauses.push("priority = ?");
     args.push(params.priority);
+  }
+
+  if (params.nodeId) {
+    whereClauses.push("node_id = ?");
+    args.push(params.nodeId);
   }
 
   const where =

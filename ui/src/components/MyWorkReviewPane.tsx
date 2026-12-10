@@ -1,8 +1,8 @@
 /**
  * The review pane inside My Work. It is the same ReviewPane the nest's Review
- * Queue uses, fed by the same review-queue read, so a change looks and decides
- * the same from either door. The nest comes from the row, so this works across
- * nests.
+ * Queue uses, fed by the same review-queue read (narrowed to this document),
+ * so a change looks and decides the same from either door. The nest comes
+ * from the row, so this works across nests.
  */
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -36,7 +36,9 @@ export function MyWorkReviewPane({
   /** Replaces the decision: your own submission has Withdraw instead. */
   panel?: ReactNode;
 }) {
-  const queue = useQuery(reads.reviewQueue(nestId));
+  // This document's request only: a page of the nest's queue (priority order)
+  // may not hold it once more than 50 are pending (PO-1686).
+  const queue = useQuery(reads.reviewQueue(nestId, "pending", nodeId));
   const settings = useNestSettings(nestId);
   // Only read once the row is gone, to say what became of it.
   const gone = !queue.isLoading && !(queue.data?.requests as ReviewRequest[] | undefined)?.some((r) => r.nodeId === nodeId);

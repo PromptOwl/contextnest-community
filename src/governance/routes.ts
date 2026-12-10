@@ -219,7 +219,7 @@ governanceRoutes.post("/stewards/sync", async (c) => {
   return c.json({ synced: count });
 });
 
-// GET /nests/:nestId/review-queue
+// GET /nests/:nestId/review-queue[?status=&limit=&offset=&node=]
 governanceRoutes.get("/review-queue", async (c) => {
   const nestId = c.req.param("nestId")!;
   const status = c.req.query("status") || "pending";
@@ -232,10 +232,14 @@ governanceRoutes.get("/review-queue", async (c) => {
   // requests here, not everyone's: a request names an unapproved draft, and
   // drafts are private to the people who work on the nest (CU-wdqcq05rz6).
   const ownOnly = await isPublicReader(nestId, c.get("userId"));
+  // ?node= — one document's request: the review pane reads the request it
+  // shows, which a page in priority order may not hold (PO-1686).
+  const node = c.req.query("node");
   const result = await reviews.getReviewQueue({
     nestId,
     status: status as any,
     ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
+    ...(node ? { nodeId: assertSafeNodeId(node) } : {}),
     limit,
     offset,
   });

@@ -1689,6 +1689,8 @@ Sets node status → `pending_review`. UI locks editing. Submitting is an edit-l
 
 Response: `{ "review": { "id": "...", "status": "approved", ... } }`.
 
+A document has one pending review at a time (`submit-review` refuses a second). If two exist anyway (two server instances racing, or rows from an older build), a decision — approve, bulk approve, reject, `cancel-review` — resolves the newest and closes every other pending request of that document as `cancelled`, `resolved_by: "system:superseded"`, with a `resolution_note` naming the request that was decided, so none is left in the queue.
+
 ### POST `/nests/:nestId/nodes/:nodeId/approve-with-edits`
 ```json
 { "content": "fixed text", "title": "…", "tags": ["…"], "changeNote": "…", "note": "Approved with reviewer edits", "baseVersion": 3 }
@@ -1723,7 +1725,9 @@ A pending external edit is text nobody approved, so it is served only for docume
 ```
 
 ### GET `/nests/:nestId/review-queue`
-Query: `?status=pending&limit=50&offset=0`
+Query: `?status=pending&limit=50&offset=0&node=<node id>`
+
+`node` (optional) narrows the answer to that one document's requests, with the same access rules and `canReview` annotation; an empty `node=` is no filter. A caller who reaches the nest only through its visibility still gets only their own requests, so naming someone else's document returns nothing. The My Work review pane reads the change it shows this way: a page in priority order may not hold it once more than 50 are pending.
 
 Returns ALL reviews for the nest (server does not gate by reviewer scope) — except to a caller who reaches the nest only through its visibility (`org` or `public`, an org contributor included): they get their **own** requests only, since a request names an unapproved draft. Each row carries `requestedByOrgContributor: true` when the requester reaches the nest only as an org contributor — the UI labels it "org contributor (not a collaborator)".
 ```json
