@@ -521,6 +521,8 @@ export interface AdminSettings {
   model_key_reason?: string | null;
   /** po-1419: a failing own key falls back to PromptOwl's gateway (default on). */
   model_fallback_promptowl?: boolean;
+  /** PO-1654: Hootie speaks first on Home by default. */
+  hootie_proactive?: boolean;
   /** Whether the licence has a PromptOwl gateway to fall back to (read-only). */
   model_fallback_available?: boolean;
   /** Write-only: provider → key to set, or null to clear. Sent to PromptOwl, never stored here. */
@@ -5528,6 +5530,17 @@ export interface HootieNode {
 }
 
 export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard } from "../../../src/hootie/cards";
+export type { Briefing, BriefLine, NextStep, NodeRef } from "../../../src/hootie/briefing-types";
+
+/**
+ * Home opened (POST /hootie/briefing, PO-1654): what changed since the last
+ * visit and what waits, with the paragraph. `proactive` turns Hootie
+ * speaking first off or on for this person; `snooze` hides one line until
+ * tomorrow. Off answers `{ proactive: false }` alone.
+ */
+export function openBriefing(body: { proactive?: boolean; snooze?: { nest_id: string; line_id: string } } = {}): Promise<import("../../../src/hootie/briefing-types").Briefing | { proactive: false }> {
+  return request("/hootie/briefing", { method: "POST", body: JSON.stringify(body) });
+}
 
 /**
  * The person's answer to a Hootie confirm card (POST /hootie/confirm): the
@@ -5578,6 +5591,8 @@ export async function chatWithHootie(
     history?: HootieTurn[];
     /** "Try it" (PO-1656): answer with this draft layer instead of the live one. */
     preview?: { layer: "organization" | "person"; text: string };
+    /** Home: the document a chip or Reassign is about, by id (PO-1706). */
+    ref?: import("../../../src/hootie/briefing-types").NodeRef;
   },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
@@ -5594,6 +5609,8 @@ export async function chatWithHootie(
       trail?: { searches: number; reads: number; broadened: boolean };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
       model_fallback?: { reason: string; note: string } | null;
+      /** Home (PO-1654): up to three follow-ups as chips. */
+      next?: import("../../../src/hootie/briefing-types").NextStep[];
     }) => void;
     error?: (message: string) => void;
   },

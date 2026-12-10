@@ -1544,6 +1544,7 @@ const HOOTIE_TOOLS = [
   "context_get",
   "context_list",
   "context_search",
+  "my_briefing",
 ];
 
 describe("POST /nests/:id/chat — searching again (context_search)", () => {

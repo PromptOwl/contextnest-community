@@ -7,8 +7,8 @@
  * screen in place of the chat until it is dismissed (EX-25): WelcomeGate, the
  * same gate All nests stands behind.
  *
- * Hootie speaking first (EX-21) needs a model call on open; until that is
- * built Hootie's conversation shows as it does in Chat, with nothing made up.
+ * Hootie speaks first (EX-21, PO-1654): HootiePanel on Home opens with the
+ * briefing (HootieBriefing.tsx), built from the person's own reads.
  */
 import { WelcomeGate } from "../../../components/WelcomeGate";
 import { HomeRail, HomeRailCount } from "../../../components/HomeRail";

@@ -108,6 +108,9 @@ export async function assemble(params: {
   /** The document the panel has open (one nest only), id-shaped already. */
   nodeId?: string | null;
   client?: ClientMetadata;
+  /** Home: the document a step is about (next-steps.ts NodeRef), read as
+   *  the person and handed over as a document like any other. */
+  subject?: { nestId: string; nodeId: string } | null;
   /** "Try it" (PO-1656): a draft layer instead of the live one. */
   preview?: LayerPreview | null;
 }): Promise<Assembled | null> {
@@ -141,6 +144,17 @@ export async function assemble(params: {
       body: { selector, hops: 1, max_tokens: room + approxTokens(own.blocks[at].markdown), include_drafts: true },
     });
     gathered.take(near);
+  } else if (!nestId && params.subject) {
+    // By id, as the open document is; a document this person can't open is
+    // a missing one.
+    const { nestId: inNest, nodeId } = params.subject;
+    const nest = principal.nests.get(inNest);
+    if (!nest || !(await principal.mayOpen(inNest, nodeId))) return null;
+    const own = await resolveContext({ ...base, nestId: inNest, body: { selector: `[[${nodeId}]]`, hops: 0, max_tokens: ANCHOR_BUDGET, include_drafts: true } });
+    const at = own.nodes.findIndex((n) => n.id === nodeId);
+    if (at < 0) return null;
+    // Its id rides with it, inside the block: data, like the title.
+    gathered.add({ ...own.nodes[at], nest_id: nest.id, nest_name: nest.name }, nestBlock(nest, `Id: ${nodeId}\n${modelBlock(own.blocks[at], ANCHOR_BUDGET)}`));
   }
 
   if (question && nestId) {

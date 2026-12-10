@@ -141,6 +141,7 @@ export const HISTORICAL_MIGRATIONS = [
   "111_access_request_invited_by",
   "115_nest_opens_on",
   "116_hootie_batches",
+  "112_hootie_home",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1687,6 +1688,11 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     );
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
   `);
+
+  // Migration 112 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
+  await db.exec(
+    "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
+  );
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

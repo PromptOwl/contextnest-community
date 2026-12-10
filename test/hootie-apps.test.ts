@@ -163,6 +163,8 @@ describe("tools, helpers and prompt lines are documents", () => {
     expect(docs.tools.find((t) => t.name === "app_write")).toMatchObject({ binds_to: "primitive:app_write", writes: true });
     expect(docs.helpers).toEqual([expect.objectContaining({ title: "App builder", tools: ["app_files", "app_read", "app_write", "app_edit"], steps: 4 })]);
     expect(docs.prompts.find((p) => p.requires.includes("app_write"))).toBeTruthy();
+    // PO-1654: Home's briefing as a tool, its op's argument fixed by the document.
+    expect(docs.tools.find((t) => t.name === "my_briefing")).toMatchObject({ binds_to: "mcp:context_my_work", writes: false, args: { sections: ["briefing"] } });
   });
   it("a document never widens a binding: a read doc on a writing primitive makes no tool; a missing op makes none", async () => {
     const { docTools } = await import("../src/hootie/tool-docs.js");

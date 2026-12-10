@@ -12,6 +12,7 @@
  *   mcp:<op>          an MCP op from the registry, run as the person through
  *                     the same admission and confirm path as every MCP call
  *   primitive:<name>  an executor a provider exports (the app file ops)
+ * `args` (mcp only) are fixed: they override what the model passes.
  * `writes: true` sends it through the confirm card. A document can never
  * widen anything (bindDoc): permission is the person's on the bound op, an
  * op the server's annotations call a write stays a write whatever the
@@ -27,6 +28,8 @@ export interface ToolDoc {
   binds_to: string;
   writes: boolean;
   input_schema?: Record<string, unknown>;
+  /** Fixed arguments for the bound op, over the model's. */
+  args?: Record<string, unknown>;
   description: string;
 }
 
@@ -46,6 +49,7 @@ export interface PromptDoc {
 /** What a primitive executor is: a tool without the words, which come from its document. */
 export type Primitive = Pick<HootieTool, "kind" | "validate" | "status" | "run"> & { writes: boolean };
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 export interface SystemDocs {
@@ -60,7 +64,7 @@ type Doc = { meta: Record<string, unknown>; body: string; title?: string };
 export function readSystemDocs(folders: { tools: Doc[]; agents: Doc[]; prompts: Doc[] }): SystemDocs {
   const tools = folders.tools.flatMap(({ meta, body }) =>
     typeof meta.name === "string" && typeof meta.binds_to === "string" && (body || meta.binds_to.startsWith("mcp:"))
-      ? [{ name: meta.name, binds_to: meta.binds_to, writes: meta.writes === true, description: body, ...(meta.input_schema && typeof meta.input_schema === "object" ? { input_schema: meta.input_schema as Record<string, unknown> } : {}) }]
+      ? [{ name: meta.name, binds_to: meta.binds_to, writes: meta.writes === true, description: body, ...(meta.input_schema && typeof meta.input_schema === "object" ? { input_schema: meta.input_schema as Record<string, unknown> } : {}), ...(isObject(meta.args) ? { args: meta.args } : {}) }]
       : [],
   );
   const helpers = folders.agents.flatMap(({ meta, body, title = meta.title }) =>
@@ -102,7 +106,15 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
       if (!entry || !offered(entry, ctx)) continue;
       const bound = bindDoc(d, entry);
       if (!runsNow(bound) && !ctx.proposals) continue;
-      out.push({ ...mcpEntryTool(bound, ctx), name: d.name === target ? target : d.name, ...(d.description ? { description: d.description } : {}), ...(d.input_schema ? { input_schema: d.input_schema } : {}) });
+      const tool = mcpEntryTool(bound, ctx);
+      const fixed = d.args;
+      out.push({
+        ...tool,
+        name: d.name === target ? target : d.name,
+        ...(d.description ? { description: d.description } : {}),
+        ...(d.input_schema ? { input_schema: d.input_schema } : {}),
+        ...(fixed ? { run: (input: unknown, signal: AbortSignal) => tool.run({ ...(isObject(input) ? input : {}), ...fixed }, signal) } : {}),
+      });
     } else if (kind === "primitive") {
       const p = primitives[target];
       if (!p) continue;

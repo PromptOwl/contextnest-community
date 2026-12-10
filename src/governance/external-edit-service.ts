@@ -232,6 +232,9 @@ async function scanDocumentForDriftInternal(
   // The listing reads these rows instead of walking the vault for
   // `_suggestions/` directories, so staging has to record the suggestion.
   await syncSuggestionRows(nestId, documentId, [...existing, result.meta]);
+  // The document's author hears about it (PO-1654 event nudge), if they can
+  // still open it. Best-effort; never fails the scan.
+  await import("../hootie/nudges.js").then((m) => m.notifyExternalEdit(nestId, documentId)).catch(() => undefined);
   return { meta: result.meta, created: true };
 }
 

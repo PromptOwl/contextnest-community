@@ -356,7 +356,7 @@ export async function callAs(
   }
   if (isMyWorkTool(name) && !nest) {
     // Across every nest, as GET /me/work answers it.
-    return runMyWorkTool(name, args, { userId: ctx.principal.userId, nestId: "", crossNest: true, client });
+    return runMyWorkTool(name, args, { userId: ctx.principal.userId, userEmail: ctx.principal.email, nestId: "", crossNest: true, client });
   }
   return handleServerToolCall(
       name,
