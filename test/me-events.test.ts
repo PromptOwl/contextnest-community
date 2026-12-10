@@ -110,6 +110,31 @@ describe("PO-1681 GET /me/events", () => {
     await v.close();
   });
 
+  // Rollup 3 review follow-up (#746): an inbox write used to look up every
+  // connected person in one unbounded `users WHERE id IN (...)` query, on
+  // every notice. Who is connected, and their email, is known in memory.
+  it("an inbox notice reaches the connected person without a users lookup", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const { insertNotification } = await import("../src/notify/inbox.js");
+    const p = await listen(priya);
+    await p.next("hello");
+    const db = getDb() as any;
+    const seen: string[] = [];
+    const spied = ["get", "all"].map((m) => {
+      const real = db[m];
+      db[m] = (sql: string, params?: unknown[]) => (seen.push(sql), real.call(db, sql, params));
+      return () => (db[m] = real);
+    });
+    try {
+      await insertNotification({ nestId, userEmail: priya.email, kind: "mention", subjectId: "nodes/x", message: "m" });
+      expect(await p.next("work.changed")).not.toBeNull();
+    } finally {
+      spied.forEach((undo) => undo());
+    }
+    expect(seen.filter((s) => /FROM users WHERE id IN/i.test(s))).toEqual([]);
+    await p.close();
+  });
+
   it("EX-2 an approval and a rejection reach the submitter", async () => {
     const d = await listen(dana);
     await d.next("hello");

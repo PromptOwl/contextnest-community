@@ -1501,6 +1501,35 @@ describe("event streams: ids count one topic only, and a stream ends with the ke
     }
   });
 
+  // Rollup 3 review follow-up (#745): EX-3 had no test.
+  it("PO-1680 EX-3 past the connect budget a new stream is refused with 429 and Retry-After; open streams stay", async () => {
+    const events: EventsModule = await import("../src/chat/events.js");
+    const { _reset } = await import("../src/shared/rate-limit.js");
+    _reset();
+    const opened = [];
+    for (let i = 0; i < events.STREAM_CONNECT_BUDGET.max; i++) {
+      const s = await subscribe(sam);
+      expect(s.status).toBe(200);
+      opened.push(s);
+    }
+    const refused = await subscribe(sam);
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(events._subscriberCount(nestId, sam.userId)).toBe(events.MAX_STREAMS_PER_USER);
+    for (const s of opened) await s.close();
+    _reset();
+  });
+
+  // Rollup 3 review follow-up (#745): ids are per topic and live in memory,
+  // so after a restart a client's Last-Event-ID can be ahead of the topic.
+  // That must be a reset (re-read), never a silent "resumed, nothing missed".
+  it("a Last-Event-ID ahead of the topic (the server restarted) gets a reset, not an empty resume", async () => {
+    const s = await subscribe(rita, { lastEventId: "999999" });
+    expect((await s.next("hello"))?.data).toMatchObject({ resume: false });
+    expect((await s.next("reset"))?.event).toBe("reset");
+    await s.close();
+  });
+
   it("PO-1729 EX-3 a stream opened with a key that still exists keeps delivering across heartbeats", async () => {
     const events: EventsModule = await import("../src/chat/events.js");
     const key = await mintKey(rita, "sse-live");

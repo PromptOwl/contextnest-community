@@ -28,7 +28,7 @@ export interface EventStreamOptions {
   /** The bus topic: a nest id for chat. */
   topic: string;
   userId: string;
-  /** What the `hello` event carries besides nothing else. */
+  /** Extra fields for the `hello` event (it always carries `resume`). */
   hello: Record<string, unknown>;
   /** May this subscriber be sent this event? Default: yes. */
   canSee?: (ev: StoredChatEvent) => Promise<boolean>;

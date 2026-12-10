@@ -4,6 +4,9 @@
  * call: a hundred calls in a second cost two runs, and nothing that happened
  * during the burst is left unannounced. The server-side twin of `coalesce`
  * in ui/src/lib/work-events.ts.
+ *
+ * The run at the end of a burst replays the FIRST call's `fn`: every caller
+ * must pass a `fn` that depends only on its `key`, never on per-call data.
  */
 export const BURST_MS = 500;
 

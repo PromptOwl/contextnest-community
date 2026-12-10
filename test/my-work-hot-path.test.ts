@@ -111,7 +111,8 @@ describe("inbox access is checked per nest, not per document", () => {
 
 describe("chat unread lists channels without crawling the nest", () => {
   it("EX-4: the channels come from node_index; archived channels stay out", async () => {
-    const { _resetUnreadCache, chatUnreadSummary } = await import("../src/chat/unread.js");
+    const { chatUnreadSummary } = await import("../src/chat/unread.js");
+    const { _resetUnreadCache } = await import("../src/chat/unread-cache.js");
     await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/archive`, {}, owner.apiKey);
     _resetUnreadCache();
     indexReads.channels = 0;
@@ -164,3 +165,66 @@ describe("the rows kept are exactly the per-document rule's", () => {
   });
 });
 
+
+// Rollup 3 review follow-up (#750): the access-table cells that had no test.
+describe("the deny and hidden cells of the access table", () => {
+  let nest: string;
+  let steward: { apiKey: string; email: string; userId: string };
+  let colleague: { apiKey: string; email: string; userId: string };
+  const covered: string[] = [];
+  const uncovered: string[] = [];
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    steward = await registerUser(app, "hot-steward@example.com", "Steward");
+    colleague = await registerUser(app, "hot-colleague@example.com", "Colleague");
+    nest = (await jsonRequest(app, "POST", "/nests", { name: "Scoped" }, owner.apiKey)).data.nest.id;
+    for (let i = 0; i < 2; i++) {
+      covered.push((await jsonRequest(app, "POST", `/nests/${nest}/nodes`, { title: `Covered ${i}`, content: `# Covered ${i}\n` }, owner.apiKey)).data.node.id);
+      uncovered.push((await jsonRequest(app, "POST", `/nests/${nest}/nodes`, { title: `Other ${i}`, content: `# Other ${i}\n` }, owner.apiKey)).data.node.id);
+    }
+    expect((await jsonRequest(app, "PATCH", `/nests/${nest}/settings`, { stewardship_enabled: true }, owner.apiKey)).status).toBeLessThan(300);
+    for (const d of covered) {
+      const r = await jsonRequest(app, "POST", `/nests/${nest}/stewards`, { scope: "document", nodePattern: d, email: steward.email, role: "reviewer" }, owner.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    }
+    for (const d of [...covered, ...uncovered]) {
+      await getDb().run(
+        "INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at) VALUES (?, ?, ?, 'mention', ?, 'mentioned you', ?)",
+        [randomUUID(), nest, steward.email, d, new Date().toISOString()],
+      );
+    }
+    // Chat: a member of the first nest who is not in its private channel.
+    await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: colleague.email, permission: "write" }, owner.apiKey);
+    const priv = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "board", private: true }, owner.apiKey);
+    expect(priv.status, JSON.stringify(priv.data)).toBe(201);
+    await settleSeals();
+  }, 120_000);
+
+  it("a steward-scoped member keeps exactly the rows canOpenNode keeps (batch, then the re-check)", async () => {
+    const { canOpenNode } = await import("../src/governance/mention-notify.js");
+    const expected: string[] = [];
+    for (const d of [...covered, ...uncovered]) if (await canOpenNode(nest, d, steward.userId, steward.email)) expected.push(d);
+    const got = (await listNotifications(steward.email, { unreadOnly: true, limit: 50 })).filter((r) => r.nest_id === nest).map((r) => r.node_id);
+    expect(new Set(got)).toEqual(new Set(expected));
+    for (const d of covered) expect(got).toContain(d);
+  });
+
+  it("a grant-only person gets no chat unread for the nest (not a member)", async () => {
+    const { chatUnreadSummary } = await import("../src/chat/unread.js");
+    const { _resetUnreadCache } = await import("../src/chat/unread-cache.js");
+    _resetUnreadCache();
+    const data = await chatUnreadSummary({ userId: grantee.userId, email: grantee.email });
+    expect(data.nests.map((n) => n.nest_id)).not.toContain(nestId);
+  });
+
+  it("a private channel the caller is not in stays out of their chat unread; its member sees it", async () => {
+    const { chatUnreadSummary } = await import("../src/chat/unread.js");
+    const { _resetUnreadCache } = await import("../src/chat/unread-cache.js");
+    _resetUnreadCache();
+    const theirs = (await chatUnreadSummary({ userId: colleague.userId, email: colleague.email })).nests.find((n) => n.nest_id === nestId);
+    expect(theirs?.channels.map((c) => c.id)).toEqual(["nodes/channels/general"]);
+    const mine = (await chatUnreadSummary({ userId: owner.userId, email: owner.email })).nests.find((n) => n.nest_id === nestId);
+    expect(mine?.channels.map((c) => c.id).sort()).toEqual(["nodes/channels/board", "nodes/channels/general"]);
+  });
+});

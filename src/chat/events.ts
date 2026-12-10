@@ -9,7 +9,8 @@
  * change? }`, so a client re-reads that message; nothing here depends on
  * those features existing.
  *
- * Subscribers are the SSE streams in routes.ts (`GET /nests/:id/chat/events`).
+ * Subscribers are the SSE streams served by shared/event-stream.ts: a nest's
+ * chat (`GET /nests/:id/chat/events`) and a person's own (`GET /me/events`).
  * Each event gets an id from its topic's own counter (a nest, or one person's
  * stream) and is kept in a short per-topic ring buffer. Ids count one topic
  * only: a server-wide counter told every subscriber how busy everyone else
@@ -69,7 +70,8 @@ export const MAX_STREAMS_PER_USER = 5;
 export const STREAM_CONNECT_BUDGET = { max: 60, windowMs: 60_000 };
 const DEFAULT_HEARTBEAT_MS = 20_000;
 
-/** The last id given out per topic. */
+/** The last id given out per topic. One small entry per nest or person that
+ *  ever had an event; never pruned, so ids stay monotonic for the process. */
 const seqs = new Map<string, number>();
 const rings = new Map<string, StoredChatEvent[]>();
 const subscribers = new Map<string, Set<ChatSubscriber>>();
@@ -160,7 +162,10 @@ export function replaySince(nestId: string, lastId: string | undefined): { event
   const n = Number(lastId);
   if (!lastId || !Number.isFinite(n) || n < 0) return { events: [], tooOld: false };
   const ring = rings.get(nestId) ?? [];
-  if (n >= latestEventId(nestId)) return { events: [], tooOld: false };
+  // Ahead of this topic: ids live in memory, so the process restarted since
+  // the client's last event. Whatever it missed is gone: re-read.
+  if (n > latestEventId(nestId)) return { events: [], tooOld: true };
+  if (n === latestEventId(nestId)) return { events: [], tooOld: false };
   // Complete only if nothing buffered for this topic was dropped after `n`:
   // the buffer must still reach back to `n` (ephemeral events are never in
   // it, so "the next id" is not the test).

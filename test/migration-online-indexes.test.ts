@@ -26,14 +26,14 @@ d("migration 113 builds its indexes online (Postgres)", { timeout: 90_000 }, () 
   const cleanups: Array<() => Promise<void>> = [];
   let n = 0;
 
-  async function freshSchema() {
+  async function freshSchema(extraOptions = "") {
     const { Pool } = await import("pg");
     const { PostgresAdapter } = await import("../src/db/adapter.postgres.js");
     const schema = `cnst_online_${process.pid}_${Date.now()}_${n++}`;
     const admin = new Pool({ connectionString: URL });
     await admin.query(`CREATE SCHEMA ${schema}`);
     await admin.end();
-    const pool = new Pool({ connectionString: URL, options: `-c search_path=${schema}` });
+    const pool = new Pool({ connectionString: URL, options: `-c search_path=${schema} ${extraOptions}`.trim() });
     const adapter = new PostgresAdapter(pool);
     cleanups.push(async () => {
       await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
@@ -169,5 +169,33 @@ d("migration 113 builds its indexes online (Postgres)", { timeout: 90_000 }, () 
     const got = await indexes(db);
     for (const name of NEW_INDEXES) expect(got[name]?.valid, name).toBe(true);
     expect(got[OLD_INDEX]).toBeUndefined();
+  });
+
+  // Rollup 3 G2 check: the lock's transaction sits idle while the migration
+  // works on other connections. A server-side idle-in-transaction timeout
+  // used to kill it mid-boot, failing the boot after the work was done.
+  it("EX-10: a boot survives idle_in_transaction_session_timeout shorter than the migration", async () => {
+    const db = await freshSchema("-c idle_in_transaction_session_timeout=300");
+    await migrate(db);
+    const got = await indexes(db);
+    for (const name of NEW_INDEXES) expect(got[name]?.valid, name).toBe(true);
+  });
+});
+
+// Not gated: a pool of one deadlocks the boot (the lock holds the only
+// connection), so the setting is refused with a clear message instead.
+describe("DB_POOL_MAX", () => {
+  it("below 2 is refused at startup, with the reason", async () => {
+    const { config } = await import("../src/config.js");
+    const prev = process.env.DB_POOL_MAX;
+    try {
+      process.env.DB_POOL_MAX = "1";
+      expect(() => config.DB_POOL_MAX).toThrow(/at least 2/);
+      process.env.DB_POOL_MAX = "2";
+      expect(config.DB_POOL_MAX).toBe(2);
+    } finally {
+      if (prev === undefined) delete process.env.DB_POOL_MAX;
+      else process.env.DB_POOL_MAX = prev;
+    }
   });
 });

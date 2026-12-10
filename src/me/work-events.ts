@@ -51,21 +51,30 @@ export function announceWork(userId: string, what: WorkChange): void {
   });
 }
 
-/** Everyone with a stream open on this instance. */
-async function connected(): Promise<Array<{ id: string; email: string }>> {
-  const online = connectedPeople();
-  if (online.length === 0) return [];
-  return (await getDb().all(
-    `SELECT id, LOWER(email) AS email FROM users WHERE id IN (${online.map(() => "?").join(",")})`,
-    online,
-  )) as Array<{ id: string; email: string }>;
+/**
+ * The email of each person who opened a stream on this instance, set at
+ * every open (a changed email is picked up at the next one). Bounded by the
+ * people who have connected since boot. With it a signal never needs a
+ * users lookup: an inbox write used to query every connected person, in one
+ * unbounded `IN (...)`, on every notice.
+ */
+const emailOf = new Map<string, string>();
+
+/** Everyone with a stream open on this instance. No query. */
+function connected(): Array<{ id: string; email: string }> {
+  const out: Array<{ id: string; email: string }> = [];
+  for (const id of connectedPeople()) {
+    const email = emailOf.get(id);
+    if (email) out.push({ id, email });
+  }
+  return out;
 }
 
 /** The same, for a person known by email (an inbox row). Never throws. */
 export async function announceWorkTo(email: string, what: WorkChange): Promise<void> {
   try {
     const who = email.toLowerCase();
-    for (const p of await connected()) if (p.email === who) announceWork(p.id, what);
+    for (const p of connected()) if (p.email === who) announceWork(p.id, what);
   } catch (err) {
     console.error("[work-events] announce failed", err);
   }
@@ -84,7 +93,7 @@ export async function announceReviewChange(nestId: string, requestedBy: string |
 
 async function announceApprovers(nestId: string): Promise<void> {
   try {
-    const people = await connected();
+    const people = connected();
     if (people.length === 0) return;
     // Imported here: my-work reads the review queue, which calls this.
     const { canApproveInNest } = await import("./my-work.js");
@@ -106,7 +115,7 @@ export async function announceChatChange(
   opts: { container?: string | null; exceptEmail?: string | null; alsoEmail?: string | null } = {},
 ): Promise<void> {
   try {
-    const people = await connected();
+    const people = connected();
     if (people.length === 0) return;
     const { isNestMember } = await import("../channels/channel-service.js");
     const { canReadContainer } = await import("../chat/preferences.js");
@@ -149,7 +158,9 @@ function onChatEvent(ev: StoredChatEvent): void {
 onNestChatEvent(onChatEvent);
 
 /** GET /me/events: the caller's own stream. */
-export function serveWorkEvents(c: Context): Promise<Response> {
+export async function serveWorkEvents(c: Context): Promise<Response> {
   const userId = c.get("userId") as string;
+  const me = (await getDb().get("SELECT LOWER(email) AS email FROM users WHERE id = ?", [userId])) as { email?: string } | undefined;
+  if (me?.email) emailOf.set(userId, me.email);
   return serveEventStream(c, { topic: personTopic(userId), userId, hello: {} });
 }

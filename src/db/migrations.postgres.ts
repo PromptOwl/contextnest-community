@@ -246,7 +246,14 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     // a snapshot, open on this connection until the transaction ends.
     const tryLock = () =>
       lock.get<{ locked: boolean }>(`SELECT pg_try_advisory_xact_lock(${MIGRATION_LOCK_KEY}) AS locked`);
-    while (!(await tryLock())?.locked) await sleep(MIGRATION_LOCK_POLL_MS);
+    // This transaction sits idle while the migration works on other
+    // connections; a server-side idle-in-transaction timeout must not end it
+    // mid-boot. SET takes no snapshot.
+    await lock.exec("SET LOCAL idle_in_transaction_session_timeout = 0");
+    for (let waited = 0; !(await tryLock())?.locked; waited += MIGRATION_LOCK_POLL_MS) {
+      if (waited > 0 && waited % 10_000 === 0) console.log(`[migrate] waiting ${waited / 1000}s for another instance's migration (advisory lock ${MIGRATION_LOCK_KEY})`);
+      await sleep(MIGRATION_LOCK_POLL_MS);
+    }
     await migrate(db);
   });
 }
