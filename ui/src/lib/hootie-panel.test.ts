@@ -102,3 +102,13 @@ describe("Hootie answer text — every [[link]] renders", () => {
     );
   });
 });
+
+describe("opening Hootie with a question in the box (PO-1615 EX-3)", () => {
+  it("the open event carries the draft; a plain open carries none", async () => {
+    const { hootieOpenEvent, draftOfOpenEvent } = await import("./hootie-panel");
+    expect(draftOfOpenEvent(hootieOpenEvent("How do I build an app in this nest?"))).toBe("How do I build an app in this nest?");
+    expect(draftOfOpenEvent(hootieOpenEvent())).toBeNull();
+    expect(draftOfOpenEvent(new Event("hootie:open"))).toBeNull();
+    expect(hootieOpenEvent().type).toBe("hootie:open");
+  });
+});

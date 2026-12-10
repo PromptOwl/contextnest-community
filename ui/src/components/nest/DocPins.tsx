@@ -11,6 +11,8 @@
  *   <AppTile>        a pinned app (PO-1613): icon + title, opens the view as
  *                    the app, full screen. The nest front's Apps row and
  *                    Home's Your apps row both use it.
+ *   <AppsEmptyLine>  an Apps row with no apps (PO-1615): "Build your first
+ *                    app: ask Hootie, or New → App".
  *
  * Both render nothing unless /health says experimental.doc_pins is on, so the
  * switch hides every trace of the feature — the routes 404 at the same moment.
@@ -23,7 +25,8 @@ import { useAuth } from "../../auth/AuthContext";
 import * as api from "../../lib/api";
 import { keys, reads } from "../../lib/queries";
 import { movePin, pinStateFor } from "../../lib/doc-pins";
-import { appHref, pinMenuLabels, splitAppPins } from "../../lib/app-pins";
+import { appHref, appsEmptyActions, hootieAvailable, appsEmptyText, HOOTIE_APP_QUESTION, pinMenuLabels, splitAppPins } from "../../lib/app-pins";
+import { hootieOpenEvent } from "../../lib/hootie-panel";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -42,11 +45,15 @@ function errorText(e: unknown, fallback: string) {
 export function PinnedStrip({
   nestId,
   onOpenDocument,
+  onNewApp,
 }: {
   nestId: string;
   onOpenDocument: (nodeId: string) => void;
+  /** Opens the nest's New dialog; given only to someone who can write here
+   *  (PO-1615: the empty Apps row's "New → App"). */
+  onNewApp?: () => void;
 }) {
-  const { docPinsEnabled } = useAuth();
+  const { docPinsEnabled, hootieEnabled, runnerKeyConfigured, isAdmin } = useAuth();
   const { data } = useQuery({ ...reads.docPins(nestId), enabled: docPinsEnabled });
   const qc = useQueryClient();
   const [dragging, setDragging] = useState<string | null>(null);
@@ -63,7 +70,9 @@ export function PinnedStrip({
         .map((id) => rest.editorial.find((p) => p.node_id === id))
         .filter((p): p is api.DocPin => !!p)
     : rest.editorial;
-  if (editorial.length === 0 && personal.length === 0 && apps.length === 0) return null;
+  // No apps yet: the Apps row says how to build one (PO-1615).
+  const empty = appsEmptyActions({ docPinsEnabled, appCount: apps.length, canWrite: !!onNewApp, hootieEnabled: hootieAvailable({ hootieEnabled, runnerKeyConfigured, isAdmin }) });
+  if (editorial.length === 0 && personal.length === 0 && apps.length === 0 && !empty) return null;
 
   const unpin = async (nodeId: string, scope: api.DocPinScope) => {
     try {
@@ -160,6 +169,15 @@ export function PinnedStrip({
           </div>
         </div>
       )}
+      {empty && (
+        <div className="space-y-1" data-testid="nest-apps-empty">
+          <div className="text-xs font-medium text-muted-foreground">Apps</div>
+          <AppsEmptyLine
+            onAskHootie={empty.askHootie ? () => window.dispatchEvent(hootieOpenEvent(HOOTIE_APP_QUESTION)) : undefined}
+            onNewApp={empty.newApp ? onNewApp : undefined}
+          />
+        </div>
+      )}
       {(editorial.length > 0 || personal.length > 0) && (
         <div className="rounded-lg border bg-muted/30 p-3 space-y-2" data-testid="pinned-strip">
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -184,6 +202,32 @@ export function PinnedStrip({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The empty Apps row (PO-1615): one quiet line with its two actions as
+ * text links. A missing callback leaves that action out of the sentence.
+ */
+export function AppsEmptyLine({ onAskHootie, onNewApp }: { onAskHootie?: () => void; onNewApp?: () => void }) {
+  const { hootieBrand } = useAuth();
+  const words = appsEmptyText(hootieBrand.name);
+  const link = "font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm";
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="apps-empty-line">
+      {words.lead}{" "}
+      {onAskHootie && (
+        <button type="button" className={link} onClick={onAskHootie} data-testid="apps-empty-ask-hootie">
+          {words.askHootie}
+        </button>
+      )}
+      {onAskHootie && onNewApp && ", or "}
+      {onNewApp && (
+        <button type="button" className={link} onClick={onNewApp} data-testid="apps-empty-new-app">
+          {words.newApp}
+        </button>
+      )}
+    </p>
   );
 }
 

@@ -1176,6 +1176,9 @@ export default function App() {
           .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
       },
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
+      // The nest's New dialog, as the top bar's New document opens it (PO-1615).
+      openNewDocument: (nestId, nestName, isOwner) =>
+        setView({ page: "nest", nestId, nestName, isOwner, isAnonOwned: false, tab: "documents", newDocRequest: Date.now() }),
     }),
     [setView, qc],
   );

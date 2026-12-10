@@ -35,6 +35,8 @@ export interface AppNav {
   openChannel: (nestId: string, nestName: string, channel?: string | null, thread?: string | null) => void;
   /** Keys are minted and rotated on their own page, never inline. */
   manageKeys: () => void;
+  /** Open a nest with its New dialog showing (the top bar's New document). */
+  openNewDocument?: (nestId: string, nestName: string, isOwner: boolean) => void;
   /** Return to the page this one was opened from (the header bell), if any. */
   goBack?: () => void;
 }
