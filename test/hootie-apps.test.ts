@@ -157,8 +157,8 @@ beforeEach(() => {
 
 describe("tools, helpers and prompt lines are documents", () => {
   it("the system seed defines the app tools, the launch tools, the App builder and the apps prompt", async () => {
-    const { systemDocs } = await import("../src/hootie/tool-docs.js");
-    const docs = await systemDocs();
+    const { systemSnapshot } = await import("../src/hootie/system-nest.js");
+    const docs = await systemSnapshot();
     expect(docs.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["app_edit", "app_files", "app_read", "app_write", "context_app_pin", "context_metacognition_list", "context_metacognition_run"]));
     expect(docs.tools.find((t) => t.name === "app_write")).toMatchObject({ binds_to: "primitive:app_write", writes: true });
     expect(docs.helpers).toEqual([expect.objectContaining({ title: "App builder", tools: ["app_files", "app_read", "app_write", "app_edit"], steps: 4 })]);
@@ -224,9 +224,10 @@ describe("pure parts", () => {
     expect(el("nest-write-token")!.textContent).toBe("null");
   });
   it("a helper's settings come from its tags; it never gets the task tool", async () => {
-    const { subagentSettings, MAX_STEPS } = await import("../src/hootie/task-provider.js");
-    expect(subagentSettings(["#tool:app_read", "tool:task", "steps:99"])).toEqual({ tools: ["app_read"], steps: MAX_STEPS });
-    expect(subagentSettings([]).tools).toEqual([]);
+    const { helperAgent, tagSettings, MAX_STEPS, DEFAULT_STEPS } = await import("../src/hootie/helper-agent.js");
+    const of = (tags: string[]) => helperAgent({ nestId: "n", id: "nodes/h", title: "H", ...tagSettings(tags) });
+    expect(of(["#tool:app_read", "tool:task", "steps:99"])).toMatchObject({ tools: ["app_read"], steps: MAX_STEPS });
+    expect(of([])).toMatchObject({ tools: [], steps: DEFAULT_STEPS });
   });
 });
 
@@ -366,6 +367,26 @@ describe("launching", () => {
     expect(confirmCard(e.events)).toBeUndefined();
   });
 
+  it("PO-1666 fix: pause and resume change only the agent's switch; extra settings the model adds never reach the op", async () => {
+    const cfg = { persona: { name: "Curator", avatar: "CU" }, scope: { read: [], propose: [] }, caps: { max_proposals: 3 } };
+    const put = await jsonRequest(app, "PUT", `/nests/${fernhill}/metacognition/nodes/curator`, cfg, priya.apiKey);
+    expect(put.status, JSON.stringify(put.data)).toBe(200);
+    const agent = async () => (await jsonRequest(app, "GET", `/nests/${fernhill}/metacognition/nodes/curator`, undefined, priya.apiKey)).data.agent;
+    for (const enabled of [false, true]) {
+      // What the recording run's model did: only some settings, beside the switch.
+      scriptedRounds = [{ calls: [{ name: "pause_agent", input: { nest: "Fernhill", agent: "nodes/curator", enabled, caps: { max_steps: 5 } } }] }, { text: "On the card." }];
+      const r = await chat(priya, enabled ? "resume the curator" : "pause the curator");
+      const card = confirmCard(r.events);
+      expect(card.actions[0].tool).toBe("context_metacognition_configure");
+      const c = await confirmAll(priya, card);
+      expect(c.data.results[0].ok, c.text).toBe(true);
+      const a = await agent();
+      expect(a.enabled).toBe(enabled);
+      expect(a.persona.name).toBe("Curator");
+      expect(a.caps.max_proposals).toBe(3);
+    }
+  });
+
   it("EX-6: listing a nest's agents is a read (the server's annotations say so): it runs at once, no card; an editor is still refused by the op", async () => {
     scriptedRounds = [{ calls: [{ name: "context_metacognition_list", input: { nest: "Fernhill" } }] }, { text: "ok" }];
     modelRounds = [];
@@ -443,7 +464,7 @@ describe("subagents", () => {
     const runs: any[] = [];
     let childTurn: any = null;
     let childTools: string[] = [];
-    const tool = taskTool(ctx, [{ nest: fern, id: helperId, title: "App builder", description: null, tools: [], steps: 3 }], {
+    const tool = taskTool(ctx, [{ nestId: fern.id, id: helperId, handle: null, title: "App builder", description: null, instructions: null, tools: [], steps: 3 }], {
       toolsFor: () => [{ name: "task" }, { name: "app_read" }] as any,
       run: async function* (p) {
         childTurn = p.turn;

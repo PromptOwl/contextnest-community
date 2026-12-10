@@ -30,6 +30,7 @@ import { DocStream } from "../../../components/DocStream";
 import { HootiePanel } from "../../../components/HootiePanel";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { AddAgentDialog } from "../../../components/AddAgentDialog";
+import { AgentsRoomPane } from "../../../components/chat/AgentsRoomPane";
 import hootieIcon from "../../../assets/hootie.svg";
 import { ChannelIcon } from "../../../components/chat/ChannelIcon";
 
@@ -158,11 +159,14 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   const scoped = scope !== "all" && nests.some((n) => n.nest_id === scope) ? scope : "all";
   const rows = useMemo(() => chatRows(summary.data, convMap, scoped, query), [summary.data, convMap, scoped, query]);
   const mentions = useQuery(reads.myMentions());
-  const agents = useQuery({ ...reads.myAgents(), enabled: agentStreamEnabled, refetchInterval: 60_000 });
+  const agents = useQuery({
+    ...reads.myAgents(),
+    enabled: agentStreamEnabled,
+    // Fast while an agent works and the room is open, else as before.
+    refetchInterval: (q) => (place?.kind === "agents" && (q.state.data?.room?.threads ?? []).some((t) => t.status === "working") ? 3_000 : 60_000),
+  });
   const myMentions = (mentions.data?.mentions ?? []).filter((m) => scoped === "all" || m.nest_id === scoped);
   const myAgents = (agents.data?.threads ?? []).filter((t) => scoped === "all" || t.nest_id === scoped);
-  // A reply waiting on me comes before my agents' own last words.
-  const agentThreads = [...myAgents].sort((a, b) => Number(b.answered) - Number(a.answered));
   const [done, setDone] = useState<string | null>(null);
   // PO-1557: add an agent from My agents, in the nests where hiring one is
   // open to this person (writers).
@@ -219,7 +223,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             {hootie && <Row testId="one-chat-hootie" icon={<img src={hootieBrand.logo_url || hootieIcon} alt="" referrerPolicy="no-referrer" className={ICON} />} label={hootieBrand.name} active={at("hootie")} onClick={() => setPlace({ kind: "hootie" })} />}
             {docStreamEnabled && <Row testId="one-chat-updates" icon={<Rss className={ICON} />} label="Updates" active={at("updates")} onClick={() => setPlace({ kind: "updates" })} />}
             <Row testId="one-chat-mentions" icon={<AtSign className={ICON} />} label="Mentions" count={myMentions.length} active={at("mentions")} onClick={() => setPlace({ kind: "mentions" })} />
-            {agentStreamEnabled && <Row testId="one-chat-agents" icon={<Bot className={ICON} />} label="My agents" count={answered} active={at("agents")} onClick={() => setPlace({ kind: "agents" })} />}
+            {agentStreamEnabled && <Row testId="one-chat-agents" icon={<Bot className={ICON} />} label="Agents" count={answered} active={at("agents")} onClick={() => setPlace({ kind: "agents" })} />}
           </div>
         )}
         {(rows.direct.length > 0 || tools?.newMessage) && (
@@ -346,9 +350,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
           </Pane>
         )}
         {at("agents") && (
-          <Pane
-            title="My agents"
-            hint="What agents wrote under your name, in every nest you can read. Open one to answer it, or to talk to it with an @mention."
+          <Pane title="Agents" hint="Agents at work with each other, in every nest you can read. Open a thread to follow it, step in, or stop an agent."
             action={
               canRegisterIn.length > 0 ? (
                 <Button size="sm" variant="outline" onClick={() => setRegistering(true)} data-testid="my-agents-register">
@@ -358,47 +360,22 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
               ) : null
             }
           >
-            {agents.isError ? (
-              <p className="text-sm text-muted-foreground">
-                Couldn&rsquo;t load your agents.{" "}
-                <button type="button" className="text-primary underline" onClick={() => void agents.refetch()}>
-                  Retry
-                </button>
-              </p>
-            ) : myAgents.length === 0 ? (
-              <div className="space-y-3 text-sm text-muted-foreground">
-                <p>{agents.isLoading ? "Loading…" : noAgentsYet}</p>
-                {!agents.isLoading && nests[0] && (
-                  <Button size="sm" variant="outline" onClick={() => openNest(nests[0].nest_id, nests[0].nest_name, false, false)}>
-                    Open {nests[0].nest_name}
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <ul className="max-w-3xl divide-y rounded-lg border" data-testid="my-agents">
-                {agentThreads.map((t) => (
-                  <li key={t.thread_id} className="flex items-start gap-3 px-4 py-3">
-                    <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted">
-                      <Bot className="h-4 w-4" aria-hidden />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm">
-                        <span className="font-semibold">{t.agents.join(" and ")}</span>
-                        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground">for you</span>
-                        <span className="ml-2 text-xs text-muted-foreground">
-                          {t.nest_name}
-                          {t.channel ? `, ${channelLabel({ name: t.channel, private: t.channel_private })}` : t.kind === "conversation" ? ", direct message" : ", document comment"} · {relTime(t.at)}
-                        </span>
-                      </p>
-                      <p className="mt-0.5 break-words text-sm text-muted-foreground">{plainExcerpt(t.excerpt, adminStatus?.me ? [adminStatus.me] : [])}</p>
-                    </div>
-                    <Button size="sm" variant={t.answered ? "default" : "outline"} onClick={() => openAgentThread(t)} data-testid="my-agents-open">
-                      {t.answered ? "Read the reply" : "Open"}
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <AgentsRoomPane
+              room={agents.data?.room ?? null}
+              loading={agents.isLoading}
+              error={agents.isError}
+              onRetry={() => void agents.refetch()}
+              scope={scoped}
+              onOpenThread={(t) => openAgentThread({ ...t, agents: [], excerpt: "", at: t.last_at, answered: false })}
+              onOpenRoom={async (nestId, nestName, make) => {
+                try {
+                  if (make) await api.createChannel(nestId, { name: "agents-room", purpose: "Agents room: give agents a task, watch them work together, stop or redirect them." });
+                  setPlace({ kind: "channel", nestId, nestName, channel: "agents-room", thread: null });
+                } catch (e: any) {
+                  toast.error(e?.message || "Could not open the Agents room");
+                }
+              }}
+            />
           </Pane>
         )}
         <AddAgentDialog open={registering} onOpenChange={setRegistering} nests={canRegisterIn} defaultNest={scoped === "all" ? null : scoped} />

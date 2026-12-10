@@ -32,32 +32,25 @@
  * gateway). Off → 404 (the route doesn't exist); none → 503 with a reason.
  */
 import { sessionGuard } from "../auth/sessions.js";
-import { randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isChannelNode } from "../channels/channel-service.js";
 import { config } from "../config.js";
-import { hootieModel } from "../shared/model-credential.js";
 import type { ModelRouteTrace } from "../shared/model-route.js";
-import { hasEntitlement } from "../auth/entitlements.js";
-import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
-import { gatheredKey, oneNest, type GatheredNode } from "./retrieval.js";
-import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
-import type { ProviderContext } from "./providers/index.js";
+import type { GatheredNode } from "./retrieval.js";
+import { prepareTurn } from "./prepare.js";
 import { confirmRoute } from "./confirm-routes.js";
-import { registerExecutor } from "./confirm.js";
+import { Proposals, propose, registerExecutor } from "./confirm.js";
 import { previewFrom } from "./instructions.js";
 import { shapedCard } from "./shaped.js";
 import { isServerAdminUserId } from "../shared/access.js";
-import type { RegistryContext } from "./mcp-provider.js";
 
-import { dataFenceTag, AccessLostError } from "./agent.js";
-import { HELPER_RESERVE_MS, hootieRoute, loop, runTurn } from "./runner.js";
-import { resolvePrincipal } from "./principal.js";
+import { AccessLostError } from "./agent.js";
+import { failureText, hootieRoute, NoModelKeyError, runTurn } from "./runner.js";
 import { notASession } from "./session-only.js";
-import { CHAT_BUDGET, EFFORT_PRESETS, TurnContext, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
+import { CHAT_BUDGET, stoppedLine, turnDeadline } from "./turn.js";
 import { isNodeIdShaped } from "../shared/node-id.js";
 import { nextSteps, parseRef, REF_NOTE } from "./next-steps.js";
 import { inertAnswer } from "./inert.js";
@@ -68,13 +61,8 @@ import { extractMentions } from "../shared/mentions.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { trackEvent } from "../telemetry/tracker.js";
-import {
-  describeModelError,
-  type ModelTurn,
-  ModelRefusedError,
-} from "./model.js";
+import type { ModelTurn } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
-import { buildSystemPrompt } from "./prompt.js";
 import { recordOutbound } from "../notify/outbound-log.js";
 import { noModelKeyReason } from "../shared/model-key-copy.js";
 
@@ -130,13 +118,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   // rate limit or an outage is asked again on PromptOwl's gateway (po-1419).
   const hr = await hootieRoute();
   if (!hr) {
-    return c.json(
-      {
-        error: noModelKeyReason(hasEntitlement("byok")),
-        reason: "no_api_key",
-      },
-      503,
-    );
+    const none = new NoModelKeyError();
+    return c.json({ error: none.message, reason: none.reason }, 503);
   }
   const { route } = hr;
 
@@ -193,87 +176,33 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     );
   }
   const userEmail = await resolveCallerEmail(userId);
-  const baseUrl = requestBaseUrl(c.req.url);
-  // Who asks and where, resolved once for the turn (principal.ts). The
-  // browser session that asked must still be alive: a sign-out mid-turn
+  // The turn, put together the one way every surface does it (prepare.ts).
+  // The browser session that asked must still be alive: a sign-out mid-turn
   // ends the answer, as it ends the chat stream.
-  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId, sessionAlive: await sessionGuard(c, userId) });
-  const home = nestId ? null : principal;
-
-  // ── Context, as the caller (context.ts) ──
-  const ctx = await assemble({ principal, message, nodeId, preview, subject: ref ? { nestId: ref.nest_id, nodeId: ref.node_id } : null });
-  if (!ctx) return c.json({ error: "Node not found" }, 404);
-  const { gathered, anchor, first, question, instructions, rules } = ctx;
-  // The turn: what the model may name (the server's own results, nothing
-  // else) and what it may spend. Home looks across nests: the thorough
-  // preset's reads.
-  const turn = new TurnContext({
+  const prepared = await prepareTurn({
+    userId,
+    email: userEmail,
+    baseUrl: requestBaseUrl(c.req.url),
     nestId,
-    turnId: randomUUID(),
-    caller: { userId, email: userEmail },
-    userText: message,
-    ...(home ? { budget: EFFORT_PRESETS.thorough } : {}),
-  });
-  const allowGathered = () => {
-    for (const n of gathered.nodes) turn.allowInNest(n.nest_id ?? nestId!, n.id, n.title);
-  };
-  allowGathered();
-  // The turn record "What shaped this answer" is built from (PO-1657).
-  turn.layers = instructions.layers;
-
-  // Tool results are fenced under a tag no document can know (security r1 F6).
-  const fenceTag = dataFenceTag();
-  // What tool calls hand this person, so an answer can cite it; what the
-  // first retrieval handed them is known to the cards too.
-  const seen: ProviderContext["seen"] = new Map();
-  for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n as GatheredNode & { nest_id: string; nest_name: string });
-  const people = home ? await import("./people.js") : null;
-  const colleagues = home && people ? people.colleaguesOf(home) : undefined;
-  // Writes never run in the turn: each becomes a proposal, and the turn's
-  // proposals reach the person as one card (confirm.ts).
-  const { Proposals, propose } = await import("./confirm.js");
-  const proposals = home ? new Proposals(userId) : null;
-  const providers = await import("./providers/index.js");
-  const { tools, lines } = await providers.toolsFor({
-    principal,
-    turn,
-    client: HOOTIE_CLIENT,
-    seen,
-    names: new Map(),
-    ...(proposals ? { proposals } : {}),
-    ...(colleagues ? { people: colleagues } : {}),
+    message,
+    route: hr,
+    sessionAlive: await sessionGuard(c, userId),
+    nodeId,
+    preview,
+    // Home's writes are proposals on its card; a nest's panel only proposes the mention comment.
+    proposes: nestId === null,
+    // A step's document (PO-1706): the turn reads it first, and the prompt says so.
+    subject: ref ? { nestId: ref.nest_id, nodeId: ref.node_id } : null,
+    extraNotes: ref ? [REF_NOTE] : [],
     // This message and the one before it: "yes, share it" answers a
     // question about sharing.
     request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => t.content), message].join("\n"),
-    message,
-    question,
-    gathered,
-    // Helpers run as child turns of this one, on its model route (task-provider.ts).
-    ...(home
-      ? { helper: { run: (p) => loop(hr, { ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }), until: Date.now() + turnDeadline.ms(turn.budget) - HELPER_RESERVE_MS } satisfies ProviderContext["helper"] }
-      : {}),
   });
-  // The colleagues the message names, resolved before the first round so
-  // finding Dana costs no search — only when it may name someone.
-  const named = people && colleagues && mayNameSomeone(message) ? people.namedLines(people.namedIn(message, await colleagues()), extractMentions(message).length > 0) : [];
-  const promptFor = (canSearch: boolean) =>
-    buildSystemPrompt({
-      nestName: principal.nests.get(nestId ?? "")?.name ?? "this nest",
-      userEmail,
-      anchor,
-      blocks: gathered.blocks,
-      instructions: instructions.text,
-      personal: instructions.personal,
-      rules,
-      tools: canSearch,
-      toolLines: lines,
-      proposes: !!proposals,
-      notes: ref ? [...named, REF_NOTE] : named,
-      fenceTag,
-      ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
-    });
-  /** Everything this caller was handed this turn — what an answer may cite. */
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(nestId ? n.id : gatheredKey(n))).map((n) => (nestId ? oneNest(n) : n))];
+  if (!prepared) return c.json({ error: "Node not found" }, 404);
+  const { principal, assembled, turn, fenceTag, proposals, tools, prompt, citable, stillAllowed } = prepared;
+  const { gathered, anchor } = assembled;
+  const home = nestId ? null : principal;
+  const { people, colleagues } = prepared;
   const turns: ModelTurn[] = [...history, { role: "user", content: message }];
   const mentionNames = extractMentions(message);
 
@@ -285,12 +214,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     mentions: mentionNames.length,
   });
 
-  // Asked again before every model round, tool run and broadening pass
-  // (principal.ts): fails closed — no access, the same empty `done`, never
-  // reported as a model error. On Home there is no one nest to lose: every
-  // tool call re-checks its own nest as it runs, as an MCP call does.
-  const stillAllowed = () => principal.stillAllowed();
-
   return streamSSE(c, async (stream) => {
     // A client that hangs up mid-answer (panel closed, nest switched, a new
     // question fired) must stop the model too — every chat is a paid call,
@@ -301,7 +224,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     stream.onAbort(hangUp);
     c.req.raw.signal.addEventListener("abort", hangUp, { once: true });
     // The turn's wall clock is a real deadline (security r1 F8): it stops an
-    // in-flight model round or the broadened re-answer, and the turn still
+    // in-flight model round, and the turn still
     // ends with what it has and the stopped-looking line.
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(turn.budget));
@@ -314,7 +237,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       data: JSON.stringify({ nodes: [...gathered.nodes], anchor }),
     });
     let answer = "";
-    let broadened = false;
     let answerOnly: "tools_refused" | "rejected_call" | null = null;
     const status = async (tool: string, text: string, node?: { id: string; title: string }) => {
       // Whatever was written before a search is superseded by what follows.
@@ -323,8 +245,11 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     };
     try {
       // The rounds (runner.ts): the stream is the sink.
+      // Asked again before every model round and tool run (principal.ts):
+      // fails closed — no access, the same empty `done`, never reported as a
+      // model error. On Home every tool call re-checks its own nest as it runs.
       const out = await runTurn(hr, {
-        prompt: promptFor,
+        prompt,
         turns,
         tools,
         turn,
@@ -341,33 +266,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
             await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: ev.text }) });
           }
         },
-        // This model (or its gateway) won't take tools: look further
-        // ourselves when the first retrieval was weak, then answer without.
+        // This model (or its gateway) won't take tools: it answers without them.
         refused: async () => {
           answerOnly = "tools_refused";
-          if (nestId && question && isWeakRetrieval(first) && !work.aborted) {
-            if (!(await stillAllowed())) throw new AccessLostError();
-            await status("broaden", "Searching the nest more broadly");
-            await broaden({ principal, question, first, gathered });
-            broadened = true;
-            allowGathered();
-          }
           answer = "";
-        },
-        // Searched before saying no (§3.2, AC-H1-05): a thin first pass the
-        // model answered without looking further, and without citing
-        // anything, gets the deterministic broadening before the answer
-        // stands. Re-answered only when it found something new. Not for a
-        // question about an open document: that document is the context.
-        again: async (first_answer) => {
-          if (work.aborted || !nestId || anchor || !question || !isWeakRetrieval(first) || turn.used.search + turn.used.read > 0 || citedNodes(first_answer, citable()).length > 0) return false;
-          const before = gathered.nodes.length;
-          await broaden({ principal, question, first, gathered });
-          broadened = true;
-          allowGathered();
-          if (gathered.nodes.length <= before || work.aborted) return false;
-          await status("broaden", "First pass was thin. Searched again more broadly");
-          return true;
         },
       });
       if (cancel.signal.aborted) return;
@@ -393,10 +295,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         answer += line;
         await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
       } else {
-        const text =
-          err instanceof ModelRefusedError
-            ? err.message
-            : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
+        const text = failureText(err, route);
         console.error("[hootie] model call failed", nestId, err);
         await stream.writeSSE({ event: "error", data: JSON.stringify({ error: text }) });
         return;
@@ -454,7 +353,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         // them) or no more after a refused call. The panel bannered the first.
         answer_only: answerOnly,
         // What Hootie looked at beyond the first retrieval.
-        trail: { searches: turn.used.search, reads: turn.used.read, broadened },
+        trail: { searches: turn.used.search, reads: turn.used.read },
         // po-1419: answered on PromptOwl's gateway because the own key
         // failed. A quiet note in the answer's meta, not an error.
         model_fallback: route.fallback ? fallbackMeta(route.fallback) : null,

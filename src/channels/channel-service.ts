@@ -92,7 +92,6 @@ import {
   syncContainerNest,
 } from "../chat/chat-nests.js";
 import type { ConfirmCard } from "../hootie/cards.js";
-import { HOOTIE_HANDLE } from "../agents/reserved.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
 
@@ -601,7 +600,8 @@ export async function markChannelRead(caller: Caller, rawName: unknown): Promise
  */
 export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[] }> {
   if (!(await isNestMember(caller.nestId, caller.userId))) throw new NotFoundError("Not found");
-  return { agents: await knownAgents(caller.nestId) };
+  // Nest agents only as far as this caller may open their documents (PO-1655).
+  return { agents: await knownAgents(caller.nestId, undefined, { userId: caller.userId, email: caller.userEmail }) };
 }
 
 // ─── Timeline ───────────────────────────────────────────────────────────
@@ -667,6 +667,13 @@ export interface ChannelMessage {
   nest_agent?: true;
   /** The channel's first message, as THIS reader may see it. */
   opener?: OpenerView;
+  // ── Agents room (PO-1655; src/agents/runs.ts) ──
+  /** The agent run's steps: each tool it called, as the server's status line. */
+  steps?: Array<{ tool: string; text: string; node?: { id: string; title: string }; at: string }>;
+  /** The run behind the message: its id and how it ended. */
+  run?: Record<string, unknown>;
+  /** Agents this message tagged that the back-and-forth limit held back. */
+  wake_paused?: string[];
 }
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
@@ -682,11 +689,23 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
       : [];
     if (client.shaped && typeof client.shaped === "object" && !Array.isArray(client.shaped)) out.shaped = client.shaped as Record<string, unknown>;
   }
-  for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update"] as const) {
+  for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update", "run"] as const) {
     const v = client[key];
     if (v && typeof v === "object" && !Array.isArray(v)) out[key] = v as Record<string, unknown>;
   }
   if (client.nest_agent === true) out.nest_agent = true;
+  if (Array.isArray(client.steps)) {
+    out.steps = client.steps
+      .filter((s): s is Record<string, unknown> => !!s && typeof s === "object" && typeof (s as any).tool === "string")
+      .slice(-40)
+      .map((s) => ({
+        tool: String(s.tool),
+        text: String(s.text ?? ""),
+        ...(s.node && typeof (s.node as any).id === "string" ? { node: { id: String((s.node as any).id), title: String((s.node as any).title ?? "") } } : {}),
+        at: String(s.at ?? ""),
+      }));
+  }
+  if (Array.isArray(client.wake_paused)) out.wake_paused = client.wake_paused.filter((h): h is string => typeof h === "string").slice(0, 20);
   return out;
 }
 
@@ -865,9 +884,10 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
-      // Only Hootie's own answer carries a card (a server-only key, and
-      // checked again here: nobody else's message ever shows one).
-      const stored = !row.deleted_at && row.author === HOOTIE_HANDLE && marks.model_answer && (client as Record<string, unknown> | undefined)?.confirm;
+      // Only an in-house agent's answer carries a card (Hootie's or a nest
+      // agent's, PO-1655): `confirm` and `model_answer` are server-only keys,
+      // so nobody else's message ever shows one.
+      const stored = !row.deleted_at && marks.model_answer && (client as Record<string, unknown> | undefined)?.confirm;
       if (stored && typeof stored === "object") {
         const card = stored as ConfirmCard;
         const bound = open.get(String(card.batch ?? ""));
@@ -1132,6 +1152,10 @@ export function messageText(m: ChannelMessage): string {
   if (m.edited_at) marks.push("edited");
   if (m.pinned) marks.push("pinned");
   if (m.reactions.length) marks.push(m.reactions.map((r) => `${r.emoji} ${r.count}`).join(" "));
+  // An agent's work (Agents room, PO-1655): the tools it called, and who the limit held back.
+  if (m.steps?.length) marks.push(`steps: ${m.steps.map((s) => s.text || s.tool).join(" → ")}`);
+  if (m.handoff && (m.handoff as any).to_kind === "agent") marks.push(`handoff to @${String((m.handoff as any).to)} (${String((m.handoff as any).status ?? "open")})`);
+  if (m.wake_paused?.length) marks.push(`paused (back-and-forth limit): ${m.wake_paused.map((h) => `@${h}`).join(", ")}`);
   return `${m.body}${marks.length ? ` [${marks.join("; ")}]` : ""}`;
 }
 

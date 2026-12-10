@@ -41,6 +41,12 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "opener",
   // PO-1657: "What shaped this answer" on a Hootie answer.
   "shaped",
+  // Agents room (PO-1655): an agent run's trace, its run id, the agent's
+  // display name, and wakes the back-and-forth limit held back.
+  "steps",
+  "run",
+  "agent_name",
+  "wake_paused",
 ]);
 
 /** A caller-supplied attribution with a reserved `agent` dropped (node writes

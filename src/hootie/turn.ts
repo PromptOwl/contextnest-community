@@ -170,8 +170,7 @@ export const CHAT_BUDGET = { max: 30, windowMs: 5 * 60_000 };
 export const ANSWER_GRACE_MS = 30_000;
 
 /**
- * When the whole turn is cut off — looking and answering, the broadened
- * re-answer included. A route-level deadline, not only a check when a tool
+ * When the whole turn is cut off — looking and answering. A route-level deadline, not only a check when a tool
  * call is admitted (security r1 F8). An object so a test can shorten it.
  */
 export const turnDeadline = {

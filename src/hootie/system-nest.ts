@@ -30,6 +30,7 @@ import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import yaml from "js-yaml";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
+import { helperAgent, type HelperAgent } from "./helper-agent.js";
 
 export const SYSTEM_NEST_NAME = "Hootie";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
@@ -97,8 +98,7 @@ export async function systemNestId(): Promise<string | null> {
 /** Tests: forget the cached id (each suite has its own database). */
 export function _resetSystemNest(): void {
   known = null;
-  prompts.clear();
-  docs.clear();
+  current = null;
 }
 
 async function ownerFor(userId: string): Promise<string> {
@@ -191,44 +191,86 @@ export async function textAt(nestId: string, nodeId: string, version: number): P
   }
 }
 
-const prompts = new Map<string, { version: number; text: string }>();
+/** A Hootie document as a turn reads it: the approved version (`version`),
+ *  else the seed (null); `text` is the whole body, settings and all. */
+export type LiveDoc = SystemDoc & { version: number | null; text: string };
 
-/**
- * A prompt document's approved text, from the system nest; the seed before
- * the nest exists or when the document has no approved version. Cached per
- * approved version, so an approval is picked up on the next turn.
- */
-export async function systemPrompt(nodeId: string): Promise<{ text: string; version: number | null }> {
-  const { text, version } = await rawDoc(nodeId);
-  const doc = parseDoc(text);
-  docs.set(nodeId, doc);
-  return { text: doc.body, version };
+/** A tool document (tool-docs.ts binds it). */
+export interface ToolDoc {
+  name: string;
+  binds_to: string;
+  writes: boolean;
+  input_schema?: Record<string, unknown>;
+  /** Fixed arguments for the bound op (mcp only), over the model's. */
+  args?: Record<string, unknown>;
+  description: string;
 }
 
-/** The last-read version of every document a turn asked for (refreshSystemDocs). */
-const docs = new Map<string, SystemDoc>();
+/** Prompt lines added when the turn has every tool in `requires`. */
+export interface PromptDoc {
+  requires: string[];
+  lines: string[];
+}
 
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 const nodeIdOf = (rel: string) => (rel.startsWith("nodes/") ? rel : `nodes/${rel}`);
 
 /**
- * THE way to read a Hootie document: its approved version in the system
- * nest, else the seed. `rel` is its path ("cards/briefing" or
- * "nodes/cards/briefing").
+ * THE way to read Hootie's documents: every one of them at once, as one
+ * snapshot — the approved version in the system nest, else the seed —
+ * parsed once. A turn takes one (prepare.ts) and everything in it reads
+ * that: the rules, the instruction layers and their preamble, the tool
+ * documents, the helpers and the prompt lines. Exactly the approved documents plus the
+ * seeds: a document deleted from the nest is gone (its seed, if it had one,
+ * is back); a document whose settings say `disabled: true` is left out of
+ * its folder (how an admin retires a seed, since deleting it brings the seed
+ * back).
  */
-export async function systemDoc(rel: string): Promise<SystemDoc | null> {
-  const { text, version } = await rawDoc(nodeIdOf(rel));
-  if (!text && version == null) return null;
-  await systemPrompt(nodeIdOf(rel));
-  return docs.get(nodeIdOf(rel))!;
+export class SystemSnapshot {
+  readonly tools: ToolDoc[];
+  readonly helpers: HelperAgent[];
+  readonly prompts: PromptDoc[];
+
+  constructor(
+    /** The approved versions it was read at: a new one makes a new snapshot. */
+    readonly key: string,
+    readonly docs: ReadonlyMap<string, LiveDoc>,
+  ) {
+    this.tools = this.folder("tools").flatMap(({ meta, body }) =>
+      typeof meta.name === "string" && typeof meta.binds_to === "string" && (body || meta.binds_to.startsWith("mcp:"))
+        ? [{ name: meta.name, binds_to: meta.binds_to, writes: meta.writes === true, description: body, ...(meta.input_schema && typeof meta.input_schema === "object" ? { input_schema: meta.input_schema as Record<string, unknown> } : {}), ...(meta.args && typeof meta.args === "object" && !Array.isArray(meta.args) ? { args: meta.args as Record<string, unknown> } : {}) }]
+        : [],
+    );
+    this.helpers = this.folder("agents").flatMap(({ meta, body, title }) => (body ? [helperAgent({ nestId: null, id: null, title, description: meta.description, instructions: body, tools: strings(meta.tools), steps: meta.steps })] : []));
+    // A prompt without `requires` is read by name (the rules), not added here.
+    this.prompts = this.folder("prompts")
+      .filter(({ meta }) => strings(meta.requires).length > 0)
+      .map(({ meta, body }) => ({ requires: strings(meta.requires), lines: body.split(/\r?\n/).filter((l) => l.trim()) }));
+  }
+
+  /** One document by path ("cards/briefing" or "nodes/cards/briefing"); null: there is none. */
+  doc(rel: string): LiveDoc | null {
+    return this.docs.get(nodeIdOf(rel)) ?? null;
+  }
+
+  /** Every live document in one folder, by id, retired ones left out. */
+  folder(folder: (typeof SYSTEM_FOLDERS)[number]): Array<{ id: string; title: string } & LiveDoc> {
+    const prefix = `nodes/${folder}/`;
+    return [...this.docs.entries()]
+      .filter(([id, d]) => id.startsWith(prefix) && d.meta.disabled !== true)
+      .sort(([a], [b]) => a.localeCompare(b))
+      // The title: a ```yaml `title`, else the seed's, else the file name.
+      .map(([id, d]) => ({ id, title: typeof d.meta.title === "string" ? d.meta.title : (SEEDS[id]?.title ?? id.slice(prefix.length)), ...d }));
+  }
 }
 
-/**
- * The same, synchronously, for code that renders mid-turn: the version read
- * by the last `refreshSystemDocs()` (each turn calls it first), else the seed.
- */
-export function systemDocNow(rel: string): SystemDoc {
-  const id = nodeIdOf(rel);
-  return docs.get(id) ?? parseDoc(SEEDS[id]?.content ?? "");
+const liveDoc = (text: string, version: number | null): LiveDoc => ({ ...parseDoc(text), version, text });
+const seedDocs = (): Map<string, LiveDoc> => new Map(Object.entries(SEEDS).map(([id, s]) => [id, liveDoc(s.content, null)]));
+
+let seedsOnly: SystemSnapshot | null = null;
+/** The seeds alone: what a prompt is built from when no snapshot is given. */
+export function seedSnapshot(): SystemSnapshot {
+  return (seedsOnly ??= new SystemSnapshot("seed", seedDocs()));
 }
 
 /** One wording from a card document's settings:
@@ -239,57 +281,33 @@ export function words(rel: string, group: string, key: string, vars: Record<stri
   return String(g?.[key] ?? "").replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? ""));
 }
 
+let current: { nestId: string | null; snap: SystemSnapshot } | null = null;
+
 /**
- * Read every Hootie document: one query for the approved versions, and a
- * rebuild only for a version not read before. What is served afterwards is
- * exactly the approved documents plus the seeds: a document deleted from the
- * nest is gone from the next turn (its seed, if it had one, is back).
+ * This turn's snapshot: one query for the system nest's approved versions;
+ * the last snapshot again when none changed (nothing re-read, nothing
+ * re-parsed), else a new one that rebuilds only the versions it hasn't read.
  */
-export async function refreshSystemDocs(): Promise<void> {
+export async function systemSnapshot(): Promise<SystemSnapshot> {
   const nestId = await systemNestId().catch(() => null);
   const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
   const live = new Map(approved.map((r) => [r.node_id, r.approved_version]));
-  const ids = new Set([...Object.keys(SEEDS), ...live.keys()]);
-  for (const id of [...docs.keys()]) if (!ids.has(id)) docs.delete(id);
+  const key = `${nestId ?? "seed"}|${[...live].map(([id, v]) => `${id}@${v}`).sort().join(",")}`;
+  if (current?.snap.key === key) return current.snap;
+  const before = current?.nestId === nestId ? current.snap.docs : new Map<string, LiveDoc>();
+  const docs = seedDocs();
+  let whole = true;
   await Promise.all(
-    [...ids].map(async (id) => {
-      const v = live.get(id);
-      const hit = nestId ? prompts.get(`${nestId}:${id}`) : undefined;
-      if (v == null) docs.set(id, parseDoc(SEEDS[id]?.content ?? ""));
-      else if (hit?.version === v) docs.set(id, parseDoc(hit.text));
-      else await systemPrompt(id);
+    [...live].map(async ([id, v]) => {
+      const had = before.get(id);
+      if (had?.version === v) return void docs.set(id, had);
+      const text = await textAt(nestId!, id, v);
+      // A version that won't rebuild: the seed for now, and asked again next turn.
+      if (text == null) whole = false;
+      else docs.set(id, liveDoc(text, v));
     }),
   );
-}
-
-async function rawDoc(nodeId: string): Promise<{ text: string; version: number | null }> {
-  const seedText = SEEDS[nodeId]?.content ?? "";
-  const nestId = await systemNestId().catch(() => null);
-  if (!nestId) return { text: seedText, version: null };
-  const v = await getApprovedVersion(nestId, nodeId).catch(() => null);
-  if (v == null) return { text: seedText, version: null };
-  const hit = prompts.get(`${nestId}:${nodeId}`);
-  if (hit && hit.version === v) return hit;
-  const text = await textAt(nestId, nodeId, v);
-  if (text == null) return { text: seedText, version: null };
-  const out = { version: v, text };
-  prompts.set(`${nestId}:${nodeId}`, out);
-  return out;
-}
-
-/**
- * Every live document in one folder of the system nest — the seed's, and any
- * an admin added and got approved — as this turn's refreshSystemDocs() read
- * them (read now if nothing was read yet). A document whose settings say
- * `disabled: true` is left out: that is how an admin retires a seed (approve
- * a version of it that says so), since deleting it brings the seed back.
- */
-export async function systemFolder(folder: (typeof SYSTEM_FOLDERS)[number]): Promise<Array<{ id: string; title: string } & SystemDoc>> {
-  if (docs.size === 0) await refreshSystemDocs();
-  const prefix = `nodes/${folder}/`;
-  return [...docs.entries()]
-    .filter(([id, d]) => id.startsWith(prefix) && d.meta.disabled !== true)
-    .sort(([a], [b]) => a.localeCompare(b))
-    // The title: a ```yaml `title`, else the seed's, else the file name.
-    .map(([id, d]) => ({ id, title: typeof d.meta.title === "string" ? d.meta.title : (SEEDS[id]?.title ?? id.slice(prefix.length)), ...d }));
+  const snap = new SystemSnapshot(key, docs);
+  if (whole) current = { nestId, snap };
+  return snap;
 }

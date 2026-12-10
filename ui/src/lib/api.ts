@@ -3350,8 +3350,16 @@ export interface ChannelMessage {
   nest_agent?: true;
   /** The channel's first message, as this reader may see it. */
   opener?: ChannelOpener;
-  /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
-  proposal?: ChannelSuggestion;
+  /** An approve card (#590); from the nest agent, a suggestion (PO-1551);
+   *  from an agent at work, a draft in the review queue (PO-1655). */
+  proposal?: ChannelSuggestion | AgentProposal;
+  // ── Agents room (PO-1655) ──
+  /** An agent's work: each tool it called, as the server's status line. */
+  steps?: AgentStep[];
+  /** A handoff this message makes (to an agent: `to_kind` "agent"). */
+  handoff?: { to?: string; to_kind?: string; from?: string; note?: string | null; status?: string };
+  /** Agents this message tagged that the back-and-forth limit held back. */
+  wake_paused?: string[];
   /** A Hootie answer that proposed changes: the one confirm card, open until
    *  the asker confirms, cancels or it expires. `card` only for the asker. */
   confirm?: { open: boolean; count: number; card: import("../../../src/hootie/cards").ConfirmCard | null };
@@ -3471,6 +3479,21 @@ export async function renameNestAgent(nestId: string, name: string) {
   return request<{ nest_agent: NestAgentName }>(`/nests/${nestId}/nest-agent`, { method: "PUT", body: JSON.stringify({ name }) });
 }
 
+export interface AgentStep {
+  tool: string;
+  text: string;
+  node?: { id: string; title: string };
+  at: string;
+}
+
+/** A change an agent proposed in a thread: a draft in the review queue (PO-1655). */
+export interface AgentProposal {
+  node_id?: string | null;
+  review_id?: string | null;
+  title?: string;
+  status?: string;
+}
+
 /** A message from the "what is new" read: which thread it belongs to. */
 export interface ChannelNewMessage extends ChannelMessage {
   thread_id: string;
@@ -3483,6 +3506,8 @@ export interface AgentHandle {
   handle: string;
   /** False = no wake-up webhook; the agent sees the mention in its own queue. */
   wakeable: boolean;
+  /** "nest": an agent document of this nest, answering in-house as whoever tags it. */
+  kind?: "nest";
 }
 
 // ─── Agent team stream S3 (PO-1181) ───────────────────────────────────────
@@ -3958,11 +3983,83 @@ export interface MyAgentThread {
 export interface MyAgents {
   agents: Array<{ handle: string; nests: string[]; last_at: string; threads: number; answered: number }>;
   threads: MyAgentThread[];
+  /** The Agents room (PO-1655): every agent thread I can read. */
+  room?: AgentsRoom;
 }
 
-/** What the agents that write under my login have said (One chat 8). */
-export async function getMyAgents() {
-  return request<MyAgents>(`/me/chat/agents`);
+/** One agent working, or done, in a thread (server agents/runs.ts). */
+export interface AgentWork {
+  id: string;
+  /** null: a built-in helper of Hootie's, shown in every room to its asker. */
+  nest_id: string | null;
+  container: string | null;
+  thread_id: string | null;
+  agent: string;
+  agent_name: string;
+  from: string | null;
+  status: "running" | "done" | "stopped" | "failed" | "paused";
+  steps: AgentStep[];
+  started_at: string;
+  stopped_by: string | null;
+  /** A helper's final answer. */
+  result?: string | null;
+}
+
+export interface AgentThread {
+  nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  kind: "channel" | "conversation" | "document"; thread_id: string;
+  asked_by: string; task: string;
+  agents: Array<{ handle: string; name: string }>;
+  handoffs: Array<{ from: string; to: string; note: string | null; status: string }>;
+  steps: number; paused: string[]; runs: AgentWork[];
+  status: "working" | "done" | "paused" | "stopped";
+  last_at: string;
+}
+
+export interface KeepCurrentAgent {
+  node_id: string;
+  name: string;
+  state: "running" | "paused" | "failing" | "idle";
+  last_run_at: string | null;
+  next_run_at: string | null;
+  every_minutes: number | null;
+  last_error: string | null;
+  runs_7d: number;
+  cost_usd_7d: number;
+  waiting: number;
+  runs: Array<{ id: string; outcome: string; started_at: string; proposals: number; error: string | null; steps: string[] }>;
+}
+
+/** The Control room, live in the Agents room (PO-1666): only nests the person owns or administers. */
+export interface NestHealth {
+  nest_id: string;
+  nest_name: string;
+  running: number;
+  paused: number;
+  failing: number;
+  next_run_at: string | null;
+  cost_usd_7d: number;
+  waiting: number;
+  starts_per_hour: number;
+  agents: KeepCurrentAgent[];
+}
+
+export interface AgentsRoom {
+  rooms: Array<{ nest_id: string; nest_name: string; exists: boolean; can_create: boolean }>;
+  threads: AgentThread[];
+  runs: AgentWork[];
+  /** Absent on an older server. */
+  health?: NestHealth[];
+}
+
+/** What the agents that write under my login have said (One chat 8), and the Agents room; `nest` narrows the room. */
+export async function getMyAgents(nest?: string | null) {
+  return request<MyAgents>(`/me/chat/agents${nest ? `?nest=${encodeURIComponent(nest)}` : ""}`);
+}
+
+/** Stop the agents working in a thread (its asker, or anyone who may post there). */
+export async function stopAgents(nestId: string, thread: string) {
+  return request<{ stopped: number }>(`/nests/${nestId}/chat/stop`, { method: "POST", body: JSON.stringify({ thread }) });
 }
 
 export async function getChatUnread() {
@@ -5558,8 +5655,7 @@ export function confirmHootie(body: {
 }
 
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
- *  (`context_search`, `context_get`, `call_tool`, …) or `broaden` (the server's
- *  own broader search). `text` is a server template; `node`, when present,
+ *  (`context_search`, `context_get`, `call_tool`, …). `text` is a server template; `node`, when present,
  *  is the document the line names. */
 export interface HootieStatus {
   tool: string;
@@ -5608,7 +5704,7 @@ export async function chatWithHootie(
       answer: string;
       cited: HootieNode[];
       answer_only?: HootieAnswerOnly | null;
-      trail?: { searches: number; reads: number; broadened: boolean };
+      trail?: { searches: number; reads: number };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
       model_fallback?: { reason: string; note: string } | null;
       /** Home (PO-1654): up to three follow-ups as chips. */

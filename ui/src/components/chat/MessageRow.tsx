@@ -12,7 +12,7 @@ import { forwardRef, useState, type ReactNode } from "react";
 import { CheckCircle2, CornerUpRight, Lightbulb, Link2, ListChecks, MessageSquare, Pin, RotateCcw, Trash2, type LucideIcon } from "lucide-react";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
 import { cn } from "@/lib/utils";
-import type { ChannelMessage, ChannelPost } from "../../lib/api";
+import type { ChannelMessage, ChannelPost, ChannelSuggestion } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { threadSummary, timeLabel } from "../../lib/chat-grouping";
 import { tombstoneLine } from "../../lib/chat-messages";
@@ -127,7 +127,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
         ) : message.opener ? (
           <OpenerCard opener={message.opener} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
         ) : message.nest_agent && message.proposal ? (
-          <SuggestionCard card={message.proposal} agentName={who.name} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
+          <SuggestionCard card={message.proposal as ChannelSuggestion} agentName={who.name} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
         ) : (
           <>
             <MessageBody body={message.body} mentions={message.mentions} cards={message.cards} />
