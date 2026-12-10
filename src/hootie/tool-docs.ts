@@ -19,8 +19,8 @@
  * no tool.
  */
 import { systemFolder } from "./system-nest.js";
-import type { HootieTool } from "./tools.js";
-import { mcpEntryTool, runsNow, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
+import type { HootieTool } from "./agent.js";
+import { mcpEntryTool, offered, runsNow, type RegistryContext, type RegistryEntry } from "./mcp-provider.js";
 
 export interface ToolDoc {
   name: string;
@@ -99,7 +99,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
     const [kind, target] = [d.binds_to.slice(0, d.binds_to.indexOf(":")), d.binds_to.slice(d.binds_to.indexOf(":") + 1)];
     if (kind === "mcp") {
       const entry = byOp.get(target);
-      if (!entry) continue;
+      if (!entry || !offered(entry, ctx)) continue;
       const bound = bindDoc(d, entry);
       if (!runsNow(bound) && !ctx.proposals) continue;
       out.push({ ...mcpEntryTool(bound, ctx), name: d.name === target ? target : d.name, ...(d.description ? { description: d.description } : {}), ...(d.input_schema ? { input_schema: d.input_schema } : {}) });
@@ -110,6 +110,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
         console.error(`[hootie] tool ${d.name}: writes must match its primitive ${target}`);
         continue;
       }
+      if (p.writes && !ctx.proposals) continue;
       out.push({ name: d.name, description: d.description, input_schema: d.input_schema ?? { type: "object", properties: {} }, ...p });
     }
   }

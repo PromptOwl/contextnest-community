@@ -14,7 +14,7 @@
  * chat is on. Nothing here widens it.
  */
 import { resolveMemberSpecs } from "../chat/containers.js";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { callAs, nameOfPerson, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { presentAction } from "./present.js";

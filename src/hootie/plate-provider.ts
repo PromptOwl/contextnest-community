@@ -11,7 +11,7 @@
  * cite it.
  */
 import { buildMyWork, parseMyWorkPaging } from "../me/my-work.js";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import type { PlateCard } from "./cards.js";
 import { remember, type RegistryContext } from "./mcp-provider.js";
 import type { Provider } from "./providers/index.js";

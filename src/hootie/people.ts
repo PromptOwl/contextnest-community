@@ -20,7 +20,7 @@ import { config } from "../config.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { mentionablePeople } from "../nests/people-service.js";
 import type { Principal } from "./principal.js";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { notASession } from "./session-only.js";
 import { acrossNests } from "./context.js";
 import type { Provider } from "./providers/index.js";

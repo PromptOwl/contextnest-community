@@ -17,10 +17,10 @@
  * them — inbox row, email, channel — exactly as a hand-written comment would.
  * Nothing is posted when nobody is named.
  *
- * The model can look further with read tools (tools.ts) — search, open a
- * document, list, read a board, the review queue, fields, relations — each
- * the MCP operation an agent would call, run as the caller and logged as
- * Hootie's read, within the turn's budget and allowlist (turn.ts).
+ * The model can look further with the tools Home has (providers/index.ts),
+ * scoped to this one nest: each the MCP operation an agent would call, run
+ * as the caller and logged as Hootie's read, within the turn's budget and
+ * allowlist (turn.ts).
  *
  * Only a signed-in person can ask: every API key — read-only, scoped,
  * system, agent — is refused with 403 before anything runs, so no agent can
@@ -43,7 +43,7 @@ import type { ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
-import { gatheredKey, type GatheredNode } from "./retrieval.js";
+import { gatheredKey, oneNest, type GatheredNode } from "./retrieval.js";
 import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
 import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
@@ -207,10 +207,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     ...(home ? { budget: EFFORT_PRESETS.thorough } : {}),
   });
   const allowGathered = () => {
-    for (const n of gathered.nodes) {
-      if (n.nest_id) turn.allowInNest(n.nest_id, n.id, n.title);
-      else turn.allowNode(n.id, n.title);
-    }
+    for (const n of gathered.nodes) turn.allowInNest(n.nest_id ?? nestId!, n.id, n.title);
   };
   allowGathered();
 
@@ -218,8 +215,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const fenceTag = dataFenceTag();
   // What tool calls hand this person, so an answer can cite it; what the
   // first retrieval handed them is known to the cards too.
-  const seen = new Map<string, GatheredNode>();
-  for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
+  const seen: ProviderContext["seen"] = new Map();
+  for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n as GatheredNode & { nest_id: string; nest_name: string });
   const people = home ? await import("./people.js") : null;
   const colleagues = home && people ? people.colleaguesOf(home) : undefined;
   // Writes never run in the turn: each becomes a proposal, and the turn's
@@ -231,7 +228,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     principal,
     turn,
     client: HOOTIE_CLIENT,
-    seen: seen as ProviderContext["seen"],
+    seen,
     names: new Map(),
     ...(proposals ? { proposals } : {}),
     ...(colleagues ? { people: colleagues } : {}),
@@ -266,7 +263,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
     });
   /** Everything this caller was handed this turn — what an answer may cite. */
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(gatheredKey(n)))];
+  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(nestId ? n.id : gatheredKey(n))).map((n) => (nestId ? oneNest(n) : n))];
   const turns: ModelTurn[] = [...history, { role: "user", content: message }];
   const mentionNames = extractMentions(message);
 

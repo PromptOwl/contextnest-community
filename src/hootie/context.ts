@@ -22,7 +22,8 @@ import { extractMentions, stripMentions } from "../shared/mentions.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { tokenizePrompt } from "../nodes/prompt-compiler.js";
 import { AccessLostError } from "./agent.js";
-import { Gathered, modelBlock, type GatheredNode } from "./retrieval.js";
+import { Gathered, modelBlock, nestBlock, type GatheredNode } from "./retrieval.js";
+export { nestBlock } from "./retrieval.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
 import { refreshSystemDocs, systemPrompt } from "./system-nest.js";
@@ -81,11 +82,6 @@ export async function acrossNests<T>(
     console.error("[hootie] one nest left out of the first look", x.reason);
     return [];
   });
-}
-
-/** The block a document gets on Home: its nest first. */
-export function nestBlock(nest: { name: string }, block: string): string {
-  return `Nest: ${nest.name}\n${block}`;
 }
 
 export interface Assembled {

@@ -12,7 +12,7 @@
  */
 import { isStewardshipEnabled } from "../nests/service.js";
 import * as versions from "../governance/version-service.js";
-import type { ToolOutput } from "./tools.js";
+import type { ToolOutput } from "./agent.js";
 import type { Primitive } from "./tool-docs.js";
 import type { ConfirmAction } from "./cards.js";
 import type { ReadableNest } from "./principal.js";

@@ -25,7 +25,7 @@ import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
 import { MCP_ADMIN_TOOLS } from "../mcp/tools.js";
 import type { ReadableNest } from "./principal.js";
-import type { ToolOutput } from "./tools.js";
+import type { ToolOutput } from "./agent.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../mcp/annotations.js";
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 
