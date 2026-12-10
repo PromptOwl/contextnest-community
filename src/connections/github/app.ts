@@ -1,14 +1,19 @@
 /**
- * GitHub App auth. The database holds no token: the app signs its own
- * short-lived JWT, an installation token is narrowed to one repository and
- * lives for one read, and the token of the person is used in one request
- * chain and then dropped.
+ * GitHub App auth. The app signs its own short-lived JWT, and an installation
+ * token is narrowed to one repository and lives for one read: no file is ever
+ * read with the token of the person.
+ *
+ * The token of the person reads only their own list of installations and
+ * repositories (the snapshot). The database keeps its refresh token (or the
+ * token, when the app's user tokens do not expire) in the secret box, so a
+ * schedule can renew that check each day with nobody present.
  */
 import { createPrivateKey, sign } from "crypto";
 import { config } from "../../config.js";
 import { guardedFetch, readCapped } from "../../metacognition/net.js";
 import type { FetchLike } from "../../distill/sources/types.js";
 import { gh, GithubError, VALID_OWNER, VALID_REPO } from "./api.js";
+import { getConnectionSecret, markConnectionError, saveConnection, setConnectionSecret } from "../store.js";
 
 export const MAX_INSTALLATIONS = 20;
 export const MAX_REPOS = 1000;
@@ -67,24 +72,110 @@ export async function installationToken(installationId: number, repoId: number, 
 
 export const callbackUrl = () => `${config.PUBLIC_BASE_URL}/connections/github/callback`;
 
-/** The OAuth step: a code becomes the token of the person. The caller uses it once and stores nothing. */
-export async function exchangeOAuthCode(code: string): Promise<string> {
+/** One POST to GitHub's token endpoint. The body holds a credential, so no message or log repeats it. */
+async function tokenCall(params: Record<string, string>): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   const doFetch = guardedFetch({ maxBytes: 100_000, timeoutMs: 10_000, allowPrivate: false });
   const res = await doFetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json", "user-agent": "ContextNest-Distill/1.0" },
-    body: JSON.stringify({ client_id: config.GITHUB_APP_CLIENT_ID, client_secret: config.GITHUB_APP_CLIENT_SECRET, code, redirect_uri: callbackUrl() }),
+    body: JSON.stringify({ client_id: config.GITHUB_APP_CLIENT_ID, client_secret: config.GITHUB_APP_CLIENT_SECRET, ...params }),
   });
-  const body = await readCapped(res, 100_000);
-  let token: unknown;
+  let body: Record<string, unknown> = {};
   try {
-    token = JSON.parse(body).access_token;
+    body = JSON.parse(await readCapped(res, 100_000)) as Record<string, unknown>;
   } catch {
     /* not JSON: no token */
   }
-  // The body can hold a credential, so no message or log repeats it.
-  if (!res.ok || typeof token !== "string" || !token) throw new GithubError("GitHub did not accept the sign-in.", res.status);
-  return token;
+  return { ok: res.ok, status: res.status, body };
+}
+
+/**
+ * What the server keeps to renew the check: the refresh token, or the token
+ * itself when the app's user tokens do not expire. JSON, in the secret box.
+ */
+const keepOf = (body: Record<string, unknown>, token: string): string =>
+  JSON.stringify(typeof body.refresh_token === "string" && body.refresh_token ? { refresh_token: body.refresh_token } : { access_token: token });
+
+/** The OAuth step: a code becomes the token of the person, and what the server keeps to renew the check. */
+export async function exchangeOAuthCode(code: string): Promise<{ token: string; keep: string }> {
+  const { ok, status, body } = await tokenCall({ code, redirect_uri: callbackUrl() });
+  const token = body.access_token;
+  if (!ok || typeof token !== "string" || !token) throw new GithubError("GitHub did not accept the sign-in.", status);
+  return { token, keep: keepOf(body, token) };
+}
+
+const REFUSED = "GitHub refused the access that this server keeps for you. Reconnect GitHub.";
+const renewing = new Map<string, Promise<boolean>>();
+
+/**
+ * Renews the 24-hour check with nobody present (for a schedule): the kept
+ * token of the person reads their own list of installations and repositories
+ * again, as a connect in the browser does. True when the check is new.
+ * A token that GitHub refuses marks the connection in error. Other failures
+ * (GitHub down, a rate limit) leave the old check, so the caller refuses as before.
+ *
+ * One renewal for each person at a time in this process: GitHub gives a new
+ * refresh token on each use and refuses the old one.
+ */
+export function renewGithubCheck(userId: string): Promise<boolean> {
+  let p = renewing.get(userId);
+  if (!p) {
+    p = renew(userId).finally(() => renewing.delete(userId));
+    renewing.set(userId, p);
+  }
+  return p;
+}
+
+async function renew(userId: string): Promise<boolean> {
+  const kept = await getConnectionSecret(userId, "github").catch(() => null);
+  if (!kept) return false;
+  let saved: { refresh_token?: unknown; access_token?: unknown };
+  try {
+    saved = JSON.parse(kept) as typeof saved;
+  } catch {
+    return false;
+  }
+  let token = typeof saved.access_token === "string" ? saved.access_token : null;
+  if (typeof saved.refresh_token === "string") {
+    let out: Awaited<ReturnType<typeof tokenCall>>;
+    try {
+      out = await tokenCall({ grant_type: "refresh_token", refresh_token: saved.refresh_token });
+    } catch (err) {
+      // GitHub did not answer: the refresh token is not used up, and the old check stays.
+      console.warn(`[connections] github renewal failed: ${err instanceof Error ? err.message : "error"}`);
+      return false;
+    }
+    if (!out.ok || typeof out.body.access_token !== "string" || !out.body.access_token) {
+      // ponytail: another server process may have used this refresh token a moment ago. Its new
+      // token is kept now, so its renewal stands. Two processes that refresh in the same instant
+      // can still lose the connection; add a database lock if a deployment runs many processes.
+      if ((await getConnectionSecret(userId, "github").catch(() => null)) !== kept) return true;
+      if (out.body.error) await markConnectionError(userId, "github", REFUSED);
+      return false;
+    }
+    token = out.body.access_token;
+    // The old refresh token is used up: keep the new one before anything else can fail.
+    await setConnectionSecret(userId, "github", keepOf(out.body, token));
+  }
+  if (!token) return false;
+  try {
+    const user = await gh<{ id: number; login: string }>("/user", { token });
+    const data = await readSnapshot(token);
+    if (!data) {
+      await markConnectionError(userId, "github", "GitHub shows no installation of the app for your account now. Reconnect GitHub.");
+      return false;
+    }
+    const keep = (await getConnectionSecret(userId, "github")) ?? kept;
+    await saveConnection(userId, "github", { accountId: String(user.id), accountLabel: user.login, data, secret: keep });
+    return true;
+  } catch (err) {
+    if (err instanceof GithubError && err.status === 401) {
+      await markConnectionError(userId, "github", REFUSED);
+      return false;
+    }
+    console.warn(`[connections] github renewal failed: ${err instanceof Error ? err.message : "error"}`);
+    return false;
+  }
 }
 
 export interface SnapshotRepo {

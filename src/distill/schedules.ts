@@ -127,8 +127,9 @@ async function assertSchedulable(userId: string, nestId: string, source: unknown
   if (!config.DISTILL_ENABLED || !distillCredential(await storedEnvValues(nestId))) {
     throw new CodedError(409, "This server has no model key for the distill, so a schedule cannot run. Ask a server admin to set the model gateway in Server settings.", "needs_server_model");
   }
-  const pre = await parsed.source.preflight?.(parsed.ref, userId);
-  if (parsed.source.noPrivateSchedule && pre?.private) throw new CodedError(400, parsed.source.noPrivateSchedule, "private_not_schedulable");
+  await parsed.source.preflight?.(parsed.ref, userId);
+  const problem = await parsed.source.scheduleProblem?.(parsed.ref, userId);
+  if (problem) throw new CodedError(400, problem, "private_not_schedulable");
 }
 
 export interface ScheduleView extends Timing {

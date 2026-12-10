@@ -8,7 +8,7 @@
  * Never give a token to getFollowing: it repeats the headers on each redirect.
  */
 import { GH_API, ghError, ghFetch, ghHeaders, GithubError, VALID_OWNER, VALID_REPO } from "../../connections/github/api.js";
-import { githubEnabled, installationToken, type GithubSnapshot, type SnapshotRepo } from "../../connections/github/app.js";
+import { githubEnabled, installationToken, renewGithubCheck, type GithubSnapshot, type SnapshotRepo } from "../../connections/github/app.js";
 import { getConnection, isStale, markConnectionError } from "../../connections/store.js";
 import { OutboundTooLargeError } from "../../metacognition/net.js";
 import { AppError, CodedError, ValidationError } from "../../shared/errors.js";
@@ -39,9 +39,10 @@ interface Access {
 /**
  * How this person reads this repository: through the connection, or null for
  * an anonymous read. A private repository with a connection that cannot be
- * used now is refused, because an anonymous read of it cannot work.
+ * used now is refused, because an anonymous read of it cannot work. A check
+ * older than 24 hours is renewed once with the kept token, when there is one.
  */
-async function accessOf(ref: GithubRef, userId: string): Promise<Access | null> {
+async function accessOf(ref: GithubRef, userId: string, renewed = false): Promise<Access | null> {
   const conn = userId ? await getConnection<GithubSnapshot>(userId, "github") : null;
   if (!conn) return null;
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -52,6 +53,10 @@ async function accessOf(ref: GithubRef, userId: string): Promise<Access | null> 
     if (!repo.private) return null;
     if (!githubEnabled()) throw new CodedError(409, "GitHub is not set up on this server now, so a private repository cannot be read. Ask a server admin.", "connection_error");
     if (conn.status !== "active") throw new CodedError(409, conn.error ?? RECONNECT, "connection_error");
+    // The new snapshot decides: a person who lost the repository gets no access.
+    if (!renewed && conn.renewable && (await renewGithubCheck(userId))) return accessOf(ref, userId, true);
+    const fresh = renewed ? null : await getConnection(userId, "github");
+    if (fresh && fresh.status !== "active") throw new CodedError(409, fresh.error ?? RECONNECT, "connection_error");
     throw new CodedError(409, "The last check of your GitHub access is too old for a private repository. Refresh the GitHub connection.", "connection_stale");
   }
   return null;
@@ -352,6 +357,10 @@ export const githubSource: DistillSource<GithubRef> = {
   preflight: async (ref, userId) => ({ private: (await accessOf(ref, userId))?.repo.private ?? false }),
   fetch: fetchGithub,
   limits: { maxChunks: MAX_REPO_CHUNKS },
-  // The server stores no GitHub token of the person, so only the browser can renew the 24-hour check.
-  noPrivateSchedule: "A schedule cannot read a private repository: GitHub checks your access again in the browser each day. Schedule a public repository, or distill this one by hand.",
+  // A private repository needs a kept token, so the server can renew the 24-hour check each day.
+  async scheduleProblem(ref, userId) {
+    if (!(await accessOf(ref, userId))?.repo.private) return null;
+    if ((await getConnection(userId, "github"))?.renewable) return null;
+    return "To schedule a private repository, connect GitHub again once (Refresh on the GitHub tab). Then the server can renew your GitHub access each day with nobody present.";
+  },
 };

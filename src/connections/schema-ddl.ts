@@ -2,8 +2,10 @@
  * Migration 111: source connections. The same DDL for SQLite and Postgres.
  *
  * source_connections — one row for each person and provider. It gives a read
- *   to that person only. `secret_enc` is a secret-box value; GitHub stores
- *   none. `data_json` is the provider's own snapshot.
+ *   to that person only. `secret_enc` is a secret-box value: the kept token
+ *   that renews the check with nobody present (GitHub: JSON with a refresh
+ *   token or a token; Google: a refresh token). `data_json` is the
+ *   provider's own snapshot.
  * oauth_states — one row for each connect round: bound to the browser session,
  *   single use. `step` stops a redirect loop.
  */

@@ -13,17 +13,20 @@ export interface Connection<Data = unknown> {
   status: "active" | "error";
   error: string | null;
   verified_at: string;
+  /** A token is kept, so the server can renew the check with nobody present. */
+  renewable: boolean;
 }
 
 const iso = () => new Date().toISOString();
 
 export async function getConnection<Data = unknown>(userId: string, provider: string): Promise<Connection<Data> | null> {
   const r = (await getDb().get(
-    "SELECT provider, account_label, data_json, status, error, verified_at FROM source_connections WHERE user_id = ? AND provider = ?",
+    "SELECT provider, account_label, data_json, status, error, verified_at, secret_enc IS NOT NULL AS renewable FROM source_connections WHERE user_id = ? AND provider = ?",
     [userId, provider],
-  )) as (Omit<Connection, "data"> & { data_json: string }) | undefined;
+  )) as (Omit<Connection, "data" | "renewable"> & { data_json: string; renewable: unknown }) | undefined;
   if (!r) return null;
-  const { data_json, ...row } = r;
+  const { data_json, renewable, ...rest } = r;
+  const row = { ...rest, renewable: !!renewable };
   let data: unknown = {};
   try {
     data = JSON.parse(data_json);
@@ -60,6 +63,11 @@ export async function getConnectionSecret(userId: string, provider: string): Pro
     | { secret_enc: string | null }
     | undefined;
   return r?.secret_enc ? decryptSecret(r.secret_enc) : null;
+}
+
+/** Replaces the kept secret. A rotating refresh token is saved at once, before anything else can fail. */
+export async function setConnectionSecret(userId: string, provider: string, secret: string): Promise<void> {
+  await getDb().run("UPDATE source_connections SET secret_enc = ?, updated_at = ? WHERE user_id = ? AND provider = ?", [await encryptSecret(secret), iso(), userId, provider]);
 }
 
 /** The provider accepted the connection again just now. */

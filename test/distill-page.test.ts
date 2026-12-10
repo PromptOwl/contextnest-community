@@ -41,14 +41,29 @@ const github = {
   installations: new Set<number>(),
   /** What each person can read: the code of the connect → installation → repositories. */
   people: new Map<string, { id: number; login: string; installations: Record<number, Array<string | { name: string; pull: boolean }>> }>(),
-  override: null as null | ((call: Call) => Response | undefined),
+  override: null as null | ((call: Call) => Response | Promise<Response> | undefined),
+  /** Codes whose exchange also gives a refresh token (an app whose user tokens expire). */
+  rotating: new Set<string>(),
+  /** The refresh tokens that GitHub accepts now → the code of the person. Each use gives a new one. */
+  refreshTokens: new Map<string, string>(),
+  rotations: 0,
   reset() {
     this.calls = [];
     this.repos.clear();
     this.installations.clear();
     this.people.clear();
     this.override = null;
+    this.rotating.clear();
+    this.refreshTokens.clear();
+    this.rotations = 0;
   },
+  /** A new refresh token for the person of `code`. */
+  rotate(code: string): string {
+    const next = `ghr_${code}_${++github.rotations}`;
+    github.refreshTokens.set(next, code);
+    return next;
+  },
+  refreshes: () => github.calls.filter((x) => x.url === "https://github.com/login/oauth/access_token" && x.body?.grant_type === "refresh_token"),
   /** The calls that a distill makes, with no call of a connect. */
   hosts: () => [...new Set(github.calls.map((x) => x.host))].sort(),
   exchanges: () => github.calls.filter((x) => x.url === "https://github.com/login/oauth/access_token"),
@@ -58,13 +73,24 @@ const github = {
     const url = new URL(String(input));
     const call: Call = { method: init.method ?? "GET", url: url.toString(), host: url.host, auth: new Headers(init.headers).get("authorization"), body: init.body ? JSON.parse(String(init.body)) : null };
     github.calls.push(call);
-    return github.override?.(call) ?? github.answer(call, url);
+    return (await github.override?.(call)) ?? github.answer(call, url);
   },
 
   answer(call: Call, url: URL): Response {
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
     const notFound = () => json({ message: "Not Found" }, 404);
-    if (call.url === "https://github.com/login/oauth/access_token") return github.people.has(call.body.code) ? json({ access_token: `ghu_${call.body.code}` }) : json({ error: "bad_verification_code" });
+    if (call.url === "https://github.com/login/oauth/access_token") {
+      // As GitHub: a refused grant is a 200 with an `error`.
+      if (call.body.grant_type === "refresh_token") {
+        const code = github.refreshTokens.get(call.body.refresh_token);
+        if (!code) return json({ error: "bad_refresh_token" });
+        github.refreshTokens.delete(call.body.refresh_token);
+        return json({ access_token: `ghu_${code}`, refresh_token: github.rotate(code), expires_in: 28800 });
+      }
+      if (!github.people.has(call.body.code)) return json({ error: "bad_verification_code" });
+      if (!github.rotating.has(call.body.code)) return json({ access_token: `ghu_${call.body.code}` });
+      return json({ access_token: `ghu_${call.body.code}`, refresh_token: github.rotate(call.body.code), expires_in: 28800 });
+    }
     const readable = (name: string) => {
       const r = github.repos.get(name);
       return r && (!r.private || call.auth === `Bearer ghs_${r.id}`) ? r : null;
@@ -216,6 +242,12 @@ async function connect(p: Person, code: string) {
   expect(r.location).toBe(`/distill?into=${p.nestId}&connected=github`);
 }
 const connectionOf = async (p: Person) => (await all("SELECT * FROM source_connections WHERE user_id = ?", [p.userId]))[0];
+/** What the server keeps to renew the check (decrypted). */
+const keptOf = async (p: Person) => JSON.parse((await (await import("../src/connections/store.js")).getConnectionSecret(p.userId, "github"))!);
+/** The last check is 25 hours old. */
+const ageCheck = (p: Person) => run("UPDATE source_connections SET verified_at = ? WHERE user_id = ?", [new Date(Date.now() - 25 * 3_600_000).toISOString(), p.userId]);
+/** A connection made before the server kept a token: it cannot renew. */
+const noKeptToken = (p: Person) => run("UPDATE source_connections SET secret_enc = NULL WHERE user_id = ?", [p.userId]);
 const provider = async (p: Person) => (await browser(p, "GET", "/connections")).data.providers[0];
 const repoNames = async (p: Person) => ((await browser(p, "GET", "/connections/github/repos")).data.repos as any[]).map((r) => r.full_name);
 const distill = (p: Person, repo: string, nestId = p.nestId) => browser(p, "POST", "/distill/jobs", { nest_id: nestId, source: { kind: "github", repo } });
@@ -291,7 +323,11 @@ describe("the Distill page", () => {
     expect(second.location).toBe(`/distill?into=${p.nestId}&connected=github`);
     expect(await provider(p)).toMatchObject({ connected: true, account_label: "octo", stale: false, error: null });
     expect(await repoNames(p)).toEqual([PRIVATE]);
-    expect(await connectionOf(p)).toMatchObject({ provider: "github", account_id: "1", secret_enc: null, status: "active" });
+    expect(await connectionOf(p)).toMatchObject({ provider: "github", account_id: "1", status: "active" });
+    // The token is kept to renew the check, encrypted.
+    expect((await connectionOf(p))!.secret_enc).toMatch(/^enc\.v1\./);
+    expect((await connectionOf(p))!.secret_enc).not.toContain("ghu_after");
+    expect(await keptOf(p)).toEqual({ access_token: "ghu_after" });
   });
 
   it("DP-04 an org admin installed the app and a member connects: no install page shows, and only the repositories that the member can read show", async () => {
@@ -415,22 +451,34 @@ describe("the Distill page", () => {
       expect(l).not.toContain("ghs_555");
       expect(l).not.toContain("PRIVATE-FILE-TEXT");
     }
-    // No token is at rest.
+    // No plain token is at rest: the kept one is encrypted.
     expect(JSON.stringify(await connectionOf(p))).not.toMatch(/ghs_|ghu_/);
   });
 
-  it("DP-08 the check is older than the limit and the person distills a private repository: the error has the code connection_stale, and after Refresh the run starts", async () => {
+  it("DP-08 the check is older than the limit and the person distills a private repository: a kept token renews it and the run starts; with no kept token the error has the code connection_stale, and after Refresh the run starts", async () => {
     const p = await person();
     privateRepo("c1");
     await connect(p, "c1");
-    await run("UPDATE source_connections SET verified_at = ? WHERE user_id = ?", [new Date(Date.now() - 25 * 3_600_000).toISOString(), p.userId]);
+    await ageCheck(p);
     github.calls = [];
+    const renewed = await finish(p, await distill(p, PRIVATE));
+    expect(renewed.status, renewed.error).toBe("done");
+    // The renewal read the list of the person again with the kept token.
+    expect(github.calls.some((x) => x.url === "https://api.github.com/user" && x.auth === "Bearer ghu_c1")).toBe(true);
+    expect(Date.now() - Date.parse((await connectionOf(p))!.verified_at)).toBeLessThan(60_000);
+
+    // A connection from before the server kept a token cannot renew.
+    await ageCheck(p);
+    await noKeptToken(p);
+    await resetAuthRateLimit();
+    github.calls = [];
+    const before = (await jobsOf(p)).length;
     const refused = await distill(p, PRIVATE);
     expect(refused.status).toBe(409);
     expect(refused.data.code).toBe("connection_stale");
     expect(refused.data.error).toMatch(/refresh/i);
     expect(github.calls).toEqual([]);
-    expect(await jobsOf(p)).toEqual([]);
+    expect(await jobsOf(p)).toHaveLength(before);
     expect((await provider(p)).stale).toBe(true);
     await connect(p, "c1");
     expect((await provider(p)).stale).toBe(false);
@@ -615,7 +663,7 @@ async function mcp(key: string, name: string, args: Record<string, unknown>): Pr
 // ─── section 8.2 and 8.3 ────────────────────────────────────────────────────
 
 describe("a private distill, for each caller", () => {
-  it("runs for a personal read-write key after a browser connect, and is refused when the check is old", async () => {
+  it("runs for a personal read-write key after a browser connect, renews an old check with the kept token, and is refused when the check is old and no token is kept", async () => {
     const p = await person();
     privateRepo("c1");
     await connect(p, "c1");
@@ -623,7 +671,12 @@ describe("a private distill, for each caller", () => {
     const r = await jsonRequest(app, "POST", "/distill/jobs", body, p.apiKey);
     expect((await finish(p, r)).status).toBe("done");
     expect(github.mints()).toHaveLength(1);
-    await run("UPDATE source_connections SET verified_at = ? WHERE user_id = ?", [new Date(Date.now() - 25 * 3_600_000).toISOString(), p.userId]);
+    await ageCheck(p);
+    const renewed = await jsonRequest(app, "POST", "/distill/jobs", body, p.apiKey);
+    expect(renewed.status, JSON.stringify(renewed.data)).toBe(202);
+    expect((await finish(p, renewed)).status).toBe("done");
+    await ageCheck(p);
+    await noKeptToken(p);
     expect((await jsonRequest(app, "POST", "/distill/jobs", body, p.apiKey)).data.code).toBe("connection_stale");
   });
 
@@ -697,7 +750,9 @@ describe("a private distill, for each caller", () => {
     await settle();
     expect(await mcp(p.apiKey, "context_onboarding", { job_id: id })).toContain(`${BASE}/distill`);
     await connect(p, "c1");
-    await run("UPDATE source_connections SET verified_at = ? WHERE user_id = ?", [new Date(Date.now() - 25 * 3_600_000).toISOString(), p.userId]);
+    // No kept token: the server cannot renew, so the person must refresh in a browser.
+    await ageCheck(p);
+    await noKeptToken(p);
     expect(await mcp(p.apiKey, "context_distill", args)).toContain(`${BASE}/distill`);
   });
 });
@@ -785,3 +840,198 @@ describe("the model key of a distill (never PromptOwl's key)", () => {
     expect(agent.data.mode).toBe("agent");
   });
 });
+
+// ─── the renewal of the GitHub check (G1 … G8) ──────────────────────────────
+
+describe("the renewal of the GitHub check with a kept token", () => {
+  const TOKEN_URL = "https://github.com/login/oauth/access_token";
+  const refusal = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const store = () => import("../src/connections/store.js");
+  /** A person with a private repository, connected through an app whose user tokens expire. */
+  async function rotatingPerson(code = "c1") {
+    const p = await person();
+    privateRepo(code);
+    github.rotating.add(code);
+    await connect(p, code);
+    return p;
+  }
+
+  it("G1 a connect keeps the refresh token when GitHub gives one, else the token, always encrypted", async () => {
+    const a = await rotatingPerson("c1");
+    expect(await keptOf(a)).toEqual({ refresh_token: "ghr_c1_1" });
+    const b = await person();
+    privateRepo("c2");
+    await connect(b, "c2");
+    expect(await keptOf(b)).toEqual({ access_token: "ghu_c2" });
+    for (const [row, plain] of [[await connectionOf(a), ["ghr_c1_1", "ghu_c1"]], [await connectionOf(b), ["ghu_c2"]]] as const) {
+      expect(row!.secret_enc).toMatch(/^enc\.v1\./);
+      for (const t of plain) expect(row!.secret_enc).not.toContain(t);
+    }
+  });
+
+  it("G2 an old check with a kept refresh token: one refresh call, the new refresh token is kept, verified_at is new, and the distill runs", async () => {
+    const p = await rotatingPerson();
+    await ageCheck(p);
+    github.calls = [];
+    const job = await finish(p, await distill(p, PRIVATE));
+    expect(job.status, job.error).toBe("done");
+    expect(github.refreshes()).toHaveLength(1);
+    expect(github.refreshes()[0]!.body).toMatchObject({ grant_type: "refresh_token", refresh_token: "ghr_c1_1", client_id: "Iv1.client" });
+    expect(await keptOf(p)).toEqual({ refresh_token: "ghr_c1_2" });
+    expect(Date.now() - Date.parse((await connectionOf(p))!.verified_at)).toBeLessThan(60_000);
+    expect(github.calls.some((x) => x.url === "https://api.github.com/user" && x.auth === "Bearer ghu_c1")).toBe(true);
+    expect(github.mints()).toHaveLength(1);
+  });
+
+  it("G3 the renewed list no longer has the repository: the private read is refused, and no installation token is minted", async () => {
+    const p = await rotatingPerson();
+    await ageCheck(p);
+    github.people.get("c1")!.installations[70] = [];
+    github.calls = [];
+    const job = await finish(p, await distill(p, PRIVATE));
+    expect(job).toMatchObject({ status: "failed", error_code: "github_repo_not_found" });
+    expect(github.refreshes()).toHaveLength(1);
+    expect(github.mints()).toEqual([]);
+    expect((await connectionOf(p))!.data_json).not.toContain("secret");
+    expect(await drafts(p)).toEqual([]);
+  });
+
+  it("G4 a refused refresh marks the connection in error, and the distill gives 409 connection_error", async () => {
+    const p = await rotatingPerson();
+    await ageCheck(p);
+    github.refreshTokens.clear(); // GitHub no longer accepts the kept refresh token.
+    github.calls = [];
+    const r = await distill(p, PRIVATE);
+    expect(r.status, JSON.stringify(r.data)).toBe(409);
+    expect(r.data.code).toBe("connection_error");
+    expect(r.data.error).toMatch(/Reconnect GitHub/);
+    expect(github.refreshes()).toHaveLength(1);
+    expect(github.mints()).toEqual([]);
+    expect(await jobsOf(p)).toEqual([]);
+    expect(await connectionOf(p)).toMatchObject({ status: "error", error: expect.stringMatching(/Reconnect GitHub/) });
+    expect((await provider(p)).error).toMatch(/Reconnect GitHub/);
+  });
+
+  it("G4 a refused refresh does not mark an error when the kept secret changed in the meantime (another process renewed)", async () => {
+    const p = await rotatingPerson();
+    await ageCheck(p);
+    const other = JSON.stringify({ refresh_token: "ghr_from_another_process" });
+    github.override = (x) =>
+      x.url === TOKEN_URL && x.body?.grant_type === "refresh_token"
+        ? (async () => {
+            await (await store()).setConnectionSecret(p.userId, "github", other);
+            return refusal({ error: "bad_refresh_token" });
+          })()
+        : undefined;
+    const r = await distill(p, PRIVATE);
+    expect(await connectionOf(p)).toMatchObject({ status: "active", error: null });
+    expect(await keptOf(p)).toEqual(JSON.parse(other));
+    // The other process has not saved its new check yet, so this start still finds it old.
+    expect([r.status, r.data.code]).toEqual([409, "connection_stale"]);
+  });
+
+  it("G5 two renewals of one person at the same time make one refresh call", async () => {
+    const p = await rotatingPerson();
+    await ageCheck(p);
+    github.calls = [];
+    const { renewGithubCheck } = await import("../src/connections/github/app.js");
+    expect(await Promise.all([renewGithubCheck(p.userId), renewGithubCheck(p.userId)])).toEqual([true, true]);
+    expect(github.refreshes()).toHaveLength(1);
+    expect(await keptOf(p)).toEqual({ refresh_token: "ghr_c1_2" });
+    // A later renewal is a new one, with the new refresh token.
+    expect(await renewGithubCheck(p.userId)).toBe(true);
+    expect(github.refreshes().map((x) => x.body.refresh_token)).toEqual(["ghr_c1_1", "ghr_c1_2"]);
+  });
+
+  // The third value is the refresh token kept after the failure: a refresh that worked is saved at once.
+  it.each<[string, (x: Call) => Response | undefined, string]>([
+    ["the token endpoint answers 502", (x) => (x.url === TOKEN_URL && x.body?.grant_type === "refresh_token" ? new Response("Bad gateway", { status: 502 }) : undefined), "ghr_c1_1"],
+    ["the token endpoint answers 503 with JSON and no error", (x) => (x.url === TOKEN_URL && x.body?.grant_type === "refresh_token" ? refusal({ message: "Service unavailable" }, 503) : undefined), "ghr_c1_1"],
+    [
+      "the fetch to the token endpoint throws",
+      (x) => {
+        if (x.url === TOKEN_URL && x.body?.grant_type === "refresh_token") throw new TypeError("fetch failed");
+        return undefined;
+      },
+      "ghr_c1_1",
+    ],
+    ["GitHub answers 502 to the read of the list", (x) => (x.url === "https://api.github.com/user" ? new Response("Bad gateway", { status: 502 }) : undefined), "ghr_c1_2"],
+    [
+      "the fetch of the list throws",
+      (x) => {
+        if (x.url === "https://api.github.com/user") throw new TypeError("fetch failed");
+        return undefined;
+      },
+      "ghr_c1_2",
+    ],
+  ])("G6 GitHub is down during the renewal (%s): no error is marked, and the distill gives 409 connection_stale", async (_name, down, keptAfter) => {
+    const p = await rotatingPerson();
+    await ageCheck(p);
+    const before = (await connectionOf(p))!.verified_at;
+    github.override = down;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const r = await distill(p, PRIVATE);
+    expect([r.status, r.data.code], JSON.stringify(r.data)).toEqual([409, "connection_stale"]);
+    expect(await connectionOf(p)).toMatchObject({ status: "active", error: null, verified_at: before });
+    expect(await keptOf(p)).toEqual({ refresh_token: keptAfter });
+    expect(await jobsOf(p)).toEqual([]);
+    expect(github.mints()).toEqual([]);
+  });
+
+  it("G7 GET /connections: stale is false for a kept token with an old check, and true with no kept token", async () => {
+    const p = await person();
+    privateRepo("c1");
+    await connect(p, "c1");
+    await ageCheck(p);
+    github.calls = [];
+    expect(await provider(p)).toMatchObject({ connected: true, stale: false, error: null });
+    await noKeptToken(p);
+    expect(await provider(p)).toMatchObject({ connected: true, stale: true });
+    // The list does not renew anything.
+    expect(github.calls).toEqual([]);
+  });
+
+  it("G8 a schedule of a private repository needs a kept token; a public repository can be scheduled either way", async () => {
+    const p = await person();
+    privateRepo("c1");
+    publicRepo();
+    await connect(p, "c1");
+    const create = (repo: string, name: string) =>
+      browser(p, "POST", "/distill/schedules", { name, nest_id: p.nestId, source: { kind: "github", repo }, every_minutes: 60 });
+    expect((await create(PRIVATE, "Private notes")).status).toBe(201);
+    expect((await create("acme/widgets", "Public notes")).status).toBe(201);
+
+    await noKeptToken(p);
+    const refused = await create(PRIVATE, "Private notes 2");
+    expect(refused.status, JSON.stringify(refused.data)).toBe(400);
+    expect(refused.data.code).toBe("private_not_schedulable");
+    expect(refused.data.error).toMatch(/connect GitHub again/);
+    expect((await create("acme/widgets", "Public notes 2")).status).toBe(201);
+    // A person with no connection can schedule a public repository.
+    const q = await person();
+    const pub = await browser(q, "POST", "/distill/schedules", { name: "Public", nest_id: q.nestId, source: { kind: "github", repo: "acme/widgets" }, every_minutes: 60 });
+    expect(pub.status).toBe(201);
+  });
+
+  it("G8 the check of a private-repository schedule with an old check renews and starts the job", async () => {
+    const p = await rotatingPerson();
+    const made = await browser(p, "POST", "/distill/schedules", { name: "Private notes", nest_id: p.nestId, source: { kind: "github", repo: PRIVATE }, every_minutes: 60 });
+    expect(made.status, JSON.stringify(made.data)).toBe(201);
+    // The check starts every due row of every person: only this one here.
+    await run("DELETE FROM distill_schedules WHERE id <> ?", [made.data.schedule.id]);
+    await ageCheck(p);
+    await resetAuthRateLimit();
+    github.calls = [];
+    const { distillScheduleTick } = await import("../src/distill/schedules.js");
+    const ids = await distillScheduleTick(Date.now());
+    await settle();
+    expect(ids).toHaveLength(1);
+    const job = (await browser(p, "GET", `/distill/jobs/${ids[0]}`)).data.job;
+    expect(job.status, job.error).toBe("done");
+    expect(github.refreshes()).toHaveLength(1);
+    expect(await keptOf(p)).toEqual({ refresh_token: "ghr_c1_2" });
+    expect(github.mints()).toHaveLength(1);
+    expect(Date.now() - Date.parse((await connectionOf(p))!.verified_at)).toBeLessThan(60_000);
+  });
+});
+

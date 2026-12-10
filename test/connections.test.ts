@@ -551,7 +551,13 @@ describe("connections", () => {
       github.accounts.set("c2", withInstall(2));
       await connect(p, "c2");
       expect(await all("SELECT 1 FROM source_connections WHERE user_id = ?", [p.userId])).toHaveLength(1);
-      expect(await connectionOf(p)).toMatchObject({ account_id: "2", account_label: "octo2", status: "active", error: null, secret_enc: null });
+      const row = await connectionOf(p);
+      expect(row).toMatchObject({ account_id: "2", account_label: "octo2", status: "active", error: null });
+      // The kept token of the last connect, encrypted: the server renews the check with it.
+      expect(row!.secret_enc).toMatch(/^enc\.v1\./);
+      expect(row!.secret_enc).not.toContain("ghu_c2");
+      const { getConnectionSecret } = await import("../src/connections/store.js");
+      expect(JSON.parse((await getConnectionSecret(p.userId, "github"))!)).toEqual({ access_token: "ghu_c2" });
       expect((await snapshotOf(p)).installations.map((i) => i.id)).toEqual([72]);
     });
   });

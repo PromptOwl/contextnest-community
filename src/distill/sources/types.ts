@@ -49,16 +49,13 @@ export interface DistillSource<Ref = any> {
   /** The text for the job row and for the source line of each draft. */
   locator(ref: Ref): string;
   /**
-   * A cheap refusal before a job row exists. Uses no network. `private`:
-   * only the server can read it, so the agent prompt is no fallback.
+   * A cheap refusal before a job row exists. No network, except a renewal of
+   * a connection check that is too old (once a day). `private`: only the
+   * server can read it, so the agent prompt is no fallback.
    */
   preflight?(ref: Ref, userId: string): Promise<{ private: boolean }>;
   fetch(ref: Ref, ctx: SourceContext): Promise<SourceDoc>;
-  /**
-   * A schedule runs with nobody present. When a private read of this source
-   * needs the person in a browser, this is the refusal for a schedule of a
-   * private reference (preflight says which are private).
-   */
-  noPrivateSchedule?: string;
+  /** A schedule runs with nobody present: why this reference cannot be scheduled, or null. */
+  scheduleProblem?(ref: Ref, userId: string): Promise<string | null>;
   limits?: { maxChunks?: number };
 }

@@ -17,11 +17,11 @@ export const githubProvider: ConnectionProvider = {
     return url.toString();
   },
   async complete(code) {
-    const token = await exchangeOAuthCode(code);
+    const { token, keep } = await exchangeOAuthCode(code);
     const user = await gh<{ id: number; login: string }>("/user", { token });
     const data = await readSnapshot(token);
     if (!data) return { next: installUrl() };
-    return { accountId: String(user.id), accountLabel: user.login, data };
+    return { accountId: String(user.id), accountLabel: user.login, data, secret: keep };
   },
   manageUrl: installUrl,
 };

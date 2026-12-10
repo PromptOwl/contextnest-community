@@ -122,7 +122,8 @@ connectionRoutes.get("/", async (c) => {
         connected: !!conn,
         account_label: conn?.account_label ?? null,
         verified_at: conn?.verified_at ?? null,
-        stale: conn && !p.liveCheck ? isStale(conn) : false,
+        // A kept token lets the server renew the check itself, so it never needs the browser.
+        stale: conn && !p.liveCheck && !conn.renewable ? isStale(conn) : false,
         error: conn?.status === "error" ? (conn.error ?? "Connect again.") : null,
         manage_url: enabled ? p.manageUrl() : null,
       };
