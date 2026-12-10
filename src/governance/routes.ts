@@ -234,12 +234,15 @@ governanceRoutes.get("/review-queue", async (c) => {
   const ownOnly = await isPublicReader(nestId, c.get("userId"));
   // ?node= — one document's request: the review pane reads the request it
   // shows, which a page in priority order may not hold (PO-1686).
-  const node = c.req.query("node");
+  const node = c.req.query("node") ? assertSafeNodeId(c.req.query("node")!) : undefined;
+  // A document the caller can't read answers like one with no request, so
+  // naming an id is no existence or title oracle (red team R2-F2).
+  if (node && (await cannotRead(c, nestId, node, email))) return c.json({ requests: [], total: 0 });
   const result = await reviews.getReviewQueue({
     nestId,
     status: status as any,
     ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
-    ...(node ? { nodeId: assertSafeNodeId(node) } : {}),
+    ...(node ? { nodeId: node } : {}),
     limit,
     offset,
   });
@@ -328,25 +331,34 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
   }
 
   const userEmail = await getUserEmail(c);
+  // Same answer as the single routes: a document the caller can't read is
+  // "not in review", never decided (red team R2-F1, R2-F3).
+  const unreadable = new Set<string>();
+  for (const id of nodeIds) if (await cannotRead(c, nestId, id, userEmail)) unreadable.add(id);
+  const decidable = nodeIds.filter((id) => !unreadable.has(id));
+  // Keyed by the same decoded id the documents are (red team R2-F5).
+  const seen = baseVersions && Object.fromEntries(Object.entries(baseVersions).map(([k, v]) => [assertSafeNodeId(k), v]));
   const baseUrl = requestBaseUrl(c.req.url);
   // One batch is one call: validated once, recorded on the batch's trace row,
   // and carried onto every version the approvals seal (§9.4).
   const client = attributeRequest(c, body.client);
   let results: Array<{ nodeId: string; ok: boolean; error?: string }> = [];
-  if (body.action === "approve") {
+  if (decidable.length === 0) {
+    // nothing this caller may decide
+  } else if (body.action === "approve") {
     // One engine publish for the whole batch — one checkpoint, one index rebuild.
     results = await reviews.approveMany({
       nestId,
-      nodeIds,
+      nodeIds: decidable,
       approvedBy: userEmail,
       deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
-      baseVersions,
+      baseVersions: seen,
       baseUrl,
       client,
     });
   } else {
-    for (const nodeId of nodeIds) {
+    for (const nodeId of decidable) {
       try {
         await reviews.reject({
           nestId,
@@ -362,6 +374,9 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
       }
     }
   }
+  // In the order asked, the unreadable ones answered like missing ones.
+  const byId = new Map(results.map((r) => [r.nodeId, r]));
+  results = nodeIds.map((id) => byId.get(id) ?? { nodeId: id, ok: false, error: reviews.NOT_IN_REVIEW });
   // No override path here: forcing past a refusal is a per-document decision.
   return c.json({
     action: body.action,

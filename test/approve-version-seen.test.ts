@@ -138,6 +138,21 @@ describe("PO-1736 approve publishes what the reviewer saw", () => {
     expect(await stillPending(a.nodeId)).toBe(false);
   });
 
+  // Red team R2-F5: a baseVersions key written URL-encoded is the same
+  // document, not a missing key that skips the check.
+  it("bulk: a URL-encoded baseVersions key still checks the version", async () => {
+    const d = await inReview("Bulk encoded");
+    await authorSaves(d.nodeId, "changed after the list loaded");
+    const res = await req(owner, "POST", `/nests/${nestId}/review-queue/bulk`, {
+      action: "approve",
+      nodeIds: [encodeURIComponent(d.nodeId)],
+      baseVersions: { [encodeURIComponent(d.nodeId)]: d.shown },
+    });
+    expect(res.data.succeeded).toBe(0);
+    expect(res.data.results[0].error).toMatch(/changed since you opened it/);
+    expect(await stillPending(d.nodeId)).toBe(true);
+  });
+
   it("EX-5/EX-6: MCP context_approve checks base_version, and without one names the version it approved", async () => {
     const { nodeId, shown } = await inReview("Agent reviewed");
     await authorSaves(nodeId, "moved on");

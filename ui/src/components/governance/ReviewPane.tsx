@@ -231,7 +231,9 @@ export function ReviewPane({
     setProcessing(true);
     setError(null);
     try {
-      if (kind === "approve") await onApprove(note.trim() || undefined, node?.version);
+      // The version on screen: the document's, or while it loads the
+      // request's, never none (an omitted version skips the check; R2-F4).
+      if (kind === "approve") await onApprove(note.trim() || undefined, node?.version ?? request.version);
       else if (kind === "reject" && onReject) await onReject(note.trim());
       else await onRequestChanges(note.trim());
     } catch (e) {

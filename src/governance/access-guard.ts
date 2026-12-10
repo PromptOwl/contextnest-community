@@ -111,6 +111,9 @@ export async function canSeeToDecide(
   userEmail: string,
 ): Promise<boolean> {
   if (await canReadNode(nestId, nodeId, userId, userEmail)) return true;
+  // A DM or channel is never decided by someone outside it, admin or not:
+  // the decider exception below is for Surfaces drafts only (red team R2-F1).
+  if (isChannelId(nodeId) || isConversationId(nodeId)) return false;
   const requestedBy = await getPendingReviewRequester(nestId, nodeId);
   if (!requestedBy) return false;
   if (requestedBy.toLowerCase() === userEmail.toLowerCase()) return true;
