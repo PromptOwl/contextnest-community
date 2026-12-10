@@ -283,6 +283,9 @@ test.describe('Nest archive', () => {
     await expect(editorPage.requestDialog).toBeHidden(WRITE);
 
     await expect(editorPage.toasts.filter({ hasText: 'Archive requested' })).toBeVisible(WRITE);
+    // The ask was made from Setup, which hides the nest's header (PO-1635);
+    // the badge sits in that header, so look from the nest's own view.
+    await editorPage.goto(owner.nest.id);
     const badgeShown = await editorPage.flagBadge
       .waitFor({ state: 'visible', timeout: 30_000 })
       .then(() => true)
@@ -293,8 +296,7 @@ test.describe('Nest archive', () => {
         description:
           'After "Request archive" the requester\'s "Archive requested" badge (and Settings without Delete) can stay missing until the nest page is reloaded.',
       });
-      await editorPage.page.reload();
-      await editorPage.backToNests.waitFor({ state: 'visible' });
+      await editorPage.goto(owner.nest.id);
     }
     await expect(editorPage.flagBadge).toHaveText(/Archive requested/, WRITE);
     // While it is pending, the editor can't raise another one.
