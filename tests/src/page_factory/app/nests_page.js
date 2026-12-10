@@ -32,7 +32,8 @@ class NestsPage {
     // ── Server info banner ────────────────────────────────────────────────
     this.serverBanner = page
       .locator('div')
-      .filter({ has: page.getByText('Your Community Server', { exact: true }) })
+      // Headed with the community's name (PO-1642), so find it by its URL line.
+      .filter({ has: page.getByText(/^Running at/) })
       .last();
     this.serverUrlCode = this.serverBanner.locator('code').first();
     // CopyInline (page.tsx) — an icon-only button beside the URL, no label.

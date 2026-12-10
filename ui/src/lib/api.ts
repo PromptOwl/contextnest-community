@@ -267,6 +267,8 @@ export async function getHealth() {
     /** The server runs an OAuth authorization server for MCP clients. */
     mcp_oauth_enabled?: boolean;
     logo_url?: string | null;
+    /** Settings → Community name, or null when unset (PO-1642). */
+    community_name?: string | null;
     promptowl_sign_in_gate?: "open" | "admin-only" | "disabled";
     manual_sign_in?: "open" | "invite-only" | "disabled";
     /** True only when OIDC SSO is enabled AND fully configured server-side. */
