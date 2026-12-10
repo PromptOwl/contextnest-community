@@ -26,7 +26,9 @@ class CollaboratorsPage {
 
     // ── Nest page ──────────────────────────────────────────────────────────
     this.backToNests = page.getByTitle('Back to nests');
-    this.collaboratorsTab = page.getByRole('tab', { name: 'Collaborators', exact: true });
+    // Who can read it: the people part of the nest's Setup page (PO-1635);
+    // the old Collaborators tab and its ?tab=collaborators link open it.
+    this.collaboratorsTab = page.getByTestId('nest-setup-people');
     this.overviewTab = page.getByRole('tab', { name: 'Overview', exact: true });
     this.newDocumentButton = this.main.getByRole('button', { name: 'New Document', exact: true });
     this.requestEditAccess = this.main.getByRole('button', { name: 'Request edit access' });
