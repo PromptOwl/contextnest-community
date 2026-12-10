@@ -117,6 +117,12 @@ describe("RT-4: opened folds belong to one document", () => {
     expect(read("./ReviewChanges.tsx")).toMatch(/<DiffViewer\s+key=\{docKey\}/);
     expect(read("./ReviewPane.tsx")).toMatch(/docKey=\{nodeId\}/);
   });
+  // Review finding on #743: the same viewer can get a new patch without a
+  // remount (a refetch while the reviewer reads); fold indexes then belong to
+  // the old text, so opened folds are kept per patch.
+  it("opened folds are kept for one patch only", () => {
+    expect(read("./DiffViewer.tsx")).toMatch(/openedFor\.patch === patch \? openedFor\.opened : new Set/);
+  });
 });
 
 describe("RT-5: any other frontmatter change is listed, never 'unchanged'", () => {

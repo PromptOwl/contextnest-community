@@ -1689,7 +1689,7 @@ export const TOOL_DEFINITIONS = [
         id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
         title: { type: "string", description: "Title of the node to approve (when you have no id)" },
         note: { type: "string", description: "Optional approval note" },
-        base_version: { type: "number", description: "The version you read; a different current version is refused as a conflict." },
+        base_version: { type: "integer", description: "The version you read; a different current version is refused as a conflict." },
       },
       required: [],
     },
@@ -5367,6 +5367,11 @@ async function runTool(
       const node = await resolveTargetNode(ctx, args, { toDecide: true });
       if (typeof node === "string") return node;
       const label = args.title ?? node.frontmatter.title;
+      // Same rule as REST: a version that is not an integer is bad input, not
+      // "the document changed since you opened it".
+      if (args.base_version !== undefined && !Number.isInteger(args.base_version)) {
+        return toolError("base_version must be the integer version you read.", "VALIDATION_FAILED");
+      }
 
       try {
         // Report the version the resolution actually landed on (request.version),

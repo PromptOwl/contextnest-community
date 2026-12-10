@@ -38,9 +38,14 @@ export function myWorkTotals(input: {
   notices: CountedNotice[];
   /** Whether the caller is one who decides that kind of request in that nest. */
   decides: (request: OpenRequest, nestId: string) => boolean;
+  /** Whether openTasks was read. When it wasn't (a sections read without
+   *  "assigned"), an "assigned you" notice counts as a notice again rather
+   *  than vanishing from the count. Default true. */
+  tasksCounted?: boolean;
 }) {
+  const tasksCounted = input.tasksCounted ?? true;
   const countedElsewhere = (n: CountedNotice) =>
-    n.kind === "assigned" || (!!n.open_request && input.decides(n.open_request, n.nest_id));
+    (n.kind === "assigned" && tasksCounted) || (!!n.open_request && input.decides(n.open_request, n.nest_id));
   return {
     waiting_on_me_total: input.decidable + input.openMentions,
     assigned_open_total: input.openTasks,

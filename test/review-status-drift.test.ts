@@ -267,3 +267,28 @@ describe("an author's own \"rejected\" withdraws the open review (PO-1724)", () 
     expect(await fileStatus(nestId, nodeId)).toBe("pending_review");
   });
 });
+
+// Review finding on #742: the withdraw that rides on "rejected" ran under the
+// node lock with no withdraw check, so an editor who neither submitted the
+// review nor may decide it withdrew someone else's review. With stewardship
+// on they cannot write at all (locked); with it off they can, so that is the
+// case pinned here.
+describe("a non-submitter's \"rejected\" does not withdraw someone else's review", () => {
+  it("the review stays pending for its reviewer", async () => {
+    const { app, owner: editor, author, nestId, nodeId } = await setup();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    // The setup's reviewer becomes a plain editor: write access, no steward
+    // role, so neither the submitter nor someone who may decide. (A fourth
+    // registration in this file trips the register rate limit.)
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("DELETE FROM stewards WHERE id = 'st-drift'");
+    await getDb().run("UPDATE nest_collaborators SET permission = 'write' WHERE nest_id = ? AND user_id = ?", [nestId, editor.userId]);
+    // Stewardship off: an editor's write is no longer locked by the review.
+    await getDb().run("UPDATE nests SET stewardship_enabled = 0 WHERE id = ?", [nestId]);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/cancel-review`, {}, editor.apiKey)).status).toBe(403);
+    const upd = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, { status: "rejected" }, editor.apiKey);
+    expect(upd.status, JSON.stringify(upd.data)).toBeLessThan(300);
+    const reviews = (await getDb().all("SELECT status FROM review_requests WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as Array<{ status: string }>;
+    expect(reviews.map((r) => r.status)).toEqual(["pending"]);
+  });
+});

@@ -95,6 +95,9 @@ async function alignFileWithReview(nestId: string, nodeId: string, review: "open
   await storage.patchFrontmatter(live, { status: "pending_review" as any });
 }
 
+/** The code cancelReview refuses with when the caller may not withdraw. */
+const WITHDRAW_REFUSED = "WITHDRAW_REFUSED";
+
 /**
  * The author marked their document rejected while it was in review: that is
  * their decision to pull it, so the open review is withdrawn with it
@@ -105,7 +108,14 @@ async function alignFileWithReview(nestId: string, nodeId: string, review: "open
  * alignment existed).
  */
 export async function withdrawReviewForRejectedFile(params: { nestId: string; nodeId: string; by: string }): Promise<void> {
-  await cancelReview({ nestId: params.nestId, nodeId: params.nodeId, cancelledBy: params.by, underNodeLock: true });
+  try {
+    await cancelReview({ nestId: params.nestId, nodeId: params.nodeId, cancelledBy: params.by, underNodeLock: true });
+  } catch (err) {
+    // Someone who may not withdraw it (an editor who is neither its submitter
+    // nor a reviewer, possible only where stewardship is off) leaves the
+    // review open for its reviewer to decide. Their status write stands.
+    if (!(err instanceof ReviewRefusal && err.code === WITHDRAW_REFUSED)) throw err;
+  }
 }
 
 /** The engine's refusals, in words a reviewer can act on. */
@@ -668,32 +678,59 @@ async function resolveReview(
   },
 ): Promise<boolean> {
   const db = getDb();
-  const r = await db.run(
-    `UPDATE review_requests
-        SET status = ?, resolved_by = ?, resolved_at = ${nowExpr(db)},
-            resolution_note = ?, resolution_kind = ?, is_override = ?
-      WHERE id = ? AND status = 'pending'`,
-    [verdict.status, verdict.by, verdict.note ?? null, verdict.kind ?? null, verdict.override ? 1 : 0, reviewId],
-  );
-  if (r.changes === 0) return false;
-  // The request (and any SLA escalation of it) is answered.
-  await markReviewNotificationsRead(reviewId);
-
-  const others = (await db.all(
-    `SELECT o.id FROM review_requests o
-       JOIN review_requests r ON r.nest_id = o.nest_id AND r.node_id = o.node_id
-      WHERE r.id = ? AND o.id <> r.id AND o.status = 'pending'`,
-    [reviewId],
-  )) as Array<{ id: string }>;
-  for (const o of others) {
-    await db.run(
+  // One transaction, so a failure part way never leaves this row decided and
+  // a superseded one still pending (the multi-instance case this exists for).
+  const closed = await db.transaction(async (tx) => {
+    const r = await tx.run(
       `UPDATE review_requests
-          SET status = 'cancelled', resolved_by = ?, resolved_at = ${nowExpr(db)}, resolution_note = ?
+          SET status = ?, resolved_by = ?, resolved_at = ${nowExpr(db)},
+              resolution_note = ?, resolution_kind = ?, is_override = ?
         WHERE id = ? AND status = 'pending'`,
-      [SUPERSEDED_BY_SYSTEM, `Superseded by review ${reviewId} (${verdict.status})`, o.id],
+      [verdict.status, verdict.by, verdict.note ?? null, verdict.kind ?? null, verdict.override ? 1 : 0, reviewId],
     );
-    await markReviewNotificationsRead(o.id);
-  }
+    if (r.changes === 0) return null;
+    const others = (await tx.all(
+      `SELECT o.id FROM review_requests o
+         JOIN review_requests r ON r.nest_id = o.nest_id AND r.node_id = o.node_id
+        WHERE r.id = ? AND o.id <> r.id AND o.status = 'pending'`,
+      [reviewId],
+    )) as Array<{ id: string }>;
+    for (const o of others) {
+      await tx.run(
+        `UPDATE review_requests
+            SET status = 'cancelled', resolved_by = ?, resolved_at = ${nowExpr(db)}, resolution_note = ?
+          WHERE id = ? AND status = 'pending'`,
+        [SUPERSEDED_BY_SYSTEM, `Superseded by review ${reviewId} (${verdict.status})`, o.id],
+      );
+    }
+    return [reviewId, ...others.map((o) => o.id)];
+  });
+  if (!closed) return false;
+  // The requests (and any SLA escalation of them) are answered.
+  for (const id of closed) await markReviewNotificationsRead(id);
+  return true;
+}
+
+/**
+ * Close a review without publishing (send back, reject, withdraw, system
+ * withdrawal): resolve the row (PO-1686), set the reviewed version's status,
+ * and take the file back out of review (PO-1723). Under the node's lock.
+ */
+async function closeReview(
+  nestId: string,
+  nodeId: string,
+  pending: { id: string },
+  verdict: Parameters<typeof resolveReview>[1] & { status: "rejected" | "cancelled" },
+  versionUpdate: { version: number; status: "rejected" | "draft" },
+): Promise<boolean> {
+  if (!(await resolveReview(pending.id, verdict))) return false;
+  await getDb().run("UPDATE node_versions SET status = ? WHERE nest_id = ? AND node_id = ? AND version = ?", [
+    versionUpdate.status,
+    nestId,
+    nodeId,
+    versionUpdate.version,
+  ]);
+  await alignFileWithReview(nestId, nodeId, "closed");
   return true;
 }
 
@@ -897,13 +934,7 @@ export async function reject(params: {
       throw new ReviewRefusal(check.reason);
     }
 
-    await resolveReview(pending.id, { status: "rejected", by: params.rejectedBy, note: params.note, kind });
-
-    await db.run(
-      "UPDATE node_versions SET status = 'rejected' WHERE nest_id = ? AND node_id = ? AND version = ?",
-      [params.nestId, params.nodeId, version],
-    );
-    await alignFileWithReview(params.nestId, params.nodeId, "closed");
+    await closeReview(params.nestId, params.nodeId, pending, { status: "rejected", by: params.rejectedBy, note: params.note, kind }, { version, status: "rejected" });
 
     return { pending, version };
   });
@@ -1006,8 +1037,9 @@ export async function cancelReview(params: {
   nestId: string;
   nodeId: string;
   cancelledBy: string;
-  /** The caller already holds this node's write lock and has authorised the
-   *  change itself (updateNode: the document was marked rejected). */
+  /** The caller already holds this node's write lock (updateNode: the
+   *  document was marked rejected). The withdraw rights are checked all the
+   *  same: holding the lock is not a permission. */
   underNodeLock?: boolean;
 }): Promise<ReviewRequest | null> {
   // Same lock as approve/reject so a cancel can't interleave with an author
@@ -1025,11 +1057,7 @@ export async function cancelReview(params: {
 
     // Withdrawing is the author's own undo, so the submitter always may.
     // Anyone else needs the rights they'd need to resolve it any other way.
-    if (
-      !params.underNodeLock &&
-      String(pending.requested_by).toLowerCase() !==
-      params.cancelledBy.toLowerCase()
-    ) {
+    if (String(pending.requested_by).toLowerCase() !== params.cancelledBy.toLowerCase()) {
       const verdict = await canUserApprove(
         params.nestId,
         params.nodeId,
@@ -1037,19 +1065,11 @@ export async function cancelReview(params: {
         { requestedBy: pending.requested_by },
       );
       if (!verdict.allowed) {
-        throw new Error(
-          "Only the submitter or a reviewer can withdraw this review",
-        );
+        throw new ReviewRefusal("Only the submitter or a reviewer can withdraw this review", WITHDRAW_REFUSED);
       }
     }
 
-    await resolveReview(pending.id, { status: "cancelled", by: params.cancelledBy });
-
-    await db.run(
-      "UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?",
-      [params.nestId, params.nodeId, pending.version],
-    );
-    await alignFileWithReview(params.nestId, params.nodeId, "closed");
+    await closeReview(params.nestId, params.nodeId, pending, { status: "cancelled", by: params.cancelledBy }, { version: pending.version, status: "draft" });
 
     return (await getReviewRequest(pending.id))!;
   });
@@ -1081,10 +1101,14 @@ export async function withdrawReviewAsSystem(params: {
   return withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
     const pending = (await db.get("SELECT * FROM review_requests WHERE id = ? AND nest_id = ? AND status = 'pending'", [params.reviewId, params.nestId])) as any;
     if (!pending) return null;
-    const resolved = await resolveReview(pending.id, { status: "cancelled", by: SYSTEM_WITHDRAWER, note: params.reason.slice(0, 200) });
-    if (!resolved) return null;
-    await db.run("UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?", [params.nestId, pending.node_id, pending.version]);
-    await alignFileWithReview(params.nestId, String(pending.node_id), "closed");
+    const closed = await closeReview(
+      params.nestId,
+      String(pending.node_id),
+      pending,
+      { status: "cancelled", by: SYSTEM_WITHDRAWER, note: params.reason.slice(0, 200) },
+      { version: Number(pending.version), status: "draft" },
+    );
+    if (!closed) return null;
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
   });
 }

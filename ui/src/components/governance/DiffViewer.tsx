@@ -42,8 +42,12 @@ const GUTTER_CELL =
 
 export function DiffViewer({ patch, className, fold, onOpenFull }: DiffViewerProps) {
   const parsed = toRows(patch ?? "");
-  // Folds the reader opened, by their position in the folded list.
-  const [opened, setOpened] = useState<Set<number>>(() => new Set());
+  // Folds the reader opened, by their position in the folded list, for this
+  // patch only: a refetch that changes the text starts folded again, so an
+  // index never opens a different run.
+  const [openedFor, setOpenedFor] = useState<{ patch: string | null | undefined; opened: Set<number> }>(() => ({ patch, opened: new Set() }));
+  const opened = openedFor.patch === patch ? openedFor.opened : new Set<number>();
+  const open = (index: number) => setOpenedFor({ patch, opened: new Set(opened).add(index) });
   const rows: Row[] = [];
   const folds = new Map<number, { index: number; count: number }>();
   if (fold == null) rows.push(...parsed);
@@ -97,7 +101,7 @@ export function DiffViewer({ patch, className, fold, onOpenFull }: DiffViewerPro
             <button
               key={`fold-${folded.index}`}
               type="button"
-              onClick={() => setOpened((s) => new Set(s).add(folded.index))}
+              onClick={() => open(folded.index)}
               className="block w-full border-y border-border/60 bg-muted/50 px-3 py-1 text-left font-sans text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
               data-testid="diff-fold"
               title="Show these lines"

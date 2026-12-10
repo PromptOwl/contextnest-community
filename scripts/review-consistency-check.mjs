@@ -50,7 +50,9 @@ async function openDb() {
       : env.DATABASE_URL
         ? { connectionString: env.DATABASE_URL }
         : { host: env.DB_HOST, port: Number(env.DB_PORT || 5432), user: env.DB_USER, password: env.DB_PASSWORD, database: env.DB_NAME };
-    const pool = new pg.Pool({ ...cfg, max: 2 });
+    // Read-only at the session level, like the SQLite path's readonly open:
+    // the server refuses any write this script might make by mistake.
+    const pool = new pg.Pool({ ...cfg, max: 2, options: "-c default_transaction_read_only=on" });
     const toPg = (sql) => {
       let i = 0;
       return sql.replace(/\?/g, () => `$${++i}`);

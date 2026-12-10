@@ -40,12 +40,12 @@ export function MyWorkReviewPane({
   // may not hold it once more than 50 are pending (PO-1686).
   const queue = useQuery(reads.reviewQueue(nestId, "pending", nodeId));
   const settings = useNestSettings(nestId);
+  const rows = ((queue.data?.requests as ReviewRequest[] | undefined) ?? []).filter((r) => r.nodeId === nodeId);
+  // The newest row: the one a decision resolves (the rest close as superseded).
+  const request = rows.reduce<ReviewRequest | undefined>((a, r) => (!a || r.requestedAt > a.requestedAt ? r : a), undefined);
   // Only read once the row is gone, to say what became of it.
-  const gone = !queue.isLoading && !(queue.data?.requests as ReviewRequest[] | undefined)?.some((r) => r.nodeId === nodeId);
+  const gone = !queue.isLoading && !request;
   const node = useQuery({ ...reads.node(nestId, nodeId), enabled: gone });
-  const request = (queue.data?.requests as ReviewRequest[] | undefined)?.find(
-    (r) => r.nodeId === nodeId,
-  );
   if (queue.isLoading) {
     return (
       <div className="flex items-center justify-center gap-2 rounded-lg border py-12 text-sm text-muted-foreground">

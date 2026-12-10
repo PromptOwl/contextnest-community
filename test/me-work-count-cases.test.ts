@@ -170,3 +170,14 @@ describe("PO-1679 what the My Work count counts", () => {
     expect((await count(me)).count).toBe(expected);
   }, 60_000);
 });
+
+// Review finding on #744: an "assigned you" notice counts 0 only because its
+// task is counted. A read that did not count tasks keeps the notice.
+describe("PO-1679 myWorkTotals: an assigned notice never vanishes from the count", () => {
+  it("counts it 0 beside the task, 1 when tasks were not read", async () => {
+    const { myWorkTotals } = await import("../src/me/my-work-count.js");
+    const base = { decidable: 0, openMentions: 0, openTasks: 1, notices: [{ nest_id: "n", kind: "assigned" }], decides: () => false };
+    expect(myWorkTotals(base).notifications_unread_total).toBe(0);
+    expect(myWorkTotals({ ...base, openTasks: 0, tasksCounted: false }).notifications_unread_total).toBe(1);
+  });
+});

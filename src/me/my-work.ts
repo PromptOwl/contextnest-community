@@ -411,7 +411,9 @@ export async function buildMyWork(params: {
   // inbox keeps listing every unread row, as it always has. A comment
   // "mentioned you" row is dropped only while the Mentions section shows an
   // open mention on that node (PO-1180); document-body mentions always stay.
-  // Every unread row is read once: the list shows a page, the count needs all.
+  // Every unread row is read once: the list shows a page, the count needs all
+  // (up to UNREAD_COUNT_MAX, 2000, in listNotifications; the badge says 99+
+  // long before that).
   const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
     (n: { nest_id: string; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
@@ -447,10 +449,11 @@ export async function buildMyWork(params: {
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
   // The count (PO-1679), from everything rather than from the capped lists:
   // the badge reads a limit=1 answer. What counts is defined in myWorkTotals.
+  const deciderNestSet = new Set(deciderNestIds);
   const deciders: Record<OpenRequest, (nestId: string) => boolean> = {
     review: (id) => !!nestApprove.get(id),
     deletion: (id) => !!nestManage.get(id),
-    access: (id) => deciderNestIds.includes(id),
+    access: (id) => deciderNestSet.has(id),
   };
   const totals = myWorkTotals({
     decidable: decidableTotal,
@@ -458,6 +461,7 @@ export async function buildMyWork(params: {
     openTasks: assigned.filter((a) => !a.done).length,
     notices: unreadNotices,
     decides: (request, nestId) => deciders[request](nestId),
+    tasksCounted: want("assigned"),
   });
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
   const chat =

@@ -163,5 +163,13 @@ describe("PO-1736 approve publishes what the reviewer saw", () => {
     const { nodeId } = await inReview("Bad input");
     expect((await req(owner, "POST", `/nests/${nestId}/nodes/${nodeId}/approve`, { baseVersion: "1" as any })).status).toBe(400);
     expect((await req(owner, "POST", `/nests/${nestId}/review-queue/bulk`, { action: "approve", nodeIds: [nodeId], baseVersions: { [nodeId]: 1.5 } })).status).toBe(400);
+    // An array is not a map of id to version (review finding on #754).
+    expect((await req(owner, "POST", `/nests/${nestId}/review-queue/bulk`, { action: "approve", nodeIds: [nodeId], baseVersions: [1] as any })).status).toBe(400);
+    // MCP: bad input, not "the document changed since you opened it".
+    const mcp = await mcpApprove(owner, { title: "Bad input", base_version: 1.5 });
+    expect(mcp).toContain("base_version must be the integer version you read");
+    expect(mcp).not.toContain("changed since you opened it");
+    // Nothing was approved by the refused calls.
+    expect((await req(owner, "POST", `/nests/${nestId}/nodes/${nodeId}/approve`, {})).status).toBe(200);
   });
 });

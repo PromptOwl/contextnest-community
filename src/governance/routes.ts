@@ -302,7 +302,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
   const baseVersions = body.baseVersions;
   if (
     baseVersions !== undefined &&
-    (typeof baseVersions !== "object" || baseVersions === null || !Object.values(baseVersions).every(Number.isInteger))
+    (typeof baseVersions !== "object" || baseVersions === null || Array.isArray(baseVersions) || !Object.values(baseVersions).every(Number.isInteger))
   ) {
     throw new ValidationError("baseVersions must map a document id to the integer version you were shown");
   }
