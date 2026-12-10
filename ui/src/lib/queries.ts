@@ -135,8 +135,10 @@ export const keys = {
     [...keys.externalEdits(nestId), "count"] as const,
   hooks: (nestId: string, agent?: string) =>
     [...keys.nest(nestId), "hooks", agent ?? "all"] as const,
-  reviewQueue: (nestId: string, status: string) =>
-    [...keys.nest(nestId), "review-queue", status] as const,
+  reviewQueue: (nestId: string, status: string, nodeId?: string) =>
+    nodeId
+      ? ([...keys.nest(nestId), "review-queue", status, nodeId] as const)
+      : ([...keys.nest(nestId), "review-queue", status] as const),
   deletionRequests: (nestId: string, status: string) =>
     [...keys.nest(nestId), "deletion-requests", status] as const,
   feed: (nestId: string, filter: string, limit: number, offset: number) =>
@@ -1062,10 +1064,11 @@ export const reads = {
         (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
       staleTime: STALE.governance,
     }),
-  reviewQueue: (nestId: string, status = "pending") =>
+  /** With `nodeId`: that one document's request (a pane showing one change). */
+  reviewQueue: (nestId: string, status = "pending", nodeId?: string) =>
     queryOptions({
-      queryKey: keys.reviewQueue(nestId, status),
-      queryFn: () => api.getReviewQueue(nestId, status),
+      queryKey: keys.reviewQueue(nestId, status, nodeId),
+      queryFn: () => api.getReviewQueue(nestId, status, nodeId),
       staleTime: STALE.governance,
       // Someone else approving (or an agent filing) changes this list without
       // any action here, so it re-reads on focus and every half minute while
