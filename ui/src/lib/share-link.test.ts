@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("./api", () => api);
 
-import { ONE_CLICK_DEFAULTS, liveLinkFor, shareDocumentLink, shareLinkGate } from "./share-link";
+import { ONE_CLICK_DEFAULTS, liveLinkFor, publicLinkConfirmCopy, shareDocumentLink, shareLinkGate } from "./share-link";
 import type { Publication } from "./api";
 
 const NOW = Date.parse("2026-11-16T12:00:00Z");
@@ -38,8 +38,9 @@ function pub(over: Partial<Publication> = {}): Publication {
 }
 
 const onManage = vi.fn();
+const confirmPublic = vi.fn(async (_title: string) => true);
 const share = () =>
-  shareDocumentLink({ nestId: "n1", nodeId: "nodes/handbook", title: "Handbook", onManage });
+  shareDocumentLink({ nestId: "n1", nodeId: "nodes/handbook", title: "Handbook", onManage, confirmPublic });
 
 /** The options of the last toast of a kind. */
 const last = (kind: "success" | "error") => {
@@ -50,6 +51,7 @@ const last = (kind: "success" | "error") => {
 beforeEach(() => {
   vi.clearAllMocks();
   copyText.mockResolvedValue(true);
+  confirmPublic.mockResolvedValue(true);
   api.listPublications.mockResolvedValue({ count: 0, publishes: [] });
   api.createPublication.mockResolvedValue({ publish: pub({ id: "new", slug: "new" }), link: "https://nest.example/p/new" });
   api.revokePublication.mockResolvedValue({ revoked: true });
@@ -191,5 +193,53 @@ describe("shareDocumentLink", () => {
     release({ count: 0, publishes: [] });
     await Promise.all([a, b]);
     expect(api.createPublication).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PO-1631: making a document public asks first", () => {
+  it("EX-1 asks before anything is published, naming the document", async () => {
+    confirmPublic.mockImplementation(async () => {
+      expect(api.createPublication).not.toHaveBeenCalled();
+      return true;
+    });
+    await share();
+    expect(confirmPublic).toHaveBeenCalledWith("Handbook");
+    expect(api.createPublication).toHaveBeenCalledTimes(1);
+  });
+
+  it("EX-2 Cancel publishes nothing, copies nothing and says nothing", async () => {
+    confirmPublic.mockResolvedValue(false);
+    const out = await share();
+    expect(out).toEqual({ kind: "cancelled" });
+    expect(api.createPublication).not.toHaveBeenCalled();
+    expect(copyText).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("EX-3 confirming publishes with the same defaults, copies, and keeps Undo and Manage", async () => {
+    const out = await share();
+    expect(api.createPublication).toHaveBeenCalledWith("n1", { node_id: "nodes/handbook", ...ONE_CLICK_DEFAULTS });
+    expect(out).toEqual({ kind: "published", link: "https://nest.example/p/new" });
+    const [, opts] = last("success");
+    expect(opts.cancel.label).toBe("Undo");
+    expect(opts.action.label).toBe("Manage");
+  });
+
+  it("EX-4 a document that already has a link is copied without asking: nothing new becomes public", async () => {
+    api.listPublications.mockResolvedValue({ count: 1, publishes: [pub()] });
+    await share();
+    expect(confirmPublic).not.toHaveBeenCalled();
+    expect(api.createPublication).not.toHaveBeenCalled();
+  });
+
+  it("EX-5 the question says who can read it and how to take it back", () => {
+    const copy = publicLinkConfirmCopy("Handbook");
+    expect(copy.title).toBe("Make “Handbook” public?");
+    expect(copy.body).toMatch(/anyone with the link/i);
+    expect(copy.body).toMatch(/approved version/i);
+    expect(copy.body).toMatch(/without signing in/i);
+    expect(copy.body).toMatch(/remove the link/i);
+    expect(copy.confirm).toBe("Make public");
   });
 });

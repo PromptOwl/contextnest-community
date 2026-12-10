@@ -115,7 +115,16 @@ export interface SeedManifest {
   views: SeedNodeRef[];
   /** Artifact nodes (PO-1618): a raw HTML page (an app's code). */
   artifacts: SeedNodeRef[];
+  /** Retired (PO-1620): no longer offered for new nests; nests already made from it keep everything. */
+  retired: boolean;
+  /** Who it is offered to (PO-1620): "org" (this server) or "marketplace" (reserved; never served yet). */
+  scope: SeedScope;
 }
+
+export const SEED_SCOPES = ["org", "marketplace"] as const;
+export type SeedScope = (typeof SEED_SCOPES)[number];
+/** Is this seed offered for new nests (the picker, recipes and a fresh apply)? */
+export const seedOffered = (m: Pick<SeedManifest, "retired" | "scope">): boolean => !m.retired && m.scope === "org";
 
 /** The item lists a seed carries as nodes, in apply order (views last: they name the others). */
 export const CARRIED_KINDS = ["nodes", "tables", "artifacts", "views"] as const;
@@ -170,6 +179,8 @@ const TOP_KEYS = new Set([
   "tables",
   "views",
   "artifacts",
+  "retired",
+  "scope",
 ]);
 const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const HANDLE_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -341,6 +352,8 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
   const plainNodes = nodes.filter((n) => !carried.has(n.id));
 
   const description = m.description === undefined || m.description === null ? null : str(m.description, "description", 1, 600);
+  if (m.retired !== undefined && typeof m.retired !== "boolean") bad("retired must be true or false");
+  const scope: SeedScope = m.scope === undefined ? "org" : (SEED_SCOPES as readonly unknown[]).includes(m.scope) ? (m.scope as SeedScope) : bad(`scope must be one of ${SEED_SCOPES.join(", ")}`);
   const recipe = parseRecipe(m.recipe);
   const boards = parseBoards(m.boards);
   const channels = parseChannels(m.channels);
@@ -396,6 +409,8 @@ export function parseManifestWith(text: string, loadYaml: (yamlText: string) => 
     tables,
     views,
     artifacts,
+    retired: m.retired === true,
+    scope,
   };
 }
 
@@ -618,4 +633,52 @@ export function seedTargets(m: Pick<SeedManifest, "id" | CarriedKind>): Map<stri
 export function viewIsApp(view: unknown): boolean {
   const blocks = (view as { blocks?: unknown } | null)?.blocks;
   return Array.isArray(blocks) && blocks.some((b) => !!b && typeof b === "object" && "html" in (b as object));
+}
+
+/**
+ * The reverse of rewireView, for "save a nest as a template" (PO-1619): a
+ * nest view's ids that name an item the template carries (`nodes/<rel>`,
+ * with or without `contextnest://`) become the template's own ids
+ * (`nodes/seeds/<seedId>/<rel>`). A ref to a document of the nest that the
+ * template leaves out returns `{ needs }` — the view would show something the
+ * template does not carry. Refs to nothing in the nest stay as written.
+ */
+export function templatizeView(
+  view: unknown,
+  seedId: string,
+  carried: ReadonlySet<string>,
+  inNest: ReadonlySet<string>,
+): { view: unknown } | { needs: string } {
+  const out = JSON.parse(JSON.stringify(view ?? null)) as { blocks?: unknown } | null;
+  if (!out || !Array.isArray(out.blocks)) return { view: out };
+  let needs: string | null = null;
+  const map = (rel: string, folderOk: boolean): string | null => {
+    const clean = rel.replace(/\.md$/, "");
+    if (folderOk && /(\/\*+|\/)$/.test(clean)) return `nodes/seeds/${seedId}/${clean}`;
+    if (carried.has(clean)) return `nodes/seeds/${seedId}/${clean}`;
+    if (inNest.has(clean)) needs ??= `nodes/${clean}`;
+    return null;
+  };
+  for (const b of out.blocks as unknown[]) {
+    if (!b || typeof b !== "object") continue;
+    const block = b as Record<string, unknown>;
+    for (const [kind, opt] of Object.entries(REF_OPTIONS)) {
+      const o = block[kind] as Record<string, unknown> | undefined;
+      if (!o || typeof o !== "object" || typeof o[opt] !== "string") continue;
+      const ref = o[opt] as string;
+      const scheme = ref.startsWith("contextnest://") ? "contextnest://" : "";
+      const m = /^nodes\/(.+)$/.exec(ref.slice(scheme.length).replace(/^\/+/, ""));
+      const to = m ? map(m[1], false) : null;
+      if (to) o[opt] = scheme + to;
+    }
+    for (const [kind, opt] of Object.entries(SELECT_OPTIONS)) {
+      const o = block[kind] as Record<string, unknown> | undefined;
+      if (!o || typeof o !== "object" || typeof o[opt] !== "string") continue;
+      o[opt] = (o[opt] as string).replace(/((?:contextnest:\/\/)?\/?)nodes\/([A-Za-z0-9_\-/*.]+)/g, (all, pre: string, rel: string) => {
+        const to = map(rel, true);
+        return to ? pre + to : all;
+      });
+    }
+  }
+  return needs ? { needs } : { view: out };
 }

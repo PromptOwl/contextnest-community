@@ -349,6 +349,40 @@ A recipe is a seed manifest with a `recipe` block; its `boards`, `channels`, `hi
 
 With `NEST_CREATION=admins` (the default) only a server admin may create or import a nest; anyone else gets `403` ("Only a server admin can create nests on this server…"). The same rule covers `POST /nests/import` and the MCP `nest_create` tool. `GET /health` reports it as `nest_creation`.
 
+### POST `/templates/save`
+Save a nest as a template (PO-1619). Snapshots one nest, read with the caller's own access, into `seeds/<template_id>/` in a template library nest, as **drafts submitted for review**. Approving them in the library is publishing: `GET /recipes` and the seed engine only read a library's approved text, so nothing is offered until every draft is approved.
+```json
+{ "nest_id": "...", "library_nest_id": "...", "template_id": "acme-ops", "title": "Acme Ops",
+  "description": "optional", "recipe_name": "optional", "recipe_purpose": "optional",
+  "include_rows": false, "exclude": ["work/drafts"], "dry_run": false }
+```
+Response (200): `{ "status": "saved" | "partial" | "dry_run", "template": { "id", "version", "title", "library_nest_id" }, "manifest": "<the manifest document>", "items": [{ "kind": "manifest|context|document|table|view|artifact", "source", "library_id", "title", "action": "create|update|unchanged|draft|failed", "review_id?", "error?" }], "left_out": [{ "id", "title", "reason" }], "counts": { ... } }`
+
+- **Who:** an owner or admin of the nest, or a server admin (never a private, sealed nest: `403`), with write access to the library (`403`), on their own full credential (a nest-scoped, read-only or system key: `403`). The library must be listed in `seed_library_nests` with review on, else `422` "is not a template library". A library can't hold a template of itself (`422`).
+- **Carried:** folders, documents, CONTEXT.md (as `seeds/<id>/instructions`, target `context`), glossary definitions, shared stage boards (the one matching the nest's task stages is `task_stages`), public channel names and purposes, the suggested agents and tags of the templates the nest itself came from, tables (header only unless `include_rows`), views (each id naming a carried item becomes `nodes/seeds/<id>/…`, the reverse of the apply rewiring) and HTML artifacts. A governed nest gives its approved text only.
+- **Never carried** (each document named in `left_out` with its reason): tasks (`task`), agents (`agent`), the people folder (`people`), channels and conversations (`chat`), documents tagged `#private` (`private`), anything that matches a secret pattern (`secret`), documents never approved in a governed nest (`not_approved`), the nest's own `seeds/` area (`library_area`), other types (`unsupported_type`), a view that shows something left out (`view_needs_left_out`), `exclude` matches (`excluded`). Collaborators, stewards, grants, teams and chat history are never read.
+- **Versions:** the manifest's `version` is the library's current one + 1, so a re-save drafts the next version and unchanged items are `unchanged`; nests keep getting the approved version until the new drafts are approved.
+- **All-or-nothing validation:** the manifest is parsed and size-checked by the seed engine's own rules before any write (more than 50 items or 50 folders: `422`). `dry_run: true` returns the same result and writes nothing. A write that fails for one item is `action: "failed"` and `status: "partial"`.
+- MCP twin: `context_template_save` on the server-level `/mcp`.
+
+### GET `/templates/libraries`
+Server admins manage templates (PO-1620). Every template on the server, grouped as the New nest picker groups them:
+```json
+{ "built_in": [TemplateRow], "libraries": [{ "nest_id": "...", "name": "...", "governed": true, "templates": [TemplateRow] }], "marketplace": { "available": false } }
+```
+`TemplateRow` is `{ id, recipe_id, title, description, version, source: "bundled"|"library", library_nest_id, scope: "org"|"marketplace", retired, status, pending_reviews, gets }`. `status` is `published` (approved and offered), `draft` (saved, never approved: `version` and `gets` null), `retired`, `marketplace` (reserved, never offered) or `invalid` (the approved manifest doesn't load; `error` says why). `gets` is the same shape as `GET /recipes`. `pending_reviews` counts the open reviews on the template's documents. Server admins only (`403`); not with a nest-scoped key. MCP: `context_template_libraries`.
+
+### POST `/templates/libraries` · DELETE `/templates/libraries/:nestId`
+Add a library nest `{ "nest_id": "..." }` (it must exist, `404`, and have review on, `422`), or stop using one. Both answer `{ "seed_library_nests": [...] }`; they edit the same list as `PATCH /surfaces/settings` `seed_library_nests`, without the Surfaces flags. Removing a library takes its templates off the picker; its documents, and every nest made from them, are untouched. Removing a nest that is not a library is `404`. Server admins only, on their own full credential. MCP: `context_template_library_add`, `context_template_library_remove`.
+
+### POST `/templates/retire`
+```json
+{ "library_nest_id": "...", "template_id": "acme-ops", "retired": true }
+```
+Retire a library template (`retired: false` brings it back). Writes `retired: true` into the template's manifest (or removes it), keeping the rest of the document as written, as a draft submitted for review: it takes effect when a reviewer approves it in the library. Response: `{ template_id, library_nest_id, retired, status: "draft"|"unchanged", manifest_id, review_id }`. Server admin with write access to the library (`403`); a nest that is not a library is `422` (built-in templates ship with the server and can't be retired here); no such template is `404`. MCP: `context_template_retire`.
+
+**Manifest fields (PO-1620):** `retired: true|false` (default false) and `scope: org|marketplace` (default `org`). A retired or `marketplace` template is left out of `GET /recipes` and `GET /surfaces/seeds`, a create with it as `recipe` is `404` "Recipe not found", and a fresh `POST /surfaces/seeds/apply` is `422`. A nest that already applied it may still re-apply or upgrade it; nothing in a nest made from a template changes when it is retired. `marketplace` is reserved: it is never served yet.
+
 ### POST `/nests/import`
 Imports a folder the browser read, as `{ path, content }` files. Large folders upload in chunks: `{ name, files, partial: true }` creates the nest and stages the first chunk, `{ nestId, files }` stages each further chunk, `{ nestId, finalize: true }` registers the documents. `{ name, files }` with no flags is a one-shot import.
 
@@ -540,7 +574,7 @@ What it is **not**: a permission. The caller's nest permission stays `read`, and
 
 MCP `context_create`, `context_update` and `context_submit_review` behave the same way for an org contributor: a draft sent to review, with `org_contribution: true` and the `review` in the structured result. `context_update` names the document by `id` or `title`, so a contributor's `context_update` carrying an `id` and a different `title` is refused rather than silently dropping the rename.
 
-Someone still has to approve: on a nest with no reviewer steward, that is the owner or an admin with self-approve on, exactly as for any other draft.
+Someone still has to approve: on a nest with no reviewer steward, that is the owner or a nest admin, exactly as for any other draft.
 
 ### GET `/nests/:nestId/contributions/mine`
 The caller's own unpublished documents in this nest — every document whose newest version is an unreviewed one they wrote — with the draft text:
@@ -556,7 +590,7 @@ A nest's structure rules decide which folders may exist, which node types each h
 ### GET `/nests/:nestId/structure?folder=&report=1`
 Anyone who can read the nest. Returns the rules (`enforce`, `closed`, `folders`, `templates`), `resolved` (the rule and template governing `folder`, when given), `rules` (the saved blocks as written), `yaml` (the same, for display) and `types` (the node types this server accepts).
 
-`report=1` (or `true`) adds `violations`: every document and folder that breaks a rule, `{ code, path, rule, message }`. The report names documents of every status, drafts included, so it needs read access to the whole nest. A visibility-only reader of a public or org nest, or a reader a governed nest narrows, gets a `403` for it.
+`report=1` (or `true`) adds `violations`: every document and folder that breaks a rule, `{ code, path, rule, message }`. The report names documents of every status, drafts included, so it needs read access to the whole nest. A visibility-only reader of a public or org nest, or a reader a governed nest narrows, gets a `403` for it. A direct message or private channel the caller is not in is left out of the report (and of the `violations` count a `PUT` returns), like everywhere else.
 
 ### PUT `/nests/:nestId/structure` (owner/admin)
 ```json
@@ -1052,7 +1086,7 @@ The roster rows carry `principal_kind` (`human` | `system`). A named system can'
 ```
 Nest people only — never the server directory, whatever `PEOPLE_SUGGEST_ALL_USERS` says. `member` is always `true` (kept for older clients). Only members can be a card's `assignee`; an owner/admin assigns someone new by typing their full email in the Board's picker, behind a share-the-nest step.
 
-Everyone who can reach the nest (owner, collaborators, shared-team members, stewards, grant holders) — the roster the `@mention` pickers offer and validate against. With `PEOPLE_SUGGEST_ALL_USERS` on, a typed `@` naming a registered account off the nest (exact email, unique local part or name) from a write+ account adds them to the nest as a `read` collaborator (see `POST /comments`); they are not listed here.
+Everyone who can reach the nest (owner, collaborators, shared-team members, stewards, grant holders) — the roster the `@mention` pickers offer and validate against. With `PEOPLE_SUGGEST_ALL_USERS` on, a typed `@` naming a registered account off the nest (exact email, unique local part or name) adds nobody, and reaches them only if they can already open the document (PO-1597); the write reports them as `not_in_nest` so the writer can invite them on purpose (PO-1625). They are not listed here.
 
 Read-tier, because commenting is read-tier and a read-only reviewer is the person most likely to tag someone. The property `GET /collaborators` protects with its write tier is kept by a narrower rule: **you may see the roster if you are on it.** A caller who reaches the nest only through its visibility (`public`, or `org`) is not on the roster → `403`. Write+ callers pass regardless (they can read the fuller roster anyway).
 
@@ -1168,8 +1202,10 @@ The UI turns that body into a "Request edit access?" prompt over whatever the pe
 - Read tier: a viewer, and someone reaching the nest only through a share grant, may call it.
 - Notifies the owner and nest admins: inbox row (`access_requested`), email, nest channels.
 
+**Ask an owner to invite someone (PO-1625).** `{ "invite_email": "sal@fernhill.test", "note"?: "…" }` files a request FOR that person: nest-level `read`, `requester_id`/`requested_by` = the invitee, `invited_by` = the caller. Used after a write reported the person under `not_in_nest` and the caller cannot share the nest (`invite_action: "ask"`). Rules about the caller: on the nest's roster (`404` otherwise, also for someone who cannot see the nest); `PEOPLE_SUGGEST_ALL_USERS` on (`400` otherwise); a well-formed address that is not their own (`400`); `429` when they already have 10 invite asks pending in the nest; `409` for a chat container nest (PO-1555). Naming someone already on the nest's roster is `400` (the caller can see the roster). Everything else answers the same `201 { "request": { nest_id, target_type: "nest", target_id, level: "read", status: "pending", requested_by, invited_by, note, title } }`, with no request id and no user id, whether or not the address has an account: a server can host several organizations, and the response body must not tell one about another's people. The caller's cap counts only filed asks and response time differs, so these can still hint; the route needs `PEOPLE_SUGGEST_ALL_USERS` on, which lists every account anyway. Behind it, a request is filed only for a person with an account and no access yet, once per invitee (asking again keeps the pending one); for an address with no account, a system or agent, someone who can already open the nest through its visibility, or within an hour of a denial, nothing is filed and nobody is told. The caller finds a filed ask in their own `GET /access-requests`. The admins' inbox row reads "<asker> asked to invite <invitee>". The invitee is told nothing until an owner approves: approval adds them through the ordinary share path (`nest_invite` notification, billing check), and the decision (`access_approved` / `access_denied`) goes to the asker. MCP: `context_request_access` with `invite`.
+
 ### GET `/nests/:nestId/access-requests?status=pending|approved|denied|all`
-`{ requests: [...], can_decide }`. Deciders see the nest's queue; anyone else sees only their own requests. Each row: `id, nest_id, requester_id, requested_by, target_type, target_id, level, note, status, created_at, resolved_by, resolved_at, resolution_note, run_id, title` (`run_id`: the agent run that filed it, else `null`).
+`{ requests: [...], can_decide }`. Deciders see the nest's queue; anyone else sees only their own requests. Each row: `id, nest_id, requester_id, requested_by, target_type, target_id, level, note, status, created_at, resolved_by, resolved_at, resolution_note, run_id, invited_by, title` (`run_id`: the agent run that filed it, else `null`; `invited_by`: who asked an owner to invite the requester, else `null`). "Their own requests" includes the invites they asked for.
 
 ### GET `/nests/:nestId/access-requests/mine?target_type=&target_id=`
 `{ request }` — the caller's latest request for one target, any status (with `can_ask_again_at`), or `null`.
@@ -1657,7 +1693,7 @@ Same shape. Allowed iff the caller has a matched steward row with `role: reviewe
 Same shape. Reflects nest collaborator permission OR steward `editor` role.
 
 ### GET `/nests/:nestId/nodes/:nodeId/approvers`
-Who besides the caller could approve the caller's submission of this document — each person on the nest run through the same check as `can-approve`, with the caller as the submitter. So the caller never appears, and a bare owner appears only while `allow_self_approve` is on. An empty list means nobody else can approve. Same roster gate as `/mentionable`: callers who reach the nest only through its visibility get `403`; a document the caller can't read is `404`. At most 200 people are checked; `truncated: true` says the roster was larger, so an empty list then doesn't mean nobody can approve.
+Who besides the caller could approve the caller's submission of this document — each person on the nest run through the same check as `can-approve`, with the caller as the submitter. So the caller never appears, and the owner appears whenever the caller is not the owner (`allow_self_approve` only governs the owner approving their own submission). An empty list means nobody else can approve. Same roster gate as `/mentionable`: callers who reach the nest only through its visibility get `403`; a document the caller can't read is `404`. At most 200 people are checked; `truncated: true` says the roster was larger, so an empty list then doesn't mean nobody can approve.
 
 ```json
 { "approvers": [{ "email": "rex@acme.com", "name": "Rex" }], "truncated": false }
@@ -2061,6 +2097,7 @@ One item per **node version** across every nest the caller can read (owned, shar
 - a nest the caller can't read never appears — not in `items`, `total` or `counts`;
 - a caller who reads only some documents (steward rows, share grants) sees only those documents' versions;
 - drafts follow the read rules: a member who can read the document sees its drafts (`status: "draft"`); a **public reader** (reads the nest through its visibility, not membership) sees approved/published versions only, and nothing of the document's current state (which may be an unreviewed draft): `title`, `type` and `tags` are that version's own, `author` and `commentCount` are `null`, and their nests are left out of the `tag`, `type` and `author` facets and filters;
+- a direct message, a group conversation or a private channel shows only to its members, as in the document listing — reading the whole nest is not reading its chats;
 - versions of deleted documents are dropped.
 
 ```json
@@ -2274,10 +2311,11 @@ The comments above are flat per-node threads. **Annotations** are the highlight-
 - `POST /nests/:nestId/nodes/:nodeId/annotations` — open a thread. Body: `{ body, anchor?: { start, end, text }, snapshotVersion?, client? }` → `201 { thread, comment_id, mentions }`. `client` is stored with the message as caller attribution: `client.agent` shows the message as `"<agent>, on behalf of <person>"`; an API key's label alone does not (it is kept beside the message, not shown as an agent). On a channel node, posting is for people added to the nest (see Channels). No `anchor` = a whole-document (or whole-artifact) thread.
 - `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments` — reply. Body: `{ body, client? }` → `{ thread, comment_id, mentions }`. A reply on a resolved thread reopens it (the MCP `context_comment` reply does the same). On a document, everyone already in the thread (its opener and earlier repliers, minus the replier and anyone the reply @mentions) gets a `comment_reply` notification — an inbox row linking the document, plus an email when SMTP is configured. **In a channel a reply notifies only the people it @mentions**: no `comment_reply` rows for the thread's participants and no "commented on" rows for reviewer stewards (the channel's `unread` count carries that); people watching the channel node still hear of every message.
 - Both answer with what was written and who it reached: `comment_id` is the new message's id, and `mentions` lists every `@name` in it, in order — `{ name, kind: "person", display_name, notified }` (`notified: false` when it is the author, has no account, or can't open the node), `{ name, kind: "agent", wake }` (`wake`: `sent` — a wake-up POST went out; `no_webhook` — the agent has no target and finds the mention in its `context_my_work`; `rate_limited` — the rate fence held it back; `skipped` — the writer itself, an agent's message, or a duplicate) or `{ name, kind: "nobody" }`. In a direct conversation the agent it is with is listed too, though the text does not name it. A caller who may not see the nest's roster (someone reading a public nest, say) always gets `mentions: []`, so the answer can't be used to find out who is on a nest. MCP `context_comment` returns the same as `structuredContent` (`node_id`, `thread_id`, `comment_id`, `mentions`) and says it in one line of text.
+- **Someone outside the nest (PO-1625).** With `PEOPLE_SUGGEST_ALL_USERS` on, a name that matches a registered person who cannot open the node adds `not_in_nest: [{ name, email, display_name }]` and `invite_action`: `"share"` when the caller may share the nest (write or higher: send `POST /nests/:id/collaborators`), `"ask"` when not (send `POST /nests/:id/access-requests` with `invite_email`). Absent when there is nobody to report, for a caller who may not see the roster, in a direct conversation, and for a chat container nest. The mention itself grants nothing. Document writes (`POST /nests/:id/nodes`, `PATCH /nests/:id/nodes/:nodeId`, MCP `context_create` / `context_update`) and message edits report the same two fields for the names they add; MCP tools also say it in a line that names `context_share_nest` or `context_request_access`.
 - `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/edit` `{ body }` · `/delete` — the author changes or removes their own comment on a document → `{ thread }` (`null` when the thread has no comment left). Anyone else → `403`; a channel message → `409` (use the channel's messages route). An edited comment carries `editedAt`, and only the names the edit added are notified.
 - `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve` · `/reopen`.
 - `GET /nests/:nestId/nodes/:nodeId/hosted` — an artifact's HTML (for a `view` node's page and frames see [View nodes](#view-nodes)), served under the sandbox CSP (opaque origin, no network). `?v=N` pins a snapshot. `?embed=1` appends the in-app viewer's bridge, a script that tells the viewer which text is at the top of the frame, scrolls to text the viewer names, and paints the open threads' quotes (`postMessage` only; the viewer sends quotes keyed by throwaway ids, never thread ids or comment bodies — so the artifact's own scripts can tell which of its passages have open threads, and nothing more). Without `embed` the body is served as stored. Only `embed=1` turns it on. An artifact whose markup ends inside an unclosed `<script>`, `<!--`, `<textarea>` or `<plaintext>` swallows the bridge; its preview then works as before, without highlights or place-keeping.
-- `GET /nests/:nestId/comment-counts` — `{ "counts": { "<nodeId>": { "count", "open", "comments", "lastAt" } } }` for the whole nest in one call: threads, unresolved threads, messages and the newest thread's time (the UI's "most commented" sort and the Board card's comment badge). Deleted messages are not counted.
+- `GET /nests/:nestId/comment-counts` — `{ "counts": { "<nodeId>": { "count", "open", "comments", "lastAt" } } }` for the whole nest in one call: threads, unresolved threads, messages and the newest thread's time (the UI's "most commented" sort and the Board card's comment badge). Deleted messages are not counted. Only nodes the caller can read are keyed: never a direct message or a private channel they are not in.
 
 ---
 
@@ -2516,6 +2554,8 @@ Downloads a `.zip` of the nest's documents to move it to another ContextNest hos
 
 - `?includeDrafts=1` — also export unapproved draft documents. Default: approved/published only.
 
+The bundle holds only what the caller can read. A direct message or a private channel they are not in leaves no file and no history in it; the nest's checkpoint chain (which lists every document) is then left out as well, and the importer starts a new one. Such a bundle carries the response header `X-Bundle-Checkpoints: omitted`.
+
 Identities/attribution and the governance overlay (stewards, reviews, comments, definitions, edges, grants) do **not** travel; the importer owns and re-governs the fresh nest.
 
 ```bash
@@ -2626,7 +2666,7 @@ Nest-level summary stats.
 Returns CONTEXT.md content.
 
 ### GET `/nests/:nestId/folders`
-The nest's folder tree on its own, for callers that want the *shape* of the vault (a navigable tree, a folder picker) and none of its content. Per-folder counts come from the document index and the folders themselves from the vault's directories — no document is opened either way, so this stays cheap on a vault where listing the documents would not be. A folder holding no document is listed with `count: 0`.
+The nest's folder tree on its own, for callers that want the *shape* of the vault (a navigable tree, a folder picker) and none of its content. Per-folder counts come from the document index and the folders themselves from the vault's directories — no document is opened either way, so this stays cheap on a vault where listing the documents would not be. A folder holding no document is listed with `count: 0`. Counts are over the documents the caller can read: a direct message or private channel they are not in is not counted. The chat folders (`conversations`, `channels`) are the exception to "a folder holding no document is listed": each is listed only when it holds a chat the caller can read, so a member in no DM gets no `conversations` folder at all (the same rule holds for the Documents tree, `GET /nests/:nestId/census`).
 
 Query: `?folder=<path>` (that subtree only; defaults to the whole nest), `?recursive=0` (direct children of `folder` only).
 

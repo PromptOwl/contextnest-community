@@ -2974,11 +2974,23 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("110_seed_item_carried_kinds");
   }
 
-  // 111: Connect Slack (PO-1762). A person links their own Slack account with
+  // 111: an access request one member files
+  //   for someone else, "ask an owner to invite Sal" after a mention (PO-1625).
+  //   requester_id/requested_by stay the person who would get access;
+  //   invited_by is the member who asked. Null on every request someone made
+  //   for themselves.
+  if (!hasMigration("111_access_request_invited_by")) {
+    const cols = db.prepare("PRAGMA table_info(access_requests)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "invited_by")) db.exec("ALTER TABLE access_requests ADD COLUMN invited_by TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
+    recordMigration("111_access_request_invited_by");
+  }
+
+  // 112: Connect Slack (PO-1762). A person links their own Slack account with
   //   Sign in with Slack: link method `oauth`, the per-person DM switch, the
   //   sign-in state's purpose, nonce hash and PKCE verifier, and the
   //   workspace name. Same rebuild pattern as 103 for the CHECK.
-  if (!hasMigration("111_surface_connect_slack")) {
+  if (!hasMigration("112_surface_connect_slack")) {
     db.transaction(() => {
       const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_identity_links'").get() as { sql?: string } | undefined;
       if (t?.sql && !t.sql.includes(`'${IDENTITY_LINK_NEWEST_METHOD}'`)) db.exec(identityLinksRebuildSqlite("(datetime('now'))"));
@@ -2987,7 +2999,7 @@ export function runMigrations(db: Database.Database): void {
         if (cols.length && !cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
       }
     })();
-    recordMigration("111_surface_connect_slack");
+    recordMigration("112_surface_connect_slack");
   }
 }
 

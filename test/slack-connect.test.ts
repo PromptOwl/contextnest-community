@@ -647,7 +647,7 @@ describe("D1 / D8: the switch and Disconnect", () => {
   });
 });
 
-// ═══ Migration 111 on an existing database ═══════════════════════════════════
+// ═══ Migration 112 on an existing database ═══════════════════════════════════
 
 describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
   const reg = async (email: string, name: string) => {
@@ -711,13 +711,13 @@ describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
   });
 });
 
-describe("migration 111 on a database from before Connect Slack", () => {
+describe("migration 112 on a database from before Connect Slack", () => {
   it("rebuilds the links table: rows kept, approvals_dm on, method oauth allowed, indexes back", async () => {
     const { default: Database } = await import("better-sqlite3");
     const { identityLinksRebuildSqlite, CONNECT_SLACK_SQLITE_COLUMNS } = await import("../src/surfaces/schema-ddl-connect.js");
     const mem = new Database(":memory:");
     mem.pragma("foreign_keys = ON");
-    // The tables as they were before 111 (the links CHECK without 'oauth', no new columns).
+    // The tables as they were before 112 (the links CHECK without 'oauth', no new columns).
     mem.exec(`
       CREATE TABLE users (id TEXT PRIMARY KEY);
       CREATE TABLE surface_installs (id TEXT PRIMARY KEY, team_id TEXT);

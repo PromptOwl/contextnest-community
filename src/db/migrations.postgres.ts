@@ -139,7 +139,8 @@ export const HISTORICAL_MIGRATIONS = [
   "108_schedule_time_of_day",
   "109_container_nest_consents",
   "110_seed_item_carried_kinds",
-  "111_surface_connect_slack",
+  "111_access_request_invited_by",
+  "112_surface_connect_slack",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1667,7 +1668,13 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
       );
   `);
 
-  // Migration 111 parity: Connect Slack (PO-1762). Link method `oauth` and the
+  // Migration 111 parity: who asked an owner to invite someone else (PO-1625).
+  await db.exec(`
+    ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS invited_by TEXT;
+    CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;
+  `);
+
+  // Migration 112 parity: Connect Slack (PO-1762). Link method `oauth` and the
   // per-person DM switch, the sign-in state's purpose, nonce hash and PKCE
   // verifier, and the workspace name. Idempotent.
   await db.exec(connectSlackPostgres());

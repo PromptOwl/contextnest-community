@@ -15,7 +15,7 @@
  */
 export const IDENTITY_LINK_METHODS = ["explicit", "auto_email", "one_time", "admin_review", "oauth"] as const;
 const METHODS_SQL = IDENTITY_LINK_METHODS.map((m) => `'${m}'`).join(", ");
-/** The newest method: a table whose CHECK lacks it is older than migration 111. */
+/** The newest method: a table whose CHECK lacks it is older than migration 112. */
 export const IDENTITY_LINK_NEWEST_METHOD = "oauth";
 
 export function identityLinksTableSql(now: string, name = "surface_identity_links"): string {
@@ -49,7 +49,7 @@ export const IDENTITY_LINK_INDEXES_SQL = `
 const LINK_COLUMNS =
   "id, org_id, install_id, surface, surface_user_id, community_user_id, method, status, first_use_confirmed_at, surface_email_at_link, auto_match_blocked, revoked_at, revoked_by, revoke_reason, created_at, updated_at";
 
-/** Migration 111 (SQLite): rebuild the links table with the wider method CHECK and approvals_dm. */
+/** Migration 112 (SQLite): rebuild the links table with the wider method CHECK and approvals_dm. */
 export function identityLinksRebuildSqlite(now: string): string {
   return `
     ${identityLinksTableSql(now, "surface_identity_links_new")}
@@ -60,7 +60,7 @@ export function identityLinksRebuildSqlite(now: string): string {
   `;
 }
 
-/** Migration 111 parity (Postgres): every step is idempotent, so it runs on each boot. */
+/** Migration 112 parity (Postgres): every step is idempotent, so it runs on each boot. */
 export function connectSlackPostgres(): string {
   return `
     DO $$ BEGIN
@@ -79,7 +79,7 @@ export function connectSlackPostgres(): string {
   `;
 }
 
-/** The columns migration 111 adds with ALTER TABLE on SQLite: [table, column, type]. */
+/** The columns migration 112 adds with ALTER TABLE on SQLite: [table, column, type]. */
 export const CONNECT_SLACK_SQLITE_COLUMNS: Array<[string, string, string]> = [
   ["surface_identity_links", "approvals_dm", "INTEGER NOT NULL DEFAULT 1"],
   ["surface_oauth_states", "purpose", "TEXT"],

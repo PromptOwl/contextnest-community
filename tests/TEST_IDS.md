@@ -65,9 +65,12 @@ Add a row here whenever you add a `data-testid` to the UI.
 | Test ID | Element |
 |---|---|
 | `document-editor-request-access` | Document top bar: "Request edit access" for a viewer — `ui/src/components/DocumentEditor.tsx` |
-| `document-editor-share-link` | Document ⋮ menu: "Share public link" — copies the document's public link, or publishes first (`ui/src/lib/share-link.ts`) |
+| `document-editor-share-link` | Document ⋮ menu: "Share public link" — copies the document's public link, or asks and then publishes (`ui/src/lib/share-link.ts`) |
 | `publish-link-invite-<publishId>` | Publish dialog → Links: switch for the "Make your own nest" strip on that link — `ui/src/components/PublishDialog.tsx` |
 | `doc-share-link-<nodeId>` | Documents list row ⋯ menu: "Share public link" — `ui/src/components/nest/DocumentsTab.tsx` |
+| `share-link-confirm-dialog` | "Make “…” public?" — asked before Share public link makes a document public (PO-1631, `ui/src/components/SharePublicLinkConfirm.tsx`) |
+| `share-link-confirm` | That dialog's "Make public" button |
+| `share-link-cancel` | That dialog's Cancel button |
 | `nest-request-access` | Nest header: "Request edit access" for a viewer — `ui/src/components/NestView.tsx` |
 | `request-access-pending` | Dialog shown when the caller's request is already pending |
 | `request-access-denied` | Dialog shown inside the hour after a denial: who, why, when asking reopens |
@@ -112,3 +115,24 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `graph-pull-hud` | Step readout over the canvas during a replay |
 | `graph-pull-edges` | The edges the replayed pull walked |
 | `graph-node` | A document node on the canvas (`data-node-id`, `data-pulled="true"` when lit) |
+
+## Table documents (`ui/src/components/TableViewer.tsx`, `TableSourceEditor.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `table-view-switch` | The Table / CSV switch (read and edit) |
+| `table-view-table` / `table-view-csv` | Its two buttons (`aria-pressed="true"` on the chosen one) |
+| `table-view` | The grid with its search, column filters and count |
+| `table-grid` / `table-grid-editor` | The read-only grid / the editable grid; each body row has `data-source-row` (its CSV data-row index) |
+| `table-search` | Search across all columns |
+| `table-filters-toggle` | Shows the column filter row (`table-filter-row`) |
+| `table-filter-<col>` | Contains filter of a text or date column |
+| `table-filter-min-<col>` / `table-filter-max-<col>` | Range filter of a `:number` column |
+| `table-sort-<col>` | Header sort: ascending, descending, off |
+| `table-view-clear` | Clears sort and filters |
+| `table-row-count` | "N rows", or "N of M rows" while filtered |
+| `table-csv-source` | The raw CSV in the read view |
+| `table-source-textarea` | The CSV source box in the editor |
+| `table-source-issues` | The type-mismatch warning (both views) |
+| `table-source-upload` | Replace from CSV / TSV |
+| `table-query-input` | The table-query box in the read view |

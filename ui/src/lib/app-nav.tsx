@@ -12,6 +12,8 @@ export interface AppNav {
     isOwner: boolean,
     isAnonOwned: boolean,
     isArchived?: boolean,
+    /** Open on this tab (a NEST_TABS slug) instead of Documents. */
+    tab?: string,
   ) => void;
   /** Open a document straight from a queue row — `thread` focuses that
    *  comment thread (the ?thread= deep link). */

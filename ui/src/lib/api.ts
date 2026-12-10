@@ -13,6 +13,8 @@
  */
 
 import type { Recipe, RecipeApplied } from "./recipes";
+import { MENTION_INVITE_EVENT, mentionInviteFrom } from "./mention-invite";
+import type { RetireResult, TemplateAdminView } from "./templates";
 import { clearDraft } from "./draft";
 import type { LastEdit } from "./version-author";
 import { streamQueryString, type StreamQuery } from "./doc-stream";
@@ -136,6 +138,13 @@ async function request<T = any>(
   // query layer owns the path-to-key mapping (see invalidateForPath there).
   const method = (options.method ?? "GET").toUpperCase();
   if (method !== "GET") readCacheHooks?.invalidatePath(path);
+  // A write that @mentioned someone who can't open the nest (PO-1625): one
+  // listener (MentionInviteHost) asks "Invite Sal?" right after it. The
+  // caller's own handling of the response is unchanged.
+  const invite = mentionInviteFrom(path, method, data);
+  if (invite && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(MENTION_INVITE_EVENT, { detail: invite }));
+  }
   return data as T;
 }
 
@@ -1410,6 +1419,15 @@ export async function createNest(name: string, description?: string, recipe?: st
 /** The recipe catalog a new nest can start from, Blank last. */
 export const listRecipes = () => request<{ recipes: Recipe[] }>("/recipes");
 
+// ─── Templates admin (PO-1620), server admins ───────────────────────────────
+export const listTemplateLibraries = () => request<TemplateAdminView>("/templates/libraries");
+export const addTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>("/templates/libraries", { method: "POST", body: JSON.stringify({ nest_id: nestId }) });
+export const removeTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>(`/templates/libraries/${encodeURIComponent(nestId)}`, { method: "DELETE" });
+export const retireTemplate = (libraryNestId: string, templateId: string, retired: boolean) =>
+  request<RetireResult>("/templates/retire", { method: "POST", body: JSON.stringify({ library_nest_id: libraryNestId, template_id: templateId, retired }) });
+
 export async function deleteNest(nestId: string) {
   return request("/nests/" + nestId, { method: "DELETE" });
 }
@@ -2598,6 +2616,16 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 }
 
 // ─── Access requests (CU-wdqcq041jn) ─────────────────────────────────────
+
+/** PO-1625: ask the nest's owners to invite someone a mention named who is
+ *  not in the nest. Read access; nothing changes until an owner approves. */
+export async function requestInvite(nestId: string, email: string, note?: string) {
+  // The same receipt whether or not the address has an account: no id, no "created".
+  return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
+    method: "POST",
+    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}) }),
+  });
+}
 
 /** Ask for write access to a document, folder or the nest. 201 = filed,
  *  200 = the pending one already there (`created: false`). */
@@ -4603,6 +4631,9 @@ export interface WorkItem {
   target_type?: "document" | "folder" | "nest" | "nest_archive" | "node";
   /** Access items only: the level asked for. */
   level?: "read" | "write";
+  /** Access items only (PO-1625): the member who asked an owner to invite
+   *  `requested_by` after mentioning them. Absent when they asked themselves. */
+  invited_by?: string | null;
   /** Review and access items: the agent run that filed it, if one did. */
   run_id?: string | null;
 }

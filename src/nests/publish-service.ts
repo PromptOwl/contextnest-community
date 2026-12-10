@@ -480,3 +480,57 @@ export async function listViews(
     [publishId],
   )) as Array<{ email: string | null; created_at: string }>;
 }
+
+// ─── Links between published documents (PO-1641) ─────────────────────────
+
+/** A node id or link target with the `nodes/` root, `.md` and case normalised. */
+function canonicalNodePath(id: string): string {
+  let s = id.trim().replace(/^\.?\/+/, "").replace(/\.md$/i, "");
+  if (!s.startsWith("nodes/")) s = `nodes/${s}`;
+  return s.toLowerCase();
+}
+
+/**
+ * How a published page resolves a `[[link]]` to another document: to that
+ * document's own `/p/<slug>` page, but ONLY when the nest has a live,
+ * public-mode publish of it. Passcode, email and invite links, revoked or
+ * expired links, drafts, private documents and other nests' documents all
+ * resolve to null, and the page shows the label written in the source.
+ *
+ * Built from the publish table alone (never the nest's documents), so the
+ * answer can't depend on whether a non-public target exists or what it is
+ * called: a page reveals nothing about a document beyond the link's own text.
+ *
+ * A target with a slash is a path and must match exactly. A slash-less target
+ * (`[[pricing]]`, `[[Our Pricing]]`) matches a public document whose id ends
+ * in that slug, and only when exactly one does.
+ */
+export async function publicLinkResolver(
+  nestId: string,
+): Promise<(target: string) => { href: string; nodeId: string } | null> {
+  const rows = (await getDb().all(
+    "SELECT * FROM publish WHERE nest_id = ? AND access_mode = 'public' AND revoked_at IS NULL",
+    [nestId],
+  )) as PublishRow[];
+  const byPath = new Map<string, PublishRow>();
+  for (const row of rows) {
+    if (!isLivePublish(row)) continue;
+    const key = canonicalNodePath(row.node_id);
+    // Oldest live link wins, so a page's links don't change when another
+    // public link to the same document is minted.
+    const seen = byPath.get(key);
+    if (!seen || seen.created_at > row.created_at) byPath.set(key, row);
+  }
+  const hit = (row: PublishRow) => ({ href: `/p/${row.slug}`, nodeId: row.node_id });
+  return (target: string) => {
+    const raw = target.trim();
+    if (!raw) return null;
+    if (raw.includes("/")) {
+      const row = byPath.get(canonicalNodePath(raw));
+      return row ? hit(row) : null;
+    }
+    const slug = raw.toLowerCase().replace(/\.md$/i, "").replace(/\s+/g, "-");
+    const matches = [...byPath.entries()].filter(([path]) => path.endsWith(`/${slug}`));
+    return matches.length === 1 ? hit(matches[0][1]) : null;
+  };
+}
