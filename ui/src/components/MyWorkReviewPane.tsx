@@ -10,8 +10,7 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../lib/api";
 import { reads, useNestSettings } from "../lib/queries";
-import { ReviewPane, type ReviewRequest } from "./governance";
-import { Button } from "@/components/ui/button";
+import { NotInReviewNotice, ReviewPane, type ReviewRequest } from "./governance";
 
 export function MyWorkReviewPane({
   nestId,
@@ -39,6 +38,9 @@ export function MyWorkReviewPane({
 }) {
   const queue = useQuery(reads.reviewQueue(nestId));
   const settings = useNestSettings(nestId);
+  // Only read once the row is gone, to say what became of it.
+  const gone = !queue.isLoading && !(queue.data?.requests as ReviewRequest[] | undefined)?.some((r) => r.nodeId === nodeId);
+  const node = useQuery({ ...reads.node(nestId, nodeId), enabled: gone });
   const request = (queue.data?.requests as ReviewRequest[] | undefined)?.find(
     (r) => r.nodeId === nodeId,
   );
@@ -51,11 +53,13 @@ export function MyWorkReviewPane({
   }
   if (!request) {
     return (
-      <div className="space-y-3 rounded-lg border py-12 text-center text-sm text-muted-foreground">
-        <p>This change is no longer waiting for review.</p>
-        <Button size="sm" variant="outline" onClick={onClose}>
-          Close
-        </Button>
+      <div className="mx-auto max-w-sm rounded-lg border p-6">
+        <NotInReviewNotice
+          status={node.data?.node?.status}
+          version={node.data?.node?.version}
+          onOpenDocument={() => onOpenDocument(nodeId)}
+          onClose={onClose}
+        />
       </div>
     );
   }
@@ -72,7 +76,8 @@ export function MyWorkReviewPane({
         try {
           await api.approveNode(nestId, nodeId, note);
         } catch (err: any) {
-          throw new Error(err?.message || "Approve failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Approve failed");
         }
         toast.success("Approved and published");
         onDecided();
@@ -81,7 +86,8 @@ export function MyWorkReviewPane({
         try {
           await api.rejectNode(nestId, nodeId, note);
         } catch (err: any) {
-          throw new Error(err?.message || "Request changes failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Request changes failed");
         }
         toast.success("Sent back to the author");
         onDecided();
@@ -90,7 +96,8 @@ export function MyWorkReviewPane({
         try {
           await api.rejectNode(nestId, nodeId, note, "reject");
         } catch (err: any) {
-          throw new Error(err?.message || "Reject failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      throw err instanceof Error ? err : new Error("Reject failed");
         }
         toast.success("Rejected");
         onDecided();

@@ -1203,7 +1203,8 @@ describe("po-1407: a judge failure says why (window, run, ledger, trace, MCP, lo
     const { approve } = await import("../src/governance/review-service.js");
     const gone = await approve({ nestId: F, nodeId: made.node_id, approvedBy: alice.email }).catch((e: unknown) => e);
     expect(gone).toBeInstanceOf(ReviewRefusal);
-    expect(refusalText(gone)).toBe("No pending review for this node");
+    const { NOT_IN_REVIEW } = await import("../src/governance/review-service.js");
+    expect(refusalText(gone)).toBe(NOT_IN_REVIEW);
     // Plain errors are internal, whatever their shape: a file error carries a path.
     const { readFileSync } = await import("node:fs");
     let file: unknown;
