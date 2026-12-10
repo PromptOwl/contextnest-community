@@ -4,7 +4,7 @@ import { addCollaborator, BILLING_CONFIRM_EVENT, type BillingConfirmRequest } fr
 // CU-wdqcq04t06 — a role change that raises someone's billed class asks first:
 // the 409 billing_confirm goes to the host, and a yes resends with the header.
 
-const CHANGES = [{ userId: "u1", email: "rita@x.com", from: "viewer", to: "subscriber" }];
+const CHANGES = [{ email: "rita@x.com", from: "viewer", to: "subscriber" }];
 
 function stub(answer: boolean | null) {
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {

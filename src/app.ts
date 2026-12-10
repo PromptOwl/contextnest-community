@@ -2426,7 +2426,7 @@ export function createApp(): Hono<AuthEnv> {
     }
     // A superadmin is an Account Owner, and bills as a user (pricing §3).
     await assertCanAddAccountOwner(email);
-    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user" }]);
+    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user", email }]);
 
     const grantedBy = (await resolveCallerEmail(c.get("userId"))).toLowerCase();
     try {

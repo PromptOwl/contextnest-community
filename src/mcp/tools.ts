@@ -2358,7 +2358,7 @@ export async function handleToolCall(
         .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
-        `This raises what ${who} is billed. Ask the user to confirm, then call this tool again with confirm_billing: true.`,
+        `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
         "BILLING_CONFIRMATION_REQUIRED",
         { changes: err.changes },
       );
@@ -5568,6 +5568,13 @@ async function runTool(
         const { normalizeEmail } = await import("../shared/email.js");
         const e = normalizeEmail(String(args.email || ""));
         if (!e) return "email is required.";
+        // Confirm a billed grant before minting anyone (PO-1637): an unconfirmed
+        // share leaves no placeholder behind and answers the same for every address.
+        const { assertCanGrant, permissionClass } = await import("../auth/seats.js");
+        const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
+          | { id: string }
+          | undefined;
+        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
@@ -5577,6 +5584,7 @@ async function runTool(
           userId: row.id,
           role,
           grantedBy: ctx.userEmail,
+          email: e,
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {

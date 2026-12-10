@@ -182,9 +182,9 @@ export function invalidateNestReads(nestId?: string): void {
 }
 
 /** Error thrown by `request` on a non-2xx response, with the parsed body. */
-/** A role change the server says raises someone's billed class (409 billing_confirm). */
+/** A grant the server says gives a billed role (409 billing_confirm). The
+ *  change is this grant's own: no user id, never a seat held elsewhere. */
 export interface BillingChange {
-  userId: string | null;
   email: string | null;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";

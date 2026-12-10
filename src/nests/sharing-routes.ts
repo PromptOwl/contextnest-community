@@ -112,9 +112,9 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
 
   const db = getDb();
   const row = (await db.get(
-    "SELECT user_id FROM nest_collaborators WHERE id = ? AND nest_id = ?",
+    "SELECT user_id, permission FROM nest_collaborators WHERE id = ? AND nest_id = ?",
     [c.req.param("collabId")!, c.req.param("nestId")!],
-  )) as { user_id: string } | undefined;
+  )) as { user_id: string; permission: string } | undefined;
   // A system stays a viewer or editor — never a nest admin (CU-wdqcq0538g).
   if (row && body.permission === "admin" && (await isSystemUser(row.user_id))) {
     throw new ValidationError("A system can be a viewer or an editor, never a nest admin.");
@@ -123,7 +123,12 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   if (row && body.permission === "admin" && (await agentPrincipalOf(row.user_id))) {
     throw new ValidationError("A hired agent can be a viewer or an editor, never a nest admin.");
   }
-  if (row) await assertCanGrant([{ userId: row.user_id, next: permissionClass(body.permission) }]);
+  // `from` is this collaborator's level here, never their seat elsewhere (PO-1637).
+  if (row) {
+    await assertCanGrant([
+      { userId: row.user_id, next: permissionClass(body.permission), from: permissionClass(row.permission) },
+    ]);
+  }
   // Scope to the nest in the URL — the guard authorised the caller against
   // THIS nest, so the row we touch must belong to it (a bare `id =` match
   // would let an admin of nest A mutate a collaborator row from nest B).
