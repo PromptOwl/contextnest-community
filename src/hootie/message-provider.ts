@@ -14,11 +14,9 @@
  * chat is on. Nothing here widens it.
  */
 import { resolveMemberSpecs } from "../chat/containers.js";
-import { nestChatEnabled } from "../chat/settings.js";
-import { isNestMember } from "../channels/channel-service.js";
 import type { HootieTool } from "./tools.js";
 import { callAs, nameOfPerson, NO_SUCH_NEST, type RegistryContext } from "./mcp-provider.js";
-import type { ReadableNest } from "./scope.js";
+import type { ReadableNest } from "./principal.js";
 import { presentAction } from "./present.js";
 
 const MAX_BODY = 4000;
@@ -41,7 +39,7 @@ type Checked =
 
 function check(input: unknown, ctx: RegistryContext): Checked {
   const i = (input ?? {}) as SendInput;
-  const nest = ctx.scope.resolveNest(i.nest);
+  const nest = ctx.principal.resolveNest(i.nest);
   if (!nest) return { refused: NO_SUCH_NEST };
   const modes = [i.to !== undefined, i.channel !== undefined, i.thread !== undefined].filter(Boolean).length;
   if (modes !== 1) return { refused: "Give exactly one of: to (people), channel, or thread." };
@@ -106,7 +104,7 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
       if ("refused" in c) return { content: c.refused, isError: true };
       if (!ctx.proposals) return { content: "Messages can't be sent from here.", isError: true };
       const { nest, body } = c;
-      if (!(await nestChatEnabled(nest.id).catch(() => false)) || !(await isNestMember(nest.id, ctx.scope.userId).catch(() => false))) {
+      if (!(await ctx.principal.chatOn(nest.id)) || !(await ctx.principal.member(nest.id))) {
         return { content: CANT_MESSAGE_HERE, isError: true };
       }
       let recipients: string[];
@@ -119,7 +117,7 @@ export function sendMessageTool(ctx: RegistryContext): HootieTool {
           // The resolver's own words: it names only what the model asked for.
           return { content: (err as Error).message, isError: true };
         }
-        const me = ctx.scope.email.toLowerCase();
+        const me = ctx.principal.email.toLowerCase();
         const people = resolved.people.filter((p) => p.email !== me);
         if (people.length + resolved.agents.length === 0) return { content: "A direct message needs someone other than the person.", isError: true };
         // Names, not addresses (FU-3): the address only when there is no name.

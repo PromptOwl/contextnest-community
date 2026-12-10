@@ -32,7 +32,7 @@ import {
   validateAgentConfig,
   configureAgent,
   removeAgent,
-  runAgent,
+  startAgentRun,
   suggestAgentConfig,
 } from "../metacognition/manage.js";
 import type { McpToolContext, ToolResult } from "./tools.js";
@@ -299,7 +299,7 @@ export async function runMetacognitionTool(
         };
       }
       case "context_metacognition_run": {
-        const started = await runAgent({
+        const started = await startAgentRun({
           nestId: ctx.nestId,
           nodeId: agentArg(args),
           triggeredBy: await resolveCallerEmail(ctx.userId),

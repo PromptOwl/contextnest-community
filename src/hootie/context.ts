@@ -3,7 +3,7 @@
  * when the question spans the person's nests. Separate from the loop and
  * from the tools.
  *
- * Every nest in the turn's scope (scope.ts — only nests this person may ask
+ * Every nest of the turn's principal (principal.ts — only nests this person may ask
  * about) gets the question through `resolveContext` AS THE PERSON, the same
  * gated path a nest's own Hootie uses; nothing here decides what's readable.
  * The results are merged round-robin (each nest's best match, then each
@@ -17,7 +17,7 @@
 import { resolveContext, approxTokens } from "../nodes/context-service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { modelBlock, type Gathered, type GatheredNode } from "./retrieval.js";
-import type { HomeScope, ReadableNest } from "./scope.js";
+import type { Principal, ReadableNest } from "./principal.js";
 
 export const MAX_NESTS = 12;
 /** Tokens for the whole first retrieval across nests. */
@@ -31,20 +31,20 @@ export function nestBlock(nest: { name: string }, block: string): string {
 }
 
 export async function retrieveAcrossNests(params: {
-  scope: HomeScope;
+  principal: Principal;
   question: string;
   client: ClientMetadata;
   gathered: Gathered;
 }): Promise<{ searched: ReadableNest[] }> {
-  const { scope, question, client, gathered } = params;
-  const searched = scope.ranked().filter((n) => n.document_count !== 0).slice(0, MAX_NESTS);
+  const { principal, question, client, gathered } = params;
+  const searched = principal.ranked().filter((n) => n.document_count !== 0).slice(0, MAX_NESTS);
   const results = await Promise.allSettled(
     searched.map(async (nest) => ({
       nest,
       r: await resolveContext({
         nestId: nest.id,
-        userId: scope.userId,
-        baseUrl: scope.baseUrl,
+        userId: principal.userId,
+        baseUrl: principal.baseUrl,
         client,
         body: { prompt: question, max_tokens: PER_NEST },
       }),

@@ -59,8 +59,7 @@ import type { RegistryContext } from "./mcp-provider.js";
  * module has finished loading, so neither side sees the other half-built.
  */
 export const homeModules = async () => {
-  const [scope, registry, plate, message, confirm, external, skills, view, people] = await Promise.all([
-    import("./scope.js"),
+  const [registry, plate, message, confirm, external, skills, view, people] = await Promise.all([
     import("./mcp-provider.js"),
     import("./plate-provider.js"),
     import("./message-provider.js"),
@@ -71,7 +70,6 @@ export const homeModules = async () => {
     import("./people.js"),
   ]);
   return {
-    resolveHomeScope: scope.resolveHomeScope,
     mcpTools: registry.mcpTools,
     plateTool: plate.plateTool,
     sendMessageTool: message.sendMessageTool,
@@ -85,11 +83,11 @@ export const homeModules = async () => {
   };
 };
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
-import { canStillAsk } from "./access.js";
+import { resolvePrincipal } from "./principal.js";
 import { notASession } from "./session-only.js";
 import { hootieTools, SEARCH_BUDGET, type HootieTool } from "./tools.js";
-import { EFFORT_PRESETS, TurnContext, callCap, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
-import { resolveNestPermission } from "../shared/access.js";
+import { CHAT_BUDGET, EFFORT_PRESETS, TurnContext, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
+import { isNodeIdShaped } from "../shared/node-id.js";
 import { STATUS } from "./status.js";
 import { inertAnswer } from "./inert.js";
 import { isWeakRetrieval, relaxedQuery } from "./broaden.js";
@@ -110,9 +108,6 @@ import {
 } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { buildSystemPrompt } from "./prompt.js";
-
-// Conversation turns (src/agents/ask-nest.ts) build the same prompt.
-export { buildSystemPrompt };
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { recordOutbound } from "../notify/outbound-log.js";
 
@@ -138,14 +133,6 @@ const ANCHOR_BUDGET = 6000;
 const NEIGHBOUR_FLOOR = 1500;
 /** How Hootie's own retrievals are attributed in the activity log. */
 const HOOTIE_CLIENT: ClientMetadata = { agent: "hootie" };
-/**
- * Chats one person may start per window, across ALL nests — the budget
- * guards one server-wide key, so it is keyed per user, not per nest. Each
- * chat is a paid external call, so a looping client must hit a ceiling — but
- * the ceiling has to be invisible to someone actually working through a
- * topic.
- */
-export const CHAT_BUDGET = { max: 30, windowMs: 5 * 60_000 };
 
 interface ChatBody {
   message?: unknown;
@@ -172,7 +159,7 @@ homeHootieRoutes.get("/people", async (c) => (await import("./people.js")).peopl
 
 /**
  * One Hootie turn. `nestId` is the nest a nest's Hootie asks about; null is
- * Home, where the turn spans every nest the person can read (scope.ts) and
+ * Home, where the turn spans every nest the person can read (principal.ts) and
  * the tools are the product's own MCP reads (mcp-provider.ts, plate-provider.ts).
  * Everything else — the session-only gate, the budget, the loop, the
  * deadline, citations, the stream — is the same code for both.
@@ -259,8 +246,11 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   }
   const userEmail = await resolveCallerEmail(userId);
   const baseUrl = requestBaseUrl(c.req.url);
-  // Home: the nests this person may ask about, resolved once for the turn.
-  const home = nestId ? null : await (await homeModules()).resolveHomeScope(userId, userEmail, baseUrl);
+  // Who asks and where, resolved once for the turn (principal.ts). The
+  // browser session that asked must still be alive: a sign-out mid-turn
+  // ends the answer, as it ends the chat stream.
+  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId, sessionAlive: await sessionGuard(c, userId) });
+  const home = nestId ? null : principal;
 
   // ── Retrieval, as the caller ──
   // The open document first (so it always leads the context), then whatever
@@ -345,7 +335,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const question = stripMentions(message);
   let first: ContextResult | null = null;
   if (home) {
-    if (question) await retrieveAcrossNests({ scope: home, question, client: HOOTIE_CLIENT, gathered });
+    if (question) await retrieveAcrossNests({ principal: home, question, client: HOOTIE_CLIENT, gathered });
   } else if (nestId && question) {
     first = await resolveContext({
       nestId,
@@ -404,7 +394,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // too (its titles and kinds), like anything a tool returns.
     for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
     const registry: RegistryContext = {
-      scope: home,
+      principal: home,
       turn,
       client: HOOTIE_CLIENT,
       seen: seen as RegistryContext["seen"],
@@ -432,7 +422,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   } else {
     // Someone who reaches the nest only through document or folder shares has
     // no board surface over REST or MCP, so none here (security r1 F4).
-    const grantOnly = (await resolveNestPermission(nestId!, userId)) === "none";
+    const grantOnly = principal.nests.get(nestId!)?.permission === "none";
     tools = hootieTools({ nestId: nestId!, userId, userEmail, baseUrl, client: HOOTIE_CLIENT, gathered, turn, seen, grantOnly });
   }
   /** Everything this caller was handed this turn — what an answer may cite. */
@@ -448,22 +438,11 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     mentions: mentionNames.length,
   });
 
-  // Asked again before every model round, tool run and broadening pass: the
-  // middleware's nest check ran once, at the start of the turn (access.ts).
-  // A failing check fails closed: no access, the same empty `done`, never
-  // reported as a model error.
-  // The browser session that asked must still be alive: a sign-out mid-turn
-  // ends the answer, as it ends the chat stream.
-  const sessionAlive = await sessionGuard(c, userId);
-  // On Home there is no one nest to lose: every tool call re-checks its own
-  // nest as it runs (handleServerToolCall), as an MCP call does.
-  const stillAllowed = async () =>
-    (await sessionAlive()) &&
-    (!nestId ||
-      (await canStillAsk(nestId, userId).catch((err) => {
-        console.error("[hootie] access re-check failed; ending the turn", nestId, err);
-        return false;
-      })));
+  // Asked again before every model round, tool run and broadening pass
+  // (principal.ts): fails closed — no access, the same empty `done`, never
+  // reported as a model error. On Home there is no one nest to lose: every
+  // tool call re-checks its own nest as it runs, as an MCP call does.
+  const stillAllowed = () => principal.stillAllowed();
 
   return streamSSE(c, async (stream) => {
     // A client that hangs up mid-answer (panel closed, nest switched, a new
@@ -504,7 +483,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         system: promptFor(canSearch),
         turns,
         tools: canSearch ? tools : [],
-        maxCalls: callCap(turn.budget),
         turn,
         fenceTag,
         signal: work,
@@ -698,16 +676,6 @@ async function broaden(params: {
     body: { selector: top.map((id) => `[[${id}]]`).join(" | "), hops: 1, max_tokens: SEARCH_BUDGET },
   });
   gathered.take(r);
-}
-
-/**
- * A well-formed node id: `nodes/` then one or more slug segments. Every id
- * this server mints is of this shape (see nodes/service.ts); the check is a
- * whitelist, not a blacklist of known-bad characters.
- */
-const NODE_ID_SHAPE = /^nodes(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
-function isNodeIdShaped(id: string): boolean {
-  return id.length <= 512 && NODE_ID_SHAPE.test(id);
 }
 
 /**
