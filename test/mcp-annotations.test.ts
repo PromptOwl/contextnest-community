@@ -399,6 +399,19 @@ describe("the classification", () => {
     expect(pick("openWorldHint")).toEqual([...OPEN_WORLD].sort());
   });
 
+  it("names a read action only where the tool's own schema declares it (PO-1728)", async () => {
+    const { TOOL_CLASSIFICATION } = await import("../src/mcp/annotations.js");
+    const { mcpRegistry } = await import("../src/hootie/mcp-provider.js");
+    const schemas = new Map(mcpRegistry().map((e) => [e.name, (e.write_schema ?? e.input_schema) as { properties?: Record<string, { enum?: unknown[] }> }]));
+    const withReads = Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readActions);
+    expect(withReads.map(([n]) => n).sort()).toEqual(["context_nest_teams", "context_systems"]);
+    for (const [name, c] of withReads) {
+      expect(c.readOnlyHint, name).toBe(false);
+      const declared = schemas.get(name)?.properties?.action?.enum ?? [];
+      for (const action of c.readActions!) expect(declared, `${name} ${action}`).toContain(action);
+    }
+  });
+
   it("never calls a tool both read-only and destructive", async () => {
     const { TOOL_CLASSIFICATION } = await import("../src/mcp/annotations.js");
     for (const [name, c] of Object.entries(TOOL_CLASSIFICATION)) {

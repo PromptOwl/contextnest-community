@@ -60,7 +60,7 @@ import { Gathered } from "../hootie/retrieval.js";
 import { runAgent, dataFenceTag, AccessLostError } from "../hootie/agent.js";
 import { canStillAsk } from "../hootie/access.js";
 import { hootieTools } from "../hootie/tools.js";
-import { TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";
+import { TurnContext, callCap, stoppedLine, turnDeadline } from "../hootie/turn.js";
 import { buildSystemPrompt, CHAT_BUDGET } from "../hootie/routes.js";
 import { inertAnswer } from "../hootie/inert.js";
 import { describeModelError, ModelRefusedError, ToolsRejectedError } from "../hootie/model.js";
@@ -337,7 +337,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       system: promptFor(canSearch),
       turns: [{ role: "user", content: question }],
       tools: canSearch ? tools : [],
-      maxCalls: turn.budget.searches + turn.budget.reads,
+      maxCalls: callCap(turn.budget),
       turn,
       fenceTag,
       signal,

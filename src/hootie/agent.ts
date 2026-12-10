@@ -147,7 +147,9 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         content =
           tool.kind === "search"
             ? "No more searches for this question. Answer with the documents you have."
-            : "No more reads for this question. Answer with what you have.";
+            : tool.kind === "lookup"
+              ? "No more people lookups for this question. Answer with what you have."
+              : "No more reads for this question. Answer with what you have.";
         isError = true;
       } else {
         // Before the status line too: someone removed hears nothing more.

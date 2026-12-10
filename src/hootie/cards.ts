@@ -53,4 +53,49 @@ export interface PlateCard {
   }>;
 }
 
-export type HootieCard = PlateCard;
+/**
+ * A change Hootie proposed and nothing has run yet (PO-1644). Every write
+ * Hootie can make — any MCP write, a message — becomes one of these; the
+ * person presses Confirm (or edits, or cancels) and only then does the same
+ * MCP op run, as them. Proposed together, confirmed together: one card per
+ * turn. Built from the tool's own arguments (`fields`) and, for a change to
+ * a document's text, the text before and after (`diff`).
+ */
+export interface ConfirmAction {
+  id: string;
+  /** The MCP tool that runs on Confirm. */
+  tool: string;
+  /** What it does, as a verb phrase (present.ts: "Reassign task"). */
+  title: string;
+  nest_id: string | null;
+  nest_name: string | null;
+  /** add: only adds; change: can overwrite (history kept); remove: takes
+   *  something away; access: changes who can see something. Remove and
+   *  access ask twice. */
+  effect: "add" | "change" | "remove" | "access";
+  fields: Array<{ key: string; label: string; value: string; editable: boolean; long?: boolean }>;
+  /** An access change: the line that says who it changes ("This changes
+   *  who can see Fernhill: …"), shown on the card and at the second step. */
+  caution?: string;
+  /** Who a message reaches, as the server resolved them. */
+  recipients?: string[];
+  diff?: { before: string; after: string };
+}
+
+export interface ConfirmCard {
+  kind: "confirm";
+  batch: string;
+  actions: ConfirmAction[];
+  /** Something here removes or changes access: Confirm asks twice. */
+  strong: boolean;
+  expires_at: string;
+}
+
+/** What POST /hootie/confirm answers, per action. */
+export interface ConfirmResult {
+  id: string;
+  ok: boolean;
+  text: string;
+}
+
+export type HootieCard = PlateCard | ConfirmCard;

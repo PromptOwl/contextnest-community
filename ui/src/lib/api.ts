@@ -4358,6 +4358,13 @@ export async function listMentionablePeople(nestId: string) {
   );
 }
 
+/** Home's `@` picker (GET /hootie/people): the people the caller can
+ *  @mention across their nests — each nest's roster, behind the same gate
+ *  as /mentionable — with the nests they share. */
+export async function listHomePeople() {
+  return request<{ people: Array<{ email: string; name: string | null; nests: Array<{ id: string; name: string }> }> }>(`/hootie/people`);
+}
+
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */
@@ -5513,7 +5520,20 @@ export interface HootieNode {
   nest_name?: string;
 }
 
-export type { HootieCard } from "../../../src/hootie/cards";
+export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult } from "../../../src/hootie/cards";
+
+/**
+ * The person's answer to a Hootie confirm card (POST /hootie/confirm): the
+ * approved actions run once, as them; `approve: []` cancels. A removal needs
+ * `strong` (the card's second step), else 409 `confirm_strong`.
+ */
+export function confirmHootie(body: {
+  batch: string;
+  approve: Array<{ id: string; edits?: Record<string, string> }>;
+  strong?: boolean;
+}): Promise<{ status: "done" | "cancelled"; results: import("../../../src/hootie/cards").ConfirmResult[] }> {
+  return request("/hootie/confirm", { method: "POST", body: JSON.stringify(body) });
+}
 
 export type HootieMention =
   | {
