@@ -72,6 +72,7 @@ import {
 import { effectiveHootieBrand } from "./brand.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { recordOutbound } from "../notify/outbound-log.js";
+import { noModelKeyReason } from "../shared/model-key-copy.js";
 
 /** A nest's Hootie: POST /nests/:nestId/chat. */
 export const hootieRoutes = new Hono<AuthEnv>();
@@ -121,9 +122,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   if (!baseCredential) {
     return c.json(
       {
-        error: hasEntitlement("byok")
-          ? "Hootie needs a model key. A server admin can add one, or a model gateway, under Settings → Hootie."
-          : "Hootie runs on PromptOwl models, which arrive with this server's next licence check. If it persists, ask your administrator.",
+        error: noModelKeyReason(hasEntitlement("byok")),
         reason: "no_api_key",
       },
       503,

@@ -64,6 +64,7 @@ import hootieIcon from "../../../assets/hootie.svg";
 import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
+import { modelSourceLine } from "../../../lib/model-key-copy";
 
 interface SettingsPageProps {
   settings: AdminSettings | null;
@@ -2572,7 +2573,7 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                 <CardDescription>
                   Your own model keys. A Hootie model from a provider below runs
                   on that provider's key; any other model, and agent runs, use
-                  PromptOwl's virtual key on your plan's credits (a nest can set
+                  the server's model connection shown below (a nest can set
                   its own key for runs in its Tool environment). Each key is
                   checked with the provider when you save and kept by
                   PromptOwl's model gateway, not on this server.
@@ -2582,19 +2583,19 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                 {settings?.byok_available === false ? (
                   // Pricing spec §9.3: own key only with the byok licence feature.
                   <div className="text-sm text-muted-foreground space-y-2" data-testid="settings-models-by-promptowl">
-                    <p>
-                      Models on this server are supplied by PromptOwl and use
-                      your plan's credits. Using your own model key or gateway
-                      is an Enterprise feature.
+                    <p data-testid="settings-model-source">
+                      {modelSourceLine(settings?.model_source, settings?.model_key_reason)}
                     </p>
+                    <p>Using your own model key or gateway is an Enterprise feature.</p>
                   </div>
                 ) : (
                 <div className="space-y-4">
-                {Object.keys(settings?.own_providers ?? {}).length === 0 && (
-                  <p className="text-xs text-muted-foreground" data-testid="settings-no-own-keys">
-                    No own keys set — Hootie and runs use PromptOwl's virtual key on your plan's credits.
-                  </p>
-                )}
+                {/* PO-1633: what the server resolved, in the words Hootie's
+                    panel and agent runs use — never a guess from own_providers. */}
+                <p className="text-xs text-muted-foreground" data-testid="settings-model-source">
+                  {Object.keys(settings?.own_providers ?? {}).length === 0 ? "No own keys set. " : ""}
+                  {modelSourceLine(settings?.model_source, settings?.model_key_reason)}
+                </p>
                 <ProviderKeyFields
                   draft={draft.provider_keys ?? {}}
                   current={settings?.own_providers ?? {}}

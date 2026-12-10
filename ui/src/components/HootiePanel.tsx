@@ -49,6 +49,7 @@ import { nestChat } from "@/lib/chat-harness";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import hootieIcon from "../assets/hootie.svg";
+import { hootieNoKeyCopy } from "../lib/model-key-copy";
 import {
   HOOTIE_PANEL_DEFAULT,
   clampPanelWidth,
@@ -119,7 +120,7 @@ export interface HootiePanelProps {
 const MAX_TURNS_SENT = 20;
 
 export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat, home = false }: HootiePanelProps) {
-  const { hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin } = useAuth();
+  const { hootieEnabled, hootieBrand, runnerKeyConfigured, modelKeyReason, isAdmin } = useAuth();
   const name = hootieBrand.name;
   const logo = hootieBrand.logo_url || hootieIcon;
   const accent = hootieAccentStyle(hootieBrand.accent_color);
@@ -483,7 +484,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
           </header>
 
           {!runnerKeyConfigured ? (
-            <NoKeyNotice name={name} isAdmin={isAdmin} onOpenSettings={onOpenSettings} />
+            <NoKeyNotice name={name} isAdmin={isAdmin} reason={modelKeyReason} onOpenSettings={onOpenSettings} />
           ) : !scope && !across ? (
             <PickNest name={name} nests={nests} onPick={pickNest} />
           ) : (
@@ -639,24 +640,24 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
 function NoKeyNotice({
   name,
   isAdmin,
+  reason,
   onOpenSettings,
 }: {
   name: string;
   isAdmin: boolean;
+  /** The server's sentence (PO-1633), the same one Settings and agent runs use. */
+  reason: string | null;
   onOpenSettings?: () => void;
 }) {
+  const copy = hootieNoKeyCopy(name, isAdmin, reason);
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-muted/30 px-6 text-center text-sm">
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/10 ring-8 ring-amber-500/5">
         <KeyRound className="h-6 w-6 text-amber-600 dark:text-amber-400" />
       </span>
-      <p className="text-base font-semibold">{name} needs an API key</p>
-      <p className="text-muted-foreground">
-        {isAdmin
-          ? `Add an Anthropic API key under Server settings → Hootie and ${name} can answer from your nests.`
-          : "Ask your server admin to add an Anthropic API key under Server settings → Hootie."}
-      </p>
-      {isAdmin && onOpenSettings && (
+      <p className="text-base font-semibold">{copy.title}</p>
+      <p className="text-muted-foreground" data-testid="hootie-no-key-reason">{copy.body}</p>
+      {copy.showSettings && onOpenSettings && (
         <Button size="sm" variant="outline" onClick={onOpenSettings}>
           Open Settings
         </Button>
