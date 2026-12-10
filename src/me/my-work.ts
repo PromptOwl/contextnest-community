@@ -21,7 +21,7 @@
 import { displayNames } from "../channels/message-meta.js";
 import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
-import { resolveCallerEmail } from "../governance/access-guard.js";
+import { readableAccessRequests, resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
 import { listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
@@ -328,7 +328,7 @@ export async function buildMyWork(params: {
   );
   // Waiting on me: asks I can decide. Waiting on others: the ones I filed.
   items.push(
-    ...decidable.filter((r) => r.requester_id !== userId).map(toAccessItem),
+    ...(await readableAccessRequests(userId, me, decidable.filter((r) => r.requester_id !== userId))).map(toAccessItem),
   );
   items.sort(byNewest);
   waiting.push(
