@@ -119,6 +119,30 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     expect(existing.content[0].text).toMatch(/viewer → editor/);
   });
 
+  // Before EX-5: after it Alice is a Globex member, and a share to her is refused as redundant.
+  it("a document or folder share answers the same for both, over REST and MCP", async () => {
+    const probe = async (target: string) => {
+      const body = (email: string) => ({ target_type: "folder", target, email, role: "write" });
+      const rest = [
+        await req("POST", `/nests/${globexNest}/grants`, body(alice.email), carol),
+        await req("POST", `/nests/${globexNest}/grants`, body(NOBODY), carol),
+      ];
+      expect(rest[0].status).toBe(rest[1].status);
+      expect(blank(rest[0].text, alice.email)).toBe(blank(rest[1].text, NOBODY));
+      const viaMcp = [
+        await mcp(carol.apiKey, globexNest, "context_grant", body(alice.email)),
+        await mcp(carol.apiKey, globexNest, "context_grant", body(NOBODY)),
+      ];
+      expect(blank(JSON.stringify(viaMcp[0]), alice.email)).toBe(blank(JSON.stringify(viaMcp[1]), NOBODY));
+      return { rest: rest[0], mcp: viaMcp[0] };
+    };
+    const ok = await probe("nodes/probe");
+    expect(ok.rest.status).toBe(409);
+    expect(ok.mcp.structuredContent).toMatchObject({ code: "BILLING_CONFIRMATION_REQUIRED" });
+    // A target the share refuses (the nest root) must not answer 400 for an account and 409 for a new address.
+    expect((await probe("nodes")).rest.status).toBe(400);
+  });
+
   it("EX-5: confirmed, Alice joins and is still billed once", async () => {
     const { countBilled } = await import("../src/auth/seats.js");
     const before = await countBilled();

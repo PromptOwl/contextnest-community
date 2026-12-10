@@ -157,6 +157,49 @@ export async function createGrant(params: {
   chatMembership?: boolean;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
+  await assertGrantTarget(params);
+  const db = getDb();
+  // Never shadow the nest owner (they already have everything) — but that's a
+  // route-level concern; here we just upsert by (nest, type, target, user).
+  const existing = (await db.get(
+    "SELECT id, role FROM grants WHERE nest_id = ? AND target_type = ? AND target = ? AND user_id = ?",
+    [nestId, targetType, target, userId],
+  )) as { id: string; role: string } | undefined;
+  // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
+  await assertCanGrant([
+    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
+  ]);
+  const now = new Date().toISOString();
+  if (existing) {
+    await db.run(
+      "UPDATE grants SET role = ?, granted_by = ?, updated_at = ? WHERE id = ?",
+      [role, grantedBy, now, existing.id],
+    );
+    return (await db.get("SELECT * FROM grants WHERE id = ?", [existing.id])) as GrantRow;
+  }
+  const id = uuid();
+  await db.run(
+    `INSERT INTO grants (id, nest_id, target_type, target, user_id, role, granted_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, nestId, targetType, target, userId, role, grantedBy, now, now],
+  );
+  void emailGrantee(params);
+  return (await db.get("SELECT * FROM grants WHERE id = ?", [id])) as GrantRow;
+}
+
+/**
+ * Refuse a share this nest or target cannot take. A caller that confirms
+ * billing before createGrant (a new address) runs this first, so a refused
+ * target answers the same whether or not the address has an account (PO-1637).
+ */
+export async function assertGrantTarget(params: {
+  nestId: string;
+  targetType: GrantTargetType;
+  target: string;
+  role: GrantRole;
+  chatMembership?: boolean;
+}): Promise<void> {
+  const { nestId, targetType, target, role } = params;
   // A channel's own nest (PO-1555): no share grants into it.
   await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // A grant on a conversation or a private channel node IS its membership
@@ -190,33 +233,6 @@ export async function createGrant(params: {
       throw new ValidationError("folder target must name a subfolder, not the nest root");
     }
   }
-  const db = getDb();
-  // Never shadow the nest owner (they already have everything) — but that's a
-  // route-level concern; here we just upsert by (nest, type, target, user).
-  const existing = (await db.get(
-    "SELECT id, role FROM grants WHERE nest_id = ? AND target_type = ? AND target = ? AND user_id = ?",
-    [nestId, targetType, target, userId],
-  )) as { id: string; role: string } | undefined;
-  // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
-  await assertCanGrant([
-    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
-  ]);
-  const now = new Date().toISOString();
-  if (existing) {
-    await db.run(
-      "UPDATE grants SET role = ?, granted_by = ?, updated_at = ? WHERE id = ?",
-      [role, grantedBy, now, existing.id],
-    );
-    return (await db.get("SELECT * FROM grants WHERE id = ?", [existing.id])) as GrantRow;
-  }
-  const id = uuid();
-  await db.run(
-    `INSERT INTO grants (id, nest_id, target_type, target, user_id, role, granted_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, nestId, targetType, target, userId, role, grantedBy, now, now],
-  );
-  void emailGrantee(params);
-  return (await db.get("SELECT * FROM grants WHERE id = ?", [id])) as GrantRow;
 }
 
 /**

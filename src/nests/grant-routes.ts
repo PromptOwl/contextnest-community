@@ -41,6 +41,7 @@ import {
   type EffectiveRole,
 } from "../governance/roles.js";
 import {
+  assertGrantTarget,
   createGrant,
   listGrants,
   deleteGrant,
@@ -188,8 +189,13 @@ grantRoutes.post("/", async (c) => {
     role,
   });
   // Confirm a billed grant before minting an invited user, so an unconfirmed
-  // share leaves no placeholder (and sends no invite email) behind.
-  if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email }]);
+  // share leaves no placeholder (and sends no invite email) behind. Check the
+  // target first, as createGrant does for a known address, so a refused target
+  // answers the same whether or not the address has an account (PO-1637).
+  if (!known) {
+    await assertGrantTarget({ nestId, targetType, target, role });
+    await assertCanGrant([{ userId: null, next: permissionClass(role), email }]);
+  }
   const userId = known?.id ?? (await resolveGrantee(body.email));
   const grant = await createGrant({
     nestId,

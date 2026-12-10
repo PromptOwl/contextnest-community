@@ -5517,7 +5517,7 @@ async function runTool(
       if (!target) return "target is required (a node id or folder prefix).";
       if (!["read", "write"].includes(role)) return "role must be read or write.";
       try {
-        const { createGrant } = await import("../governance/grants-service.js");
+        const { assertGrantTarget, createGrant } = await import("../governance/grants-service.js");
         // Resolve the grantee — mint a placeholder invited user if unknown,
         // same as collaborator/document sharing.
         const { normalizeEmail } = await import("../shared/email.js");
@@ -5529,7 +5529,12 @@ async function runTool(
         const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
           | { id: string }
           | undefined;
-        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        // Check the target first, as createGrant does for a known address, so a
+        // refused target answers the same for every address.
+        if (!known) {
+          await assertGrantTarget({ nestId: ctx.nestId, targetType: targetType as any, target, role });
+          await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        }
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
