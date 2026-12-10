@@ -56,6 +56,8 @@ export const remarkMathNoCurrency: Plugin<[], Root> = () => (tree, file) => {
  * Undo that escaping inside math spans only — LaTeX reaches KaTeX as typed
  * while ordinary prose keeps its escapes. Currency ("costs $5 and $10") is
  * skipped by the same rule the renderer applies (see remarkMathNoCurrency).
+ * The lookarounds here and `isCurrencySpan` are one rule written twice:
+ * change them together (#718 review).
  */
 const MATH_SPAN = /\$\$([\s\S]+?)\$\$|\$(?![\s$])([^\n$]*[^\s$])\$(?!\d)/g;
 const MD_ESCAPE = /\\([`*\\~[\]_])/g;

@@ -218,7 +218,12 @@ export class StarterAppError extends Error {
   }
 }
 
-const isClash = (e: unknown) => (e as { status?: number } | null)?.status === 409;
+/** A title already in use: the server's 409 "A document already exists at …".
+ *  Any other 409 is a real refusal and is reported, not retried. */
+const isClash = (e: unknown) => {
+  const err = e as { status?: number; message?: unknown } | null;
+  return err?.status === 409 && /already exists/i.test(String(err.message ?? ""));
+};
 const MAX_TRIES = 9;
 
 /**
