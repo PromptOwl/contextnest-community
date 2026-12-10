@@ -35,14 +35,17 @@ import {
   isReviewerOnly,
   readOnlyReason,
   requestChangesError,
+  propertyChanges,
+  reviewComparison,
+  withPropertySummary,
   type ReviewPaneTab,
+  type ReviewProperties,
 } from "../../lib/review-pane";
 import { MarkdownEditor } from "../MarkdownEditor";
-import { DiffViewer } from "./DiffViewer";
+import { ReviewChanges } from "./ReviewChanges";
 import { ReviewProvenance, provenanceRows } from "./ReviewProvenance";
 import { ReviewTaskDetails, isTaskLike } from "./ReviewTaskDetails";
 import { summarizeChange } from "./change-summary";
-import { unifiedDiff } from "./diff-util";
 import { rowDiffLines, tableRowDiff } from "../../lib/table-row-diff";
 import { crumbFolders } from "../../lib/review-queues";
 import { latestSendBack, reviewActivity } from "../../lib/review-activity";
@@ -131,9 +134,21 @@ export function ReviewPane({
   const { data: versions } = useQuery(reads.nodeVersions(nestId, nodeId));
   const node = full?.node;
   const body: string = node?.content ?? "";
-  const approvedVersion = versions?.approvedVersion ?? null;
   const pendingVersion = request.version;
-  const hasPublished = approvedVersion != null && approvedVersion !== pendingVersion;
+  // What the reviewer compares against (PO-1678): a different published
+  // version, or nothing — because the document is new, or because the version
+  // under review is the published one sent for review again.
+  const comparison = versions
+    ? reviewComparison({
+        approvedVersion: versions.approvedVersion ?? null,
+        pendingVersion,
+        versions: (versions.versions ?? []) as Array<{ version: number; status?: string }>,
+      })
+    : null;
+  const approvedVersion = comparison?.kind === "changes" ? comparison.baseline : null;
+  const hasPublished = approvedVersion != null;
+  // The header's word for a change with nothing to compare against.
+  const unbasedLabel = comparison?.kind === "republished" ? "already published" : "first version";
 
   // The published body is fetched only once there is one to compare against.
   const { data: published, isLoading: publishedLoading } = useQuery({
@@ -142,6 +157,15 @@ export function ReviewPane({
     enabled: hasPublished,
   });
   const publishedBody = published?.content ?? null;
+  // The pending version's properties come from the same read as the published
+  // ones, so the two sides are built by one function: a live node read adds
+  // computed fields (time in status) that no stored version has, and that
+  // showed as a change on every review.
+  const { data: pending, isLoading: pendingLoading } = useQuery({
+    queryKey: ["review-pane-version", nestId, nodeId, pendingVersion],
+    queryFn: () => api.getNodeVersionContent(nestId, nodeId, pendingVersion),
+    enabled: hasPublished,
+  });
 
   const [tab, setTab] = useState<ReviewPaneTab>("preview");
   // Pick the default tab once per document, after we know whether a
@@ -151,10 +175,11 @@ export function ReviewPane({
     if (tabChosenFor === nodeId) return;
     // New document, versions still loading: drop the last document's tab.
     if (!versions) return setTab("preview");
-    // The workspace opens on the document itself; Changes is one click away.
-    setTab(workspace ? "preview" : defaultReviewTab({ approvedVersion, pendingVersion }));
+    // Every surface opens on what changed; the full draft is one click away
+    // (PO-1678 — My Work used to open on the whole document).
+    setTab(defaultReviewTab({ approvedVersion, pendingVersion }));
     setTabChosenFor(nodeId);
-  }, [versions, nodeId, approvedVersion, pendingVersion, tabChosenFor, workspace]);
+  }, [versions, nodeId, approvedVersion, pendingVersion, tabChosenFor]);
 
   // Inline decisions: no second dialog.
   const [mode, setMode] = useState<"idle" | "approve" | "changes" | "reject">("idle");
@@ -271,15 +296,19 @@ export function ReviewPane({
       ]
     : [{ key: "preview", label: "Full draft", icon: Eye }];
   if (workspace) {
-    tabs.sort((a, b) => ["preview", "changes", "published"].indexOf(a.key) - ["preview", "changes", "published"].indexOf(b.key));
     for (const t of tabs) {
       if (t.key === "preview") t.label = "Preview";
       if (t.key === "published") t.label = `Published v${approvedVersion}`;
     }
   }
   const typeLabel = type ? type.charAt(0).toUpperCase() + type.slice(1) : null;
+  const pendingProperties: ReviewProperties | null = pending?.properties ?? null;
+  const changedProperties =
+    published?.properties && pendingProperties ? propertyChanges(published.properties, pendingProperties) : [];
   const changeSummary =
-    hasPublished && publishedBody != null ? summarizeChange(publishedBody, body || "").text : null;
+    hasPublished && publishedBody != null
+      ? withPropertySummary(summarizeChange(publishedBody, body || ""), changedProperties)
+      : null;
 
   const requester = displayNameFor(request.requestedByName ?? request.requestedBy);
   const provenance = provenanceRows({
@@ -436,6 +465,27 @@ export function ReviewPane({
       <div className="min-w-0">
         {/* The text, three ways. */}
         <div className="min-w-0">
+          {comparison?.kind === "new" && state === "review" && (
+            // A first version has nothing to compare against: say so, so the
+            // full document is not mistaken for "the diff failed" (PO-1678).
+            <p
+              className="mb-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+              data-testid="review-pane-new-document"
+            >
+              <span className="font-medium">New document.</span> Nothing is published yet, so everything below is new.
+            </p>
+          )}
+          {comparison?.kind === "republished" && state === "review" && (
+            // A published document sent for review again is not new, and has
+            // no earlier text to compare with: v{n} is what readers see now.
+            <p
+              className="mb-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+              data-testid="review-pane-already-published"
+            >
+              <span className="font-medium">Already published.</span> v{comparison.version} is the published version, sent
+              for review again, so there are no changes to show. The full document is below.
+            </p>
+          )}
           {(workspace || tabs.length > 1) && (
             <div className="mb-3 flex gap-1 border-b" role="tablist">
               {tabs.map((t) => (
@@ -465,7 +515,7 @@ export function ReviewPane({
             </div>
           )}
           <div className="rounded-lg border bg-background">
-            {bodyLoading || (tab !== "preview" && publishedLoading) ? (
+            {bodyLoading || (tab !== "preview" && publishedLoading) || (tab === "changes" && pendingLoading) ? (
               // Never let "still loading" read as "empty": approving on an
               // empty box is the one mistake this pane must not invite.
               <p className="p-4 text-sm text-muted-foreground">Loading content…</p>
@@ -475,13 +525,16 @@ export function ReviewPane({
                   The published version can't be reconstructed, so there's nothing to compare.
                 </p>
               ) : (
-                <>
+                <ReviewChanges
+                  before={{ body: publishedBody, properties: published?.properties ?? null }}
+                  after={{ body: body || "", properties: pendingProperties }}
+                  baselineVersion={approvedVersion as number}
+                  pendingVersion={pendingVersion}
+                  docKey={nodeId}
+                  onOpenFull={() => setTab("preview")}
+                >
                   {type === "table" && <TableRowChanges before={publishedBody} after={body || ""} />}
-                  <DiffViewer
-                    patch={unifiedDiff(publishedBody, body)}
-                    className="border-0"
-                  />
-                </>
+                </ReviewChanges>
               )
             ) : (
               (tab === "published" ? publishedBody : body)?.trim() ? (
@@ -542,7 +595,7 @@ export function ReviewPane({
           <p className="mt-1.5 text-sm text-muted-foreground">
             <span className="font-medium text-foreground/80">{requester}</span>
             {" · "}
-            {hasPublished ? `based on v${approvedVersion}` : approvedVersion == null ? "first version" : "published"}
+            {hasPublished ? `based on v${approvedVersion}` : unbasedLabel}
             {" · "}v{pendingVersion}
             {" · "}
             {state === "review" ? "submitted" : "updated"} {since(request.requestedAt)}
@@ -665,11 +718,7 @@ export function ReviewPane({
             From <span className="font-medium text-foreground/80">{requester}</span> ·{" "}
             {since(request.requestedAt)}
             {" · "}
-            {hasPublished
-              ? `edits live v${approvedVersion} into v${pendingVersion}`
-              : approvedVersion == null
-                ? "first version"
-                : `v${pendingVersion}`}
+            {hasPublished ? `edits live v${approvedVersion} into v${pendingVersion}` : unbasedLabel}
             {typeLabel && <> · {typeLabel}</>}
           </p>
           <p
