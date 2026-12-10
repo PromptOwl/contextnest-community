@@ -249,7 +249,10 @@ export function ReviewPane({
   const changeSummary =
     hasPublished && publishedBody != null ? summarizeChange(publishedBody, body || "").text : null;
 
-  const requester = displayNameFor(request.requestedByName ?? request.requestedBy);
+  // The nest's people, so a version author or verdict is named by display
+  // name, not email (PO-1640). Members-only read; empty otherwise.
+  const roster = useQuery(reads.mentionable(nestId)).data?.people;
+  const requester = request.requestedByName || displayNameFor(request.requestedBy, roster);
   const provenance = provenanceRows({
     requestedBy: requester,
     requestedAt: request.requestedAt,
@@ -258,7 +261,7 @@ export function ReviewPane({
   });
   const verdict: any = state === "sent_back" ? latestSendBack(versions?.versions ?? []) : null;
   const callout = verdict?.resolutionNote
-    ? { tone: "back" as const, title: `${displayNameFor(verdict.resolvedBy)} ${verdict.resolutionKind === "reject" ? "rejected this" : "asked for changes"}`, text: verdict.resolutionNote as string }
+    ? { tone: "back" as const, title: `${displayNameFor(verdict.resolvedBy, roster)} ${verdict.resolutionKind === "reject" ? "rejected this" : "asked for changes"}`, text: verdict.resolutionNote as string }
     : request.requestNote
       ? { tone: "note" as const, title: `${requester}’s note · submitted ${since(request.requestedAt)}`, text: request.requestNote }
       : null;
@@ -592,7 +595,7 @@ export function ReviewPane({
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="break-words text-muted-foreground">
-                          <span className="font-medium text-foreground">{displayNameFor(e.who)}</span> {e.text}
+                          <span className="font-medium text-foreground">{displayNameFor(e.who, roster)}</span> {e.text}
                           {e.at && ` · ${since(e.at)}`}
                         </p>
                         {e.note && <p className="mt-1 whitespace-pre-wrap rounded-md bg-muted/60 px-2 py-1.5">{e.note}</p>}

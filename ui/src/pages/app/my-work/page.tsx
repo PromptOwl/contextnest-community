@@ -33,6 +33,7 @@ import { QueueRow } from "../../../components/my-work/QueueRow";
 import { reviewQueueTotal, splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { requesterName } from "../../../lib/person-name";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
@@ -436,8 +437,8 @@ export default function MyWorkPage() {
       await api.approveAccessRequest(w.nest_id, w.request_id!);
       toast.success(
         w.invited_by
-          ? `${w.requested_by} is invited to "${w.title}"`
-          : `${w.requested_by} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
+          ? `${requesterName(w)} is invited to "${w.title}"`
+          : `${requesterName(w)} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
       );
       dropWorkItem(w);
     } catch (err: any) {
@@ -622,9 +623,9 @@ export default function MyWorkPage() {
       </p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground/80">{w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}</span>{" "}
+        <span className="font-medium text-foreground/80" title={w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}>{w.type === "access" && w.invited_by ? w.invited_by : requesterName(w)}</span>{" "}
         {w.type === "access" && w.invited_by
-          ? `asked to invite ${w.requested_by} to view this nest`
+          ? `asked to invite ${requesterName(w)} to view this nest`
           : w.type === "access"
           ? `asked for ${w.level === "read" ? "view" : "edit"} access`
           : isArchiveAsk(w)
@@ -891,7 +892,7 @@ export default function MyWorkPage() {
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
                       path={w.node_id}
-                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${w.requested_by}` : w.requested_by}
+                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${requesterName(w)}` : requesterName(w)}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
                       onOpen={() => openRow(w)}
@@ -1278,7 +1279,7 @@ export default function MyWorkPage() {
         <ReasonDialog
           open
           onOpenChange={(o) => !o && setDenyAccessTarget(null)}
-          title={`Deny ${denyAccessTarget.requested_by}'s request?`}
+          title={`Deny ${requesterName(denyAccessTarget)}'s request?`}
           description={`They asked to edit "${denyAccessTarget.title}"${denyAccessTarget.reason ? `: "${denyAccessTarget.reason}"` : ""}. They keep the access they have now and are told your answer.`}
           label="Note to them (optional)"
           optionalReason
@@ -1300,7 +1301,7 @@ export default function MyWorkPage() {
                 ? `Archive "${deletionTarget.title}"?`
                 : `Delete "${deletionTarget.title}"?`
           }
-          description={`${deletionTarget.requested_by} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
+          description={`${requesterName(deletionTarget)} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
               ? isArchiveAsk(deletionTarget)
                 ? "The nest stays where it is; your note is the record, and the requester is notified."
                 : "The document stays; your note is the record, and the requester is notified."

@@ -18,6 +18,7 @@
  * skips the work behind the rest), an explicit `limit` caps every section,
  * and `actingAs` adds the threads that tag the agent this call is acting as.
  */
+import { displayNames } from "../channels/message-meta.js";
 import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
@@ -335,6 +336,13 @@ export async function buildMyWork(params: {
     ...myAccessAsks.map(toAccessItem),
   );
   waiting.sort(byNewest);
+  // Who asked, by display name (PO-1640): the rows carry an email, and every
+  // other surface (Stream, chat, the review pane) names the person. Null when
+  // they set no name, so a client shows the email.
+  const requesterNames = await displayNames([...items, ...waiting].map((i) => i.requested_by));
+  for (const i of [...items, ...waiting]) {
+    (i as { requested_by_name?: string | null }).requested_by_name = requesterNames.get(String(i.requested_by).toLowerCase()) ?? null;
+  }
   // `total` from getReviewQueue counts every PENDING REVIEW across every
   // nest the caller can see — full stop, regardless of who requested it or
   // whether the caller can approve it. But items/waiting only ever surface

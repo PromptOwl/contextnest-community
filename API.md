@@ -2045,6 +2045,8 @@ Comment items on **resolved** threads are left out (and out of `counts.comments`
 ### Review rows (`GET /me/work` → `items`, `waiting`)
 A `type: "review"` row carries `up_to_date`: `false` when the document has a newer version than the one under review. The My Work page leaves those out of "Select all up-to-date". `context_my_work` returns the same field.
 
+Every `items` / `waiting` row (review, deletion, access) carries `requested_by_name`: the requester's display name, or `null` when they set none (show `requested_by`, the email). `GET /nests/:nestId/review-queue` sets `requestedByName` for people as well as agents, and leaves it out when the person set no name (PO-1640).
+
 ### Assigned rows (`GET /me/work` → `assigned`)
 
 Open board tasks and cards whose `assignee` is the caller, across every nest they can see. Each row carries `nest_id`, `nest_name`, `node_id`, `title`, `type`, `due`, `priority`, `assigned_at`, and `open_blockers` when non-zero. Completed cards (`completed_at` set, or sitting in a done column, as `done` or as `stage:done` on a board grouped by that namespace) drop out, and so does anything the caller can't read. The assignee match ignores case, so `Ann@Acme.com` written by a file sync or import still lists for `ann@acme.com`. Rows are sorted soonest-due first (no due date last), then most recently assigned, and capped at 100. With `assigned_done=1`, up to 50 finished tasks (`done: true`, most recently completed first) follow the open ones; they never count toward the 100.

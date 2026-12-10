@@ -6,6 +6,7 @@
  * - governanceNodeRoutes: mounted at /nests/:nestId/nodes BEFORE nodeRoutes catch-all
  */
 
+import { displayNames } from "../channels/message-meta.js";
 import { personaNames } from "../metacognition/managed.js";
 import { DECISION_FILTERS, nestDecisions, parseDecisionFilter, parseDecisionPaging } from "./decision-service.js";
 import { isChannelId, isChannelNode } from "../channels/channel-node.js";
@@ -251,6 +252,9 @@ governanceRoutes.get("/review-queue", async (c) => {
   // only through the org-contributions setting — the reviewer should know the
   // author isn't someone they added.
   const agentNames = await personaNames(result.requests.map((r) => r.requestedBy));
+  // People by display name too (PO-1640), so the pane never shows an email
+  // for someone who set a name.
+  const peopleNames = await displayNames(result.requests.map((r) => r.requestedBy));
   const contributors = await orgContributorRequesters(
     nestId,
     result.requests.map((r) => r.requestedBy),
@@ -259,7 +263,11 @@ governanceRoutes.get("/review-queue", async (c) => {
     ...r,
     canReview: verdicts.get(r.nodeId)?.allowed ?? false,
     requestedByOrgContributor: contributors.has(r.requestedBy.toLowerCase()),
-    ...(agentNames.has(r.requestedBy) ? { requestedByName: agentNames.get(r.requestedBy) } : {}),
+    ...(agentNames.has(r.requestedBy)
+      ? { requestedByName: agentNames.get(r.requestedBy) }
+      : peopleNames.has(r.requestedBy.toLowerCase())
+        ? { requestedByName: peopleNames.get(r.requestedBy.toLowerCase()) }
+        : {}),
   }));
 
   return c.json({ ...result, requests });
