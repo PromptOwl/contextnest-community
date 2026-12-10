@@ -72,12 +72,13 @@ export function MyWorkReviewPane({
       canEditDocs={!!request.canReview}
       primeTags={s.prime_tags ?? []}
       alwaysIncludeTags={s.always_include_tags ?? ["always-include"]}
-      onApprove={async (note) => {
+      onApprove={async (note, baseVersion) => {
         try {
-          await api.approveNode(nestId, nodeId, note);
+          await api.approveNode(nestId, nodeId, note, baseVersion);
         } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
-      throw err instanceof Error ? err : new Error("Approve failed");
+          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW,
+          // version_changed) the pane branches on.
+          throw err instanceof Error ? err : new Error("Approve failed");
         }
         toast.success("Approved and published");
         onDecided();

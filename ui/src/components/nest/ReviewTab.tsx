@@ -43,7 +43,7 @@ interface Props {
   /** Open a change in the review pane, or close it with null. */
   onOpenReview: (nodeId: string | null) => void;
   /** Approve / send back one change; throws so the pane can show why. */
-  onApproveReview: (nodeId: string, note?: string) => Promise<void>;
+  onApproveReview: (nodeId: string, note?: string, baseVersion?: number) => Promise<void>;
   onRequestChanges: (nodeId: string, note: string) => Promise<void>;
   /** Decline for good; omit to hide Reject in the pane. */
   onReject?: (nodeId: string, note: string) => Promise<void>;
@@ -125,7 +125,10 @@ export function ReviewTab({
   const [bulkAction, setBulkAction] = useState<"approve" | "reject" | null>(null);
   const runBulkReview = async (action: "approve" | "reject", note: string) => {
     const nodeIds = [...bulkSelected];
-    const { succeeded, failed, results } = await api.bulkReview(nestId, action, nodeIds, note || undefined);
+    // Approve carries the version each row showed, so a document its author
+    // saved since the list loaded fails on its own instead of publishing unread.
+    const shown = Object.fromEntries(reviewQueue.filter((r) => bulkSelected.has(r.nodeId)).map((r) => [r.nodeId, r.version]));
+    const { succeeded, failed, results } = await api.bulkReview(nestId, action, nodeIds, note || undefined, action === "approve" ? shown : undefined);
     const verb = action === "approve" ? "approved" : "rejected";
     if (failed === 0) {
       toast.success(`${succeeded} document${succeeded === 1 ? "" : "s"} ${verb}`);
@@ -547,8 +550,8 @@ export function ReviewTab({
           canEditDocs={canEditDocs}
           primeTags={primeTags}
           alwaysIncludeTags={alwaysIncludeTags}
-          onApprove={(note) =>
-            decideAndAdvance(openRequest.nodeId, () => onApproveReview(openRequest.nodeId, note))
+          onApprove={(note, baseVersion) =>
+            decideAndAdvance(openRequest.nodeId, () => onApproveReview(openRequest.nodeId, note, baseVersion))
           }
           onRequestChanges={(note) =>
             decideAndAdvance(openRequest.nodeId, () => onRequestChanges(openRequest.nodeId, note))

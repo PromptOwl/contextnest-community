@@ -1,5 +1,5 @@
 /**
- * My Work Test Suite — CN-WORK-001 … CN-WORK-021
+ * My Work Test Suite — CN-WORK-001 … CN-WORK-022
  *
  * Page under test: ui/src/pages/app/my-work/page.tsx (route `/my-work`): the
  * queues, the pane that opens a row (ReviewPane's decision rail, or the
@@ -722,6 +722,40 @@ test.describe('My Work', () => {
 
       await expect(myWork.paneNotInReview).toBeVisible(WRITE);
       await expect(myWork.paneReject).toHaveCount(0);
+    });
+
+    test('CN-WORK-022: Approve is refused when the author saved after the reviewer opened it, and the pane shows the new text (PO-1736)', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      const { myWork, api, author, nest } = await withAuthor(
+        primary_user,
+        secondary_user,
+        commonFunction
+      );
+      const doc = await seedReview(author, nest, commonFunction.generateEntityName('seen'));
+      await waitForReviews(api, [doc]);
+
+      await myWork.goto();
+      await myWork.openRow(doc.title);
+      await expect(myWork.paneApprove).toBeEnabled();
+      await expect(myWork.reviewPane).toContainText('Seeded by the My Work suite.');
+
+      // The author saves again while the reviewer has the change open.
+      await author.editDocument(nest.id, doc.id, `# ${doc.title}\n\nRewritten after the reviewer opened it.\n`);
+      await myWork.paneApprove.click();
+
+      // Refused in place: nothing is published, the review is still pending,
+      // and the pane now shows what the author saved.
+      await expect(myWork.paneError).toContainText('changed since you opened it', WRITE);
+      expect((await api.latestReview(nest.id, doc.id)).status).toBe('pending');
+      await expect(myWork.reviewPane).toContainText('Rewritten after the reviewer opened it.', WRITE);
+
+      // Having been shown the new text, the reviewer can approve it.
+      await myWork.paneApprove.click();
+      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      expect((await api.latestReview(nest.id, doc.id)).status).toBe('approved');
     });
 
     test('CN-WORK-013: a deletion request opens in the pane with Delete/Reject and a reason dialog', async ({

@@ -1054,12 +1054,13 @@ export function NestView({
   // Decisions from the review pane. Errors are rethrown so the pane shows
   // them inline beside the button that failed (a 403 from SoD, scope or
   // licensing must not look like nothing happened).
-  const handleApprove = async (nodeId: string, note?: string) => {
+  const handleApprove = async (nodeId: string, note?: string, baseVersion?: number) => {
     try {
-      await api.approveNode(nestId, nodeId, note);
+      await api.approveNode(nestId, nodeId, note, baseVersion);
     } catch (err: any) {
       console.error("[NestView] approveNode failed", nestId, nodeId, err);
-      // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
+      // Keep the Error itself: its body carries the code (NOT_IN_REVIEW,
+      // version_changed) the pane branches on.
       throw err instanceof Error ? err : new Error("Approve failed");
     }
     toast.success("Approved and published");

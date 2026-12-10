@@ -20,6 +20,7 @@ import {
   credentialMayContribute,
 } from "./org-contribution.js";
 import {
+  CodedError,
   ValidationError,
   ConflictError,
   ForbiddenError,
@@ -288,8 +289,17 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
     nodeIds?: string[];
     action?: "approve" | "reject";
     note?: string;
+    /** Approve only: the version of each document the reviewer was shown. */
+    baseVersions?: Record<string, number>;
     client?: unknown;
   }>();
+  const baseVersions = body.baseVersions;
+  if (
+    baseVersions !== undefined &&
+    (typeof baseVersions !== "object" || baseVersions === null || !Object.values(baseVersions).every(Number.isInteger))
+  ) {
+    throw new ValidationError("baseVersions must map a document id to the integer version you were shown");
+  }
   // Every route that turns a caller-supplied id into a storage read goes
   // through this chokepoint. The pending-review row lookup would refuse a
   // traversal id anyway, but that is an implicit guard the next refactor could
@@ -325,6 +335,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
       approvedBy: userEmail,
       deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
+      baseVersions,
       baseUrl,
       client,
     });
@@ -1370,8 +1381,13 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve", async (c) => {
   const body = await c.req.json<{
     note?: string;
     override?: boolean;
+    /** The version the reviewer was shown: a newer one is refused with 409. */
+    baseVersion?: number;
     client?: unknown;
   }>();
+  if (body.baseVersion !== undefined && !Number.isInteger(body.baseVersion)) {
+    throw new ValidationError("baseVersion must be an integer");
+  }
 
   const userEmail = await getUserEmail(c);
   const isAdmin = isSuperAdmin(userEmail);
@@ -1385,11 +1401,14 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve", async (c) => {
       deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
       override: body.override && isAdmin,
+      baseVersion: body.baseVersion,
       baseUrl: requestBaseUrl(c.req.url),
       client: attributeRequest(c, body.client),
     });
     return c.json({ review: request });
   } catch (err: any) {
+    // The document changed since the reviewer opened it: 409, with its code.
+    if (err instanceof CodedError) throw err;
     return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });

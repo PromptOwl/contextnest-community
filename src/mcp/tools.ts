@@ -1682,13 +1682,14 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_approve",
     description:
-      "Approve a node that is pending review. Only stewards with approval permission can do this. The approved version becomes available to AI queries.",
+      "Approve a node that is pending review. Only stewards with approval permission can do this. The approved version becomes available to AI queries. Approve publishes the document's current version, which an author may have revised since you read it: pass `base_version` (the version you read) and a newer one is refused instead of published unread. Without it the current version is approved; the answer names which.",
     inputSchema: {
       type: "object" as const,
       properties: {
         id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
         title: { type: "string", description: "Title of the node to approve (when you have no id)" },
         note: { type: "string", description: "Optional approval note" },
+        base_version: { type: "number", description: "The version you read; a different current version is refused as a conflict." },
       },
       required: [],
     },
@@ -5377,6 +5378,7 @@ async function runTool(
           approvedBy: ctx.userEmail,
           deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
+          baseVersion: args.base_version,
           baseUrl: ctx.baseUrl,
           client: ctx.client,
         });

@@ -1963,7 +1963,13 @@ export function DocumentEditor({
   // Inline reviewer actions; server still enforces permission.
   const handleApprove = async (note?: string) => {
     if (isNew) return;
-    await api.approveNode(nestId, nodeId, note);
+    try {
+      await api.approveNode(nestId, nodeId, note, baseVersion);
+    } catch (err: any) {
+      // The author saved since this loaded: show their text before a retry.
+      if (err?.body?.code === "version_changed" && !isDirty) await loadNode();
+      throw err;
+    }
     if (onReviewed) {
       toast.success("Approved");
       onReviewed();
