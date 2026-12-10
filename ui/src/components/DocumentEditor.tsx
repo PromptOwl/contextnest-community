@@ -2508,6 +2508,26 @@ export function DocumentEditor({
     </>
   );
 
+  // Every hook runs before the early returns below. A hook after one is
+  // skipped when that branch is taken (a failed load, an artifact node), and
+  // React throws "rendered fewer hooks than expected" (PO-1808).
+  //
+  // App mode for a view with an app (an html block). Writers see their own
+  // draft: the app exists when the block list they are editing has an html
+  // block, and the default follows the tags they are editing.
+  const viewHasApp =
+    effectiveType === "view" &&
+    !isNew &&
+    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
+  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
+  const viewApp_ = useViewAppMode({
+    nestId,
+    nodeId,
+    userEmail: adminStatus?.me?.email ?? null,
+    available: viewHasApp && !loading,
+    authorDefault: viewAppDefault,
+  });
+
   if (!isNew && !loading && loadFailed) {
     return (
       <div className="mt-14 md:mt-0" data-testid="document-not-found">
@@ -2536,22 +2556,6 @@ export function DocumentEditor({
   // Artifact nodes are hosted HTML, not markdown — render the sandboxed
   // viewer + annotation surface instead of the editor. Gated on a loaded node
   // so all hooks above still run unconditionally (rules-of-hooks).
-  // App mode for a view with an app (an html block). Writers see their own
-  // draft: the app exists when the block list they are editing has an html
-  // block, and the default follows the tags they are editing.
-  const viewHasApp =
-    effectiveType === "view" &&
-    !isNew &&
-    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
-  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
-  const viewApp_ = useViewAppMode({
-    nestId,
-    nodeId,
-    userEmail: adminStatus?.me?.email ?? null,
-    available: viewHasApp && !loading,
-    authorDefault: viewAppDefault,
-  });
-
   if (!isNew && !loading && nodeType === ARTIFACT_NODE_TYPE) {
     return (
       <>

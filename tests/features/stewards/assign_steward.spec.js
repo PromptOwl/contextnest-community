@@ -93,6 +93,17 @@ test.describe('Assign Steward', () => {
     return email;
   }
 
+  /**
+   * A document outside the steward's scope: the server answers 404, so the page
+   * shows "Document not found" (not the render crash of PO-1808) and no Approve.
+   */
+  async function expectNotFound(stewardPage) {
+    await expect(stewardPage.renderCrash).toHaveCount(0);
+    await expect(stewardPage.documentNotFound).toBeVisible();
+    await expect(stewardPage.documentNotFound).toContainText('Document not found');
+    await expect(stewardPage.approveButton).toHaveCount(0);
+  }
+
   /** A document submitted for review, titled after the nest so its notifications are unique. */
   async function pending(owner, label, tags) {
     return owner.api.createPendingDoc(owner.nest.id, { title: `${owner.nest.name} ${label}`, tags });
@@ -297,22 +308,25 @@ test.describe('Assign Steward', () => {
     const steward = await openSecondary(owner, secondary_user);
     await api.addSteward(nest.id, { email: secondaryRole.email, role: 'reviewer', scope: 'tag', tag: 'qa' });
 
-    // A tag Reviewer, not shared on the nest.
+    // A tag Reviewer, not shared on the nest. In scope: the document opens with Approve (PO-1808 EX-2).
     await steward.page.gotoDocument(nest.id, tagged.id);
+    await expect(steward.page.documentTitle).toBeVisible();
     await expect(steward.page.approveButton).toBeVisible(WRITE);
+    // Out of scope: "Document not found", no render crash, no Approve (PO-1808 EX-1).
     for (const doc of [one, plain]) {
       await steward.page.gotoDocument(nest.id, doc.id);
+      await expectNotFound(steward.page);
       await expect(steward.page.rejectButton.or(steward.page.cantApproveOwn)).toHaveCount(0);
-      await expect(steward.page.approveButton).toHaveCount(0);
     }
 
     // The same person as a document Reviewer.
     const row = await api.stewardOf(nest.id, secondaryRole.email);
     await api.updateSteward(nest.id, row.id, { scope: 'document', nodeId: one.id });
     await steward.page.gotoDocument(nest.id, one.id);
+    await expect(steward.page.documentTitle).toBeVisible();
     await expect(steward.page.approveButton).toBeVisible(WRITE);
     await steward.page.gotoDocument(nest.id, tagged.id);
-    await expect(steward.page.approveButton).toHaveCount(0);
+    await expectNotFound(steward.page);
   });
 
   test('CN-STEW-007: Verify that a Viewer steward can only read, an Editor steward can edit and save a draft but not approve, a Reviewer steward can approve and reject, and no steward can approve their own submitted document', async ({ primary_user, secondary_user, commonFunction }) => {
@@ -400,11 +414,12 @@ test.describe('Assign Steward', () => {
       .poll(async () => (await api.stewardOf(nest.id, secondaryRole.email))?.nodePattern ?? null, WRITE)
       .toBe(one.id);
 
-    // It takes effect.
+    // It takes effect: the document opens with Approve, the tagged one is now out of scope.
     await steward.page.gotoDocument(nest.id, one.id);
+    await expect(steward.page.documentTitle).toBeVisible();
     await expect(steward.page.approveButton).toBeVisible(WRITE);
     await steward.page.gotoDocument(nest.id, tagged.id);
-    await expect(steward.page.approveButton).toHaveCount(0);
+    await expectNotFound(steward.page);
   });
 
   test('CN-STEW-009: Verify that removing a steward asks "Remove this steward?", that Cancel keeps them, and that after removal they can no longer approve', async ({ primary_user, secondary_user, commonFunction }) => {
