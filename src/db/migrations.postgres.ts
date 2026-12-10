@@ -139,6 +139,7 @@ export const HISTORICAL_MIGRATIONS = [
   "109_container_nest_consents",
   "110_seed_item_carried_kinds",
   "111_access_request_invited_by",
+  "115_nest_opens_on",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1671,6 +1672,9 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
     ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS invited_by TEXT;
     CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;
   `);
+
+  // Migration 115 parity: the view a nest opens on (PO-1627).
+  await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS opens_on TEXT;");
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

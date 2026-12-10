@@ -478,7 +478,8 @@ A view you can no longer read (a revoked grant, a removed share) is left out, wi
   "review_sla_hours": null,
   "access_log_enabled": true,
   "org_contributions": "off",
-  "org_domains": []
+  "org_domains": [],
+  "opens_on": "documents"
 }
 ```
 
@@ -512,6 +513,8 @@ Every field is optional; only the ones present are changed.
 
 - `org_contributions` — `"off"` (default) or `"drafts"`: anyone in the organization may suggest documents and edits on this nest without being added, always as drafts that go to review. See *Org contributors* below. Turning it on needs the nest's visibility to be `org` (`400` otherwise); if the nest later leaves `org` the stored value stays but admits nobody. On a shared deployment (`SHARED_DEPLOYMENT=true`) it also needs a non-empty `org_domains` — enabling without one, or emptying the list while it is on, is `400`. Any other value is `400`. Like every field here, a refused body writes nothing.
 - `org_domains` — the email domains that count as the organization, e.g. `["acme.com"]`. Required on a shared deployment, optional (a further restriction) on a self-hosted one. Each entry is trimmed, lowercased and stripped of a leading `@`; wildcards, schemes, ports and paths are `400`. Matched **exactly**: `acme.com` does not admit `eng.acme.com` or `evil-acme.com`. Only an email an identity provider vouched for counts (see below).
+
+- `opens_on` — which of the nest's three views it opens on: `"chat"`, `"documents"` (the default) or `"stream"`. Anyone who can read the nest reads it here and as `nest.opens_on` on `GET /nests/:nestId`; owners, nest admins and the server license-admin set it. Any other value is `400` and nothing in the body is applied. Chat applies only to someone who has the nest's chat (`chat: true` on `GET /nests/:nestId`); anyone else lands on Documents. MCP twin: `context_opens_on` (omit `opens_on` to read, give it to set).
 
 Turning stewardship **off** wipes stewards and pending reviews and is owner-only; the other fields are non-destructive and never change the state of anything already published.
 

@@ -165,6 +165,7 @@ import { conversationIdOf, isConversationDoc, isConversationId } from "../chat/c
 import { nestChatEnabled } from "../chat/settings.js";
 import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
+import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -5660,6 +5661,10 @@ async function runTool(
       // Promote a thread (PO-1181): always registered (mcp/routes.ts).
       if (isStreamTool(toolName)) {
         return runStreamTool(toolName, args, ctx);
+      }
+      // Where the nest opens (PO-1627): always registered (mcp/routes.ts).
+      if (toolName === OPENS_ON_TOOL) {
+        return runOpensOnTool(args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

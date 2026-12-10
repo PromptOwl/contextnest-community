@@ -56,7 +56,22 @@ import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
 import { NestPinButton } from "./NestPinButton";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
-import { DEFAULT_NEST_TAB, nestTabOpening, nestViewMenuItems } from "../lib/nest-tabs";
+import {
+  DEFAULT_NEST_TAB,
+  DEFAULT_SETUP_SECTION,
+  SETUP_SECTION_LABELS,
+  nestLandingView,
+  nestOpeningTab,
+  nestSetupAllowed,
+  nestTabOpening,
+  nestViewMenuItems,
+  setupSectionFromParam,
+  visibleSetupSections,
+  type NestViewKey,
+  type SetupSection,
+} from "../lib/nest-tabs";
+import { NestViewSwitch } from "./nest/NestViewSwitch";
+import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
 // Each tab is its own chunk, loaded when first opened.
 const ExternalEditsTab = lazyChunk(() => import("./nest/ExternalEditsTab").then((m) => ({ default: m.ExternalEditsTab })));
 const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
@@ -140,8 +155,14 @@ interface NestViewProps {
   initialReview?: string;
   /** Changes when the top bar's New document button is pressed. */
   newDocRequest?: number;
-  /** Reports tab changes up so App can mirror them into ?tab=. */
-  onTabChange?: (tab: string) => void;
+  /** Reports tab changes up so App can mirror them into ?tab= (and, for
+   *  Setup, ?section=). */
+  onTabChange?: (tab: string, section?: SetupSection) => void;
+  /** Setup's section to open on, from ?section= (PO-1627). */
+  initialSection?: string;
+  /** Open the nest's Chat view (its own page). `replace`: the nest opened on
+   *  Chat by its owner's choice, so no Back stop for the Documents it skipped. */
+  onOpenChat?: (opts?: { replace?: boolean }) => void;
   /** Open the settings dialog once the nest has loaded (deep link). */
   initialSettings?: boolean;
   /** The nest's name was saved — App updates every place that shows it. */
@@ -177,6 +198,8 @@ export function NestView({
   initialReview,
   newDocRequest,
   onTabChange,
+  initialSection,
+  onOpenChat,
   initialSettings,
   onRenamed,
 }: NestViewProps) {
@@ -291,6 +314,10 @@ export function NestView({
   >(null);
   // A grant-only nest offers no governance reads (external edits, queue…).
   const [grantOnly, setGrantOnly] = useState(false);
+  // The view the nest opens on (GET /nests/:id `nest.opens_on`) and whether
+  // this caller has the nest's Chat (`chat`: a member, chat on) — PO-1627.
+  const [opensOn, setOpensOn] = useState<string | null>(null);
+  const [chatOn, setChatOn] = useState(false);
   const [stewardshipEnabled, setStewardshipEnabled] = useState(false);
   const [allowSelfApprove, setAllowSelfApprove] = useState(false);
   const [primeOnlyReview, setPrimeOnlyReview] = useState(false);
@@ -476,30 +503,59 @@ export function NestView({
   // Documents is the nest's one home (po-1213): Overview merged into it, and
   // Fields moved to the header's ⋯ menu, where it opens as a dialog over
   // Documents — so an old ?tab=fields link opens that dialog.
-  const [activeTab, setActiveTabState] = useState(() => nestTabOpening(initialTab).tab);
-  const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(initialTab).fieldsOpen);
+  // One nest shape (PO-1627): the tabs are Documents and Stream (two of the
+  // three views; Chat is its own page) and Setup, which the header's Setup
+  // button opens. A retired slug opens what replaced it (lib/nest-tabs).
+  // The tab this opening names: its ?tab=, or Documents when it carries a
+  // Documents filter (a tag chip, a folder crumb, a search).
+  const openingTab = nestOpeningTab({ tab: initialTab, tags: initialTags, folder: initialFolder, search: initialSearch });
+  const [activeTab, setActiveTabState] = useState(() => nestTabOpening(openingTab).tab);
+  const [fieldsOpen, setFieldsOpen] = useState(() => nestTabOpening(openingTab).fieldsOpen);
+  const [setupSection, setSetupSectionState] = useState<SetupSection>(
+    () => nestTabOpening(openingTab).section ?? setupSectionFromParam(initialSection) ?? DEFAULT_SETUP_SECTION,
+  );
+  // The view Setup's Done goes back to.
+  const viewBeforeSetup = useRef<string>(DEFAULT_NEST_TAB);
+  // Opened with no view named: it lands on the view its owner picked, once
+  // GET /nests/:id has said which (below). Until then the content waits, so
+  // Documents never flashes before Chat or Stream.
+  const [landed, setLanded] = useState(() => !!openingTab);
   // Wrapper so every tab change mirrors into ?tab= via App.
-  const setActiveTab = (tab: string) => {
-    if (tab === "fields") {
+  const setActiveTab = (raw: string, section?: SetupSection) => {
+    const opening = nestTabOpening(raw);
+    if (opening.fieldsOpen) {
       setFieldsOpen(true);
       return;
     }
+    const tab = opening.tab;
+    const nextSection = tab === "setup" ? (section ?? opening.section ?? setupSection) : undefined;
+    if (tab === "setup" && activeTab !== "setup") viewBeforeSetup.current = activeTab;
+    if (nextSection) setSetupSectionState(nextSection);
     setActiveTabState(tab);
-    if (tab !== "review" && openReviewId) setOpenReviewId(null);
-    onTabChange?.(tab);
+    setLanded(true);
+    // The review pane lives in Stream now (its review queue).
+    if (tab !== "stream" && openReviewId) setOpenReviewId(null);
+    onTabChange?.(tab, nextSection);
   };
+  const setSetupSection = (section: SetupSection) => setActiveTab("setup", section);
   // Follow tab changes made outside the tab strip (sidebar, breadcrumb, back/forward).
   useEffect(() => {
-    if (!initialTab) return;
-    const opening = nestTabOpening(initialTab);
+    if (!openingTab) return;
+    const opening = nestTabOpening(openingTab);
     setActiveTabState(opening.tab);
+    setLanded(true);
+    const section = opening.section ?? setupSectionFromParam(initialSection);
+    if (section) setSetupSectionState(section);
     if (opening.fieldsOpen) {
       // Open the dialog over Documents, and put the URL and breadcrumb back
       // on Documents so closing it leaves no stale ?tab=fields.
       setFieldsOpen(true);
       onTabChange?.(opening.tab);
+    } else if (initialTab && opening.tab !== initialTab) {
+      // A retired slug (?tab=settings): write what it opened instead.
+      onTabChange?.(opening.tab, opening.tab === "setup" ? section ?? setupSection : undefined);
     }
-  }, [initialTab]);
+  }, [openingTab, initialSection]);
   // List or grid for Documents, persisted per browser (a reading preference,
   // not a nest setting). The switch is in the ⋯ menu.
   const [viewMode, setViewMode] = useState<"list" | "cards">(() => {
@@ -726,6 +782,9 @@ export function NestView({
     }
     setRoles(nestMeta?.roles ?? []);
     setMyStewards((nestMeta?.myStewards ?? []) as Steward[]);
+    // Which view the nest opens on, and whether this caller has its Chat (PO-1627).
+    setOpensOn(((nestMeta?.nest as any)?.opens_on as string | undefined) ?? null);
+    setChatOn((nestMeta as any)?.chat === true);
     setShellReady(true);
     const [queueData, deletionData] = await Promise.all([queueRead, deletionRead]);
     setReviewQueue(queueData.requests);
@@ -937,20 +996,55 @@ export function NestView({
   // nest they only read, Review Queue while read-only). Radix would render an
   // empty content area against a value with no trigger, so fall back to
   // Documents once the permission flags have resolved.
+  // Setup (PO-1627) is for people who can change the nest: a read-only member
+  // gets the three views and no Setup (EX-6), and so does a share-grant-only
+  // reader. Inside it each section keeps its old tab's gate.
+  const canSeeSetup = nestSetupAllowed({ isReadOnly, grantOnly });
+  const setupSections = visibleSetupSections({
+    canManageGovernance,
+    showCollaborators: showAccess || showStewards,
+  });
+  // Chat is a view only for someone who has this nest's chat, and only where
+  // the shell can open it.
+  const chatAvailable = chatOn && !!onOpenChat;
   const tabVisible: Record<string, boolean> = {
     documents: true,
-    instructions: !grantOnly,
-    review: showReviewTab && !isReadOnly,
-    "external-edits": !isReadOnly,
-    collaborators: showAccess || showStewards,
-    settings: !grantOnly,
-    activity: canManageGovernance,
-    // Experimental document stream, pinned to this nest.
-    stream: docStreamEnabled && !isReaderView,
+    // Stream is one of the three views: what changed, and what waits on you.
+    stream: !isReaderView,
+    setup: canSeeSetup,
   };
   useEffect(() => {
-    if (!initialLoad && !tabVisible[activeTab]) setActiveTab(DEFAULT_NEST_TAB);
+    if (initialLoad || tabVisible[activeTab]) return;
+    // Someone without Setup (a viewer, a reviewer who only reads, an archived
+    // nest) following an old ?tab=settings link still gets the nest's fields,
+    // read-only where they can't change them: the Fields dialog over Documents.
+    if (activeTab === "setup" && setupSection === "settings") setFieldsOpen(true);
+    setActiveTab(DEFAULT_NEST_TAB);
   }, [initialLoad, activeTab, tabVisible[activeTab]]);
+  // A Setup section this viewer doesn't get (an editor's ?section=activity)
+  // falls back to the first one.
+  useEffect(() => {
+    if (!initialLoad && activeTab === "setup" && !setupSections.includes(setupSection)) {
+      setSetupSectionState(setupSections[0] ?? DEFAULT_SETUP_SECTION);
+    }
+  }, [initialLoad, activeTab, setupSection, setupSections.join(",")]);
+  // Opened with no view named (a nest row, the rail, /nest/<id>): land on the
+  // view the owner picked (EX-1), Documents when none (EX-2). Chat needs this
+  // caller to have the nest's chat; otherwise Documents.
+  useEffect(() => {
+    if (landed || !shellReady) return;
+    const view: NestViewKey = isReaderView ? "documents" : nestLandingView(opensOn, chatAvailable);
+    if (view === "chat") {
+      onOpenChat?.({ replace: true });
+      return;
+    }
+    if (view === "stream") {
+      setActiveTabState("stream");
+      // The breadcrumb and the URL name the view it opened on.
+      onTabChange?.("stream");
+    }
+    setLanded(true);
+  }, [landed, shellReady, opensOn, chatAvailable, isReaderView]);
   // Deep link from a document: open settings only after the first load, so the
   // dialog never seeds itself from the pre-load defaults (stewardship "off").
   const settingsOpenedRef = useRef(false);
@@ -1429,8 +1523,9 @@ export function NestView({
             // right beside it (PO-1559): an invisible copy of the text sizes
             // the grid cell both share. A long name truncates instead of
             // pushing the menu off a phone screen. Keep the copy's font,
-            // padding and border classes the same as the input's.
-            <div className="min-w-[11rem] flex-1 sm:min-w-0 sm:flex-initial">
+            // padding and border classes the same as the input's. The view
+            // switch (PO-1627) sits right after it; past 24rem the name truncates.
+            <div className="min-w-[11rem] flex-1 sm:min-w-0 sm:max-w-[24rem] sm:flex-initial">
               <div className="-ml-1 grid grid-cols-[minmax(0,max-content)] items-center">
                 <span
                   aria-hidden
@@ -1478,6 +1573,15 @@ export function NestView({
               )}
             </div>
           ) : undefined
+        }
+        switcher={
+          <NestViewSwitch
+            value={activeTab === "documents" || activeTab === "stream" ? activeTab : null}
+            chatAvailable={chatAvailable}
+            // What waits on this viewer's decision: Stream's count, story 2 (PO-1629).
+            streamCount={0}
+            onSelect={(v) => (v === "chat" ? onOpenChat?.() : setActiveTab(v))}
+          />
         }
         badges={
           <>
@@ -1637,6 +1741,34 @@ export function NestView({
             <span className="max-sm:sr-only">Invite</span>
           </Button>
         )}
+        {/* Setup (PO-1627): how this nest works — where it opens, people,
+            instructions, settings, the activity log. Not for a read-only
+            member (EX-6). */}
+        {canSeeSetup && (
+          <Button
+            variant={activeTab === "setup" ? "secondary" : "outline"}
+            size="sm"
+            onClick={() => setActiveTab("setup")}
+            aria-pressed={activeTab === "setup"}
+            data-testid="nest-setup"
+          >
+            <SettingsIcon className="h-3.5 w-3.5 sm:mr-1.5" />
+            <span className="max-sm:sr-only">Setup</span>
+          </Button>
+        )}
+        {/* New Folder acts on Documents, so it shows there. */}
+        {activeTab === "documents" && !isReadOnly && canEditDocs && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowNewFolder(true)}
+            title="Create a folder (nest with parent/child)"
+            aria-label="New Folder"
+          >
+            <FolderPlus className="h-4 w-4 sm:mr-1.5" />
+            <span className="max-sm:hidden">New Folder</span>
+          </Button>
+        )}
         {!isReadOnly && canEditDocs && (
           <>
             {/* Visible import affordance — same path as drag-and-drop.
@@ -1730,6 +1862,11 @@ export function NestView({
       {/* Tabbed layout — Documents / Review Queue / Collaborators.
           When stewardship is off the review queue and the steward roster are
           hidden because their data is empty by definition. */}
+      {!landed ? (
+        <div className="py-12 text-center text-muted-foreground" data-testid="nest-landing">
+          <Loader2 className="mx-auto h-5 w-5 animate-spin" aria-label="Opening the nest" />
+        </div>
+      ) : (
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full min-w-0">
         {/* New Folder sits beside the tab row — it acts on the content area
             below (Overview/Documents), not on the nest as a whole.
@@ -1742,68 +1879,6 @@ export function NestView({
             ui/tabs, so the other pages that use Tabs are unchanged. On a
             phone the actions sit above the tabs so the underline meets the
             rule. */}
-        <div className="flex flex-wrap items-end gap-x-2 gap-y-3 mb-5 min-w-0 border-b">
-          <TabsList className="h-auto min-h-0 max-w-full justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
-            <TabsTrigger value="documents" className={NEST_TAB}>Documents</TabsTrigger>
-            {/* The nest's CONTEXT.md — what every agent reads first. */}
-            {!grantOnly && (
-              <TabsTrigger value="instructions" className={NEST_TAB}>Instructions</TabsTrigger>
-            )}
-            {/* Review lives in My Work, across every nest. */}
-            {!isReadOnly && (
-              <TabsTrigger value="external-edits" className={NEST_TAB + " gap-2"}>
-                External Edits
-                {externalEditCount > 0 && (
-                  <Badge
-                    variant="secondary"
-                    className="text-[10px] px-1.5 py-0 bg-orange-100 text-orange-700"
-                  >
-                    {externalEditCount}
-                  </Badge>
-                )}
-              </TabsTrigger>
-            )}
-            {/* Collaborators — plain access sharing, independent of
-              stewardship, with the steward roster below it. Owner/admin manage the full roster; write
-              collaborators can invite (escalation-capped server-side), so
-              they see the tab too. The roster controls cap themselves by the
-              caller's permission (see CollaboratorManager). */}
-            {(showAccess || showStewards) && (
-              <TabsTrigger value="collaborators" className={NEST_TAB}>Collaborators</TabsTrigger>
-            )}
-            {/* Settings: fields (readable by everyone on the nest — they explain
-              the values on its documents; their controls appear only for
-              admins and nest-wide reviewers), review settings, reader mode. */}
-            {!grantOnly && (
-              <TabsTrigger value="settings" className={NEST_TAB} data-testid="nest-settings-tab">Settings</TabsTrigger>
-            )}
-            {/* Document log and API/agent call log, one place. Owner/nest-admin only,
-                like the endpoints behind it. */}
-            {canManageGovernance && (
-              <TabsTrigger value="activity" className={NEST_TAB} data-testid="nest-activity-log">Activity</TabsTrigger>
-            )}
-            {/* Experimental: this nest's document stream (EXPERIMENTAL_DOC_STREAM). */}
-            {docStreamEnabled && !isReaderView && (
-              <TabsTrigger value="stream" className={NEST_TAB}>Stream</TabsTrigger>
-            )}
-          </TabsList>
-          {!isReadOnly && canEditDocs && (
-            <div className="ml-auto flex shrink-0 items-center gap-2 pb-2 max-sm:order-first max-sm:w-full max-sm:justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowNewFolder(true)}
-                title="Create a folder (nest with parent/child)"
-                aria-label="New Folder"
-              >
-                <FolderPlus className="h-4 w-4 sm:mr-1.5" />
-                {/* Icon-only on a phone so the three actions fit one row. */}
-                <span className="max-sm:hidden">New Folder</span>
-              </Button>
-            </div>
-          )}
-        </div>
-
         <TabsContent value="documents" className="space-y-4">
           {/* An org contributor's way in (CU-wdqcq05rz6); renders nothing for
               anyone else. */}
@@ -1893,8 +1968,15 @@ export function NestView({
           )}
         </TabsContent>
 
-        {showReviewTab && (
-          <TabsContent value="review" className="space-y-4">
+        {/* Stream (PO-1627): one of the three views — what changed, and what
+            waits on a decision. Until story 2 (PO-1629) puts each item inline,
+            it holds the review queue and the external edits as they were,
+            above the nest's document stream. */}
+        {!isReaderView && (
+          <TabsContent value="stream" className="space-y-6">
+            {showReviewTab && !isReadOnly && (
+              <section aria-label="Review queue" className="space-y-3" data-testid="nest-stream-review">
+
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
               <ReviewTab
                 key={nestId}
@@ -1922,10 +2004,11 @@ export function NestView({
                 titleOf={(id) => nodes.find((n) => n.id === id)?.title}
               />
             </Suspense>
-          </TabsContent>
-        )}
+              </section>
+            )}
+            {!isReadOnly && !grantOnly && externalEditCount > 0 && (
+              <section aria-label="Made outside the app" className="space-y-3" data-testid="nest-stream-external-edits">
 
-        <TabsContent value="external-edits" className="space-y-4">
           <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
             <ExternalEditsTab
               nestId={nestId}
@@ -1934,18 +2017,70 @@ export function NestView({
               titleOf={(id) => nodes.find((n) => n.id === id)?.title}
             />
           </Suspense>
-        </TabsContent>
-
-        {!grantOnly && (
-          <TabsContent value="instructions" className="space-y-4">
+              </section>
+            )}
+            {docStreamEnabled && (
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <InstructionsTab nestId={nestId} canEdit={canManage && !isReadOnly} />
+              <DocStream
+                pinnedNestId={nestId}
+                onOpen={(item, threadId) => onOpenDocument(item.nodeId, threadId ? { thread: threadId } : undefined)}
+              />
             </Suspense>
+            )}
+            {!docStreamEnabled && !(showReviewTab && !isReadOnly) && !(externalEditCount > 0 && !isReadOnly) && (
+              <p className="py-12 text-center text-sm text-muted-foreground" data-testid="nest-stream-empty">
+                Nothing waits on you here.
+              </p>
+            )}
           </TabsContent>
         )}
 
-        {!grantOnly && (
-          <TabsContent value="settings" className="space-y-6">
+        {/* Setup (PO-1627): how the nest works, one section at a time —
+            where it opens, people, instructions, settings, the activity log.
+            The interim home of the old tabs until the Setup page (story 3). */}
+        {canSeeSetup && (
+          <TabsContent value="setup" className="space-y-5" data-testid="nest-setup-view">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div role="tablist" aria-label="Setup sections" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg border bg-muted/40 p-0.5">
+                {setupSections.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={setupSection === id}
+                    data-state={setupSection === id ? "active" : "inactive"}
+                    data-testid={`nest-setup-section-${id}`}
+                    onClick={() => setSetupSection(id)}
+                    className={`h-8 rounded-md px-3 text-sm ${setupSection === id ? "bg-background font-semibold text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    {SETUP_SECTION_LABELS[id]}
+                  </button>
+                ))}
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setActiveTab(viewBeforeSetup.current)} data-testid="nest-setup-done">
+                Done
+              </Button>
+            </div>
+
+            {setupSection === "opens-on" && (
+              <NestOpensOnPicker
+                nestId={nestId}
+                nestName={editableName || nestName}
+                value={opensOn}
+                canEdit={canManageGovernance && !isReadOnly}
+                chatOffered={chatOn}
+                onSaved={setOpensOn}
+              />
+            )}
+
+            {setupSection === "instructions" && (
+            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
+              <InstructionsTab nestId={nestId} canEdit={canManage && !isReadOnly} />
+            </Suspense>
+            )}
+
+            {setupSection === "settings" && (
+              <div className="space-y-6">
             {canManageGovernance && !isReadOnly && (
             <section className="space-y-2" aria-labelledby="settings-governance">
               <h2 id="settings-governance" className="text-base font-semibold">Review and access</h2>
@@ -2004,11 +2139,11 @@ export function NestView({
                 </Button>
               </section>
             )}
-          </TabsContent>
-        )}
+              </div>
+            )}
 
-        {canManageGovernance && (
-          <TabsContent value="activity" className="space-y-4">
+            {setupSection === "activity" && canManageGovernance && (
+              <div className="space-y-4">
             <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Activity view">
               {([["documents", "Changes and reads"], ["calls", "API and agent calls"]] as const).map(([id, label]) => (
                 <button
@@ -2035,22 +2170,11 @@ export function NestView({
             ) : (
               <ActivityTracePage nestId={nestId} />
             )}
-          </TabsContent>
-        )}
+              </div>
+            )}
 
-        {docStreamEnabled && !isReaderView && (
-          <TabsContent value="stream" className="space-y-4">
-            <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
-              <DocStream
-                pinnedNestId={nestId}
-                onOpen={(item, threadId) => onOpenDocument(item.nodeId, threadId ? { thread: threadId } : undefined)}
-              />
-            </Suspense>
-          </TabsContent>
-        )}
-
-        {(showAccess || showStewards) && (
-          <TabsContent value="collaborators" className="space-y-4">
+            {setupSection === "collaborators" && (showAccess || showStewards) && (
+              <div className="space-y-4">
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
               {showAccess && (
                 <CollaboratorsTab
@@ -2082,37 +2206,11 @@ export function NestView({
                 </section>
               )}
             </Suspense>
+              </div>
+            )}
           </TabsContent>
         )}
       </Tabs>
-
-      {activeTab === "review" && !stewardshipEnabled && !isReadOnly && canManageGovernance && (
-        <Card className="mt-4">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Shield className="h-4 w-4" />
-              Stewardship is off
-            </CardTitle>
-            <CardDescription>
-              New documents are auto-approved and immediately AI-ready.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <p className="text-xs text-muted-foreground mb-3">
-              Enable stewardship to require steward approval before documents become AI-ready.
-              Versioning stays on either way.
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full"
-              onClick={() => setShowSettings(true)}
-            >
-              <SettingsIcon className="h-3.5 w-3.5 mr-2" />
-              Open Settings
-            </Button>
-          </CardContent>
-        </Card>
       )}
 
       {/* Modals */}
