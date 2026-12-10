@@ -62,6 +62,9 @@ export interface TurnRequest {
   /** The channel an answer will be posted in: the turn reads only what
    *  everyone there can (audience.ts, PO-1757). */
   postsIn?: string | null;
+  /** A conversation's turn (a channel, a DM, an MCP ask): its search hands
+   *  back documents only, never the asker's messages (rollup 6 red team, F3). */
+  shared?: boolean;
   /** Home: the document a step (a chip, Reassign) is about, read first (PO-1706). */
   subject?: { nestId: string; nodeId: string } | null;
   /** Lines for the prompt's notes beyond the named colleagues (a step's REF_NOTE). */
@@ -128,6 +131,7 @@ export async function prepareTurn(r: TurnRequest): Promise<PreparedTurn | null> 
     question,
     gathered,
     request: r.request ?? message,
+    ...(r.shared ? { shared: true } : {}),
     ...(proposals ? { proposals } : {}),
     ...(colleagues ? { people: colleagues } : {}),
     ...(r.crew ? { crew: r.crew } : {}),

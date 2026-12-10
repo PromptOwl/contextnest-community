@@ -29,7 +29,7 @@ import { buildMyWork, parseMyWorkPaging } from "../me/my-work.js";
 import { displayNames } from "../channels/message-meta.js";
 import { licensedReadsAllowed } from "../auth/free-tier.js";
 import type { BriefLine, Briefing } from "./briefing-types.js";
-import { refreshSystemDocs, words } from "./system-nest.js";
+import { systemSnapshot, words } from "./system-nest.js";
 
 /** The card's wording is a document in the Hootie system nest (cards/briefing). */
 const why = (key: string, vars?: Record<string, string | null | undefined>) => words("cards/briefing", "why", key, vars);
@@ -145,7 +145,8 @@ async function snoozed(userId: string, now: number): Promise<Set<string>> {
 
 type MyWorkRows = {
   items?: Array<{ type: "review" | "deletion" | "access"; nest_id: string; nest_name: string; node_id: string; title: string; requested_by: string; requested_at: string; request_id?: string | null; target_type?: string; level?: string }>;
-  external?: Array<{ nest_id: string; nest_name: string; node_id: string; title: string; suggestion_id: string; detected_at: string }>;
+  /** Every decision waiting (decision-service); the briefing takes the edits made outside the app from it. */
+  decisions?: Array<{ kind: string; nest_id: string; nest_name: string; document_id: string; title: string; suggestion_id: string | null; at: string }>;
   assigned?: Array<{ nest_id: string; nest_name: string; node_id: string; title: string; type: string; due: string | null; assigned_at: string | null; done?: true }>;
   mentions?: Array<{ kind: string; nest_id: string; nest_name: string; node_id: string; title: string; channel: string | null; thread_id: string; author_label: string; mentioned_at: string; for_agent: string | null }>;
   notifications?: Array<{ id: string; nest_id: string; nest_name: string; kind: string; message: string; created_at: string; node_id: string | null }>;
@@ -165,7 +166,7 @@ export async function buildBriefing(params: {
 }): Promise<Omit<Briefing, "summary" | "proactive">> {
   const now = params.now ?? Date.now();
   // The card's wording, as approved in the system nest (else the seed).
-  await refreshSystemDocs().catch(() => undefined);
+  await systemSnapshot().catch(() => undefined);
   const me = params.email.toLowerCase();
   const sinceMs = params.since ? toMs(params.since) : now - FIRST_VISIT_LOOKBACK_MS;
   const isNew = (at: string | null | undefined) => {
@@ -178,7 +179,7 @@ export async function buildBriefing(params: {
     userId: params.userId,
     ...parseMyWorkPaging({ limit: 100 }),
     onlyNestId: params.onlyNestId ?? null,
-    sections: ["items", "external", "assigned", "mentions", "notifications"],
+    sections: ["items", "decisions", "assigned", "mentions", "notifications"],
   })) as MyWorkRows;
 
   const names = await displayNames([...(w.items ?? []).map((i) => i.requested_by)]);
@@ -202,7 +203,9 @@ export async function buildBriefing(params: {
       ref: { decision: i.type, request_id: i.request_id ?? null },
     });
   }
-  for (const e of w.external ?? []) {
+  for (const d of w.decisions ?? []) {
+    if (d.kind !== "external_edit" || !d.suggestion_id) continue;
+    const e = { nest_id: d.nest_id, nest_name: d.nest_name, node_id: d.document_id, title: d.title, suggestion_id: d.suggestion_id, detected_at: d.at };
     waiting.push({
       id: `external:${e.nest_id}:${e.suggestion_id}`,
       kind: "external",
@@ -411,7 +414,7 @@ export async function summarize(userId: string, b: Omit<Briefing, "summary" | "p
   if (b.quiet) return quietLine(b);
   const hit = await cachedSummary(userId, b.key);
   if (hit) return hit;
-  const [{ dataFenceTag, frameAsData }, { hootieRoute, loop }, { systemDocNow }, { TurnContext }] = await Promise.all([
+  const [{ dataFenceTag, frameAsData }, { hootieRoute, loop }, { systemSnapshot: snapshotNow }, { TurnContext }] = await Promise.all([
     import("./agent.js"),
     import("./runner.js"),
     import("./system-nest.js"),
@@ -424,7 +427,7 @@ export async function summarize(userId: string, b: Omit<Briefing, "summary" | "p
   const fence = dataFenceTag();
   let text = "";
   for await (const ev of loop(hr, {
-    system: systemDocNow("prompts/briefing-summary").body,
+    system: (await snapshotNow()).doc("prompts/briefing-summary")?.body ?? "",
     turns: [{ role: "user", content: frameAsData(briefingFacts(b), fence) }],
     tools: [],
     turn,

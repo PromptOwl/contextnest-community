@@ -312,7 +312,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   if (!hr) throw new NoModelKeyError();
   const { route } = hr;
   // Writes are proposals on the one card, bound to the asker (confirm.ts).
-  const t = (await prepareTurn({ userId, email: userEmail, baseUrl, nestId, message: question, route: hr, proposes: opts.writes !== false, conversation, persona: opts.persona, crew: opts.crew, postsIn: opts.postsIn }))!;
+  const t = (await prepareTurn({ userId, email: userEmail, baseUrl, nestId, message: question, route: hr, proposes: opts.writes !== false, conversation, persona: opts.persona, crew: opts.crew, postsIn: opts.postsIn, shared: true }))!;
   const { turn, citable } = t;
   const proposals = t.proposals ?? new Proposals(userId);
   trackEvent("hootie.ask_nest", { nestId, context_nodes: t.assembled.gathered.nodes.length, in_thread: conversation.length > 0 });

@@ -688,7 +688,7 @@ queryRoutes.get("/export", async (c) => {
     const zip = await exportNestBundle(nestId, includeDrafts, narrow, whole?.hiddenChat);
     recordNodeAccess({
       nestId,
-      wholeNest: !narrow && !whole?.hiddenChat.size,
+      wholeNest: !narrow,
       action: "export",
       surface: "api",
       userId: bundleUser,

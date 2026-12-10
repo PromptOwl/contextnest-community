@@ -43,6 +43,7 @@ export async function addCollaborator(params: {
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
 }): Promise<NestCollaborator> {
+  await (await import("./system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const { nestId } = params;
   // A channel's own nest (PO-1555): its people come from the channel only.
   await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);

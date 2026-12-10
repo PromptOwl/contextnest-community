@@ -106,7 +106,7 @@ export async function controlHealth(nestId: string, nestName: string, viewer: { 
   const agents = await listAgents(nestId);
   const waitingBy = new Map<string, number>();
   if (agents.length) {
-    const r = await rollups(nestScope(nestId, viewer.userId, true), { by: "agent" }, "").catch(() => null);
+    const r = await rollups(nestScope(nestId, viewer.userId, true, "admin"), { by: "agent" }, "").catch(() => null);
     for (const row of r?.rows ?? []) waitingBy.set(row.key, (waitingBy.get(row.key) ?? 0) + row.pending);
   }
   const out: KeepCurrentAgent[] = [];

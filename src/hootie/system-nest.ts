@@ -277,7 +277,8 @@ export function seedSnapshot(): SystemSnapshot {
  *  `words("cards/briefing", "why", "review", { who })`, `{name}` filled
  *  from `vars` (a missing one stays empty). */
 export function words(rel: string, group: string, key: string, vars: Record<string, string | number | null | undefined> = {}): string {
-  const g = systemDocNow(rel).meta[group] as Record<string, unknown> | undefined;
+  // The last snapshot a turn read (systemSnapshot), else the seeds.
+  const g = (current?.snap ?? seedSnapshot()).doc(rel)?.meta[group] as Record<string, unknown> | undefined;
   return String(g?.[key] ?? "").replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? ""));
 }
 

@@ -253,7 +253,7 @@ export function HomeNudges({ known, onOpenNode: _onOpenNode }: { known: Set<stri
   const { data } = useQuery(reads.homeRail());
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
   const rows = useMemo(() => {
-    const decisions = decisionRows(data?.items, data?.external).map((d) => ({ key: `${d.nest_id}:${d.node_id}`, title: d.title, sub: d.sub, nest: d.nest_name, open: () => open.openDecision(d), label: "Decide" }));
+    const decisions = decisionRows(data?.decisions).map((d) => ({ key: `${d.nest_id}:${d.node_id}`, title: d.title, sub: d.sub, nest: d.nest_name, open: () => open.openDecision(d), label: "Decide" }));
     const tasks = railTasks(data?.assigned).map((t) => ({ key: `${t.nest_id}:${t.node_id}`, title: t.title, sub: "Assigned to you", nest: t.nest_name, open: () => open.openTask(t), label: "Open" }));
     return [...decisions, ...tasks].filter((r) => !known.has(r.key) && !dismissed.has(r.key));
     // eslint-disable-next-line react-hooks/exhaustive-deps

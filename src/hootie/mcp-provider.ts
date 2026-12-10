@@ -149,7 +149,9 @@ const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
 
 /** Whether this turn offers a registry tool at all. A channel answer keeps
  *  only the reads its audience narrows (audience.ts). */
-function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
+export function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
+  // A nest's own turn is not offered the tools that reach every nest (F1).
+  if (entry.nest === "none" && ctx.principal.nestId !== null) return false;
   if (!ChannelAudience.allows(ctx.principal.audience, entry.name, entry.effect === "write")) return false;
   return !(BOARD_OPS.has(entry.name) && ctx.principal.nestId !== null && ctx.principal.grantOnly(ctx.principal.nestId));
 }
@@ -172,6 +174,10 @@ export interface RegistryContext {
   request?: string;
   /** What was read before round one (context.ts): a search says what is new. */
   gathered?: Gathered;
+  /** The answer is posted where others read it (a channel or a conversation):
+   *  no tool result may carry what only the asker can see beyond this nest's
+   *  documents, such as channel messages they alone can read (rollup 6 red team). */
+  shared?: boolean;
 }
 
 /** An email → the person's name, from the people this person can @mention;
@@ -272,6 +278,10 @@ export function admitCall(
     if (Array.isArray(allowed) && !allowed.includes(value)) return { refused: `${key} must be one of: ${allowed.join(", ")}.` };
   }
   let nest: ReadableNest | null = null;
+  // A nest's own turn (its panel, a channel, an agent's ask) stays in that
+  // nest: a tool that takes no nest reaches all of the person's nests
+  // (nest_index lists them), so it is not run there (rollup 6 red team, F1/F2).
+  if (entry.nest === "none" && ctx.principal.nestId) return { refused: NEST_ONLY };
   if (entry.nest === "none") {
     delete args.nest;
   } else if (args.nest !== undefined && args.nest !== null && args.nest !== "") {
@@ -405,6 +415,9 @@ export async function runEntry(
 /** Tokens of documents one search hands the model. */
 export const SEARCH_BUDGET = 4000;
 /** Hits one search reads in full. */
+/** A tool that reaches beyond one nest, asked in a nest's own turn. */
+export const NEST_ONLY = "Not here: this conversation is about this one nest, and that tool reaches every nest the person has.";
+
 const SEARCH_READS = 8;
 
 /**
@@ -422,7 +435,9 @@ async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<strin
   // A channel answer reads no channel's messages: they are the asker's (audience.ts).
   const audience = ctx.principal.audience;
   if (audience && at >= 0) audience.withheld();
-  const messages = at < 0 || audience ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
+  // Nor does any shared turn (channel or conversation): messages the asker can
+  // read are not all readable by the people it is posted to (rollup 6 red team, F3).
+  const messages = at < 0 || audience || ctx.shared ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
   const none = { content: `No documents in ${nest.name} match "${query}".${messages}`.slice(0, MAX_RESULT_CHARS) };
   if (ids.length === 0) return none;
   const r = await resolveContext({
@@ -514,7 +529,7 @@ const namedNodes = (args: Record<string, unknown>): string[] => [
  * proposal stores it, and Confirm runs only if it still matches, so a
  * Confirm never overwrites an edit the card did not show. Server-side only.
  */
-async function headsOf(nestId: string, ids: string[]): Promise<Record<string, string>> {
+export async function headsOf(nestId: string, ids: string[]): Promise<Record<string, string>> {
   const { storage } = await engineCache.get(nestId);
   const out: Record<string, string> = {};
   for (const id of ids) {
