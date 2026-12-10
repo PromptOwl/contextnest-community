@@ -22,8 +22,9 @@ import {
   Pencil, Trash2, Globe, Building2, FolderInput, Users,
   FileStack, FolderPlus, X, ListChecks,
   Activity, BookOpen, Archive, Eye, Palette, History,
-  KeyRound, LayoutGrid, List as ListIcon, SlidersHorizontal,
+  KeyRound, LayoutGrid, List as ListIcon, SlidersHorizontal, AppWindow,
 } from "lucide-react";
+import { appStarterOffered, createStarterApp } from "../lib/app-starter";
 import { RequestAccessDialog } from "./RequestAccessDialog";
 import type { AccessOffer } from "../lib/access-requests";
 import { ConnectModal } from "./ConnectModal";
@@ -180,7 +181,7 @@ export function NestView({
   initialSettings,
   onRenamed,
 }: NestViewProps) {
-  const { isAdmin, adminStatus, authMode, docStreamEnabled, agentStreamEnabled } = useAuth();
+  const { isAdmin, adminStatus, authMode, docStreamEnabled, agentStreamEnabled, typeTableEnabled, typeArtifactEnabled, typeViewEnabled } = useAuth();
   // Mirror server delete rule (see src/nests/routes.ts DELETE /:nestId):
   //   - real-owner nest → only that owner
   //   - anon-owned + open mode → any caller (server treats anon as commons)
@@ -1218,6 +1219,36 @@ export function NestView({
   const [importing, setImporting] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
+  // New → App (PO-1617): the dialog's second step asks for the app's name.
+  const [appStep, setAppStep] = useState(false);
+  const [appName, setAppName] = useState("");
+  const [appError, setAppError] = useState<string | null>(null);
+  const [creatingApp, setCreatingApp] = useState(false);
+  useEffect(() => {
+    if (!importMenuOpen) {
+      setAppStep(false);
+      setAppError(null);
+    }
+  }, [importMenuOpen]);
+  const createApp = async () => {
+    if (creatingApp || !appName.trim()) return;
+    setCreatingApp(true);
+    setAppError(null);
+    try {
+      const made = await createStarterApp((p) => api.createNode(nestId, p), appName, {
+        folder: activeTab === "documents" && folderFilter ? folderFilter : undefined,
+      });
+      setImportMenuOpen(false);
+      setAppName("");
+      await fetchData();
+      onOpenDocument(made.viewId);
+    } catch (e) {
+      setAppError(e instanceof Error ? e.message : String(e));
+      await fetchData();
+    } finally {
+      setCreatingApp(false);
+    }
+  };
   // The top bar's New document button opens the same dialog as Import: a blank
   // page or files, one place for both.
   useEffect(() => {
@@ -2252,6 +2283,45 @@ export function NestView({
           header's Import button and the Overview's "Import files" action. */}
       <Dialog open={importMenuOpen} onOpenChange={setImportMenuOpen}>
         <DialogContent className="max-w-md">
+          {appStep ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>New app</DialogTitle>
+                <DialogDescription>
+                  A page with its own table. People who can write here add rows from the page.
+                </DialogDescription>
+              </DialogHeader>
+              <Input
+                autoFocus
+                value={appName}
+                maxLength={120}
+                data-testid="new-app-name"
+                onChange={(e) => setAppName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void createApp();
+                }}
+                placeholder="e.g. Leads"
+              />
+              <p className="text-xs text-muted-foreground">
+                Makes three documents: the app, its table and its page. Each follows this nest's review rules.
+              </p>
+              {appError && (
+                <p className="text-xs text-destructive" data-testid="new-app-error">
+                  {appError}
+                </p>
+              )}
+              <DialogFooter>
+                <Button variant="ghost" onClick={() => setAppStep(false)} disabled={creatingApp}>
+                  Back
+                </Button>
+                <Button onClick={() => void createApp()} disabled={creatingApp || !appName.trim()} data-testid="new-app-create">
+                  {creatingApp && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Create app
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+          <>
           <DialogHeader>
             <DialogTitle>New document</DialogTitle>
             <DialogDescription>Start with a blank page, or bring something in.</DialogDescription>
@@ -2271,6 +2341,23 @@ export function NestView({
               <div className="text-sm font-medium">Blank document</div>
               <div className="text-xs text-muted-foreground">Write it here in the editor</div>
             </button>
+            {canEditDocs && !isReadOnly && appStarterOffered({ typeTableEnabled, typeArtifactEnabled, typeViewEnabled }) && (
+              <button
+                type="button"
+                data-testid="new-document-app"
+                className="flex items-start gap-2 rounded-md border p-3 text-left hover:bg-muted"
+                onClick={() => {
+                  setAppError(null);
+                  setAppStep(true);
+                }}
+              >
+                <AppWindow className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <div>
+                  <div className="text-sm font-medium">App</div>
+                  <div className="text-xs text-muted-foreground">A page over its own table, with a form to add rows</div>
+                </div>
+              </button>
+            )}
             {[
               { ref: importInputRef, label: "Files", detail: ".md, .html, .pdf, .pptx, .docx or .xlsx — one or many", testId: undefined },
               { ref: pdfInputRef, label: "Upload PDF", detail: "Becomes a PDF document with its text extracted", testId: "nest-upload-pdf" },
@@ -2291,6 +2378,8 @@ export function NestView({
               </button>
             ))}
           </div>
+          </>
+          )}
         </DialogContent>
       </Dialog>
 
