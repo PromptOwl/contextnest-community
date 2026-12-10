@@ -382,6 +382,12 @@ export async function retryWithdrawals(nowMs = Date.now()): Promise<number> {
   return n;
 }
 
+/** A speaker's name as plain text in a nest draft: no markdown (links, images,
+ *  headings, emphasis), no HTML, one line, at most 60 characters (#688 review). */
+export function safeSpeakerName(name: string | null): string {
+  return (name ?? "a Slack member").replace(/[\r\n<>_*`|[\]()!#~\\]/g, " ").slice(0, 60);
+}
+
 /**
  * "From what Bob Reader and Dana Kim said." (PO-1554, EX-5): the same words
  * the in-app suggestion card uses. A linked person is named as the nest knows
@@ -402,7 +408,7 @@ async function speakersLine(installId: string, surfaceUserIds: string[]): Promis
       name = u?.name?.trim() || null;
     }
     if (!name) name = (await getProfile(installId, uid).catch(() => null))?.display_name?.trim() || null;
-    names.push((name ?? "a Slack member").replace(/[\r\n<>_*`|]/g, " ").slice(0, 60));
+    names.push(safeSpeakerName(name));
   }
   const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `From what ${who} said.`;
