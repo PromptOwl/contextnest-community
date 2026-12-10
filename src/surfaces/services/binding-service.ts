@@ -202,6 +202,13 @@ async function evaluate(input: {
   };
 }
 
+/**
+ * Cold start story 6 (PO-1554, EX-6): a Slack Connect channel is refused by
+ * default, and the refusal names the real reason.
+ */
+export const SHARED_REFUSED =
+  "This channel is shared with another organization (Slack Connect). Nest does not save notes from shared channels unless a nest admin turns on external capture for this channel, and even then its cards never show nest text there.";
+
 /** Settings that can never apply to this conversation → 422. */
 function assertApplicable(conv: ConversationInfo | null, explicitPublicBind: boolean): void {
   if (!explicitPublicBind || !conv) return;
@@ -498,7 +505,9 @@ export async function createBinding(input: BindInput) {
           ? "Nest is reading this workspace's member profiles. Try again in a few minutes."
           : !ev.guard.members_known
             ? "The conversation's members couldn't be read, so it can't be bound."
-            : "This nest is readable by people or systems outside this conversation.",
+            : ev.conversation?.is_ext_shared && !extCaptureEnabled
+              ? SHARED_REFUSED
+              : "This nest is readable by people or systems outside this conversation.",
       ev.guard,
     );
   }
@@ -589,7 +598,10 @@ async function tellChannel(row: BindingRow, kind: "paused" | "redacted"): Promis
   const outside = Number(d.members_not_readers ?? 0);
   let text: string;
   if (kind === "paused") {
-    text = !row.members_known
+    // PO-1554 (EX-6): say the real reason when the channel became shared with another organization.
+    text = row.is_ext_shared && !row.ext_capture_enabled
+      ? "Nest paused saving notes from this channel because it is now shared with another organization. A nest admin can turn on external capture for it in the control room, or it stays paused."
+      : !row.members_known
       ? "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes."
       : absent
         ? `Nest paused saving notes from this channel. ${plural(absent, "person who can read the nest is", "people who can read the nest are")} not in this channel. A nest admin can add them here or remove them from the nest, then resume Nest in the control room.`

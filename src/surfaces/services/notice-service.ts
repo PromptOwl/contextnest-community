@@ -69,3 +69,46 @@ export async function postEnableNotice(bindingId: string): Promise<NoticeOutcome
     return "failed";
   }
 }
+
+/**
+ * Cold start story 6 (PO-1554, EX-2): someone who joins a connected channel
+ * after the enable notice is told once, privately, that Nest listens and how
+ * to stop it (for themselves, or for the channel). Once per person per
+ * binding: a `stream_marks` row (user `surface:<install>:<user>`, kind
+ * `surface_join_notice`, ref the binding) is the claim, so two processes
+ * handling the same event send it once. Best effort: a failure is logged
+ * with a code only and the claim is released.
+ */
+export const joinNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null) =>
+  `${botMention(botUserId) ?? "This app"} listens in this channel for ${escapeMrkdwn(capName(nest))}. It stays quiet unless something looks worth keeping, and then proposes it for a named person to approve. ` +
+  `What it keeps: only summaries a named person approves; messages are cleared within ${ttlHours} hours. ` +
+  `To leave yourself out, mention ${botMention(botUserId) ?? "this app"} and say "skip me". To stop it in this channel, type /nest leave. ${SERVER_ADMIN_DISCLOSURE}` +
+  (aboutUrl ? ` <${aboutUrl}|How Nest handles your messages>` : "");
+
+export async function noticeJoiner(installId: string, conversationId: string, surfaceUserId: string): Promise<"sent" | "already" | "not_needed" | "failed"> {
+  const install = await getInstall(installId);
+  if (!install || install.status !== "active" || !surfaceUserId || surfaceUserId === install.bot_user_id) return "not_needed";
+  const b = (await getDb().get(
+    "SELECT * FROM surface_bindings WHERE install_id = ? AND conversation_id = ? AND status = 'active' AND capture_ok = 1 AND conversation_kind <> 'dm'",
+    [installId, conversationId],
+  )) as Awaited<ReturnType<typeof getBindingRow>> | undefined;
+  if (!b) return "not_needed";
+  const c = getConnector(install.surface);
+  if (!c?.sendNote) return "not_needed";
+  const who = `surface:${installId}:${surfaceUserId}`;
+  const claim = await getDb().run(
+    `INSERT INTO stream_marks (user_id, nest_id, kind, ref, subject, at) VALUES (?, ?, 'surface_join_notice', ?, '', ?)
+     ON CONFLICT (user_id, nest_id, kind, ref, subject) DO NOTHING`,
+    [who, b.nest_id, b.id, new Date().toISOString()],
+  );
+  if (claim.changes !== 1) return "already";
+  try {
+    const ttl = (await getSettings()).buffer_ttl_hours;
+    await c.sendNote(bindingRef(b), surfaceUserId, joinNotice(await nestName(b.nest_id), aboutSurfacesUrl(), ttl, install.bot_user_id));
+    return "sent";
+  } catch (err) {
+    console.warn(`[surfaces] join notice not sent for binding ${b.id}: code=${errorCode(err)}`);
+    await getDb().run("DELETE FROM stream_marks WHERE user_id = ? AND nest_id = ? AND kind = 'surface_join_notice' AND ref = ?", [who, b.nest_id, b.id]);
+    return "failed";
+  }
+}
