@@ -1,6 +1,6 @@
 /**
  * Saved distills with a schedule (src/distill/schedules.ts). Each example
- * S1 … S12 is one test with the same id.
+ * S1 … S19 is one test with the same id.
  *
  * The app is real. The sites are a fake behind guardedFetch, the model is a
  * fake behind createTurn, and the check runs with a fake `now`
@@ -8,7 +8,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "crypto";
-import { createTestApp, jsonRequest, registerUser, resetAuthRateLimit, settleSeals, setupTestEnv } from "./helpers";
+import { createTestApp, jsonRequest, registerUser, resetAuthRateLimit, settleSeals, setupTestEnv, testDbDriver } from "./helpers";
 import { runFolder } from "../src/distill/schedules.js";
 import { newSections, sectionHash } from "../src/distill/service.js";
 
@@ -137,6 +137,10 @@ async function runNow(p: Person, id: string) {
   return (await jsonRequest(app, "GET", `/distill/jobs/${r.data.job.id}`, undefined, p.apiKey)).data.job;
 }
 const listOf = async (p: Person) => (await jsonRequest(app, "GET", "/distill/schedules", undefined, p.apiKey)).data.schedules as any[];
+const patch = (p: Person, id: string, body: Record<string, unknown>) => jsonRequest(app, "PATCH", `/distill/schedules/${id}`, body, p.apiKey);
+const del = (p: Person, id: string) => jsonRequest(app, "DELETE", `/distill/schedules/${id}`, undefined, p.apiKey);
+const restore = (p: Person, id: string) => jsonRequest(app, "POST", `/distill/schedules/${id}/restore`, {}, p.apiKey);
+const jobsOf = (p: Person) => all("SELECT id FROM distill_jobs WHERE user_id = ?", [p.userId]);
 const T0 = Date.parse("2026-06-10T08:05:00Z");
 
 // ─── the examples ───────────────────────────────────────────────────────────
@@ -416,19 +420,152 @@ describe("distill schedules", () => {
       jsonRequest(app, "PATCH", `/distill/schedules/${s.id}`, { enabled: false }, key),
       jsonRequest(app, "DELETE", `/distill/schedules/${s.id}`, undefined, key),
       jsonRequest(app, "POST", `/distill/schedules/${s.id}/run`, {}, key),
+      jsonRequest(app, "POST", `/distill/schedules/${s.id}/restore`, {}, key),
     ];
     for (const capability of ["read", "write"]) {
       const k = await jsonRequest(app, "POST", "/auth/keys", { label: `k-${capability}`, nest_id: p.nestId, capability }, p.apiKey);
       const key = k.data.api_key ?? k.data.key;
       expect((await jsonRequest(app, "GET", "/distill/schedules", undefined, key)).status, capability).toBe(403);
-      expect((await Promise.all(writes(key))).map((r) => r.status), capability).toEqual([403, 403, 403, 403]);
+      expect((await Promise.all(writes(key))).map((r) => r.status), capability).toEqual([403, 403, 403, 403, 403]);
     }
     // The key route makes no read-only personal key now. A row in the database can hold one.
     const ro = await jsonRequest(app, "POST", "/auth/keys", { label: "ro" }, p.apiKey);
     await run("UPDATE api_keys SET capability = 'read' WHERE id = ?", [ro.data.id]);
-    expect((await Promise.all(writes(ro.data.api_key))).map((r) => r.status)).toEqual([403, 403, 403, 403]);
+    expect((await Promise.all(writes(ro.data.api_key))).map((r) => r.status)).toEqual([403, 403, 403, 403, 403]);
 
     expect(await listOf(p)).toHaveLength(1);
     expect(await rowOf(s.id)).toMatchObject({ enabled: 1, last_run_at: null, last_job_id: null });
+  });
+
+  // ─── status, soft delete and restore ─────────────────────────────────────
+
+  it("S13 GET lists the status of an active, a paused and a deleted row; next_due_at is null for the paused and the deleted row", async () => {
+    const p = await person();
+    const active = await schedule(p, { name: "Active one" });
+    const paused = await schedule(p, { name: "Paused one" });
+    const gone = await schedule(p, { name: "Deleted one" });
+    expect((await patch(p, paused.id, { enabled: false })).status).toBe(200);
+    expect((await del(p, gone.id)).status).toBe(200);
+
+    const list = await listOf(p);
+    expect(list).toHaveLength(3);
+    // The order is created_at, then id: rows of one millisecond come in id order.
+    const [a, b, c] = [active.id, paused.id, gone.id].map((id) => list.find((x) => x.id === id));
+    expect(a).toMatchObject({ status: "active", enabled: true, deleted_at: null });
+    expect(Number.isNaN(Date.parse(a.next_due_at))).toBe(false);
+    expect(b).toMatchObject({ status: "inactive", enabled: false, deleted_at: null, next_due_at: null });
+    expect(c).toMatchObject({ status: "deleted", enabled: false, next_due_at: null });
+    expect(Number.isNaN(Date.parse(c.deleted_at))).toBe(false);
+  });
+
+  it("S14 the first DELETE keeps the row as deleted (permanent: false); a second DELETE removes it (permanent: true)", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    expect(await del(p, s.id)).toEqual({ status: 200, data: { deleted: true, permanent: false } });
+    const kept = await rowOf(s.id);
+    expect(Number(kept.enabled)).toBe(0);
+    expect(Number.isNaN(Date.parse(kept.deleted_at))).toBe(false);
+    expect(await listOf(p)).toEqual([expect.objectContaining({ id: s.id, status: "deleted", deleted_at: kept.deleted_at })]);
+
+    expect(await del(p, s.id)).toEqual({ status: 200, data: { deleted: true, permanent: true } });
+    expect(await all("SELECT id FROM distill_schedules WHERE id = ?", [s.id])).toEqual([]);
+    expect(await listOf(p)).toEqual([]);
+    expect((await del(p, s.id)).status).toBe(404);
+  });
+
+  it("S15 restore brings a deleted row back inactive; PATCH enabled: true runs the create checks and makes it active; restore of a row that is not deleted changes nothing", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    await del(p, s.id);
+    const back = await restore(p, s.id);
+    expect(back.status, JSON.stringify(back.data)).toBe(200);
+    expect(back.data.schedule).toMatchObject({ id: s.id, status: "inactive", enabled: false, deleted_at: null, next_due_at: null });
+
+    // The resume checks the schedule again, as a create does.
+    delete process.env.ANTHROPIC_API_KEY;
+    try {
+      const refused = await patch(p, s.id, { enabled: true });
+      expect(refused.status).toBe(409);
+      expect(refused.data.code).toBe("needs_server_model");
+    } finally {
+      Object.assign(process.env, MODEL_ENV);
+    }
+    expect((await listOf(p))[0]).toMatchObject({ status: "inactive" });
+    const resumed = await patch(p, s.id, { enabled: true });
+    expect(resumed.status, JSON.stringify(resumed.data)).toBe(200);
+    expect(resumed.data.schedule).toMatchObject({ status: "active", enabled: true, failures: 0, deleted_at: null });
+
+    const before = await rowOf(s.id);
+    const again = await restore(p, s.id);
+    expect(again.status).toBe(200);
+    expect(again.data.schedule).toMatchObject({ id: s.id, status: "active", enabled: true });
+    expect(await rowOf(s.id)).toEqual(before);
+  });
+
+  it("S16 PATCH and POST /:id/run on a deleted row are 409 with code schedule_deleted", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    await del(p, s.id);
+    for (const body of [{ enabled: true }, { name: "New name" }, { every_minutes: 120 }]) {
+      const r = await patch(p, s.id, body);
+      expect([r.status, r.data.code], JSON.stringify(body)).toEqual([409, "schedule_deleted"]);
+    }
+    const r = await jsonRequest(app, "POST", `/distill/schedules/${s.id}/run`, {}, p.apiKey);
+    expect([r.status, r.data.code]).toEqual([409, "schedule_deleted"]);
+    expect(await rowOf(s.id)).toMatchObject({ name: "Acme notes", every_minutes: 60, enabled: 0, last_job_id: null });
+    expect(await jobsOf(p)).toEqual([]);
+  });
+
+  it("S17 the check does not start a deleted row, even when it is due and enabled is set to 1 by hand", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    await del(p, s.id);
+    await run("UPDATE distill_schedules SET enabled = 1 WHERE id = ?", [s.id]);
+    expect(await tick(T0)).toEqual([]);
+    expect(await rowOf(s.id)).toMatchObject({ last_run_at: null, failures: 0 });
+    expect(await jobsOf(p)).toEqual([]);
+
+    // Only deleted_at holds it back.
+    await run("UPDATE distill_schedules SET deleted_at = NULL WHERE id = ?", [s.id]);
+    expect(await tick(T0)).toHaveLength(1);
+  });
+
+  it("S18 deleted rows do not count against 20; with 20 rows that are not deleted, a create and a restore are 409", async () => {
+    const p = await person();
+    const ids: string[] = [];
+    for (let i = 1; i <= 20; i++) ids.push((await schedule(p, { name: `Notes ${i}` })).id);
+    await del(p, ids[0]!);
+    // 19 rows that are not deleted, and 1 deleted row.
+    expect((await create(p, { name: "Notes 21" })).status).toBe(201);
+
+    const full = await create(p, { name: "Notes 22" });
+    expect(full.status).toBe(409);
+    const back = await restore(p, ids[0]!);
+    expect(back.status).toBe(409);
+    expect((await rowOf(ids[0]!)).deleted_at).toEqual(expect.any(String));
+
+    await del(p, ids[1]!);
+    expect((await create(p, { name: "Notes 22" })).status).toBe(201);
+    const list = await listOf(p);
+    expect(list).toHaveLength(22);
+    expect(list.filter((x) => x.status !== "deleted")).toHaveLength(20);
+  });
+
+  it("S19 another person gets 404 for restore, and the row stays deleted", async () => {
+    const p = await person();
+    const other = await person();
+    const s = await schedule(p);
+    await del(p, s.id);
+    expect((await restore(other, s.id)).status).toBe(404);
+    expect((await rowOf(s.id)).deleted_at).toEqual(expect.any(String));
+    expect(await listOf(other)).toEqual([]);
+  });
+
+  it("migration 113 adds the column deleted_at to distill_schedules", async () => {
+    await expect(all("SELECT deleted_at FROM distill_schedules LIMIT 1")).resolves.toEqual(expect.any(Array));
+    if (testDbDriver() === "sqlite") {
+      expect((await all("PRAGMA table_info(distill_schedules)")).map((c) => c.name)).toContain("deleted_at");
+      expect(await all("SELECT id FROM schema_migrations WHERE id = '113_distill_schedule_deleted'")).toHaveLength(1);
+    }
   });
 });

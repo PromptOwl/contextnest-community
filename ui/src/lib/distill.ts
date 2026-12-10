@@ -182,3 +182,25 @@ export function lastRunText(s: { last_error: string | null; last_success_at: str
   const n = s.last_drafts ?? 0;
   return n ? `Last run: ${n} draft${n === 1 ? "" : "s"}.` : "Last run: nothing new.";
 }
+
+/** The filter of the Schedules tab. */
+export type ScheduleFilter = "active" | "inactive" | "deleted" | "all";
+
+export const SCHEDULE_FILTERS: Array<{ value: ScheduleFilter; label: string }> = [
+  { value: "active", label: "Active" },
+  { value: "inactive", label: "Inactive" },
+  { value: "deleted", label: "Deleted" },
+  { value: "all", label: "All" },
+];
+
+/** The schedules that a filter shows. "All" leaves out none. */
+export function filterSchedules<T extends { status: "active" | "inactive" | "deleted" }>(list: T[], filter: ScheduleFilter): T[] {
+  return filter === "all" ? list : list.filter((s) => s.status === filter);
+}
+
+/** How many schedules each filter shows. */
+export function scheduleCounts(list: Array<{ status: "active" | "inactive" | "deleted" }>): Record<ScheduleFilter, number> {
+  const out: Record<ScheduleFilter, number> = { active: 0, inactive: 0, deleted: 0, all: list.length };
+  for (const s of list) out[s.status]++;
+  return out;
+}

@@ -360,19 +360,22 @@ A saved distill: a source, a nest, a name and a time, for one person. The server
 The runs are normal jobs: they show in `GET /distill/jobs`, count against the 3 runs an hour, and wait while another distill of the owner runs. A busy refusal is tried again on the next check (every 60 seconds). Any other failure waits for the next time; the third failure in a row pauses the schedule. The check skips a nest that is archived, and does nothing while `DISTILL_ENABLED` is off or the server is read-only. A nest-scoped key gets `403` on every route; a read-only key gets `403` on every write. Writes need the person's own full credential.
 
 ### GET `/distill/schedules`
-`{ schedules: [{ id, name, nest_id, source, locator, every_minutes, at_time, weekday, time_zone, enabled, next_due_at, last_run_at, last_success_at, last_job_id, last_drafts, last_error, failures, created_at }] }`: the caller's own schedules. `last_drafts` is the number of drafts of the last good run (`0`: nothing new).
+`{ schedules: [{ id, name, nest_id, source, locator, every_minutes, at_time, weekday, time_zone, enabled, status, deleted_at, next_due_at, last_run_at, last_success_at, last_job_id, last_drafts, last_error, failures, created_at }] }`: all the caller's own schedules, deleted ones included. `status` is `active` (it runs on time), `inactive` (paused by its owner, or after 3 failed runs in a row) or `deleted` (kept, paused, until its owner restores it or deletes it for good; `deleted_at` is when). `next_due_at` is set for an active schedule only. `last_drafts` is the number of drafts of the last good run (`0`: nothing new).
 
 ### POST `/distill/schedules`
-Body `{ name, nest_id, source, every_minutes }` or `{ name, nest_id, source, at_time, time_zone, weekday? }`, and `enabled?`. `name`: 1 to 80 characters; it also names the folder of the drafts. `every_minutes`: 60 to 10,080; a new interval schedule runs at the next check. `at_time` is `"HH:MM"` (24-hour) in the IANA `time_zone`; `weekday` is 0 (Sunday) to 6, or `null` for each day; a new time-of-day schedule waits for its time. `source` is a `source` of `POST /distill/jobs`. `201 { schedule }`. Refusals: `400 { code: "needs_server_read" }` for a source that only the caller's agent reads (`mcp`); `409 { code: "needs_server_model" }` when the nest has no model key for the distill or the distill is off; `400 { code: "private_not_schedulable" }` for a private GitHub repository (its access check needs the browser each day); `403` without edit access to the nest; `409` past 20 schedules for each person.
+Body `{ name, nest_id, source, every_minutes }` or `{ name, nest_id, source, at_time, time_zone, weekday? }`, and `enabled?`. `name`: 1 to 80 characters; it also names the folder of the drafts. `every_minutes`: 60 to 10,080; a new interval schedule runs at the next check. `at_time` is `"HH:MM"` (24-hour) in the IANA `time_zone`; `weekday` is 0 (Sunday) to 6, or `null` for each day; a new time-of-day schedule waits for its time. `source` is a `source` of `POST /distill/jobs`. `201 { schedule }`. Refusals: `400 { code: "needs_server_read" }` for a source that only the caller's agent reads (`mcp`); `409 { code: "needs_server_model" }` when the nest has no model key for the distill or the distill is off; `400 { code: "private_not_schedulable" }` for a private GitHub repository (its access check needs the browser each day); `403` without edit access to the nest; `409` past 20 schedules for each person (deleted ones do not count).
 
 ### PATCH `/distill/schedules/:id`
-Body `{ name?, enabled?, every_minutes? | at_time?, time_zone?, weekday? }`. Switching a paused schedule on checks it again like a create and clears its failures. `{ schedule }`.
+Body `{ name?, enabled?, every_minutes? | at_time?, time_zone?, weekday? }`. Switching a paused schedule on checks it again like a create and clears its failures. `{ schedule }`. A deleted schedule is `409 { code: "schedule_deleted" }`: restore it first.
 
 ### DELETE `/distill/schedules/:id`
-`{ deleted: true }`. The drafts of earlier runs stay in the nest.
+The first delete pauses the schedule and marks it deleted: `{ deleted: true, permanent: false }`. A delete of a deleted schedule removes it for good, with its record of the content already read: `{ deleted: true, permanent: true }`. The drafts of earlier runs stay in the nest either way.
+
+### POST `/distill/schedules/:id/restore`
+Brings a deleted schedule back as `inactive` (paused); resuming it (`PATCH { enabled: true }`) checks it again like a create. `409` when the person already has 20 schedules that are not deleted. A schedule that is not deleted comes back unchanged. `{ schedule }`.
 
 ### POST `/distill/schedules/:id/run`
-Runs the schedule now, also when it is paused. The time of the next run does not change. The answers are those of `POST /distill/jobs`.
+Runs the schedule now, also when it is paused. The time of the next run does not change. The answers are those of `POST /distill/jobs`. A deleted schedule is `409 { code: "schedule_deleted" }`.
 
 ## 1c. Source connections
 

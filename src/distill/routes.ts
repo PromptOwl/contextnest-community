@@ -12,7 +12,8 @@
  *   GET    /distill/schedules                    the schedules of the caller
  *   POST   /distill/schedules                    {name, nest_id, source, every_minutes | at_time, time_zone, weekday?}
  *   PATCH  /distill/schedules/:id                {name?, enabled?, every_minutes? | at_time?…}
- *   DELETE /distill/schedules/:id
+ *   DELETE /distill/schedules/:id                to Deleted; a second delete removes it for good
+ *   POST   /distill/schedules/:id/restore        back from Deleted, paused
  *   POST   /distill/schedules/:id/run            run it now
  *
  * POST /onboarding/distill and the MCP tool context_distill call the same service.
@@ -24,7 +25,7 @@ import { getDb } from "../db/client.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { CodedError, AppError } from "../shared/errors.js";
 import { getDistillJob, listDistillJobs, startDistill, TooManyRequestsError } from "./service.js";
-import { createSchedule, deleteSchedule, listSchedules, runScheduleNow, updateSchedule } from "./schedules.js";
+import { createSchedule, deleteSchedule, listSchedules, restoreSchedule, runScheduleNow, updateSchedule } from "./schedules.js";
 
 type C = Context<AuthEnv>;
 
@@ -109,8 +110,17 @@ distillScheduleRoutes.patch("/:id", async (c) => {
 distillScheduleRoutes.delete("/:id", async (c) => {
   if (!credentialMayContribute(c)) return c.json({ error: SCHEDULE_CREDENTIAL }, 403);
   try {
-    await deleteSchedule(c.req.param("id"), c.get("userId"));
-    return c.json({ deleted: true });
+    const { permanent } = await deleteSchedule(c.req.param("id"), c.get("userId"));
+    return c.json({ deleted: true, permanent });
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+distillScheduleRoutes.post("/:id/restore", async (c) => {
+  if (!credentialMayContribute(c)) return c.json({ error: SCHEDULE_CREDENTIAL }, 403);
+  try {
+    return c.json({ schedule: await restoreSchedule(c.req.param("id"), c.get("userId")) });
   } catch (err) {
     return fail(c, err);
   }

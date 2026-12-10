@@ -1,5 +1,5 @@
 /**
- * The Distill page — CN-DISTILL-001 … CN-DISTILL-006
+ * The Distill page — CN-DISTILL-001 … CN-DISTILL-007
  *
  * Page under test: ui/src/pages/app/distill/ (route `/distill`) with the source
  * tabs in ui/src/lib/distill-sources.tsx.
@@ -7,8 +7,9 @@
  * Conventions
  * -----------
  * - No case reads GitHub and no case spends a model key: the answers of
- *   `/distill/jobs`, the job and `/connections` are served in the browser of
- *   the test. The refusal in CN-DISTILL-001 and the agent prompts in
+ *   `/distill/jobs`, the job, `/connections` and `/distill/schedules` are
+ *   served in the browser of the test. A real schedule needs a model key, and
+ *   the server runs it, so CN-DISTILL-007 serves its schedule too. The refusal in CN-DISTILL-001 and the agent prompts in
  *   CN-DISTILL-005 and CN-DISTILL-006 are answers of the real server.
  * - The agent prompt shows only when the server has no model key. On a server
  *   with a model key a start runs a real job, so CN-DISTILL-005 and
@@ -37,6 +38,30 @@ const job = (nestId, patch = {}) => ({
   error_code: null,
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
+  ...patch,
+});
+
+const schedule = (nestId, patch = {}) => ({
+  id: 'dsch_e2e',
+  name: 'E2E weekly notes',
+  nest_id: nestId,
+  source: { kind: 'site', url: 'https://example.com/' },
+  locator: 'https://example.com/',
+  every_minutes: null,
+  at_time: '09:00',
+  weekday: 1,
+  time_zone: 'Europe/London',
+  enabled: true,
+  status: 'active',
+  deleted_at: null,
+  next_due_at: new Date(Date.now() + 86_400_000).toISOString(),
+  last_run_at: null,
+  last_success_at: null,
+  last_job_id: null,
+  last_drafts: null,
+  last_error: null,
+  failures: 0,
+  created_at: new Date().toISOString(),
   ...patch,
 });
 
@@ -81,6 +106,38 @@ test.describe('Distill page', () => {
     });
     await page.route('**/onboarding/distill/e2e-job', (route) => route.fulfill({ json: { job: state.job } }));
     return starts;
+  }
+
+  /**
+   * Serves the schedules of the page from `state` with the rules of the server
+   * (src/distill/schedules.ts): a delete moves a row to Deleted, a second delete
+   * removes it, and a restore brings it back paused. Returns each call that writes.
+   */
+  async function serveSchedules(page, state) {
+    const writes = [];
+    await page.route(/\/distill\/schedules(\/|\?|$)/, async (route, request) => {
+      const method = request.method();
+      const path = new URL(request.url()).pathname;
+      if (method === 'GET' && path === '/distill/schedules') return route.fulfill({ json: { schedules: state.schedules } });
+      writes.push(`${method} ${path}`);
+      const id = /^\/distill\/schedules\/([^/]+)/.exec(path)?.[1];
+      const row = state.schedules.find((s) => s.id === id);
+      if (!row) return route.fulfill({ status: 404, json: { error: 'Schedule not found.' } });
+      if (method === 'DELETE' && path === `/distill/schedules/${id}`) {
+        if (row.status === 'deleted') {
+          state.schedules = state.schedules.filter((s) => s !== row);
+          return route.fulfill({ json: { deleted: true, permanent: true } });
+        }
+        Object.assign(row, { status: 'deleted', enabled: false, deleted_at: new Date().toISOString(), next_due_at: null });
+        return route.fulfill({ json: { deleted: true, permanent: false } });
+      }
+      if (method === 'POST' && path === `/distill/schedules/${id}/restore`) {
+        Object.assign(row, { status: 'inactive', enabled: false, deleted_at: null, next_due_at: null });
+        return route.fulfill({ json: { schedule: row } });
+      }
+      return route.fulfill({ status: 500, json: { error: `This test does not serve ${method} ${path}.` } });
+    });
+    return writes;
   }
 
   const distillButton = (page) => page.getByTestId('distill-page').getByRole('button', { name: 'Distill', exact: true });
@@ -228,5 +285,48 @@ test.describe('Distill page', () => {
     await expect(connect).toContainText(`/nests/${nest.id}/mcp`);
     await connect.getByRole('button', { name: 'Connect an agent' }).click();
     await expect(page.getByRole('dialog').getByText(`Connect to ${nest.name}`)).toBeVisible();
+  });
+
+  test('CN-DISTILL-007: the Schedules tab filters by status, Delete moves a schedule to Deleted, and Restore brings it back as Inactive', async ({ primary_user }) => {
+    const { page } = primary_user;
+    const state = { schedules: [schedule(nest.id)] };
+    const writes = await serveSchedules(page, state);
+    await page.goto(`/distill?into=${nest.id}`);
+    const view = page.getByTestId('distill-view-schedules');
+    await expect(view.locator('[aria-label="1 active"]'), 'the badge counts the active schedules').toBeVisible();
+    await view.click();
+    await expect(view).toHaveAttribute('aria-selected', 'true');
+
+    const filter = page.getByTestId('distill-schedules-filter');
+    await expect(filter, 'Active is the default').toHaveValue('active');
+    await expect(filter.locator('option')).toHaveText(['Active (1)', 'Inactive (0)', 'Deleted (0)', 'All (1)']);
+    const active = page.getByTestId('distill-schedule-active');
+    await expect(active).toHaveCount(1);
+    await expect(active).toContainText('E2E weekly notes');
+    await expect(active).toContainText('Every Monday at 09:00 (Europe/London)');
+    await expect(active).toContainText(nest.name);
+
+    // Delete keeps the schedule, in Deleted. The filter stays on Active.
+    await active.getByRole('button', { name: 'Delete the schedule E2E weekly notes', exact: true }).click();
+    await expect(page.getByTestId('distill-schedules-empty')).toHaveText('No active schedules.');
+    await expect(filter.locator('option')).toHaveText(['Active (0)', 'Inactive (0)', 'Deleted (1)', 'All (1)']);
+    await expect(view.locator('[aria-label="1 active"]'), 'no badge without an active schedule').toHaveCount(0);
+
+    await filter.selectOption('deleted');
+    const deleted = page.getByTestId('distill-schedule-deleted');
+    await expect(deleted).toContainText('E2E weekly notes');
+    await expect(deleted.getByRole('button', { name: 'Run now' }), 'a deleted schedule does not run').toHaveCount(0);
+    await expect(deleted.getByRole('button', { name: 'Delete the schedule E2E weekly notes for good', exact: true })).toBeVisible();
+    await deleted.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(page.getByTestId('distill-schedules-empty')).toHaveText('No deleted schedules.');
+
+    // Restore brings it back paused.
+    await filter.selectOption('inactive');
+    const inactive = page.getByTestId('distill-schedule-inactive');
+    await expect(inactive).toContainText('E2E weekly notes');
+    await expect(inactive).toContainText('Paused');
+    await expect(inactive.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
+    await expect(filter.locator('option')).toHaveText(['Active (0)', 'Inactive (1)', 'Deleted (0)', 'All (1)']);
+    expect(writes).toEqual(['DELETE /distill/schedules/dsch_e2e', 'POST /distill/schedules/dsch_e2e/restore']);
   });
 });

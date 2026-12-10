@@ -46,3 +46,9 @@ export const DISTILL_SCHEDULES_DDL = `
   );
   CREATE INDEX IF NOT EXISTS idx_distill_schedules_user ON distill_schedules(user_id);
 `;
+
+/**
+ * Migration 113: a deleted schedule is kept (`deleted_at` set, paused) until
+ * its owner restores it or deletes it for good.
+ */
+export const DISTILL_SCHEDULE_COLUMNS: Array<[name: string, type: string]> = [["deleted_at", "TEXT"]];

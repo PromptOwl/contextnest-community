@@ -127,7 +127,12 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-gdrive-files` | List of the Drive folders and files that match the search |
 | `distill-gdrive-picked` | The Drive folder or file to distill, with Change |
 | `distill-job` | The job on show: its source, progress and drafts |
-| `distill-schedules` | The schedules of the person: Run now, Pause or Resume, Delete |
+| `distill-view-{view}` | Page tab: `distill` (the form and the recent runs) or `schedules` |
+| `distill-schedules-tab` | Schedules tab: the filter and the list |
+| `distill-schedules-filter` | Filter: Active, Inactive, Deleted, All (each with its count) |
+| `distill-schedules` | The schedules that the filter shows |
+| `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
+| `distill-schedules-empty` | Text when the filter shows no schedule |
 | `welcome-distill` | Welcome screen card with the distill form |
 | `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |

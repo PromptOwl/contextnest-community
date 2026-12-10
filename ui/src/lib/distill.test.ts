@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   NEW_NEST,
   PROVIDER_NAMES,
+  SCHEDULE_FILTERS,
   connectErrorText,
   describeTiming,
   distillPath,
+  filterSchedules,
   lastRunText,
   newNestName,
   pickNest,
@@ -12,6 +14,7 @@ import {
   readDistillReturn,
   repeatTiming,
   repoName,
+  scheduleCounts,
   writableNests,
 } from "./distill";
 import { nestIdFromLocation } from "./nest-url";
@@ -132,5 +135,35 @@ describe("the new nest name for gdrive", () => {
     expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01", name: " Team notes " }, [])).toBe("Team notes");
     expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01", name: "Team notes" }, ["team notes"])).toBe("Team notes 2");
     expect(newNestName({ kind: "gdrive", id: "folder_team_notes_01" }, [])).toBe("Distill");
+  });
+});
+
+describe("the Schedules tab filter", () => {
+  const list: Array<{ id: string; status: "active" | "inactive" | "deleted" }> = [
+    { id: "a1", status: "active" },
+    { id: "d1", status: "deleted" },
+    { id: "i1", status: "inactive" },
+    { id: "a2", status: "active" },
+  ];
+  const ids = (rows: Array<{ id: string }>) => rows.map((r) => r.id);
+
+  it("has the four filters, Active first", () => {
+    expect(SCHEDULE_FILTERS).toEqual([
+      { value: "active", label: "Active" },
+      { value: "inactive", label: "Inactive" },
+      { value: "deleted", label: "Deleted" },
+      { value: "all", label: "All" },
+    ]);
+  });
+  it("filterSchedules keeps the rows of one status in order, and all rows for all", () => {
+    expect(ids(filterSchedules(list, "active"))).toEqual(["a1", "a2"]);
+    expect(ids(filterSchedules(list, "inactive"))).toEqual(["i1"]);
+    expect(ids(filterSchedules(list, "deleted"))).toEqual(["d1"]);
+    expect(ids(filterSchedules(list, "all"))).toEqual(["a1", "d1", "i1", "a2"]);
+    expect(filterSchedules([], "active")).toEqual([]);
+  });
+  it("scheduleCounts counts each status, and all counts every row", () => {
+    expect(scheduleCounts(list)).toEqual({ active: 2, inactive: 1, deleted: 1, all: 4 });
+    expect(scheduleCounts([])).toEqual({ active: 0, inactive: 0, deleted: 0, all: 0 });
   });
 });

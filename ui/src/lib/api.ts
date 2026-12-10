@@ -6153,6 +6153,9 @@ export interface DistillScheduleView {
   weekday: number | null;
   time_zone: string | null;
   enabled: boolean;
+  /** active: on; inactive: paused (by its owner or after 3 failed runs); deleted: kept until restored or deleted for good. */
+  status: "active" | "inactive" | "deleted";
+  deleted_at: string | null;
   next_due_at: string | null;
   last_run_at: string | null;
   last_success_at: string | null;
@@ -6169,7 +6172,9 @@ export const createDistillSchedule = (body: { name: string; nest_id: string; sou
   request<{ schedule: DistillScheduleView }>("/distill/schedules", { method: "POST", body: JSON.stringify(body) });
 export const updateDistillSchedule = (id: string, body: { name?: string; enabled?: boolean } & Partial<ScheduleTimingBody>) =>
   request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
-export const deleteDistillSchedule = (id: string) => request<{ deleted: true }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** The first delete moves a schedule to Deleted; a delete of a deleted one removes it for good (`permanent`). */
+export const deleteDistillSchedule = (id: string) => request<{ deleted: true; permanent: boolean }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
 export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
 /** One source provider and the connection of the caller to it. */
 export interface ConnectionView {

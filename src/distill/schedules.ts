@@ -13,6 +13,10 @@
  * server cap) gives the row back, and the next check tries again. Any other
  * failure waits for the next time; the third failure in a row pauses the row.
  * Two server processes cannot start the same row: a conditional UPDATE claims it.
+ *
+ * Status: active (on), inactive (paused, by its owner or after 3 failures),
+ * or deleted. A delete keeps the row, paused, with `deleted_at`: its owner can
+ * restore it (it comes back inactive) or delete it again, for good.
  */
 import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
@@ -54,9 +58,14 @@ interface Row {
   last_error: string | null;
   failures: number;
   seen_json: string;
+  deleted_at: string | null;
   created_at: string;
   updated_at: string;
 }
+
+export type ScheduleStatus = "active" | "inactive" | "deleted";
+
+const statusOf = (r: Pick<Row, "enabled" | "deleted_at">): ScheduleStatus => (r.deleted_at ? "deleted" : r.enabled ? "active" : "inactive");
 
 export interface Timing {
   every_minutes: number | null;
@@ -130,6 +139,9 @@ export interface ScheduleView extends Timing {
   /** The text of the source, as on a job row. */
   locator: string;
   enabled: boolean;
+  status: ScheduleStatus;
+  /** When it was deleted, or null. */
+  deleted_at: string | null;
   next_due_at: string | null;
   last_run_at: string | null;
   last_success_at: string | null;
@@ -160,7 +172,9 @@ function view(r: Row, now = Date.now()): ScheduleView {
     weekday: r.weekday,
     time_zone: r.time_zone,
     enabled: !!r.enabled,
-    next_due_at: r.enabled ? iso(Math.max(now, nextDueMs(dueFields(r), now))) : null,
+    status: statusOf(r),
+    deleted_at: r.deleted_at,
+    next_due_at: statusOf(r) === "active" ? iso(Math.max(now, nextDueMs(dueFields(r), now))) : null,
     last_run_at: r.last_run_at,
     last_success_at: r.last_success_at,
     last_job_id: r.last_job_id,
@@ -177,6 +191,18 @@ async function ownRow(id: string, userId: string): Promise<Row> {
   return r;
 }
 
+/** A deleted row can only be restored or deleted for good. */
+function assertNotDeleted(r: Row): void {
+  if (r.deleted_at) throw new CodedError(409, "This schedule is deleted. Restore it first.", "schedule_deleted");
+}
+
+/** Active and inactive rows count against MAX_SCHEDULES; deleted rows do not. */
+async function assertRoom(userId: string): Promise<void> {
+  const { n } = (await getDb().get("SELECT COUNT(*) AS n FROM distill_schedules WHERE user_id = ? AND deleted_at IS NULL", [userId])) as { n: number };
+  if (Number(n) >= MAX_SCHEDULES) throw new AppError(409, `You can have ${MAX_SCHEDULES} schedules. Delete one first.`);
+}
+
+/** Every schedule of the person, deleted ones included (each has a `status`). */
 export async function listSchedules(userId: string): Promise<ScheduleView[]> {
   const rows = (await getDb().all("SELECT * FROM distill_schedules WHERE user_id = ? ORDER BY created_at, id", [userId])) as Row[];
   return rows.map((r) => view(r));
@@ -187,9 +213,8 @@ export async function createSchedule(userId: string, b: Record<string, unknown>)
   const timing = parseTiming(b);
   if (typeof b.nest_id !== "string" || !b.nest_id) throw new ValidationError("nest_id is required.");
   await assertSchedulable(userId, b.nest_id, b.source);
+  await assertRoom(userId);
   const db = getDb();
-  const { n } = (await db.get("SELECT COUNT(*) AS n FROM distill_schedules WHERE user_id = ?", [userId])) as { n: number };
-  if (Number(n) >= MAX_SCHEDULES) throw new AppError(409, `You can have ${MAX_SCHEDULES} schedules. Delete one first.`);
   const id = `dsch_${randomUUID()}`;
   const now = iso();
   await db.run(
@@ -203,6 +228,7 @@ export async function createSchedule(userId: string, b: Record<string, unknown>)
 /** `{ name?, enabled?, every_minutes? | at_time?… }`. Switching a row on clears its failures. */
 export async function updateSchedule(id: string, userId: string, b: Record<string, unknown>): Promise<ScheduleView> {
   const r = await ownRow(id, userId);
+  assertNotDeleted(r);
   const name = b.name === undefined ? r.name : parseName(b.name);
   const timing = b.every_minutes === undefined && b.at_time === undefined ? r : parseTiming(b);
   const enabled = b.enabled === undefined ? !!r.enabled : !!b.enabled;
@@ -215,9 +241,29 @@ export async function updateSchedule(id: string, userId: string, b: Record<strin
   return view(await ownRow(id, userId));
 }
 
-export async function deleteSchedule(id: string, userId: string): Promise<void> {
-  await ownRow(id, userId);
-  await getDb().run("DELETE FROM distill_schedules WHERE id = ?", [id]);
+/**
+ * The first delete keeps the row, paused, with `deleted_at`. A delete of a
+ * deleted row removes it for good. Returns whether the row is gone.
+ */
+export async function deleteSchedule(id: string, userId: string): Promise<{ permanent: boolean }> {
+  const r = await ownRow(id, userId);
+  if (r.deleted_at) {
+    await getDb().run("DELETE FROM distill_schedules WHERE id = ?", [id]);
+    return { permanent: true };
+  }
+  const now = iso();
+  await getDb().run("UPDATE distill_schedules SET deleted_at = ?, enabled = 0, updated_at = ? WHERE id = ?", [now, now, id]);
+  return { permanent: false };
+}
+
+/** A deleted row comes back inactive: its owner resumes it, and the resume checks it again. */
+export async function restoreSchedule(id: string, userId: string): Promise<ScheduleView> {
+  const r = await ownRow(id, userId);
+  if (r.deleted_at) {
+    await assertRoom(userId);
+    await getDb().run("UPDATE distill_schedules SET deleted_at = NULL, enabled = 0, updated_at = ? WHERE id = ?", [iso(), id]);
+  }
+  return view(await ownRow(id, userId));
 }
 
 /** Records how a run ended. It never throws: it runs at the end of a job. */
@@ -269,7 +315,9 @@ async function fire(r: Row, now: number): Promise<StartDistillResult> {
 
 /** "Run now": the owner starts a run at once, also of a paused row. The timing does not change. */
 export async function runScheduleNow(id: string, userId: string): Promise<StartDistillResult> {
-  return fire(await ownRow(id, userId), Date.now());
+  const r = await ownRow(id, userId);
+  assertNotDeleted(r);
+  return fire(r, Date.now());
 }
 
 /**
@@ -286,7 +334,7 @@ export async function distillScheduleTick(now: number = Date.now()): Promise<str
     `SELECT s.id, s.user_id, s.nest_id, s.name, s.source_json, s.every_minutes, s.at_time, s.weekday, s.time_zone,
             s.enabled, s.last_run_at, s.updated_at
        FROM distill_schedules s JOIN nests n ON n.id = s.nest_id
-      WHERE s.enabled = 1 AND n.archived_at IS NULL`,
+      WHERE s.enabled = 1 AND s.deleted_at IS NULL AND n.archived_at IS NULL`,
   )) as Row[];
   const started: string[] = [];
   for (const r of rows.filter((x) => now >= nextDueMs(dueFields(x), now))) {

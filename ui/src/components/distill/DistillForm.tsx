@@ -36,6 +36,7 @@ export function DistillForm({
   jobId,
   onJobId,
   onManageKeys,
+  onScheduled,
   drafts,
 }: {
   /** The value of the nest picker (it can be NEW_NEST). null: no nest to distill into. */
@@ -50,6 +51,8 @@ export function DistillForm({
   jobId: string | null;
   onJobId: (id: string | null) => void;
   onManageKeys: () => void;
+  /** After a schedule is saved. */
+  onScheduled?: () => void;
   /** What shows under a job that is done. */
   drafts: (job: api.DistillJobView) => ReactNode;
 }) {
@@ -101,6 +104,7 @@ export function DistillForm({
         toast.success(`Schedule "${schedule.name}" is saved. Next run: ${nextRunText(schedule.next_due_at)}.`);
         void qc.invalidateQueries({ queryKey: DISTILL_SCHEDULES_KEY });
         setName("");
+        onScheduled?.();
         return;
       }
       const out = await api.startDistillSource(into.id, source);

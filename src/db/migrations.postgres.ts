@@ -5,7 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
-import { DISTILL_JOB_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -142,6 +142,7 @@ export const HISTORICAL_MIGRATIONS = [
   "110_distill_sources",
   "111_source_connections",
   "112_distill_schedules",
+  "113_distill_schedule_deleted",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1678,6 +1679,11 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 112 parity: saved distills with a schedule.
   await db.exec(DISTILL_SCHEDULES_DDL);
+
+  // Migration 113 parity: a deleted distill schedule is kept until restored.
+  for (const [name, type] of DISTILL_SCHEDULE_COLUMNS) {
+    await db.exec(`ALTER TABLE distill_schedules ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(
