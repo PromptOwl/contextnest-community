@@ -292,3 +292,28 @@ describe("PO-1703: a reply cut off by a crash does not stay \"writing\" forever"
     expect(after.model_answer).toBe(true);
   });
 });
+
+describe("red team (rollup 8): a since-poller gets the streamed answer", () => {
+  it("an agent reading ?since= gets Hootie's final answer, not only the working line", async () => {
+    chunks = ["The answer is ", 200, "three tiers."];
+    let threadId = "";
+    let firstRead: any = null;
+    beforeRound = async (n) => {
+      if (n !== 1) return;
+      for (let i = 0; i < 50 && !threadId; i++) await sleep(20);
+      const { getDb } = await import("../src/db/client.js");
+      const q = (await getDb().get("SELECT id FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC LIMIT 1", [threadId])) as { id: string };
+      await sleep(5);
+      firstRead = (await jsonRequest(app, "GET", `/nests/${nestId}/channels/general?since=${q.id}`, undefined, rita.apiKey)).data;
+    };
+    const r = await post(alice, "@hootie how many tiers?");
+    threadId = r.data.thread.id;
+    await ask.settleNestAsks();
+    await sleep(5);
+    const second = (await jsonRequest(app, "GET", `/nests/${nestId}/channels/general?since=${firstRead.next_since}`, undefined, rita.apiKey)).data;
+    const bodies = [...firstRead.messages, ...second.messages].map((m: any) => m.body);
+    expect(bodies.join("\n")).toContain("three tiers");
+    // The working line is never handed to a since-reader as if it were the answer.
+    expect(bodies).not.toContain("Looking in the nest…");
+  });
+});

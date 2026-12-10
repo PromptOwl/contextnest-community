@@ -575,3 +575,27 @@ describe("PO-1552 review fixes", () => {
     }
   });
 });
+
+describe("red team (rollup 8): Approve always saves under the card lock", () => {
+  it("a Dismiss that lands while Approve always is saving stays dismissed on the card", async () => {
+    expect((await turnOn(priya)).status).toBe(200);
+    const mod = await import("../src/channels/approve-always.js");
+    let dismissStatus = 0;
+    mod.approveAlwaysTestHooks.beforeSave = async () => {
+      mod.approveAlwaysTestHooks.beforeSave = undefined;
+      const c = await card("Race card");
+      const r = await decide(alex, c.message_id, "dismiss");
+      dismissStatus = r.status;
+    };
+    try {
+      await ask(priya, "We settled the race card.", { verdict: "propose", reason: "Settled.", items: [newItem("Race card", "Body.")] });
+    } finally {
+      mod.approveAlwaysTestHooks.beforeSave = undefined;
+    }
+    expect(dismissStatus).toBe(200);
+    const c = await card("Race card");
+    expect(await published(c.proposal.node_id)).toBe(false);
+    // The person's Dismiss must survive: the card should still say dismissed.
+    expect(c.proposal.withdrawn).toBe("dismissed");
+  });
+});
