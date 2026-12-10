@@ -77,7 +77,7 @@ const MAX_MENTIONS_OFFSET = 10_000;
 // governance long enough to matter. Global map (single-process server).
 const APPROVE_CACHE_TTL_MS = 30_000;
 const approveCache = new Map<string, { ok: boolean; exp: number }>();
-async function canApproveInNest(nestId: string, email: string): Promise<boolean> {
+export async function canApproveInNest(nestId: string, email: string): Promise<boolean> {
   const key = `${nestId} ${email.toLowerCase()}`;
   const now = Date.now();
   const hit = approveCache.get(key);

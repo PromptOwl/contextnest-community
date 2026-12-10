@@ -191,6 +191,9 @@ export const keys = {
 
   me: ["me"] as const,
   unreadNotifications: () => [...keys.me, "notifications", "unread"] as const,
+  /** What browser alerts watch (PO-1542), per person; re-read on a work event. */
+  alertFeedAll: () => [...keys.me, "alert-feed"] as const,
+  alertFeed: (me: string) => [...keys.me, "alert-feed", me] as const,
   myWorkAll: () => [...keys.me, "work"] as const,
   /** My open mentions on their own (the chat sidebar, PO-1200); under
    *  myWorkAll so a reply or Mark done refreshes it with the rest. */
@@ -1313,8 +1316,8 @@ export const reads = {
       queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
       queryFn: () => api.getMyWork(opts),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // No timer of its own: lib/work-events.ts says when to re-read it
+      // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
       refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {

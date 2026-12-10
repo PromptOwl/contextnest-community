@@ -18,6 +18,7 @@ import { ARCHIVED_TAG, channelNameOf, hasTag, isChannelDoc, isChannelId } from "
 import { channelStats, isNestMember } from "../channels/channel-service.js";
 import { isConversationId, memberContainers } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
+import { cachedChatUnread } from "./unread-cache.js";
 
 export interface ChatUnread {
   total: number;
@@ -32,17 +33,6 @@ export interface ChatUnread {
   }>;
 }
 
-/** A summary is served from memory for this long per person. The dashboard
- *  polls it from every open tab, and on a Cloud Storage mount one build can
- *  take minutes, so the TTL matches the document-discovery cache
- *  (DISCOVERY_TTL_MS in nodes/engine.ts). */
-const CACHE_MS = 30_000;
-const cache = new Map<string, { at: number; value: ChatUnread }>();
-/** The build in flight per key. Concurrent polls join it instead of each
- *  starting their own: without this, every poll that arrived during a slow
- *  build started another one, and together they filled every request slot. */
-const inflight = new Map<string, Promise<ChatUnread>>();
-
 export async function chatUnreadSummary(params: {
   userId: string;
   email: string;
@@ -51,27 +41,7 @@ export async function chatUnreadSummary(params: {
 }): Promise<ChatUnread> {
   const out: ChatUnread = { total: 0, mentions: 0, nests: [] };
   if (!config.TEAM_CHAT_ENABLED) return out;
-  const { userId, email } = params;
-  const cacheKey = `${userId}\u0000${params.onlyNestId ?? ""}\u0000${params.actingAs ?? ""}`;
-  const hit = cache.get(cacheKey);
-  if (hit && hit.at > Date.now() - CACHE_MS) return hit.value;
-  if (cache.size > 2000) for (const [k, v] of cache) if (v.at <= Date.now() - CACHE_MS) cache.delete(k);
-  const running = inflight.get(cacheKey);
-  if (running) return running;
-  const run = build(params, out)
-    .then((value) => {
-      cache.set(cacheKey, { at: Date.now(), value });
-      return value;
-    })
-    .finally(() => inflight.delete(cacheKey));
-  inflight.set(cacheKey, run);
-  return run;
-}
-
-/** Tests only. */
-export function _resetUnreadCache(): void {
-  cache.clear();
-  inflight.clear();
+  return cachedChatUnread(params.userId, `${params.onlyNestId ?? ""}\u0000${params.actingAs ?? ""}`, () => build(params, out));
 }
 
 async function build(

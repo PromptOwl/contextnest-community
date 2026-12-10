@@ -3912,6 +3912,8 @@ export async function setChatSettings(nestId: string, chat: boolean) {
 
 /** The live event stream's address (cookie auth; `fetch` with text/event-stream). */
 export const chatEventsUrl = (nestId: string) => `${API_BASE}/nests/${nestId}/chat/events`;
+/** My own stream: work.changed / chat.changed (PO-1681). */
+export const meEventsUrl = () => `${API_BASE}/me/events`;
 
 /** Mark the channel read for the caller as of now (`unread` comes back 0). */
 export async function markChannelRead(nestId: string, name: string) {
