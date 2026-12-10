@@ -175,7 +175,7 @@ import { channelsHint } from "./channel-tools.js";
 import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
-import { inviteOfferLine } from "../mentions/invite-offer.js";
+import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
 import { actingAgentHandle, markMentionDone } from "../mentions/mention-index.js";
 import { HEADLESS_READER_TOOLS, headlessToolRefusal, isHeadlessIdentity } from "../auth/headless.js";
 import * as headless from "../auth/headless.js";
@@ -1563,7 +1563,7 @@ export const TOOL_DEFINITIONS = [
     // governance tables, so there is no upstream descriptor to import.
     name: "context_request_access",
     description:
-      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself; that returns a receipt with no request id.",
+      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner about someone a write of yours reported under needs_access when you cannot share yourself: someone outside the nest is asked into the nest (read); someone already in the nest, with `id` set to the document, is asked edit access to it. That returns a receipt with no request id.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1587,7 +1587,7 @@ export const TOOL_DEFINITIONS = [
         invite: {
           type: "string",
           description:
-            "Instead of asking for yourself: the email of someone outside the nest you mentioned and want an owner to invite (read access). Use when a write reported them under not_in_nest and you cannot share the nest yourself.",
+            "Instead of asking for yourself: the email of someone a write reported under needs_access, when you cannot share. Outside the nest: an invite (read). In the nest (in_nest true): pass `id` too, to ask that they may edit that document.",
         },
       },
     },
@@ -4043,8 +4043,9 @@ async function runTool(
         ? `Replied on "${label}", in thread ${thread.id}.`
         : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
-      const invite = inviteOfferLine(posted.not_in_nest && posted.invite_action ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action } : null);
-      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: posted };
+      const invite = inviteOfferLine(posted.invite);
+      const { invite: offer, ...rest } = posted;
+      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: { ...rest, ...inviteFields(offer) } };
     }
 
     case "context_create": {
@@ -4978,11 +4979,15 @@ async function runTool(
             askerId: userId,
             askerEmail: userEmail,
             inviteEmail: args.invite,
+            nodeId: args.id,
             note: args.note,
             baseUrl: ctx.baseUrl,
           });
           return {
-            text: `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
+            text:
+              receipt.target_type === "node"
+                ? `Asked a nest owner or admin to let **${receipt.requested_by}** edit ${receipt.target_id}. Nothing changes until one of them approves.`
+                : `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
             data: receipt,
           };
         } catch (err) {

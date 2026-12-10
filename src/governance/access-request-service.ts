@@ -497,9 +497,11 @@ export class NoInvitesError extends AppError {
  */
 export interface InviteAskReceipt {
   nest_id: string;
-  target_type: "nest";
+  /** "nest" (read) for someone outside the nest; "node" (write) for someone on
+   *  its roster who cannot edit the document named (PO-1788). */
+  target_type: "nest" | "node";
   target_id: string;
-  level: "read";
+  level: "read" | "write";
   status: "pending";
   requested_by: string;
   invited_by: string;
@@ -526,8 +528,12 @@ export interface InviteAskReceipt {
  *   - no account, not a person (a system, an agent), access only through the
  *     nest's visibility, or a denial in the last hour: nothing is filed and
  *     nobody is told.
- * Only someone on the nest's roster is refused (400): the asker can see the
- * roster, so that answer says nothing new.
+ * Someone on the nest's roster is refused (400) unless the ask names a
+ * document (`nodeId`, PO-1788): the asker can see the roster, so that answer
+ * says nothing new. With a document, the ask is for that roster member to
+ * EDIT it: a `node` / `write` request the owners approve into a document
+ * grant (grantRequested). A document named for someone outside the nest is
+ * ignored: they are asked into the nest, exactly as without it.
  *
  * Rules about the asker, which answer the same whoever is named:
  *   - on the nest's roster (canSeeRoster), or the 404 a hidden nest gives;
@@ -542,6 +548,8 @@ export async function createInviteRequest(params: {
   askerId: string;
   askerEmail: string;
   inviteEmail: unknown;
+  /** PO-1788: the document a roster member should be able to edit. */
+  nodeId?: unknown;
   note?: unknown;
   baseUrl?: string;
 }): Promise<InviteAskReceipt> {
@@ -566,8 +574,16 @@ export async function createInviteRequest(params: {
   if (!isEmailish(email)) throw new ValidationError("Enter a valid email address.");
   if (email === asker) throw new ValidationError("You are already in this nest.");
   // The roster is the asker's to see, so naming someone on it is no news.
-  if (roster.some((p) => p.email.toLowerCase() === email)) {
+  const onRoster = roster.some((p) => p.email.toLowerCase() === email);
+  const rawNode = typeof params.nodeId === "string" ? params.nodeId.trim() : "";
+  if (onRoster && !rawNode) {
     throw new ValidationError(`${email} is already in this nest.`);
+  }
+  // PO-1788: a roster member who cannot edit this document. The asker must be
+  // able to open it (they named the person on it); the request is for edit.
+  const nodeId = onRoster ? assertSafeNodeId(rawNode) : null;
+  if (nodeId && !(await canSeeTarget(nestId, askerId, asker, { type: "node", id: nodeId }))) {
+    throw new NotFoundError("Node not found");
   }
   const db = getDb();
   // The asker's own cap, before anyone is looked up: the same 429 whoever is named.
@@ -583,11 +599,13 @@ export async function createInviteRequest(params: {
   }
   const note =
     typeof params.note === "string" && params.note.trim() ? params.note.trim().slice(0, MAX_NOTE) : null;
+  const target: AccessTarget = nodeId ? { type: "node", id: nodeId } : { type: "nest", id: nestId };
+  const level: AccessLevel = nodeId ? "write" : "read";
   const receipt: InviteAskReceipt = {
     nest_id: nestId,
-    target_type: "nest",
-    target_id: nestId,
-    level: "read",
+    target_type: target.type as "nest" | "node",
+    target_id: target.id,
+    level,
     status: "pending",
     requested_by: email,
     invited_by: asker,
@@ -598,14 +616,16 @@ export async function createInviteRequest(params: {
     | { id: string; email: string }
     | undefined;
   if (!invitee || (await requesterKind(invitee.id, nestId)) !== "person") return receipt;
-  const held = await resolveNestAccess(nestId, invitee.id);
-  if (permissionLevel(held.permission) >= permissionLevel("read")) return receipt;
-  const target: AccessTarget = { type: "nest", id: nestId };
-  const pending = await db.get(
-    `SELECT id FROM access_requests
-      WHERE nest_id = ? AND requester_id = ? AND target_type = 'nest' AND target_id = ? AND status = 'pending'`,
-    [nestId, invitee.id, nestId],
-  );
+  if (nodeId) {
+    const { canUserEdit } = await import("./stewardship-service.js");
+    if ((await canUserEdit(nestId, nodeId, invitee.email)).allowed) return receipt;
+  } else {
+    const held = await resolveNestAccess(nestId, invitee.id);
+    if (permissionLevel(held.permission) >= permissionLevel("read")) return receipt;
+  }
+  const pendingSql = `SELECT id FROM access_requests
+      WHERE nest_id = ? AND requester_id = ? AND target_type = ? AND target_id = ? AND status = 'pending'`;
+  const pending = await db.get(pendingSql, [nestId, invitee.id, target.type, target.id]);
   if (pending) return receipt;
   try {
     await assertNotRecentlyDenied(nestId, invitee.id, target);
@@ -621,16 +641,12 @@ export async function createInviteRequest(params: {
     await db.run(
       `INSERT INTO access_requests
          (id, nest_id, requester_id, requested_by, target_type, target_id, level, note, invited_by, created_at)
-       VALUES (?, ?, ?, ?, 'nest', ?, 'read', ?, ?, ${nowMsExpr(db)})`,
-      [id, nestId, invitee.id, invitee.email.toLowerCase(), nestId, note, asker],
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowMsExpr(db)})`,
+      [id, nestId, invitee.id, invitee.email.toLowerCase(), target.type, target.id, level, note, asker],
     );
   } catch (err) {
     // Lost a race to an identical ask: that one stands.
-    const winner = await db.get(
-      `SELECT id FROM access_requests
-        WHERE nest_id = ? AND requester_id = ? AND target_type = 'nest' AND target_id = ? AND status = 'pending'`,
-      [nestId, invitee.id, nestId],
-    );
+    const winner = await db.get(pendingSql, [nestId, invitee.id, target.type, target.id]);
     if (winner) return receipt;
     throw err;
   }
@@ -905,6 +921,14 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
   }
 }
 
+/** "to invite sal to view nest "Fernhill"" or (PO-1788) "to let dana edit "Service Line"". */
+function inviteWhat(request: AccessRequest, title: string, mark: string): string {
+  const t = mark ? `${mark}${title}${mark}` : `"${title}"`;
+  return request.target_type === "node"
+    ? `to let ${request.requested_by} edit ${t}`
+    : `to invite ${request.requested_by} to view nest ${t}`;
+}
+
 /**
  * PO-1625: a member asked the owners to invite someone. The admins hear who
  * asked and for whom. The person to be invited hears nothing: they did not
@@ -921,9 +945,9 @@ async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): 
       admins,
       "access_requested",
       request.id,
-      `${asker} asked to invite ${request.requested_by} to view nest "${ctx.docTitle}"${noteText}`,
+      `${asker} asked ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
     );
-    const line = `${asker} asked to invite ${request.requested_by} to view nest *${ctx.docTitle}*${excerpt(request.note)}`;
+    const line = `${asker} asked ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.note)}`;
     void dispatchEvent({
       kind: "access_requested",
       nestId: request.nest_id,
@@ -964,8 +988,8 @@ async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Pr
         approved ? "access_approved" : "access_denied",
         request.id,
         approved
-          ? `${by} invited ${request.requested_by} to nest "${ctx.docTitle}", as you asked`
-          : `${by} did not invite ${request.requested_by} to nest "${ctx.docTitle}"${noteText}`,
+          ? `${by} approved your ask ${inviteWhat(request, ctx.docTitle, "")}`
+          : `${by} did not approve your ask ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
       );
     }
     void dispatchEvent({
@@ -973,7 +997,7 @@ async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Pr
       nestId: request.nest_id,
       subjectId: request.target_id,
       actor: by,
-      message: `${by} ${approved ? "approved" : "denied"} ${asker}'s request to invite ${request.requested_by} to nest *${ctx.docTitle}*${excerpt(request.resolution_note)}`,
+      message: `${by} ${approved ? "approved" : "denied"} ${asker}'s ask ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.resolution_note)}`,
     });
   } catch (err) {
     console.error("[notify] invite decision fan-out failed", request.nest_id, request.id, err);

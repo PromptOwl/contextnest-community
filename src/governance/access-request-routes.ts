@@ -41,9 +41,10 @@ accessRequestRoutes.post("/access-requests", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   const body = await c.req
-    .json<{ target_type?: unknown; target_id?: unknown; level?: unknown; note?: unknown; invite_email?: unknown }>()
+    .json<{ target_type?: unknown; target_id?: unknown; level?: unknown; note?: unknown; invite_email?: unknown; node_id?: unknown }>()
     .catch(() => ({}) as Record<string, unknown>);
   // PO-1625: "Ask an owner to invite Sal", after a mention of someone outside the nest.
+  // PO-1788: with `node_id`, for someone in the nest: "let Dana edit this document".
   if (body.invite_email !== undefined) {
     // The same 201 receipt whether or not the address has an account (see createInviteRequest).
     const receipt = await createInviteRequest({
@@ -51,10 +52,11 @@ accessRequestRoutes.post("/access-requests", async (c) => {
       askerId: userId,
       askerEmail: await resolveCallerEmail(userId),
       inviteEmail: body.invite_email,
+      nodeId: body.node_id,
       note: body.note,
       baseUrl: requestBaseUrl(c.req.url),
     });
-    const title = await accessTargetTitle(nestId, { type: "nest", id: nestId });
+    const title = await accessTargetTitle(nestId, { type: receipt.target_type, id: receipt.target_id });
     return c.json({ request: { ...receipt, title } }, 201);
   }
   const { request, created } = await createAccessRequest({
