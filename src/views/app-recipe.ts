@@ -18,8 +18,8 @@ export const APP_RECIPE =
   'window.parent.postMessage({type:"nest-write",block:"d",ops:[{op:"append",row:{...}}],token},"*"), ' +
   'token = JSON.parse(document.getElementById("nest-write-token").textContent) if present; the reply is a "nest-write-result" message. ' +
   '(3) type "view" with view {blocks:[{id:"d",data:{binding:"<table id>"}},{id:"h",html:{ref:"<artifact id>",data_from:["d"],write_to:["d"]}}]}. ' +
-  'Tag the view "view:app" to open it as the app. An app reads and writes table rows; list and md blocks are read only. ' +
-  'Use a button, not a <form> (the frame cannot submit forms). Data and writes need the view and the artifact approved.';
+  'Tag the view "view:app" to open it as the app, "view:viewer" to get the signed-in person as {id,email,name} in #nest-viewer. ' +
+  'list and md blocks are read only. Use a button, not a <form>. Data and writes need view and artifact approved.';
 
 /** The context_update hint: the same blocks, on an existing view. */
 export const APP_RECIPE_UPDATE_HINT =
