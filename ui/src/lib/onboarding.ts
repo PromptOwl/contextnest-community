@@ -15,6 +15,7 @@
  * says so and shows the general MCP steps instead of guessing a menu path.
  */
 import { harnessById, type ConnectDocsContext } from "./agent-connect-docs";
+import { meta as nestListPage } from "../pages/app/nests/meta";
 
 export type HarnessAuth = "native" | "oauth" | "key";
 
@@ -301,3 +302,11 @@ export function slackReturn(search: string): { returned: boolean; connected: boo
   const rest = p.toString();
   return { returned, connected, clean: rest ? `?${rest}` : "" };
 }
+
+/**
+ * The welcome screen's footer: where it can be opened again. The Getting
+ * started button sits on the nest list page, so the hint names that page by
+ * its own label ("Nests" while the list is Home; "All nests" once Home is
+ * Chat plus a rail, PO-1628), never "Home".
+ */
+export const WELCOME_REOPEN_HINT = `Open this again any time from Getting started on the ${nestListPage.label} page.`;
