@@ -1,5 +1,6 @@
 /** DocumentEditor — create/edit view; `nodeId === "new"` → POST, else PATCH. Server enforces 403. */
 import { opensInEditor, showsEditingControls } from "../lib/document-mode";
+import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
 import {
   useCallback,
   useDeferredValue,
@@ -4367,14 +4368,11 @@ export function DocumentEditor({
                               Preview
                             </div>
                             {artifactPreview.trim() ? (
-                              <iframe
-                                srcDoc={artifactPreview}
+                              <ArtifactPreviewFrame
+                                html={artifactPreview}
                                 title="Artifact preview"
-                                // Same isolation as the hosted viewer: no
-                                // allow-same-origin → opaque origin, no host storage.
-                                sandbox="allow-scripts allow-popups allow-modals"
                                 className="w-full flex-1 bg-white"
-                                data-testid="artifact-draft-preview"
+                                testId="artifact-draft-preview"
                               />
                             ) : (
                               <p className="flex-1 flex items-center justify-center text-xs text-muted-foreground">

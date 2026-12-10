@@ -32,7 +32,7 @@ import { createHash } from "crypto";
 import { config } from "../config.js";
 import { engineCache } from "../nodes/engine.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
-import { MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
+import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, type ToolResult } from "../mcp/tools.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
   SERVER_TOOL_DEFINITIONS,
@@ -54,7 +54,7 @@ import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
-import { effectOf, propose, registerExecutor, type Proposals } from "./confirm.js";
+import { effectOf, manages, ownerOnlyHere, propose, registerExecutor, type Proposals } from "./confirm.js";
 import { HOOTIE_CLIENT } from "./context.js";
 import { presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
@@ -71,6 +71,9 @@ export interface RegistryEntry {
   nest: "required" | "optional" | "none";
   /** A read with writing actions too: the full schema, for proposing them. */
   write_schema?: Record<string, unknown>;
+  /** A tool document said this op writes: it is proposed, even where the
+   *  server's table calls it a read (tool-docs.ts). */
+  asks?: true;
 }
 
 const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
@@ -401,6 +404,8 @@ registerExecutor("mcp", async (args, at) => {
 /** Run a read now; send a write (or a dual tool's writing action) to the
  *  person for confirmation. */
 async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>, nest: ReadableNest | null, ctx: RegistryContext): Promise<ToolOutput> {
+  // A managing tool is the owner's or an admin's, whatever the call.
+  if (nest && MCP_ADMIN_TOOLS.has(entry.name) && !manages(nest)) return { content: ownerOnlyHere(nest), isError: true };
   // A write-scoped op runs now only when the classification table calls
   // this call a read: a read-only op the read-only gate keeps from keys, or
   // a managing tool's declared read action (`list`). Its handler wants the
@@ -416,15 +421,16 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
 /** Runs without a card: a read by the server's allowlists, or a write-scoped
  *  op whose call the table calls a read and that stays inside the nest. */
 export const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
-  entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name));
+  !entry.asks && (entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name)));
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {
   return `${runsNow(entry, args) ? "" : "Proposed: "}${toolTitle(entry.name)} · ${nest ? nest.name : "your nests"}`;
 }
 
-/** One registry entry as a tool the model calls directly. */
-function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
+/** One registry entry as a tool the model calls directly (tool documents
+ *  bound to an MCP op, tool-docs.ts). */
+export function mcpEntryTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
   return {
     name: entry.name,
     ...(entry.name === "context_search" || entry.name === "context_query" ? { kind: "search", budgetRefusal: SEARCHES_SPENT } : { kind: "read" }),
@@ -445,17 +451,6 @@ function asTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
     },
   };
 }
-
-/** The reads offered as tools of their own; everything else via call_tool. */
-export const CORE_READS = [
-  "context_search",
-  "context_get",
-  "context_list",
-  "context_boards",
-  "context_board_items",
-  "context_stream",
-  "context_comments",
-];
 
 function listNestsTool(ctx: RegistryContext): HootieTool {
   return {
@@ -554,32 +549,16 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
   };
 }
 
-/** The writes offered as tools of their own (each proposes, never runs). */
-export const CORE_WRITES = ["context_create", "context_update", "context_comment"];
-
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
 export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
-  const named = (names: string[]) => names.map((n) => entries.find((e) => e.name === n)).filter((e): e is RegistryEntry => !!e);
-  const core = named(CORE_READS).filter((e) => e.effect === "read");
-  const writes = ctx.proposals ? named(CORE_WRITES).filter((e) => e.effect === "write") : [];
+  // The ops offered as tools of their own are tool documents (tool-docs.ts).
   const callable = ctx.proposals ? entries : entries.filter((e) => e.effect === "read");
-  return [
-    listNestsTool(ctx),
-    ...core.map((e) => asTool(e, ctx)),
-    ...writes.map((e) => asTool(e, ctx)),
-    findToolsTool(entries, !!ctx.proposals),
-    callToolTool(callable, ctx),
-  ];
+  return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(callable, ctx)];
 }
 
 /** Home's MCP reads and writes. */
 export const provider: Provider = {
   id: "mcp",
   tools: (ctx) => mcpTools(ctx),
-  promptLines: (ctx) => [
-    `If the documents below do not answer the question, look further before you answer, up to ${ctx.turn.budget.searches} searches and ${ctx.turn.budget.reads} reads: list_nests shows the nests; context_search (omit nest to search all of them), context_list, context_get, context_boards, context_board_items, context_stream and context_comments are the product's own tools, each taking a nest (id or exact name). For anything else the product can read (versions, relations, review queue, fields, channels, …) use find_tools, then call_tool.`,
-    "Name a document only by an id a document or tool result gave you, with the nest it came from.",
-    ...(ctx.proposals ? ["You can also propose changes: context_create, context_update and context_comment, and any other tool find_tools marks as writing, through call_tool."] : []),
-  ],
 };

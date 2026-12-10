@@ -61,6 +61,7 @@ import { LicensePanel } from "./LicensePanel";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { NavColorField } from "./NavColorField";
 import hootieIcon from "../../../assets/hootie.svg";
+import { HootieInstructions } from "../../../components/HootieInstructions";
 import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
@@ -2746,6 +2747,9 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     settings?.anthropic_api_key_masked ?? null,
                   ])}
                 />
+                <div className="border-t pt-4">
+                  <HootieInstructions layer="organization" />
+                </div>
               </CardContent>
             </Card>
           </TabsContent>

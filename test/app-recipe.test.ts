@@ -64,8 +64,8 @@ describe("EX-3 (agent): the server-level endpoint carries the same recipe", () =
 
 describe("EX-4: Hootie knows the recipe and that it cannot build the app itself", () => {
   it("the system prompt holds the recipe and the limit", async () => {
-    const { buildSystemPrompt } = await import("../src/hootie/routes.js");
-    const p = buildSystemPrompt({ nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] });
+    const { buildSystemPrompt } = await import("../src/hootie/prompt.js");
+    const p = buildSystemPrompt({ nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] }).system;
     for (const re of STEPS) expect(p).toMatch(re);
     expect(p).toMatch(/cannot (create|make)/i);
     // The recipe is product knowledge, not a nest fact: it sits before the documents.

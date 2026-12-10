@@ -101,6 +101,8 @@ const READ_ONLY = [
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
   "context_appearance_update",
+  // PO-1656: saves a new version of the caller's (or the organization's) instructions.
+  "context_hootie_instructions",
   // po-1419: overwrites the server's fallback setting.
   "context_model_route_update",
   "context_public_link_update",
