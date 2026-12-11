@@ -7,3 +7,4 @@ volumes
 seed-demo.mts
 .env
 .env.*
+gha-creds-*.json

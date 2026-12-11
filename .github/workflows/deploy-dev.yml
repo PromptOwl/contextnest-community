@@ -1,15 +1,46 @@
 # deploy-dev.yml — auto-deploy the QA Cloud Run service `community-nest-dev`
-# when a PR is merged into `development`. Mirrors dev-cloud-run/deploy-dev.ps1
-# step-for-step: build + push image (always), then `gcloud run deploy`.
+# when something lands on `development` (a merged PR is a push to it).
+# Mirrors dev-cloud-run/deploy-dev.ps1 step-for-step: build + push image
+# (always), then `gcloud run deploy`.
 #
 # This is the DEV pipeline only. A separate main/prod workflow will reuse the
 # PROD_* secret names; dev secrets are DEV_* so the two never collide.
 #
+# Google Cloud sign-in: Workload Identity Federation, no stored key. GitHub
+# gives the run a short-lived OIDC token; Google trades it for the deployer
+# service account's access, and only for a run of this repository on
+# `development` (the provider's attribute condition). A pull_request run gets
+# a refs/pull/... token, which Google refuses, so a PR cannot deploy.
+#
+# One-time Google Cloud setup (an IAM admin on theowl-462315):
+#   PROJECT=theowl-462315
+#   NUM=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
+#   SA=community-nest-deployer-dev@$PROJECT.iam.gserviceaccount.com
+#   gcloud services enable iamcredentials.googleapis.com sts.googleapis.com --project $PROJECT
+#   gcloud iam workload-identity-pools create github-actions --project $PROJECT \
+#     --location global --display-name "GitHub Actions"
+#   gcloud iam workload-identity-pools providers create-oidc contextnest-community \
+#     --project $PROJECT --location global --workload-identity-pool github-actions \
+#     --issuer-uri https://token.actions.githubusercontent.com \
+#     --attribute-mapping "google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
+#     --attribute-condition "assertion.repository_id == '1220325855' && assertion.ref == 'refs/heads/development'"
+#   gcloud iam service-accounts create community-nest-deployer-dev --project $PROJECT
+#   for r in roles/run.admin roles/artifactregistry.writer roles/storage.admin; do
+#     gcloud projects add-iam-policy-binding $PROJECT --member "serviceAccount:$SA" --role $r
+#   done
+#   gcloud iam service-accounts add-iam-policy-binding \
+#     community-nest-data-dev@$PROJECT.iam.gserviceaccount.com \
+#     --member "serviceAccount:$SA" --role roles/iam.serviceAccountUser
+#   gcloud iam service-accounts add-iam-policy-binding $SA --role roles/iam.workloadIdentityUser \
+#     --member "principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/github-actions/attribute.repository_id/1220325855"
+# (1220325855 is this repository's GitHub id: it survives a rename, a name does not.)
+#
+# Optional repository variables (Settings → Secrets and variables → Actions →
+# Variables), only when the Google Cloud names differ from the defaults below:
+#   GCP_DEV_WIF_PROVIDER  projects/<project number>/locations/global/workloadIdentityPools/github-actions/providers/contextnest-community
+#   GCP_DEV_DEPLOYER_SA   community-nest-deployer-dev@theowl-462315.iam.gserviceaccount.com
+#
 # Required GitHub secrets (Settings → Secrets and variables → Actions):
-#   GCP_DEV_SA_KEY                     base64 of the deployer service-account JSON key
-#                                      (roles: run.admin, artifactregistry.writer,
-#                                       iam.serviceAccountUser, storage.admin)
-#                                      encode:  base64 -w0 key.json   (mac: base64 -i key.json)
 #   DEV_DB_PASSWORD                    Postgres password for user `community`
 #   DEV_PROMPTOWL_KEY                  License key (pk_...)
 #   DEV_PROMPTOWL_BYPASS_SECRET        PromptOwl bypass secret
@@ -18,10 +49,9 @@
 name: Deploy dev (Cloud Run)
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [development]
-  workflow_dispatch: {}   # allow manual redeploy of the current development HEAD
+  workflow_dispatch: {}   # manual redeploy of the current development HEAD; start it on development
 
 # serialize dev deploys: queue a new run behind an in-flight one instead of
 # killing it mid-push / mid-rollout
@@ -31,11 +61,13 @@ concurrency:
 
 jobs:
   deploy:
-    # PR path: only when actually merged (not just closed). Manual dispatch always runs.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true }}
+    # Google trusts only a run on development (see the attribute condition above),
+    # so a manual run started on another branch stops here instead of at sign-in.
+    if: ${{ github.ref == 'refs/heads/development' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write   # the OIDC token Google trades for the deployer's access
 
     env:
       PROJECT: theowl-462315
@@ -44,6 +76,9 @@ jobs:
       SERVICE_ACCOUNT: community-nest-data-dev@theowl-462315.iam.gserviceaccount.com
       BUCKET: community-nest-data-dev
       SQL_INSTANCE: theowl-462315:us-central1:litellm
+      # 619135602958 is the project number in the service's run.app address below.
+      WIF_PROVIDER: ${{ vars.GCP_DEV_WIF_PROVIDER || 'projects/619135602958/locations/global/workloadIdentityPools/github-actions/providers/contextnest-community' }}
+      DEPLOYER_SA: ${{ vars.GCP_DEV_DEPLOYER_SA || 'community-nest-deployer-dev@theowl-462315.iam.gserviceaccount.com' }}
 
     steps:
       - name: Checkout development
@@ -55,18 +90,19 @@ jobs:
         id: tag
         run: echo "tag=dev-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      # Before setup-gcloud, so gcloud (and docker, through gcloud) use these
+      # credentials. The action writes a gha-creds-*.json file in the workspace
+      # (kept out of the image by .dockerignore) and deletes it when the job ends.
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
-
-      - name: Authenticate to Google Cloud
-        env:
-          GCP_DEV_SA_KEY: ${{ secrets.GCP_DEV_SA_KEY }}
-        run: |
-          set -euo pipefail
-          [ -n "$GCP_DEV_SA_KEY" ] || { echo "::error::missing secret GCP_DEV_SA_KEY"; exit 1; }
-          printf '%s' "$GCP_DEV_SA_KEY" | base64 -d > "$RUNNER_TEMP/gcp-key.json"
-          gcloud auth activate-service-account --key-file="$RUNNER_TEMP/gcp-key.json"
-          gcloud config set project "$PROJECT"
+        with:
+          project_id: ${{ env.PROJECT }}
 
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
@@ -135,4 +171,4 @@ jobs:
 
       - name: Clean up secrets on disk
         if: always()
-        run: rm -f env.yaml "$RUNNER_TEMP/gcp-key.json"
+        run: rm -f env.yaml
