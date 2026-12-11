@@ -56,7 +56,7 @@ test.describe('Hootie on Home (scripted model)', () => {
     const fernhill = await api.createNest(commonFunction.generateEntityName('Fernhill'), 'Hootie suite (safe to delete)');
     const juniper = await api.createNest(commonFunction.generateEntityName('Juniper'), 'Hootie suite (safe to delete)');
     cleanups.push(() => api.deleteCreatedNests());
-    const secret = await api.createDoc(fernhill.id, { title: `Fernhill Pricing ${nonce}`, content: `# Pricing\n\nFERNSECRET${nonce} floor is 12%.\n` });
+    const secret = await api.createDoc(fernhill.id, { title: `Fernhill Pricing ${nonce}`, content: `# Pricing\n\n${nonce} FERNSECRET floor is 12%.\n` });
     const notice = await api.createDoc(juniper.id, { title: `Renewal notice ${nonce}`, content: `# Renewal notice\n\nNotice is due 60 days before the term ends. JUNIPERFACT${nonce}\n` });
     /** Store a message's turns. */
     const script = async (message, rounds) => expect((await api.request('POST', '/hootie/script', { message, rounds })).ok).toBe(true);
@@ -100,7 +100,8 @@ test.describe('Hootie on Home (scripted model)', () => {
     await w.script(message, [
       {
         calls: [
-          { name: 'context_search', input: { query: `renewal pricing FERNSECRET${w.nonce} JUNIPERFACT${w.nonce}` } },
+          // The nonce is in both nests' documents; only Juniper's may come back.
+          { name: 'context_search', input: { query: w.nonce } },
           { name: 'context_list', input: { nest: w.fernhill.id } },
         ],
       },
@@ -112,7 +113,7 @@ test.describe('Hootie on Home (scripted model)', () => {
     await expect(reply).toContainText('I was shown:', SLOW);
     await expect(reply.getByTestId('hootie-citation').filter({ hasText: w.notice.title })).toBeVisible();
     const seen = await page.getByTestId('hootie-panel').innerText();
-    expect(seen).not.toContain(`FERNSECRET${w.nonce}`);
+    expect(seen).not.toContain('FERNSECRET');
     expect(seen).not.toContain(`Fernhill Pricing ${w.nonce}`);
     expect(seen).not.toContain(w.fernhill.name);
 
@@ -174,11 +175,11 @@ test.describe('Hootie on Home (scripted model)', () => {
     await w.script(message, [
       {
         calls: [
-          { name: 'context_app_pin', input: { nest: w.juniper.id, node: w.notice.id, target: 'home' } },
-          { name: 'context_app_pin', input: { nest: w.juniper.id, node: w.notice.id, target: 'nest' } },
+          { name: 'call_tool', input: { tool: 'context_app_pin', arguments: { nest: w.juniper.id, node: w.notice.id, target: 'home' } } },
+          { name: 'call_tool', input: { tool: 'context_app_pin', arguments: { nest: w.juniper.id, node: w.notice.id, target: 'nest' } } },
         ],
       },
-      { text: 'Two pins to confirm.' },
+      { text: 'Two pins to confirm. Tool said: {{tool_results}}' },
     ]);
     const { reply } = await ask(primary_user, message);
     const card = reply.getByTestId('hootie-card-confirm');
