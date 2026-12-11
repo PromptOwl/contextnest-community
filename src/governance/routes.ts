@@ -307,6 +307,9 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
     nodeIds?: string[];
     action?: "approve" | "reject";
     note?: string;
+    /** Reject only: "reject" declines for good; absent or "changes" sends
+     *  back for changes (the single route's default). */
+    kind?: "changes" | "reject";
     /** Approve only: the version of each document the reviewer was shown. */
     baseVersions?: Record<string, number>;
     client?: unknown;
@@ -375,6 +378,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
           rejectedBy: userEmail,
           deciderKeyId: c.get("apiKeyId") ?? null,
           note: body.note!,
+          kind: body.kind === "reject" ? "reject" : "changes",
           baseUrl,
         });
         results.push({ nodeId, ok: true });

@@ -2163,7 +2163,7 @@ export function DocumentEditor({
     !isNew &&
     stewardshipEnabled &&
     !isReviewerOnly &&
-    (isDirty ? outcome === "draft" : status === "draft");
+    (isDirty ? outcome === "draft" : status === "draft" || status === "rejected");
 
   // Own pending submission: edits save themselves to it once typing pauses.
   useEffect(() => {
@@ -2706,6 +2706,7 @@ export function DocumentEditor({
                 title={lifecycleStatusHint(status, {
                   submittedBy: pendingReviewBy,
                   stewardship: stewardshipEnabled,
+                  sentBack: status === "draft" && resolutionKind === "changes",
                 })}
                 data-testid={`document-status-${status}`}
               />

@@ -3031,7 +3031,8 @@ export async function bulkReview(
 }> {
   return request(`/nests/${nestId}/review-queue/bulk`, {
     method: "POST",
-    body: JSON.stringify({ action, nodeIds, note, baseVersions }),
+    // The bulk bar's Reject is a reject for good, as its words say (#768 W2-6).
+    body: JSON.stringify({ action, nodeIds, note, baseVersions, ...(action === "reject" ? { kind: "reject" } : {}) }),
   });
 }
 
@@ -4201,6 +4202,8 @@ export interface NestStreamActivity {
   summary: string;
   /** On a `fields` row (PO-1648): what a task field change set. */
   fields?: StreamItem["fields"];
+  /** On a rejected row: sent back for changes or declined for good. */
+  verdict_kind?: "changes" | "reject";
 }
 
 export interface NestStreamPage {
@@ -4958,7 +4961,10 @@ export interface MyDraft {
   title: string;
   /** Folder path inside the nest ("" for a root-level doc). */
   folder: string;
+  /** "rejected" only when declined for good; a send-back is a draft. */
   status: "draft" | "rejected";
+  /** Sent back for changes and not submitted since (My Work's Sent back). */
+  sent_back?: boolean;
   /** Version that would go to review — shown in the submit dialog. */
   version: number;
   updated_at: string;

@@ -14,6 +14,8 @@ export interface LifecycleHintContext {
   submittedBy?: string | null;
   /** Nest has stewardship on — drafts go through review to go live. */
   stewardship?: boolean;
+  /** The draft's last review was sent back for changes. */
+  sentBack?: boolean;
 }
 
 /** How a closed review ended: sent back for changes (the default, and what a
@@ -30,18 +32,30 @@ const STATUS_WORD: Record<string, string> = {
   // columns may not share a heading.
   approved: "Approved",
   published: "Published",
-  rejected: "Sent back",
+  rejected: "Rejected",
   external_edit_pending: "External Edit",
 };
 
 /**
- * The status word for a document. `rejected` is the stored word for both
- * ways a review closes without publishing; only a reject for good reads
- * "Rejected", a request for changes reads "Sent back".
+ * The status word for a document. A send-back is not a status: the document
+ * is a draft again, and its last review ended "changes" (PO-1723 EX-1). So a
+ * draft whose last review was sent back reads "Sent back"; `rejected` is only
+ * ever a reject for good and reads "Rejected" (glossary; #768 W-3, W2-1).
+ * Pass `kind` from GET /nodes/:id `resolutionKind`, a stream item's
+ * `rejection.kind`, or My Drafts' `sent_back`.
  */
 export function statusWord(status: string, kind?: ResolutionKind | null): string {
-  if (status === "rejected" && kind === "reject") return "Rejected";
+  if (status === "draft" && kind === "changes") return SENT_BACK;
   return STATUS_WORD[status] ?? status.replace(/_/g, " ");
+}
+
+/** A request for changes, as the author's lists and badges name it. */
+export const SENT_BACK = "Sent back";
+
+/** How a review ended without publishing, as one word: "Sent back" for a
+ *  request for changes (and a NULL kind), "Rejected" for a reject for good. */
+export function verdictWord(kind: ResolutionKind | null | undefined): string {
+  return kind === "reject" ? "Rejected" : SENT_BACK;
 }
 
 /** The statuses a person can filter or group documents by, in their words. */
@@ -52,9 +66,9 @@ export const STATUS_FILTER_WORDS: Record<string, string> = {
   rejected: statusWord("rejected"),
 };
 
-/** "Changes requested by Rita" / "Rejected by Rita": the history's words. */
+/** "Sent back by Rita" / "Rejected by Rita": the same words as the badges. */
 export function verdictLine(kind: ResolutionKind | null | undefined, by: string): string {
-  return `${kind === "reject" ? "Rejected" : "Changes requested"} by ${by}`;
+  return `${verdictWord(kind)} by ${by}`;
 }
 
 const STILL_SERVING = "Readers and AI keep seeing the last published version, if there is one.";
@@ -62,6 +76,7 @@ const STILL_SERVING = "Readers and AI keep seeing the last published version, if
 export function lifecycleStatusHint(status: string, ctx: LifecycleHintContext = {}): string {
   switch (status) {
     case "draft":
+      if (ctx.sentBack) return "Sent back by a reviewer. Read their note, edit, and submit again.";
       return ctx.stewardship
         ? `Draft — not published yet. Submit for review to send it to a reviewer. ${STILL_SERVING}`
         : `Draft — not published yet. ${STILL_SERVING}`;
@@ -71,7 +86,7 @@ export function lifecycleStatusHint(status: string, ctx: LifecycleHintContext = 
     case "published":
       return "Published. This version is what readers and AI see.";
     case "rejected":
-      return "Sent back by a reviewer. Read their note, edit, and submit again.";
+      return "Rejected by a reviewer for good. To try again, start a new review.";
     case "external_edit_pending":
       return "Changed outside the app (CLI, MCP or sync). Review the incoming edit to accept or discard it.";
     default:

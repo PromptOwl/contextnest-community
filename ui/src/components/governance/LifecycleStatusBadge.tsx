@@ -22,7 +22,8 @@ interface LifecycleStatusBadgeProps {
   showIcon?: boolean;
   size?: "sm" | "default";
   className?: string;
-  /** How a closed review ended: "reject" reads Rejected, else Sent back. */
+  /** How the last review ended: a draft whose review was sent back
+   *  ("changes") reads Sent back, styled as a verdict. */
   resolutionKind?: ResolutionKind | null;
   /** Tooltip; defaults to the generic meaning of the status. */
   title?: string;
@@ -77,7 +78,8 @@ export function LifecycleStatusBadge({
   resolutionKind,
   "data-testid": testId,
 }: LifecycleStatusBadgeProps) {
-  const config = statusConfig[status] || statusConfig.draft;
+  const sentBack = status === "draft" && resolutionKind === "changes";
+  const config = sentBack ? statusConfig.rejected : statusConfig[status] || statusConfig.draft;
   const Icon = config.icon;
 
   const showVersionInfo =
@@ -89,7 +91,7 @@ export function LifecycleStatusBadge({
   return (
     <Badge
       variant="outline"
-      title={title ?? lifecycleStatusHint(status)}
+      title={title ?? lifecycleStatusHint(status, { sentBack })}
       data-testid={testId}
       className={cn(
         "!rounded-sm",

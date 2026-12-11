@@ -5270,7 +5270,7 @@ async function runTool(
       const list = drafts
         .map(
           (d, i) =>
-            `${i + 1}. **${d.title}** v${d.version} — ${d.status}\n   Path: ${d.nodeId}\n   Last edited: ${d.updatedAt}`,
+            `${i + 1}. **${d.title}** v${d.version} — ${d.sentBack ? "sent back" : d.status}\n   Path: ${d.nodeId}\n   Last edited: ${d.updatedAt}`,
         )
         .join("\n\n");
       // Say when the list is cut off rather than letting an agent read a capped

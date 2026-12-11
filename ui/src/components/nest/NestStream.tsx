@@ -18,7 +18,7 @@
  * reads in pages; Show more reads the next (lib/nest-stream-pages).
  */
 import { fieldChangeDetail, fieldChangeVerb } from "../../../../src/governance/stream-phrase";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, GitBranch, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -29,7 +29,7 @@ import * as api from "../../lib/api";
 import { reads } from "../../lib/queries";
 import { refreshAfterDecision } from "../../lib/decision-refresh";
 import { relTime } from "../../lib/dates";
-import { PUBLISH, statusWord } from "../../lib/lifecycle-status";
+import { PUBLISH, statusWord, verdictWord } from "../../lib/lifecycle-status";
 import { STREAM_FILTERS, STREAM_FILTER_LABELS, type StreamFilter } from "../../lib/nest-tabs";
 import { mergeStreamPages } from "../../lib/nest-stream-pages";
 
@@ -330,7 +330,7 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
     const v = d.decided!;
     const decider = who(v.by_name, v.by);
     const outside = d.kind === "external_edit";
-    const rejectedWord = statusWord("rejected", outside ? "reject" : v.kind);
+    const rejectedWord = verdictWord(outside ? "reject" : v.kind);
     const verb = v.status === "rejected" ? rejectedWord.toLowerCase() : outside ? "accepted" : "published";
     return (
       <li className="flex gap-3 border-b py-3.5 last:border-b-0" data-testid="nest-stream-decided" data-kind={d.kind}>
@@ -368,7 +368,9 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
           : a.kind === "approved" || a.kind === "published"
           ? "published"
           : a.kind === "rejected"
-            ? "got changes requested on"
+            ? a.verdict_kind === "reject"
+              ? "had a change rejected on"
+              : "had a change sent back on"
             : "updated";
   return (
     <li className="flex gap-3 border-b py-3.5 last:border-b-0" data-testid="nest-stream-activity">
@@ -404,6 +406,18 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
   const page = stream.data ? mergeStreamPages(stream.data.pages) : null;
   const needs = page?.needs_decision ?? count.data?.needs_decision ?? 0;
   const pending = page?.pending ?? [];
+  // A reader decides nothing here, so Needs your decision is not theirs to
+  // see, and what is open is "In review", not waiting on them (#768 W2-8).
+  const meta = useQuery(reads.nest(nestId));
+  const decidesNothing =
+    meta.data?.permission === "read" &&
+    !(meta.data?.roles ?? []).some((r) => r !== "viewer") &&
+    needs === 0 &&
+    !pending.some((p) => p.can_decide);
+  const filters = decidesNothing ? STREAM_FILTERS.filter((f) => f !== "needs") : STREAM_FILTERS;
+  useEffect(() => {
+    if (decidesNothing && filter === "needs") onFilterChange("everything" as StreamFilter);
+  }, [decidesNothing, filter, onFilterChange]);
   const earlier: EarlierRow[] = [
     ...(page?.decided ?? []).map((d) => ({ at: d.decided!.at, decision: d })),
     ...(page?.activity ?? []).map((a) => ({ at: a.at, activity: a })),
@@ -421,7 +435,7 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
       {/* One row, scrolled sideways on a narrow screen: never three wrapped
           rows of chips above the first item. */}
       <div role="tablist" aria-label="Stream filters" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
-        {STREAM_FILTERS.map((f) => {
+        {filters.map((f) => {
           const selected = filter === f;
           return (
             <button
@@ -466,11 +480,11 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
           {pending.length > 0 && filter !== "needs" && (
             // Under Needs your decision the chip already says what these are.
             <h2 id="nest-stream-waiting" className="text-xs font-medium text-muted-foreground" data-testid="nest-stream-waiting-heading">
-              Waiting for a decision
+              {pending.some((p) => p.can_decide) ? "Waiting for a decision" : statusWord("pending_review")}
             </h2>
           )}
           {pending.length > 0 && (
-            <ul aria-label="Waiting for a decision" className="border-b">
+            <ul aria-label={pending.some((p) => p.can_decide) ? "Waiting for a decision" : statusWord("pending_review")} className="border-b">
               {pending.map((item) => (
                 <PendingItem
                   key={item.id}

@@ -130,11 +130,11 @@ test.describe('Nest overview', () => {
     await api.submitForReview(nest.id, pending.id);
 
     await page.gotoNest(nest.id);
-    await expect.poll(() => page.factTexts(), WRITE).toEqual(['1 document', '1 edited this week', '0 AI ready', '1 pending review']);
+    await expect.poll(() => page.factTexts(), WRITE).toEqual(['1 document', '1 edited this week', '0 AI ready', '1 in review']);
     // "0 AI ready" carries no green dot — a zero mustn't look healthy.
     await expect(page.facts.locator('.bg-emerald-500')).toHaveCount(0);
 
-    await page.factLink('1 pending review').click();
+    await page.factLink('1 in review').click();
     // The review queue is My Work now: the link leaves the nest for it.
     await expect(page.page).toHaveURL(/my-work/);
     await expect(page.page.getByTestId('my-work-filter-chips')).toBeVisible();

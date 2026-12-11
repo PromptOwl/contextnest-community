@@ -327,7 +327,7 @@ export function NestSettingsModal({
                   New documents will start as <strong>drafts</strong>. This also
                   changes what &ldquo;publishing&rdquo; means in this nest:
                   with stewardship on, the document editor shows
-                  <em> Publish (requires approval)</em>; with it off,
+                  <em> Submit for review</em>; with it off,
                   saving auto-publishes and an <em>Auto-published</em> badge
                   appears next to the title.
                 </p>

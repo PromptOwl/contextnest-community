@@ -63,6 +63,7 @@ export function MyWorkReviewPane({
           title={node.data?.node?.title}
           status={node.data?.node?.status}
           version={node.data?.node?.version}
+          resolutionKind={(node.data?.node as any)?.resolutionKind}
           onOpenDocument={() => onOpenDocument(nodeId)}
           onClose={onClose}
         />

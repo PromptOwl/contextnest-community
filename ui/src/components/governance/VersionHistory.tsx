@@ -24,6 +24,7 @@ import { parseServerDate } from "@/lib/dates";
 import { formatClient, type ClientAttribution } from "@/lib/client-attribution";
 import { versionAgent, clientTitle } from "@/lib/version-author";
 import { NEVER_PUBLISHED_HINT } from "./version-hints";
+import { SENT_BACK } from "@/lib/lifecycle-status";
 
 export interface Version {
   version: number;
@@ -491,7 +492,7 @@ export function VersionHistory({
                   {previewVersion.resolutionStatus === "rejected"
                     ? previewVersion.resolutionKind === "reject"
                       ? "Rejected by"
-                      : "Changes requested by"
+                      : `${SENT_BACK} by`
                     : "Approved by"}{" "}
                   {previewVersion.resolvedBy}: {previewVersion.resolutionNote}
                 </div>
@@ -710,7 +711,7 @@ export function VersionHistory({
                           {version.resolutionStatus === "rejected"
                             ? version.resolutionKind === "reject"
                               ? "Rejected by"
-                              : "Changes requested by"
+                              : `${SENT_BACK} by`
                             : "Approved by"}
                           :{" "}
                           <span className="font-medium text-foreground/80">

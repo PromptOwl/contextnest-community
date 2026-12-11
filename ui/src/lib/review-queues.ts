@@ -3,12 +3,31 @@ import type { HomeDecision, MyDraft, WorkItem } from "./api";
 
 export type ReviewQueueKey = "review" | "sent_back" | "drafts" | "mine";
 
-/** A draft that came back from a reviewer lives in Sent back; the rest in Drafts. */
+/** A draft a reviewer sent back for changes lives in Sent back; the rest,
+ *  including one rejected for good, in Drafts (glossary; #768 W2-1). */
 export function splitDrafts(drafts: readonly MyDraft[]) {
   return {
-    sentBack: drafts.filter((d) => d.status === "rejected"),
-    drafts: drafts.filter((d) => d.status !== "rejected"),
+    sentBack: drafts.filter((d) => d.sent_back === true),
+    drafts: drafts.filter((d) => d.sent_back !== true),
   };
+}
+
+/** Whether My Work should open on Sent back instead of an empty Needs your
+ *  decision (#768 W-10): only after the inbox loaded successfully with nothing
+ *  waiting — never while it is loading or after it failed, where the Retry
+ *  card must stay (EX-34, PO-1839) — and never over the person's own choice. */
+export function opensOnSentBack(s: {
+  chosen: boolean;
+  loading: boolean;
+  failed: boolean;
+  draftsLoaded: boolean;
+  paneOpen: boolean;
+  queue: ReviewQueueKey;
+  waiting: number;
+  sentBack: number;
+}): boolean {
+  if (s.chosen || s.loading || s.failed || !s.draftsLoaded || s.paneOpen) return false;
+  return s.queue === "review" && s.waiting === 0 && s.sentBack > 0;
 }
 
 /** Only the reviews whose version is still the newest. A server that doesn't

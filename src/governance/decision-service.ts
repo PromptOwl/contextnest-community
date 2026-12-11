@@ -152,6 +152,8 @@ export interface ActivityItem {
   summary: string;
   /** On a `fields` row: what a task field change set (PO-1648). */
   fields?: StreamItem["fields"];
+  /** On a `rejected` row: sent back for changes or declined for good. */
+  verdict_kind?: "changes" | "reject";
 }
 
 export interface NestDecisions {
@@ -906,6 +908,7 @@ export async function nestDecisions(opts: {
         by_agent: !!s.client?.agent || isAgent(s.author),
         summary: s.summary,
         ...(s.kind === "fields" ? { fields: s.fields ?? [] } : {}),
+        ...(s.kind === "rejected" && s.rejection ? { verdict_kind: s.rejection.kind } : {}),
       });
       if (activity.length === activityLimit) break;
     }

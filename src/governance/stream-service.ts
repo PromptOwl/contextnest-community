@@ -246,8 +246,10 @@ function postClient(raw: string | null): ClientMetadata | null {
  *   published → a later edit that went live without a review
  *   updated   → a later edit still in draft / pending review
  */
-export function kindOf(version: number, status: string, reviewedApproved: boolean): StreamKind {
-  if (status === "rejected") return "rejected";
+export function kindOf(version: number, status: string, reviewedApproved: boolean, reviewedRejected = false): StreamKind {
+  // A send-back stores the version as a draft (PO-1723 EX-1), so the review
+  // row, not the status, says it was turned down.
+  if (status === "rejected" || reviewedRejected) return "rejected";
   if (reviewedApproved) return "approved";
   if (version <= 1) return "created";
   if (status === "published" || status === "approved") return "published";
@@ -554,7 +556,7 @@ export async function getDocStream(params: {
     const version = Number(r.version);
     const read = versionsRead[idx];
     if (!read || !params.readVersion || version <= 1) return null;
-    const kind = kindOf(version, r.status, approved.has(`${r.nest_id}\u0000${r.node_id}@${version}`));
+    const kind = kindOf(version, r.status, approved.has(`${r.nest_id}\u0000${r.node_id}@${version}`), !!r.rejected_by);
     if (kind !== "published" && kind !== "updated") return null;
     if (r.status === "pending_review") return null;
     const cur = taskFieldsOf((read.frontmatter ?? {}).metadata);
@@ -606,7 +608,9 @@ export async function getDocStream(params: {
       type,
       tags,
       version,
-      status: r.status,
+      // A version a send-back closed is a draft; only a reject for good is
+      // "rejected" (rows written "rejected" by a send-back before #768 too).
+      status: r.status === "rejected" && r.rejection_kind !== "reject" ? "draft" : r.status,
       author: isPublic ? null : r.author,
       authorName: isPublic ? null : r.system_name || r.author_name || null,
       client: isPublic ? null : postClient(r.client_json),
@@ -620,7 +624,7 @@ export async function getDocStream(params: {
       commentCount: isPublic ? null : commentMap.get(k) ?? 0,
       ...(() => {
         const changes = fieldChanges[idx];
-        if (!changes) return { kind: kindOf(version, r.status, approved.has(`${k}@${version}`)), fields: null };
+        if (!changes) return { kind: kindOf(version, r.status, approved.has(`${k}@${version}`), !!r.rejected_by), fields: null };
         // Names, never emails; a public reader gets no assignee at all.
         const shown: StreamFieldChange[] = changes
           .filter((c) => !(isPublic && c.field === "assignee"))
@@ -658,6 +662,10 @@ export async function getDocStream(params: {
 export function personNote(raw: string | null): string | null {
   const note = raw?.trim();
   if (!note || isAutoPublishStamp(note)) return null;
+  // The default notes approve wrote before #768 carried a review id or the old
+  // verb ("Approved review request <id>", "Approved in bulk review"): nothing a
+  // person wrote, so nothing to show (W2-3).
+  if (/^Approved review request \S+$/i.test(note) || /^Approved in bulk review$/i.test(note)) return null;
   return note;
 }
 

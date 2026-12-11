@@ -94,15 +94,16 @@ export function postIdentity(item: Pick<StreamItem, "author" | "authorName" | "c
 }
 
 /** What happened, as the verb before the title. */
-export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields">): string {
+export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields"> & { rejection?: StreamItem["rejection"] }): string {
   if (item.status === "pending_review") return "submitted for review";
   switch (item.kind) {
     case "fields":
       return fieldChangeVerb(item.fields);
+    // The glossary's words: Publish, Sent back, Rejected (#768 W2-1, W2-3).
     case "approved":
-      return "got approval on";
+      return "had a change published on";
     case "rejected":
-      return "got changes requested on";
+      return item.rejection?.kind === "reject" ? "had a change rejected on" : "had a change sent back on";
     case "updated":
       return "edited";
     default:

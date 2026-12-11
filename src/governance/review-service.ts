@@ -95,6 +95,15 @@ async function alignFileWithReview(nestId: string, nodeId: string, review: "open
   await storage.patchFrontmatter(live, { status: "pending_review" as any });
 }
 
+/** A person as the history names them: their display name, else the part of
+ *  the email before the @. */
+async function personLabel(email: string): Promise<string> {
+  const row = (await getDb()
+    .get("SELECT name FROM users WHERE LOWER(email) = ?", [email.toLowerCase()])
+    .catch(() => undefined)) as { name?: string | null } | undefined;
+  return row?.name?.trim() || email.split("@")[0];
+}
+
 /** The code cancelReview refuses with when the caller may not withdraw. */
 const WITHDRAW_REFUSED = "WITHDRAW_REFUSED";
 
@@ -459,7 +468,9 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
     // not be recorded as approved (same as bulk approve). The engine publish
     // gives the file frontmatter.checksum + status:published, without which
     // drift detection silently no-ops on later local edits.
-    const note = params.note || `Approved review request ${pending.id}`;
+    // The history's words: the verb on the button and the person, never an id
+    // (#768 walk-through W2-3).
+    const note = params.note || `Published by ${await personLabel(params.approvedBy)}`;
     // Heals documents submitted before submit aligned the file (the stuck
     // production case): a pending review on a file that says rejected.
     await alignFileWithReview(params.nestId, params.nodeId, "open");
@@ -598,7 +609,7 @@ export async function approveMany(params: {
       }
       if (eligible.length === 0) return;
 
-      const note = params.note || "Approved in bulk review";
+      const note = params.note || `Published in a batch by ${await personLabel(params.approvedBy)}`;
       let result: { published: Array<{ id: string; version: number }>; failed: Array<{ id?: string; error: string }> };
       try {
         result = await engineApi.run("context_import", {
@@ -940,7 +951,11 @@ export async function reject(params: {
       throw new ReviewRefusal(check.reason);
     }
 
-    await closeReview(params.nestId, params.nodeId, pending, { status: "rejected", by: params.rejectedBy, note: params.note, kind }, { version, status: "rejected" });
+    await closeReview(params.nestId, params.nodeId, pending, { status: "rejected", by: params.rejectedBy, note: params.note, kind },
+      // A send-back makes it a draft again; "Sent back" is how the review
+      // ended, not a status (PO-1723 EX-1). Only a reject for good stays
+      // rejected.
+      { version, status: kind === "reject" ? "rejected" : "draft" });
 
     return { pending, version };
   });
