@@ -18,7 +18,7 @@ describe("dashboard page registry", () => {
     expect(ids).toEqual([
       "home", "nests", "my-work", "my-drafts", "chat", "stream",
       "teams", "api-keys", "connected-apps", "control-room",
-      "teammates", "settings", "trace", "messages",
+      "teammates", "settings", "templates", "trace", "messages",
       "guide", "account",
     ]);
     const orders = appPages.map((p) => p.order);
@@ -75,7 +75,7 @@ describe("dashboard rail groups", () => {
     expect(appPageIdFromPath("/account")).toBe("account");
   });
 
-  it("lists the admin pages inside Workspace settings for admins only", () => {
+  it("lists the admin pages inside Workspace settings for admins only (PO-1620 EX-10: Templates too)", () => {
     const settingsIds = (caps: Parameters<typeof appRail>[0]) =>
       appRail(caps).groups.find((g) => g.id === "settings")!.pages.map((p) => p.id);
     expect(settingsIds({ isAdmin: true, isSuperadmin: true })).toEqual([
@@ -83,6 +83,7 @@ describe("dashboard rail groups", () => {
       "api-keys",
       "teammates",
       "settings",
+      "templates",
       "trace",
       "messages",
     ]);

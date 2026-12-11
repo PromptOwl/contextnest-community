@@ -59,6 +59,12 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_appearance: read("View appearance", "Returns the server's navigation rail color; changes nothing."),
   context_appearance_update: overwrite("Set navigation color", "Replaces the server-wide navigation rail color for every user (an empty value restores the default)."),
   context_onboarding: read("Onboarding status", "Reads the caller's welcome-screen state, the activity trace and the caller's own distill job; changes nothing."),
+  // Nest templates (PO-1619).
+  context_template_libraries: read("List templates", "Lists the template libraries and their templates for a server admin; changes nothing."),
+  context_template_library_add: overwrite("Add template library", "Changes the server-wide list of template library nests (what every New nest picker offers)."),
+  context_template_library_remove: overwrite("Remove template library", "Removes a nest from the server-wide template library list, so its templates leave every New nest picker; no document is deleted."),
+  context_template_retire: add("Retire template", "Writes a manifest change as a new draft submitted for review in the library; takes effect only when a reviewer approves it."),
+  context_template_save: add("Save as template", "Writes a nest's snapshot into a template library as new drafts submitted for review; publishes nothing and overwrites no approved text (a re-save drafts a new version)."),
   context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
   context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),

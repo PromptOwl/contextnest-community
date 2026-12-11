@@ -31,6 +31,9 @@ describe("the recipe text", () => {
     for (const re of STEPS) expect(APP_RECIPE).toMatch(re);
     // The frame's sandbox has no allow-forms: a <form> never submits.
     expect(APP_RECIPE).toMatch(/not a <form>/);
+    // The one place agents learn an app can write rows, and that both parts need approving (#764 review).
+    expect(APP_RECIPE).toMatch(/reads and writes table rows/);
+    expect(APP_RECIPE).toMatch(/the view and the artifact approved/);
     // Compact: it rides on every tools/list.
     expect(APP_RECIPE.length).toBeLessThanOrEqual(900);
   });

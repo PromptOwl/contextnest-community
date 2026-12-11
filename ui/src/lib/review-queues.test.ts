@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crumbFolders, reviewQueueTotal, splitDrafts, upToDateReviews } from "./review-queues";
+import { crumbFolders, outsideEditsByNest, reviewQueueTotal, splitDrafts, upToDateReviews } from "./review-queues";
 import { latestSendBack, reviewActivity } from "./review-activity";
 
 const draft = (id: string, status: "draft" | "rejected") => ({ node_id: id, status }) as any;
@@ -59,5 +59,24 @@ describe("latest send-back", () => {
   });
   it("is null when nothing was sent back", () => {
     expect(latestSendBack([{ version: 1, resolutionStatus: "approved", resolutionNote: "ok" }])).toBeNull();
+  });
+});
+
+describe("outside edits under My Work's Needs your decision", () => {
+  const d = (kind: string, nest: string) => ({ kind, nest_id: nest, nest_name: nest === "n1" ? "Fernhill" : "Juniper" }) as any;
+
+  it("counts only edits made outside the app, per nest, in the order their nests first appear", () => {
+    const rows = outsideEditsByNest([d("review", "n1"), d("external_edit", "n2"), d("external_edit", "n1"), d("external_edit", "n2"), d("access", "n1")]);
+    expect(rows).toEqual([
+      { nest_id: "n2", nest_name: "Juniper", count: 2 },
+      { nest_id: "n1", nest_name: "Fernhill", count: 1 },
+    ]);
+  });
+
+  it("follows My Work's nest filter, and says nothing when nothing came", () => {
+    expect(outsideEditsByNest([d("external_edit", "n1"), d("external_edit", "n2")], (id) => id === "n1")).toEqual([
+      { nest_id: "n1", nest_name: "Fernhill", count: 1 },
+    ]);
+    expect(outsideEditsByNest(undefined)).toEqual([]);
   });
 });

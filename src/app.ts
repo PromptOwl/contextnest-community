@@ -99,6 +99,7 @@ import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
+import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
@@ -2994,6 +2995,11 @@ export function createApp(): Hono<AuthEnv> {
   // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
   app.use("/recipes", flexAuthMiddleware);
   app.route("/recipes", recipeRoutes);
+
+  // Nest templates managed in the product (PO-1619): save a nest as a
+  // template into a library. Global like /recipes.
+  app.use("/templates/*", flexAuthMiddleware);
+  app.route("/templates", templateRoutes);
 
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);

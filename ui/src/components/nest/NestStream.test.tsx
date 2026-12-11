@@ -115,14 +115,22 @@ describe("the nest's Stream", () => {
     expect(count(html, "nest-stream-needs-count")).toBe(0);
   });
 
-  it("EX-10: a decided draft sits under Earlier, already decided, naming who decided", () => {
+  it("EX-10: a decided draft sits under Earlier, naming who decided", () => {
     const html = render("everything", {
       decided: [draft({ can_decide: false, decided: { status: "approved", by: "priya@fernhill.test", by_name: "Priya", at: "2026-12-04 10:00:00", note: null } })],
     });
-    expect(html).toContain("Earlier, already decided");
+    // Earlier holds plain activity too (an edit, a new task), not only decisions.
+    expect(html).toMatch(/id="nest-stream-earlier"[^>]*>Earlier</);
+    expect(html).not.toContain("already decided");
     expect(count(html, "nest-stream-decided")).toBe(1);
     expect(html).toMatch(/Priya.*published.*Juniper Health account notes/);
     expect(count(html, "nest-stream-pending")).toBe(0);
+  });
+
+  it("under Everything, what waits has its own heading; under Needs your decision the chip says it", () => {
+    const pending = [draft({ can_decide: false })];
+    expect(render("everything", { pending })).toContain("Waiting for a decision</h2>");
+    expect(count(render("needs", { needs_decision: 1, pending: [draft()] }), "nest-stream-waiting-heading")).toBe(0);
   });
 
   it("Given nothing waits under Needs your decision, then it says so", () => {

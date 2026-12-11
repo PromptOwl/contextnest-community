@@ -535,7 +535,7 @@ test.describe('My Work', () => {
         new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.workRow(reviewTitle).locator('span.uppercase')).toHaveCount(0);
-      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Approve ${reviewTitle}`);
+      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Publish ${reviewTitle}`);
 
       // A request reads the same way under its kind badge; its reason is in the pane.
       await expect(myWork.rowKind(flaggedTitle)).toHaveText(/^deletion$/i);
@@ -550,7 +550,7 @@ test.describe('My Work', () => {
       await expect(myWork.requestPane).toContainText(reason);
     });
 
-    test('CN-WORK-009: reviews are listed before requests in the Review queue', async ({
+    test('CN-WORK-009: reviews are listed before requests in the Needs your decision queue', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -614,7 +614,7 @@ test.describe('My Work', () => {
       // The row's own Approve: the batch confirm for that one row, a comment
       // offered, never demanded.
       await myWork.rowApprove(plain.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(confirm).toContainText(`${plain.title}.`);
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
@@ -622,7 +622,7 @@ test.describe('My Work', () => {
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      await expect(myWork.toast('1 document approved')).toBeVisible(WRITE);
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
       await expect(myWork.workRow(plain.title)).toHaveCount(0);
       await expect
         .poll(async () => (await api.latestReview(nest.id, plain.id))?.status ?? null, WRITE)
@@ -633,7 +633,7 @@ test.describe('My Work', () => {
       await expect(myWork.reviewPane).toContainText(noted.title);
       await myWork.paneAddComment.click();
       await myWork.paneNote.fill(note);
-      await expect(myWork.paneApprove).toHaveText('Post comment & approve');
+      await expect(myWork.paneApprove).toHaveText('Post comment & publish');
       await myWork.paneApprove.click();
 
       await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
@@ -908,7 +908,7 @@ test.describe('My Work', () => {
       await expect(myWork.rowCheckbox(second.title)).toHaveAttribute('aria-checked', 'false');
       await expect(myWork.selectedLabel).toHaveText('1 selected');
       await expect(myWork.selectAll).toHaveAttribute('aria-checked', 'mixed');
-      await expect(myWork.bulkApprove).toHaveText('Approve 1');
+      await expect(myWork.bulkApprove).toHaveText('Publish 1');
       await expect(myWork.bulkReject).toHaveText('Reject 1');
 
       // Unticking it takes it back out.
@@ -924,7 +924,7 @@ test.describe('My Work', () => {
       await expect(myWork.inboxRows.locator('button[role="checkbox"][aria-checked="true"]')).toHaveCount(
         reviews
       );
-      await expect(myWork.bulkApprove).toHaveText(`Approve ${reviews}`);
+      await expect(myWork.bulkApprove).toHaveText(`Publish ${reviews}`);
 
       // A request row holds the column but cannot be ticked or batch-decided.
       const requestCheckbox = myWork.rowCheckbox(flaggedTitle);
@@ -947,7 +947,7 @@ test.describe('My Work', () => {
 
       // A row's own Approve selects just that row; dismissing its confirm undoes it.
       await myWork.rowApprove(first.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(myWork.rowCheckbox(first.title)).toHaveAttribute('aria-checked', 'true');
       await myWork.page.keyboard.press('Escape');
@@ -1011,7 +1011,7 @@ test.describe('My Work', () => {
       await myWork.rowCheckbox('Lone review').click();
       await expect(myWork.selectedLabel).toHaveText('51 selected');
       await expect(myWork.capWarning).toHaveCount(0);
-      await expect(myWork.bulkApprove).toHaveText('Approve 51');
+      await expect(myWork.bulkApprove).toHaveText('Publish 51');
       await expect(myWork.bulkApprove).toBeEnabled();
     });
 
@@ -1040,18 +1040,18 @@ test.describe('My Work', () => {
       // ── Everything goes through: one plain success line ──
       await myWork.rowCheckbox(approveA.title).click();
       await myWork.rowCheckbox(approveB.title).click();
-      await expect(myWork.bulkApprove).toHaveText('Approve 2');
+      await expect(myWork.bulkApprove).toHaveText('Publish 2');
       await myWork.bulkApprove.click();
 
-      const approveDialog = myWork.reasonDialog('Approve 2 documents?');
+      const approveDialog = myWork.reasonDialog('Publish 2 documents?');
       await expect(approveDialog).toBeVisible();
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
-      await expect(myWork.reasonConfirm).toHaveText('Approve all');
+      await expect(myWork.reasonConfirm).toHaveText('Publish all');
       // An approval comment is offered, never demanded.
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      const success = myWork.toast('2 documents approved');
+      const success = myWork.toast('2 documents published');
       await expect(success).toBeVisible(WRITE);
       await expect(success).toHaveAttribute('data-type', 'success');
       await expect(approveDialog).toHaveCount(0);

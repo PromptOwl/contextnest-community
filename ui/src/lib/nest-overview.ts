@@ -45,8 +45,10 @@ export interface OverviewFact {
   text: string;
   /** Status dot, in the reader's provenance colours: ok = emerald, warn = amber. */
   tone?: "ok" | "warn";
-  /** The fact opens something — "review" jumps to the Review Queue tab. */
-  action?: "review";
+  /** The fact opens the nest's Stream: "decide" on Needs your decision (what
+   *  this viewer decides), "stream" on Everything (what waits on anyone, which
+   *  includes drafts this viewer cannot decide, such as their own). */
+  action?: "decide" | "stream";
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -73,9 +75,11 @@ export function overviewFacts(input: {
   if (g) {
     // The green dot only on a real count — "0 AI ready" must not look healthy.
     facts.push({ key: "ai-ready", text: `${g.approved} AI ready`, ...(g.approved > 0 ? { tone: "ok" as const } : {}) });
-    // Opens the queue too — a count you can't click reads as a dead end (CU-wdqcq04wnu).
-    if (g.pending > 0) facts.push({ key: "pending", text: `${g.pending} pending review`, tone: "warn", action: "review" });
-    if (g.needsDecision > 0) facts.push({ key: "review", text: `${g.needsDecision} waiting on your decision`, action: "review" });
+    // Opens the Stream too — a count you can't click reads as a dead end
+    // (CU-wdqcq04wnu). On Everything: Needs your decision would say "Nothing
+    // waits on your decision" to someone whose own draft is the one pending.
+    if (g.pending > 0) facts.push({ key: "pending", text: `${g.pending} pending review`, tone: "warn", action: "stream" });
+    if (g.needsDecision > 0) facts.push({ key: "review", text: `${g.needsDecision} waiting on your decision`, action: "decide" });
   }
   return facts;
 }

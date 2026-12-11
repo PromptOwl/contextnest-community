@@ -90,7 +90,9 @@ import {
   Activity,
   LayoutPanelTop,
   FileDiff,
+  AppWindow,
 } from "lucide-react";
+import { viewTypeLabel } from "@/lib/app-starter";
 import { Switch } from "@/components/ui/switch";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
 import { documentActions } from "../lib/document-actions";
@@ -3952,8 +3954,12 @@ export function DocumentEditor({
                                 ]
                                 : []),
                             ] as const
-                          ).map(({ value, label, Icon, on }, i) => {
+                          ).map(({ value, label: typeLabel, Icon: TypeIcon, on }, i) => {
                             const active = currentTypeValue === value;
+                            // A view whose layout has an html block is an app (PO-1617).
+                            const isApp = value === "view" && viewHasApp;
+                            const label = value === "view" ? viewTypeLabel(isApp) : typeLabel;
+                            const Icon = isApp ? AppWindow : TypeIcon;
                             return (
                               <button
                                 key={value}
@@ -3970,7 +3976,9 @@ export function DocumentEditor({
                                         : value === "tool"
                                           ? "Tool — the body is code an agent can call"
                                           : value === "view"
-                                            ? "View — a layout of blocks over other nodes"
+                                            ? isApp
+                                              ? "App — a view whose layout has an html block"
+                                              : "View — a layout of blocks over other nodes"
                                             : `${label} (runnable)`
                                 }
                                 onClick={() => {
@@ -4153,7 +4161,7 @@ export function DocumentEditor({
                             ? "Artifact HTML"
                             : effectiveType === "tool"
                               ? "Tool source (code)"
-                              : "Table data (CSV)"}
+                              : "Table data"}
                         </div>
                       )}
                       {compareVersion != null ? (

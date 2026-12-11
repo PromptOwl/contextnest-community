@@ -69,11 +69,23 @@ export function pinTileProps(type: string | null | undefined): { isApp?: boolean
   return {};
 }
 
-/** The pin menu's words: a tile says where it goes. */
-export function pinMenuLabels(isApp: boolean): { everyone: string; me: string } {
-  return isApp
-    ? { everyone: "Pin to nest front", me: "Pin to my Home" }
-    : { everyone: "Pin for everyone", me: "Pin for me" };
+/**
+ * The pin menu's words, the same for every kind (a document, a view, a table,
+ * an artifact, a board): one pin is for everyone in the nest, the other goes
+ * to my Home. A tile and a document used to say it differently ("Pin to nest
+ * front" / "Pin for me") for the same two pins.
+ */
+export const PIN_WORDS = {
+  everyone: "Pin for everyone",
+  me: "Pin to my Home",
+  unpinEveryone: "Unpin for everyone",
+  unpinMe: "Unpin from my Home",
+  pinnedEveryone: "Pinned for everyone",
+  pinnedMe: "Pinned to your Home",
+} as const;
+
+export function pinMenuLabels(): { everyone: string; me: string } {
+  return { everyone: PIN_WORDS.everyone, me: PIN_WORDS.me };
 }
 
 // ─── The empty Apps row (PO-1615) ─────────────────────────────────────────

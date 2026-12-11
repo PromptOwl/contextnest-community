@@ -14,6 +14,7 @@
 
 import type { Recipe, RecipeApplied } from "./recipes";
 import { MENTION_INVITE_EVENT, mentionInviteFrom } from "./mention-invite";
+import type { RetireResult, TemplateAdminView } from "./templates";
 import { clearDraft } from "./draft";
 import type { LastEdit } from "./version-author";
 import { streamQueryString, type StreamQuery } from "./doc-stream";
@@ -1453,6 +1454,15 @@ export async function createNest(name: string, description?: string, recipe?: st
 
 /** The recipe catalog a new nest can start from, Blank last. */
 export const listRecipes = () => request<{ recipes: Recipe[] }>("/recipes");
+
+// ─── Templates admin (PO-1620), server admins ───────────────────────────────
+export const listTemplateLibraries = () => request<TemplateAdminView>("/templates/libraries");
+export const addTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>("/templates/libraries", { method: "POST", body: JSON.stringify({ nest_id: nestId }) });
+export const removeTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>(`/templates/libraries/${encodeURIComponent(nestId)}`, { method: "DELETE" });
+export const retireTemplate = (libraryNestId: string, templateId: string, retired: boolean) =>
+  request<RetireResult>("/templates/retire", { method: "POST", body: JSON.stringify({ library_nest_id: libraryNestId, template_id: templateId, retired }) });
 
 export async function deleteNest(nestId: string) {
   return request("/nests/" + nestId, { method: "DELETE" });

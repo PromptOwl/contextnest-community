@@ -3,8 +3,9 @@
  * nest. They sit beside My Work and My Drafts and are on every screen, so the
  * top bar never changes shape from one page to the next.
  *
- * Inside a nest, Views lists that nest's views (the Review queue and External
- * edits live in the nest's Stream since PO-1629). On the dashboard there is no nest yet, so
+ * Inside a nest, Views lists that nest's views: first its three (Chat,
+ * Documents, Stream with what waits on your decision, as the header switch
+ * names them), then Board, Graph and the rest. On the dashboard there is no nest yet, so
  * the same menu stays live and starts with a nest picker instead of going dead.
  * Connect is one quiet labelled item here and nowhere else. An open document's
  * edit actions (Publish, Save draft, Submit) follow New document.
@@ -13,7 +14,7 @@
  */
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Home, LayoutGrid, Plug, Plus } from "lucide-react";
+import { AlignLeft, ChevronDown, FileText, Home, LayoutGrid, MessageCircle, Plug, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -88,6 +89,7 @@ export function TopBarTools({
   // public reader gets no entry (GET /nests/:id `member`).
   const isMember = (meta.data as any)?.member === true;
   const chatOn = meta.data?.chat;
+  const grantOnly = (meta.data as any)?.grant_only === true;
   const views = useMemo(
     () =>
       caps
@@ -97,15 +99,29 @@ export function TopBarTools({
           isMember,
           chatOn,
           stewardshipEnabled,
+          grantOnly,
         })
         : [],
-    [caps, workflowPlaneEnabled, agentStreamEnabled, isMember, chatOn, stewardshipEnabled],
+    [caps, workflowPlaneEnabled, agentStreamEnabled, isMember, chatOn, stewardshipEnabled, grantOnly],
   );
+  // The nest's three views come first, in the header switch's order and with
+  // its Stream count, so the menu and the switch name the same places.
+  const hasStream = views.some((v) => v.id === "stream");
+  const decisions = useQuery({ ...reads.nestDecisionCount(nestId ?? ""), enabled: !!nestId && hasStream });
+  const streamCount = decisions.data?.needs_decision ?? 0;
   // Dashboard: the nests to pick from.
   const nestList = useQuery({ ...reads.nestList(), enabled: !nestId });
 
   if (nestId && caps?.isReaderView) return null;
 
+  const THREE: Record<string, { label: string; icon: typeof Home }> = {
+    channels: { label: "Chat", icon: MessageCircle },
+    documents: { label: "Documents", icon: FileText },
+    stream: { label: "Stream", icon: AlignLeft },
+  };
+  const three = ["channels", "documents", "stream"]
+    .map((id) => views.find((v) => v.id === id))
+    .filter((v): v is NestSidebarView => !!v);
   const grouped = views.filter((v) => v.group === "views" && v.id !== "channels");
   const viewActive =
     grouped.some((v) => v.id === activeView) ||
@@ -159,19 +175,29 @@ export function TopBarTools({
           )}
           {nestId && (
             <>
-              {views
-                .filter((v) => v.id === "documents")
-                .map((v) => (
+              {three.map((v) => {
+                const { label, icon: Icon } = THREE[v.id];
+                return (
                   <DropdownMenuItem
                     key={v.id}
                     onSelect={() => onOpen(v)}
-                    className="cursor-pointer"
+                    className={cn("cursor-pointer", v.id === activeView && "bg-muted font-medium")}
                     data-testid={`top-bar-view-${v.id}`}
                   >
-                    <Home className="mr-2 h-3.5 w-3.5" />
-                    Documents
+                    <Icon className="mr-2 h-3.5 w-3.5" />
+                    {label}
+                    {v.id === "stream" && streamCount > 0 && (
+                      <span
+                        className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-orange-100 px-1.5 text-xs font-semibold text-orange-700"
+                        aria-label={`${streamCount} waiting on your decision`}
+                      >
+                        {streamCount}
+                      </span>
+                    )}
                   </DropdownMenuItem>
-                ))}
+                );
+              })}
+              {grouped.length > 0 && <DropdownMenuSeparator />}
               {grouped.map((v) => {
                 const Icon = v.icon ?? LayoutGrid;
                 return (

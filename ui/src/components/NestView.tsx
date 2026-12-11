@@ -22,8 +22,9 @@ import {
   Pencil, Trash2, Globe, Building2, FolderInput, Users,
   FileStack, FolderPlus, X, ListChecks,
   Activity, BookOpen, Archive, Eye, Palette, History,
-  KeyRound, LayoutGrid, List as ListIcon, SlidersHorizontal,
+  KeyRound, LayoutGrid, List as ListIcon, SlidersHorizontal, AppWindow,
 } from "lucide-react";
+import { appStarterOffered, createStarterApp } from "../lib/app-starter";
 import { RequestAccessDialog } from "./RequestAccessDialog";
 import type { AccessOffer } from "../lib/access-requests";
 import { ConnectModal } from "./ConnectModal";
@@ -64,13 +65,14 @@ import {
   nestTabOpening,
   nestViewMenuItems,
   setupLanding,
+  moreSettingsParts,
   setupSectionFromParam,
   type NestViewKey,
   type SetupAnchor,
   type SetupPart,
   type StreamFilter,
   streamFilterFromParam,
-  defaultStreamFilter,
+  settledStreamFilter,
 } from "../lib/nest-tabs";
 import { NestViewSwitch } from "./nest/NestViewSwitch";
 import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
@@ -201,7 +203,7 @@ export function NestView({
   initialSettings,
   onRenamed,
 }: NestViewProps) {
-  const { isAdmin, adminStatus, authMode, docStreamEnabled, agentStreamEnabled, metacognitionEnabled } = useAuth();
+  const { isAdmin, adminStatus, authMode, docStreamEnabled, agentStreamEnabled, metacognitionEnabled, typeTableEnabled, typeArtifactEnabled, typeViewEnabled } = useAuth();
   // Mirror server delete rule (see src/nests/routes.ts DELETE /:nestId):
   //   - real-owner nest → only that owner
   //   - anon-owned + open mode → any caller (server treats anon as commons)
@@ -734,7 +736,7 @@ export function NestView({
       ? empty({ requests: [], total: 0 })
       : qc.fetchQuery(reads.reviewQueue(nestId)).catch((e) => {
         console.error("[NestView] getReviewQueue failed", nestId, e);
-        toast.error(e?.message || "Failed to load review queue");
+        toast.error(e?.message || "Couldn't load the drafts waiting for review");
         return { requests: [], total: 0 };
       });
     // Pending AND declined in one call: pending drives the admin queue,
@@ -969,8 +971,20 @@ export function NestView({
 
   // What waits on this viewer's decision: Stream's badge and its first filter
   // (PO-1629). Only what they may decide, on documents they can read.
-  const decisionCount =
-    useQuery({ ...reads.nestDecisionCount(nestId), enabled: !grantOnly && !isArchived }).data?.needs_decision ?? 0;
+  // Whether More settings holds Team chat: NestChatPanel draws only while the
+  // server's chat switch answers (the same cached read).
+  const setupChatSettings = useQuery({ ...reads.chatSettings(nestId), retry: false, enabled: activeTab === "setup" });
+  const decisionCountRead = useQuery({ ...reads.nestDecisionCount(nestId), enabled: !grantOnly && !isArchived });
+  const decisionCount = decisionCountRead.data?.needs_decision ?? 0;
+  // Known once read or failed (then nothing is known to wait), and at once
+  // where it is never read (an archived nest decides nothing).
+  const decisionCountKnown = !decisionCountRead.isPending || grantOnly || isArchived ? decisionCount : undefined;
+  const shownStreamFilter = settledStreamFilter(streamFilter, decisionCountKnown);
+  // Stream's default filter is picked once, when the count is first known,
+  // then kept (settledStreamFilter): no jump on load or after a decision.
+  useEffect(() => {
+    if (activeTab === "stream" && streamFilter === null && shownStreamFilter) setStreamFilterState(shownStreamFilter);
+  }, [activeTab, streamFilter, shownStreamFilter]);
   // A ?review=<node> link (a notification, an old bookmark) opens that
   // document, where the draft is reviewed: the review pane left with the
   // Review queue tab.
@@ -1267,6 +1281,36 @@ export function NestView({
   const [importing, setImporting] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
+  // New → App (PO-1617): the dialog's second step asks for the app's name.
+  const [appStep, setAppStep] = useState(false);
+  const [appName, setAppName] = useState("");
+  const [appError, setAppError] = useState<string | null>(null);
+  const [creatingApp, setCreatingApp] = useState(false);
+  useEffect(() => {
+    if (!importMenuOpen) {
+      setAppStep(false);
+      setAppError(null);
+    }
+  }, [importMenuOpen]);
+  const createApp = async () => {
+    if (creatingApp || !appName.trim()) return;
+    setCreatingApp(true);
+    setAppError(null);
+    try {
+      const made = await createStarterApp((p) => api.createNode(nestId, p), appName, {
+        folder: activeTab === "documents" && folderFilter ? folderFilter : undefined,
+      });
+      setImportMenuOpen(false);
+      setAppName("");
+      await fetchData();
+      onOpenDocument(made.viewId);
+    } catch (e) {
+      setAppError(e instanceof Error ? e.message : String(e));
+      await fetchData();
+    } finally {
+      setCreatingApp(false);
+    }
+  };
   // The top bar's New document button opens the same dialog as Import: a blank
   // page or files, one place for both.
   useEffect(() => {
@@ -1849,7 +1893,7 @@ export function NestView({
               folderCount={folderCount}
               editedThisWeek={recentlyEditedCount}
               governance={stewardshipEnabled ? stats : undefined}
-              onOpenReview={!isReadOnly ? () => setActiveTab("stream", "needs") : undefined}
+              onOpenStream={streamAvailable ? (filter) => setActiveTab("stream", filter) : undefined}
               recent={recentlyEdited}
               people={roster?.people}
               onOpenDocument={(id) => onOpenDocument(id)}
@@ -1927,9 +1971,12 @@ export function NestView({
         {streamAvailable && (
           <TabsContent value="stream" className="space-y-6">
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
+              {!shownStreamFilter ? (
+                <div className="py-12 text-center text-muted-foreground" data-testid="nest-stream-settling">Loading...</div>
+              ) : (
               <NestStream
                 nestId={nestId}
-                filter={streamFilter ?? defaultStreamFilter(decisionCount)}
+                filter={shownStreamFilter}
                 onFilterChange={(f) => setActiveTab("stream", f)}
                 onOpenDocument={(id) => onOpenDocument(id)}
                 // A deletion request is an item of the Stream; the confirm
@@ -1943,6 +1990,7 @@ export function NestView({
                 // this page's own state: re-read them after a Stream decision.
                 onDecided={reconcileSoon}
               />
+              )}
             </Suspense>
           </TabsContent>
         )}
@@ -1968,6 +2016,18 @@ export function NestView({
                   : null
               }
               onEditReview={() => setShowSettings(true)}
+              moreParts={moreSettingsParts({
+                review: canManageGovernance && !isReadOnly,
+                chat: !!setupChatSettings.data,
+                fields: !grantOnly,
+                danger:
+                  !isReadOnly && (canDeleteNest || canEditDocs) && (canDeleteNest || !nestFlagPending)
+                    ? canDeleteNest
+                      ? "delete"
+                      : "request"
+                    : null,
+                activity: canManageGovernance,
+              })}
               agents={
                 !metacognitionEnabled ? (
                   <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
@@ -2281,6 +2341,45 @@ export function NestView({
           header's Import button and the Overview's "Import files" action. */}
       <Dialog open={importMenuOpen} onOpenChange={setImportMenuOpen}>
         <DialogContent className="max-w-md">
+          {appStep ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>New app</DialogTitle>
+                <DialogDescription>
+                  A page with its own table. People who can write here add rows from the page.
+                </DialogDescription>
+              </DialogHeader>
+              <Input
+                autoFocus
+                value={appName}
+                maxLength={120}
+                data-testid="new-app-name"
+                onChange={(e) => setAppName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void createApp();
+                }}
+                placeholder="e.g. Leads"
+              />
+              <p className="text-xs text-muted-foreground">
+                Makes three documents: the app, its table and its page. Each follows this nest's review rules.
+              </p>
+              {appError && (
+                <p className="text-xs text-destructive" data-testid="new-app-error">
+                  {appError}
+                </p>
+              )}
+              <DialogFooter>
+                <Button variant="ghost" onClick={() => setAppStep(false)} disabled={creatingApp}>
+                  Back
+                </Button>
+                <Button onClick={() => void createApp()} disabled={creatingApp || !appName.trim()} data-testid="new-app-create">
+                  {creatingApp && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Create app
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+          <>
           <DialogHeader>
             <DialogTitle>New document</DialogTitle>
             <DialogDescription>Start with a blank page, or bring something in.</DialogDescription>
@@ -2300,6 +2399,23 @@ export function NestView({
               <div className="text-sm font-medium">Blank document</div>
               <div className="text-xs text-muted-foreground">Write it here in the editor</div>
             </button>
+            {canEditDocs && !isReadOnly && appStarterOffered({ typeTableEnabled, typeArtifactEnabled, typeViewEnabled }) && (
+              <button
+                type="button"
+                data-testid="new-document-app"
+                className="flex items-start gap-2 rounded-md border p-3 text-left hover:bg-muted"
+                onClick={() => {
+                  setAppError(null);
+                  setAppStep(true);
+                }}
+              >
+                <AppWindow className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <div>
+                  <div className="text-sm font-medium">App</div>
+                  <div className="text-xs text-muted-foreground">A page over its own table, with a form to add rows</div>
+                </div>
+              </button>
+            )}
             {[
               { ref: importInputRef, label: "Files", detail: ".md, .html, .pdf, .pptx, .docx or .xlsx — one or many", testId: undefined },
               { ref: pdfInputRef, label: "Upload PDF", detail: "Becomes a PDF document with its text extracted", testId: "nest-upload-pdf" },
@@ -2320,6 +2436,8 @@ export function NestView({
               </button>
             ))}
           </div>
+          </>
+          )}
         </DialogContent>
       </Dialog>
 
