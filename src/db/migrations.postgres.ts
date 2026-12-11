@@ -8,7 +8,7 @@ import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from ".
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -1037,7 +1037,11 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // HISTORICAL_MIGRATIONS (seeded just below), so read what was pending first.
   const pendingOnce = new Set<string>();
   for (const id of ONE_TIME_BACKFILLS) {
-    if (!(await db.get("SELECT id FROM schema_migrations WHERE id = ?", [id]))) pendingOnce.add(id);
+    // A renumbered id counts as run if it ran under its old id.
+    const ran = await Promise.all(
+      [id, ...(RENUMBERED_MIGRATIONS[id] ?? [])].map((known) => db.get("SELECT id FROM schema_migrations WHERE id = ?", [known])),
+    );
+    if (!ran.some(Boolean)) pendingOnce.add(id);
   }
 
   // Seed historical migration ids as already-applied (idempotent).
