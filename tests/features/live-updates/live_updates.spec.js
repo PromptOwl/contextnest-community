@@ -63,9 +63,12 @@ test.describe('Live updates', () => {
     const res = await author.cancelReview(nest.id, node.id);
     expect(res.ok, `withdraw → ${res.status}`).toBe(true);
 
-    // The list and the pane agree: the row goes and Publish goes with it.
+    // The list and the pane agree: the row goes, Publish goes with it, and
+    // the pane says which change is no longer waiting.
     await expect(page.getByTestId('review-pane-approve')).toHaveCount(0, LIVE);
-    await expect(page.getByTestId('my-work').getByText(title, { exact: true })).toHaveCount(0, LIVE);
+    await expect(page.getByTestId('my-work-row').filter({ hasText: title })).toHaveCount(0, LIVE);
+    await expect(page.getByText('Not waiting for review')).toBeVisible(LIVE);
+    await expect(page.getByTestId('my-work').getByText(title, { exact: true })).toBeVisible();
   });
 
   test('CN-LIVE-002 #767 W-2: Home, My Work and the nest Stream drop a withdrawn change together', async ({ primary_user, secondary_user, commonFunction }) => {
@@ -92,7 +95,7 @@ test.describe('Live updates', () => {
     await expect(stream.getByTestId('nest-stream-needs-count')).toHaveText('1', LIVE);
     await expect(stream.getByTestId('nest-stream-pending').filter({ hasText: `Discount ladder ${stamp}` })).toHaveCount(0, LIVE);
     await expect(home.getByTestId('home-rail-decision').filter({ hasText: `Discount ladder ${stamp}` })).toHaveCount(0, LIVE);
-    await expect(myWork.getByTestId('my-work').getByText(`Discount ladder ${stamp}`)).toHaveCount(0, LIVE);
+    await expect(myWork.getByTestId('my-work-row').filter({ hasText: `Discount ladder ${stamp}` })).toHaveCount(0, LIVE);
     await expect(stream.getByTestId('nest-stream-pending').filter({ hasText: `Refund policy ${stamp}` })).toHaveCount(1);
     await author.cancelReview(nest.id, kept.id);
     await myWork.close();
@@ -116,20 +119,29 @@ test.describe('Live updates', () => {
   });
 
   test("CN-LIVE-005 #767 W-8: the cross-nest Stream takes the review buttons off a change withdrawn elsewhere", async ({ primary_user, secondary_user, commonFunction }) => {
-    const { author, nest, change } = await seed(primary_user, secondary_user, commonFunction, 'w8');
-    const title = `Tax notes ${Date.now()}`;
-    const node = await change(title);
-    const page = primary_user.page;
-    await page.goto('/stream');
-    test.skip((await page.getByTestId('doc-stream').count()) === 0, 'the experimental Stream is off on this server');
-    const post = page.getByTestId('stream-post').filter({ hasText: title }).first();
-    await expect(post.getByTestId('stream-request-changes')).toBeVisible({ timeout: 15_000 });
+    const { owner, author, nest, change } = await seed(primary_user, secondary_user, commonFunction, 'w8');
+    // The cross-nest Stream is experimental and off by default: a superadmin
+    // turns it on for this test and back off after.
+    const before = (await owner.request('GET', '/admin/settings')).data?.experimental_doc_stream_enabled;
+    const on = await owner.request('PATCH', '/admin/settings', { experimental_doc_stream_enabled: true });
+    test.skip(!on.ok, `the primary account cannot switch the experimental Stream on (HTTP ${on.status})`);
+    try {
+      const title = `Tax notes ${Date.now()}`;
+      const node = await change(title);
+      const page = primary_user.page;
+      await page.goto('/stream');
+      await expect(page.getByTestId('doc-stream')).toBeVisible({ timeout: 15_000 });
+      const post = page.getByTestId('stream-post').filter({ hasText: title }).first();
+      await expect(post.getByTestId('stream-request-changes')).toBeVisible({ timeout: 15_000 });
 
-    const res = await author.cancelReview(nest.id, node.id);
-    expect(res.ok, `withdraw → ${res.status}`).toBe(true);
+      const res = await author.cancelReview(nest.id, node.id);
+      expect(res.ok, `withdraw → ${res.status}`).toBe(true);
 
-    await expect(post.getByTestId('stream-request-changes')).toHaveCount(0, LIVE);
-    await expect(post.getByTestId('stream-approve')).toHaveCount(0, LIVE);
+      await expect(post.getByTestId('stream-request-changes')).toHaveCount(0, LIVE);
+      await expect(post.getByTestId('stream-approve')).toHaveCount(0, LIVE);
+    } finally {
+      await owner.request('PATCH', '/admin/settings', { experimental_doc_stream_enabled: !!before });
+    }
   });
 
   test('CN-LIVE-004 #767 W-4: six chat tabs keep the app answering, and a post reaches every tab', async ({ primary_user, secondary_user, commonFunction }) => {
