@@ -4331,7 +4331,8 @@ export interface TeamMember {
   userId: string;
   email: string;
   role: TeamRole;
-  /** True = real registered account; false = invited placeholder (from API). */
+  /** True = real registered account; false = invited placeholder. Sent to
+   *  server admins only (PO-1638); absent for everyone else. */
   registered?: boolean;
 }
 
