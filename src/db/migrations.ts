@@ -24,6 +24,18 @@ export const SLACK_LINK_ACCESS_BACKFILL = `
   UPDATE nests SET slack_link_access = 'automatic'
    WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
 
+/**
+ * Migrations renumbered when the rollups were stacked on development whose
+ * re-run would be unsafe: the new id → the ids it was applied under before.
+ * Ids are matched by their full string, so without this a database that ran
+ * one under its old id would run it again. Shared with Postgres. (A renumber
+ * whose DDL is IF NOT EXISTS needs no entry: a re-run is harmless.)
+ */
+export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
+  // ADD COLUMN, and a backfill that must run once.
+  "117_nest_slack_link_access": ["114_nest_slack_link_access"],
+};
+
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -321,9 +333,9 @@ export function runMigrations(db: Database.Database): void {
   `);
 
   const hasMigration = (id: string): boolean =>
-    !!db
-      .prepare("SELECT id FROM schema_migrations WHERE id = ?")
-      .get(id);
+    [id, ...(RENUMBERED_MIGRATIONS[id] ?? [])].some(
+      (known) => !!db.prepare("SELECT id FROM schema_migrations WHERE id = ?").get(known),
+    );
 
   const recordMigration = (id: string) =>
     db
