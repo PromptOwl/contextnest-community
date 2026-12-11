@@ -54,7 +54,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { statusWord } from "@/lib/lifecycle-status";
+import { isSentBack, statusWord } from "@/lib/lifecycle-status";
 
 interface ReviewPaneProps {
   nestId: string;
@@ -243,22 +243,17 @@ export function ReviewPane({
       else await onRequestChanges(note.trim());
     } catch (e) {
       const code = (e as api.ApiError)?.body?.code;
-      if (code === "NOT_IN_REVIEW") {
-        setGoneByServer(true);
-        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
+      if (code === "NOT_IN_REVIEW") setGoneByServer(true);
+      else setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      // Gone from review, or the author saved since this pane loaded
+      // (PO-1736): re-read the document and its request, so the pane shows
+      // where it stands and the next Publish carries the new version. Any
+      // other refusal leaves the pane as it is, with the server's words.
+      if (code === "NOT_IN_REVIEW" || code === "version_changed") {
         void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
-        void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
-      } else {
-        setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
-        // The author saved since this pane loaded (PO-1736): re-read the
-        // document and its request, so the pane shows the new changes and the
-        // next Approve carries the new version. Any other refusal leaves the
-        // pane as it is, with the server's words beside the button.
-        if (code === "version_changed") {
-          void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
-          void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
-        }
+        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
       }
+      if (code === "NOT_IN_REVIEW") void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
     } finally {
       setProcessing(false);
     }
@@ -882,7 +877,7 @@ export function NotInReviewNotice({
 
 /** What happened to a change that is no longer in review, in one sentence. */
 export function notInReviewText(status?: string | null, version?: number | null, resolutionKind?: string | null): string {
-  if (status === "draft" && resolutionKind === "changes") {
+  if (isSentBack(status, resolutionKind)) {
     return "It was sent back to the author. They can revise it and submit it again.";
   }
   if (status === "published" || status === "approved") {

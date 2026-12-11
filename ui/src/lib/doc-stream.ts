@@ -6,6 +6,7 @@
 import type { StreamItem } from "./api";
 import { versionAgent } from "./version-author";
 import { parseServerDate } from "./dates";
+import { verdictActivity } from "./lifecycle-status";
 import { fieldChangeDetail, fieldChangeVerb } from "../../../src/governance/stream-phrase";
 
 export type StreamFacetKey = "nest" | "tag" | "type" | "author";
@@ -103,7 +104,7 @@ export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields"> 
     case "approved":
       return "had a change published on";
     case "rejected":
-      return item.rejection?.kind === "reject" ? "had a change rejected on" : "had a change sent back on";
+      return verdictActivity(item.rejection?.kind);
     case "updated":
       return "edited";
     default:

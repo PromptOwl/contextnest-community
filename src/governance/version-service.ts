@@ -684,11 +684,25 @@ export function decideDisplayStatus(
   // and "Sent back" is how its review ended (PO-1723 EX-1, glossary). Only a
   // reject for good leaves it rejected. A row written "rejected" by a
   // send-back before #768 is read the same way, so no data is rewritten.
-  if (current.status === "rejected") return rejectedForGood ? "rejected" : "draft";
-  return "draft";
+  return shownStatus(current.status, rejectedForGood) === "rejected" ? "rejected" : "draft";
 }
 
-/** SQL tail: the newest closed-without-publishing review of version `v`. */
+/** How a closed review that did not publish ended: "reject" only for a reject
+ *  for good; a send-back, and a NULL kind written before kinds, is "changes".
+ *  The one place a stored resolution_kind is read. */
+export function verdictKind(kind: string | null | undefined): "changes" | "reject" {
+  return kind === "reject" ? "reject" : "changes";
+}
+
+/** A version's stored status as people see it: `rejected` only when a reject
+ *  for good closed it; a send-back (and a row a send-back wrote `rejected`
+ *  before #768) is a draft. The one place this rule lives (decideDisplayStatus,
+ *  My Drafts, the Stream). */
+export function shownStatus(stored: string, rejectedForGood: boolean): string {
+  return stored === "rejected" && !rejectedForGood ? "draft" : stored;
+}
+
+/** Was version `v` closed by a reject for good? */
 const REJECTED_FOR_GOOD = `SELECT 1 FROM review_requests rr
   WHERE rr.nest_id = ? AND rr.node_id = ? AND rr.version = ?
     AND rr.status = 'rejected' AND rr.resolution_kind = 'reject' LIMIT 1`;
@@ -705,14 +719,7 @@ async function wasRejectedForGood(nestId: string, nodeId: string, version: numbe
  * document whose status is draft.
  */
 export async function getLastVerdict(nestId: string, nodeId: string): Promise<"changes" | "reject" | null> {
-  const row = (await getDb().get(
-    `SELECT status, resolution_kind FROM review_requests
-      WHERE nest_id = ? AND node_id = ? AND status <> 'superseded'
-      ORDER BY requested_at DESC, version DESC LIMIT 1`,
-    [nestId, nodeId],
-  )) as { status: string; resolution_kind: string | null } | undefined;
-  if (!row || row.status !== "rejected") return null;
-  return row.resolution_kind === "reject" ? "reject" : "changes";
+  return (await lastVerdicts([{ nest_id: nestId, node_id: nodeId }])).get(`${nestId}\u0000${nodeId}`) ?? null;
 }
 
 export async function getDisplayStatus(
@@ -932,20 +939,19 @@ export async function listMyDrafts(params: {
     // without it the list fills with ghosts of deleted drafts.
     .filter((r) => titlesByNest.get(r.nest_id)?.has(r.node_id))
     .map((r) => {
-      const verdict = verdicts.get(`${r.nest_id}\u0000${r.node_id}`) ?? null;
-      return { r, verdict };
-    })
-    .map(({ r, verdict }) => ({
-      nestId: r.nest_id,
-      nodeId: r.node_id,
-      title: titlesByNest.get(r.nest_id)!.get(r.node_id) || r.node_id,
-      status: (r.status === "rejected" && verdict === "reject" ? "rejected" : "draft") as MyDraft["status"],
-      sentBack: verdict === "changes",
-      // Number(): Postgres returns INTEGER columns fine, but stay explicit —
-      // the modal renders this straight into copy.
-      version: Number(r.version),
-      updatedAt: r.created_at,
-    }));
+      const verdict = verdicts.get(`${r.nest_id}\u0000${r.node_id}`);
+      return {
+        nestId: r.nest_id,
+        nodeId: r.node_id,
+        title: titlesByNest.get(r.nest_id)!.get(r.node_id) || r.node_id,
+        status: shownStatus(r.status, verdict === "reject") as MyDraft["status"],
+        sentBack: verdict === "changes",
+        // Number(): Postgres returns INTEGER columns fine, but stay explicit —
+        // the modal renders this straight into copy.
+        version: Number(r.version),
+        updatedAt: r.created_at,
+      };
+    });
 
   if (q) {
     drafts = drafts.filter((d) =>
@@ -962,8 +968,8 @@ export async function listMyDrafts(params: {
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
-/** getLastVerdict for many documents: nest+node → how the newest review
- *  ended without publishing ("changes" or "reject"), absent otherwise. */
+/** How each document's newest review ended without publishing ("changes" or
+ *  "reject"), keyed nest+node; absent otherwise. getLastVerdict is this for one. */
 async function lastVerdicts(
   docs: ReadonlyArray<{ nest_id: string; node_id: string }>,
 ): Promise<Map<string, "changes" | "reject">> {
@@ -982,7 +988,7 @@ async function lastVerdicts(
     for (const r of rows) {
       if (seen.has(r.node_id)) continue;
       seen.add(r.node_id);
-      if (r.status === "rejected") out.set(`${nestId}\u0000${r.node_id}`, r.resolution_kind === "reject" ? "reject" : "changes");
+      if (r.status === "rejected") out.set(`${nestId}\u0000${r.node_id}`, verdictKind(r.resolution_kind));
     }
   }
   return out;

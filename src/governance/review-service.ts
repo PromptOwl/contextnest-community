@@ -45,7 +45,7 @@ import type {
   ReviewRequestStatus,
   ResolvedSteward,
 } from "./types.js";
-import { insertNotification } from "../notify/inbox.js";
+import { insertNotification, personLabel } from "../notify/inbox.js";
 import { withWriteStats } from "../nodes/io-stats.js";
 
 // ─── Submit for Review ──────────────────────────────────────────────────
@@ -96,13 +96,10 @@ async function alignFileWithReview(nestId: string, nodeId: string, review: "open
   await storage.patchFrontmatter(live, { status: "pending_review" as any });
 }
 
-/** A person as the history names them: their display name, else the part of
- *  the email before the @. */
-async function personLabel(email: string): Promise<string> {
-  const row = (await getDb()
-    .get("SELECT name FROM users WHERE LOWER(email) = ?", [email.toLowerCase()])
-    .catch(() => undefined)) as { name?: string | null } | undefined;
-  return row?.name?.trim() || email.split("@")[0];
+/** A person as the history names them: the inbox's label (display name, else
+ *  the email), never more of an email than the part before the @. */
+async function historyName(email: string): Promise<string> {
+  return (await personLabel(email)).split("@")[0];
 }
 
 /** The code cancelReview refuses with when the caller may not withdraw. */
@@ -413,7 +410,7 @@ export async function approve(params: {
  * is current, so approving an older version would publish text the reviewer
  * never read. One message for approve, bulk approve and MCP (PO-1736).
  */
-export function versionChangedSince(seen: number | undefined, current: number): string | null {
+function versionChangedSince(seen: number | undefined, current: number): string | null {
   if (seen === undefined || seen === current) return null;
   return `This document changed since you opened it (you were shown v${seen}, it is now v${current}). Read the new changes, then publish.`;
 }
@@ -472,7 +469,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
     // drift detection silently no-ops on later local edits.
     // The history's words: the verb on the button and the person, never an id
     // (#768 walk-through W2-3).
-    const note = params.note || `Published by ${await personLabel(params.approvedBy)}`;
+    const note = params.note || `Published by ${await historyName(params.approvedBy)}`;
     // Heals documents submitted before submit aligned the file (the stuck
     // production case): a pending review on a file that says rejected.
     await alignFileWithReview(params.nestId, params.nodeId, "open");
@@ -611,7 +608,7 @@ export async function approveMany(params: {
       }
       if (eligible.length === 0) return;
 
-      const note = params.note || `Published in a batch by ${await personLabel(params.approvedBy)}`;
+      const note = params.note || `Published in a batch by ${await historyName(params.approvedBy)}`;
       let result: { published: Array<{ id: string; version: number }>; failed: Array<{ id?: string; error: string }> };
       try {
         result = await engineApi.run("context_import", {
@@ -1050,7 +1047,7 @@ export async function versionResolutions(nestId: string, nodeId: string): Promis
       status: r.status,
       resolvedBy: r.resolved_by,
       resolutionNote: r.resolution_note?.trim() || undefined,
-      resolutionKind: r.status === "rejected" ? (r.resolution_kind === "reject" ? "reject" : "changes") : undefined,
+      resolutionKind: r.status === "rejected" ? versions.verdictKind(r.resolution_kind) : undefined,
     });
   }
   return byVersion;
@@ -1871,7 +1868,7 @@ function rowToReviewRequest(row: any): ReviewRequest {
     resolvedBy: row.resolved_by || undefined,
     resolvedAt: row.resolved_at || undefined,
     resolutionNote: row.resolution_note || undefined,
-    resolutionKind: row.status === "rejected" ? (row.resolution_kind === "reject" ? "reject" : "changes") : undefined,
+    resolutionKind: row.status === "rejected" ? versions.verdictKind(row.resolution_kind) : undefined,
     priority: row.priority,
     ...(row.run_id ? { runId: row.run_id } : {}),
     escalationLevel: Number(row.escalation_level ?? 0),

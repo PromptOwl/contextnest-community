@@ -45,16 +45,22 @@ const STATUS_WORD: Record<string, string> = {
  * `rejection.kind`, or My Drafts' `sent_back`.
  */
 export function statusWord(status: string, kind?: ResolutionKind | null): string {
-  if (status === "draft" && kind === "changes") return SENT_BACK;
+  if (isSentBack(status, kind)) return SENT_BACK;
   return STATUS_WORD[status] ?? status.replace(/_/g, " ");
 }
 
+/** A draft whose last review asked for changes: the one test for "Sent back"
+ *  (badge word, badge colour, hint, the not-waiting card). */
+export function isSentBack(status: string | null | undefined, kind: string | null | undefined): boolean {
+  return status === "draft" && kind === "changes";
+}
+
 /** A request for changes, as the author's lists and badges name it. */
-export const SENT_BACK = "Sent back";
+const SENT_BACK = "Sent back";
 
 /** How a review ended without publishing, as one word: "Sent back" for a
  *  request for changes (and a NULL kind), "Rejected" for a reject for good. */
-export function verdictWord(kind: ResolutionKind | null | undefined): string {
+export function verdictWord(kind: string | null | undefined): string {
   return kind === "reject" ? "Rejected" : SENT_BACK;
 }
 
@@ -65,6 +71,12 @@ export const STATUS_FILTER_WORDS: Record<string, string> = {
   published: statusWord("published"),
   rejected: statusWord("rejected"),
 };
+
+/** A Stream line's verb for a change that was not published: "had a change
+ *  sent back on" / "had a change rejected on" (Home and the nest Stream). */
+export function verdictActivity(kind: ResolutionKind | null | undefined): string {
+  return `had a change ${verdictWord(kind).toLowerCase()} on`;
+}
 
 /** "Sent back by Rita" / "Rejected by Rita": the same words as the badges. */
 export function verdictLine(kind: ResolutionKind | null | undefined, by: string): string {

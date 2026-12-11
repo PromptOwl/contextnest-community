@@ -143,7 +143,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { SubmitForReviewModal, ReasonDialog, ReviewActions, ExternalEditBanner, VersionHistoryModal, DiffViewer, LifecycleStatusBadge, isDocumentLifecycleStatus } from "./governance";
-import { lifecycleStatusHint } from "@/lib/lifecycle-status";
+import { isSentBack, lifecycleStatusHint } from "@/lib/lifecycle-status";
 import { unifiedDiff } from "./governance/diff-util";
 import {
   DropdownMenu,
@@ -2706,7 +2706,7 @@ export function DocumentEditor({
                 title={lifecycleStatusHint(status, {
                   submittedBy: pendingReviewBy,
                   stewardship: stewardshipEnabled,
-                  sentBack: status === "draft" && resolutionKind === "changes",
+                  sentBack: isSentBack(status, resolutionKind),
                 })}
                 data-testid={`document-status-${status}`}
               />

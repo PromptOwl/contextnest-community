@@ -4,7 +4,7 @@
 import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { lifecycleStatusHint, statusWord, type ResolutionKind } from "@/lib/lifecycle-status";
+import { isSentBack, lifecycleStatusHint, statusWord, type ResolutionKind } from "@/lib/lifecycle-status";
 import { FileEdit, Clock, CheckCircle2, XCircle, FileWarning } from "lucide-react";
 
 export type DocumentLifecycleStatus =
@@ -78,7 +78,7 @@ export function LifecycleStatusBadge({
   resolutionKind,
   "data-testid": testId,
 }: LifecycleStatusBadgeProps) {
-  const sentBack = status === "draft" && resolutionKind === "changes";
+  const sentBack = isSentBack(status, resolutionKind);
   const config = sentBack ? statusConfig.rejected : statusConfig[status] || statusConfig.draft;
   const Icon = config.icon;
 
