@@ -21,7 +21,7 @@ export const BILLING_CLASS_LABEL: Record<BillingChange["from"], string> = {
 function ChangeLine({ c }: { c: BillingChange }) {
   return (
     <>
-      <strong>{c.email ?? "A person without an account yet"}</strong>: {BILLING_CLASS_LABEL[c.from]} →{" "}
+      <strong>{c.name ?? c.email ?? "A person without an account yet"}</strong>: {BILLING_CLASS_LABEL[c.from]} →{" "}
       {BILLING_CLASS_LABEL[c.to]}
     </>
   );
@@ -60,7 +60,7 @@ export function BillingConfirmHost() {
             <div className="space-y-2">
               <p>
                 Each person is billed once, at their highest role, so someone who already holds this role is not
-                billed again. Saving this change moves:
+                billed again. This change moves:
               </p>
               {/* A list only when one change raises several people (e.g. sharing with a team). */}
               {current && current.changes.length === 1 ? (
@@ -82,7 +82,7 @@ export function BillingConfirmHost() {
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction onClick={() => answer(true)} data-testid="billing-confirm">
-            Confirm and save
+            Confirm
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

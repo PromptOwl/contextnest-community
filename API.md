@@ -1102,6 +1102,7 @@ Write-tier (not read) so a public nest's read tier can't enumerate member emails
 - `permission` ∈ `read` / `write` / `admin`.
 - **Inviting no longer requires admin** — any **write+** collaborator can add people, but only **up to their own level** (escalation cap). A `write` collaborator can grant `read`/`write`; only an `admin`/owner can grant `admin`. Exceeding your level → `403`. Read-only collaborators can't invite.
 - Auto-creates placeholder user (`is_invited = 1`) if email unknown.
+- `{ "user_id": "…" }` in place of `email`: on a shared deployment (`SHARED_DEPLOYMENT=true`) an id is taken only for someone the caller already works with (the people `GET /people/suggest` offers them), a service identity, or from a server or license admin. Any other id answers `400 "User not found"`, the same as an id nobody has, so an id can't be turned into an email. The same rule applies to `POST /teams/:teamId/members`.
 
 ### PATCH `/nests/:nestId/collaborators/:collabId` (admin)
 ```json
@@ -1110,7 +1111,7 @@ Write-tier (not read) so a public nest's read tier can't enumerate member emails
 Changing an existing collaborator's level stays admin-only.
 
 ### DELETE `/nests/:nestId/collaborators/:collabId` (admin)
-Removing a collaborator stays admin-only.
+Removing a collaborator stays admin-only. In a private nest, the same transaction removes the person's DM and channel memberships in it (their share rows on `nodes/channels/*` and `nodes/conversations/*`) unless they still reach the nest another way (owner, a nest-wide steward, a shared team). So the nest leaves their list and answers them `404`, as it does a stranger. Migration `120_orphan_chat_memberships` clears rows left behind by earlier removals.
 
 The roster rows carry `principal_kind` (`human` | `system`). A named system can't be added through `POST …/collaborators` (use `POST /systems/:id/nests`) and can't be promoted to `admin` (400).
 
@@ -1122,7 +1123,7 @@ Nest people only — never the server directory, whatever `PEOPLE_SUGGEST_ALL_US
 
 Everyone who can reach the nest (owner, collaborators, shared-team members, stewards, grant holders) — the roster the `@mention` pickers offer and validate against. With `PEOPLE_SUGGEST_ALL_USERS` on, a typed `@` naming a registered account off the nest (exact email, unique local part or name) adds nobody, and reaches them only if they can already open the document (PO-1597); the write reports them under `needs_access` so the writer can add them on purpose (PO-1625, PO-1788). They are not listed here.
 
-Read-tier, because commenting is read-tier and a read-only reviewer is the person most likely to tag someone. The property `GET /collaborators` protects with its write tier is kept by a narrower rule: **you may see the roster if you are on it.** A caller who reaches the nest only through its visibility (`public`, or `org`) is not on the roster → `403`. Write+ callers pass regardless (they can read the fuller roster anyway).
+Read-tier, because commenting is read-tier and a read-only reviewer is the person most likely to tag someone. The property `GET /collaborators` protects with its write tier is kept by a narrower rule: **you may see the roster if you are on it.** A caller who reaches the nest only through its visibility (`public`, or `org`) is not on the roster → `403`, and neither is someone on it only through a share or a stewardship on one document, folder or tag (`403`, or `404` where the nest route is closed to them). Write+ callers pass regardless (they can read the fuller roster anyway).
 
 ### GET `/people/suggest?q=&limit=` (auth required)
 ```json
@@ -1274,7 +1275,7 @@ Auth is the shared session/key auth. Management is gated by the caller's role on
 - **GET `/teams/:teamId`** — owner, a member, or the server admin may view → `{ team: { id, name, owner_id, owner_email, members: [{ userId, email, role, registered? }], ... } }`.
 - **PATCH `/teams/:teamId`** — `{ "name": "..." }` rename (admin/owner). Also refreshes the cached `teamName` in every nest that shares this team.
 - **DELETE `/teams/:teamId`** — delete (owner/server-admin); strips the team's ref from every nest's `shared_teams`.
-- **POST `/teams/:teamId/members`** — `{ "email"|"user_id", "role" }` add a member (`role` ∈ `admin`/`editor`/`viewer`) → `201 { team }`. Editor/admin members + owner, capped to the caller's own role. Duplicate member → `409`; invalid role → `400`; above your level → `403`.
+- **POST `/teams/:teamId/members`** — `{ "email"|"user_id", "role" }` add a member (`role` ∈ `admin`/`editor`/`viewer`) → `201 { team }`. Editor/admin members + owner, capped to the caller's own role. Duplicate member → `409`; invalid role → `400`; above your level → `403`. A `user_id` follows the shared-deployment rule of `POST /nests/:nestId/collaborators` (`400 "User not found"` for an id the caller doesn't already work with).
 - **PATCH `/teams/:teamId/members/:userId`** — `{ "role": "..." }` change role (admin/owner, capped).
 - **DELETE `/teams/:teamId/members/:userId`** — remove a member (admin/owner); their access to every shared nest is revoked immediately (no per-user rows).
 
@@ -3585,7 +3586,7 @@ Nothing here is a new store. A **conversation is an ordinary node**, `nodes/conv
   "unread": 1, "can_post": true, "post_refusal": null }
 ```
 
-`title` is the other members' names, for the caller. A member is a person who is BOTH added to the nest and holds the node's share: someone removed from the nest keeps nothing, however the share lingers. The sharing roster (`GET /nests/:id/grants`) never lists a conversation's or a private channel's shares, and `POST`/`DELETE /grants` on such a node answer `409` — membership changes through the routes here only. Likewise the `#private` and `agent:<handle>` tags of a channel or conversation are refused on `PATCH /nodes/:id` and `context_update` (`409`): they are the member list, changed through `…/private` and `…/members`. **Posting** is the thread routes on the conversation id: `POST /nests/:id/nodes/nodes%2Fconversations%2F<uuid>/annotations { body }`, `…/annotations/:threadId/comments`, `…/resolve`, `…/reopen`, or MCP `context_comment { id: "<conversation id>", body, thread? }`. A message in a conversation that @names an **agent member**, or any message by someone else when the agent is a member, lands in that agent's `context_my_work` and sends its wake-up (`conversation` and `read: context_conversation_read` in the payload). An agent reads the conversation with the key it runs on, so the person behind that key must be a member. My Work mention rows from a conversation carry `kind: "conversation"` and the conversation id as `node_id`.
+`title` is the other members' names, for the caller. A member is a person who is BOTH added to the nest and holds the node's share: someone removed from the nest keeps nothing. Removing them from a private nest also removes their conversation and channel shares there (migration `120_orphan_chat_memberships` cleared older ones), so adding them back does not put them back in a conversation or private channel: invite them again. The sharing roster (`GET /nests/:id/grants`) never lists a conversation's or a private channel's shares, and `POST`/`DELETE /grants` on such a node answer `409` — membership changes through the routes here only. Likewise the `#private` and `agent:<handle>` tags of a channel or conversation are refused on `PATCH /nodes/:id` and `context_update` (`409`): they are the member list, changed through `…/private` and `…/members`. **Posting** is the thread routes on the conversation id: `POST /nests/:id/nodes/nodes%2Fconversations%2F<uuid>/annotations { body }`, `…/annotations/:threadId/comments`, `…/resolve`, `…/reopen`, or MCP `context_comment { id: "<conversation id>", body, thread? }`. A message in a conversation that @names an **agent member**, or any message by someone else when the agent is a member, lands in that agent's `context_my_work` and sends its wake-up (`conversation` and `read: context_conversation_read` in the payload). An agent reads the conversation with the key it runs on, so the person behind that key must be a member. My Work mention rows from a conversation carry `kind: "conversation"` and the conversation id as `node_id`.
 
 A conversation node is listed to its members by `GET /nodes`, `ctx` and `context_list` like any node (filter on `#conversation` to keep it out of document views); it can't be deleted, moved or stripped of its tag (`409`, as a channel). Promote from a conversation needs write access to the nest, as from a channel.
 

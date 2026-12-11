@@ -10,7 +10,7 @@ describe("PO-1624 EX-12 Slack account links section", () => {
   });
 
   it("renders the section title and says a private nest never gives access", () => {
-    const h = renderToStaticMarkup(<SlackLinkAccessPanel nestId="n1" />);
+    const h = renderToStaticMarkup(<SlackLinkAccessPanel value="ask_owner" onChange={() => {}} />);
     expect(h).toContain('data-testid="slack-link-access-panel"');
     expect(h).toContain("Slack account links");
     expect(h).toContain("never gives access");

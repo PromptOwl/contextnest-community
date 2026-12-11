@@ -58,8 +58,8 @@ describe("EX-14: an owner opens Setup", () => {
     expect(sections(html)).toEqual(["template", "sources", "agents", "access", "opens-on"]);
     const at = (s: string) => html.indexOf(s);
     expect(at("Template")).toBeLessThan(at("Sources: what fills this nest"));
-    expect(at("Sources: what fills this nest")).toBeLessThan(at("Agents that keep it current"));
-    expect(at("Agents that keep it current")).toBeLessThan(at("Who can read it, and how changes are reviewed"));
+    expect(at("Sources: what fills this nest")).toBeLessThan(at("Metacognition agents"));
+    expect(at("Metacognition agents")).toBeLessThan(at("Who can read it, and how changes are reviewed"));
     expect(at("Who can read it, and how changes are reviewed")).toBeLessThan(at("Where it opens"));
   });
 
@@ -84,7 +84,7 @@ describe("EX-14: an owner opens Setup", () => {
     expect(html).toContain('data-testid="nest-setup-review-settings"');
   });
 
-  it("Instructions for agents sits under Agents that keep it current, not under Who can read it", () => {
+  it("Instructions for agents sits under Metacognition agents, not under Who can read it", () => {
     const html = page(owner, { openPart: "instructions" });
     const agents = html.indexOf('data-testid="nest-setup-section-agents"');
     const access = html.indexOf('data-testid="nest-setup-section-access"');

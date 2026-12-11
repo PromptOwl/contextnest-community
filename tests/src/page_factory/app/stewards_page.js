@@ -52,7 +52,7 @@ class StewardsPage {
 
     // ── Billing confirmation (a free account moved to a paid role) ─────────
     this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This gives someone a billed role' });
-    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save', exact: true });
+    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm', exact: true });
     this.billingCancel = this.billingDialog.getByRole('button', { name: 'Cancel', exact: true });
 
     // ── Remove confirmation ────────────────────────────────────────────────

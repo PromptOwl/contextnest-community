@@ -9,6 +9,7 @@ import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
+import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -145,10 +146,17 @@ export const HISTORICAL_MIGRATIONS = [
   "117_nest_slack_link_access",
   "118_hootie_batches",
   "119_hootie_home",
+  "120_orphan_chat_memberships",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
-const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id", "117_nest_slack_link_access"];
+const ONE_TIME_BACKFILLS = [
+  "086_control_room_ledger",
+  "090_control_room_run_totals",
+  "105_hired_agent_owner_id",
+  "117_nest_slack_link_access",
+  "120_orphan_chat_memberships",
+];
 
 /**
  * Indexes added to a table that can already hold millions of rows.
@@ -1819,6 +1827,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
   `);
+  // Migration 120 parity: chat membership rows left behind by people removed
+  // from a private nest (rollup 4 walk-through W-2). Once.
+  if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
 
   // Migration 119 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
   await db.exec(

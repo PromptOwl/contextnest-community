@@ -245,10 +245,12 @@ describe("PO-1555: a private channel gets a nest that matches its people", () =>
     expect((await jsonRequest(app, "DELETE", `/nests/${fern}/collaborators/${row.id}`, undefined, priya.apiKey)).status).toBe(200);
     expect(await canRead(alex)).toBe(false);
     expect(await nestCollaborators()).not.toContain(alex.email);
-    // Back on Fernhill, his channel membership counts again (team chat C2:
-    // the channel grant outlives a removal and opens nothing while it lasts),
-    // and the nest follows the channel.
+    // Removal took his channel membership with it (rollup 4 walk-through
+    // W-2: someone removed from a nest keeps nothing). Back on Fernhill he is
+    // not in #leads until he is invited again, and the nest follows the channel.
     expect((await post(priya, `/nests/${fern}/collaborators`, { email: alex.email, permission: "write" })).status).toBe(201);
+    expect(await canRead(alex)).toBe(false);
+    expect((await invite(priya, "leads", alex)).status).toBe(200);
     expect(await canRead(alex)).toBe(true);
   });
 

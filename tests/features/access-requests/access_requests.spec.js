@@ -19,8 +19,10 @@
  * - Serial: the cases share the nest and build on each other's requests.
  */
 
+import { request as pwRequest } from '@playwright/test';
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
+import MyWorkApi from '../../src/lib/my_work_api.js';
 
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
@@ -228,5 +230,77 @@ test.describe('Request access on a denied write', () => {
     await expect(page.getByRole('dialog')).toContainText('Request edit access?');
     await page.keyboard.press('Escape');
     await expect(editor).toContainText(typed);
+  });
+
+  test('CN-ACCESS-005 an editor asks an owner to let a reader edit: My Work says so by name, and moves on once given', async ({
+    primary_user,
+    secondary_user,
+    commonFunction,
+  }) => {
+    // Rollup 4 walk-through W-3. The secondary (an editor) named a reader on a
+    // document and pressed Ask an owner (POST /access-requests { invite_email,
+    // node_id }, the popup's own call). The owner's My Work must describe THAT
+    // request (let the reader edit this document), name the asker, and once
+    // access is given move on, with the header count matching the tabs.
+    await primary_user.initialize();
+    const api = primary_user.myWorkApi;
+    const nest = await api.createNest(commonFunction.generateEntityName('access-ask'));
+    const docTitle = commonFunction.generateEntityName('pricing');
+    const doc = await api.createDocument(nest.id, { title: docTitle, content: `# ${docTitle}\n` });
+    await api.addCollaborator(nest.id, secondaryRole.email, 'write');
+    // A third person, a reader: signed up through their own context so no
+    // test account's cookie changes.
+    const vic = await pwRequest.newContext({ baseURL: process.env.BASE_URL || 'http://localhost:3838' });
+    const vicEmail = `vic-${Date.now().toString(36)}@example.com`;
+    const signedUp = await vic.post('/auth/register', { data: { email: vicEmail, password: 'Vic-local-Reader-1!', name: 'Vic Reyes' } });
+    expect(signedUp.status(), await signedUp.text()).toBe(201);
+    await api.addCollaborator(nest.id, vicEmail, 'read');
+
+    await secondary_user.initialize();
+    const ask = await secondary_user.myWorkApi.request('POST', `/nests/${nest.id}/access-requests`, {
+      invite_email: vicEmail,
+      node_id: doc.id,
+    });
+    expect(ask.status, JSON.stringify(ask.data)).toBe(201);
+
+    // Vic never asked: the ask is not in his "Mine".
+    const vicWork = await (await vic.get('/me/work')).json();
+    expect((vicWork.waiting ?? []).filter((w) => w.type === 'access')).toEqual([]);
+
+    const page = primary_user.page;
+    await page.goto('/my-work');
+    const row = page.getByTestId('my-work-row').filter({ hasText: docTitle });
+    await expect(row).toBeVisible(WRITE);
+    await expect(row).toContainText('E2E Member');
+    await expect(row).toContainText('let Vic Reyes edit');
+    await expect(row).not.toContainText(secondaryRole.email);
+    await row.locator('button.text-left').click();
+    const pane = page.getByTestId('my-work-request-pane');
+    await expect(pane).toContainText('E2E Member asked to let Vic Reyes edit this document', WRITE);
+    await expect(pane).not.toContainText(secondaryRole.email);
+    await expect(pane).not.toContainText('nodes/');
+    await expect(pane).not.toContainText('invite');
+
+    await pane.getByTestId('my-work-access-approve').click();
+    const outcome = page.getByText(/Vic Reyes can now edit|aren't included in this server's plan/);
+    const billing = page.getByTestId('billing-confirm');
+    await expect(outcome.or(billing).first()).toBeVisible(WRITE);
+    if (await billing.isVisible()) await billing.click();
+    await expect(outcome).toBeVisible(WRITE);
+    test.skip(/plan/.test(await outcome.innerText()), 'This server plan has no editor seats.');
+
+    // The pane moved on: no review card about the same document.
+    await expect(page.getByTestId('my-work-review-pane')).not.toContainText('Not waiting for review');
+    await expect(row).toHaveCount(0, WRITE);
+    // The header's count is the inbox's count, without a reload.
+    const badge = page.getByTestId('header-ribbon-my-work');
+    await expect
+      .poll(async () => {
+        const want = MyWorkApi.waitingOnMe(await api.myWork({ limit: 1 }));
+        const shown = Number(((await badge.innerText()).match(/\d+/) ?? ['0'])[0]);
+        return shown === want;
+      }, WRITE)
+      .toBe(true);
+    await vic.dispose();
   });
 });

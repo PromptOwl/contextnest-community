@@ -68,10 +68,18 @@ describe("a chat container opens only to someone still in the nest (PO-1726)", (
     expect((await say(app, nestId, dana, dmId, "@mallory the severance numbers")).status).toBe(201);
     expect((await say(app, nestId, dana, channelId, "@mallory the list")).status).toBe(201);
     expect(await notices(mallory.email)).toEqual([]);
-    // The stale share rows are the cause: they are still there, and no longer open anything.
+    // The membership rows went with the removal (walk-through W-2), and a
+    // row left behind by an older removal opens nothing either.
     const { getDb } = await import("../src/db/client.js");
     const stale = (await getDb().all("SELECT target FROM grants WHERE nest_id = ? AND user_id = ?", [nestId, mallory.userId])) as Array<{ target: string }>;
-    expect(stale.length, "stale rows outlive the removal").toBeGreaterThan(0);
+    expect(stale).toEqual([]);
+    const now = new Date().toISOString();
+    for (const [id, target] of [["left-1", dmId], ["left-2", channelId]]) {
+      await getDb().run(
+        "INSERT INTO grants (id, nest_id, target_type, target, user_id, role, granted_by, created_at, updated_at) VALUES (?, ?, 'document', ?, ?, 'read', 'x', ?, ?)",
+        [id, nestId, target, mallory.userId, now, now],
+      );
+    }
     const { canOpenNode } = await import("../src/governance/mention-notify.js");
     expect(await canOpenNode(nestId, dmId, mallory.userId, mallory.email)).toBe(false);
     expect(await canOpenNode(nestId, channelId, mallory.userId, mallory.email)).toBe(false);

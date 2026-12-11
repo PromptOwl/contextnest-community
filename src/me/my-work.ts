@@ -340,9 +340,15 @@ export async function buildMyWork(params: {
   // Who asked, by display name (PO-1640): the rows carry an email, and every
   // other surface (Stream, chat, the review pane) names the person. Null when
   // they set no name, so a client shows the email.
-  const requesterNames = await displayNames([...items, ...waiting].map((i) => i.requested_by));
+  // An invite ask names two people: the one asked about and the member who
+  // asked (invited_by), and both are shown by name (walk-through W-3).
+  const inviters = [...items, ...waiting].flatMap((i) => ("invited_by" in i && i.invited_by ? [i.invited_by] : []));
+  const requesterNames = await displayNames([...[...items, ...waiting].map((i) => i.requested_by), ...inviters]);
   for (const i of [...items, ...waiting]) {
     (i as { requested_by_name?: string | null }).requested_by_name = requesterNames.get(String(i.requested_by).toLowerCase()) ?? null;
+    if ("invited_by" in i && i.invited_by) {
+      (i as { invited_by_name?: string | null }).invited_by_name = requesterNames.get(i.invited_by.toLowerCase()) ?? null;
+    }
   }
   // `total` from getReviewQueue counts every PENDING REVIEW across every
   // nest the caller can see — full stop, regardless of who requested it or
