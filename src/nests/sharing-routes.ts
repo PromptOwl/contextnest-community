@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { agentPrincipalOf } from "../agents/principals.js";
 import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
+import { dropOrphanChatMemberships } from "../chat/orphan-memberships.js";
 import { isSystemUser } from "../auth/systems.js";
 import { getDb } from "../db/client.js";
 import type { AuthEnv } from "../auth/middleware.js";
@@ -159,12 +160,20 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
     [c.req.param("collabId")!, nestId],
   )) as { user_id: string } | undefined;
   // Scope to the nest in the URL (see PATCH above) — never delete a row that
-  // belongs to a different nest just because the UUID matches.
-  const info = await db.run(
-    "DELETE FROM nest_collaborators WHERE id = ? AND nest_id = ?",
-    [c.req.param("collabId")!, nestId],
-  );
-  if (info.changes === 0) {
+  // belongs to a different nest just because the UUID matches. Their chat
+  // membership rows go in the same transaction, unless they still reach the
+  // nest another way: left behind, they kept the nest in the person's list
+  // as a share (walk-through W-2).
+  const removed = await db.transaction(async (tx) => {
+    const info = await tx.run(
+      "DELETE FROM nest_collaborators WHERE id = ? AND nest_id = ?",
+      [c.req.param("collabId")!, nestId],
+    );
+    if (info.changes === 0) return false;
+    if (target) await dropOrphanChatMemberships(tx, { nestId, userId: target.user_id });
+    return true;
+  });
+  if (!removed) {
     throw new NotFoundError("Collaborator not found");
   }
   // The nest's chat is no longer theirs (PO-1681).
