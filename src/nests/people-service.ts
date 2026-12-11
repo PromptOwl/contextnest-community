@@ -115,10 +115,20 @@ export async function listNestPeople(nestId: string): Promise<NestPerson[]> {
 }
 
 /**
- * May this caller see who is on the nest? Yes if they are on the roster
- * themselves, or hold write access (who can read the fuller roster anyway). A
- * caller who reaches the nest only through its visibility ('public', 'org') is
- * not on the roster and may not enumerate it.
+ * May this caller see who is on the nest? The ONE rule every roster answer
+ * uses: GET /mentionable, what a comment or a save says it reached
+ * (channels/post-message.ts, REST and MCP alike), the invite offer
+ * (mentions/invite-offer.ts), invite asks, hire and message edits.
+ *
+ * Yes for a write-tier caller (who reads the fuller roster at
+ * GET /collaborators anyway), and for someone the nest itself was given to:
+ * its owner, a collaborator, a shared team's member or a steward who holds
+ * nest-wide read. No for anyone else, including someone on the people list
+ * only through a share on one document or folder (rollup 4 walk-through
+ * W-1): /collaborators and /mentionable are closed to them, so "@vic reached
+ * Vic Reyes" or a needs_access row would hand them the roster one address at
+ * a time. A caller who reaches the nest only through its visibility ('public',
+ * 'org') is not on the list either.
  */
 export async function canSeeRoster(
   nestId: string,
@@ -126,10 +136,12 @@ export async function canSeeRoster(
   callerEmail: string,
   people: NestPerson[],
 ): Promise<boolean> {
-  const me = callerEmail.toLowerCase();
-  if (people.some((p) => p.email.toLowerCase() === me)) return true;
   const access = await resolveNestAccess(nestId, userId);
-  return permissionLevel(access.permission) >= permissionLevel("write");
+  const level = permissionLevel(access.permission);
+  if (level >= permissionLevel("write")) return true;
+  if (level < permissionLevel("read") || access.isPublicReader) return false;
+  const me = callerEmail.toLowerCase();
+  return people.some((p) => p.email.toLowerCase() === me && p.source !== "grant");
 }
 
 /**
