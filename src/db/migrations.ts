@@ -333,14 +333,21 @@ export function runMigrations(db: Database.Database): void {
   `);
 
   const hasMigration = (id: string): boolean =>
-    [id, ...(RENUMBERED_MIGRATIONS[id] ?? [])].some(
-      (known) => !!db.prepare("SELECT id FROM schema_migrations WHERE id = ?").get(known),
-    );
+    !!db
+      .prepare("SELECT id FROM schema_migrations WHERE id = ?")
+      .get(id);
 
   const recordMigration = (id: string) =>
     db
       .prepare("INSERT OR IGNORE INTO schema_migrations (id) VALUES (?)")
       .run(id);
+
+  // A migration that ran under an old id is recorded under its new one too,
+  // before anything runs: it is not run again, and the status page's
+  // migration head (ops/status.ts) is not left behind.
+  for (const [id, before] of Object.entries(RENUMBERED_MIGRATIONS)) {
+    if (!hasMigration(id) && before.some(hasMigration)) recordMigration(id);
+  }
 
   // 002: PromptOwl parity — role set, tag/email normalization, node_tag_index
   if (!hasMigration("002_steward_parity")) {
