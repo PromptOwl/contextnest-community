@@ -128,6 +128,8 @@ export interface DecisionItem {
   can_decide: boolean;
   decided: null | {
     status: "approved" | "rejected";
+    /** A rejected review: sent back for changes, or declined for good. */
+    kind?: "changes" | "reject";
     by: string | null;
     by_name: string | null;
     at: string;
@@ -805,6 +807,7 @@ export async function nestDecisions(opts: {
       can_decide: false,
       decided: {
         status: r.status === "rejected" ? "rejected" : "approved",
+        ...(r.status === "rejected" ? { kind: r.resolutionKind ?? "changes" } : {}),
         by: publicOnly ? null : r.resolvedBy ?? null,
         by_name: publicOnly ? null : nameOf(r.resolvedBy),
         at: r.resolvedAt ?? r.requestedAt,

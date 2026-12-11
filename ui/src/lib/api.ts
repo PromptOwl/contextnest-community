@@ -4183,7 +4183,7 @@ export interface NestStreamDecision {
   changes: NestStreamChange[];
   more_changes: number;
   can_decide: boolean;
-  decided: null | { status: "approved" | "rejected"; by: string | null; by_name: string | null; at: string; note: string | null };
+  decided: null | { status: "approved" | "rejected"; kind?: "changes" | "reject"; by: string | null; by_name: string | null; at: string; note: string | null };
 }
 
 export interface NestStreamActivity {
@@ -5018,7 +5018,7 @@ export interface StreamItem {
    *  by display name. */
   fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
-  rejection?: { by: string; note: string | null } | null;
+  rejection?: { by: string; note: string | null; kind: "changes" | "reject" } | null;
 }
 
 export interface StreamFacet {

@@ -78,7 +78,7 @@ class NestSettingsPage {
     this.primeSwitch = page.getByRole('switch', { name: /Prime document/ }).first();
     this.alwaysIncludedPrimeNote = page.getByText(/Prime because it is always-included/);
     this.approvers = page.getByTestId('document-editor-approvers');
-    this.approveButton = this.main.getByRole('button', { name: 'Approve', exact: true });
+    this.approveButton = this.main.getByTestId('review-actions-publish');
 
     // ── Held agent writes (nest page) ──────────────────────────────────────
     this.pushBanner = page.locator('div.border-amber-300').filter({ hasText: 'Agent writes awaiting confirmation' }).first();

@@ -40,7 +40,7 @@ describe("po-1678: a version's properties come with its body", () => {
 
   afterAll(() => env.cleanup());
 
-  it("returns the title and tags each version had", async () => {
+  it("PO-1678 EX-3: returns the title and tags each version had", async () => {
     const v1 = await app.request(`/nests/${nestId}/nodes/${nodeId}/versions/1`, { headers: authed(owner.apiKey) });
     expect(v1.status).toBe(200);
     const one = await v1.json();
@@ -52,14 +52,14 @@ describe("po-1678: a version's properties come with its body", () => {
     expect([...two.properties.tags].sort()).toEqual(["#plan", "#pricing"]);
   });
 
-  it("an anonymous caller gets no properties (the version gate still holds)", async () => {
+  it("PO-1678 EX-3 (deny): an anonymous caller gets no properties (the version gate still holds)", async () => {
     const res = await app.request(`/nests/${nestId}/nodes/${nodeId}/versions/1`);
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(await res.text()).not.toContain("Pricing notes");
   });
 
   // RT-5 (red-team): frontmatter outside title/type/tags/description/fields.
-  it("carries every other reviewable frontmatter key, and none of the per-save stamps", async () => {
+  it("PO-1678 EX-3: carries every other reviewable frontmatter key, and none of the per-save stamps", async () => {
     const taskId = "nodes/ship-the-brief";
     const made = await jsonRequest(
       app,
@@ -85,7 +85,7 @@ describe("po-1678: a version's properties come with its body", () => {
   });
 
   // RT-1 (red-team): a computed field is not a stored property of any version.
-  it("never carries a computed field (time in status), though the live read does", async () => {
+  it("PO-1678 EX-3: never carries a computed field (time in status), though the live read does", async () => {
     const def = await jsonRequest(app, "POST", `/nests/${nestId}/fields`, { preset: "time_in_status" }, owner.apiKey);
     expect(def.status).toBeLessThan(300);
     const taskId = "nodes/ship-the-brief";
@@ -131,13 +131,13 @@ describe("po-1678: a visibility-only reader gets properties only for versions th
 
   afterAll(() => env.cleanup());
 
-  it("the owner reads the draft's properties", async () => {
+  it("PO-1678 EX-3 (allow): the owner reads the draft's properties", async () => {
     const res = await app.request(`/nests/${nestId}/nodes/${nodeId}/versions/2`, { headers: authed(owner.apiKey) });
     expect(res.status).toBe(200);
     expect((await res.json()).properties.title).toBe(SECRET);
   });
 
-  it("allow: the reader gets the published version's properties", async () => {
+  it("PO-1678 EX-3 (allow): the reader gets the published version's properties", async () => {
     // The reader really is a visibility-only reader: the nest opens for them.
     expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, reader.apiKey)).status).toBe(200);
     const res = await app.request(`/nests/${nestId}/nodes/${nodeId}/versions/1`, { headers: authed(reader.apiKey) });
@@ -145,7 +145,7 @@ describe("po-1678: a visibility-only reader gets properties only for versions th
     expect((await res.json()).properties.title).toBe("Launch plan");
   });
 
-  it("deny: the reader gets neither body nor properties of the unreviewed draft", async () => {
+  it("PO-1678 EX-3 (deny): the reader gets neither body nor properties of the unreviewed draft", async () => {
     const res = await app.request(`/nests/${nestId}/nodes/${nodeId}/versions/2`, { headers: authed(reader.apiKey) });
     expect(res.status).toBe(404);
     const text = await res.text();

@@ -921,7 +921,7 @@ export async function canUserEdit(
   if (userId && (await resolveNodeGrant(nestId, userId, nodeId)) === "write") {
     return { allowed: true, reason: "write share on this document", role: "editor" };
   }
-  return { allowed: false, reason: "no editor role on this node", role: null };
+  return { allowed: false, reason: "You can't edit this document.", role: null };
 }
 
 async function getCurrentVersionAuthor(

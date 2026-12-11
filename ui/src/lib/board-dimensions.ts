@@ -12,6 +12,7 @@
  * and keeps the governance guardrail in one obvious place.
  */
 
+import { statusWord } from "./lifecycle-status";
 import {
   fieldColumnKeys,
   fieldColumnOrder,
@@ -108,16 +109,6 @@ export const STATUS_ORDER = [
   "external_edit_pending",
 ];
 
-/** Headings for STATUS_ORDER — the raw keys are snake_case. */
-const STATUS_LABELS: Record<string, string> = {
-  draft: "Draft",
-  pending_review: "Pending Review",
-  approved: "Approved",
-  published: "Published",
-  rejected: "Rejected",
-  // Same wording as LifecycleStatusBadge, so a card's pill and its column agree.
-  external_edit_pending: "External Edit",
-};
 
 export interface BoardConfig {
   dimension: DimensionKind;
@@ -522,7 +513,7 @@ function labelFor(key: string, config: BoardConfig): string {
   // A status the server grew but this map hasn't: spaces beat raw snake_case,
   // since the heading is rendered with CSS `capitalize`.
   if (config.dimension === "status")
-    return STATUS_LABELS[key] ?? key.replace(/_/g, " ");
+    return statusWord(key);
   // Same folder names as the Documents tree (PO-1188).
   if (config.dimension === "folder") return folderColumnLabel(key.split("/").map(prettyFolder).join("/"));
   return key;
