@@ -2146,9 +2146,11 @@ export function DocumentEditor({
   // this document's steward rows: before they load a reviewer-only steward
   // with nest write access looked like an editor (#768 walk-through W-6).
   useEffect(() => {
-    if (!rolesLoaded) return;
+    // canEditContent too: without it a reader the nest flags don't catch (a
+    // steward not shared on the nest) flipped edit -> view -> edit forever.
+    if (!rolesLoaded || !canEditContent) return;
     if (opensInEditor({ loading, mode, commentMode, isPdfNode, isViewOnly, isLocked, isReviewerOnly, readFirst: startInRead })) setMode("edit");
-  }, [loading, rolesLoaded, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode, startInRead]);
+  }, [loading, rolesLoaded, canEditContent, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode, startInRead]);
   // Someone who can't edit this document never stays in the editor: its
   // controls are absent for them, not merely refused (#768 walk-through W-6).
   useEffect(() => {
