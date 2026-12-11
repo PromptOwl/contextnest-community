@@ -2023,7 +2023,9 @@ async function archiveOverUpdate(
   args: Record<string, any>,
 ): Promise<ToolResult> {
   const extra = Object.keys(args).filter(
-    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client"].includes(k),
+    // `nest` names where, not a change: the server-level dispatcher passes it
+    // through (#773 red team RT-F2).
+    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client", "nest"].includes(k),
   );
   if (extra.length) {
     return toolError(
@@ -4793,7 +4795,7 @@ async function runTool(
       // Resolving stewards for a specific node above stays open so callers
       // can see who'd review their work.
       if (!(await stewardship.canManageStewards(ctx.nestId, ctx.userId))) {
-        return "You don't have permission to list stewards. Only a nest admin, the nest owner, or the server admin can do this.";
+        return toolError("You don't have permission to list stewards. Only a nest admin, the nest owner, or the server admin can do this.", "UNAUTHORIZED_ACTION");
       }
 
       // List all stewards for the nest
@@ -4947,7 +4949,7 @@ async function runTool(
       // only thing between a viewer and a deleted nest.
       const roles = await stewardship.resolveUserRoles(nestId, userEmail);
       if (!roles.includes("owner") && !roles.includes("admin")) {
-        return `You don't have permission to resolve deletion requests in this nest — only a nest owner or admin can. You can add to the discussion, but the verdict is theirs.`;
+        return toolError(`You don't have permission to resolve deletion requests in this nest — only a nest owner or admin can. You can add to the discussion, but the verdict is theirs.`, "UNAUTHORIZED_ACTION");
       }
 
       const label = await reviews.deletionTargetTitle(request);
@@ -5406,7 +5408,7 @@ async function runTool(
 
         return `Approved "${label}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
       } catch (err: any) {
-        return `Cannot approve: ${err.message}`;
+        return toolError(`Cannot approve: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5427,7 +5429,7 @@ async function runTool(
 
         return `Rejected "${label}" v${request.version}.\nReason: ${args.note}`;
       } catch (err: any) {
-        return `Cannot reject: ${err.message}`;
+        return toolError(`Cannot reject: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5528,7 +5530,7 @@ async function runTool(
       // stewards. MCP calls don't pass through the /stewards HTTP middleware,
       // so gate here with the shared helper.
       if (!(await stewardship.canManageStewards(ctx.nestId, ctx.userId))) {
-        return "You don't have permission to manage stewards. Only a nest admin, the nest owner, or the server admin can do this.";
+        return toolError("You don't have permission to manage stewards. Only a nest admin, the nest owner, or the server admin can do this.", "UNAUTHORIZED_ACTION");
       }
 
       try {
@@ -5551,7 +5553,7 @@ async function runTool(
         return `Assigned **${args.email}** as ${args.role || "reviewer"} for ${targetDesc}.`;
       } catch (err: any) {
         if (err instanceof BillingConfirmError) throw err;
-        return `Failed to assign steward: ${err.message}`;
+        return toolError(`Failed to assign steward: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5565,7 +5567,7 @@ async function runTool(
           ? ("owner" as const)
           : await resolveNestPermission(ctx.nestId, ctx.userId);
       if (permissionLevel(callerPermission) < permissionLevel("write")) {
-        return "You don't have permission to share this nest. Sharing needs write access — ask a nest admin or the owner.";
+        return toolError("You don't have permission to share this nest. Sharing needs write access — ask a nest admin or the owner.", "UNAUTHORIZED_ACTION");
       }
       const permission = (args.permission as string) || "read";
       try {
@@ -5585,14 +5587,14 @@ async function runTool(
         return `Shared this nest with **${args.email}** as ${label}.`;
       } catch (err: any) {
         if (err instanceof BillingConfirmError) throw err;
-        return `Failed to share nest: ${err.message}`;
+        return toolError(`Failed to share nest: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
     case "context_grant": {
       // Owner/admin only — same authority as steward/sharing management.
       if (!(await stewardship.canManageStewards(ctx.nestId, ctx.userId))) {
-        return "You don't have permission to share documents in this nest (owner/admin only).";
+        return toolError("You don't have permission to share documents in this nest (owner/admin only).", "UNAUTHORIZED_ACTION");
       }
       const targetType = String(args.target_type || "");
       const target = String(args.target || "").trim();
@@ -5630,7 +5632,7 @@ async function runTool(
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {
         if (err instanceof BillingConfirmError) throw err;
-        return `Failed to share: ${err.message}`;
+        return toolError(`Failed to share: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5638,7 +5640,7 @@ async function runTool(
       // Same admin gate as REST GET /nests/unsynced — listing reflects
       // server-side filesystem state, so non-admins shouldn't probe it.
       if (config.AUTH_MODE !== "open" && !(await isServerAdminUserId(userId))) {
-        return "You don't have permission to list unsynced folders. Server admin only.";
+        return toolError("You don't have permission to list unsynced folders. Server admin only.", "UNAUTHORIZED_ACTION");
       }
       const folders = listUnsyncedFolders();
       if (!folders.length) return "No unsynced folders found.";
@@ -5654,7 +5656,7 @@ async function runTool(
     case "context_sync_folder": {
       // Same admin gate as REST POST /nests/unsynced/sync.
       if (config.AUTH_MODE !== "open" && !(await isServerAdminUserId(userId))) {
-        return "You don't have permission to sync folders. Server admin only.";
+        return toolError("You don't have permission to sync folders. Server admin only.", "UNAUTHORIZED_ACTION");
       }
       try {
         const { nest, documents } = await syncUnsyncedFolder(
@@ -5665,7 +5667,7 @@ async function runTool(
         );
         return `Synced folder "${args.name}" → nest **${nest.name}** (${nest.id}) with ${documents} document(s).`;
       } catch (err: any) {
-        return `Failed to sync folder: ${err.message}`;
+        return toolError(`Failed to sync folder: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 

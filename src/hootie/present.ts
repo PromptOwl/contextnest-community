@@ -50,7 +50,8 @@ export interface Presented {
 }
 
 /** Arguments that pick the target or steer the op: never free text. */
-const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility", "decision"]);
+// What a change is aimed at: never editable on the card (selector, system_id, template_id: #773 red team RT-F4).
+const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility", "decision", "selector", "system_id", "template_id"]);
 /** Not rows of their own: the nest is the card's nest line, and the client
  *  stamp is Hootie's, not the model's. Every other argument that runs is
  *  shown, so nobody confirms something the card did not say. */
@@ -106,7 +107,7 @@ const OPS: Record<string, OpPresentation> = {
       if (c.length === 1 && c[0] === "due") return a.due ? "Change due date" : "Clear due date";
       if (c.length === 1 && c[0] === "priority") return "Change priority";
       if (c.length === 1 && c[0] === "tags") return "Change tags";
-      if (c.length === 1 && c[0] === "status") return a.status === "archived" ? `Archive ${kind}` : `Move ${kind} to ${String(a.status).replace(/_/g, " ")}`;
+      if (c.length === 1 && c[0] === "status") return String(a.status).trim().toLowerCase() === "archived" ? `Archive ${kind}` : `Move ${kind} to ${String(a.status).trim().replace(/_/g, " ")}`;
       if (c.every((k) => k === "content" || k === "append")) return `Edit ${kind}`;
       return `Update ${kind}`;
     },

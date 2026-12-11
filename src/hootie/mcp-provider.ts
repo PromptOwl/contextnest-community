@@ -237,6 +237,12 @@ export function admitCall(
   } else {
     delete args.nest;
   }
+  // A write aimed by selector reaches documents this turn never showed (and
+  // the card's changed-since check can't see them): name them by id instead
+  // (#773 red team RT-F4).
+  if (entry.effect === "write" && typeof args.selector === "string" && args.selector.trim()) {
+    return { refused: "Not proposed: a change names its documents by id (ids), from what you were shown this turn, not by a selector." };
+  }
   for (const key of NODE_ARGS) {
     // A folder is a path, not a document the server hands over.
     if (key === "target" && args.target_type === "folder") continue;
