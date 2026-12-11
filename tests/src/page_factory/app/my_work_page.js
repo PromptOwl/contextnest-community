@@ -88,6 +88,9 @@ class MyWorkPage {
     this.paneError = this.reviewPane.locator('p.text-xs.text-destructive');
     // Mine: your own submission has Withdraw instead of a decision.
     this.paneWithdraw = this.reviewPane.getByRole('button', { name: 'Withdraw from review' });
+    // A change that is no longer in review: what happened + Open document (PO-1683).
+    this.paneNotInReview = this.reviewPane.getByTestId('review-pane-not-in-review').first();
+    this.paneOpenDocument = this.reviewPane.getByTestId('review-pane-open-document').first();
 
     // ── Request pane: a deletion, archive or access ask ───────────────────
     this.requestPane = page.getByTestId('my-work-request-pane');

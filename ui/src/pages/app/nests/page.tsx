@@ -512,7 +512,7 @@ function NestList() {
       <div className="space-y-6">
           <PageTitle
             icon={Database}
-            title="Nests"
+            title="All nests"
             description="Shared knowledge vaults for your team"
             className="mb-0"
             actions={

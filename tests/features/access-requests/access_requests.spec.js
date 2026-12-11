@@ -3,7 +3,7 @@
  *
  * Pages under test: DocumentEditor ("Request edit access", and the prompt a
  * refused save raises), NestView ("Request edit access" for the nest), My Work
- * (Approve / Deny an access row), and RequestAccessDialog itself.
+ * (Give access / Decline an access row), and RequestAccessDialog itself.
  * CU-wdqcq041jn.
  *
  * Conventions
@@ -114,10 +114,15 @@ test.describe('Request access on a denied write', () => {
     });
     await expect(row.last()).toBeVisible(WRITE);
     await row.last().getByTestId('my-work-access-approve').click();
-    // Editors are a paid seat class: on a plan without them the server refuses
-    // the grant (402) and the request stays pending — correct, but nothing
-    // further here can be shown on such a server.
+    // Editors are a paid seat class: the owner confirms the billing step, which
+    // asks whatever seat the viewer already holds elsewhere (PO-1637). On a
+    // plan without editors the server then refuses the grant (402) and the
+    // request stays pending — correct, but nothing further here can be shown
+    // on such a server.
     const outcome = page.getByText(/can now edit|aren't included in this server's plan/);
+    const billing = page.getByTestId('billing-confirm');
+    await expect(outcome.or(billing).first()).toBeVisible(WRITE);
+    if (await billing.isVisible()) await billing.click();
     await expect(outcome).toBeVisible(WRITE);
     test.skip(
       /plan/.test(await outcome.innerText()),

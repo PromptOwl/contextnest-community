@@ -55,7 +55,7 @@ describe("decisionRows: what the server says waits on me, as rail rows (red team
       { ...review, id: "access:a1", kind: "access", title: "Pricing", at: "2026-12-02T00:00:00Z" },
     ]);
     expect(rows.map((r) => r.sub)).toEqual([
-      "Delete request · from dana@fernhill.test · Fernhill",
+      "Deletion request · from dana@fernhill.test · Fernhill",
       "Access request · from dana@fernhill.test · Fernhill",
     ]);
   });

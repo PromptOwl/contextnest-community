@@ -144,19 +144,48 @@ export async function countBilled(): Promise<{ users: number; subscribers: numbe
 }
 
 /**
- * Refuse a role change that would take the server past its plan (402), then
- * one that raises someone's billed class without confirmation (409, pricing
- * spec v21). Only a raise is checked, so demotions and viewers always pass.
- * `userId` null = a person with no account yet (e.g. a steward invited by email).
+ * One grant's billed-class change. `from` is the level THIS grant starts at:
+ * "viewer" for a new grant (the default), or the person's current level on
+ * this same nest, grant or steward row when a caller changes it. It is never
+ * the person's seat elsewhere on the server.
+ */
+export interface GrantChange {
+  /** null = a person with no account yet (e.g. a steward invited by email). */
+  userId: string | null | undefined;
+  next: BillingClass;
+  /** The address the caller named, echoed back in the confirm. */
+  email?: string;
+  from?: BillingClass;
+}
+
+/**
+ * Ask before a grant gives a billed role (409, pricing spec v21), then refuse
+ * a change that would take the server past its plan (402).
+ *
+ * The confirm is decided by the grant, not the person: a server hosts several
+ * organizations, and an answer that changed with someone's seat elsewhere
+ * (or with whether they have an account at all) would tell one organization
+ * about another's people (PO-1637). So the 409 carries only the address the
+ * caller named and this grant's own change, and asks whether or not the person
+ * already holds that seat. It comes before the plan check for the same reason:
+ * an unconfirmed probe always gets the same answer.
+ *
+ * Billing itself stays per person: the plan check below counts real seats
+ * (each person once, at their highest role), so confirming a grant for someone
+ * who already holds that seat costs nothing and never trips the cap.
+ * Demotions and viewers always pass.
  * ponytail: best-effort — count and write aren't atomic, so two grants at the
  * last seat can both pass; serialise check+write if the cap must be exact.
  */
-export async function assertCanGrant(
-  changes: Array<{ userId: string | null | undefined; next: BillingClass; email?: string }>,
-): Promise<void> {
+export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
   const ent = getEntitlement();
-  let raises = changes.filter((c) => c.next !== "viewer" && c.userId !== ANON_USER_ID);
+  let raises = changes.filter(
+    (c) => c.next !== "viewer" && c.userId !== ANON_USER_ID && RANK[c.next] > RANK[c.from ?? "viewer"],
+  );
   // Service identities (access keys, agent personas) are never billed, so they never take a seat.
+  // Skipping them before the confirm is not an account oracle (review of #704):
+  // their addresses are reserved `.invalid` ones (access-key-…@headless.invalid,
+  // persona-…@agents.invalid, …@contextnest.invalid) that belong to no person.
   const ids = raises.map((c) => c.userId).filter((id): id is string => !!id);
   if (ids.length) {
     const svc = (await getDb().all(
@@ -168,19 +197,42 @@ export async function assertCanGrant(
   }
   if (!raises.length) return;
 
+  // No store = an internal call (seed, job), not a request: nothing to confirm.
+  if (billingConfirmed.getStore() === false) {
+    // Only a caller who named the person by id gets their address looked up;
+    // one who named an address gets back exactly what they sent.
+    const unnamed = [...new Set(raises.filter((r) => !r.email && r.userId).map((r) => r.userId as string))];
+    const emails = new Map<string, string>();
+    if (unnamed.length) {
+      const rows = (await getDb().all(
+        `SELECT id, email FROM users WHERE id IN (${unnamed.map(() => "?").join(",")})`,
+        unnamed,
+      )) as Array<{ id: string; email: string }>;
+      for (const r of rows) emails.set(r.id, r.email);
+    }
+    const seen = new Set<string>();
+    const asked: Array<{ email: string | null; from: BillingClass; to: BillingClass }> = [];
+    for (const r of raises) {
+      const email = r.email ?? (r.userId ? emails.get(r.userId) : undefined) ?? null;
+      const key = r.userId ?? `email:${(email ?? "").toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      asked.push({ email, from: r.from ?? "viewer", to: r.next });
+    }
+    throw new BillingConfirmError(asked);
+  }
+
   const classes = await billingClasses();
   const before = tally(classes);
   const after = { ...before };
   const seen = new Set<string>();
-  const raised: Array<{ userId: string | null; email?: string; from: BillingClass; to: BillingClass }> = [];
-  for (const { userId, next, email } of raises) {
+  for (const { userId, next } of raises) {
     if (userId) {
       if (seen.has(userId)) continue;
       seen.add(userId);
     }
     const cur = (userId && classes.get(userId)) || "viewer";
     if (RANK[next] <= RANK[cur]) continue;
-    raised.push({ userId: userId ?? null, email, from: cur, to: next });
     if (cur === "subscriber") after.subscribers--;
     if (next === "user") after.users++;
     else after.subscribers++;
@@ -200,21 +252,6 @@ export async function assertCanGrant(
       planLimitMessage("subscribers", ent.maxSubscribers, true),
     );
   }
-
-  // No store = an internal call (seed, job), not a request: nothing to confirm.
-  if (!raised.length || billingConfirmed.getStore() !== false) return;
-  const raisedIds = raised.map((r) => r.userId).filter((id): id is string => !!id);
-  const emails = new Map<string, string>();
-  if (raisedIds.length) {
-    const rows = (await getDb().all(
-      `SELECT id, email FROM users WHERE id IN (${raisedIds.map(() => "?").join(",")})`,
-      raisedIds,
-    )) as Array<{ id: string; email: string }>;
-    for (const r of rows) emails.set(r.id, r.email);
-  }
-  throw new BillingConfirmError(
-    raised.map((r) => ({ ...r, email: (r.userId && emails.get(r.userId)) || r.email || null })),
-  );
 }
 
 /**

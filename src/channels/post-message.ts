@@ -39,7 +39,7 @@ import { isConversationId } from "../chat/containers.js";
 import { afterPostedMessage, indexConversationAgents } from "../chat/hooks.js";
 import { recordMessageLinks } from "../memory/links.js";
 import { onPostedMessage as watchPostedMessage } from "../memory/watcher.js";
-import { mentionInviteOffer, type InviteAction, type OffNestPerson } from "../mentions/invite-offer.js";
+import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
 import { extractMentions } from "../shared/mentions.js";
 
 export type MentionOutcome =
@@ -55,11 +55,9 @@ export interface PostedMessage {
   /** The message just written (null only if it can't be told apart). */
   comment_id: string | null;
   mentions: MentionOutcome[];
-  /** PO-1625: people the message named who cannot open it, when the poster
-   *  may be told (see mentions/invite-offer.ts). Absent when none. */
-  not_in_nest?: OffNestPerson[];
-  /** What the poster may do about them: share the nest, or ask an owner. */
-  invite_action?: InviteAction;
+  /** PO-1625/PO-1788: who the message named that lacks access, and what the
+   *  poster may do (mentions/invite-offer.ts). Absent when none. */
+  invite?: InviteOffer;
 }
 
 export async function fanOutPostedMessage(params: {
@@ -158,15 +156,11 @@ export async function fanOutPostedMessage(params: {
   // A DM (conversation) has its own member list: not offered there.
   if (!conversation) {
     const offer = await mentionInviteOffer({ nestId, nodeId, names: extractMentions(body || ""), actorEmail: authorEmail, actorUserId: params.authorUserId });
-    if (offer) Object.assign(posted, offer);
+    if (offer) posted.invite = offer;
   }
   return posted;
 }
 
-/** PO-1625: the invite offer's fields for a response, or nothing. */
-export function inviteFields(p: Pick<PostedMessage, "not_in_nest" | "invite_action">): Partial<PostedMessage> {
-  return p.not_in_nest?.length ? { not_in_nest: p.not_in_nest, invite_action: p.invite_action } : {};
-}
 
 /** The outcomes in one line, for a tool's text result; "" when none. */
 export function mentionsLine(mentions: MentionOutcome[]): string {

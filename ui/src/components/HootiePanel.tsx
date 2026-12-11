@@ -67,6 +67,7 @@ import {
   answerReadyLine,
   answerOnlyBanner,
   HOOTIE_OPEN_EVENT,
+  draftAfterOpen,
   draftOfOpenEvent,
   hootieScopeLabel,
 } from "@/lib/hootie-panel";
@@ -209,7 +210,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const onOpen = (e: Event) => {
       setOpen(true);
       const q = draftOfOpenEvent(e);
-      if (q) setDraft(q);
+      if (q) setDraft((cur) => draftAfterOpen(cur, q));
     };
     window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
     return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);

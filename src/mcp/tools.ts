@@ -21,6 +21,7 @@ import { standingBlockFor } from "../governance/always-include-service.js";
 import { loadStewardsConfig } from "../governance/stewards-parser.js";
 import {
   canReadNode,
+  canSeeToDecide,
   canRequestDeletion,
   filterAccessible,
   chatContainerIds,
@@ -53,7 +54,7 @@ import {
   assertNotPushGated,
   contributeDocument,
   isOrgContribution,
-  ownsWorkingDraft,
+  submitReviewVerdict,
   proposeEdit,
 } from "../governance/org-contribution.js";
 import { listBoards } from "../nests/board-service.js";
@@ -178,7 +179,7 @@ import { channelsHint } from "./channel-tools.js";
 import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
-import { inviteOfferLine } from "../mentions/invite-offer.js";
+import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
 import { actingAgentHandle, markMentionDone } from "../mentions/mention-index.js";
 import { HEADLESS_READER_TOOLS, headlessToolRefusal, isHeadlessIdentity } from "../auth/headless.js";
 import * as headless from "../auth/headless.js";
@@ -1571,7 +1572,7 @@ export const TOOL_DEFINITIONS = [
     // governance tables, so there is no upstream descriptor to import.
     name: "context_request_access",
     description:
-      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself; that returns a receipt with no request id.",
+      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner about someone a write of yours reported under needs_access when you cannot share yourself: someone outside the nest is asked into the nest (read); someone already in the nest, with `id` set to the document, is asked edit access to it. That returns a receipt with no request id.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1595,7 +1596,7 @@ export const TOOL_DEFINITIONS = [
         invite: {
           type: "string",
           description:
-            "Instead of asking for yourself: the email of someone outside the nest you mentioned and want an owner to invite (read access). Use when a write reported them under not_in_nest and you cannot share the nest yourself.",
+            "Instead of asking for yourself: the email of someone a write reported under needs_access, when you cannot share. Outside the nest: an invite (read). In the nest (in_nest true): pass `id` too, to ask that they may edit that document.",
         },
       },
     },
@@ -1689,14 +1690,16 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_approve",
     description:
-      "Approve a node that is pending review. Only stewards with approval permission can do this. The approved version becomes available to AI queries.",
+      "Approve a node that is pending review. Only stewards with approval permission can do this. The approved version becomes available to AI queries. Approve publishes the document's current version, which an author may have revised since you read it: pass `base_version` (the version you read) and a newer one is refused instead of published unread. Without it the current version is approved; the answer names which.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        title: { type: "string", description: "Title of the node to approve" },
+        id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
+        title: { type: "string", description: "Title of the node to approve (when you have no id)" },
         note: { type: "string", description: "Optional approval note" },
+        base_version: { type: "integer", description: "The version you read; a different current version is refused as a conflict." },
       },
-      required: ["title"],
+      required: [],
     },
   },
   {
@@ -1706,10 +1709,11 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object" as const,
       properties: {
-        title: { type: "string", description: "Title of the node to reject" },
+        id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
+        title: { type: "string", description: "Title of the node to reject (when you have no id)" },
         note: { type: "string", description: "Required: explain what needs to change" },
       },
-      required: ["title", "note"],
+      required: ["note"],
     },
   },
   {
@@ -2366,7 +2370,7 @@ export async function handleToolCall(
         .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
-        `This raises what ${who} is billed. Ask the user to confirm, then call this tool again with confirm_billing: true.`,
+        `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
         "BILLING_CONFIRMATION_REQUIRED",
         { changes: err.changes },
       );
@@ -2420,10 +2424,24 @@ export async function handleToolCall(
  * the candidate ids, which is a better answer than a coin flip.)
  */
 async function resolveTargetNode(
-  storage: NestStorage,
+  ctx: Pick<McpToolContext, "storage" | "nestId" | "userId" | "userEmail">,
   args: Record<string, any>,
+  /** For approve and send back: someone party to the document's open review
+   *  resolves it too (canSeeToDecide). */
+  opts: { toDecide?: boolean } = {},
 ): Promise<ContextNode | string> {
   if (!args.id && !args.title) return "Provide a title or an id.";
+  const { storage } = ctx;
+  // A document the caller can't read is, to them, not there: the same words
+  // as a miss, by id and by title, so no tool built on this tells a caller
+  // that a private channel, a DM or someone's unpublished draft exists
+  // (PO-1722).
+  const readable = (node: ContextNode) =>
+    (opts.toDecide ? canSeeToDecide : canReadNode)(ctx.nestId, node.id, ctx.userId, ctx.userEmail).catch((err) => {
+      // Fail closed, but never silently: an outage must show in the logs.
+      console.error("[mcp] read gate failed", ctx.nestId, node.id, err);
+      return false;
+    });
 
   // An id IS the storage key, so read it directly. Ambiguity is impossible
   // here and a discoverDocuments() scan would parse every document in the
@@ -2437,17 +2455,21 @@ async function resolveTargetNode(
       // app.ts; MCP never did, so the id branch was uncontained for
       // context_delete/context_move too. Inside the try on purpose: a bad id
       // answers "Node not found" in prose like every other miss here.
-      return await storage.readDocument(assertSafeNodeId(args.id));
+      const node = await storage.readDocument(assertSafeNodeId(args.id));
+      if (await readable(node)) return node;
     } catch {
-      return `Node not found: ${args.id}`;
+      /* a miss, below */
     }
+    return `Node not found: ${args.id}`;
   }
 
   // Titles have no index, so this branch has to scan.
   const docs = await storage.discoverDocuments();
-  const matches = docs.filter(
+  const titled = docs.filter(
     (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
   );
+  const matches: ContextNode[] = [];
+  for (const n of titled) if (await readable(n)) matches.push(n);
   if (matches.length > 1) {
     return `${matches.length} nodes share the title "${args.title}". Re-run with one of these ids instead: ${matches
       .map((n) => n.id)
@@ -3758,7 +3780,7 @@ async function runTool(
     case "context_relations":
     case "context_add_relation":
     case "context_remove_relation": {
-      const target = await resolveTargetNode(storage, args);
+      const target = await resolveTargetNode(ctx, args);
       const caller = { nestId, userId: ctx.userId, userEmail };
       if (
         typeof target === "string" ||
@@ -4062,8 +4084,9 @@ async function runTool(
         ? `Replied on "${label}", in thread ${thread.id}.`
         : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
-      const invite = inviteOfferLine(posted.not_in_nest && posted.invite_action ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action } : null);
-      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: posted };
+      const invite = inviteOfferLine(posted.invite);
+      const { invite: offer, ...rest } = posted;
+      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: { ...rest, ...inviteFields(offer) } };
     }
 
     case "context_create": {
@@ -4210,7 +4233,7 @@ async function runTool(
       return runUploadTool(args, ctx);
 
     case "context_update": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // What the caller called it. Mirrors resolveTargetNode's precedence: an
       // id wins, so a title sent alongside one was ignored and must not be
@@ -4304,7 +4327,7 @@ async function runTool(
       const ref = typeof args.table === "string" ? args.table.trim() : "";
       if (!ref) return toolError('table is required: "[[Title]]" or a node id', "VALIDATION_FAILED");
       const title = /^\[\[(.+)\]\]$/.exec(ref)?.[1];
-      const node = await resolveTargetNode(storage, title ? { title } : { id: ref });
+      const node = await resolveTargetNode(ctx, title ? { title } : { id: ref });
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // PRIMARY write gate, as context_update: the /mcp transport admits read-tier callers.
       const editCheck = await stewardship.canUserEdit(nestId, node.id, userEmail);
@@ -4380,7 +4403,7 @@ async function runTool(
     }
 
     case "context_task_log": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // PRIMARY write gate — logging is a write. The same per-node edit check
       // context_update applies; the /mcp transport admits read-tier callers.
@@ -4528,7 +4551,7 @@ async function runTool(
           bulkDeleteNodes(nestId, { userId, userEmail }, { ids: args.ids }, { client: ctx.client }),
         );
       }
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // PRIMARY write gate — the /mcp transport admits read-tier callers, so
       // this per-tool check is the only thing standing between a viewer and a
@@ -4556,7 +4579,7 @@ async function runTool(
 
     case "context_archive":
     case "context_unarchive": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       const verb = toolName === "context_archive" ? "archive" : "unarchive";
       if (!(await canArchiveNode(nestId, node.id, userEmail))) {
@@ -4608,7 +4631,7 @@ async function runTool(
           data,
         };
       }
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return node;
       // PRIMARY write gate, same reasoning as context_delete: a move rewrites
       // the node's id across every governance table, so it is at least as
@@ -4864,7 +4887,7 @@ async function runTool(
       }
 
       // Document — resolved by title or id like every other node tool.
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return node;
       // Read gate first, so a caller who can't see the node learns nothing
       // beyond "not found"; then the editor gate (see canRequestDeletion —
@@ -4997,11 +5020,15 @@ async function runTool(
             askerId: userId,
             askerEmail: userEmail,
             inviteEmail: args.invite,
+            nodeId: args.id,
             note: args.note,
             baseUrl: ctx.baseUrl,
           });
           return {
-            text: `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
+            text:
+              receipt.target_type === "node"
+                ? `Asked a nest owner or admin to let **${receipt.requested_by}** edit ${receipt.target_id}. Nothing changes until one of them approves.`
+                : `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
             data: receipt,
           };
         } catch (err) {
@@ -5021,7 +5048,7 @@ async function runTool(
         targetType = "folder";
         targetId = args.folder;
       } else {
-        const node = await resolveTargetNode(storage, args);
+        const node = await resolveTargetNode(ctx, args);
         if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
         targetType = "node";
         targetId = node.id;
@@ -5280,20 +5307,22 @@ async function runTool(
     }
 
     case "context_submit_review": {
-      const resolved = await resolveTargetNode(storage, args);
+      const resolved = await resolveTargetNode(ctx, args);
       if (typeof resolved === "string") return toolError(resolved, "DOCUMENT_NOT_FOUND");
       const node = resolved;
       const nodeLabel = args.title || args.id;
 
-      // Defense-in-depth: submitting a draft for review is an edit-level
-      // action — gate it with the same per-node edit check.
-      const submitCheck = await stewardship.canUserEdit(ctx.nestId, node.id, userEmail);
-      // An org contributor (CU-wdqcq05rz6) may send their OWN draft to review.
-      const ownContribution =
-        !submitCheck.allowed &&
-        (await isOrgContribution(ctx.nestId, userId, ctx.contributorCredential === true)) &&
-        (await ownsWorkingDraft(ctx.nestId, node.id, userEmail));
-      if (!submitCheck.allowed && !ownContribution) {
+      // Submitting is an edit-level action: the one question the REST route
+      // asks too (an editor, or an org contributor's own draft), before
+      // submitForReview writes anything.
+      const submitCheck = await submitReviewVerdict({
+        nestId: ctx.nestId,
+        nodeId: node.id,
+        userId,
+        userEmail,
+        contributorCredential: ctx.contributorCredential === true,
+      });
+      if (!submitCheck.allowed) {
         return toolError(
           `You don't have permission to submit "${nodeLabel}" for review: ${submitCheck.reason}`,
           "UNAUTHORIZED_ACTION",
@@ -5360,11 +5389,17 @@ async function runTool(
     }
 
     case "context_approve": {
-      const docs = await storage.discoverDocuments();
-      const node = docs.find(
-        (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
-      );
-      if (!node) return `Node not found: ${args.title}`;
+      // By id (one read), or by a title only one document has: picking the
+      // first of two same-titled documents approved — or refused, "no pending
+      // review" — the wrong one.
+      const node = await resolveTargetNode(ctx, args, { toDecide: true });
+      if (typeof node === "string") return node;
+      const label = args.title ?? node.frontmatter.title;
+      // Same rule as REST: a version that is not an integer is bad input, not
+      // "the document changed since you opened it".
+      if (args.base_version !== undefined && !Number.isInteger(args.base_version)) {
+        return toolError("base_version must be the integer version you read.", "VALIDATION_FAILED");
+      }
 
       try {
         // Report the version the resolution actually landed on (request.version),
@@ -5376,22 +5411,21 @@ async function runTool(
           approvedBy: ctx.userEmail,
           deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
+          baseVersion: args.base_version,
           baseUrl: ctx.baseUrl,
           client: ctx.client,
         });
 
-        return `Approved "${args.title}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
+        return `Approved "${label}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
       } catch (err: any) {
         return `Cannot approve: ${err.message}`;
       }
     }
 
     case "context_reject": {
-      const docs = await storage.discoverDocuments();
-      const node = docs.find(
-        (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
-      );
-      if (!node) return `Node not found: ${args.title}`;
+      const node = await resolveTargetNode(ctx, args, { toDecide: true });
+      if (typeof node === "string") return node;
+      const label = args.title ?? node.frontmatter.title;
 
       try {
         const request = await reviews.reject({
@@ -5403,14 +5437,14 @@ async function runTool(
           baseUrl: ctx.baseUrl,
         });
 
-        return `Rejected "${args.title}" v${request.version}.\nReason: ${args.note}`;
+        return `Rejected "${label}" v${request.version}.\nReason: ${args.note}`;
       } catch (err: any) {
         return `Cannot reject: ${err.message}`;
       }
     }
 
     case "context_versions": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // Version history is a node read, gated like REST GET .../versions: a
       // caller who cannot open the node does not get its editors, statuses and
@@ -5587,6 +5621,13 @@ async function runTool(
         const { normalizeEmail } = await import("../shared/email.js");
         const e = normalizeEmail(String(args.email || ""));
         if (!e) return "email is required.";
+        // Confirm a billed grant before minting anyone (PO-1637): an unconfirmed
+        // share leaves no placeholder behind and answers the same for every address.
+        const { assertCanGrant, permissionClass } = await import("../auth/seats.js");
+        const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
+          | { id: string }
+          | undefined;
+        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
@@ -5596,6 +5637,7 @@ async function runTool(
           userId: row.id,
           role,
           grantedBy: ctx.userEmail,
+          email: e,
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {

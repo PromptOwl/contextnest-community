@@ -1,3 +1,4 @@
+import { serveWorkEvents } from "./me/work-events.js";
 import { signInAlertSoon } from "./surfaces/signin-alerts.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -101,6 +102,7 @@ import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
+import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
@@ -2444,7 +2446,7 @@ export function createApp(): Hono<AuthEnv> {
     }
     // A superadmin is an Account Owner, and bills as a user (pricing §3).
     await assertCanAddAccountOwner(email);
-    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user" }]);
+    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user", email }]);
 
     const grantedBy = (await resolveCallerEmail(c.get("userId"))).toLowerCase();
     try {
@@ -2612,6 +2614,8 @@ export function createApp(): Hono<AuthEnv> {
   app.route("/me", meChatRoutes);
   // Team chat C2 (PO-1197): preferences and the app-wide unread summary.
   app.route("/me/chat", meTeamChatRoutes);
+  // GET /me/events: the caller's live My Work / chat count events (PO-1681).
+  app.get("/me/events", (c) => serveWorkEvents(c));
   app.get("/me/work", async (c) => {
     // The whole inbox lives in me/my-work.ts so MCP context_my_work returns
     // exactly this (PO-1180). limit/offset page the reviews; mentions_limit /
@@ -3007,6 +3011,11 @@ export function createApp(): Hono<AuthEnv> {
   // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
   app.use("/recipes", flexAuthMiddleware);
   app.route("/recipes", recipeRoutes);
+
+  // Nest templates managed in the product (PO-1619): save a nest as a
+  // template into a library. Global like /recipes.
+  app.use("/templates/*", flexAuthMiddleware);
+  app.route("/templates", templateRoutes);
 
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);

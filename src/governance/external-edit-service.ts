@@ -7,7 +7,7 @@
  * scan / list / approve / reject.
  */
 
-import { ForbiddenError } from "../shared/errors.js";
+import { ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
 import { readFile, readdir, stat } from "fs/promises";
 import { join, relative, sep } from "path";
@@ -443,11 +443,22 @@ export async function listNestExternalEdits(
 }
 
 /** Read a single suggestion's full patch + meta for UI diff render. */
+/**
+ * A suggestion id is one file name in its document's staging folder. The
+ * engine joins it into a path, and the decide gate checks the document named
+ * beside it, so "../" would reach another document's outside edit. The REST
+ * routes get it as one URL segment; MCP passes any string.
+ */
+function isSuggestionId(id: string): boolean {
+  return !!id && id !== "." && id !== ".." && !/[/\\\0]/.test(id);
+}
+
 export async function getExternalEditDetail(
   nestId: string,
   documentId: string,
   suggestionId: string,
 ): Promise<ExternalEditEntry | null> {
+  if (!isSuggestionId(suggestionId)) return null;
   const { storage } = await engineCache.get(nestId);
   const found = await readSuggestion(storage, documentId, suggestionId);
   if (!found) return null;
@@ -697,6 +708,7 @@ export async function approveExternalEdit(input: {
   actor: string;
   comment?: string;
 }) {
+  if (!isSuggestionId(input.suggestionId)) throw new NotFoundError("Suggestion not found");
   await assertCanDecide(input, "approve");
   // A seed's admin-only folders: nest admins only (S7-R3 R2-L3; the route checks first).
   const adminOnly = await adminFolderRefusal(input.nestId, input.documentId, input.actor);
@@ -776,6 +788,7 @@ export async function rejectExternalEdit(input: {
   actor: string;
   reason: string;
 }) {
+  if (!isSuggestionId(input.suggestionId)) throw new NotFoundError("Suggestion not found");
   await assertCanDecide(input, "reject");
   const { storage } = await engineCache.get(input.nestId);
   const result = await rejectSuggestion({

@@ -14,6 +14,16 @@ export const HIRED_AGENT_OWNER_BACKFILL = `
     SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
   ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
 
+/**
+ * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
+ * Slack account link makes the person a reader) as `automatic`; every other
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 117 (was 114).
+ * Decision to flip: drop this UPDATE and every existing nest asks the owner.
+ */
+export const SLACK_LINK_ACCESS_BACKFILL = `
+  UPDATE nests SET slack_link_access = 'automatic'
+   WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
+
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -2994,13 +3004,43 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("115_nest_opens_on");
   }
 
-  // 116: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  // 116: indexes for the review path (PO-1685). Every notifications query
+  //   matches the person with LOWER(user_email), which idx_notifications_user
+  //   (raw column) could not serve, so it is replaced; approve clears a
+  //   review's inbox rows by subject_id inside the node write lock; and the
+  //   document stream pages node_versions newest-first. Each was a full scan
+  //   that grew with the server's history. Renumbered from 113 when it was
+  //   stacked on development (115); ids are matched by their full string.
+  if (!hasMigration("116_review_path_indexes")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_notifications_user;
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+        ON notifications(LOWER(user_email), read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
+    `);
+    recordMigration("116_review_path_indexes");
+  }
+
+  // 117: what a Slack account link does to nest access (PO-1624): ask_owner
+  //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
+  //   PR, then 114; renumbered after rollup 3's 116 when the rollups were
+  //   stacked (RENUMBERED_MIGRATIONS keeps a database that ran 114 from
+  //   adding the column twice or re-running the backfill).
+  if (!hasMigration("117_nest_slack_link_access")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
+    })();
+    recordMigration("117_nest_slack_link_access");
+  }
+
+  // 118: Hootie's confirm cards (F8): a proposal is data, so a batch survives
   //   a restart and confirms on any instance until it expires.
-  //   Was 108_hootie_batches, then 111_hootie_batches, on preview builds;
-  //   renumbered in rollup 5 to sit after the 111-115 ids development and
-  //   the other rollups take. The DDL is IF NOT EXISTS, so a
-  //   database that already ran it under the old id re-runs it harmlessly.
-  if (!hasMigration("116_hootie_batches")) {
+  //   Was 108, 111, then 116_hootie_batches on preview builds; renumbered
+  //   after rollups 3 and 4 (116, 117) when the rollups were stacked. The
+  //   DDL is IF NOT EXISTS, so a database that ran it under an old id
+  //   re-runs it harmlessly.
+  if (!hasMigration("118_hootie_batches")) {
     db.exec(`
     CREATE TABLE IF NOT EXISTS hootie_batches (
       id TEXT PRIMARY KEY,
@@ -3010,24 +3050,24 @@ export function runMigrations(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
     `);
-    recordMigration("116_hootie_batches");
+    recordMigration("118_hootie_batches");
   }
 
-  // 112: Home's per-person state for Hootie's briefing (PO-1654), on the
+  // 119: Home's per-person state for Hootie's briefing (PO-1654), on the
   //   person's existing Home row (user_onboarding): the last two Home visits
   //   (the "since your last visit" window), whether Hootie speaks first
   //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
   //   one cached summary paragraph with the key of the facts it was written
   //   from (served only while the facts hash to the same key).
-  //   Was 107_hootie_home on preview builds; renumbered to sit after the
-  //   107-111 ids other open PRs take. A column a preview database already
-  //   has (it ran the old id) is skipped, so it migrates again cleanly.
-  if (!hasMigration("112_hootie_home")) {
+  //   Was 107, then 119_hootie_home on preview builds; renumbered after
+  //   118 when the rollups were stacked. A column a preview database already
+  //   has (it ran an old id) is skipped, so it migrates again cleanly.
+  if (!hasMigration("119_hootie_home")) {
     const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
     for (const col of ["home_seen_at", "home_prev_seen_at", "hootie_proactive", "brief_key", "brief_text"]) {
       if (!have.has(col)) db.exec(`ALTER TABLE user_onboarding ADD COLUMN ${col} TEXT`);
     }
-    recordMigration("112_hootie_home");
+    recordMigration("119_hootie_home");
   }
 }
 

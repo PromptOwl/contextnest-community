@@ -92,6 +92,7 @@ import { ONBOARDING_READ_TOOL_NAMES, ONBOARDING_TOOL_DEFINITIONS, ONBOARDING_TOO
 import { logTraceEvent } from "../telemetry/trace-log.js";
 import { HOOTIE_INSTRUCTIONS_TOOL, HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS, handleHootieInstructionsTool } from "./hootie-instructions-tool.js";
 import { APPEARANCE_READ_TOOL_NAMES, APPEARANCE_TOOL_DEFINITIONS, APPEARANCE_TOOL_NAMES, handleAppearanceTool } from "./appearance-tools.js";
+import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAMES, handleTemplateTool } from "./template-tools.js";
 import { isInitializeRequest, serverConnectInstructions } from "./connect-instructions.js";
 import { nestWebUrl } from "../shared/web-links.js";
 
@@ -444,6 +445,8 @@ export const SERVER_TOOL_DEFINITIONS = [
   ...APPEARANCE_TOOL_DEFINITIONS,
   // Hootie's instruction layers (PO-1656): the caller's own and the organization's.
   ...HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS,
+  // Nest templates (PO-1619, PO-1620): they name their source nest and library, so server-level.
+  ...TEMPLATE_TOOL_DEFINITIONS,
   // Agent control room (po-1186): org-wide ledger + rollups (GET /ledger,
   // GET /rollups twins). Advertised only while the workflow plane is on.
   ...AGENT_ORG_TOOL_DEFINITIONS,
@@ -464,6 +467,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   "nest_index",
   ...ONBOARDING_READ_TOOL_NAMES,
   ...APPEARANCE_READ_TOOL_NAMES,
+  ...TEMPLATE_READ_TOOL_NAMES,
   "context_agent_ledger_org",
   "context_agent_rollups_org",
   "context_query",
@@ -577,6 +581,22 @@ export async function handleServerToolCall(
     const started = Date.now();
     const out = await handleHootieInstructionsTool(args ?? {}, { userId, userEmail, nestScope });
     void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status: typeof out !== "string" && out.isError ? 400 : 200, durationMs: Date.now() - started, client });
+    return out;
+  }
+
+  if (TEMPLATE_TOOL_NAMES.has(toolName)) {
+    const started = Date.now();
+    const out = await handleTemplateTool(toolName, args ?? {}, { userId, nestScope, contributorCredential: contributorCredential === true });
+    void logTraceEvent({
+      kind: "mcp",
+      tool: toolName,
+      nestId: null,
+      userId,
+      userEmail,
+      status: typeof out === "object" && out.isError ? 400 : 200,
+      durationMs: Date.now() - started,
+      client,
+    });
     return out;
   }
 

@@ -7,8 +7,9 @@
  * This file is the page's layout and its own small parts (template line,
  * source cards, the access summary). The panels moved here from elsewhere —
  * Workflows → Agents (MetacognitionPanel), Collaborators and stewards,
- * Instructions, the Where it opens picker, Settings and the activity log —
- * come in as slots from NestView, unchanged, with their own endpoints.
+ * Instructions (under Agents: it is what agents read), the Where it opens
+ * picker, Settings and the activity log — come in as slots from NestView,
+ * unchanged, with their own endpoints.
  *
  * Access (the epic's table): an owner or admin gets all five sections; an
  * editor gets Sources, Agents and a read-only Who can read it. The server
@@ -52,6 +53,9 @@ interface Props {
   opensOn: ReactNode;
   /** Settings (team chat, fields, danger zone) and the activity log. */
   more: ReactNode;
+  /** What `more` holds for this viewer, named after "More settings:"
+   *  (moreSettingsParts). Empty: the label names nothing. */
+  moreParts?: string[];
 }
 
 const VISIBILITY: Record<string, string> = { private: "Private", org: "Organization", public: "Public" };
@@ -287,8 +291,7 @@ function Toggle({ open, onClick, testId, children }: { open: boolean; onClick: (
 }
 
 export function NestSetupPage(props: Props) {
-  const { nestName, setup, error, openPart, onDone } = props;
-  const canAdminister = setup?.role === "owner";
+  const { nestName, setup, error, openPart, onDone, moreParts = [] } = props;
   const [part, setPart] = useState<SetupPart | null>(openPart ?? null);
   useEffect(() => {
     if (openPart) setPart(openPart);
@@ -333,8 +336,22 @@ export function NestSetupPage(props: Props) {
     }
     if (id === "agents") {
       return (
-        <Step key={id} {...common} lead="They read the nest and propose changes. Nothing publishes without the review you set.">
-          {props.agents}
+        <Step
+          key={id}
+          {...common}
+          lead={
+            <span className="leading-relaxed">
+              They read the nest and propose changes. Nothing publishes without the review you set. ·{" "}
+              <Toggle open={part === "instructions"} onClick={() => toggle("instructions")} testId="nest-setup-instructions">
+                Instructions for agents
+              </Toggle>
+            </span>
+          }
+        >
+          <div className="space-y-4">
+            {part === "instructions" && <div data-testid="nest-setup-instructions-panel">{props.instructions}</div>}
+            {props.agents}
+          </div>
         </Step>
       );
     }
@@ -356,10 +373,6 @@ export function NestSetupPage(props: Props) {
               <Toggle open={part === "collaborators"} onClick={() => toggle("collaborators")} testId="nest-setup-manage-people">
                 {readOnly ? "See people" : "Manage people"}
               </Toggle>{" "}
-              ·{" "}
-              <Toggle open={part === "instructions"} onClick={() => toggle("instructions")} testId="nest-setup-instructions">
-                Instructions for agents
-              </Toggle>
               {!readOnly && props.onEditReview && (
                 <>
                   {" "}
@@ -372,11 +385,10 @@ export function NestSetupPage(props: Props) {
             </span>
           }
         >
-          {(readOnly || part) && (
+          {(readOnly || part === "collaborators") && (
             <div className="space-y-4">
               {readOnly && <p className="text-xs text-muted-foreground">Only an owner or admin changes who can read it and how changes are reviewed.</p>}
               {part === "collaborators" && <div data-testid="nest-setup-people">{props.people}</div>}
-              {part === "instructions" && <div data-testid="nest-setup-instructions-panel">{props.instructions}</div>}
             </div>
           )}
         </Step>
@@ -425,7 +437,8 @@ export function NestSetupPage(props: Props) {
         >
           {moreOpen ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
           <span className="text-left">
-            More settings<span className="font-normal">: team chat, fields and task rules{canAdminister ? ", activity log" : ""}, delete</span>
+            More settings
+            {moreParts.length > 0 && <span className="font-normal">: {moreParts.join(", ")}</span>}
           </span>
         </button>
         {moreOpen && <div className="mt-4">{props.more}</div>}

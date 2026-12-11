@@ -9,7 +9,7 @@
  * Parsing follows the server's table reader: blank and `#` lines are skipped,
  * cells are trimmed, header directives are `name:key`, `name:number`, …
  */
-import { parseDelimited } from "./csv-table";
+import { parseTableBody } from "./csv-table";
 
 export interface RowDiff {
   columns: string[];
@@ -27,16 +27,15 @@ interface Parsed {
 }
 
 function parse(body: string): Parsed | null {
-  const lines = body.split(/\r?\n/).filter((l) => l.trim() !== "" && !l.trim().startsWith("#"));
-  if (lines.length === 0) return null;
-  const cellsOf = (line: string) => (parseDelimited(line, ",")[0] ?? []).map((c) => c.trim());
-  const rawHeader = cellsOf(lines[0]);
-  const columns = rawHeader.map((h) => h.split(":")[0].trim());
+  const table = parseTableBody(body);
+  if (table.header.length === 0) return null;
+  const rawHeader = table.header.map((c) => c.trim());
+  const { columns } = table;
   const keyIdx = rawHeader.findIndex((h) => h.split(":").slice(1).some((d) => d.trim().toLowerCase() === "key"));
   if (keyIdx < 0) return null;
   const rows = new Map<string, string[]>();
-  for (const line of lines.slice(1)) {
-    const cells = cellsOf(line);
+  for (const data of table.rows) {
+    const cells = data.map((c) => c.trim());
     while (cells.length < columns.length) cells.push("");
     const row = cells.slice(0, columns.length);
     const key = row[keyIdx];

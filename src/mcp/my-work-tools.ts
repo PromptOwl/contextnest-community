@@ -147,7 +147,7 @@ export function myWorkText(w: MyWork, actingAs: string | null = null): string {
     out.push(chatUnreadText((w as { chat: Parameters<typeof chatUnreadText>[0] }).chat));
   }
   if (w.waiting_on_me_total !== undefined) {
-    out.push(`\n**Waiting on you in total:** ${w.waiting_on_me_total}${w.assigned ? ` (plus ${w.assigned.length} assigned)` : ""}.`);
+    out.push(`\n**Waiting on you in total:** ${w.waiting_on_me_total}${w.assigned ? ` (plus ${w.assigned_open_total ?? w.assigned.length} assigned)` : ""}.`);
   }
   return out.join("\n");
 }

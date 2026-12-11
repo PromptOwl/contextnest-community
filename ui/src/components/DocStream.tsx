@@ -443,7 +443,8 @@ export function StreamPost({
   const approve = async () => {
     setBusy("approve");
     try {
-      await api.approveNode(item.nestId, item.nodeId);
+      // The post is one version; approving it must not publish a later one.
+      await api.approveNode(item.nestId, item.nodeId, undefined, item.version);
       toast.success(`Approved "${item.title}"`);
       onReviewed("approved");
     } catch (e) {

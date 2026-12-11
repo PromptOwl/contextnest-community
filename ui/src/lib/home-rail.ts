@@ -76,7 +76,7 @@ export interface DecisionRow {
 
 const KIND_WORD: Record<Exclude<DecisionKind, "external_edit">, string> = {
   review: "Draft",
-  deletion: "Delete request",
+  deletion: "Deletion request",
   access: "Access request",
 };
 

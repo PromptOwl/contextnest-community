@@ -37,13 +37,23 @@ export function workItemKey(w: WorkItem): string {
  */
 export function waitingOnMeCount(
   work:
-    | { waiting_on_me_total?: number; pagination?: WorkPagination; assigned?: AssignedItem[]; notifications?: unknown[] }
+    | {
+        waiting_on_me_total?: number;
+        pagination?: WorkPagination;
+        assigned?: AssignedItem[];
+        notifications?: unknown[];
+        assigned_open_total?: number;
+        notifications_unread_total?: number;
+      }
     | undefined,
 ): number {
+  // The badge reads a one-row answer (limit=1 caps every section), so the
+  // server's totals are the numbers; the list lengths are the fallback for a
+  // server that sends no totals (PO-1679).
   return (
     (work?.waiting_on_me_total ?? work?.pagination?.total ?? 0) +
-    (work?.assigned?.filter((a) => !a.done).length ?? 0) +
-    (work?.notifications?.length ?? 0)
+    (work?.assigned_open_total ?? work?.assigned?.filter((a) => !a.done).length ?? 0) +
+    (work?.notifications_unread_total ?? work?.notifications?.length ?? 0)
   );
 }
 

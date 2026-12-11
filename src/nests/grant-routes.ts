@@ -10,6 +10,7 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { getDb } from "../db/client.js";
 import { ValidationError, ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { normalizeEmail } from "../shared/email.js";
+import { assertCanGrant, permissionClass } from "../auth/seats.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import {
   resolveStewardsForNode,
@@ -186,6 +187,9 @@ grantRoutes.post("/", async (c) => {
     target,
     role,
   });
+  // Confirm a billed grant before minting an invited user, so an unconfirmed
+  // share leaves no placeholder (and sends no invite email) behind.
+  if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email }]);
   const userId = known?.id ?? (await resolveGrantee(body.email));
   const grant = await createGrant({
     nestId,
@@ -193,6 +197,7 @@ grantRoutes.post("/", async (c) => {
     target,
     userId,
     role,
+    email,
     grantedBy: await resolveCallerEmail(c.get("userId")),
     baseUrl: requestBaseUrl(c.req.url),
   });

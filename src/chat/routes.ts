@@ -38,9 +38,7 @@
  * gate still refuses read-only keys), and license-gates them like channels.
  * Each handler checks its own rule through the service, as MCP does.
  */
-import { sessionGuard } from "../auth/sessions.js";
 import { Hono } from "hono";
-import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { isChatMember, resolveNestAccess } from "../shared/access.js";
@@ -67,7 +65,8 @@ import { agentsRoom } from "./agents-room.js";
 import { agentRuns } from "../agents/runs.js";
 import { chatUnreadSummary } from "./unread.js";
 import { containerReadVerdict } from "./containers.js";
-import { heartbeatMs, latestEventId, mayOpenStream, replaySince, subscribeChat, type StoredChatEvent } from "./events.js";
+import type { StoredChatEvent } from "./events.js";
+import { serveEventStream } from "../shared/event-stream.js";
 import { tryConsume } from "../shared/rate-limit.js";
 
 /** Unread summaries one person may ask for per minute. */
@@ -226,25 +225,6 @@ const VISIBILITY_CACHE_MS = 5_000;
 
 chatRoutes.get("/events", async (c) => {
   const who = await member(c);
-  const verdict = mayOpenStream(who.nestId, who.userId);
-  if (verdict !== "ok") {
-    return c.json(
-      { error: verdict === "too_many" ? "Too many open event streams for this nest. Close one first." : "Too many stream connections in a short time." },
-      429,
-      { "Retry-After": "5" },
-    );
-  }
-  const lastEventId = c.req.header("Last-Event-ID") ?? c.req.query("last_event_id") ?? undefined;
-  const replay = replaySince(who.nestId, lastEventId);
-  // A buffered event meant for one person (their own read mark) is replayed
-  // to that person only, as it was delivered live.
-  const missed = replay.events.filter((ev) => !ev.only || ev.only === who.userId);
-  const tooOld = replay.tooOld;
-  // The stream lives as long as the session that opened it: a sign-out (or
-  // an expired session) ends it at the next heartbeat, and nothing is
-  // written after the session is gone.
-  const sessionAlive = await sessionGuard(c, who.userId);
-
   // May this subscriber see an event about this container? Public channels
   // and nest-wide events: yes. A conversation or a private channel: members
   // only, answered once per container per few seconds, and forgotten the
@@ -262,69 +242,13 @@ chatRoutes.get("/events", async (c) => {
     seen.set(container, { ok, exp: now + VISIBILITY_CACHE_MS });
     return ok;
   };
-
-  return streamSSE(c, async (stream) => {
-    // Both hang-up signals (the stream's own abort and the request's) end
-    // the subscription, as Hootie's chat does.
-    const cancel = new AbortController();
-    const hangUp = () => cancel.abort();
-    stream.onAbort(hangUp);
-    c.req.raw.signal.addEventListener("abort", hangUp, { once: true });
-
-    // Events are written in order, one at a time: a queue drained by one
-    // writer, so a burst can't interleave frames.
-    const queue: StoredChatEvent[] = [];
-    let draining = false;
-    let wake: (() => void) | null = null;
-    const push = (ev: StoredChatEvent) => {
-      queue.push(ev);
-      wake?.();
-    };
-    const unsubscribe = subscribeChat(who.nestId, { userId: who.userId, deliver: push });
-    const write = async (ev: StoredChatEvent) => {
-      // Visibility first: the session lookup runs only for events this
-      // subscriber would actually be sent.
-      if (!(await canSee(ev))) return;
-      if (!(await sessionAlive())) return hangUp();
-      await stream.writeSSE({ id: String(ev.id), event: String(ev.event.type), data: JSON.stringify(ev.event) });
-    };
-    // Every heartbeat also re-asks whether the person is still added to the
-    // nest with chat on: someone removed from the nest stops hearing it.
-    const heartbeat = setInterval(() => {
-      void (async () => {
-        if (!(await sessionAlive())) return hangUp();
-        if (!(await isNestMember(who.nestId, who.userId)) || !(await nestChatEnabled(who.nestId))) return hangUp();
-        await stream.write(": ping\n\n");
-      })().catch(hangUp);
-    }, heartbeatMs());
-    try {
-      await stream.writeSSE({ id: String(latestEventId()), event: "hello", data: JSON.stringify({ nest_id: who.nestId, resume: !tooOld }) });
-      if (tooOld) await stream.writeSSE({ event: "reset", data: JSON.stringify({ reason: "Last-Event-ID is older than the buffer; re-read with ?since=." }) });
-      for (const ev of missed) await write(ev);
-      while (!cancel.signal.aborted) {
-        if (queue.length === 0) {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-            cancel.signal.addEventListener("abort", () => resolve(), { once: true });
-          });
-          wake = null;
-          continue;
-        }
-        if (draining) continue;
-        draining = true;
-        try {
-          while (queue.length && !cancel.signal.aborted) await write(queue.shift()!);
-        } finally {
-          draining = false;
-        }
-      }
-    } catch {
-      /* the client went away */
-    } finally {
-      clearInterval(heartbeat);
-      unsubscribe();
-      c.req.raw.signal.removeEventListener("abort", hangUp);
-    }
+  return serveEventStream(c, {
+    topic: who.nestId,
+    userId: who.userId,
+    hello: { nest_id: who.nestId },
+    canSee,
+    // Someone removed from the nest, or with chat switched off, stops hearing it.
+    stillAllowed: async () => (await isNestMember(who.nestId, who.userId)) && (await nestChatEnabled(who.nestId)),
   });
 });
 

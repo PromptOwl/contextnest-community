@@ -77,12 +77,28 @@ describe("EX-14: an owner opens Setup", () => {
     expect(html.indexOf("OPENS")).toBeGreaterThan(html.indexOf("Where it opens"));
   });
 
-  it("Who can read it sums up the nest: Private, 5 people, review on, with links to people and instructions", () => {
+  it("Who can read it sums up the nest: Private, 5 people, review on, with links to people and review settings", () => {
     const html = page(owner);
     expect(html).toMatch(/Private · 5 people · drafts need a reviewer/);
     expect(html).toContain('data-testid="nest-setup-manage-people"');
-    expect(html).toContain('data-testid="nest-setup-instructions"');
     expect(html).toContain('data-testid="nest-setup-review-settings"');
+  });
+
+  it("Instructions for agents sits under Agents that keep it current, not under Who can read it", () => {
+    const html = page(owner, { openPart: "instructions" });
+    const agents = html.indexOf('data-testid="nest-setup-section-agents"');
+    const access = html.indexOf('data-testid="nest-setup-section-access"');
+    const link = html.indexOf('data-testid="nest-setup-instructions"');
+    const panel = html.indexOf("INSTRUCTIONS");
+    expect(link).toBeGreaterThan(agents);
+    expect(link).toBeLessThan(access);
+    expect(panel).toBeGreaterThan(agents);
+    expect(panel).toBeLessThan(access);
+  });
+
+  it("More settings names what it holds, as it is given", () => {
+    expect(page(owner, { moreParts: ["review and access", "team chat"] })).toMatch(/More settings.*: review and access, team chat/s);
+    expect(page(owner, { moreParts: [] })).not.toContain("More settings<span");
   });
 
   it("a link to a part opens that part (EX-5): ?tab=collaborators shows the people", () => {

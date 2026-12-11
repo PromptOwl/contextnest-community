@@ -111,7 +111,7 @@ export function DocumentSidebar({
   const { isAdmin, authMode, navColor, hootieEnabled, runnerKeyConfigured, docStreamEnabled } = useAuth();
   const rail = navRail(navColor);
   // Chat is here for a member somewhere, for anyone who can ask Hootie, and
-  // for a reader who only has Updates.
+  // for a reader who only has Stream (Chat's cross-nest feed).
   const chatAvailable = (chat.data?.nests.length ?? 0) > 0 || docStreamEnabled || (hootieEnabled && (runnerKeyConfigured || isAdmin));
   // Which nests are unfolded. The current one always is; others open on click
   // and load their tree on demand.

@@ -13,7 +13,7 @@ import { ValidationError, NotFoundError, ConflictError } from "../shared/errors.
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { requireWorkflowPlane } from "./edge-type-routes.js";
-import { isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
+import { agentsHiddenFrom, isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "./schedule-time.js";
 
 const RUNNABLE_TYPES = ["agent", "skill"];
@@ -152,7 +152,10 @@ scheduleRoutes.get("/", requireWorkflowPlane, async (c) => {
     "SELECT * FROM schedules WHERE nest_id = ? ORDER BY created_at",
     [nestId],
   )) as ScheduleRow[];
-  return c.json({ count: rows.length, schedules: rows.map(toResponse) });
+  // A keep-current agent's schedule is the owner's and admins' (PO-1725).
+  const hidden = await agentsHiddenFrom(nestId, c.get("nestPermission"));
+  const shown = rows.filter((row) => !hidden.has(row.agent_node));
+  return c.json({ count: shown.length, schedules: shown.map(toResponse) });
 });
 
 // POST /nests/:nestId/schedules { agent_node, every_minutes, enabled? }
@@ -231,10 +234,11 @@ scheduleRoutes.patch("/:id", requireWorkflowPlane, async (c) => {
     "SELECT * FROM schedules WHERE id = ? AND nest_id = ?",
     [id, nestId],
   )) as ScheduleRow | undefined;
-  if (!row) throw new NotFoundError("Schedule not found");
-  // Retuning or switching on a metacognition agent's schedule: owner/admin.
-  // (Deleting one, which only stops spend, stays at write.)
-  if (await isMetacognitionAgent(nestId, row.agent_node)) requireMetacognitionAdmin(c.get("nestPermission"));
+  // Retuning or switching on a keep-current agent's schedule is owner/admin;
+  // to anyone else it isn't there (PO-1725).
+  if (!row || (await agentsHiddenFrom(nestId, c.get("nestPermission"))).has(row.agent_node)) {
+    throw new NotFoundError("Schedule not found");
+  }
 
   const every =
     body.every_minutes === undefined ? row.every_minutes : parseEvery(body.every_minutes);
@@ -264,11 +268,13 @@ scheduleRoutes.delete("/:id", requireWorkflowPlane, async (c) => {
   const nestId = c.req.param("nestId")!;
   const id = c.req.param("id")!;
   const db = getDb();
-  const row = await db.get(
-    "SELECT id FROM schedules WHERE id = ? AND nest_id = ?",
+  const row = (await db.get(
+    "SELECT id, agent_node FROM schedules WHERE id = ? AND nest_id = ?",
     [id, nestId],
-  );
-  if (!row) throw new NotFoundError("Schedule not found");
+  )) as { id: string; agent_node: string } | undefined;
+  if (!row || (await agentsHiddenFrom(nestId, c.get("nestPermission"))).has(row.agent_node)) {
+    throw new NotFoundError("Schedule not found");
+  }
   await db.run("DELETE FROM schedules WHERE id = ?", [id]);
   return c.json({ deleted: true });
 });

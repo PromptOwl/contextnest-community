@@ -25,6 +25,8 @@ const READ_ONLY = [
   "context_onboarding",
   "context_appearance",
   "context_recipes",
+  // Templates admin (PO-1620).
+  "context_template_libraries",
   "context_init",
   "context_instructions_history",
   "context_overview",
@@ -85,6 +87,7 @@ const READ_ONLY = [
   "context_surfaces_my_pending",
   "context_surfaces_commits_list",
   "context_surfaces_budget_get",
+  "context_surfaces_link_access_get",
   "context_surfaces_seed_list",
   "context_surfaces_seed_status",
   "context_surfaces_slack_channels_list",
@@ -103,6 +106,9 @@ const DESTRUCTIVE = [
   "context_appearance_update",
   // PO-1656: saves a new version of the caller's (or the organization's) instructions.
   "context_hootie_instructions",
+  // Templates admin (PO-1620): the server-wide library list.
+  "context_template_library_add",
+  "context_template_library_remove",
   // po-1419: overwrites the server's fallback setting.
   "context_model_route_update",
   "context_public_link_update",
@@ -143,6 +149,7 @@ const DESTRUCTIVE = [
   "context_surfaces_link_unblock",
   "context_surfaces_settings_update",
   "context_surfaces_budget_update",
+  "context_surfaces_link_access_update",
   "context_surfaces_disconnect",
   "context_surfaces_seed_apply",
   "context_channels",
