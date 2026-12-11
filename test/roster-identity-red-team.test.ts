@@ -89,6 +89,15 @@ describe("R-1 a user id is not a way to learn an email", () => {
     expect(strip(seen)).toEqual(strip(none));
   });
 
+  it("an id sent with an address is checked the same way (the id is what the add uses)", async () => {
+    const team = (await post(carol, "/teams", { name: "Globex Both" })).data.team;
+    const t = await post(carol, `/teams/${team.id}/members`, { user_id: alice.userId, email: "throwaway@globex.test", role: "viewer" });
+    expect(JSON.stringify(t.data)).not.toContain(alice.email);
+    const c = await post(carol, `/nests/${globex}/collaborators`, { user_id: alice.userId, email: "throwaway@globex.test", permission: "read" });
+    expect(JSON.stringify(c.data)).not.toContain(alice.email);
+    expect(strip(c)).toEqual(strip(await post(carol, `/nests/${globex}/collaborators`, { user_id: "00000000-0000-4000-8000-000000000000", email: "throwaway@globex.test", permission: "read" })));
+  });
+
   it("an id is still taken for someone the caller already works with, and from a server admin", async () => {
     // Vic is on Priya's Fernhill, so Priya may name him by id on a new nest.
     const other = (await post(priya, "/nests", { name: "Other" })).data.nest.id;
