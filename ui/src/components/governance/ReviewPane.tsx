@@ -333,7 +333,7 @@ export function ReviewPane({
       : null;
 
   const notInReviewBlock = (
-    <NotInReviewNotice status={node?.status} version={node?.version} onOpenDocument={() => onOpenDocument(nodeId)} />
+    <NotInReviewNotice title={workspace ? undefined : title} status={node?.status} version={node?.version} onOpenDocument={() => onOpenDocument(nodeId)} />
   );
 
   const decision = notInReview ? notInReviewBlock : lockedReason ? (
