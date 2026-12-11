@@ -15,6 +15,7 @@
  * - `rejectedCall`: the model asked for something malformed or outside the
  *   allowlist. The turn is answer-only from then on.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { citationKey } from "./citations.js";
 import type { InstructionLayer } from "./instructions.js";
 
@@ -48,6 +49,14 @@ export const DEFAULT_EFFORT: EffortPreset = "standard";
 /** The budget bucket a tool spends: "search", "read", or one a provider
  *  declares (people's "lookup"), which gets the `lookups` allowance. */
 export type ToolKind = string;
+
+/**
+ * Which call of the turn is running: the loop (agent.ts) sets it. One
+ * round's calls run at once (PO-1661), so they can propose out of order;
+ * the confirm card (confirm.ts) lists them in the order the model asked,
+ * which is the order they run on Confirm (an app's view after its page).
+ */
+export const callSeat = new AsyncLocalStorage<number>();
 
 export interface TurnCaller {
   userId: string;

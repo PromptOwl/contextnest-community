@@ -28,6 +28,9 @@ import type { ReadableNest } from "./principal.js";
 import type { ToolOutput } from "./agent.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../mcp/annotations.js";
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
+import { callSeat } from "./turn.js";
+
+export { callSeat };
 
 export type Policy = "run" | "confirm" | "confirm-strong";
 
@@ -199,7 +202,7 @@ const MAX_BATCHES_PER_USER = 20;
 /** One turn's proposals: added as the model calls write tools, stored and
  *  turned into a card when the turn ends. */
 export class Proposals {
-  private items: Pending[] = [];
+  private items: Array<Pending & { seat: number }> = [];
   constructor(readonly userId: string) {}
 
   get size(): number {
@@ -214,8 +217,12 @@ export class Proposals {
   /** Returns the line the model sees, or null when the batch is full. */
   add(action: Omit<ConfirmAction, "id">, args: Record<string, unknown>, exec: { run: string; ref?: Record<string, unknown> }): string | null {
     if (this.items.length >= MAX_ACTIONS) return null;
-    const id = `a${this.items.length + 1}`;
-    this.items.push({ action: { ...action, id }, args, run: exec.run, ref: exec.ref ?? {} });
+    // In the order the model asked (callSeat); outside a loop call, last.
+    const seat = callSeat.getStore() ?? Number.MAX_SAFE_INTEGER;
+    const at = this.items.findIndex((p) => p.seat > seat);
+    const item = { action: { ...action, id: "" }, args, run: exec.run, ref: exec.ref ?? {}, seat };
+    this.items.splice(at === -1 ? this.items.length : at, 0, item);
+    this.items.forEach((p, i) => (p.action.id = `a${i + 1}`));
     const where = action.nest_name ? ` in ${action.nest_name}` : "";
     return `Proposed: ${action.title}${where}. Nothing has changed yet: it runs only when the person presses Confirm on the card. Say what you proposed; never say it is done.`;
   }
@@ -231,7 +238,8 @@ export class Proposals {
     const batch = randomUUID();
     const strong = this.items.some((p) => asksTwice(p.action));
     const expires = now + BATCH_TTL_MS;
-    await db.run("INSERT INTO hootie_batches (id, user_id, expires_at, items_json) VALUES (?, ?, ?, ?)", [batch, this.userId, expires, JSON.stringify(this.items)]);
+    const items: Pending[] = this.items.map(({ seat: _seat, ...p }) => p);
+    await db.run("INSERT INTO hootie_batches (id, user_id, expires_at, items_json) VALUES (?, ?, ?, ?)", [batch, this.userId, expires, JSON.stringify(items)]);
     return { kind: "confirm", batch, actions: this.items.map((p) => p.action), strong, expires_at: new Date(expires).toISOString() };
   }
 }

@@ -22,7 +22,7 @@
 import { randomBytes } from "node:crypto";
 import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from "./model.js";
 import type { ModelRoute } from "../shared/model-route.js";
-import { callCap, spend, type ToolKind, type TurnContext } from "./turn.js";
+import { callCap, callSeat, spend, type ToolKind, type TurnContext } from "./turn.js";
 import type { HootieCard } from "./cards.js";
 
 /** What a tool hands back: what the model reads, and maybe a card. */
@@ -200,7 +200,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         if (!announced) await gate();
         announced = true;
         if (signal.aborted) return;
-        calls++;
+        const seat = ++calls;
         let line: StatusLine;
         try {
           const s = await tool.status(call.input);
@@ -216,7 +216,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           isError: false,
           run: async () => {
             try {
-              const out = await tool.run(call.input, signal);
+              // The seat keeps the confirm card in the order asked (confirm.ts).
+              const out = await callSeat.run(seat, () => tool.run(call.input, signal));
               const isError = out.isError ?? false;
               return {
                 // Whatever a tool hands back is data, an error as much as a

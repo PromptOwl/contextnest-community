@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import type { HootieTool } from "../src/hootie/tools.js";
+import { TurnContext } from "../src/hootie/turn.js";
 
 let rounds: Array<{ messages: any[] }> = [];
 beforeAll(() => {
@@ -24,6 +25,9 @@ beforeAll(() => {
   }));
 });
 afterAll(() => vi.doUnmock("../src/hootie/model.js"));
+
+// Rollup 7 made the turn required: its budget sets the call cap (was maxCalls).
+const newTurn = () => new TurnContext({ nestId: null, turnId: "t", caller: { userId: "u1", email: "p@x.test" }, userText: "q" });
 
 describe("PO-1661 EX-7 parallel tool calls", () => {
   it("EX-7 two calls in one round overlap; results keep the asked order; statuses come first", async () => {
@@ -50,7 +54,7 @@ describe("PO-1661 EX-7 parallel tool calls", () => {
       system: "s",
       turns: [{ role: "user", content: "q" }],
       tools: [slow],
-      maxCalls: 5,
+      turn: newTurn(),
       signal: new AbortController().signal,
       stillAllowed: async () => true,
     })) {
@@ -91,7 +95,7 @@ describe("PO-1661 EX-7 parallel tool calls", () => {
         system: "s",
         turns: [{ role: "user", content: "q" }],
         tools: [tool],
-        maxCalls: 5,
+        turn: newTurn(),
         signal: new AbortController().signal,
         // Allowed for the round, gone by the time tools would run.
         stillAllowed: async () => ++checks < 2,

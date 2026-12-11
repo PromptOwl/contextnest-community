@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import "../src/app.js";
-import { askedForAccess, confirmPolicy, effectOf, Proposals, confirmBatch, registerExecutor, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
+import { askedForAccess, callSeat, confirmPolicy, effectOf, Proposals, confirmBatch, registerExecutor, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
 import { presentAction } from "../src/hootie/present.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../src/mcp/annotations.js";
 
@@ -210,5 +210,26 @@ describe("a batch", () => {
     const out = await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: async () => false });
     expect(out).toEqual({ status: "done", results: [{ id: "a1", ok: false, text: GONE }] });
     expect(ran).toEqual([]);
+  });
+});
+
+describe("one round's calls run at once (PO-1661), but the card keeps the order they were asked in", () => {
+  it("a proposal made by a later call that finishes first is still listed after the earlier one", async () => {
+    const proposals = new Proposals("u1");
+    const act = (title: string) => ({ tool: "context_create", title, nest_id: null, nest_name: null, effect: "add" as const, fields: [] });
+    // Call 2 (the view) finishes before call 1 (the page).
+    await Promise.all([
+      callSeat.run(1, async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        proposals.add(act("page"), {}, { run: "mcp" });
+      }),
+      callSeat.run(2, async () => {
+        proposals.add(act("view"), {}, { run: "mcp" });
+      }),
+    ]);
+    expect(proposals.actions.map((a) => [a.id, a.title])).toEqual([
+      ["a1", "page"],
+      ["a2", "view"],
+    ]);
   });
 });
