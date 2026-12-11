@@ -96,6 +96,8 @@ interface ArtifactViewerProps {
   /** The nest's visibility tier (control or read-only badge), as the
    *  markdown page's top bar shows it. Rendered before Share. */
   visibilityControl?: ReactNode;
+  /** The Pin action (PO-1634), beside the visibility control. */
+  pinControl?: ReactNode;
   /** Share the whole nest — the same top-bar Share the markdown page has.
    *  Undefined when the caller may not share (below admin, or archived). */
   onShareNest?: () => void;
@@ -119,6 +121,7 @@ export function ArtifactViewer({
   onTurnedInto,
   actions,
   visibilityControl,
+  pinControl,
   onShareNest,
 }: ArtifactViewerProps) {
   const [mode, setMode] = useState<"preview" | "annotate" | "edit">("preview");
@@ -863,6 +866,7 @@ export function ArtifactViewer({
             </Button>
           )}
           {visibilityControl}
+          {pinControl}
           {onShareNest && (
             <Button
               variant="outline"

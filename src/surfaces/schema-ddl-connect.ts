@@ -15,7 +15,7 @@
  */
 export const IDENTITY_LINK_METHODS = ["explicit", "auto_email", "one_time", "admin_review", "oauth"] as const;
 const METHODS_SQL = IDENTITY_LINK_METHODS.map((m) => `'${m}'`).join(", ");
-/** The newest method: a table whose CHECK lacks it is older than migration 112. */
+/** The newest method: a table whose CHECK lacks it is older than migration 117. */
 export const IDENTITY_LINK_NEWEST_METHOD = "oauth";
 
 export function identityLinksTableSql(now: string, name = "surface_identity_links"): string {
@@ -49,7 +49,7 @@ export const IDENTITY_LINK_INDEXES_SQL = `
 const LINK_COLUMNS =
   "id, org_id, install_id, surface, surface_user_id, community_user_id, method, status, first_use_confirmed_at, surface_email_at_link, auto_match_blocked, revoked_at, revoked_by, revoke_reason, created_at, updated_at";
 
-/** Migration 112 (SQLite): rebuild the links table with the wider method CHECK and approvals_dm. */
+/** Migration 117 (SQLite): rebuild the links table with the wider method CHECK and approvals_dm. */
 export function identityLinksRebuildSqlite(now: string): string {
   return `
     ${identityLinksTableSql(now, "surface_identity_links_new")}
@@ -71,21 +71,21 @@ const PEOPLE_WITH_TWO_ACTIVE_LINKS_SQL =
   "SELECT COUNT(*) AS n FROM (SELECT 1 FROM surface_identity_links WHERE status = 'active' GROUP BY install_id, community_user_id HAVING COUNT(*) > 1) d";
 
 /**
- * Migration 112 (SQLite): add the per-person index. A database that already
+ * Migration 117 (SQLite): add the per-person index. A database that already
  * holds two active links for one person in a workspace (only an old race could
  * make one) still migrates: the index is skipped and a warning gives the count.
  */
 export function ensureActiveLinkPerUserIndexSqlite(db: { prepare(sql: string): { get(): unknown }; exec(sql: string): unknown }): boolean {
   const { n } = db.prepare(PEOPLE_WITH_TWO_ACTIVE_LINKS_SQL).get() as { n: number };
   if (n > 0) {
-    console.warn(`[migrations] 112: ${ACTIVE_LINK_PER_USER_INDEX} not created: ${n} person(s) have more than one active link in a workspace.`);
+    console.warn(`[migrations] 117: ${ACTIVE_LINK_PER_USER_INDEX} not created: ${n} person(s) have more than one active link in a workspace.`);
     return false;
   }
   db.exec(ACTIVE_LINK_PER_USER_INDEX_SQL);
   return true;
 }
 
-/** Migration 112 parity (Postgres): every step is idempotent, so it runs on each boot. */
+/** Migration 117 parity (Postgres): every step is idempotent, so it runs on each boot. */
 export function connectSlackPostgres(): string {
   return `
     DO $$ BEGIN
@@ -111,7 +111,7 @@ export function connectSlackPostgres(): string {
   `;
 }
 
-/** The columns migration 112 adds with ALTER TABLE on SQLite: [table, column, type]. */
+/** The columns migration 117 adds with ALTER TABLE on SQLite: [table, column, type]. */
 export const CONNECT_SLACK_SQLITE_COLUMNS: Array<[string, string, string]> = [
   ["surface_identity_links", "approvals_dm", "INTEGER NOT NULL DEFAULT 1"],
   ["surface_oauth_states", "purpose", "TEXT"],

@@ -88,7 +88,9 @@ import {
   Activity,
   LayoutPanelTop,
   FileDiff,
+  AppWindow,
 } from "lucide-react";
+import { viewTypeLabel } from "@/lib/app-starter";
 import { Switch } from "@/components/ui/switch";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
 import { documentActions } from "../lib/document-actions";
@@ -2508,6 +2510,28 @@ export function DocumentEditor({
     </>
   );
 
+  // The view-app hook runs before any early return (rules of hooks): a load
+  // that fails after a render that called it would otherwise crash the page
+  // (React #300) instead of showing "Document not found".
+  // Artifact nodes are hosted HTML, not markdown — render the sandboxed
+  // viewer + annotation surface instead of the editor. Gated on a loaded node
+  // so all hooks above still run unconditionally (rules-of-hooks).
+  // App mode for a view with an app (an html block). Writers see their own
+  // draft: the app exists when the block list they are editing has an html
+  // block, and the default follows the tags they are editing.
+  const viewHasApp =
+    effectiveType === "view" &&
+    !isNew &&
+    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
+  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
+  const viewApp_ = useViewAppMode({
+    nestId,
+    nodeId,
+    userEmail: adminStatus?.me?.email ?? null,
+    available: viewHasApp && !loading,
+    authorDefault: viewAppDefault,
+  });
+
   if (!isNew && !loading && loadFailed) {
     return (
       <div className="mt-14 md:mt-0" data-testid="document-not-found">
@@ -2533,24 +2557,6 @@ export function DocumentEditor({
     );
   }
 
-  // Artifact nodes are hosted HTML, not markdown — render the sandboxed
-  // viewer + annotation surface instead of the editor. Gated on a loaded node
-  // so all hooks above still run unconditionally (rules-of-hooks).
-  // App mode for a view with an app (an html block). Writers see their own
-  // draft: the app exists when the block list they are editing has an html
-  // block, and the default follows the tags they are editing.
-  const viewHasApp =
-    effectiveType === "view" &&
-    !isNew &&
-    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
-  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
-  const viewApp_ = useViewAppMode({
-    nestId,
-    nodeId,
-    userEmail: adminStatus?.me?.email ?? null,
-    available: viewHasApp && !loading,
-    authorDefault: viewAppDefault,
-  });
 
   if (!isNew && !loading && nodeType === ARTIFACT_NODE_TYPE) {
     return (
@@ -2573,6 +2579,8 @@ export function DocumentEditor({
           // keeps its own History button, so that entry is left out here.
           onShareNest={canShare && !isArchived ? () => setShowShare(true) : undefined}
           visibilityControl={visibilityControl}
+          // PO-1634: an artifact (a dashboard, a deck) pins as a tile.
+          pinControl={<DocPinControl nestId={nestId} nodeId={nodeId} isApp label="this artifact" />}
           actions={buildMoreActions({ includeVersionHistory: false })}
         />
         {moreActionDialogs}
@@ -2808,7 +2816,15 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
+          {/* PO-1634: views and tables pin as tiles too; documents as a list. */}
+          {!isNew && (
+            <DocPinControl
+              nestId={nestId}
+              nodeId={nodeId}
+              isApp={!!viewApp?.available || nodeType === "view" || nodeType === "table"}
+              label={viewApp?.available ? "this app" : nodeType === "view" ? "this view" : nodeType === "table" ? "this table" : undefined}
+            />
+          )}
           {/* A view with an app: Page | App, and Full screen. */}
           <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing
@@ -3909,8 +3925,12 @@ export function DocumentEditor({
                                 ]
                                 : []),
                             ] as const
-                          ).map(({ value, label, Icon, on }, i) => {
+                          ).map(({ value, label: typeLabel, Icon: TypeIcon, on }, i) => {
                             const active = currentTypeValue === value;
+                            // A view whose layout has an html block is an app (PO-1617).
+                            const isApp = value === "view" && viewHasApp;
+                            const label = value === "view" ? viewTypeLabel(isApp) : typeLabel;
+                            const Icon = isApp ? AppWindow : TypeIcon;
                             return (
                               <button
                                 key={value}
@@ -3927,7 +3947,9 @@ export function DocumentEditor({
                                         : value === "tool"
                                           ? "Tool — the body is code an agent can call"
                                           : value === "view"
-                                            ? "View — a layout of blocks over other nodes"
+                                            ? isApp
+                                              ? "App — a view whose layout has an html block"
+                                              : "View — a layout of blocks over other nodes"
                                             : `${label} (runnable)`
                                 }
                                 onClick={() => {

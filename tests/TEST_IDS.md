@@ -57,8 +57,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
-| `my-work-access-approve` | Access-request row: Approve (grants the access) |
-| `my-work-access-deny` | Access-request row: Deny (opens the note dialog) |
+| `my-work-access-approve` | Access-request row: Give access (grants the access) |
+| `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 
@@ -80,7 +80,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 
 | Test ID | Element |
 |---|---|
-| `workflows-agents-tab` | Workflows → Agents tab (shown when `/health` says `metacognition_enabled` and the caller owns or administers the nest) — `ui/src/components/WorkflowsView.tsx` |
+| `nest-setup-section-agents` | Setup → Agents that keep it current (was Workflows → Agents, PO-1635; the metacognition panel for owners and admins when `/health` says `metacognition_enabled`) — `ui/src/components/nest/NestSetupPage.tsx` |
+| `nest-setup-more` | Setup → More settings (team chat, fields and task rules, activity log, delete) — `ui/src/components/nest/NestSetupPage.tsx` |
 | `metacognition-panel` | The Agents panel |
 | `metacognition-agent-row` | One configured agent: persona, scope, last run |
 | `metacognition-run-now` | Run now button on a row |

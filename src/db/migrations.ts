@@ -2986,12 +2986,21 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("111_access_request_invited_by");
   }
 
-  // 112: Connect Slack (PO-1762). A person links their own Slack account with
+  // 115: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("115_nest_opens_on")) {
+    const nestCols115 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("115_nest_opens_on");
+  }
+
+  // 117: Connect Slack (PO-1762). A person links their own Slack account with
   //   Sign in with Slack: link method `oauth`, the per-person DM switch, the
   //   sign-in state's purpose, nonce hash and PKCE verifier, the workspace
   //   name, and a unique index for one active link per person in a
   //   workspace. Same rebuild pattern as 103 for the CHECK.
-  if (!hasMigration("112_surface_connect_slack")) {
+  if (!hasMigration("117_surface_connect_slack")) {
     db.transaction(() => {
       const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_identity_links'").get() as { sql?: string } | undefined;
       if (t?.sql && !t.sql.includes(`'${IDENTITY_LINK_NEWEST_METHOD}'`)) db.exec(identityLinksRebuildSqlite("(datetime('now'))"));
@@ -3001,7 +3010,7 @@ export function runMigrations(db: Database.Database): void {
       }
       if (t?.sql) ensureActiveLinkPerUserIndexSqlite(db);
     })();
-    recordMigration("112_surface_connect_slack");
+    recordMigration("117_surface_connect_slack");
   }
 }
 

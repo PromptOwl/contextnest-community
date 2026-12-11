@@ -15,6 +15,7 @@
  * read time — a nest or channel the person can no longer read takes its rows
  * out of the list and the count at once, as the Mentions section does.
  */
+import { privateFlags } from "../chat/containers.js";
 import { randomUUID } from "node:crypto";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
@@ -44,6 +45,8 @@ export interface SavedItem {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel: named with a lock, never "#" (PO-1639). */
+  channel_private: boolean;
   thread_id: string;
   message: ChannelNewMessage;
   saved_at: string;
@@ -153,12 +156,14 @@ export async function listSaved(params: {
     const messages = await messagesFromRows(caller, channelNameOf(nodeId)!, group);
     group.forEach((r, i) => built.set(r.id, messages[i]));
   }
+  const isPrivate = await privateFlags([...byChannel.keys()]);
   return {
     saved: page.map((r) => ({
       type: "saved" as const,
       nest_id: r.nest_id,
       nest_name: nestNames.get(r.nest_id) ?? r.nest_id,
       channel: channelNameOf(r.node_id)!,
+      channel_private: isPrivate.get(`${r.nest_id}\u0000${r.node_id}`) === true,
       thread_id: r.thread_id,
       message: built.get(r.id)!,
       saved_at: r.saved_at,

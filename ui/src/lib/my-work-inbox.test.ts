@@ -59,3 +59,11 @@ describe("po-1522 My Work background refresh", () => {
     expect(emptyPageStepBack({ items: [] })).toBeNull();
   });
 });
+
+describe("PO-1639 a private channel is named without a #", () => {
+  it("EX-P2 a mention in a private channel names it bare; an open one keeps its #", () => {
+    expect(mentionPlace(m("a", "1", { channel: "leadership", channel_private: true }))).toBe("leadership");
+    expect(mentionPlace(m("a", "1", { channel: "general", channel_private: false }))).toBe("#general");
+    expect(mentionPlace(m("a", "1", { channel: "general" }))).toBe("#general");
+  });
+});

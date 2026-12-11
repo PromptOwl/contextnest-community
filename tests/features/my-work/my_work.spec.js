@@ -124,6 +124,16 @@ async function withAuthor(primary_user, secondary_user, commonFunction) {
   return { ...reviewer, author };
 }
 
+/** How My Work names the person who asked (PO-1640): their display name,
+ *  their email only when they set none. Read from the same /me/work row. */
+async function requesterLabel(page, nodeId) {
+  const res = await page.request.get('/me/work');
+  const items = (await res.json()).items ?? [];
+  // The row for this document; for a dialog about a folder or a nest, any row the same person asked for.
+  const row = items.find((i) => i.node_id === nodeId) ?? items.find((i) => i.requested_by === secondaryRole.email);
+  return (row?.requested_by_name || row?.requested_by || secondaryRole.email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /** `author` writes a document and submits it for review. */
 async function seedReview(author, nest, title, { note, folder } = {}) {
   const doc = await author.createDocument(nest.id, { title, folder });
@@ -515,31 +525,32 @@ test.describe('My Work', () => {
       await waitForReviews(api, [review]);
 
       await myWork.goto();
+      const who = await requesterLabel(primary_user.page, review.id);
 
       // A review: which document, its path, who asked, when and in which nest.
       // Reviews carry no kind badge — only requests do.
       await expect(myWork.rowTitle(reviewTitle)).toHaveText(reviewTitle);
       await expect(myWork.workRow(reviewTitle)).toContainText(review.id);
       await expect(myWork.rowOpen(reviewTitle)).toContainText(
-        new RegExp(`${secondaryRole.email} · (just now|\\d+m ago) · ${nest.name}`)
+        new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.workRow(reviewTitle).locator('span.uppercase')).toHaveCount(0);
-      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Approve ${reviewTitle}`);
+      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Publish ${reviewTitle}`);
 
       // A request reads the same way under its kind badge; its reason is in the pane.
       await expect(myWork.rowKind(flaggedTitle)).toHaveText(/^deletion$/i);
       await expect(myWork.rowTitle(flaggedTitle)).toHaveText(flaggedTitle);
       await expect(myWork.rowOpen(flaggedTitle)).toContainText(
-        new RegExp(`${secondaryRole.email} · (just now|\\d+m ago) · ${nest.name}`)
+        new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.rowApprove(flaggedTitle)).toHaveCount(0);
       await myWork.openRow(flaggedTitle);
       await expect(myWork.requestPane).toContainText(flaggedTitle);
-      await expect(myWork.requestPane).toContainText(`${secondaryRole.email} asked to delete this`);
+      await expect(myWork.requestPane).toContainText(new RegExp(`${who} asked to delete this`));
       await expect(myWork.requestPane).toContainText(reason);
     });
 
-    test('CN-WORK-009: reviews are listed before requests in the Review queue', async ({
+    test('CN-WORK-009: reviews are listed before requests in the Needs your decision queue', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -603,7 +614,7 @@ test.describe('My Work', () => {
       // The row's own Approve: the batch confirm for that one row, a comment
       // offered, never demanded.
       await myWork.rowApprove(plain.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(confirm).toContainText(`${plain.title}.`);
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
@@ -611,7 +622,7 @@ test.describe('My Work', () => {
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      await expect(myWork.toast('1 document approved')).toBeVisible(WRITE);
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
       await expect(myWork.workRow(plain.title)).toHaveCount(0);
       await expect
         .poll(async () => (await api.latestReview(nest.id, plain.id))?.status ?? null, WRITE)
@@ -622,7 +633,7 @@ test.describe('My Work', () => {
       await expect(myWork.reviewPane).toContainText(noted.title);
       await myWork.paneAddComment.click();
       await myWork.paneNote.fill(note);
-      await expect(myWork.paneApprove).toHaveText('Post comment & approve');
+      await expect(myWork.paneApprove).toHaveText('Post comment & publish');
       await myWork.paneApprove.click();
 
       await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
@@ -756,7 +767,7 @@ test.describe('My Work', () => {
       const deleteDialog = myWork.reasonDialog(`Delete "${honoured}"?`);
       await expect(deleteDialog).toBeVisible();
       await expect(deleteDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${honouredReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${honouredReason}"\\.`)
       );
       await expect(deleteDialog).toContainText('It cannot be undone.');
       await expect(myWork.reasonInput).toHaveCount(0);
@@ -779,7 +790,7 @@ test.describe('My Work', () => {
       const rejectDialog = myWork.reasonDialog('Reject this deletion request');
       await expect(rejectDialog).toBeVisible();
       await expect(rejectDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${refusedReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${refusedReason}"\\.`)
       );
       await expect(rejectDialog).toContainText('The document stays');
       await expect(myWork.reasonLabel).toHaveText('Why are you rejecting?');
@@ -897,7 +908,7 @@ test.describe('My Work', () => {
       await expect(myWork.rowCheckbox(second.title)).toHaveAttribute('aria-checked', 'false');
       await expect(myWork.selectedLabel).toHaveText('1 selected');
       await expect(myWork.selectAll).toHaveAttribute('aria-checked', 'mixed');
-      await expect(myWork.bulkApprove).toHaveText('Approve 1');
+      await expect(myWork.bulkApprove).toHaveText('Publish 1');
       await expect(myWork.bulkReject).toHaveText('Reject 1');
 
       // Unticking it takes it back out.
@@ -913,7 +924,7 @@ test.describe('My Work', () => {
       await expect(myWork.inboxRows.locator('button[role="checkbox"][aria-checked="true"]')).toHaveCount(
         reviews
       );
-      await expect(myWork.bulkApprove).toHaveText(`Approve ${reviews}`);
+      await expect(myWork.bulkApprove).toHaveText(`Publish ${reviews}`);
 
       // A request row holds the column but cannot be ticked or batch-decided.
       const requestCheckbox = myWork.rowCheckbox(flaggedTitle);
@@ -936,7 +947,7 @@ test.describe('My Work', () => {
 
       // A row's own Approve selects just that row; dismissing its confirm undoes it.
       await myWork.rowApprove(first.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(myWork.rowCheckbox(first.title)).toHaveAttribute('aria-checked', 'true');
       await myWork.page.keyboard.press('Escape');
@@ -1000,7 +1011,7 @@ test.describe('My Work', () => {
       await myWork.rowCheckbox('Lone review').click();
       await expect(myWork.selectedLabel).toHaveText('51 selected');
       await expect(myWork.capWarning).toHaveCount(0);
-      await expect(myWork.bulkApprove).toHaveText('Approve 51');
+      await expect(myWork.bulkApprove).toHaveText('Publish 51');
       await expect(myWork.bulkApprove).toBeEnabled();
     });
 
@@ -1029,18 +1040,18 @@ test.describe('My Work', () => {
       // ── Everything goes through: one plain success line ──
       await myWork.rowCheckbox(approveA.title).click();
       await myWork.rowCheckbox(approveB.title).click();
-      await expect(myWork.bulkApprove).toHaveText('Approve 2');
+      await expect(myWork.bulkApprove).toHaveText('Publish 2');
       await myWork.bulkApprove.click();
 
-      const approveDialog = myWork.reasonDialog('Approve 2 documents?');
+      const approveDialog = myWork.reasonDialog('Publish 2 documents?');
       await expect(approveDialog).toBeVisible();
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
-      await expect(myWork.reasonConfirm).toHaveText('Approve all');
+      await expect(myWork.reasonConfirm).toHaveText('Publish all');
       // An approval comment is offered, never demanded.
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      const success = myWork.toast('2 documents approved');
+      const success = myWork.toast('2 documents published');
       await expect(success).toBeVisible(WRITE);
       await expect(success).toHaveAttribute('data-type', 'success');
       await expect(approveDialog).toHaveCount(0);
@@ -1238,7 +1249,7 @@ test.describe('My Work', () => {
       const rejectDialog = myWork.reasonDialog('Reject this archive request');
       await expect(rejectDialog).toBeVisible();
       await expect(rejectDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${refusedReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${refusedReason}"\\.`)
       );
       await expect(rejectDialog).toContainText('The nest stays where it is');
       await expect(myWork.reasonConfirm).toBeDisabled();
@@ -1264,7 +1275,7 @@ test.describe('My Work', () => {
       const archiveDialog = myWork.reasonDialog(`Archive "${nest.name}"?`);
       await expect(archiveDialog).toBeVisible();
       await expect(archiveDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${honouredReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${honouredReason}"\\.`)
       );
       await expect(archiveDialog).toContainText(
         'The nest goes read-only and leaves the dashboard; nothing is deleted and you can restore it.'
