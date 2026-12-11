@@ -218,11 +218,18 @@ export function startNewPostsPoll(o: NewPostsPollOptions): () => void {
 
 /** A post just reviewed in place, as the server will say on the next read:
  *  an approve stores `published` (review-service) and reads as kind
- *  `approved`; a request for changes stores and reads `rejected`. */
+ *  `approved`; a request for changes stores a draft (#768 W-3) and reads as
+ *  kind `rejected` with a "changes" verdict, so it says Sent back. */
 export function reviewedPatch(item: StreamItem, verdict: "approved" | "rejected"): StreamItem {
   return verdict === "approved"
     ? { ...item, status: "published", kind: "approved", review: null }
-    : { ...item, status: "rejected", kind: "rejected", review: null };
+    : {
+        ...item,
+        status: "draft",
+        kind: "rejected",
+        review: null,
+        rejection: { by: item.rejection?.by ?? "you", note: item.rejection?.note ?? null, kind: "changes" },
+      };
 }
 
 /**
