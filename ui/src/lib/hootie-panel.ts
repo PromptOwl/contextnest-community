@@ -20,6 +20,12 @@ export function draftOfOpenEvent(e: Event): string | null {
   return d && typeof d.draft === "string" && d.draft.trim() ? d.draft : null;
 }
 
+/** What the box holds after an open event: the event's question, but only
+ *  when the box is empty, so a half-typed message is never lost. */
+export function draftAfterOpen(current: string, question: string | null): string {
+  return question && !current.trim() ? question : current;
+}
+
 export const HOOTIE_PANEL_MIN = 340;
 export const HOOTIE_PANEL_MAX = 720;
 export const HOOTIE_PANEL_DEFAULT = 420;
