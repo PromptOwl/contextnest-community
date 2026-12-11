@@ -510,7 +510,9 @@ export async function redeemLinkToken(input: { token: string; userId: string; no
     surfaceEmail: p?.email ?? null,
   });
   await finish("linked");
-  const access = row.nest_id ? await applyLinkAccess(row.nest_id, input.userId, u?.email ?? "") : "member";
+  // An account with no address can't file an ask an owner could answer:
+  // say the plain message rather than "the owners were asked" (review).
+  const access = !row.nest_id ? "member" : u?.email ? await applyLinkAccess(row.nest_id, input.userId, u.email) : "neutral";
   return { ok: true, linked: true, executed: false, message: LINK_ACCESS_MESSAGE[access], linkId: link.id };
 }
 
