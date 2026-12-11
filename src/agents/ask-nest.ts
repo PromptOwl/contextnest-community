@@ -440,7 +440,6 @@ function answerAuthor(askedBy: string, who: Answerer, extra: Record<string, unkn
 function answerAuthorName(who: Answerer): string {
   return who.speaker?.name ?? who.persona?.title ?? effectiveHootieBrand().name;
 }
-}
 
 /** The "I couldn't answer" line, bounded. */
 export function couldNotAnswer(reason: string): string {

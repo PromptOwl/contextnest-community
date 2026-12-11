@@ -3,7 +3,7 @@
  * launcher's placement and gate, one side panel at a time, the jump pill.
  */
 import { describe, expect, it } from "vitest";
-import { RAIL_COLUMN_MIN, SIDEBAR_INLINE_MIN, THREAD_BESIDE_MIN, chatHomeLayout, jumpPill, launcherShown, paneLayout } from "./chat-layout";
+import { SIDEBAR_INLINE_MIN, chatHomeLayout, jumpPill, launcherShown, paneLayout } from "./chat-layout";
 import { nextSidePanel } from "./side-panel";
 
 describe("AC-C3-10 pane layout", () => {
