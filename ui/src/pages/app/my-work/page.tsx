@@ -30,13 +30,24 @@ import { localToday } from "../../../lib/board-tasks";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { QueueRow } from "../../../components/my-work/QueueRow";
-import { reviewQueueTotal, splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
+import {
+  outsideEditsByNest,
+  reviewQueueTotal,
+  splitDrafts,
+  upToDateReviews,
+  type ReviewQueueKey,
+} from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { requesterName } from "../../../lib/person-name";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
+const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
+function isWorkTab(v: string | null | undefined): v is WorkTab {
+  return !!v && (WORK_TABS as readonly string[]).includes(v);
+}
 
 function RowBadge({ tone, children }: { tone: "red" | "amber"; children: ReactNode }) {
   return (
@@ -59,7 +70,8 @@ function fitTop(el: HTMLDivElement | null) {
 }
 
 export default function MyWorkPage() {
-  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview } = useAppNav();
+  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview, initialSection, openNestTab, openTask } =
+    useAppNav();
   const { adminStatus } = useAuth();
   const currentUserEmail = adminStatus?.me?.email ?? null;
   const [rawWork, setWork] = useState<{
@@ -123,8 +135,16 @@ export default function MyWorkPage() {
   const { data: draftData } = useQuery(reads.myDrafts({ limit: 100 }));
   const [submitDraft, setSubmitDraft] = useState<api.MyDraft | null>(null);
   const [discardTarget, setDiscardTarget] = useState<api.MyDraft | null>(null);
-  // What kind of work is showing; reviews first.
-  const [tab, setTab] = useState<WorkTab>("reviews");
+  // What kind of work is showing; reviews first, unless the page was opened
+  // on one (the Home rail's My tasks › All opens Tasks).
+  const [tab, setTab] = useState<WorkTab>(isWorkTab(initialSection) ? initialSection : "reviews");
+  useEffect(() => {
+    if (isWorkTab(initialSection)) setTab(initialSection);
+  }, [initialSection]);
+  // Edits made outside the app are decided only in their nest's Stream, so
+  // they are not rows here; one line says how many wait and where, so this
+  // queue plus that line is what Home's Needs your decision counts.
+  const { data: railData } = useQuery(reads.homeRail());
   // Finished tasks load only when the Tasks filter asks for Done or All.
   const [withDone, setWithDone] = useState(false);
   const [loadingDone, setLoadingDone] = useState(false);
@@ -360,13 +380,18 @@ export default function MyWorkPage() {
       return;
     }
     const byNest = new Map<string, string[]>();
+    // Approve carries the version each row showed (see api.approveNode).
+    const shown: Record<string, number> = {};
     for (const w of chosen) {
       byNest.set(w.nest_id, [...(byNest.get(w.nest_id) ?? []), w.node_id]);
+      if (action === "approve" && w.version != null) shown[`${w.nest_id}:${w.node_id}`] = w.version;
     }
+    const shownIn = (nestId: string, nodeIds: string[]) =>
+      Object.fromEntries(nodeIds.filter((id) => `${nestId}:${id}` in shown).map((id) => [id, shown[`${nestId}:${id}`]]));
     const outcomes = await Promise.all(
       [...byNest].map(([nestId, nodeIds]) =>
         api
-          .bulkReview(nestId, action, nodeIds, note || undefined)
+          .bulkReview(nestId, action, nodeIds, note || undefined, shownIn(nestId, nodeIds))
           .then((res) => ({ nestId, ...res }))
           // A whole nest's call failing (offline, 403) is reported like any
           // other failure rather than losing the nests that did go through.
@@ -389,7 +414,7 @@ export default function MyWorkPage() {
         o.results.filter((r) => !r.ok).map((r) => `${o.nestId}:${r.nodeId}`),
       ),
     );
-    const verb = action === "approve" ? "approved" : "rejected";
+    const verb = action === "approve" ? "published" : "rejected";
     if (failed === 0) {
       toast.success(`${succeeded} document${succeeded === 1 ? "" : "s"} ${verb}`);
     } else {
@@ -436,12 +461,12 @@ export default function MyWorkPage() {
       await api.approveAccessRequest(w.nest_id, w.request_id!);
       toast.success(
         w.invited_by
-          ? `${w.requested_by} is invited to "${w.title}"`
-          : `${w.requested_by} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
+          ? `${requesterName(w)} is invited to "${w.title}"`
+          : `${requesterName(w)} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
       );
       dropWorkItem(w);
     } catch (err: any) {
-      toast.error(err?.message || "Couldn't approve the request");
+      toast.error(err?.message || "Couldn't give access");
     } finally {
       setApprovingAccessId(null);
     }
@@ -547,7 +572,7 @@ export default function MyWorkPage() {
       ? listItems.length
       : reviewQueueTotal(work.waiting_on_me_total, work.pagination!.total, mentionCount);
   const queues: Array<{ key: ReviewQueueKey; label: string; count: number }> = [
-    { key: "review", label: "Review", count: reviewCount },
+    { key: "review", label: "Needs your decision", count: reviewCount },
     { key: "sent_back", label: "Sent back", count: sentBack.length },
     { key: "drafts", label: "Drafts", count: draftRows.length },
     { key: "mine", label: "Mine", count: work.waiting.length },
@@ -558,6 +583,8 @@ export default function MyWorkPage() {
     { key: "mentions", label: "Mentions", count: mentionCount },
     { key: "notifications", label: "Notifications", count: work.notifications?.length ?? 0 },
   ];
+  const outsideEdits = outsideEditsByNest(railData?.decisions, inNest);
+  const outsideTotal = outsideEdits.reduce((n, e) => n + e.count, 0);
   const upToDate = upToDateReviews(reviewItems);
   const workRows = queue === "mine" ? work.waiting : listItems;
   const isOpen = (w: { nest_id: string; node_id: string }, requestId?: string) =>
@@ -618,13 +645,19 @@ export default function MyWorkPage() {
   const requestPane = (w: api.WorkItem) => (
     <div className="max-w-2xl space-y-4" data-testid="my-work-request-pane">
       <p className="text-xs text-muted-foreground">
-        {w.nest_name} · <span className="font-mono">{w.node_id}</span>
+        {w.nest_name}
+        {!(w.type === "access" && w.node_id === w.nest_id) && (
+          <>
+            {" "}
+            · <span className="font-mono">{w.node_id}</span>
+          </>
+        )}
       </p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground/80">{w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}</span>{" "}
+        <span className="font-medium text-foreground/80" title={w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}>{w.type === "access" && w.invited_by ? w.invited_by : requesterName(w)}</span>{" "}
         {w.type === "access" && w.invited_by
-          ? `asked to invite ${w.requested_by} to view this nest`
+          ? `asked to invite ${requesterName(w)} to view this nest`
           : w.type === "access"
           ? `asked for ${w.level === "read" ? "view" : "edit"} access`
           : isArchiveAsk(w)
@@ -649,7 +682,7 @@ export default function MyWorkPage() {
               disabled={approvingAccessId === w.request_id}
               data-testid="my-work-access-approve"
             >
-              <CheckCircle2 className="mr-2 h-4 w-4" /> Approve
+              <CheckCircle2 className="mr-2 h-4 w-4" /> Give access
             </Button>
             <Button
               variant="outline"
@@ -657,7 +690,7 @@ export default function MyWorkPage() {
               onClick={() => setDenyAccessTarget(w)}
               data-testid="my-work-access-deny"
             >
-              <XCircle className="mr-2 h-4 w-4" /> Deny
+              <XCircle className="mr-2 h-4 w-4" /> Decline
             </Button>
           </>
         ) : (
@@ -798,7 +831,9 @@ export default function MyWorkPage() {
             className={cn("min-h-0 flex-col border-r lg:flex", openRev ? "hidden" : "flex")}
             data-testid="my-work-approvals"
           >
-            <div role="tablist" aria-label="Review queues" className="flex border-b">
+            {/* Wraps rather than spill over the pane: "Needs your decision"
+                is the Stream's and Home's name for the first queue. */}
+            <div role="tablist" aria-label="Review queues" className="flex flex-wrap border-b">
               {queues.map((q) => (
                 <button
                   key={q.key}
@@ -830,6 +865,26 @@ export default function MyWorkPage() {
                 </button>
               ))}
             </div>
+            {queue === "review" && outsideTotal > 0 && (
+              <p className="border-b px-3 py-2 text-xs text-muted-foreground" data-testid="my-work-outside-edits">
+                {outsideTotal === 1
+                  ? "1 edit made outside the app waits in its nest's Stream: "
+                  : `${outsideTotal} edits made outside the app wait in their nests' Streams: `}
+                {outsideEdits.map((e, i) => (
+                  <span key={e.nest_id}>
+                    {i > 0 && " · "}
+                    <button
+                      type="button"
+                      className="font-medium text-primary hover:underline"
+                      onClick={() => openNestTab?.(e.nest_id, e.nest_name, "stream")}
+                    >
+                      {e.nest_name}
+                      {outsideEdits.length > 1 ? ` (${e.count})` : ""}
+                    </button>
+                  </span>
+                ))}
+              </p>
+            )}
             {queue === "review" && reviewItems.length > 1 && (
               <div className="border-b px-3 py-2 text-xs text-muted-foreground">
                 <label className="flex items-center gap-2.5">
@@ -858,7 +913,7 @@ export default function MyWorkPage() {
                       onClick={() => setWorkBulkAction("approve")}
                       data-testid="work-bulk-approve"
                     >
-                      Approve {workSelected.size}
+                      Publish {workSelected.size}
                     </Button>
                     <Button
                       size="sm"
@@ -890,8 +945,9 @@ export default function MyWorkPage() {
                     <QueueRow
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
-                      path={w.node_id}
-                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${w.requested_by}` : w.requested_by}
+                      // A nest-level access request's "path" is the nest's id.
+                      path={w.type === "access" && w.node_id === w.nest_id ? undefined : w.node_id}
+                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${requesterName(w)}` : requesterName(w)}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
                       onOpen={() => openRow(w)}
@@ -927,7 +983,7 @@ export default function MyWorkPage() {
                           <Button
                             size="sm"
                             className="h-7 bg-green-600 px-2 text-xs text-white hover:bg-green-700"
-                            aria-label={`Approve ${w.title}`}
+                            aria-label={`Publish ${w.title}`}
                             onClick={() => {
                               setWorkSelected(new Set([key]));
                               setRowApprove(true);
@@ -935,7 +991,7 @@ export default function MyWorkPage() {
                             }}
                             data-testid="my-work-row-approve"
                           >
-                            <Check className="mr-1 h-3.5 w-3.5" /> Approve
+                            <Check className="mr-1 h-3.5 w-3.5" /> Publish
                           </Button>
                         ) : undefined
                       }
@@ -1094,7 +1150,8 @@ export default function MyWorkPage() {
                 today={localToday()}
                 loadingDone={loadingDone}
                 onStatusChange={(st) => void onTaskStatusChange(st)}
-                onOpen={(a) => onOpenReview(a.nest_id, a.nest_name, a.node_id)}
+                // The card on its nest's Board, as the Home rail opens a task.
+                onOpen={(a) => (openTask ? openTask(a.nest_id, a.nest_name, a.node_id) : onOpenReview(a.nest_id, a.nest_name, a.node_id))}
                 onMarkDone={(a) => void markTaskDone(a)}
                 markingDone={markingDone}
               />
@@ -1248,12 +1305,12 @@ export default function MyWorkPage() {
           }}
           title={
             workBulkAction === "approve"
-              ? `Approve ${workSelected.size} document${workSelected.size === 1 ? "" : "s"}?`
+              ? `Publish ${workSelected.size} document${workSelected.size === 1 ? "" : "s"}?`
               : `Reject ${workSelected.size} document${workSelected.size === 1 ? "" : "s"}?`
           }
           description={`${
             workBulkAction === "approve"
-              ? "Approving publishes each one. Anything that changed since this inbox loaded is reported back and left alone."
+              ? "Each one goes live. Anything that changed since this list loaded is reported back and left alone."
               : "Each author gets the same reason and the work goes back to them."
           } ${(() => {
             const titles = reviewItems.filter((w) => workSelected.has(workKey(w))).map((w) => w.title);
@@ -1267,7 +1324,7 @@ export default function MyWorkPage() {
           optionalReason={workBulkAction === "approve"}
           placeholder="Shared with every author in this batch"
           confirmLabel={
-            workBulkAction === "approve" ? "Approve all" : "Reject all"
+            workBulkAction === "approve" ? "Publish all" : "Reject all"
           }
           destructive={workBulkAction === "reject"}
           onConfirm={(reason) => runWorkBulkReview(workBulkAction, reason)}
@@ -1278,12 +1335,12 @@ export default function MyWorkPage() {
         <ReasonDialog
           open
           onOpenChange={(o) => !o && setDenyAccessTarget(null)}
-          title={`Deny ${denyAccessTarget.requested_by}'s request?`}
+          title={`Decline ${requesterName(denyAccessTarget)}'s request?`}
           description={`They asked to edit "${denyAccessTarget.title}"${denyAccessTarget.reason ? `: "${denyAccessTarget.reason}"` : ""}. They keep the access they have now and are told your answer.`}
           label="Note to them (optional)"
           optionalReason
           placeholder="e.g. pricing is locked until the quarter closes"
-          confirmLabel="Deny"
+          confirmLabel="Decline"
           destructive
           onConfirm={denyAccessItem}
         />
@@ -1300,7 +1357,7 @@ export default function MyWorkPage() {
                 ? `Archive "${deletionTarget.title}"?`
                 : `Delete "${deletionTarget.title}"?`
           }
-          description={`${deletionTarget.requested_by} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
+          description={`${requesterName(deletionTarget)} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
               ? isArchiveAsk(deletionTarget)
                 ? "The nest stays where it is; your note is the record, and the requester is notified."
                 : "The document stays; your note is the record, and the requester is notified."

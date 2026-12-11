@@ -2985,14 +2985,23 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("111_access_request_invited_by");
   }
 
-  // 113: indexes for the review path (PO-1685). Every notifications query
+  // 115: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("115_nest_opens_on")) {
+    const nestCols115 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("115_nest_opens_on");
+  }
+
+  // 116: indexes for the review path (PO-1685). Every notifications query
   //   matches the person with LOWER(user_email), which idx_notifications_user
   //   (raw column) could not serve, so it is replaced; approve clears a
   //   review's inbox rows by subject_id inside the node write lock; and the
   //   document stream pages node_versions newest-first. Each was a full scan
-  //   that grew with the server's history. 112 is left to other open branches;
-  //   ids are matched by their full string, so the gap is harmless.
-  if (!hasMigration("113_review_path_indexes")) {
+  //   that grew with the server's history. Renumbered from 113 when it was
+  //   stacked on development (115); ids are matched by their full string.
+  if (!hasMigration("116_review_path_indexes")) {
     db.exec(`
       DROP INDEX IF EXISTS idx_notifications_user;
       CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
@@ -3000,7 +3009,7 @@ export function runMigrations(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
       CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
     `);
-    recordMigration("113_review_path_indexes");
+    recordMigration("116_review_path_indexes");
   }
 }
 

@@ -6,6 +6,7 @@
 import type { StreamItem } from "./api";
 import { versionAgent } from "./version-author";
 import { parseServerDate } from "./dates";
+import { fieldChangeDetail, fieldChangeVerb } from "../../../src/governance/stream-phrase";
 
 export type StreamFacetKey = "nest" | "tag" | "type" | "author";
 
@@ -93,9 +94,11 @@ export function postIdentity(item: Pick<StreamItem, "author" | "authorName" | "c
 }
 
 /** What happened, as the verb before the title. */
-export function postAction(item: Pick<StreamItem, "kind" | "status">): string {
+export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields">): string {
   if (item.status === "pending_review") return "submitted for review";
   switch (item.kind) {
+    case "fields":
+      return fieldChangeVerb(item.fields);
     case "approved":
       return "got approval on";
     case "rejected":
@@ -105,6 +108,12 @@ export function postAction(item: Pick<StreamItem, "kind" | "status">): string {
     default:
       return item.kind;
   }
+}
+
+/** What follows the title on a task field change ("to Dana Okafor"), else
+ *  null (PO-1648). */
+export function postDetail(item: Pick<StreamItem, "kind" | "fields">): string | null {
+  return item.kind === "fields" ? fieldChangeDetail(item.fields) : null;
 }
 
 /** Up to two initials for the avatar. */

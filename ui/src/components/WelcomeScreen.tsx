@@ -498,7 +498,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onManageKe
 
       <footer className="flex items-center justify-between border-t pt-6">
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CircleDashed className="h-3.5 w-3.5" aria-hidden /> Open this again any time from Getting started on Home.
+          <CircleDashed className="h-3.5 w-3.5" aria-hidden /> Open this again any time from Getting started on All nests.
         </p>
         <Button onClick={() => void close(true)} disabled={closing || !nest} data-testid="welcome-done">
           Done <ArrowRight className="ml-1.5 h-4 w-4" />

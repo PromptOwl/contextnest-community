@@ -1,5 +1,5 @@
 /**
- * Migration 113: the inbox, the approve clear-out and the stream use indexes.
+ * Migration 116 (was 113): the inbox, the approve clear-out and the stream use indexes.
  *
  * Every notifications query matches the person with LOWER(user_email), which
  * the old raw-column index could not serve; approve clears a review's inbox
@@ -29,7 +29,7 @@ async function plan(sql: string, params: unknown[]): Promise<string> {
   return rows.map((r) => r.detail).join("\n");
 }
 
-describe("migration 113_review_path_indexes", () => {
+describe("migration 116_review_path_indexes", () => {
   it("EX-1: a person's unread inbox is read through the LOWER(user_email) index", async () => {
     const p = await plan(
       `SELECT id FROM notifications n WHERE LOWER(n.user_email) = LOWER(?) AND n.read_at IS NULL ORDER BY n.created_at DESC LIMIT 200`,
@@ -74,7 +74,7 @@ describe("migration 113_review_path_indexes", () => {
     )) as Array<{ name: string }>).map((r) => r.name);
     expect(names).not.toContain("idx_notifications_user");
     expect(names).toEqual(expect.arrayContaining(["idx_notifications_user_lower", "idx_notifications_subject", "idx_versions_created"]));
-    const recorded = (await getDb().all("SELECT id FROM schema_migrations WHERE id = '113_review_path_indexes'", [])) as unknown[];
+    const recorded = (await getDb().all("SELECT id FROM schema_migrations WHERE id = '116_review_path_indexes'", [])) as unknown[];
     expect(recorded).toHaveLength(1);
   });
 

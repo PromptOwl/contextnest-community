@@ -18,15 +18,18 @@
  * skips the work behind the rest), an explicit `limit` caps every section,
  * and `actingAs` adds the threads that tag the agent this call is acting as.
  */
+import { displayNames } from "../channels/message-meta.js";
 import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
-import { resolveCallerEmail } from "../governance/access-guard.js";
+import { readableAccessRequests, resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
-import { listNotifications } from "../governance/notify-service.js";
+import { NOTIFICATIONS_PAGE, listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
 import { listAssignedTo } from "../nodes/assigned-service.js";
+import { waitingOnAcross } from "../governance/decision-service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { isCommentMentionNotice } from "../governance/mention-notify.js";
+import { myWorkTotals, type OpenRequest } from "./my-work-count.js";
 import { SAVED_PAGE_DEFAULT, listSaved, type SavedList } from "../channels/saved.js";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
@@ -36,8 +39,11 @@ import { chatUnreadSummary } from "../chat/unread.js";
 /** The sections of My Work, in the order an agent reads them. `saved` (the
  *  caller's saved channel messages, PO-1196) exists only while
  *  EXPERIMENTAL_AGENT_STREAM is on; `chat` (the team chat unread summary,
- *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. */
-export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat"] as const;
+ *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. `decisions` (what waits
+ *  on the caller's decision in each nest: exactly what that nest's Stream
+ *  counts, decision-service waitingOn) is returned only when asked for by
+ *  name: the Home rail's Needs your decision is this list (PO-1628, PO-1629). */
+export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "decisions"] as const;
 export type MyWorkSection = (typeof MY_WORK_SECTIONS)[number];
 
 /** The sections that exist right now (the switches decide `saved` and `chat`). */
@@ -142,6 +148,8 @@ export async function buildMyWork(params: {
   const { userId, limit, offset, mentionsLimit, mentionsOffset, onlyNestId } = params;
   const sections = params.sections?.length ? params.sections : null;
   const want = (s: MyWorkSection) => !sections || sections.includes(s);
+  // Opt-in sections: computed only when named (the default inbox is unchanged).
+  const wantNamed = (s: MyWorkSection) => !!sections && sections.includes(s);
   // Reviews, deletion flags and access requests fill `items` and `waiting`.
   const wantQueue = want("items") || want("waiting");
   const me = await resolveCallerEmail(userId);
@@ -321,7 +329,7 @@ export async function buildMyWork(params: {
   );
   // Waiting on me: asks I can decide. Waiting on others: the ones I filed.
   items.push(
-    ...decidable.filter((r) => r.requester_id !== userId).map(toAccessItem),
+    ...(await readableAccessRequests(userId, me, decidable.filter((r) => r.requester_id !== userId))).map(toAccessItem),
   );
   items.sort(byNewest);
   waiting.push(
@@ -329,6 +337,13 @@ export async function buildMyWork(params: {
     ...myAccessAsks.map(toAccessItem),
   );
   waiting.sort(byNewest);
+  // Who asked, by display name (PO-1640): the rows carry an email, and every
+  // other surface (Stream, chat, the review pane) names the person. Null when
+  // they set no name, so a client shows the email.
+  const requesterNames = await displayNames([...items, ...waiting].map((i) => i.requested_by));
+  for (const i of [...items, ...waiting]) {
+    (i as { requested_by_name?: string | null }).requested_by_name = requesterNames.get(String(i.requested_by).toLowerCase()) ?? null;
+  }
   // `total` from getReviewQueue counts every PENDING REVIEW across every
   // nest the caller can see — full stop, regardless of who requested it or
   // whether the caller can approve it. But items/waiting only ever surface
@@ -410,11 +425,15 @@ export async function buildMyWork(params: {
   // inbox keeps listing every unread row, as it always has. A comment
   // "mentioned you" row is dropped only while the Mentions section shows an
   // open mention on that node (PO-1180); document-body mentions always stay.
-  const notifications = (want("notifications") ? await listNotifications(me, { unreadOnly: true, limit: 50 }) : []).filter(
+  // Every unread row is read once: the list shows a page, the count needs all
+  // (up to UNREAD_COUNT_MAX, 2000, in listNotifications; the badge says 99+
+  // long before that).
+  const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
     (n: { nest_id: string; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
       !(isCommentMentionNotice(n) && mentionNodes.has(`${n.nest_id}\u0000${n.node_id ?? n.subject_id ?? ""}`)),
   );
+  const notifications = unreadNotices.slice(0, NOTIFICATIONS_PAGE);
   // Saved channel messages (PO-1196): the caller's own list, newest saved
   // first, over the same visible nests; only while channels are on.
   const saved: SavedList | null =
@@ -424,13 +443,11 @@ export async function buildMyWork(params: {
           return { saved: [], pagination: { total: 0, limit: SAVED_PAGE_DEFAULT, offset: 0, has_more: false } };
         })
       : null;
-  // The badge's share (CU-wdqcq0658p): the same total minus what waits on
-  // others — the caller's own pending reviews and the requests they filed.
-  // Plus every open mention (all pages), each counted once.
-  const waitingOnMeTotal =
+  // What waits on others is not the caller's to decide: their own pending
+  // reviews and the requests they filed come off (CU-wdqcq0658p).
+  const decidableTotal =
     reviewTotal + requestsShown - myReviewsTotal -
-    waiting.filter((i) => i.type === "deletion" || i.type === "access").length +
-    mentionsTotal;
+    waiting.filter((i) => i.type === "deletion" || i.type === "access").length;
   // Reviews filed as urgent that this caller can decide. Counted in SQL for
   // the same reason the totals above are: the page of items may be one row.
   // Overdue and urgent tasks come from `assigned`, which is not paged, so the
@@ -444,6 +461,22 @@ export async function buildMyWork(params: {
       ]);
   const urgentReviewsTotal = urgentApprovable - urgentMine;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
+  // The count (PO-1679), from everything rather than from the capped lists:
+  // the badge reads a limit=1 answer. What counts is defined in myWorkTotals.
+  const deciderNestSet = new Set(deciderNestIds);
+  const deciders: Record<OpenRequest, (nestId: string) => boolean> = {
+    review: (id) => !!nestApprove.get(id),
+    deletion: (id) => !!nestManage.get(id),
+    access: (id) => deciderNestSet.has(id),
+  };
+  const totals = myWorkTotals({
+    decidable: decidableTotal,
+    openMentions: mentionsTotal,
+    openTasks: assigned.filter((a) => !a.done).length,
+    notices: unreadNotices,
+    decides: (request, nestId) => deciders[request](nestId),
+    tasksCounted: want("assigned"),
+  });
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
   const chat =
     config.TEAM_CHAT_ENABLED && want("chat")
@@ -457,15 +490,28 @@ export async function buildMyWork(params: {
           return undefined;
         })
       : undefined;
+  // What waits on the caller's decision, nest by nest, only when asked for.
+  const decisions = wantNamed("decisions")
+    ? await waitingOnAcross({ userId, userEmail: me, nestName }).catch((err) => {
+        console.error("[me/work] decisions list failed", err);
+        return { items: [], total: 0, byNest: {} };
+      })
+    : null;
   const full = {
     ...(chat ? { chat } : {}),
+    // The rows are a page; `decisions_total` and `decisions_by_nest` are the
+    // counts (each nest's Stream count), which every count of them shows.
+    ...(decisions
+      ? { decisions: cap(decisions.items), decisions_total: decisions.total, decisions_by_nest: decisions.byNest }
+      : {}),
     items: cap(items),
     waiting: cap(waiting),
     notifications: cap(notifications),
     assigned: cap(assigned),
     mentions,
-    waiting_on_me_total: waitingOnMeTotal,
     urgent_reviews_total: urgentReviewsTotal,
+    // waiting_on_me_total, assigned_open_total, notifications_unread_total.
+    ...totals,
     pagination: {
       total: reviewTotal + requestsShown,
       limit,
@@ -489,6 +535,7 @@ export async function buildMyWork(params: {
   if (wantQueue) out.pagination = full.pagination;
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
+  if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
   return out;
 }
 

@@ -29,7 +29,7 @@
 import http from "node:http";
 import https from "node:https";
 import dns from "node:dns";
-import { Readable, Transform } from "node:stream";
+import { Transform } from "node:stream";
 import { isIP, type LookupFunction } from "node:net";
 import { isForbiddenConnectorHost, embeddedIPv4 } from "../notify/host-guard.js";
 import { config } from "../config.js";
@@ -158,7 +158,7 @@ export function guardedFetch(opts: {
           const status = res.statusCode ?? 502;
           const nullBody = status === 204 || status === 304 || (init.method ?? "GET") === "HEAD";
           resolve(
-            new Response(nullBody ? null : (Readable.toWeb(cap) as unknown as ReadableStream), {
+            new Response(nullBody ? null : webBody(cap, () => req.destroy()), {
               status,
               statusText: res.statusMessage,
               headers: out,
@@ -202,4 +202,54 @@ export async function readCapped(res: Response, maxBytes: number): Promise<strin
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * The capped body as a web stream. Not `Readable.toWeb`: when the reader
+ * cancels while the server is still sending (an MCP client closing its event
+ * stream), that adapter keeps pushing into the closed stream and throws
+ * outside any try — the process dies. Here a cancel hangs up the request and
+ * every late chunk is dropped.
+ */
+function webBody(source: Transform, hangUp: () => void): ReadableStream<Uint8Array> {
+  let done = false;
+  const stop = () => {
+    done = true;
+    source.removeAllListeners("data");
+    source.destroy();
+    hangUp();
+  };
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      source.on("data", (chunk: Buffer) => {
+        if (done) return;
+        try {
+          controller.enqueue(new Uint8Array(chunk));
+        } catch {
+          stop();
+        }
+      });
+      source.on("end", () => {
+        if (done) return;
+        done = true;
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      });
+      source.on("error", (e) => {
+        if (done) return;
+        done = true;
+        try {
+          controller.error(e);
+        } catch {
+          /* already closed */
+        }
+      });
+    },
+    cancel() {
+      stop();
+    },
+  });
 }

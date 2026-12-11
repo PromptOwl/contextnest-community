@@ -944,7 +944,7 @@ async function getCurrentVersionAuthor(
  * asking for approval, so SoD should block them — not whoever happened
  * to write an earlier edit. Returns null when no pending review exists.
  */
-async function getPendingReviewRequester(
+export async function getPendingReviewRequester(
   nestId: string,
   nodeId: string,
 ): Promise<string | null> {

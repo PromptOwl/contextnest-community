@@ -291,15 +291,28 @@ export interface Notification {
   node_id: string | null;
   /** The nest's display name, so the inbox can navigate without a nest list. */
   nest_name: string;
+  /** Set while the row is about a review, deletion or access request that is
+   *  still pending: My Work counts that request, not this row. */
+  open_request: "review" | "deletion" | "access" | null;
 }
+
+/** How many inbox rows one page lists. */
+export const NOTIFICATIONS_PAGE = 50;
+/** The most unread rows a count reads; past this the count stops rising. */
+export const UNREAD_COUNT_MAX = 2000;
 
 export async function listNotifications(
   userEmail: string,
-  opts: { unreadOnly?: boolean; limit?: number } = {},
+  opts: {
+    unreadOnly?: boolean;
+    limit?: number;
+    /** Every unread row (up to UNREAD_COUNT_MAX) rather than a page: what a count needs. */
+    everyUnread?: boolean;
+  } = {},
 ): Promise<Notification[]> {
-  const limit = Math.min(opts.limit ?? 50, 200);
+  const limit = opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(opts.limit ?? NOTIFICATIONS_PAGE, 200);
   // Over-read: rows the person can no longer open are dropped below.
-  const scan = Math.min(limit * 4, 800);
+  const scan = opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(limit * 4, 800);
   // subject_id is a review or deletion-request id, not a node id, so the
   // document comes from those tables — resolved in the same read rather than
   // a second round of lookups. Folder/nest deletions have no document to open.
@@ -314,6 +327,9 @@ export async function listNotifications(
               -- request row.
               CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment') THEN n.subject_id END
             ) AS node_id,
+            CASE WHEN rr.status = 'pending' THEN 'review'
+                 WHEN dr.status = 'pending' THEN 'deletion'
+                 WHEN ar.status = 'pending' THEN 'access' END AS open_request,
             -- Name resolved here so the inbox never fetches the nest list for it.
             COALESCE(ns.name, n.nest_id) AS nest_name
        FROM notifications n
@@ -321,7 +337,7 @@ export async function listNotifications(
        LEFT JOIN review_requests rr ON rr.id = n.subject_id
        LEFT JOIN deletion_requests dr ON dr.id = n.subject_id
        LEFT JOIN access_requests ar ON ar.id = n.subject_id
-      WHERE LOWER(n.user_email) = LOWER(?)${opts.unreadOnly ? " AND n.read_at IS NULL" : ""}
+      WHERE LOWER(n.user_email) = LOWER(?)${opts.unreadOnly || opts.everyUnread ? " AND n.read_at IS NULL" : ""}
       ORDER BY n.created_at DESC LIMIT ${scan}`,
     [userEmail],
   )) as Notification[];

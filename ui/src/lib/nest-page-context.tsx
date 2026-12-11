@@ -15,14 +15,17 @@ export interface NestPageContext {
   openDocument: (nodeId: string) => void;
   /** Open a document with one of its comment threads focused (a mention). */
   openDocumentThread?: (nodeId: string, threadId: string) => void;
-  /** Back to the nest page, optionally pre-scoped to tags. */
-  openNest: (opts?: { tags?: string[] }) => void;
+  /** Back to the nest page, optionally pre-scoped to tags, or on one of its
+   *  tabs (Documents, Stream, Setup and a Setup section; PO-1627). */
+  openNest: (opts?: { tags?: string[]; tab?: string; section?: string }) => void;
   /** Leave the nest entirely (the pages' back arrow). */
   leaveNest: () => void;
   /** Show one folder in the nest's Documents view. */
   openFolder: (folder: string) => void;
   /** Structure: the folder whose rule to open (?folder=). */
   folder?: string;
+  /** Board: the card to bring into view and mark (a task opened from Home). */
+  focusCard?: string;
   /** Channels: the selected channel and the open thread (?channel=&thread=). */
   channel?: string;
   thread?: string;
