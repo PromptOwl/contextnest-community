@@ -109,6 +109,14 @@ test.describe('Request access on a denied write', () => {
     await primary_user.initialize();
     const page = primary_user.page;
     await page.goto('/my-work');
+    // Other suites leave reviews in the same account's queue, and the pane
+    // opens the first row, so open this request's row by its document.
+    await page
+      .getByTestId('my-work-row')
+      .filter({ hasText: seeded.docTitle })
+      .filter({ has: page.locator('span.uppercase', { hasText: 'Access' }) })
+      .locator('button.text-left')
+      .click();
     const row = page.locator('div', { hasText: seeded.docTitle }).filter({
       has: page.getByTestId('my-work-access-approve'),
     });
