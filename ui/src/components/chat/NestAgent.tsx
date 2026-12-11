@@ -409,7 +409,7 @@ export function cardStateLine(card: ChannelSuggestion): { text: string; tone: "o
   if (card.status === "rejected") return { text: `Turned down by ${card.decided_by_name ?? "a reviewer"}.`, tone: "muted" };
   if (card.status !== "pending") return { text: "No longer waiting for anyone.", tone: "muted" };
   if (card.error) return { text: card.error, tone: "error" };
-  if (card.asked_by_name) return { text: `Waiting for a reviewer. ${card.asked_by_name} sent it to the review queue.`, tone: "muted" };
+  if (card.asked_by_name) return { text: `Waiting for a reviewer. ${card.asked_by_name} sent it to the nest's Stream.`, tone: "muted" };
   return null;
 }
 

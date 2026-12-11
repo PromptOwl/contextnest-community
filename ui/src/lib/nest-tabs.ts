@@ -75,19 +75,46 @@ export const SETUP_SECTION_TITLES: Record<SetupSection, string> = {
 
 /**
  * Places a link (`?section=`, an old `?tab=`) can name inside Setup: a section,
- * or a part of one. Collaborators and Instructions are parts of Who can read
- * it; Settings (review settings, team chat, fields, the danger zone) and the
- * activity log sit under More settings, below the five.
+ * or a part of one. Collaborators is a part of Who can read it; Instructions
+ * (the nest's CONTEXT.md, what agents read) a part of Agents that keep it
+ * current; Settings (review settings, team chat, fields, the danger zone) and
+ * the activity log sit under More settings, below the five.
  */
 export const SETUP_PARTS = ["collaborators", "instructions", "settings", "activity"] as const;
 export type SetupPart = (typeof SETUP_PARTS)[number];
 export type SetupAnchor = SetupSection | SetupPart;
 const PART_SECTION: Record<SetupPart, SetupSection | "more"> = {
   collaborators: "access",
-  instructions: "access",
+  instructions: "agents",
   settings: "more",
   activity: "more",
 };
+
+/** What More settings holds for this viewer: the groups NestView draws in it. */
+export interface MoreSettingsGroups {
+  review: boolean;
+  chat: boolean;
+  fields: boolean;
+  /** The danger zone: Delete nest, or Request deletion for an editor. */
+  danger: "delete" | "request" | null;
+  activity: boolean;
+}
+
+/**
+ * The words after "More settings:", in the order the groups are drawn, naming
+ * only the groups this viewer gets. A fixed list named an activity log or a
+ * delete someone did not have, and left out Review and access, the first
+ * group inside.
+ */
+export function moreSettingsParts(g: MoreSettingsGroups): string[] {
+  const parts: string[] = [];
+  if (g.review) parts.push("review and access");
+  if (g.chat) parts.push("team chat");
+  if (g.fields) parts.push("fields and task rules");
+  if (g.danger) parts.push(g.danger === "delete" ? "delete" : "request deletion");
+  if (g.activity) parts.push("activity log");
+  return parts;
+}
 
 export function setupSectionFromParam(raw: string | null | undefined): SetupAnchor | undefined {
   return raw && ((SETUP_SECTIONS as readonly string[]).includes(raw) || (SETUP_PARTS as readonly string[]).includes(raw))
@@ -160,6 +187,19 @@ export function streamFilterFromParam(raw: string | null | undefined): StreamFil
 /** Stream opens on what waits on you when anything does, else on everything. */
 export function defaultStreamFilter(needsDecision: number): StreamFilter {
   return needsDecision > 0 ? "needs" : "everything";
+}
+
+/**
+ * The filter Stream shows. One the person (or a link) chose wins. Otherwise
+ * the default is picked once, when the count of what waits is known, and then
+ * kept: undefined until then (the Stream waits rather than open on Everything
+ * and jump to Needs your decision when the count arrives), and a decision that
+ * empties Needs your decision leaves it there, saying nothing waits, instead
+ * of jumping to Everything under the person's cursor.
+ */
+export function settledStreamFilter(chosen: StreamFilter | null, needsDecision: number | undefined): StreamFilter | undefined {
+  if (chosen) return chosen;
+  return needsDecision === undefined ? undefined : defaultStreamFilter(needsDecision);
 }
 
 /** Where a ?tab= value opens: a NestView tab, and for Setup the section

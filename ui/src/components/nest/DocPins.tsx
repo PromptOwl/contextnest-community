@@ -5,9 +5,9 @@
  *                    editorial pins first (drag to reorder, for stewards), then
  *                    the caller's own; unpin inline; hidden when empty.
  *   <DocPinControl>  the pin button on a document's header: "Pin for everyone"
- *                    (stewards only) and "Pin for me" (anyone who reads it).
- *                    For a view that is an app (PO-1613) the same two pins
- *                    read "Pin to nest front" and "Pin to my Home".
+ *                    (stewards only) and "Pin to my Home" (anyone who reads
+ *                    it). Every kind says the same words (PIN_WORDS), a tile
+ *                    as much as a document.
  *   <AppTile>        a pinned tile (PO-1613; every kind since PO-1634: an
  *                    app, view, table, artifact or board): icon + title,
  *                    opens what it is. The nest front's Apps row and Home's
@@ -27,7 +27,7 @@ import { useAuth } from "../../auth/AuthContext";
 import * as api from "../../lib/api";
 import { keys, reads } from "../../lib/queries";
 import { movePin, pinStateFor } from "../../lib/doc-pins";
-import { appsEmptyActions, boardIdOfPin, hootieAvailable, isTilePin, appsEmptyText, HOOTIE_APP_QUESTION, pinHref, pinKind, pinMenuLabels, splitAppPins, TILE_KIND_LABEL } from "../../lib/app-pins";
+import { appsEmptyActions, boardIdOfPin, hootieAvailable, isTilePin, appsEmptyText, HOOTIE_APP_QUESTION, pinHref, pinKind, pinMenuLabels, PIN_WORDS, splitAppPins, TILE_KIND_LABEL } from "../../lib/app-pins";
 import { hootieOpenEvent } from "../../lib/hootie-panel";
 import { Button } from "@/components/ui/button";
 import {
@@ -117,10 +117,10 @@ export function PinnedStrip({
     key: `${p.scope}:${p.node_id}`,
     testId: `pinned-${p.scope}-${p.node_id}`,
     title: p.title,
-    hint: p.scope === "nest" ? "Pinned for everyone" : "Pinned for you",
+    hint: p.scope === "nest" ? PIN_WORDS.pinnedEveryone : PIN_WORDS.pinnedMe,
     onOpen: () => onOpenDocument(p.node_id),
     onUnpin: canUnpin(p) ? () => void unpin(p.node_id, p.scope) : undefined,
-    unpinLabel: p.scope === "nest" ? `Unpin ${p.title} for everyone` : `Unpin ${p.title} for me`,
+    unpinLabel: p.scope === "nest" ? `Unpin ${p.title} for everyone` : `Unpin ${p.title} from my Home`,
     drag: draggable
       ? {
           dragging: dragging === p.node_id,
@@ -149,7 +149,7 @@ export function PinnedStrip({
                 title={p.title}
                 subtitle={kind === "document" ? undefined : TILE_KIND_LABEL[kind]}
                 onUnpin={canUnpin(p) ? () => void unpin(p.node_id, p.scope) : undefined}
-                unpinLabel={p.scope === "nest" ? `Unpin ${p.title} from the nest front` : `Unpin ${p.title} from my Home`}
+                unpinLabel={p.scope === "nest" ? `Unpin ${p.title} for everyone` : `Unpin ${p.title} from my Home`}
               />
             );
           })}
@@ -356,9 +356,9 @@ export function AppTile({
 /**
  * The Pin action wherever something is opened (PO-1634): a document's header,
  * a view, table or artifact header, and the board header. `isApp` means "pins
- * as a tile" (an app, a view, a table, an artifact or a board): the two pins
- * then say where the tile goes. `forEveryone={false}` leaves out the pin for
- * everyone (a private board).
+ * as a tile" (an app, a view, a table, an artifact or a board): it names the
+ * button ("Pin this app"); the two pins say the same words for every kind.
+ * `forEveryone={false}` leaves out the pin for everyone (a private board).
  */
 export function DocPinControl({
   nestId,
@@ -378,7 +378,7 @@ export function DocPinControl({
   const { data } = useQuery({ ...reads.docPins(nestId), enabled: docPinsEnabled });
   if (!docPinsEnabled || !data) return null;
   const state = pinStateFor(data, nodeId);
-  const words = pinMenuLabels(isApp);
+  const words = pinMenuLabels();
   const what = label ?? (isApp ? "this app" : "this document");
 
   const toggle = async (scope: api.DocPinScope, pinned: boolean) => {
@@ -412,12 +412,12 @@ export function DocPinControl({
         {data.can_pin_editorial && (forEveryone || state.editorial) && (
           <DropdownMenuItem onClick={() => void toggle("nest", state.editorial)}>
             {state.editorial ? <PinOff className="h-4 w-4 mr-2" /> : <Users className="h-4 w-4 mr-2" />}
-            {state.editorial ? (isApp ? "Unpin from nest front" : "Unpin for everyone") : words.everyone}
+            {state.editorial ? PIN_WORDS.unpinEveryone : words.everyone}
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={() => void toggle("user", state.personal)}>
           {state.personal ? <PinOff className="h-4 w-4 mr-2" /> : <User className="h-4 w-4 mr-2" />}
-          {state.personal ? (isApp ? "Unpin from my Home" : "Unpin for me") : words.me}
+          {state.personal ? PIN_WORDS.unpinMe : words.me}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

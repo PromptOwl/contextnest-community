@@ -9,7 +9,7 @@
  * the seed engine's items, with its idempotency and human-edit rules.
  */
 import { NotFoundError, ValidationError } from "../shared/errors.js";
-import { CONTEXT_TARGET, DISTILL_TARGET, viewIsApp, type SeedAgent } from "../surfaces/core/seed-manifest.js";
+import { CONTEXT_TARGET, DISTILL_TARGET, seedOffered, viewIsApp, type SeedAgent } from "../surfaces/core/seed-manifest.js";
 import { applySeed, listRecipeSeedsFor, loadSeed, type ApplyResult, type LoadedSeed } from "../surfaces/services/seed-service.js";
 
 export const BLANK_RECIPE_ID = "blank";
@@ -62,19 +62,25 @@ function viewOf(s: LoadedSeed): RecipeView {
     description: m.description,
     version: m.version,
     source: s.source,
-    gets: {
-      folders: m.folders.filter((f) => !f.admin_only).map((f) => f.path),
-      documents: m.nodes.filter((n) => n.target !== CONTEXT_TARGET && n.target !== DISTILL_TARGET).map((n) => s.contents.get(n.id)?.title ?? n.target),
-      instructions: m.nodes.some((n) => n.target === CONTEXT_TARGET),
-      definitions: m.definitions.length,
-      boards: m.boards.map((b) => ({ name: b.name, stages: [...b.stages] })),
-      channels: m.channels.map((c) => ({ ...c })),
-      agents: m.agents.map((a) => ({ ...a, channels: [...a.channels] })),
-      distill: !!m.distill,
-      tables: m.tables.map((n) => s.contents.get(n.id)?.title ?? n.target),
-      views: m.views.map((n) => ({ title: s.contents.get(n.id)?.title ?? n.target, app: viewIsApp(s.contents.get(n.id)?.view) })),
-      artifacts: m.artifacts.map((n) => s.contents.get(n.id)?.title ?? n.target),
-    },
+    gets: getsOf(s),
+  };
+}
+
+/** What a template gives a new nest (the picker's detail and the admin list). */
+export function getsOf(s: LoadedSeed): RecipeView["gets"] {
+  const m = s.manifest;
+  return {
+    folders: m.folders.filter((f) => !f.admin_only).map((f) => f.path),
+    documents: m.nodes.filter((n) => n.target !== CONTEXT_TARGET && n.target !== DISTILL_TARGET).map((n) => s.contents.get(n.id)?.title ?? n.target),
+    instructions: m.nodes.some((n) => n.target === CONTEXT_TARGET),
+    definitions: m.definitions.length,
+    boards: m.boards.map((b) => ({ name: b.name, stages: [...b.stages] })),
+    channels: m.channels.map((c) => ({ ...c })),
+    agents: m.agents.map((a) => ({ ...a, channels: [...a.channels] })),
+    distill: !!m.distill,
+    tables: m.tables.map((n) => s.contents.get(n.id)?.title ?? n.target),
+    views: m.views.map((n) => ({ title: s.contents.get(n.id)?.title ?? n.target, app: viewIsApp(s.contents.get(n.id)?.view) })),
+    artifacts: m.artifacts.map((n) => s.contents.get(n.id)?.title ?? n.target),
   };
 }
 
@@ -109,7 +115,8 @@ export async function assertRecipe(ref: RecipeRef, userId: string): Promise<void
     if (err instanceof NotFoundError) throw new NotFoundError(RECIPE_NOT_FOUND);
     throw err;
   }
-  if (!seed.manifest.recipe) throw new NotFoundError(RECIPE_NOT_FOUND);
+  // A retired or marketplace template (PO-1620) is not offered: the same 404.
+  if (!seed.manifest.recipe || !seedOffered(seed.manifest)) throw new NotFoundError(RECIPE_NOT_FOUND);
 }
 
 export interface RecipeApplied {

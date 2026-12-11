@@ -38,8 +38,11 @@ export interface AppNav {
   manageKeys: () => void;
   /** Open a nest with its New dialog showing (the top bar's New document). */
   openNewDocument?: (nestId: string, nestName: string, isOwner: boolean) => void;
-  /** Open another app page by id ("nests" = All nests, "my-work"). */
-  openPage?: (id: string) => void;
+  /** Open another app page by id ("nests" = All nests, "my-work"), on one of
+   *  its own sections when given (My Work's "tasks"). */
+  openPage?: (id: string, opts?: { section?: string }) => void;
+  /** The section the page was opened on (openPage's `section`), if any. */
+  initialSection?: string | null;
   /** Open a nest on one of its own tabs (?tab=), e.g. the Stream (PO-1628). */
   openNestTab?: (nestId: string, nestName: string, tab: string) => void;
   /** Open a board task's card on that nest's Board (PO-1628 EX-31). */

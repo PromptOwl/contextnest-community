@@ -299,7 +299,7 @@ export function HomeRail() {
         const row = nestRow(n.id);
         nav.openNest(n.id, n.name, !!(row?.is_owner ?? row?.permission === "owner"), false);
       }}
-      onAllTasks={() => nav.openPage?.("my-work")}
+      onAllTasks={() => nav.openPage?.("my-work", { section: "tasks" })}
       onAllNests={() => nav.openPage?.("nests")}
       onRetry={() => void work.refetch()}
     />

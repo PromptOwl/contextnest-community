@@ -20,7 +20,7 @@ export const FEATURE_ENV = Object.freeze({
 /**
  * People added to the server's directory besides the two test accounts.
  * qa-viewer stays on the free seat: the suites pick it first when they want to
- * see the "this raises what someone is billed" step.
+ * see the "this gives someone a billed role" step.
  */
 export const FREE_SEAT_PEOPLE = Object.freeze(['qa-viewer@example.com']);
 /** These already hold a paid seat, so granting them a role asks nothing. */

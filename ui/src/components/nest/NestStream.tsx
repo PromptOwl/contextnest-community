@@ -11,7 +11,7 @@
  *   - A deletion or an access request the viewer decides is an item too
  *     (the server lists one only for someone who may decide it), so the count
  *     here, the badge and Home's rail are the same number.
- *   - What was decided moves under "Earlier, already decided" with who decided.
+ *   - What was decided moves under "Earlier" with who decided (plain activity too).
  *
  * The list comes from GET /nests/:id/stream (reads.nestStream), which keeps
  * only documents the viewer can read and counts only what they may decide. It
@@ -175,7 +175,9 @@ function PendingItem({
     try {
       if (outside) await api.approveExternalEdit(nestId, item.document_id, item.suggestion_id!);
       else if (access) await api.approveAccessRequest(nestId, item.request_id!);
-      else await api.approveNode(nestId, item.document_id);
+      // The version this row showed: a save since it loaded is refused, not
+      // published unread (PO-1678).
+      else await api.approveNode(nestId, item.document_id, undefined, item.version ?? undefined);
       toast.success(outside ? `Accepted the edit to ${item.title}` : access ? `Gave ${by} access to ${item.title}` : `Published ${item.title}`);
       await onDecided();
     } catch (e) {
@@ -437,8 +439,14 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
         <p className="py-12 text-center text-sm text-muted-foreground">Could not load the stream. Try again in a moment.</p>
       ) : (
         <>
+          {pending.length > 0 && filter !== "needs" && (
+            // Under Needs your decision the chip already says what these are.
+            <h2 id="nest-stream-waiting" className="text-xs font-medium text-muted-foreground" data-testid="nest-stream-waiting-heading">
+              Waiting for a decision
+            </h2>
+          )}
           {pending.length > 0 && (
-            <ul aria-label="Waiting" className="border-b">
+            <ul aria-label="Waiting for a decision" className="border-b">
               {pending.map((item) => (
                 <PendingItem
                   key={item.id}
@@ -459,7 +467,7 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
           {earlier.length > 0 && (
             <section aria-labelledby="nest-stream-earlier" className="pt-3">
               <h2 id="nest-stream-earlier" className="text-xs font-medium text-muted-foreground">
-                Earlier, already decided
+                Earlier
               </h2>
               <ul className="border-b">
                 {earlier.map((row) => (

@@ -41,6 +41,7 @@ import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget, retiredNestPageTarget } from "./lib/nest-tabs";
+import { reviewIdFromSearch } from "./lib/review-pane";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -51,6 +52,7 @@ import { appPageIdFromPath, appPath, appRail, DEFAULT_PAGE_ID, visibleAppPage } 
 import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
 import { useBrowserAlerts } from "./components/useBrowserAlerts";
+import { useWorkEvents } from "./components/useWorkEvents";
 import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
@@ -109,6 +111,9 @@ type View =
       returnTo?: View;
       /** My Work opens with this change already open beside the list. */
       openReview?: { nestId: string; nodeId: string };
+      /** The page's own section on arrival (My Work's Tasks, from the Home
+       *  rail's My tasks › All). Not mirrored to the URL. */
+      section?: string;
     }
   | {
       page: "nest";
@@ -717,6 +722,11 @@ export default function App() {
             const target = nestTabTarget(params.get("tab"), params.get("section"));
             return target ? { tab: target.tab, ...(target.section ? { section: target.section } : {}) } : {};
           })(),
+          // ?tab=review&review=<node> (the link in a review email or Slack
+          // post) → that document, where the draft is reviewed, not the first
+          // change in the queue (PO-1678). Carried on the view as well as the
+          // URL, because the URL sync drops ?review=.
+          initialReview: reviewIdFromSearch(window.location.search) ?? undefined,
         });
       } catch {
         if (!cancelled) setDeepLinkProbe({ status: "unreachable", nestId });
@@ -1108,11 +1118,9 @@ export default function App() {
           : view.page === "document" ? "Document"
           : view.page === "nest-trace" ? "Trace"
           : nestPageForView(view.page)?.label ?? "";
-      // On the nest's own tabs the title right below names the nest, so the
-      // breadcrumb does not repeat it. Board, Graph, Document and the other
-      // nest views have no title row, so they keep it.
-      // Setup has no nest title row (PO-1635, mock frame 5): Home › Fernhill › Setup.
-      if (view.page === "nest" && view.tab !== "setup") return [home, { label: leaf }];
+      // Every place in a nest names it: Home › Fernhill › Stream, as Chat,
+      // Board and Setup do. "Home › Stream" alone read like a page of its own
+      // beside Chat's cross-nest Stream.
       return [home, nest, { label: leaf }];
     }
     if (view.page === "docs") return [home, { label: "Docs" }];
@@ -1122,6 +1130,8 @@ export default function App() {
   // Browser alerts (PO-1542): a click opens the place through the same
   // navigation My Work uses; nothing alerts for what is open and in focus.
   const appNavRef = useRef<AppNav | null>(null);
+  // One event path for every count that shows what waits on me (PO-1681).
+  useWorkEvents(authenticated || authMode === "open", adminStatus?.me?.email ?? null);
   const alertCount = useBrowserAlerts({
     me: adminStatus?.me?.email ?? null,
     open: (t) => {
@@ -1216,7 +1226,7 @@ export default function App() {
       // Home rail (PO-1628): a decision opens its nest's Stream; a task its
       // card on that nest's Board (EX-31). The cached nest read says whether
       // the caller owns the nest.
-      openPage: (tab) => setView({ page: "dashboard", tab }),
+      openPage: (tab, opts) => setView({ page: "dashboard", tab, ...(opts?.section ? { section: opts.section } : {}) }),
       openNestTab: (nestId, nestName, tab) => {
         void qc
           .fetchQuery(reads.nest(nestId))
@@ -1241,13 +1251,15 @@ export default function App() {
   appNavRef.current = appNav;
   const dashReturnTo = view.page === "dashboard" ? view.returnTo : undefined;
   const dashOpenReview = view.page === "dashboard" ? view.openReview : undefined;
+  const dashSection = view.page === "dashboard" ? view.section : undefined;
   const dashboardNav = useMemo<AppNav>(
     () => ({
       ...appNav,
       ...(dashReturnTo ? { goBack: () => setView(dashReturnTo) } : {}),
       initialReview: dashOpenReview ?? null,
+      initialSection: dashSection ?? null,
     }),
-    [appNav, dashReturnTo, dashOpenReview, setView],
+    [appNav, dashReturnTo, dashOpenReview, dashSection, setView],
   );
 
   // The nest trace is the Activity tab's "API and agent calls" view now.
@@ -1274,7 +1286,9 @@ export default function App() {
 
   // Back out of the nest entirely. Shared by all five nest-scoped pages —
   // their back arrows used to return to the nest page, but the view switcher
-  // makes that a tab click, so back now means "leave this nest".
+  // makes that a tab click, so back now means "leave this nest". It lands on
+  // All nests, the list the nest was picked from ("Back to nests"): Home is
+  // Chat plus a rail since PO-1628, so landing there read as a wrong turn.
   const leaveNest = useCallback(() => {
     // Drop the nest from the URL so refresh doesn't re-enter it.
     if (typeof window !== "undefined" && nestIdFromLocation()) {
@@ -1291,7 +1305,7 @@ export default function App() {
     if (!authenticated && authMode === "key") {
       setDeepLinkProbe({ status: "missing" });
     }
-    setView({ page: "dashboard" });
+    setView({ page: "dashboard", tab: "nests" });
   }, [authenticated, authMode]);
 
   // One-click PromptOwl SSO (GET /auth/sso) bounces back to "/?sso_error=<code>"
@@ -1892,7 +1906,7 @@ export default function App() {
                 isOwner={"isOwner" in view ? !!view.isOwner : false}
                 activeView={
                   view.page === "nest"
-                    ? DEFAULT_NEST_TAB
+                    ? (view.tab ?? DEFAULT_NEST_TAB)
                     : view.page === "document"
                       ? null
                       : nestPageForView(view.page)?.id ?? null

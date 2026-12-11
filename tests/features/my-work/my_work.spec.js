@@ -1,5 +1,5 @@
 /**
- * My Work Test Suite — CN-WORK-001 … CN-WORK-021
+ * My Work Test Suite — CN-WORK-001 … CN-WORK-022
  *
  * Page under test: ui/src/pages/app/my-work/page.tsx (route `/my-work`): the
  * queues, the pane that opens a row (ReviewPane's decision rail, or the
@@ -535,7 +535,7 @@ test.describe('My Work', () => {
         new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.workRow(reviewTitle).locator('span.uppercase')).toHaveCount(0);
-      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Approve ${reviewTitle}`);
+      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Publish ${reviewTitle}`);
 
       // A request reads the same way under its kind badge; its reason is in the pane.
       await expect(myWork.rowKind(flaggedTitle)).toHaveText(/^deletion$/i);
@@ -550,7 +550,7 @@ test.describe('My Work', () => {
       await expect(myWork.requestPane).toContainText(reason);
     });
 
-    test('CN-WORK-009: reviews are listed before requests in the Review queue', async ({
+    test('CN-WORK-009: reviews are listed before requests in the Needs your decision queue', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -614,7 +614,7 @@ test.describe('My Work', () => {
       // The row's own Approve: the batch confirm for that one row, a comment
       // offered, never demanded.
       await myWork.rowApprove(plain.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(confirm).toContainText(`${plain.title}.`);
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
@@ -622,7 +622,7 @@ test.describe('My Work', () => {
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      await expect(myWork.toast('1 document approved')).toBeVisible(WRITE);
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
       await expect(myWork.workRow(plain.title)).toHaveCount(0);
       await expect
         .poll(async () => (await api.latestReview(nest.id, plain.id))?.status ?? null, WRITE)
@@ -633,7 +633,7 @@ test.describe('My Work', () => {
       await expect(myWork.reviewPane).toContainText(noted.title);
       await myWork.paneAddComment.click();
       await myWork.paneNote.fill(note);
-      await expect(myWork.paneApprove).toHaveText('Post comment & approve');
+      await expect(myWork.paneApprove).toHaveText('Post comment & publish');
       await myWork.paneApprove.click();
 
       await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
@@ -688,7 +688,7 @@ test.describe('My Work', () => {
       expect(await api.nodeStatus(nest.id, doc.id)).toBe('rejected');
     });
 
-    test('CN-WORK-012: approve/reject API errors are displayed inside the review pane', async ({
+    test('CN-WORK-012: a change withdrawn while open says Not waiting for review instead of offering Approve', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -707,30 +707,66 @@ test.describe('My Work', () => {
       await expect(myWork.workRow(second.title)).toBeVisible();
 
       // The pane loads each change, then the author withdraws it behind the
-      // reviewer's back, so the server genuinely refuses the decision.
+      // reviewer's back. PO-1683: the pane never leaves Approve on a change the
+      // server no longer has in review. My Work may refresh first; if not, the
+      // server's NOT_IN_REVIEW answer switches the pane. Either way the pane
+      // says so and offers Open document, never "No pending review for this node".
       await myWork.openRow(first.title);
       await expect(myWork.paneApprove).toBeEnabled();
       await author.cancelReview(nest.id, first.id);
-      await myWork.paneApprove.click();
-
-      // The server's own words, in the pane — which stays on the change.
-      await expect(myWork.paneError).toHaveText('No pending review for this node', WRITE);
-      await expect(myWork.reviewPane).toContainText(first.title);
-      await expect(myWork.paneApprove).toBeEnabled();
+      await myWork.paneApprove.click({ timeout: 3000 }).catch(() => {});
+      await expect(myWork.paneNotInReview).toBeVisible(WRITE);
+      await expect(myWork.paneNotInReview).toContainText('Not waiting for review');
+      await expect(myWork.paneOpenDocument).toBeVisible();
+      await expect(myWork.paneApprove).toHaveCount(0);
+      await expect(myWork.reviewPane).not.toContainText('No pending review for this node');
 
       await myWork.openRow(second.title);
       await expect(myWork.paneApprove).toBeEnabled();
       // A newly opened change starts clean.
       await expect(myWork.paneError).toHaveCount(0);
+      await expect(myWork.paneNotInReview).toHaveCount(0);
       await author.cancelReview(nest.id, second.id);
-      await myWork.paneReject.click();
-      await myWork.paneNote.fill('Not ready');
-      await myWork.paneReject.click();
+      await myWork.paneReject.click({ timeout: 3000 }).catch(() => {});
+      await myWork.paneNote.fill('Not ready', { timeout: 3000 }).catch(() => {});
+      await myWork.paneReject.click({ timeout: 3000 }).catch(() => {});
 
-      await expect(myWork.paneError).toHaveText('No pending review for this node', WRITE);
-      await expect(myWork.reviewPane).toContainText(second.title);
-      await expect(myWork.paneNote).toHaveValue('Not ready');
-      await myWork.paneCancel.click();
+      await expect(myWork.paneNotInReview).toBeVisible(WRITE);
+      await expect(myWork.paneReject).toHaveCount(0);
+    });
+
+    test('CN-WORK-022: Approve is refused when the author saved after the reviewer opened it, and the pane shows the new text (PO-1736)', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      const { myWork, api, author, nest } = await withAuthor(
+        primary_user,
+        secondary_user,
+        commonFunction
+      );
+      const doc = await seedReview(author, nest, commonFunction.generateEntityName('seen'));
+      await waitForReviews(api, [doc]);
+
+      await myWork.goto();
+      await myWork.openRow(doc.title);
+      await expect(myWork.paneApprove).toBeEnabled();
+      await expect(myWork.reviewPane).toContainText('Seeded by the My Work suite.');
+
+      // The author saves again while the reviewer has the change open.
+      await author.editDocument(nest.id, doc.id, `# ${doc.title}\n\nRewritten after the reviewer opened it.\n`);
+      await myWork.paneApprove.click();
+
+      // Refused in place: nothing is published, the review is still pending,
+      // and the pane now shows what the author saved.
+      await expect(myWork.paneError).toContainText('changed since you opened it', WRITE);
+      expect((await api.latestReview(nest.id, doc.id)).status).toBe('pending');
+      await expect(myWork.reviewPane).toContainText('Rewritten after the reviewer opened it.', WRITE);
+
+      // Having been shown the new text, the reviewer can approve it.
+      await myWork.paneApprove.click();
+      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      expect((await api.latestReview(nest.id, doc.id)).status).toBe('approved');
     });
 
     test('CN-WORK-013: a deletion request opens in the pane with Delete/Reject and a reason dialog', async ({
@@ -908,7 +944,7 @@ test.describe('My Work', () => {
       await expect(myWork.rowCheckbox(second.title)).toHaveAttribute('aria-checked', 'false');
       await expect(myWork.selectedLabel).toHaveText('1 selected');
       await expect(myWork.selectAll).toHaveAttribute('aria-checked', 'mixed');
-      await expect(myWork.bulkApprove).toHaveText('Approve 1');
+      await expect(myWork.bulkApprove).toHaveText('Publish 1');
       await expect(myWork.bulkReject).toHaveText('Reject 1');
 
       // Unticking it takes it back out.
@@ -924,7 +960,7 @@ test.describe('My Work', () => {
       await expect(myWork.inboxRows.locator('button[role="checkbox"][aria-checked="true"]')).toHaveCount(
         reviews
       );
-      await expect(myWork.bulkApprove).toHaveText(`Approve ${reviews}`);
+      await expect(myWork.bulkApprove).toHaveText(`Publish ${reviews}`);
 
       // A request row holds the column but cannot be ticked or batch-decided.
       const requestCheckbox = myWork.rowCheckbox(flaggedTitle);
@@ -947,7 +983,7 @@ test.describe('My Work', () => {
 
       // A row's own Approve selects just that row; dismissing its confirm undoes it.
       await myWork.rowApprove(first.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(myWork.rowCheckbox(first.title)).toHaveAttribute('aria-checked', 'true');
       await myWork.page.keyboard.press('Escape');
@@ -1011,7 +1047,7 @@ test.describe('My Work', () => {
       await myWork.rowCheckbox('Lone review').click();
       await expect(myWork.selectedLabel).toHaveText('51 selected');
       await expect(myWork.capWarning).toHaveCount(0);
-      await expect(myWork.bulkApprove).toHaveText('Approve 51');
+      await expect(myWork.bulkApprove).toHaveText('Publish 51');
       await expect(myWork.bulkApprove).toBeEnabled();
     });
 
@@ -1040,18 +1076,18 @@ test.describe('My Work', () => {
       // ── Everything goes through: one plain success line ──
       await myWork.rowCheckbox(approveA.title).click();
       await myWork.rowCheckbox(approveB.title).click();
-      await expect(myWork.bulkApprove).toHaveText('Approve 2');
+      await expect(myWork.bulkApprove).toHaveText('Publish 2');
       await myWork.bulkApprove.click();
 
-      const approveDialog = myWork.reasonDialog('Approve 2 documents?');
+      const approveDialog = myWork.reasonDialog('Publish 2 documents?');
       await expect(approveDialog).toBeVisible();
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
-      await expect(myWork.reasonConfirm).toHaveText('Approve all');
+      await expect(myWork.reasonConfirm).toHaveText('Publish all');
       // An approval comment is offered, never demanded.
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      const success = myWork.toast('2 documents approved');
+      const success = myWork.toast('2 documents published');
       await expect(success).toBeVisible(WRITE);
       await expect(success).toHaveAttribute('data-type', 'success');
       await expect(approveDialog).toHaveCount(0);
@@ -1065,7 +1101,12 @@ test.describe('My Work', () => {
       }
 
       // ── One of two is refused: a warning that says how many and why ──
-      // From a freshly loaded inbox, as a second sitting would be.
+      // From a freshly loaded inbox, as a second sitting would be. The live
+      // stream (PO-1681) is held off here: with it, the withdrawal below
+      // reaches this inbox at once and the row is gone before the click, so
+      // the server-side refusal this step checks never happens. Without it
+      // the inbox is a snapshot, as on another instance or a dropped stream.
+      await myWork.page.route('**/me/events', (route) => route.abort());
       await myWork.goto();
       await myWork.rowCheckbox(rejected.title).click();
       await myWork.rowCheckbox(withdrawn.title).click();
@@ -1085,7 +1126,7 @@ test.describe('My Work', () => {
 
       const warning = myWork.toast('1 rejected, 1 could not be');
       await expect(warning).toBeVisible(WRITE);
-      await expect(warning).toContainText('No pending review for this node');
+      await expect(warning).toContainText("isn't waiting for review");
       await expect(warning).toHaveAttribute('data-type', 'warning');
 
       // The one that could be decided was; the other is the author's again.

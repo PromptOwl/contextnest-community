@@ -260,6 +260,41 @@ export async function setPrimeOnlyReview(
 }
 
 /**
+ * What a Slack account link from a card in this nest does to nest access
+ * (PO-1624, decided by Misha 2026-12-04):
+ *   ask_owner  (default) file an access request the owner and admins decide;
+ *   automatic  make the person a reader at once (the PO-1576 behaviour);
+ *   off        grant nothing and ask nothing.
+ * A sealed personal nest or a channel's own nest never grants in any mode
+ * (identity-service applyLinkAccess).
+ */
+export const SLACK_LINK_ACCESS_VALUES = ["ask_owner", "automatic", "off"] as const;
+export type SlackLinkAccess = (typeof SLACK_LINK_ACCESS_VALUES)[number];
+
+export function parseSlackLinkAccess(v: unknown): SlackLinkAccess {
+  if (typeof v !== "string" || !(SLACK_LINK_ACCESS_VALUES as readonly string[]).includes(v)) {
+    throw new ValidationError('slack_link_access must be "ask_owner", "automatic" or "off"');
+  }
+  return v as SlackLinkAccess;
+}
+
+/** The nest's Slack-link posture. An unknown stored value reads as ask_owner. */
+export async function nestSlackLinkAccess(nestId: string): Promise<SlackLinkAccess> {
+  const row = (await getDb().get("SELECT slack_link_access FROM nests WHERE id = ?", [nestId])) as
+    | { slack_link_access: string | null }
+    | undefined;
+  const v = row?.slack_link_access;
+  return v && (SLACK_LINK_ACCESS_VALUES as readonly string[]).includes(v) ? (v as SlackLinkAccess) : "ask_owner";
+}
+
+/** Set it (owner / nest admin / server license-admin — the caller checks). */
+export async function setSlackLinkAccess(nestId: string, value: unknown): Promise<SlackLinkAccess> {
+  const mode = parseSlackLinkAccess(value);
+  await getDb().run("UPDATE nests SET slack_link_access = ? WHERE id = ?", [mode, nestId]);
+  return mode;
+}
+
+/**
  * Whether the person who creates a document becomes its reviewer. Off (the
  * default) leaves review assignment to the roster. On, a create in a governed
  * nest stewards the author as a document-scope reviewer and publishes v1 —

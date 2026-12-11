@@ -139,7 +139,7 @@ describe("EX-3: server admins keep document and management access", () => {
   it("a superadmin who IS added to the nest has chat like any member", async () => {
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: SUPER, permission: "read" }, hiren.apiKey)).status).toBeLessThan(300);
     expect((await get(sup, `/nests/${nestId}/channels/general`)).status).toBe(200);
-    (await import("../src/chat/unread.js"))._resetUnreadCache();
+    (await import("../src/chat/unread-cache.js"))._resetUnreadCache();
     expect((await get(sup, "/me/chat/unread")).data.nests.map((n: any) => n.nest_id)).toContain(nestId);
   });
 });

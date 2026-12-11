@@ -23,7 +23,12 @@ const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function summarizeChange(before: string, after: string): ChangeSummary {
-  const lines = unifiedDiff(before ?? "", after ?? "").split("\n");
+  const patch = unifiedDiff(before ?? "", after ?? "");
+  if (patch == null) {
+    // Past the diff's bound: say so, never a count we did not compute.
+    return { added: 0, removed: 0, sections: [], unchanged: false, text: "Too many lines changed to list them one by one." };
+  }
+  const lines = patch.split("\n");
   let added = 0;
   let removed = 0;
   // The heading in force, tracked on the NEW text where a line survives or is

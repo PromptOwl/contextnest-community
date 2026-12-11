@@ -9,6 +9,8 @@ import { getDb } from "../db/client.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import {
   canUserAccess,
+  canUserApprove,
+  getPendingReviewRequester,
   resolveStewardsForNode,
   resolveNestWideRoles,
   stewardCoverageForUser,
@@ -92,6 +94,30 @@ export async function canReadNode(
   // access elsewhere in the nest is unchanged.
   if ((isChannelId(nodeId) || isConversationId(nodeId)) && (await resolveNestAccess(nestId, userId)).serverAdmin) return false;
   return canReadNodeBase(nestId, nodeId, userId, userEmail);
+}
+
+/**
+ * Whether a review decision (approve, send back, withdraw) on this document
+ * may be answered to this caller at all: they can read it, or they are party
+ * to its open review: the person who submitted it, or someone who may decide
+ * it. The second half is for a pending Surfaces draft, which a read-only
+ * reviewer decides without the document being readable to them. Anyone else
+ * gets the answer a missing document gets (PO-1722).
+ */
+export async function canSeeToDecide(
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+): Promise<boolean> {
+  if (await canReadNode(nestId, nodeId, userId, userEmail)) return true;
+  // A DM or channel is never decided by someone outside it, admin or not:
+  // the decider exception below is for Surfaces drafts only (red team R2-F1).
+  if (isChannelId(nodeId) || isConversationId(nodeId)) return false;
+  const requestedBy = await getPendingReviewRequester(nestId, nodeId);
+  if (!requestedBy) return false;
+  if (requestedBy.toLowerCase() === userEmail.toLowerCase()) return true;
+  return (await canUserApprove(nestId, nodeId, userEmail, { requestedBy, ignoreAdminFolders: true })).allowed;
 }
 
 async function canReadNodeBase(

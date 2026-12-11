@@ -52,12 +52,15 @@ describe("bulk approve: one batched publish", () => {
         [`st-${i}`, nestId, node],
       );
     }
-    // The engine refuses to publish a rejected document.
+    // An archived document can't be published. (A rejected file under a
+    // pending review is put back in review by approve now —
+    // review-status-drift.test.ts — so that no longer makes one unpublishable.)
     const { engineCache } = await import("../src/nodes/engine.js");
     const { serializeDocument } = await import("@promptowl/contextnest-engine");
     const { storage } = await engineCache.get(nestId);
     const doc = await storage.readDocument(refused);
     doc.frontmatter.status = "rejected";
+    (doc.frontmatter as any).archived = { at: new Date().toISOString(), by: "owner@acme.com" };
     await storage.writeDocument(refused, serializeDocument(doc));
 
     const checkpointsBefore = (await storage.readCheckpointHistory())?.checkpoints.length ?? 0;
@@ -73,7 +76,7 @@ describe("bulk approve: one batched publish", () => {
     expect(res.data.succeeded).toBe(3);
     const byNode = new Map(res.data.results.map((r: any) => [r.nodeId, r]));
     for (const id of ok) expect(byNode.get(id)).toEqual({ nodeId: id, ok: true });
-    expect((byNode.get(notPending) as any).error).toBe("No pending review for this node");
+    expect((byNode.get(notPending) as any).error).toMatch(/isn't waiting for review/);
     expect((byNode.get(notMine) as any).ok).toBe(false);
     expect((byNode.get(refused) as any).ok).toBe(false);
 
