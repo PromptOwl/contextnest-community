@@ -17,6 +17,7 @@ import { PageTitle } from "@/components/ui/page-title";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SubmitForReviewModal } from "../../../components/governance";
+import { statusWord } from "../../../lib/lifecycle-status";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -371,7 +372,7 @@ export default function MyDraftsPage() {
                             : "bg-muted text-muted-foreground"
                           }`}
                       >
-                        {d.status === "rejected" ? "Rejected" : "Draft"}
+                        {statusWord(d.status)}
                       </span>
                       {/* Two lines: the title gets the full width (these run
                           long), its location sits under it. Inline, both
