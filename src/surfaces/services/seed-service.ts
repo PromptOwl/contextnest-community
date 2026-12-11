@@ -72,6 +72,7 @@ import {
   viewText,
   seedHash,
   seedOrigin,
+  seedOffered,
   type ItemAction,
   type SeedAgent,
   type SeedBoard,
@@ -222,7 +223,7 @@ function splitFile(text: string, fallbackTitle: string): SeedNodeContent {
  * the new nest's ids — passes the engine's view schema, an artifact is not
  * empty. Throws SeedInvalidError (→ 422) on the first violation.
  */
-function assertCarried(m: SeedManifest, contents: Map<string, SeedNodeContent>): void {
+export function assertCarried(m: SeedManifest, contents: Map<string, SeedNodeContent>): void {
   for (const n of m.tables) {
     try {
       parseTable(contents.get(n.id)!.body);
@@ -241,7 +242,7 @@ function assertCarried(m: SeedManifest, contents: Map<string, SeedNodeContent>):
   }
 }
 
-function loadBundled(id: string): LoadedSeed | null {
+export function loadBundled(id: string): LoadedSeed | null {
   const dir = bundledSeedsDir();
   if (!dir || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) return null;
   const manifestText = readRegular(join(dir, id, "seed.md"));
@@ -278,7 +279,7 @@ async function libraryReadable(libraryNestId: string, userId: string): Promise<b
 }
 
 /** The approved version of a library node: its title and body, or null. */
-async function approvedNode(libraryNestId: string, nodeId: string): Promise<SeedNodeContent | null> {
+export async function approvedNode(libraryNestId: string, nodeId: string): Promise<SeedNodeContent | null> {
   const approved = await getApprovedVersion(libraryNestId, nodeId);
   if (approved == null) return null;
   try {
@@ -337,7 +338,7 @@ async function libraryIndex(libraryNestId: string, userId: string): Promise<Libr
   return idx;
 }
 
-async function loadLibrary(libraryNestId: string, seedId: string, userId: string): Promise<LoadedSeed | null> {
+export async function loadLibrary(libraryNestId: string, seedId: string, userId: string): Promise<LoadedSeed | null> {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(seedId)) return null;
   if (!(await libraryReadable(libraryNestId, userId))) return null;
   const idx = await libraryIndex(libraryNestId, userId);
@@ -396,7 +397,7 @@ export async function listSeedsFor(userId: string): Promise<SeedRef[]> {
   for (const id of bundledSeedIds()) {
     try {
       const s = loadBundled(id);
-      if (s) out.push(refOf(s));
+      if (s && seedOffered(s.manifest)) out.push(refOf(s));
     } catch (err) {
       logCaught("seed", err, { seed: id, call: "bundled_invalid" }); // a bundled seed should always load: not offered
     }
@@ -407,7 +408,7 @@ export async function listSeedsFor(userId: string): Promise<SeedRef[]> {
     for (const id of [...idx.ids.keys()].sort()) {
       try {
         const s = await loadLibrary(lib, id, userId);
-        if (s) out.push(refOf(s));
+        if (s && seedOffered(s.manifest)) out.push(refOf(s));
       } catch (err) {
         logCaught("seed", err, { nest: lib, seed: id, call: "library_invalid" }, "warn"); // not offered
       }
@@ -425,7 +426,7 @@ export async function listRecipeSeedsFor(userId: string): Promise<LoadedSeed[]> 
   for (const id of bundledSeedIds()) {
     try {
       const s = loadBundled(id);
-      if (s?.manifest.recipe) out.push(s);
+      if (s?.manifest.recipe && seedOffered(s.manifest)) out.push(s);
     } catch {
       /* an invalid bundled seed is not offered */
     }
@@ -436,7 +437,7 @@ export async function listRecipeSeedsFor(userId: string): Promise<LoadedSeed[]> 
     for (const id of [...idx.ids.keys()].sort()) {
       try {
         const s = await loadLibrary(lib, id, userId);
-        if (s?.manifest.recipe) out.push(s);
+        if (s?.manifest.recipe && seedOffered(s.manifest)) out.push(s);
       } catch {
         /* invalid: not offered */
       }
@@ -447,17 +448,25 @@ export async function listRecipeSeedsFor(userId: string): Promise<LoadedSeed[]> 
 
 /** The agents every seed applied to this nest suggests (for the C10 recommendations), read with the caller's access. */
 export async function suggestedAgentsFor(nestId: string, userId: string): Promise<SeedAgent[]> {
+  const out: SeedAgent[] = [];
+  for (const s of await appliedSeedsFor(nestId, userId)) {
+    for (const a of s.manifest.agents) if (!out.some((o) => o.handle === a.handle)) out.push(a);
+  }
+  return out;
+}
+
+/** Every seed applied to this nest, in apply order, that the caller can still read. */
+export async function appliedSeedsFor(nestId: string, userId: string): Promise<LoadedSeed[]> {
   const rows = (await getDb().all("SELECT seed_id, library_nest_id FROM surface_seed_applications WHERE nest_id = ? ORDER BY applied_at, seed_id", [nestId])) as Array<{
     seed_id: string;
     library_nest_id: string | null;
   }>;
-  const out: SeedAgent[] = [];
+  const out: LoadedSeed[] = [];
   for (const r of rows) {
     try {
-      const s = await loadSeed({ seedId: r.seed_id, libraryNestId: r.library_nest_id, userId });
-      for (const a of s.manifest.agents) if (!out.some((o) => o.handle === a.handle)) out.push(a);
+      out.push(await loadSeed({ seedId: r.seed_id, libraryNestId: r.library_nest_id, userId }));
     } catch {
-      /* a seed the caller can no longer read suggests nothing */
+      /* a seed the caller can no longer read gives nothing */
     }
   }
   return out;
@@ -465,7 +474,7 @@ export async function suggestedAgentsFor(nestId: string, userId: string): Promis
 
 // ─── listener ───────────────────────────────────────────────────────────────
 
-interface ListenerSettings {
+export interface ListenerSettings {
   propose_folders: string[];
   people_folders: string[];
   admin_folders: string[];
@@ -490,7 +499,7 @@ function listenerSettingsOf(m: SeedManifest): ListenerSettings {
 }
 
 /** The union of every seed applied to a nest (in apply order), or null when none. */
-async function nestListenerSettings(nestId: string): Promise<ListenerSettings | null> {
+export async function nestListenerSettings(nestId: string): Promise<ListenerSettings | null> {
   const rows = (await getDb().all("SELECT listener_json FROM surface_seed_applications WHERE nest_id = ? ORDER BY applied_at, seed_id", [nestId])) as Array<{
     listener_json: string;
   }>;
@@ -643,6 +652,11 @@ export async function applySeed(input: ApplyInput): Promise<ApplyResult> {
   const email = await userEmail(input.actorUserId);
   // Load and validate everything BEFORE any write (all-or-nothing).
   const seed = await loadSeed({ seedId: input.seedId, libraryNestId: input.libraryNestId ?? null, userId: input.actorUserId });
+  // A retired or marketplace template (PO-1620) starts no new nest; a nest
+  // that already has it may still re-apply or upgrade (nothing it has is lost).
+  if (!seedOffered(seed.manifest) && !(await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ? AND seed_id = ?", [input.nestId, seed.manifest.id]))) {
+    throw new UnprocessableError(seed.manifest.retired ? `The template ${seed.manifest.id} is retired: it is no longer offered for new nests.` : `The template ${seed.manifest.id} is for the marketplace, which this server doesn't serve yet.`);
+  }
   if (input.dryRun) return planOnly(input, seed);
   // The push-confirmation gate (M1): key and agent writes on a gated nest
   // need an allowlisted credential — a seed is too many writes to hold.

@@ -3,7 +3,7 @@
  *
  * Pages under test: DocumentEditor ("Request edit access", and the prompt a
  * refused save raises), NestView ("Request edit access" for the nest), My Work
- * (Approve / Deny an access row), and RequestAccessDialog itself.
+ * (Give access / Decline an access row), and RequestAccessDialog itself.
  * CU-wdqcq041jn.
  *
  * Conventions

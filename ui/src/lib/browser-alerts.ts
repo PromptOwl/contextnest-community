@@ -4,6 +4,7 @@
  */
 import type { ChatPreferences, ConversationView, MentionItem, WatcherNotification } from "./api";
 import { keyOfConversationId, levelFor } from "./chat-live";
+import { channelLabel } from "./channels";
 
 // ─── Permission and the setting ──────────────────────────────────────────
 
@@ -149,7 +150,7 @@ export function mentionAlert(m: MentionItem): Alert {
     return {
       key: `mention:${m.thread_id}:${m.comment_id}`,
       title,
-      body: `${m.nest_name}, #${m.channel}`,
+      body: `${m.nest_name}, ${channelLabel({ name: m.channel, private: m.channel_private })}`,
       target: { kind: "channel", nestId: m.nest_id, nestName: m.nest_name, channel: m.channel, thread: m.thread_id },
       nodeId: m.node_id,
     };

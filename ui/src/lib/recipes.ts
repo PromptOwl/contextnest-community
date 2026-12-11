@@ -95,6 +95,36 @@ export function orderedRecipes(list: Recipe[]): Recipe[] {
   return [...list.filter((r) => r.id !== BLANK_RECIPE_ID), ...list.filter((r) => r.id === BLANK_RECIPE_ID)];
 }
 
+export interface RecipeGroup {
+  key: "built-in" | "org" | "marketplace";
+  label: string;
+  recipes: Recipe[];
+  /** Shown but not choosable (the marketplace is coming). */
+  disabled: boolean;
+  /** One line under a disabled or empty group. */
+  note?: string;
+}
+
+/**
+ * The picker's groups (PO-1620): Built-in (shipped with the server), Your
+ * organization (templates from this server's libraries), then Marketplace,
+ * shown and disabled until it is served. Blank is not in a group: the picker
+ * keeps it last on its own. An empty organization group is left out.
+ */
+export function recipeGroups(list: Recipe[]): RecipeGroup[] {
+  const real = list.filter((r) => r.id !== BLANK_RECIPE_ID);
+  const groups: RecipeGroup[] = [{ key: "built-in", label: "Built-in", recipes: real.filter((r) => r.source === "bundled"), disabled: false }];
+  const org = real.filter((r) => r.source === "library");
+  if (org.length) groups.push({ key: "org", label: "Your organization", recipes: org, disabled: false });
+  groups.push({ key: "marketplace", label: "Marketplace (coming)", recipes: [], disabled: true, note: "Templates shared beyond your organization. Not available yet." });
+  return groups;
+}
+
+/** The order arrow keys walk: the groups' recipes, then Blank. */
+export function pickerOrder(list: Recipe[]): Recipe[] {
+  return [...recipeGroups(list).flatMap((g) => (g.disabled ? [] : g.recipes)), ...list.filter((r) => r.id === BLANK_RECIPE_ID)];
+}
+
 /** The `recipe` a create call sends: none for Blank. */
 export function recipeParam(id: string | null | undefined): string | undefined {
   return id && id !== BLANK_RECIPE_ID ? id : undefined;

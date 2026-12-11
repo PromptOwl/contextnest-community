@@ -2984,6 +2984,15 @@ export function runMigrations(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
     recordMigration("111_access_request_invited_by");
   }
+
+  // 115: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("115_nest_opens_on")) {
+    const nestCols115 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("115_nest_opens_on");
+  }
 }
 
 /**

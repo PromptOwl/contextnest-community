@@ -22,6 +22,7 @@
  * `from` filter takes a login (an email) or "me"; a display name is not a
  * search key, so a non-member can never use this to test who is on a nest.
  */
+import { privateFlags } from "../chat/containers.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { canOpenNode } from "../governance/mention-notify.js";
@@ -53,6 +54,8 @@ export interface SearchHit extends ChannelNewMessage {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel: named with a lock, never "#" (PO-1639). */
+  channel_private: boolean;
   message_id: string;
   /** A window of the body around the first match (toSearchHit's snippet). */
   excerpt: string;
@@ -240,6 +243,7 @@ async function search(
     const messages = await messagesFromRows(caller, channelNameOf(nodeId)!, group);
     group.forEach((r, i) => built.set(r.id, messages[i]));
   }
+  const isPrivate = await privateFlags(byChannel.keys());
   return {
     results: page.map((r) => {
       const excerpt = toSearchHit(asDocument(r), q).snippet;
@@ -248,6 +252,7 @@ async function search(
         nest_id: r.nest_id,
         nest_name: nestNames.get(r.nest_id) ?? r.nest_id,
         channel: channelNameOf(r.node_id)!,
+        channel_private: isPrivate.get(`${r.nest_id}\u0000${r.node_id}`) === true,
         message_id: r.id,
         excerpt,
         highlights: highlightsIn(excerpt, q),

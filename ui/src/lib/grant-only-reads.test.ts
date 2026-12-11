@@ -33,12 +33,12 @@ describe("grant-only nest-wide reads", () => {
     });
   });
 
-  it("a grant-only caller skips census, roster and external-edit count", async () => {
+  it("a grant-only caller skips census, roster and the count of what waits", async () => {
     await qc.fetchQuery(reads.nest(NEST));
     calls = [];
     expect((await qc.fetchQuery(reads.census(NEST))).census).toBeNull();
     expect((await qc.fetchQuery(reads.mentionable(NEST))).people).toEqual([]);
-    expect((await qc.fetchQuery(reads.externalEditCount(NEST))).total).toBe(0);
+    expect((await qc.fetchQuery(reads.nestDecisionCount(NEST))).needs_decision).toBe(0);
     expect(calls).toEqual([]);
   });
 

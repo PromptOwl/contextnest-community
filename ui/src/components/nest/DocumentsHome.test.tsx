@@ -56,10 +56,10 @@ describe("AC-NH-02: DocumentsHome", () => {
     expect(h).toContain("<time");
   });
 
-  it("Given a governed nest with pending items and a Review Queue, then the pending count is a link to it", () => {
+  it("Given a governed nest with pending items and a Stream, then the pending count is a link to it", () => {
     const h = render([], {
-      governance: { pending: 2, approved: 5, reviewable: 2 },
-      onOpenReview: () => {},
+      governance: { pending: 2, approved: 5, needsDecision: 2 },
+      onOpenStream: () => {},
     });
     expect(h).toMatch(/<button[^>]*>.*pending/s);
   });

@@ -6,7 +6,7 @@
  * Mentions in this nest. The same component is the phone's sheet.
  */
 import { useState, type ReactNode } from "react";
-import { Archive, AtSign, Bookmark, ChevronRight, Hash, Lock, Plus, Search } from "lucide-react";
+import { Archive, AtSign, Bookmark, ChevronRight, Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChannelSummary, MentionItem } from "../../lib/api";
 import { unreadLabel } from "../../lib/channels";
@@ -18,6 +18,7 @@ import { plainExcerpt } from "../../lib/plain-excerpt";
 import { mentionPlace } from "../../lib/my-work-inbox";
 import { mentionAuthor } from "../my-work/MentionRows";
 import { ConversationIcon } from "./Presence";
+import { ChannelIcon } from "./ChannelIcon";
 
 export function UnreadBadge({ count, className }: { count: number; className?: string }) {
   const label = unreadLabel(count);
@@ -126,11 +127,7 @@ export function ChatSidebar(p: ChatSidebarProps) {
                 className={cn(ROW, active ? "bg-muted font-medium" : c.unread > 0 && "font-semibold text-foreground")}
                 data-testid="channel-row"
               >
-                {c.private ? (
-                  <Lock className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} aria-label="Private" />
-                ) : (
-                  <Hash className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} aria-hidden />
-                )}
+                <ChannelIcon private={c.private} className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
                 <span className="truncate">{c.name}</span>
                 {!active && <UnreadBadge count={c.unread} className="ml-auto" />}
               </button>

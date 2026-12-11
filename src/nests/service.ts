@@ -401,6 +401,35 @@ export async function setOrgContributions(
   );
 }
 
+/**
+ * The three views of a nest (PO-1627, One nest shape): Chat, Documents and
+ * Stream. A nest opens on the one its owner picks; Documents when nobody has.
+ */
+export const NEST_OPENS_ON = ["chat", "documents", "stream"] as const;
+export type NestOpensOn = (typeof NEST_OPENS_ON)[number];
+export const DEFAULT_NEST_OPENS_ON: NestOpensOn = "documents";
+
+/** A stored or sent value as one of the three views, or null when it is none of them. */
+export function parseNestOpensOn(raw: unknown): NestOpensOn | null {
+  return typeof raw === "string" && (NEST_OPENS_ON as readonly string[]).includes(raw) ? (raw as NestOpensOn) : null;
+}
+
+/** The view this nest opens on (migration 107; NULL or anything unknown is Documents). */
+export async function nestOpensOn(nestId: string): Promise<NestOpensOn> {
+  const row = (await getDb().get("SELECT opens_on FROM nests WHERE id = ?", [nestId])) as
+    | { opens_on: string | null }
+    | undefined;
+  return parseNestOpensOn(row?.opens_on) ?? DEFAULT_NEST_OPENS_ON;
+}
+
+/** Set the view this nest opens on. The caller has checked owner/admin. Documents is stored as NULL, the default. */
+export async function setNestOpensOn(nestId: string, view: NestOpensOn): Promise<void> {
+  await getDb().run("UPDATE nests SET opens_on = ? WHERE id = ?", [
+    view === DEFAULT_NEST_OPENS_ON ? null : view,
+    nestId,
+  ]);
+}
+
 /** Longest review SLA a nest may set: a year. Past that it isn't an SLA. */
 export const MAX_REVIEW_SLA_HOURS = 8760;
 

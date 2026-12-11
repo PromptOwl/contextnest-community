@@ -50,33 +50,11 @@ export function CollaboratorsTab({
             — visibility and access for people and teams. Sharing grants viewer, editor or
             admin access.
           </span>
-          <span className="block">
-            <strong className="font-medium text-foreground">Stewardship</strong> — sharing
-            does not make anyone a steward.
-            {stewardshipEnabled ? (
-              canManageGovernance
-                ? " Use the Reviewer switch to let someone approve documents across the nest; narrower stewards (a tag or one document) are under Stewards, below."
-                : " Nest owners and admins assign stewards."
-            ) : canManageGovernance ? (
-              // Naming the setting without a way to reach it left the reader
-              // hunting through a menu (CU-wdqcq01e75). Only owner/admin can
-              // open it, so only they get the link.
-              <>
-                {" "}
-                Turn on Stewardship &amp; Approval Workflow in{" "}
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="font-medium text-foreground underline underline-offset-2 hover:no-underline"
-                >
-                  Nest settings
-                </button>{" "}
-                to use stewards.
-              </>
-            ) : (
-              " Stewardship & Approval Workflow is off for this nest — an owner or admin can turn it on in Nest settings."
-            )}
-          </span>
+          <StewardshipNote
+            stewardshipEnabled={stewardshipEnabled}
+            canManageGovernance={canManageGovernance}
+            onOpenSettings={onOpenSettings}
+          />
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -107,5 +85,51 @@ export function CollaboratorsTab({
         />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * The stewardship line under Collaborators. With stewardship off it points at
+ * where the switch lives now (PO-1635): Review settings, in Setup's Who can
+ * read it section, the section this panel opens in. Only an owner or admin
+ * can open it, so only they get the button.
+ */
+export function StewardshipNote({
+  stewardshipEnabled,
+  canManageGovernance,
+  onOpenSettings,
+}: {
+  stewardshipEnabled: boolean;
+  canManageGovernance: boolean;
+  onOpenSettings: () => void;
+}) {
+  return (
+    <span className="block">
+      <strong className="font-medium text-foreground">Stewardship</strong> — sharing
+      does not make anyone a steward.
+      {stewardshipEnabled ? (
+        canManageGovernance
+          ? " Use the Reviewer switch to let someone approve documents across the nest; narrower stewards (a tag or one document) are under Stewards, below."
+          : " Nest owners and admins assign stewards."
+      ) : canManageGovernance ? (
+        // Naming the setting without a way to reach it left the reader
+        // hunting through a menu (CU-wdqcq01e75).
+        <>
+          {" "}
+          Turn on Stewardship &amp; Approval Workflow in{" "}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            data-testid="collaborators-open-review-settings"
+            className="font-medium text-foreground underline underline-offset-2 hover:no-underline"
+          >
+            Review settings
+          </button>
+          , under Who can read it, to use stewards.
+        </>
+      ) : (
+        " Stewardship & Approval Workflow is off for this nest — an owner or admin can turn it on in Setup → Who can read it → Review settings."
+      )}
+    </span>
   );
 }

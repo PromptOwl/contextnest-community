@@ -18,7 +18,7 @@ import * as api from "../../lib/api";
 import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harness";
 import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
-import { initialChannel } from "../../lib/channels";
+import { channelLabel, initialChannel } from "../../lib/channels";
 import { paneLayout } from "../../lib/chat-layout";
 import { mentionsForNest, threadNodes, unreadElsewhere } from "../../lib/chat-sidebar";
 import { copyTextWithToast } from "../../lib/clipboard";
@@ -64,13 +64,16 @@ interface Props {
   /** Chat across every nest (One chat 2): the caller draws the list, and gets
    *  the per-nest actions that list needs. */
   sidebar?: (tools: { newChannel: (() => void) | null; newMessage: (() => void) | null }) => ReactNode;
+  /** Where the caller wants that list: Home keeps it behind its button up to
+   *  a wider screen than a nest's chat does. Default: by the window's width. */
+  sidebarAs?: "inline" | "sheet";
 }
 
 const fail = (fallback: string) => (e: unknown) => {
   toast.error((e as Error | undefined)?.message || fallback);
 };
 
-function useViewportWidth(): number {
+export function useViewportWidth(): number {
   const [w, setW] = useState(() => (typeof window === "undefined" ? 1440 : window.innerWidth));
   useEffect(() => {
     const on = () => setW(window.innerWidth);
@@ -99,14 +102,14 @@ function usePageTop(): [React.RefObject<HTMLDivElement>, number] {
   return [ref, top];
 }
 
-export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar }: Props) {
+export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar, sidebarAs }: Props) {
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
   const { adminStatus, agentStreamEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
-  const layout = paneLayout(width);
+  const layout = { ...paneLayout(width), ...(sidebarAs ? { sidebar: sidebarAs } : {}) };
   const mentionsQuery = useQuery(reads.myMentions());
   const mentions = useMemo(() => mentionsForNest(mentionsQuery.data?.mentions, nestId), [mentionsQuery.data, nestId]);
   // C1: who may delete whose message, and the saved count for the sidebar.
@@ -205,7 +208,12 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   // The unread count the channel was opened with, for the "New" line.
   const unreadAtOpen = useRef<{ channel: string; unread: number } | null>(null);
   const row = (selected?.startsWith("~") ? data.conversations.rows : (list.data?.channels ?? [])).find((c) => c.name === selected) ?? null;
+  const selectedLabel = channelLabel({ name: selected ?? "", private: row?.private });
   if (selected && row && unreadAtOpen.current?.channel !== selected) unreadAtOpen.current = { channel: selected, unread: row.unread };
+
+  // A caller's own list picks a channel through the caller: close the sheet
+  // that held it once the pick lands.
+  useEffect(() => setSidebarSheet(false), [selected]);
 
   const select = (name: string) => {
     clicked.current = null;
@@ -297,7 +305,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         const next = list.live.find((x) => x.name !== c.name)?.name ?? null;
         go.current({ channel: next });
       }
-      toast.success(c.conversation ? "You left the group" : `You left #${c.name}`);
+      toast.success(c.conversation ? "You left the group" : `You left ${channelLabel(c)}`);
     } catch (e) {
       fail("Could not leave")(e);
     }
@@ -403,7 +411,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const conversation = pane?.kind === "saved" ? (
     <SavedPane onOpen={openSaved} onClose={() => setPane(null)} />
   ) : pane?.kind === "search" ? (
-    <SearchPane nestId={nestId} query={pane.q} channel={features.pins ? (channel?.name ?? null) : null} onOpen={openHit} onClose={() => setPane(null)} />
+    <SearchPane nestId={nestId} query={pane.q} channel={features.pins ? channel : null} onOpen={openHit} onClose={() => setPane(null)} />
   ) : noChannels ? (
     <EmptyState
       icon={Hash}
@@ -419,7 +427,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     </EmptyState>
   ) : timeline.error ? (
     <ErrorState
-      title={timeline.notFound ? `There is no #${selected} here, or you can't open it` : `Couldn't load #${selected}`}
+      title={timeline.notFound ? `There is no ${selectedLabel} here, or you can't open it` : `Couldn't load ${selectedLabel}`}
       detail={timeline.notFound ? null : timeline.error}
       onRetry={timeline.retry}
       className="m-4"
@@ -473,7 +481,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       trailing={
         <>
           {agent.line}
-          {features.pins && <PinsButton nestId={nestId} channel={channel.name} onOpen={openPin} />}
+          {features.pins && <PinsButton nestId={nestId} channel={channel} onOpen={openPin} />}
           {channel.conversation?.kind === "group" && <MembersButton count={channel.conversation.members.length} onClick={() => setMembersOpen(true)} />}
           {!channel.conversation && <MembersButton count={null} onClick={() => setMembersOpen(true)} />}
           <ChannelMenu
@@ -566,7 +574,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           );
           select(created.name);
           if (notAdded.length) {
-            toast.error(`#${created.name} was made, but ${notAdded.length === 1 ? "one person was" : `${notAdded.length} people were`} not added`, {
+            toast.error(`${channelLabel(created)} was made, but ${notAdded.length === 1 ? "one person was" : `${notAdded.length} people were`} not added`, {
               // Name, not the raw spec; "; " because the toast drops newlines.
               description: notAdded
                 .map((n) => `${data.roster.people.find((p) => p.email === n.member)?.name || n.member}: ${n.reason}`)
@@ -610,7 +618,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       <ReasonDialog
         open={!!leaving}
         onOpenChange={(open) => !open && setLeaving(null)}
-        title={leaving ? (leaving.conversation ? "Leave this group?" : `Leave #${leaving.name}?`) : ""}
+        title={leaving ? (leaving.conversation ? "Leave this group?" : `Leave ${channelLabel(leaving)}?`) : ""}
         description="It is private: once you leave, you can't read it until someone in it adds you back."
         confirmLabel="Leave"
         onConfirm={async () => {
