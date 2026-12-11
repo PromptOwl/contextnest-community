@@ -217,6 +217,16 @@ class MyWorkPage {
     });
   }
 
+  /**
+   * A request about the nest itself, of one kind. Its row shows no nest id
+   * (#768 W-5), so it is found by its title, the nest's name, and its badge.
+   */
+  nestRequestRow(nestName, kind) {
+    return this.inboxRows
+      .filter({ has: this.page.locator('span.text-sm.font-medium').getByText(nestName, { exact: true }) })
+      .filter({ has: this.page.locator('span.uppercase', { hasText: kind }) });
+  }
+
   /** The row's badge: Deletion / Archive / Access on a request; Outdated or a priority on a review. */
   rowKind(text) {
     return this.workRow(text).locator('span.uppercase').first();

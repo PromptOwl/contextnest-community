@@ -961,7 +961,7 @@ test.describe('My Work', () => {
       expect(openDocument(page)).toBeNull();
 
       // A folder path and a nest id are not documents — those go to the nest.
-      // Rows carry no reason, so they are found by path (folder, nest id) and kind.
+      // Rows carry no reason, so they are found by path (a folder) or title (the nest) and kind.
       await myWork.requestRow(folder, 'Deletion').locator('button.text-left').click();
       await expect(myWork.requestPane).toContainText(folderReason);
       await myWork.requestOpen.click();
@@ -969,7 +969,7 @@ test.describe('My Work', () => {
       expect(openDocument(page)).toBeNull();
 
       await myWork.goto();
-      const nestRow = myWork.requestRow(nest.id, 'Deletion');
+      const nestRow = myWork.nestRequestRow(nest.name, 'Deletion');
       await expect(nestRow.locator('span.text-sm.font-medium')).toHaveText(nest.name);
       await nestRow.locator('button.text-left').click();
       await expect(myWork.requestPane).toContainText(nestReason);
@@ -1349,8 +1349,8 @@ test.describe('My Work', () => {
 
       // An archive ask is reversible and targets the nest, so the row says
       // Archive and the pane Approve — never Deletion and Delete. Rows carry no
-      // reason, so the row is found by its path (the nest id) and kind.
-      const archiveRow = myWork.requestRow(nest.id, 'Archive');
+      // reason, so the row is found by its title (the nest's name) and kind.
+      const archiveRow = myWork.nestRequestRow(nest.name, 'Archive');
       await expect(archiveRow.locator('span.text-sm.font-medium')).toHaveText(nest.name);
       await archiveRow.locator('button.text-left').click();
       await expect(myWork.requestPane).toContainText(refusedReason);
