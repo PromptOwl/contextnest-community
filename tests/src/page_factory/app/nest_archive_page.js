@@ -156,10 +156,11 @@ class NestArchivePage {
     await this.page.getByTestId('my-work-filter-chips').waitFor({ state: 'visible' });
   }
 
-  /** A nest's Archive request row. Rows carry no reason, so it is found by the nest id. */
-  requestRow(nestId) {
+  /** A nest's Archive request row. Rows carry no reason and no nest id, so it
+   *  is found by its title (the nest's name) and its Archive badge. */
+  requestRow(nestName) {
     return this.requestRows
-      .filter({ hasText: nestId })
+      .filter({ has: this.page.locator('span.text-sm.font-medium').getByText(nestName, { exact: true }) })
       .filter({ has: this.page.locator('span.uppercase', { hasText: 'Archive' }) });
   }
 
