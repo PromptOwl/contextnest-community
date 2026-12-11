@@ -1,0 +1,43 @@
+/**
+ * A migration renumbered when its rollup was stacked on development (ids are
+ * matched by their full string) must not run again on a database that already
+ * applied it under its old id when a re-run is unsafe: 117 adds a column
+ * (SQLite has no ADD COLUMN IF NOT EXISTS) and its backfill must run once, or
+ * a nest an owner set to ask_owner since would flip back to automatic.
+ */
+import { describe, it, expect } from "vitest";
+import Database from "better-sqlite3";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { runMigrations, RENUMBERED_MIGRATIONS } from "../src/db/migrations.js";
+
+const ids = (db: Database.Database) =>
+  (db.prepare("SELECT id FROM schema_migrations").all() as Array<{ id: string }>).map((r) => r.id);
+
+describe("renumbered migrations", () => {
+  it("117_nest_slack_link_access names the id it ran under before", () => {
+    expect(RENUMBERED_MIGRATIONS["117_nest_slack_link_access"]).toEqual(["114_nest_slack_link_access"]);
+  });
+
+  it("a database that ran it as 114 boots again without adding the column twice", () => {
+    const db = new Database(":memory:");
+    runMigrations(db);
+    db.prepare("DELETE FROM schema_migrations WHERE id = '117_nest_slack_link_access'").run();
+    db.prepare("INSERT INTO schema_migrations (id) VALUES ('114_nest_slack_link_access')").run();
+    expect(() => runMigrations(db)).not.toThrow();
+    db.close();
+  });
+
+  it("a fresh database runs it under the new id", () => {
+    const db = new Database(":memory:");
+    runMigrations(db);
+    expect(ids(db)).toContain("117_nest_slack_link_access");
+    expect(ids(db)).not.toContain("114_nest_slack_link_access");
+    db.close();
+  });
+
+  it("Postgres treats a one-time backfill that ran under an old id as done", () => {
+    const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
+    expect(pg).toMatch(/RENUMBERED_MIGRATIONS\[id\]/);
+  });
+});
