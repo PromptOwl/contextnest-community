@@ -65,7 +65,7 @@ npm run regression:local                       # the default tier, "affected"
 
 "The areas you touched" are found from the files your branch changes compared with `origin/development` (`--base` to change it): source files by the registry `paths`, and e2e specs, `suite.json` files and page objects by the suites that use them. A `wide` path escalates `affected` to `full`.
 
-Add to any tier with `--area <slug>`, `--journey <slug>`, `--ticket PO-n` and `--grep <regex>`. Skip steps with `--skip-static`, `--skip-unit`, `--skip-build` (reuses `dist/`) and `--skip-e2e`. `--headed` shows the browser, `--repeat <n>` runs each selected e2e test n times, and `--keep-server` leaves the server up afterwards.
+Add to any tier with `--area <slug>`, `--journey <slug>`, `--ticket PO-n` and `--grep <regex>`. Skip steps with `--skip-static`, `--skip-unit`, `--skip-build` (reuses `dist/`) and `--skip-e2e`. `--headed` shows the browser, `--repeat <n>` runs each selected e2e test n times (setup, sweep and teardown run once), and `--keep-server` leaves the server up afterwards.
 
 The steps, in order:
 

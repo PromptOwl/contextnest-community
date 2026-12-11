@@ -28,7 +28,8 @@
  * Steps
  *   --skip-static --skip-unit --skip-build --skip-e2e
  *   --headed            show the browser
- *   --repeat <n>        run each selected e2e test n times (flakiness check)
+ *   --repeat <n>        run each selected e2e test n times (flakiness check;
+ *                       setup, sweep and teardown still run once)
  *   --keep-server       leave the server up at the end and print its URL
  *
  * Every e2e run is on a new server with a fresh database, so the run never
@@ -426,7 +427,7 @@ async function main() {
         if (args.repeat > 1) pwArgs.push('--repeat-each', String(args.repeat));
         return npx(pwArgs, { env });
       });
-      step(`e2e (${p.grep ? `${e2eCount} tests` : 'whole suite'}${args.repeat > 1 ? ` × ${args.repeat}` : ''})`, result, result.ok ? undefined : 'report: tests/test-results/html/index.html');
+      step(`e2e (${p.grep ? `${e2eCount} tests` : 'whole suite'}${args.repeat > 1 ? `, each feature test × ${args.repeat}` : ''})`, result, result.ok ? undefined : 'report: tests/test-results/html/index.html');
     }
   }
 
