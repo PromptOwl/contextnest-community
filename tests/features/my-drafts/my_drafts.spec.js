@@ -284,8 +284,9 @@ test.describe('My Drafts', () => {
       await expect(drafts.rowBadge(atRoot.title)).toHaveClass(/bg-muted/);
       await expect(drafts.rowBadge(atRoot.title)).not.toHaveClass(/bg-red-100/);
 
-      // A rejected one says so, in red.
-      await expect(drafts.rowBadge(rejected.title)).toHaveText(/^rejected$/i);
+      // One sent back with changes requested says so, in red (#768 W-2: one
+      // word for the state everywhere).
+      await expect(drafts.rowBadge(rejected.title)).toHaveText(/^sent back$/i);
       await expect(drafts.rowBadge(rejected.title)).toHaveClass(/bg-red-100/);
 
       // Title on the first line, where it lives and when on the second.
