@@ -1,29 +1,61 @@
 import { describe, it, expect } from "vitest";
-import { FALLBACK_MS, coalesce, keysFor, startWorkSignals, type WorkSignalDeps } from "./work-events";
+import { FALLBACK_MS, coalesce, createLiveChat, filtersFor, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
 import { keys, reads } from "./queries";
 
+/** Which of these keys a signal re-reads. */
+function reread(signal: string, ...queryKeys: Array<readonly unknown[]>): Array<readonly unknown[]> {
+  const hits = (f: WorkFilter, k: readonly unknown[]) =>
+    "predicate" in f ? f.predicate({ queryKey: k }) : f.queryKey.every((part, i) => k[i] === part);
+  return queryKeys.filter((k) => filtersFor(signal).some((f) => hits(f, k)));
+}
+
 describe("PO-1681 what a /me/events signal re-reads", () => {
-  it("work.changed re-reads My Work (every count on it) and the alert feed", () => {
-    expect(keysFor("work.changed")).toEqual([keys.myWorkAll(), keys.alertFeedAll()]);
+  const nest = "n-1";
+  const all = [
+    keys.myWork(1),
+    keys.homeRail(),
+    keys.alertFeed("p@x"),
+    keys.chatUnread(),
+    keys.myDrafts(100),
+    keys.reviewQueue(nest, "pending", "nodes/a"),
+    keys.reviewQueue(nest, "pending"),
+    keys.nestDecisionCount(nest),
+    keys.nestStreamPage(nest, "needs_decision"),
+    keys.node(nest, "nodes/a"),
+    keys.nodes(nest),
+  ];
+  it("#767 W-1 W-2 W-3 work.changed re-reads My Work, Home, the alert feed, My Drafts (Sent back), and every nest's Stream and review queue", () => {
+    expect(reread("work.changed", ...all)).toEqual([
+      keys.myWork(1),
+      keys.homeRail(),
+      keys.alertFeed("p@x"),
+      keys.myDrafts(100),
+      keys.reviewQueue(nest, "pending", "nodes/a"),
+      keys.reviewQueue(nest, "pending"),
+      keys.nestDecisionCount(nest),
+      keys.nestStreamPage(nest, "needs_decision"),
+    ]);
   });
   it("chat.changed re-reads the chat unread counts and the alert feed", () => {
-    expect(keysFor("chat.changed")).toEqual([keys.chatUnread(), keys.alertFeedAll()]);
+    expect(reread("chat.changed", ...all)).toEqual([keys.alertFeed("p@x"), keys.chatUnread()]);
   });
-  it("EX-9 a resync re-reads everything, since events may have been missed", () => {
-    expect(keysFor("resync")).toEqual([keys.myWorkAll(), keys.chatUnread(), keys.alertFeedAll()]);
+  it("EX-9 a resync re-reads everything a signal can, since events may have been missed", () => {
+    expect(reread("resync", ...all)).toEqual(all.filter((k) => k[3] !== "nodes"));
   });
   it("hello and unknown events re-read nothing", () => {
-    expect(keysFor("hello")).toEqual([]);
-    expect(keysFor("something.else")).toEqual([]);
+    expect(filtersFor("hello")).toEqual([]);
+    expect(filtersFor("something.else")).toEqual([]);
   });
-  it("the badge read sits under the keys a signal re-reads", () => {
-    const badgeKey = reads.myWork({ limit: 1 }).queryKey;
-    expect(badgeKey.slice(0, keys.myWorkAll().length)).toEqual([...keys.myWorkAll()]);
-    expect(keys.alertFeed("p@x").slice(0, keys.alertFeedAll().length)).toEqual([...keys.alertFeedAll()]);
+  it("a nest's review reads are told apart by the key's shape, not its nest", () => {
+    expect(isNestReviewKey(keys.reviewQueue("x", "pending"))).toBe(true);
+    expect(isNestReviewKey(keys.nestStream("x"))).toBe(true);
+    expect(isNestReviewKey(keys.node("x", "nodes/stream"))).toBe(false);
+    expect(isNestReviewKey(keys.settings("x"))).toBe(false);
   });
-  it("the push replaces the poll: the My Work read has no timer", () => {
-    const o = reads.myWork({ limit: 1 }) as { refetchInterval?: unknown };
-    expect(o.refetchInterval).toBeUndefined();
+  it("the push replaces the poll: My Work, Home, the review queue and the Stream badge have no timer", () => {
+    for (const o of [reads.myWork({ limit: 1 }), reads.homeRail(), reads.reviewQueue("x"), reads.nestDecisionCount("x")] as Array<{ refetchInterval?: unknown }>) {
+      expect(o.refetchInterval).toBeUndefined();
+    }
   });
 });
 
@@ -49,10 +81,10 @@ describe("coalesce", () => {
 
 /** A fake browser: one lock, one broadcast channel, one clock, per-tab streams. */
 function browser() {
-  const tabs: Array<{ applied: string[]; opened: number; stopped: number; open: () => void; frame: (e: string) => void; tick: () => void; show: (v: boolean) => void; stop: () => void }> = [];
+  const tabs: Array<{ applied: string[]; chat: LiveChatMessage[]; opened: number; stopped: number; open: () => void; close: () => void; frame: (e: string, data?: string) => void; tick: () => void; show: (v: boolean) => void; stop: () => void }> = [];
   const waiting: Array<() => void> = [];
   let held = false;
-  const receivers = new Set<(s: string) => void>();
+  const receivers = new Set<(s: string | LiveChatMessage) => void>();
   const locks = {
     request: (_name: string, opts: { signal: AbortSignal }, run: () => Promise<void>) =>
       new Promise<void>((resolve) => {
@@ -70,18 +102,30 @@ function browser() {
       }),
   };
   const tab = (over: Partial<WorkSignalDeps> = {}) => {
-    const t = { applied: [] as string[], opened: 0, stopped: 0, open: () => {}, frame: (_e: string) => {}, tick: () => {}, show: (_v: boolean) => {}, stop: () => {} };
+    const t = { applied: [] as string[], chat: [] as LiveChatMessage[], opened: 0, stopped: 0, open: () => {}, close: () => {}, frame: (_e: string, _d?: string) => {}, tick: () => {}, show: (_v: boolean) => {}, stop: () => {} };
     let visible = true;
     let onVisible = () => {};
-    const receive = (s: string) => t.applied.push(s);
+    const hearers = new Set<(m: LiveChatMessage) => void>();
+    const receive = (s: string | LiveChatMessage) => {
+      if (typeof s === "string") return void t.applied.push(s);
+      t.chat.push(s);
+      hearers.forEach((h) => h(s));
+    };
     receivers.add(receive);
     t.stop = startWorkSignals({
       me: "priya@fernhill.test",
-      apply: receive,
+      apply: (s) => void t.applied.push(s),
+      chat: (m) => void t.chat.push(m),
+      onChatMessage: (fn) => {
+        hearers.add(fn);
+        return () => void hearers.delete(fn);
+      },
+      now: () => 1000 + t.opened,
       openStream: (h) => {
         t.opened++;
         t.open = () => h.onOpen();
-        t.frame = (e) => h.onFrame(e);
+        t.close = () => h.onClose();
+        t.frame = (e, d = "{}") => h.onFrame(e, d);
         return () => void t.stopped++;
       },
       locks,
@@ -189,5 +233,44 @@ describe("PO-1681 red-team: when a tab re-reads its counts", () => {
     expect(follower.opened).toBe(0);
     lead.tick();
     expect(lead.applied).toEqual([]);
+  });
+});
+
+describe("#767 W-4 one live stream per browser: chat rides /me/events", () => {
+  const frame = { nest_id: "n-1", event: { type: "message.new", conversation: "nodes/channels/general", author: "dana@x" } };
+
+  it("five chat tabs hold one stream, and a chat event in it reaches every tab", async () => {
+    const b = browser();
+    const tabs = [b.tab(), b.tab(), b.tab(), b.tab(), b.tab()];
+    tabs[0].open();
+    tabs[0].frame("chat.event", JSON.stringify(frame));
+    expect(tabs.reduce((n, t) => n + t.opened, 0)).toBe(1);
+    for (const t of tabs) expect(t.chat).toContainEqual({ kind: "event", frame });
+    // A chat event is not a count signal: nothing is re-read for it.
+    for (const t of tabs) expect(t.applied).toEqual(["resync"]);
+  });
+
+  it("the stream's tab says when it is up and since when; a tab that opens later asks", async () => {
+    const b = browser();
+    const lead = b.tab();
+    lead.open();
+    expect(lead.chat).toContainEqual({ kind: "live", up: true, since: 1001 });
+    const late = b.tab();
+    expect(late.chat).toContainEqual({ kind: "live", up: true, since: 1001 });
+    lead.close();
+    expect(late.chat[late.chat.length - 1]).toEqual({ kind: "live", up: false, since: null });
+  });
+
+  it("a tab's chat screens re-read on each new stream, not on a repeated answer", () => {
+    const live = createLiveChat();
+    const seen: string[] = [];
+    live.listen({ onEvent: (f) => seen.push(f.event.type), onReset: () => seen.push("reset"), onLive: (up) => seen.push(up ? "up" : "down") });
+    live.receive({ kind: "live", up: true, since: 1 });
+    live.receive({ kind: "live", up: true, since: 1 });
+    live.receive({ kind: "event", frame });
+    live.receive({ kind: "live", up: false, since: null });
+    live.receive({ kind: "live", up: true, since: 2 });
+    expect(seen).toEqual(["up", "reset", "message.new", "down", "up", "reset"]);
+    expect(live.isUp()).toBe(true);
   });
 });

@@ -1,10 +1,18 @@
 /**
  * Live My Work and chat counts (PO-1681): one per-person event stream,
  * `GET /me/events`, on the same in-process bus and the same SSE helper as the
- * chat stream. Events are pointers with no ids, titles or nests:
+ * chat stream. The two count signals carry no ids, titles or nests:
  *
  *   work.changed   re-read My Work (and the browser-alert feed)
  *   chat.changed   re-read the chat unread counts
+ *   chat.event     a live chat event of a nest: `{ nest_id, event }`, the
+ *                  same pointer the nest's chat stream carries (who, which
+ *                  container; never message text), sent to the people that
+ *                  stream would send it to. The browser's chat screens listen
+ *                  here, so a browser holds ONE long-lived connection however
+ *                  many chat tabs it has: one stream per chat tab plus this
+ *                  one reached Chrome's six connections per host on HTTP/1.1
+ *                  and froze every tab (#767 walk-through W-4).
  *
  * Sent to exactly the people whose counts changed:
  *   - an inbox notice was written for them (mentions, replies, assignments,
@@ -139,6 +147,71 @@ function onChatEvent(ev: StoredChatEvent): void {
   });
 }
 onNestChatEvent(onChatEvent);
+
+/** How long one "may this person hear this nest's chat / container" answer is kept. */
+const HEAR_CACHE_MS = 5_000;
+const hearCache = new Map<string, { ok: boolean; exp: number }>();
+
+async function cached(key: string, ask: () => Promise<boolean>): Promise<boolean> {
+  const now = Date.now();
+  const hit = hearCache.get(key);
+  if (hit && hit.exp > now) return hit.ok;
+  const ok = await ask().catch(() => false);
+  if (hearCache.size > 10_000) hearCache.clear();
+  hearCache.set(key, { ok, exp: now + HEAR_CACHE_MS });
+  return ok;
+}
+
+/**
+ * May this person hear this nest chat event? The nest chat stream's own
+ * rules (chat/routes.ts GET /events): on the nest with chat on, and for an
+ * event about a container, able to read it. A membership change re-asks.
+ */
+async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<boolean> {
+  if (ev.only && ev.only !== userId) return false;
+  const { isNestMember } = await import("../channels/channel-service.js");
+  const { nestChatEnabled } = await import("../chat/settings.js");
+  const { containerReadVerdict } = await import("../chat/containers.js");
+  if (!(await cached(`chat-on:${ev.nestId}`, () => nestChatEnabled(ev.nestId)))) return false;
+  if (!(await cached(`member:${ev.nestId}:${userId}`, () => isNestMember(ev.nestId, userId)))) return false;
+  const container = typeof ev.event.conversation === "string" ? ev.event.conversation : null;
+  if (!container) return true;
+  const key = `container:${ev.nestId}:${container}:${userId}`;
+  if (ev.event.type === "membership.changed") hearCache.delete(key);
+  return cached(key, async () => (await containerReadVerdict(ev.nestId, container, userId)) !== false);
+}
+
+/** In order per nest: a message and the typing line after it arrive in the order they were emitted. */
+const forwarding = new Map<string, Promise<void>>();
+
+/**
+ * Every nest chat event, to the connected people who may hear it, as
+ * `chat.event` on their own stream. Never throws, never delays the write.
+ */
+function forwardChatEvent(ev: StoredChatEvent): void {
+  const people = connectedPeople();
+  if (people.length === 0) return;
+  const run = async () => {
+    for (const p of people) {
+      try {
+        if (await mayHearChat(ev, p.id)) emitChatEvent(personTopic(p.id), { type: "chat.event", nest_id: ev.nestId, event: ev.event });
+      } catch (err) {
+        console.error("[work-events] chat forward failed", ev.nestId, err);
+      }
+    }
+  };
+  const next = (forwarding.get(ev.nestId) ?? Promise.resolve()).then(run);
+  forwarding.set(ev.nestId, next);
+  void next.finally(() => {
+    if (forwarding.get(ev.nestId) === next) forwarding.delete(ev.nestId);
+  });
+}
+onNestChatEvent(forwardChatEvent);
+
+/** Tests only. */
+export function _forgetChatHearing(): void {
+  hearCache.clear();
+}
 
 /** GET /me/events: the caller's own stream. */
 export async function serveWorkEvents(c: Context): Promise<Response> {

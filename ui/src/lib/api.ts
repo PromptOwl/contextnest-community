@@ -4016,9 +4016,8 @@ export async function setChatSettings(nestId: string, chat: boolean) {
   return request<{ chat: boolean }>(`/nests/${nestId}/chat/settings`, { method: "PATCH", body: JSON.stringify({ chat }) });
 }
 
-/** The live event stream's address (cookie auth; `fetch` with text/event-stream). */
-export const chatEventsUrl = (nestId: string) => `${API_BASE}/nests/${nestId}/chat/events`;
-/** My own stream: work.changed / chat.changed (PO-1681). */
+/** My own stream (cookie auth; `fetch` with text/event-stream): work.changed,
+ *  chat.changed and chat.event (PO-1681). The browser's only live stream. */
 export const meEventsUrl = () => `${API_BASE}/me/events`;
 
 /** Mark the channel read for the caller as of now (`unread` comes back 0). */
