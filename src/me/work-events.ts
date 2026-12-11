@@ -53,7 +53,11 @@ export type WorkChange = "work" | "chat";
  * afresh), and a burst of changes is one signal now and one at its end.
  */
 export function announceWork(userId: string, what: WorkChange): void {
-  if (what === "chat") invalidateChatUnread(userId);
+  if (what === "chat") {
+    invalidateChatUnread(userId);
+    // Their nest or channel access changed: ask again before the next chat event.
+    forgetHearing(userId);
+  }
   oncePerBurst(`${what}:${userId}`, () => {
     emitChatEvent(personTopic(userId), { type: what === "work" ? "work.changed" : "chat.changed" });
   });
@@ -150,35 +154,42 @@ onNestChatEvent(onChatEvent);
 
 /** How long one "may this person hear this nest's chat / container" answer is kept. */
 const HEAR_CACHE_MS = 5_000;
-const hearCache = new Map<string, { ok: boolean; exp: number }>();
+/** Answers by person, so one person's can be dropped at once. */
+const hearCache = new Map<string, Map<string, { ok: boolean; exp: number }>>();
+/** Bumped when a person's answers are dropped: an ask already in flight then stores nothing. */
+const hearEpoch = new Map<string, number>();
 
-async function cached(key: string, ask: () => Promise<boolean>): Promise<boolean> {
+async function cached(who: string, key: string, ask: () => Promise<boolean>): Promise<boolean> {
   const now = Date.now();
-  const hit = hearCache.get(key);
+  const hit = hearCache.get(who)?.get(key);
   if (hit && hit.exp > now) return hit.ok;
+  const epoch = hearEpoch.get(who) ?? 0;
   const ok = await ask().catch(() => false);
-  if (hearCache.size > 10_000) hearCache.clear();
-  hearCache.set(key, { ok, exp: now + HEAR_CACHE_MS });
+  if ((hearEpoch.get(who) ?? 0) !== epoch) return ok;
+  if (hearCache.size > 5_000) hearCache.clear();
+  let mine = hearCache.get(who);
+  if (!mine) hearCache.set(who, (mine = new Map()));
+  mine.set(key, { ok, exp: now + HEAR_CACHE_MS });
   return ok;
 }
 
 /**
  * May this person hear this nest chat event? The nest chat stream's own
- * rules (chat/routes.ts GET /events): on the nest with chat on, and for an
- * event about a container, able to read it. A membership change re-asks.
+ * rules (chat/routes.ts GET /events): on the nest (chat on is asked once per
+ * event, by the caller), and for an
+ * event about a container, able to read it. A membership change re-asks, and
+ * so does a chat announce for the person (added to or removed from the nest).
  */
 async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<boolean> {
   if (ev.only && ev.only !== userId) return false;
   const { isNestMember } = await import("../channels/channel-service.js");
-  const { nestChatEnabled } = await import("../chat/settings.js");
   const { containerReadVerdict } = await import("../chat/containers.js");
-  if (!(await cached(`chat-on:${ev.nestId}`, () => nestChatEnabled(ev.nestId)))) return false;
-  if (!(await cached(`member:${ev.nestId}:${userId}`, () => isNestMember(ev.nestId, userId)))) return false;
+  if (!(await cached(userId, `member:${ev.nestId}`, () => isNestMember(ev.nestId, userId)))) return false;
   const container = typeof ev.event.conversation === "string" ? ev.event.conversation : null;
   if (!container) return true;
-  const key = `container:${ev.nestId}:${container}:${userId}`;
-  if (ev.event.type === "membership.changed") hearCache.delete(key);
-  return cached(key, async () => (await containerReadVerdict(ev.nestId, container, userId)) !== false);
+  const key = `container:${ev.nestId}:${container}`;
+  if (ev.event.type === "membership.changed") hearCache.get(userId)?.delete(key);
+  return cached(userId, key, async () => (await containerReadVerdict(ev.nestId, container, userId)) !== false);
 }
 
 /** In order per nest: a message and the typing line after it arrive in the order they were emitted. */
@@ -192,6 +203,9 @@ function forwardChatEvent(ev: StoredChatEvent): void {
   const people = connectedPeople();
   if (people.length === 0) return;
   const run = async () => {
+    // Chat switched off stops the forwarding at once: asked per event, not cached.
+    const { nestChatEnabled } = await import("../chat/settings.js");
+    if (!(await nestChatEnabled(ev.nestId).catch(() => false))) return;
     for (const p of people) {
       try {
         if (await mayHearChat(ev, p.id)) emitChatEvent(personTopic(p.id), { type: "chat.event", nest_id: ev.nestId, event: ev.event });
@@ -207,6 +221,12 @@ function forwardChatEvent(ev: StoredChatEvent): void {
   });
 }
 onNestChatEvent(forwardChatEvent);
+
+/** Drop one person's cached "may hear" answers (a chat announce for them). */
+function forgetHearing(userId: string): void {
+  hearCache.delete(userId);
+  hearEpoch.set(userId, (hearEpoch.get(userId) ?? 0) + 1);
+}
 
 /** Tests only. */
 export function _forgetChatHearing(): void {
