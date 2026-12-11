@@ -14,6 +14,10 @@ Check these on **every** PR before reviewing code. Read the PR title, body and b
 
    🔴 blocking when the section is missing, when it is only "ran unit tests" / "CI passes", or when the steps do not exercise the change in the diff. A PR with no user-facing change (docs, CI, refactor, chore) may say `N/A — no user-facing change` plus one line on why; the reviewer must agree with that claim.
 
+The **PR checklist** check (`.github/workflows/pr-checklist.yml`) tests both items without AI on every push and on every edit of the PR body: `Task:` lines that are well-formed nest task links (read from the raw body with the review's own parser, so one bad `Task:` line fails it, as it blocks the review) or a ClickUp reference, and a Steps to test section with numbered steps (a list, or a table whose first column is the step number) or `N/A` plus a reason. It does not fetch the task, so a well-formed link to a task that does not exist still passes here; the review fetches it. It cannot tell whether the steps exercise the change; the reviewer still judges that.
+
+The Claude review runs on each push to a PR that is ready for review. It does not run on drafts or on edits of the PR body, so after fixing the body, the PR checklist check is the one that turns green. The next push reviews again. To get a new review without a push, convert the PR to a draft and mark it ready for review: re-running an old review job reuses the PR body from when that job started.
+
 Start the review comment with this block, then the code findings:
 
 ```
