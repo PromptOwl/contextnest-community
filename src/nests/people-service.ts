@@ -26,6 +26,10 @@ export interface NestPerson {
   source: "owner" | "collaborator" | "team" | "steward" | "grant" | "directory";
   /** Their user id, or null for a steward invited by email who never signed up. */
   userId: string | null;
+  /** A steward of some documents, folders or tags only, not of the whole nest:
+   *  still a person added to the nest (channels, broadcasts and a channel
+   *  answer's audience count them), but not shown the roster (canSeeRoster). */
+  partial?: true;
 }
 
 // Precedence, lowest wins. Also the rank column of the union query below —
@@ -34,8 +38,9 @@ const PERSON_SOURCES: NestPerson["source"][] = [
   "owner", // 0
   "collaborator", // 1
   "team", // 2 — not in the union; team rosters are JSON on the team row
-  "steward", // 3
-  "grant", // 4
+  "steward", // 3 — a nest-wide steward
+  "steward", // 4 — a document, folder or tag steward (partial)
+  "grant", // 5
 ];
 
 /**
@@ -67,15 +72,16 @@ export async function listNestPeople(nestId: string): Promise<NestPerson[]> {
          FROM nest_collaborators nc JOIN users u ON u.id = nc.user_id
         WHERE nc.nest_id = ?
        UNION ALL
-       -- A document or tag steward reaches the nest like a share holder (see
-       -- resolveNestAccess), so they are listed as one: canSeeRoster keeps the
-       -- roster from them as it does from a grant (rollup 4 red team R-2).
+       -- A document or tag steward ranks below a nest-wide one and is marked
+       -- partial: canSeeRoster keeps the roster from them as from a grant
+       -- (rollup 4 red team R-2). They stay a steward, not a grant, so every
+       -- "who is in this channel" answer still counts them (PO-1757).
        SELECT CASE WHEN s.scope = 'nest' THEN 3 ELSE 4 END, u.id, s.user_email, u.name, u.is_service
          FROM stewards s
          LEFT JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
         WHERE s.nest_id = ? AND s.is_active = 1
        UNION ALL
-       SELECT 4, u.id, u.email, u.name, u.is_service
+       SELECT 5, u.id, u.email, u.name, u.is_service
          FROM grants g JOIN users u ON u.id = g.user_id
         WHERE g.nest_id = ?
        ORDER BY rank`,
@@ -112,6 +118,7 @@ export async function listNestPeople(nestId: string): Promise<NestPerson[]> {
       name: row.name ?? null,
       userId: row.user_id ?? null,
       source: PERSON_SOURCES[row.rank],
+      ...(row.rank === 4 ? { partial: true as const } : {}),
     });
   }
   return people;
@@ -144,7 +151,7 @@ export async function canSeeRoster(
   if (level >= permissionLevel("write")) return true;
   if (level < permissionLevel("read") || access.isPublicReader) return false;
   const me = callerEmail.toLowerCase();
-  return people.some((p) => p.email.toLowerCase() === me && p.source !== "grant");
+  return people.some((p) => p.email.toLowerCase() === me && p.source !== "grant" && !p.partial);
 }
 
 /**
