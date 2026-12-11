@@ -1,8 +1,9 @@
 /**
- * PO-1762 layer 3 — the Slack app declares Sign in with Slack's user scopes
- * (PRD F1), and no install ever asks for them (F2, EX-27). The by-hand guide
- * lists them (F2; ui SlackAppCard.test.tsx), and a Slack app that isn't updated yet gets a clear
- * message on Connect Slack (F4).
+ * PO-1762 layer 3 — the Slack app declares no user scopes: Slack accepts
+ * Sign in with Slack's `openid email profile` undeclared (PRD F1, tested on a
+ * real workspace). Connect Slack asks for them in its own sign-in, and no
+ * install ever asks for them (F2, EX-27). If Slack still answers a scope
+ * error, the person is told which scopes to add (F4).
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { readFileSync } from "fs";
@@ -11,7 +12,6 @@ import { randomBytes } from "crypto";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
 import { BOT_SCOPES, USER_SCOPES, buildManifest } from "../src/surfaces/adapters/slack/manifest.js";
 import { CONNECT_SCOPES, connectErrorMessage } from "../src/surfaces/adapters/slack/connect.js";
-import { SLACK_USER_SCOPES } from "../ui/src/lib/control-room-setup.js";
 
 const BASE = "https://nest.manifest.test";
 const HOSTED = {
@@ -56,26 +56,22 @@ afterAll(async () => {
   await env?.cleanup();
 });
 
-describe("F1: the manifest declares Sign in with Slack's user scopes", () => {
-  it("user scopes are exactly openid, email and profile; the bot scopes do not change", () => {
+describe("F1: the manifest declares no user scopes; Connect Slack asks for them itself", () => {
+  it("the manifest has no user scopes, and the bot scopes do not change", () => {
     const m = buildManifest({ baseUrl: BASE, installId: "hosted" }) as any;
-    expect(m.oauth_config.scopes.user).toEqual(["openid", "email", "profile"]);
+    expect(m.oauth_config.scopes.user).toBeUndefined();
     expect(m.oauth_config.scopes.bot).toEqual([...BOT_SCOPES]);
-    expect(USER_SCOPES).toEqual(["openid", "email", "profile"]);
   });
 
-  it("Connect Slack asks for exactly the declared user scopes", () => {
+  it("Connect Slack asks for exactly openid, email and profile", () => {
+    expect(USER_SCOPES).toEqual(["openid", "email", "profile"]);
     expect(CONNECT_SCOPES.split(" ")).toEqual([...USER_SCOPES]);
   });
 
-  it("the customer-owned app's manifest in docs has the same scopes", () => {
+  it("the customer-owned app's manifest in docs has the same bot scopes and no user scopes", () => {
     const doc = JSON.parse(readFileSync(join(__dirname, "..", "docs", "surfaces", "slack-app-manifest.json"), "utf8"));
     expect([...doc.oauth_config.scopes.bot].sort()).toEqual([...BOT_SCOPES].sort());
-    expect(doc.oauth_config.scopes.user).toEqual([...USER_SCOPES]);
-  });
-
-  it("the hosted guide in Server settings lists the same user scopes", () => {
-    expect(SLACK_USER_SCOPES).toEqual(USER_SCOPES);
+    expect(doc.oauth_config.scopes.user).toBeUndefined();
   });
 });
 
@@ -102,12 +98,12 @@ describe("EX-27: an install never asks for the user scopes", () => {
   });
 });
 
-describe("F4: a Slack app that isn't updated yet", () => {
-  it("a scope error on Connect Slack tells the person to ask the administrator to update the app", async () => {
-    expect(connectErrorMessage("invalid_scope")).toMatch(/Ask your administrator to update the Slack app \(Control room → Setup\)/);
+describe("F4: a scope error from Slack", () => {
+  it("a scope error on Connect Slack names the user scopes to add", async () => {
+    expect(connectErrorMessage("invalid_scope")).toMatch(/add the user scopes openid, email and profile to the Slack app/);
     const r = await app.request("/surfaces/slack/oauth/callback/connect?error=invalid_scope&state=x", { headers: { Cookie: await login(root.email), Accept: "application/json" } });
     expect(r.status).toBe(400);
-    expect((await r.json()).message).toMatch(/Ask your administrator to update the Slack app/);
+    expect((await r.json()).message).toMatch(/Ask your administrator to add the user scopes openid, email and profile/);
   });
 
   it("a non-distributed app used in another workspace says to sign in to the connected workspace", async () => {

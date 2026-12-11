@@ -444,8 +444,7 @@ describe("install", () => {
     expect([...m.oauth_config.scopes.bot].sort()).toEqual(
       ["channels:history", "groups:history", "im:history", "channels:read", "groups:read", "im:read", "im:write", "reactions:read", "users:read", "users:read.email", "chat:write", "app_mentions:read", "commands"].sort(),
     );
-    // PO-1762 F1: Sign in with Slack's user scopes are declared; installs never ask for them (EX-27, test/slack-manifest.test.ts).
-    expect(m.oauth_config.scopes.user).toEqual(["openid", "email", "profile"]);
+    expect(m.oauth_config.scopes.user).toBeUndefined();
     expect([...m.settings.event_subscriptions.bot_events].sort()).toEqual(
       [
         "message.channels", "message.groups", "message.im", "app_mention", "reaction_added", "member_joined_channel", "member_left_channel", "channel_left", "group_left",

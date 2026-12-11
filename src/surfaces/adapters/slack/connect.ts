@@ -49,7 +49,7 @@ type C = Context<AuthEnv>;
 
 export const SLACK_ISSUER = "https://slack.com";
 export const SLACK_AUTHORIZE_URL = "https://slack.com/openid/connect/authorize";
-/** Sign in with Slack's scopes (the manifest's user scopes). Slack refuses them next to any other scope. */
+/** Sign in with Slack's scopes, asked for in each person's own sign-in (not declared in the manifest). Slack refuses them next to any other scope. */
 export const CONNECT_SCOPES = USER_SCOPES.join(" ");
 /** Per person: enough for retries and several tabs, not for a loop. */
 export const CONNECT_LIMIT = { max: 20, windowMs: 60 * 60_000 };
@@ -219,13 +219,14 @@ slackConnectRoutes.get("/connect/start", async (c) => {
 // ─── D3–D5: Slack returns ───────────────────────────────────────────────────
 
 /**
- * Slack's own `error` on the way back. A scope error means the Slack app
- * doesn't declare the sign-in scopes yet (an app made before PO-1762, F4).
+ * Slack's own `error` on the way back. Slack accepts the sign-in scopes when
+ * the app doesn't declare them (PRD F1, F4), so a scope error is not expected.
+ * If one comes, declaring the three user scopes in the app is the fix to try.
  */
 export function connectErrorMessage(code: string): string {
   if (code === "access_denied") return `You cancelled the Slack sign-in. ${NOTHING} To try again, click Connect Slack on your Account page.`;
   if (code === "invalid_scope" || code === "invalid_scopes" || code === "missing_scope") {
-    return `Slack refused the sign-in because the Slack app isn't updated for Connect Slack yet. ${NOTHING} Ask your administrator to update the Slack app (Control room → Setup).`;
+    return `Slack refused the sign-in with a scope error. ${NOTHING} Ask your administrator to add the user scopes openid, email and profile to the Slack app (OAuth & Permissions → User Token Scopes in Slack's app settings).`;
   }
   if (code === "invalid_team_for_non_distributed_app") {
     return `This Slack app works only in the workspace it was made in. ${NOTHING} Sign in to the workspace your team connected.`;

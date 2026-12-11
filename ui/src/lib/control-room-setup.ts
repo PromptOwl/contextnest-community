@@ -347,8 +347,6 @@ export const SLACK_BOT_SCOPES: readonly string[] = [
   "app_mentions:read",
   "commands",
 ];
-/** Sign in with Slack's user scopes (Connect Slack, PO-1762). Same list as the server's USER_SCOPES. */
-export const SLACK_USER_SCOPES: readonly string[] = ["openid", "email", "profile"];
 export const SLACK_BOT_EVENTS: readonly string[] = [
   "message.channels",
   "message.groups",
