@@ -88,10 +88,22 @@ describe("unit tests in CI", () => {
   it("has one summary job that needs the shards and the Postgres job", () => {
     const all = jobs["unit-all"];
     expect(all.name).toBe("Unit tests");
-    expect(all.needs).toEqual(["unit", "unit-postgres"]);
+    // `changes` says whether the PR is docs-only (test/ci-docs-only.test.ts).
+    expect(all.needs).toEqual(["changes", "unit", "unit-postgres"]);
     expect(all.if).toBe("always()");
-    const run = runOf(all, "Check every unit test job passed");
-    expect(run).toContain('needs.unit.result }}" = "success"');
-    expect(run).toContain('needs.unit-postgres.result }}" = "success"');
+    // Green only when both jobs are "success" (apart from the docs-only skip).
+    // Read the step whole: its run: script with its env: values put back in, so
+    // `"$UNIT" = "success"` with `UNIT: ${{ needs.unit.result }}` reads as
+    // `"${{ needs.unit.result }}" = "success"`, wherever the value enters.
+    const step = all.steps.find((s: any) => s.name === "Check every unit test job passed");
+    const env: Record<string, unknown> = { ...all.env, ...step.env };
+    const script = Object.entries(env).reduce(
+      (text, [name, value]) => text.replace(new RegExp(String.raw`\$(?:\{${name}\}|${name}\b)`, "g"), () => String(value)),
+      String(step.run),
+    );
+    const mustSucceed = (job: string) =>
+      new RegExp(String.raw`"\$\{\{\s*needs\s*(?:\.\s*${job}|\[\s*'${job}'\s*\])\s*\.\s*result\s*\}\}"\s*==?\s*"?success"?`);
+    expect(script).toMatch(mustSucceed("unit"));
+    expect(script).toMatch(mustSucceed("unit-postgres"));
   });
 });
