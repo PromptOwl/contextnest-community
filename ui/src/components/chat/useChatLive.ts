@@ -1,11 +1,11 @@
 /**
- * Browser plumbing for live chat (PO-1200): one SSE stream per visible nest (lib/event-stream.ts: the shared reader, watchdog
- * and backoff), presence heartbeats, typing. Polling stays the source of truth; the rules live in lib/chat-live.ts.
+ * Browser plumbing for live chat (PO-1200): the chat events the browser's one `/me/events` stream carries (liveChat),
+ * presence heartbeats, typing. Polling stays the source of truth; the rules live in lib/chat-live.ts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../lib/api";
-import { runEventStream } from "../../lib/event-stream";
+import { liveChat } from "../../lib/work-events";
 import {
   applyPresence,
   chatEffects,
@@ -31,11 +31,16 @@ function useVisible(): boolean {
 }
 
 /**
- * Open the nest's event stream and hand each event to `onEffects`. Returns
+ * Hear the nest's live chat events and hand each to `onEffects`. Returns
  * whether the stream is up (the poll slows down while it is).
+ *
+ * There is no stream per chat tab: the browser's one `/me/events` stream
+ * carries chat (`liveChat`, useWorkEvents). Five chat tabs used to hold five
+ * streams beside it, Chrome's six connections per host on HTTP/1.1, and
+ * every tab of the app froze (#767 walk-through W-4).
  */
 export function useChatEvents(nestId: string | null, enabled: boolean, onEffects: (effects: ChatEffect[], event: ChatEvent) => void, ctx: { me: string | null; openKey: string | null }) {
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState(() => liveChat.isUp());
   const visible = useVisible();
   const handler = useRef(onEffects);
   handler.current = onEffects;
@@ -47,26 +52,17 @@ export function useChatEvents(nestId: string | null, enabled: boolean, onEffects
       setConnected(false);
       return;
     }
-    const stop = runEventStream(api.chatEventsUrl(nestId), {
-      onOpen: () => setConnected(true),
-      onClose: () => setConnected(false),
-      onFrame: (f) => {
-        let data: unknown = null;
-        try {
-          data = JSON.parse(f.data);
-        } catch {
-          return;
-        }
-        const event = { event: f.event, data } as ChatEvent;
-        handler.current(chatEffects(event, ctxRef.current), event);
+    const hand = (event: ChatEvent) => handler.current(chatEffects(event, ctxRef.current), event);
+    setConnected(liveChat.isUp());
+    return liveChat.listen({
+      onEvent: (f) => {
+        if (f.nest_id !== nestId) return;
+        hand({ event: f.event.type, data: f.event } as ChatEvent);
       },
+      // Missed while the stream was down, or while this tab was hidden.
+      onReset: () => hand({ event: "reset", data: { reason: "reopened" } }),
+      onLive: setConnected,
     });
-    return () => {
-      stop();
-      setConnected(false);
-    };
-    // Keyed on who is signed in too: a stream opened as one person never
-    // carries on for another (the page also reloads on a switch).
   }, [nestId, enabled, visible, ctx.me]);
 
   return connected;
