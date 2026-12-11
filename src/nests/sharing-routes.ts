@@ -17,7 +17,8 @@ import {
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { addCollaborator } from "./sharing-service.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { canSeeRoster, listNestPeople } from "./people-service.js";
+import { canSeeRoster, listNestPeople, mayNameByUserId } from "./people-service.js";
+import { isLicenseAdminUserId } from "../auth/license.js";
 import { setReaderMode } from "./service.js";
 import { setNestVisibility } from "./visibility-service.js";
 import {
@@ -78,6 +79,13 @@ sharingRoutes.post("/collaborators", async (c) => {
     permission?: string;
   }>();
 
+  // An id names only someone the caller already works with; any other id
+  // answers as one that belongs to nobody (rollup 4 red team R-1).
+  if (body.user_id && !body.email) {
+    const caller = c.get("userId");
+    const admin = (await isServerAdminUserId(caller)) || (await isLicenseAdminUserId(caller));
+    if (!(await mayNameByUserId(caller, body.user_id, admin))) throw new ValidationError("User not found");
+  }
   const collab = await addCollaborator({
     nestId: c.req.param("nestId")!,
     email: body.email,
