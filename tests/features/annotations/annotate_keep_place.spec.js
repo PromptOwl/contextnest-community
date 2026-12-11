@@ -22,6 +22,7 @@
 
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
+import { trackNetwork } from '../../src/lib/network_quiet.js';
 
 const primaryRole = samples.primary_user ?? null;
 
@@ -63,9 +64,10 @@ async function domClick(page, selector) {
  * every check rather than holding on to the first one.
  */
 async function openSettledPreview(page, nestId, nodeId) {
+  const net = trackNetwork(page);
   await page.goto(`/nest/${nestId}?doc=${encodeURIComponent(nodeId)}`);
   await page.waitForSelector('[data-testid="artifact-preview-frame"]');
-  await page.waitForLoadState('networkidle');
+  await net.quiet();
   await expect
     .poll(() => commentHighlights(page), { timeout: 15_000 })
     .toBe(1);

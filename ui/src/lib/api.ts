@@ -138,8 +138,8 @@ async function request<T = any>(
   // query layer owns the path-to-key mapping (see invalidateForPath there).
   const method = (options.method ?? "GET").toUpperCase();
   if (method !== "GET") readCacheHooks?.invalidatePath(path);
-  // A write that @mentioned someone who can't open the nest (PO-1625): one
-  // listener (MentionInviteHost) asks "Invite Sal?" right after it. The
+  // A write that named someone who lacks access (PO-1625, PO-1788): one
+  // listener (MentionInviteHost) asks right after it whether to add them. The
   // caller's own handling of the response is unchanged.
   const invite = mentionInviteFrom(path, method, data);
   if (invite && typeof window !== "undefined") {
@@ -183,9 +183,9 @@ export function invalidateNestReads(nestId?: string): void {
 }
 
 /** Error thrown by `request` on a non-2xx response, with the parsed body. */
-/** A role change the server says raises someone's billed class (409 billing_confirm). */
+/** A grant the server says gives a billed role (409 billing_confirm). The
+ *  change is this grant's own: no user id, never a seat held elsewhere. */
 export interface BillingChange {
-  userId: string | null;
   email: string | null;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";
@@ -1182,9 +1182,14 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** What a Slack account link from a card in this nest does to nest access
+   *  (PO-1624). Owner / admin to set. */
+  slack_link_access?: SlackLinkAccess;
   /** Which of the nest's three views it opens on (PO-1627). Default documents. */
   opens_on?: "chat" | "documents" | "stream";
 }
+
+export type SlackLinkAccess = "ask_owner" | "automatic" | "off";
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
 
@@ -1290,6 +1295,7 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    slack_link_access?: SlackLinkAccess;
     /** Owner / nest admin: the view the nest opens on (PO-1627). */
     opens_on?: "chat" | "documents" | "stream";
   },
@@ -2671,12 +2677,14 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 // ─── Access requests (CU-wdqcq041jn) ─────────────────────────────────────
 
 /** PO-1625: ask the nest's owners to invite someone a mention named who is
- *  not in the nest. Read access; nothing changes until an owner approves. */
-export async function requestInvite(nestId: string, email: string, note?: string) {
+ *  not in the nest (read access). PO-1788: with `nodeId`, for someone already
+ *  in the nest, ask that they may edit that document. Nothing changes until an
+ *  owner approves. */
+export async function requestInvite(nestId: string, email: string, note?: string, nodeId?: string) {
   // The same receipt whether or not the address has an account: no id, no "created".
   return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
     method: "POST",
-    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}) }),
+    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}), ...(nodeId ? { node_id: nodeId } : {}) }),
   });
 }
 
@@ -2765,9 +2773,11 @@ export async function cancelReview(nestId: string, nodeId: string) {
   );
 }
 
-export async function getReviewQueue(nestId: string, status = "pending") {
+/** The nest's review queue, or with `nodeId` that one document's request. */
+export async function getReviewQueue(nestId: string, status = "pending", nodeId?: string) {
+  const node = nodeId ? `&node=${encodeURIComponent(nodeId)}` : "";
   return request<{ requests: any[]; total: number }>(
-    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}`,
+    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}${node}`,
   );
 }
 
@@ -2971,14 +2981,21 @@ export async function submitForReview(
   });
 }
 
+/**
+ * Approve publishes the document's current version. `baseVersion` is the
+ * version the reviewer was shown: if the author saved since, the server
+ * answers 409 (`code: "version_changed"`) instead of publishing text nobody
+ * read (PO-1736). Every screen with an Approve sends the version it shows.
+ */
 export async function approveNode(
   nestId: string,
   nodeId: string,
   note?: string,
+  baseVersion?: number,
 ) {
   return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
     method: "POST",
-    body: JSON.stringify({ note }),
+    body: JSON.stringify({ note, baseVersion }),
   });
 }
 
@@ -3017,6 +3034,8 @@ export async function bulkReview(
   action: "approve" | "reject",
   nodeIds: string[],
   note?: string,
+  /** Approve: the version of each document the list showed (see approveNode). */
+  baseVersions?: Record<string, number>,
 ): Promise<{
   succeeded: number;
   failed: number;
@@ -3024,7 +3043,7 @@ export async function bulkReview(
 }> {
   return request(`/nests/${nestId}/review-queue/bulk`, {
     method: "POST",
-    body: JSON.stringify({ action, nodeIds, note }),
+    body: JSON.stringify({ action, nodeIds, note, baseVersions }),
   });
 }
 
@@ -3064,7 +3083,20 @@ export async function getNodeVersionContent(
   nodeId: string,
   version: number,
 ) {
-  return request<{ version: number; content: string | null }>(
+  return request<{
+    version: number;
+    content: string | null;
+    /** That version's title, type, tags, description, fields and every other
+     *  reviewable frontmatter key (PO-1678). */
+    properties?: {
+      title?: string;
+      type?: string;
+      tags?: string[];
+      description?: string;
+      fields?: Record<string, unknown>;
+      other?: Record<string, unknown>;
+    } | null;
+  }>(
     `/nests/${nestId}/nodes/${nodeId}/versions/${version}`,
   );
 }
@@ -3983,6 +4015,8 @@ export async function setChatSettings(nestId: string, chat: boolean) {
 
 /** The live event stream's address (cookie auth; `fetch` with text/event-stream). */
 export const chatEventsUrl = (nestId: string) => `${API_BASE}/nests/${nestId}/chat/events`;
+/** My own stream: work.changed / chat.changed (PO-1681). */
+export const meEventsUrl = () => `${API_BASE}/me/events`;
 
 /** Mark the channel read for the caller as of now (`unread` comes back 0). */
 export async function markChannelRead(nestId: string, name: string) {
@@ -4474,7 +4508,8 @@ export interface TeamMember {
   userId: string;
   email: string;
   role: TeamRole;
-  /** True = real registered account; false = invited placeholder (from API). */
+  /** True = real registered account; false = invited placeholder. Sent to
+   *  server admins only (PO-1638); absent for everyone else. */
   registered?: boolean;
 }
 
@@ -4911,6 +4946,11 @@ export async function getMyWork(opts?: {
     waiting_on_me_total?: number;
     /** Pending reviews filed as urgent that this caller can decide. */
     urgent_reviews_total?: number;
+    /** Every open task assigned to the caller, however many `assigned` holds (PO-1679). */
+    assigned_open_total?: number;
+    /** Unread notices that count, however many `notifications` holds. What
+     *  counts is defined once, in src/me/my-work-count.ts (PO-1679). */
+    notifications_unread_total?: number;
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
@@ -5048,13 +5088,6 @@ export async function discardDraft(nestId: string, nodeId: string) {
   );
   clearDraft(nestId, nodeId);
   return res;
-}
-
-export async function approveReview(nestId: string, nodeId: string, note?: string) {
-  return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ note }),
-  });
 }
 
 export async function rejectReview(

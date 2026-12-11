@@ -7,10 +7,10 @@
  * by others since their mark — the same number the channel list shows), and
  * the open @mentions of theirs in chat containers; summed per nest and in
  * total. One aggregate query per nest over the message index; the channel
- * set comes from the cached document listing, as the channel list's does.
+ * set comes from node_index (the channels/ folder), never a crawl of the nest.
  */
 import { config } from "../config.js";
-import { engineCache } from "../nodes/engine.js";
+import { ensureNodeIndex, readIndexedNodes } from "../nodes/node-index.js";
 import { filterAccessible } from "../governance/access-guard.js";
 import { listVisibleNests } from "../nests/service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
@@ -18,6 +18,7 @@ import { ARCHIVED_TAG, channelNameOf, hasTag, isChannelDoc, isChannelId } from "
 import { channelStats, isNestMember } from "../channels/channel-service.js";
 import { isConversationId, isPrivateDoc, memberContainers } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
+import { cachedChatUnread } from "./unread-cache.js";
 
 export interface ChatUnread {
   total: number;
@@ -33,17 +34,6 @@ export interface ChatUnread {
   }>;
 }
 
-/** A summary is served from memory for this long per person. The dashboard
- *  polls it from every open tab, and on a Cloud Storage mount one build can
- *  take minutes, so the TTL matches the document-discovery cache
- *  (DISCOVERY_TTL_MS in nodes/engine.ts). */
-const CACHE_MS = 30_000;
-const cache = new Map<string, { at: number; value: ChatUnread }>();
-/** The build in flight per key. Concurrent polls join it instead of each
- *  starting their own: without this, every poll that arrived during a slow
- *  build started another one, and together they filled every request slot. */
-const inflight = new Map<string, Promise<ChatUnread>>();
-
 export async function chatUnreadSummary(params: {
   userId: string;
   email: string;
@@ -52,27 +42,7 @@ export async function chatUnreadSummary(params: {
 }): Promise<ChatUnread> {
   const out: ChatUnread = { total: 0, mentions: 0, nests: [] };
   if (!config.TEAM_CHAT_ENABLED) return out;
-  const { userId, email } = params;
-  const cacheKey = `${userId}\u0000${params.onlyNestId ?? ""}\u0000${params.actingAs ?? ""}`;
-  const hit = cache.get(cacheKey);
-  if (hit && hit.at > Date.now() - CACHE_MS) return hit.value;
-  if (cache.size > 2000) for (const [k, v] of cache) if (v.at <= Date.now() - CACHE_MS) cache.delete(k);
-  const running = inflight.get(cacheKey);
-  if (running) return running;
-  const run = build(params, out)
-    .then((value) => {
-      cache.set(cacheKey, { at: Date.now(), value });
-      return value;
-    })
-    .finally(() => inflight.delete(cacheKey));
-  inflight.set(cacheKey, run);
-  return run;
-}
-
-/** Tests only. */
-export function _resetUnreadCache(): void {
-  cache.clear();
-  inflight.clear();
+  return cachedChatUnread(params.userId, `${params.onlyNestId ?? ""}\u0000${params.actingAs ?? ""}`, () => build(params, out));
 }
 
 async function build(
@@ -105,12 +75,17 @@ async function build(
     let channelIds: string[] = [];
     const privateIds = new Set<string>();
     try {
-      const { storage } = await engineCache.get(nestId);
-      const docs = (await storage.discoverDocuments()).filter((d) => isChannelDoc(d) && !hasTag(d, ARCHIVED_TAG));
+      // From the DB mirror, as the document list reads it: the nest's
+      // channels/ folder, not a crawl of every file in the nest (PO-1687).
+      await ensureNodeIndex(nestId);
+      const docs = (await readIndexedNodes(nestId, { folder: "channels" })).filter(
+        (d) => d.frontmatter.status !== "rejected" && isChannelDoc(d) && !hasTag(d, ARCHIVED_TAG),
+      );
       const readable = await filterAccessible(nestId, userId, email, docs);
       channelIds = readable.map((d) => d.id);
       for (const d of readable) if (isPrivateDoc(d)) privateIds.add(d.id);
-    } catch {
+    } catch (err) {
+      console.warn(`[chat] unread: channel list failed for nest ${nestId}`, err);
       channelIds = [];
     }
     const convIds = [...(await memberContainers(nestId, userId))].filter(isConversationId);

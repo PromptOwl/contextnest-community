@@ -41,6 +41,7 @@ import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget, retiredNestPageTarget } from "./lib/nest-tabs";
+import { reviewIdFromSearch } from "./lib/review-pane";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -51,6 +52,7 @@ import { appPageIdFromPath, appPath, appRail, DEFAULT_PAGE_ID, visibleAppPage } 
 import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
 import { useBrowserAlerts } from "./components/useBrowserAlerts";
+import { useWorkEvents } from "./components/useWorkEvents";
 import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
@@ -720,6 +722,11 @@ export default function App() {
             const target = nestTabTarget(params.get("tab"), params.get("section"));
             return target ? { tab: target.tab, ...(target.section ? { section: target.section } : {}) } : {};
           })(),
+          // ?tab=review&review=<node> (the link in a review email or Slack
+          // post) → that document, where the draft is reviewed, not the first
+          // change in the queue (PO-1678). Carried on the view as well as the
+          // URL, because the URL sync drops ?review=.
+          initialReview: reviewIdFromSearch(window.location.search) ?? undefined,
         });
       } catch {
         if (!cancelled) setDeepLinkProbe({ status: "unreachable", nestId });
@@ -1123,6 +1130,8 @@ export default function App() {
   // Browser alerts (PO-1542): a click opens the place through the same
   // navigation My Work uses; nothing alerts for what is open and in focus.
   const appNavRef = useRef<AppNav | null>(null);
+  // One event path for every count that shows what waits on me (PO-1681).
+  useWorkEvents(authenticated || authMode === "open", adminStatus?.me?.email ?? null);
   const alertCount = useBrowserAlerts({
     me: adminStatus?.me?.email ?? null,
     open: (t) => {

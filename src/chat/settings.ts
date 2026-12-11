@@ -52,5 +52,7 @@ export async function setNestChat(nestId: string, userId: string, input: { chat?
   if (typeof input.chat !== "boolean") throw new ValidationError("chat must be a boolean");
   await assertNestAdmin(nestId, userId);
   await getDb().run("UPDATE nests SET chat_enabled = ? WHERE id = ?", [input.chat ? 1 : 0, nestId]);
+  // Chat appears or disappears for everyone on the nest (PO-1681).
+  void (await import("../me/work-events.js")).announceChatChange(nestId);
   return getNestChatSettings(nestId);
 }

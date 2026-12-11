@@ -274,6 +274,23 @@ export const SURFACES_TOOL_DEFINITIONS = [
     inputSchema: { type: "object", properties: { cap_micros: { type: "number", description: "The new cap, in micros of a dollar." } }, required: ["cap_micros"] as string[] },
   },
   {
+    // PO-1624: twins of the `slack_link_access` field on GET / PATCH /nests/:id/settings.
+    name: "context_surfaces_link_access_get",
+    description:
+      "Show what a Slack account link from a card in this nest does to nest access (slack_link_access): ask_owner (files an access request the owner and admins decide; the default), automatic (makes the person a reader at once) or off (grants nothing). Owner/admin only.",
+    inputSchema: { type: "object", properties: {}, required: [] as string[] },
+  },
+  {
+    name: "context_surfaces_link_access_update",
+    description:
+      "Set what a Slack account link from a card in this nest does to nest access: ask_owner, automatic or off. A sealed personal nest or a channel's own nest never grants in any mode. Same rules as PATCH /nests/:id/settings {slack_link_access}. Owner/admin only.",
+    inputSchema: {
+      type: "object",
+      properties: { slack_link_access: { type: "string", enum: ["ask_owner", "automatic", "off"], description: "The new mode." } },
+      required: ["slack_link_access"] as string[],
+    },
+  },
+  {
     name: "context_surfaces_binding_invite",
     description:
       "Bring Nest back to a conversation a MEMBER removed it from (the /nest invite twin). You must be a current member of that conversation, linked to it. " +
@@ -331,7 +348,7 @@ export const SURFACES_ADMIN_TOOL_NAMES = new Set(
   [...SURFACES_TOOL_NAMES].filter((n) => n !== "context_surfaces_my_pending" && n !== "context_surfaces_binding_invite"),
 );
 /** Read-only Surfaces tools a read-only key is offered. */
-export const SURFACES_READ_TOOL_NAMES = ["context_surfaces_my_pending", "context_surfaces_proposals_list", "context_surfaces_commits_list", "context_surfaces_budget_get"];
+export const SURFACES_READ_TOOL_NAMES = ["context_surfaces_my_pending", "context_surfaces_proposals_list", "context_surfaces_commits_list", "context_surfaces_budget_get", "context_surfaces_link_access_get"];
 
 export function isSurfacesTool(name: string): boolean {
   return SURFACES_TOOL_NAMES.has(name);
@@ -568,6 +585,18 @@ export async function runSurfacesTool(toolName: string, args: Record<string, any
           if (err instanceof SettingsError) throw new ValidationError(err.message);
           throw err;
         }
+      }
+      case "context_surfaces_link_access_get": {
+        if (!(await canAdministerNest(ctx.nestId, ctx.userId))) throw new ForbiddenError("Owner/admin only.");
+        const { nestSlackLinkAccess } = await import("../nests/service.js");
+        const mode = await nestSlackLinkAccess(ctx.nestId);
+        return { text: `slack_link_access: ${mode}`, data: { slack_link_access: mode } };
+      }
+      case "context_surfaces_link_access_update": {
+        if (!(await canAdministerNest(ctx.nestId, ctx.userId))) throw new ForbiddenError("Owner/admin only.");
+        const { setSlackLinkAccess } = await import("../nests/service.js");
+        const mode = await setSlackLinkAccess(ctx.nestId, args.slack_link_access);
+        return { text: `Saved. slack_link_access: ${mode}`, data: { slack_link_access: mode } };
       }
       case "context_surfaces_binding_invite": {
         // People only (re-review INFO): never an agent / scoped / read-only key.

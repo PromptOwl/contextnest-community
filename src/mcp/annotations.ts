@@ -230,6 +230,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_surfaces_my_pending: read("View my pending proposals", "Lists the caller's pending proposals."),
   context_surfaces_commits_list: read("View commit audit", "Returns the commit audit."),
   context_surfaces_budget_get: read("View Surfaces budget", "Returns the nest's spend budget."),
+  context_surfaces_link_access_get: read("View Slack link access", "Returns what a Slack account link does to nest access."),
   context_surfaces_seed_list: read("List available seeds", "Lists available seeds."),
   context_surfaces_seed_status: read("View applied seeds", "Lists applied seeds."),
   context_surfaces_cold_start: read("View cold start", "Counts approved documents per seed folder from the server's own tables."),
@@ -248,6 +249,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_surfaces_slack_install_create: add("Start Slack install", "Creates a pending install and returns the manifest; it contacts nothing."),
   context_surfaces_settings_update: overwriteOutside("Update Surfaces settings", "Overwrites settings; turning DM capture off deletes DM buffers, and sign-in alert changes DM and email owners."),
   context_surfaces_budget_update: overwrite("Set Surfaces budget", "Overwrites the nest's spend cap."),
+  context_surfaces_link_access_update: overwrite("Set Slack link access", "Overwrites what a Slack account link does to nest access."),
   context_surfaces_disconnect: overwriteOutside("Disconnect workspace", "Revokes the workspace token and deletes the install's secrets, bindings, buffers, drafts and links."),
   context_surfaces_seed_apply: overwriteOutside("Apply seed to nest", "With upgrade, overwrites untouched seeded documents; the org mirror reads members from the workspace."),
 };

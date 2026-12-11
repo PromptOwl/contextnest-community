@@ -1,17 +1,16 @@
 /**
- * Browser plumbing for live chat (PO-1200): one SSE stream per visible nest (read with `fetch` so `: ping` feeds a 45 s watchdog;
- * backoff 5 s → 60 s), presence heartbeats, typing. Polling stays the source of truth; the rules live in lib/chat-live.ts.
+ * Browser plumbing for live chat (PO-1200): one SSE stream per visible nest (lib/event-stream.ts: the shared reader, watchdog
+ * and backoff), presence heartbeats, typing. Polling stays the source of truth; the rules live in lib/chat-live.ts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../lib/api";
+import { runEventStream } from "../../lib/event-stream";
 import {
-  STREAM_SILENCE_MS,
   applyPresence,
   chatEffects,
   heartbeatDue,
   onlineSet,
-  parseSse,
   pruneTyping,
   typingDue,
   typingLine,
@@ -48,79 +47,23 @@ export function useChatEvents(nestId: string | null, enabled: boolean, onEffects
       setConnected(false);
       return;
     }
-    let stopped = false;
-    let controller: AbortController | null = null;
-    let backoff = 5_000;
-    let lastId: string | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    let watchdog: ReturnType<typeof setTimeout> | null = null;
-
-    const alive = () => {
-      if (watchdog) clearTimeout(watchdog);
-      watchdog = setTimeout(() => controller?.abort(), STREAM_SILENCE_MS);
-    };
-    const later = () => {
-      if (stopped) return;
-      retry = setTimeout(open, backoff);
-      backoff = Math.min(60_000, backoff * 2);
-    };
-    const open = async () => {
-      if (stopped) return;
-      controller = new AbortController();
-      try {
-        const res = await fetch(api.chatEventsUrl(nestId), {
-          headers: { Accept: "text/event-stream", ...(lastId ? { "Last-Event-ID": lastId } : {}) },
-          credentials: "include",
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) {
-          // 404: not a member or chat off — nothing to stream; stop trying.
-          if (res.status === 404 || res.status === 403) return;
-          later();
+    const stop = runEventStream(api.chatEventsUrl(nestId), {
+      onOpen: () => setConnected(true),
+      onClose: () => setConnected(false),
+      onFrame: (f) => {
+        let data: unknown = null;
+        try {
+          data = JSON.parse(f.data);
+        } catch {
           return;
         }
-        setConnected(true);
-        alive();
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          // Reset the backoff only once data flows, so open-then-close still slows down.
-          backoff = 5_000;
-          alive();
-          buffer += decoder.decode(value, { stream: true });
-          const parsed = parseSse(buffer);
-          buffer = parsed.rest;
-          for (const f of parsed.frames) {
-            if (f.id) lastId = f.id;
-            let data: unknown = null;
-            try {
-              data = JSON.parse(f.data);
-            } catch {
-              continue;
-            }
-            const event = { event: f.event, data } as ChatEvent;
-            handler.current(chatEffects(event, ctxRef.current), event);
-          }
-        }
-      } catch {
-        /* aborted or dropped: reopen below */
-      }
-      // This stream is over; its watchdog must not abort the next open.
-      if (watchdog) clearTimeout(watchdog);
-      watchdog = null;
-      setConnected(false);
-      if (!stopped) later();
-    };
-    void open();
+        const event = { event: f.event, data } as ChatEvent;
+        handler.current(chatEffects(event, ctxRef.current), event);
+      },
+    });
     return () => {
-      stopped = true;
+      stop();
       setConnected(false);
-      controller?.abort();
-      if (retry) clearTimeout(retry);
-      if (watchdog) clearTimeout(watchdog);
     };
     // Keyed on who is signed in too: a stream opened as one person never
     // carries on for another (the page also reloads on a switch).

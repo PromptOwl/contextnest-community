@@ -380,13 +380,18 @@ export default function MyWorkPage() {
       return;
     }
     const byNest = new Map<string, string[]>();
+    // Approve carries the version each row showed (see api.approveNode).
+    const shown: Record<string, number> = {};
     for (const w of chosen) {
       byNest.set(w.nest_id, [...(byNest.get(w.nest_id) ?? []), w.node_id]);
+      if (action === "approve" && w.version != null) shown[`${w.nest_id}:${w.node_id}`] = w.version;
     }
+    const shownIn = (nestId: string, nodeIds: string[]) =>
+      Object.fromEntries(nodeIds.filter((id) => `${nestId}:${id}` in shown).map((id) => [id, shown[`${nestId}:${id}`]]));
     const outcomes = await Promise.all(
       [...byNest].map(([nestId, nodeIds]) =>
         api
-          .bulkReview(nestId, action, nodeIds, note || undefined)
+          .bulkReview(nestId, action, nodeIds, note || undefined, shownIn(nestId, nodeIds))
           .then((res) => ({ nestId, ...res }))
           // A whole nest's call failing (offline, 403) is reported like any
           // other failure rather than losing the nests that did go through.

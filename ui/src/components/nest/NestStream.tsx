@@ -175,7 +175,9 @@ function PendingItem({
     try {
       if (outside) await api.approveExternalEdit(nestId, item.document_id, item.suggestion_id!);
       else if (access) await api.approveAccessRequest(nestId, item.request_id!);
-      else await api.approveNode(nestId, item.document_id);
+      // The version this row showed: a save since it loaded is refused, not
+      // published unread (PO-1678).
+      else await api.approveNode(nestId, item.document_id, undefined, item.version ?? undefined);
       toast.success(outside ? `Accepted the edit to ${item.title}` : access ? `Gave ${by} access to ${item.title}` : `Published ${item.title}`);
       await onDecided();
     } catch (e) {

@@ -47,6 +47,9 @@ import {
   MAX_REVIEW_SLA_HOURS,
   setAllowSelfApprove,
   nestReviewsPrimeOnly,
+  nestSlackLinkAccess,
+  parseSlackLinkAccess,
+  setSlackLinkAccess,
   setPrimeOnlyReview,
   nestPrimeTags,
   nestAlwaysIncludeTags,
@@ -832,6 +835,7 @@ nestRoutes.get("/:nestId/settings", async (c) => {
     creator_is_reviewer: await nestCreatorIsReviewer(nestId),
     review_sla_hours: await nestReviewSlaHours(nestId),
     access_log_enabled: await nestAccessLogEnabled(nestId),
+    slack_link_access: await nestSlackLinkAccess(nestId),
     // Which view the nest opens on: chat, documents or stream (PO-1627).
     opens_on: await nestOpensOn(nestId),
     ...(await nestOrgContributions(nestId)),
@@ -873,8 +877,14 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     access_log_enabled?: boolean;
     org_contributions?: unknown;
     org_domains?: unknown;
+    slack_link_access?: unknown;
     opens_on?: unknown;
   }>();
+
+  // What a Slack account link does to nest access (PO-1624). Checked before
+  // anything in the body is written, like the SLA below.
+  const slackLinkAccess =
+    body.slack_link_access === undefined ? undefined : parseSlackLinkAccess(body.slack_link_access);
 
   // Validated before anything is written, so a bad SLA can't leave the other
   // fields in the same body half-applied.
@@ -1027,6 +1037,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     await setAccessLogEnabled(nestId, body.access_log_enabled);
   }
   if (orgPatch) await setOrgContributions(nestId, orgPatch);
+  if (slackLinkAccess) await setSlackLinkAccess(nestId, slackLinkAccess);
   if (opensOn) await setNestOpensOn(nestId, opensOn);
 
   return c.json({
@@ -1041,6 +1052,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     creator_is_reviewer: await nestCreatorIsReviewer(nestId),
     review_sla_hours: await nestReviewSlaHours(nestId),
     access_log_enabled: await nestAccessLogEnabled(nestId),
+    slack_link_access: await nestSlackLinkAccess(nestId),
     opens_on: await nestOpensOn(nestId),
     ...(await nestOrgContributions(nestId)),
     wiped,

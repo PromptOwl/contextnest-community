@@ -51,7 +51,7 @@ class StewardsPage {
     this.ownerNote = page.getByText(/already holds full\s+stewardship authority/);
 
     // ── Billing confirmation (a free account moved to a paid role) ─────────
-    this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This raises what someone is billed' });
+    this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This gives someone a billed role' });
     this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save', exact: true });
     this.billingCancel = this.billingDialog.getByRole('button', { name: 'Cancel', exact: true });
 

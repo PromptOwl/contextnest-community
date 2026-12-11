@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
+import { isServerAdminUserId } from "../shared/access.js";
 import {
   buildPromptowlTokenCookie,
   getPromptowlTokenFromRequest,
@@ -33,9 +34,16 @@ import {
   addMember,
   updateMemberRole,
   removeMember,
+  withRegistered,
 } from "./teams-service.js";
+import type { Team } from "../shared/types.js";
 
 export const teamRoutes = new Hono<AuthEnv>();
+
+/** A roster as the caller may see it: `registered` for a server admin only (PO-1638). */
+async function forCaller(team: Team, userId: string): Promise<Team> {
+  return withRegistered(team, await isServerAdminUserId(userId).catch(() => false));
+}
 
 // Each attempt spends a PromptOwl round-trip on someone else's infrastructure,
 // so it's capped per IP the same way the device-auth routes are.
@@ -145,13 +153,15 @@ teamRoutes.post("/", async (c) => {
     name: body.name ?? "",
     ownerId: c.get("userId"),
   });
-  return c.json({ team }, 201);
+  return c.json({ team: await forCaller(team, c.get("userId")) }, 201);
 });
 
 // GET /teams — the teams the caller can see: owned or member on a shared
 // deployment, every team on a single-organization server (listVisibleTeams).
 teamRoutes.get("/", async (c) => {
-  const teams = await listVisibleTeams(c.get("userId"));
+  const userId = c.get("userId");
+  const isAdmin = await isServerAdminUserId(userId).catch(() => false);
+  const teams = await Promise.all((await listVisibleTeams(userId)).map((t) => withRegistered(t, isAdmin)));
   return c.json({ teams });
 });
 
@@ -169,7 +179,7 @@ teamRoutes.get("/:teamId", async (c) => {
   ) {
     throw new ForbiddenError("You don't have access to this team.");
   }
-  return c.json({ team });
+  return c.json({ team: await forCaller(team, userId) });
 });
 
 // PATCH /teams/:teamId — rename (owner/admin)
@@ -182,7 +192,7 @@ teamRoutes.patch("/:teamId", async (c) => {
     callerUserId: userId,
     allowAdmin: await isLicenseAdminUserId(userId),
   });
-  return c.json({ team });
+  return c.json({ team: await forCaller(team, userId) });
 });
 
 // DELETE /teams/:teamId — (owner/admin)
@@ -212,7 +222,7 @@ teamRoutes.post("/:teamId/members", async (c) => {
     callerUserId: userId,
     allowAdmin: await isLicenseAdminUserId(userId),
   });
-  return c.json({ team }, 201);
+  return c.json({ team: await forCaller(team, userId) }, 201);
 });
 
 // PATCH /teams/:teamId/members/:userId — change a member's role (owner/admin)
@@ -226,7 +236,7 @@ teamRoutes.patch("/:teamId/members/:userId", async (c) => {
     callerUserId: userId,
     allowAdmin: await isLicenseAdminUserId(userId),
   });
-  return c.json({ team });
+  return c.json({ team: await forCaller(team, userId) });
 });
 
 // DELETE /teams/:teamId/members/:userId — remove a member (owner/admin)
@@ -238,5 +248,5 @@ teamRoutes.delete("/:teamId/members/:userId", async (c) => {
     callerUserId: userId,
     allowAdmin: await isLicenseAdminUserId(userId),
   });
-  return c.json({ team });
+  return c.json({ team: await forCaller(team, userId) });
 });
