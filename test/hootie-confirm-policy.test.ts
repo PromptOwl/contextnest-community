@@ -96,8 +96,11 @@ describe("PO-1732: access is decided by the classification table, for every tool
     // Reviewed 2026-12-07: the writing tools that never change who can see
     // or reach something. A new writing tool fails here until it is given
     // `access(...)` in the table or added to this list on purpose.
+    // Stack integration 2026-12-11: the template tools (#770) write drafts
+    // that a library reviewer approves, or change what New nest offers;
+    // none changes who can read a nest.
     const NOT_ACCESS = new Set(
-      "context_hootie_instructions context_appearance_update context_onboarding_update context_distill nest_create context_app_pin nest_pin context_create context_upload context_update context_bulk_update context_delete context_archive context_unarchive context_move context_table_rows context_instructions_update context_task_log context_channels context_chat_preferences context_presence context_remember context_correct context_channel_watch context_ask_nest context_agents context_handoff context_propose context_agent_recommendations context_promote_thread context_comment context_message context_resolve_comment context_add_relation context_remove_relation context_create_field context_update_field context_delete_field context_request_deletion context_resolve_deletion context_request_access context_submit_review context_approve context_reject context_external_edit_decide context_opens_on context_sync_folder context_public_link_revoke context_metacognition_configure context_metacognition_run context_metacognition_remove workflow_run workflow_run_step workflow_run_close workflow_edge_create workflow_edge_delete workflow_edge_types_list workflow_edge_type_upsert workflow_edge_type_delete context_agent_register context_agent_run_start context_agent_run_step context_agent_run_close context_model_route_update context_surfaces_binding_update context_surfaces_binding_delete context_surfaces_binding_recheck context_surfaces_link_revoke context_surfaces_slack_install_create context_surfaces_settings_update context_surfaces_budget_update context_surfaces_disconnect context_surfaces_seed_apply".split(" "),
+      "context_hootie_instructions context_appearance_update context_onboarding_update context_distill nest_create context_app_pin nest_pin context_create context_upload context_update context_bulk_update context_delete context_archive context_unarchive context_move context_table_rows context_instructions_update context_task_log context_channels context_chat_preferences context_presence context_remember context_correct context_channel_watch context_ask_nest context_agents context_handoff context_propose context_agent_recommendations context_promote_thread context_comment context_message context_resolve_comment context_add_relation context_remove_relation context_create_field context_update_field context_delete_field context_request_deletion context_resolve_deletion context_request_access context_submit_review context_approve context_reject context_external_edit_decide context_opens_on context_sync_folder context_public_link_revoke context_metacognition_configure context_metacognition_run context_metacognition_remove workflow_run workflow_run_step workflow_run_close workflow_edge_create workflow_edge_delete workflow_edge_types_list workflow_edge_type_upsert workflow_edge_type_delete context_agent_register context_agent_run_start context_agent_run_step context_agent_run_close context_model_route_update context_surfaces_binding_update context_surfaces_binding_delete context_surfaces_binding_recheck context_surfaces_link_revoke context_surfaces_slack_install_create context_surfaces_settings_update context_surfaces_budget_update context_surfaces_disconnect context_surfaces_seed_apply context_template_save context_template_retire context_template_library_add context_template_library_remove".split(" "),
     );
     const undecided = Object.entries(TOOL_CLASSIFICATION)
       .filter(([name, c]) => !c.readOnlyHint && c.access === undefined && !NOT_ACCESS.has(name))
@@ -107,6 +110,12 @@ describe("PO-1732: access is decided by the classification table, for every tool
     expect(both).toEqual([]);
     // A read never changes access.
     expect(Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readOnlyHint && c.access !== undefined)).toEqual([]);
+  });
+
+  it("setting Slack link access to automatic is an access change; ask_owner and off are not", () => {
+    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "automatic" })).toBe(true);
+    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "ask_owner" })).toBe(false);
+    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "off" })).toBe(false);
   });
 
   it("archiving through context_update is a removal: asked twice", () => {

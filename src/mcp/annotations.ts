@@ -250,7 +250,11 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_surfaces_slack_install_create: add("Start Slack install", "Creates a pending install and returns the manifest; it contacts nothing."),
   context_surfaces_settings_update: overwriteOutside("Update Surfaces settings", "Overwrites settings; turning DM capture off deletes DM buffers, and sign-in alert changes DM and email owners."),
   context_surfaces_budget_update: overwrite("Set Surfaces budget", "Overwrites the nest's spend cap."),
-  context_surfaces_link_access_update: overwrite("Set Slack link access", "Overwrites what a Slack account link does to nest access."),
+  // "automatic" adds whoever links a Slack account as a reader (PO-1624): an access change.
+  context_surfaces_link_access_update: access(
+    overwrite("Set Slack link access", "Overwrites what a Slack account link does to nest access."),
+    (a) => String(a.slack_link_access).toLowerCase() === "automatic",
+  ),
   context_surfaces_disconnect: overwriteOutside("Disconnect workspace", "Revokes the workspace token and deletes the install's secrets, bindings, buffers, drafts and links."),
   context_surfaces_seed_apply: overwriteOutside("Apply seed to nest", "With upgrade, overwrites untouched seeded documents; the org mirror reads members from the workspace."),
 };
