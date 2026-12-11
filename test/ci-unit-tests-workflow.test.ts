@@ -88,7 +88,8 @@ describe("unit tests in CI", () => {
   it("has one summary job that needs the shards and the Postgres job", () => {
     const all = jobs["unit-all"];
     expect(all.name).toBe("Unit tests");
-    expect(all.needs).toEqual(["unit", "unit-postgres"]);
+    // `changes` says whether the PR is docs-only (test/ci-docs-only.test.ts).
+    expect(all.needs).toEqual(["changes", "unit", "unit-postgres"]);
     expect(all.if).toBe("always()");
     const run = runOf(all, "Check every unit test job passed");
     expect(run).toContain('needs.unit.result }}" = "success"');

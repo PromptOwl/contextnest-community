@@ -1,8 +1,15 @@
 name: Claude Code Review
 
+# Reviews each push to a pull request that is ready for review. Drafts wait until
+# they are marked ready. An edit of the PR body does not start a new review: the
+# "PR checklist" check (pr-checklist.yml) re-checks the ticket and Steps to test
+# on every edit, without AI.
+#
+# This file must be the same on main and on the PR branch, or the action skips
+# itself (see REVIEW.md, "Red claude-review: review skipped").
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, ready_for_review]
     # Optional: Only run on specific file changes
     # paths:
     #   - "src/**/*.ts"
@@ -16,6 +23,7 @@ concurrency:
 
 jobs:
   claude-review:
+    if: ${{ !github.event.pull_request.draft }}
     # Optional: Filter by PR author
     # if: |
     #   github.event.pull_request.user.login == 'external-contributor' ||

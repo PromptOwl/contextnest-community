@@ -629,6 +629,7 @@
         ".github/**",
         "tests/**",
         "scripts/regression/**",
+        "scripts/ci/**",
         "vitest.config.ts",
         "vitest.load.config.ts",
         "playwright.config.js",

@@ -91,6 +91,8 @@ function suitesUsingHelpers(changed) {
  * @param {{ tier?: string, base?: string | null, areas?: string[], journeys?: string[],
  *           ticket?: string | null, grep?: string | null, changed?: string[] }} options
  */
+const QUALITY_RAILS = '@area-quality-rails-e2e-and-ci';
+
 export function plan(options = {}) {
   const registry = loadRegistry();
   const requested = options.tier ?? 'affected';
@@ -116,9 +118,10 @@ export function plan(options = {}) {
   const suiteAreas = [...touchedSuites].flatMap((s) =>
     fs.existsSync(path.join(FEATURES_DIR, s)) ? (readSuiteJson(path.join(FEATURES_DIR, s)).tags ?? []).filter((t) => t.startsWith('@area-')) : [],
   );
-  const areas = [...new Set([...inferred.areas, ...extraAreas, ...suiteAreas])]
-    .filter((a) => a !== '@area-quality-rails-e2e-and-ci' || extraAreas.includes(a))
-    .sort();
+  const areas = [...new Set([...inferred.areas, ...extraAreas, ...suiteAreas])].sort();
+  // Quality rails owns the e2e harness and CI. No e2e suite carries its tag, so it
+  // selects unit tests (its `unit` globs) and nothing in the e2e grep.
+  const e2eAreas = areas.filter((a) => a !== QUALITY_RAILS);
 
   const changedUnit = changed.filter((f) => isUnitTestFile(f) && fs.existsSync(path.join(ROOT, f)));
   /** @type {{ mode: 'all' } | { mode: 'files', files: string[] }} */
@@ -130,7 +133,7 @@ export function plan(options = {}) {
   /** @type {string[] | null} null: the whole suite */
   let grep = null;
   if (tier !== 'full') {
-    const selectors = ['@smoke', ...(tier === 'affected' ? areas : extraAreas), ...journeys];
+    const selectors = ['@smoke', ...(tier === 'affected' ? e2eAreas : extraAreas.filter((a) => a !== QUALITY_RAILS)), ...journeys];
     if (ticket) selectors.push(ticket);
     if (options.grep) selectors.push(options.grep);
     grep = [...new Set(selectors)];

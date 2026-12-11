@@ -178,6 +178,17 @@ describe("local run selection", () => {
     expect(p.unit.mode === "files" && p.unit.files).toContain("test/board-tasks.test.ts");
   });
 
+  it("a CI or tooling change runs the quality-rails unit tests, but adds no e2e selector", () => {
+    const p = plan({ changed: ["scripts/ci/docs-only.mjs"] });
+    expect(p.tier).toBe("affected");
+    expect(p.areas).toEqual(["@area-quality-rails-e2e-and-ci"]);
+    expect(p.unit.mode === "files" && p.unit.files).toEqual(
+      expect.arrayContaining(["test/ci-docs-only.test.ts", "test/regression-tags.test.ts", "test/fetch-review-tasks.test.ts"]),
+    );
+    // No e2e suite carries the quality-rails tag, so it would select nothing.
+    expect(p.grep).toEqual(["@smoke"]);
+  });
+
   it("an engine bump (lockfile) runs everything", () => {
     const p = plan({ changed: ["package-lock.json"] });
     expect(p.tier).toBe("full");
