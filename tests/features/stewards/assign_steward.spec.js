@@ -41,7 +41,7 @@ const secondaryRole = samples.secondary_user ?? null;
 /** A write on a shared server can take a while to land. */
 const WRITE = { timeout: 60_000 };
 
-test.describe('Assign Steward', () => {
+test.describe('Assign Steward', { tag: ['@regression', '@area-review-and-approval', '@area-sharing-visibility-and-access', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

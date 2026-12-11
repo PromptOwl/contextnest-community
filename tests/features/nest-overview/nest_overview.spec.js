@@ -54,7 +54,7 @@ const STANDARD = {
 const numbered = (prefix, n, folder) =>
   Array.from({ length: n }, (_, i) => ({ title: `${prefix} ${i + 1}`, ...(folder ? { folder } : {}) }));
 
-test.describe('Nest overview', () => {
+test.describe('Nest overview', { tag: ['@regression', '@area-nest-home-and-information-architecture'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

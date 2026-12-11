@@ -25,7 +25,7 @@ const primaryRole = samples.primary_user ?? null;
 const WRITE = { timeout: 60_000 };
 const AGENT = 'e2e-nest-home-agent';
 
-test.describe('Nest documents home', () => {
+test.describe('Nest documents home', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   const cleanups = [];

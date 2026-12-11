@@ -37,7 +37,7 @@ async function asRole(role, { admin }) {
   return role;
 }
 
-test.describe('Sidebar rail', () => {
+test.describe('Sidebar rail', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@area-stream-and-pins'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // CN-RAIL-001 fails on dev since #582: the sidebar rail groups were removed and the account menu is mounted twice (PR #585).

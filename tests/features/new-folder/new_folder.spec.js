@@ -45,7 +45,7 @@ const NO_ASCII_ERROR = 'Folder paths are built from a-z and 0-9, so the name nee
 const DOT_ERROR = '"." and ".." don\'t name a folder — use a name.';
 const DEPTH_ERROR = 'Folders may nest at most 8 levels deep — this path is 9. Remove 1 level.';
 
-test.describe('New folder', () => {
+test.describe('New folder', { tag: ['@regression', '@area-content-documents-tables-and-views', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

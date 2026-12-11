@@ -175,7 +175,7 @@ function openDocument(page) {
   return new URL(page.url()).searchParams.get('doc');
 }
 
-test.describe('My Work', () => {
+test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@journey-reviewer'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test.afterEach(async () => {

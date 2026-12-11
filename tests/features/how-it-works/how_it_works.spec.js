@@ -22,7 +22,7 @@ import { GUIDE_SECTIONS, GUIDE_DESCRIPTION } from '../../src/page_factory/app/ho
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe('How it works', () => {
+test.describe('How it works', { tag: ['@regression', '@area-first-run-and-self-host'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // CN-HELP-001 fails on dev since #582: the sidebar rail was removed (My Work / My Drafts in the header, settings pages under Workspace settings, Help in the account menu).

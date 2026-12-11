@@ -59,7 +59,7 @@ async function openAsAdmin(role) {
   return role;
 }
 
-test.describe('Teammates', () => {
+test.describe('Teammates', { tag: ['@regression', '@area-sharing-visibility-and-access', '@journey-server-admin'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // CN-TMATE-001 fails on dev since #582: the sidebar rail was removed (My Work / My Drafts in the header, settings pages under Workspace settings, Help in the account menu).

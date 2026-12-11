@@ -50,7 +50,7 @@ const UNSUPPORTED_TOAST = 'Drop .md, .html, .pdf, .pptx, .docx or .xlsx files to
 
 const MEETING_NOTES = '# Meeting notes\n\nAgenda for Monday.\n';
 
-test.describe('Nest import', () => {
+test.describe('Nest import', { tag: ['@regression', '@area-content-documents-tables-and-views', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

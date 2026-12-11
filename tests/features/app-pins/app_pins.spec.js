@@ -23,7 +23,7 @@ const secondaryRole = samples.secondary_user ?? null;
 const UI = { timeout: 30_000 };
 const APP_TITLE = 'Pipeline board';
 
-test.describe('App pins', () => {
+test.describe('App pins', { tag: ['@regression', '@area-stream-and-pins'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   const cleanups = [];

@@ -96,7 +96,7 @@ function headingTop(page, scope, text) {
   );
 }
 
-test.describe('Annotations keep your place', () => {
+test.describe('Annotations keep your place', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test.beforeAll(async ({ primary_user }) => {

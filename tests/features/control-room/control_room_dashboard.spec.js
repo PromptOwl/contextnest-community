@@ -91,7 +91,7 @@ async function smallChartLabels(page) {
   return page.evaluate(() => [...document.querySelectorAll('svg text')].filter((t) => parseFloat(getComputedStyle(t).fontSize) < 14).length);
 }
 
-test.describe('Control room: dashboard', () => {
+test.describe('Control room: dashboard', { tag: ['@regression', '@area-control-room-and-surfaces', '@journey-server-admin'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-CR-008 / AC-CR-03: the tiles equal /surfaces/windows, /surfaces/proposals, /surfaces/commits and the budget for the range', async ({ primary_user }) => {

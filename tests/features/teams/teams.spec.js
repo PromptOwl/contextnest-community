@@ -58,7 +58,7 @@ async function hoverForTooltip(page, target, text) {
   return tip;
 }
 
-test.describe('Teams', () => {
+test.describe('Teams', { tag: ['@regression', '@area-sharing-visibility-and-access'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Teams this test made — deleted afterwards, whatever happened.

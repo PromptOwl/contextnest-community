@@ -23,7 +23,7 @@ import { samples } from '../../src/lib/roles.js';
 
 const primaryRole = samples.primary_user ?? null;
 
-test.describe('Stream: a dense feed', () => {
+test.describe('Stream: a dense feed', { tag: ['@regression', '@area-stream-and-pins', '@journey-invited-member'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   /** Is the feed deployed and switched on for this account? */

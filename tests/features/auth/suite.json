@@ -1,1 +1,1 @@
-{ "mode": "parallel" }
+{ "mode": "parallel", "tags": ["@area-first-run-and-self-host"] }

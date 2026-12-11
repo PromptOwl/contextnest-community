@@ -61,7 +61,7 @@ async function viewerRow(api, nestId) {
   );
 }
 
-test.describe('Request access on a denied write', () => {
+test.describe('Request access on a denied write', { tag: ['@regression', '@area-sharing-visibility-and-access', '@journey-invited-member', '@journey-reviewer'] }, () => {
   test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user are both needed. See tests/env.template.');
   test.describe.configure({ mode: 'serial' });
 
