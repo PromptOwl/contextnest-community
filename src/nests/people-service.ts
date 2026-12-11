@@ -67,7 +67,10 @@ export async function listNestPeople(nestId: string): Promise<NestPerson[]> {
          FROM nest_collaborators nc JOIN users u ON u.id = nc.user_id
         WHERE nc.nest_id = ?
        UNION ALL
-       SELECT 3, u.id, s.user_email, u.name, u.is_service
+       -- A document or tag steward reaches the nest like a share holder (see
+       -- resolveNestAccess), so they are listed as one: canSeeRoster keeps the
+       -- roster from them as it does from a grant (rollup 4 red team R-2).
+       SELECT CASE WHEN s.scope = 'nest' THEN 3 ELSE 4 END, u.id, s.user_email, u.name, u.is_service
          FROM stewards s
          LEFT JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
         WHERE s.nest_id = ? AND s.is_active = 1
@@ -115,10 +118,20 @@ export async function listNestPeople(nestId: string): Promise<NestPerson[]> {
 }
 
 /**
- * May this caller see who is on the nest? Yes if they are on the roster
- * themselves, or hold write access (who can read the fuller roster anyway). A
- * caller who reaches the nest only through its visibility ('public', 'org') is
- * not on the roster and may not enumerate it.
+ * May this caller see who is on the nest? The ONE rule every roster answer
+ * uses: GET /mentionable, what a comment or a save says it reached
+ * (channels/post-message.ts, REST and MCP alike), the invite offer
+ * (mentions/invite-offer.ts), invite asks, hire and message edits.
+ *
+ * Yes for a write-tier caller (who reads the fuller roster at
+ * GET /collaborators anyway), and for someone the nest itself was given to:
+ * its owner, a collaborator, a shared team's member or a steward who holds
+ * nest-wide read. No for anyone else, including someone on the people list
+ * only through a share, or a stewardship, on one document, folder or tag
+ * (rollup 4 walk-through W-1, red team R-2): /collaborators and /mentionable are closed to them, so "@vic reached
+ * Vic Reyes" or a needs_access row would hand them the roster one address at
+ * a time. A caller who reaches the nest only through its visibility ('public',
+ * 'org') is not on the list either.
  */
 export async function canSeeRoster(
   nestId: string,
@@ -126,10 +139,12 @@ export async function canSeeRoster(
   callerEmail: string,
   people: NestPerson[],
 ): Promise<boolean> {
-  const me = callerEmail.toLowerCase();
-  if (people.some((p) => p.email.toLowerCase() === me)) return true;
   const access = await resolveNestAccess(nestId, userId);
-  return permissionLevel(access.permission) >= permissionLevel("write");
+  const level = permissionLevel(access.permission);
+  if (level >= permissionLevel("write")) return true;
+  if (level < permissionLevel("read") || access.isPublicReader) return false;
+  const me = callerEmail.toLowerCase();
+  return people.some((p) => p.email.toLowerCase() === me && p.source !== "grant");
 }
 
 /**
@@ -363,4 +378,37 @@ interface SuggestionRow {
   email: string;
   name: string | null;
   source: PersonSuggestion["source"];
+}
+
+/**
+ * May this caller name a person by user id (POST /collaborators and
+ * POST /teams/:id/members take `user_id` as well as `email`)?
+ *
+ * An id is easy to come by (GET /nests/:id carries the owner's), and the add
+ * answers with the person's address, so an id the caller could use freely was
+ * an email lookup across organizations (rollup 4 red team R-1). On a shared
+ * deployment (several organizations on one server) an id is taken
+ * for someone the caller already works with, the same people the add-a-person
+ * directory offers them (suggestPeopleForUser), for a service identity (whose
+ * reserved address belongs to no person), and from a server or license admin,
+ * who administers the accounts. Anyone else is named by email. The routes
+ * answer an id that fails this exactly as an id that belongs to nobody.
+ */
+export async function mayNameByUserId(
+  callerUserId: string,
+  targetUserId: string,
+  isAdmin: boolean,
+): Promise<boolean> {
+  // One organization per server: the people on it are colleagues, and the
+  // id contract is unchanged. Several organizations share the server: gate.
+  if (!config.SHARED_DEPLOYMENT) return true;
+  const target = (await getDb().get("SELECT email, is_service FROM users WHERE id = ?", [targetUserId])) as
+    | { email?: string | null; is_service?: number | null }
+    | undefined;
+  if (!target) return false;
+  if (isAdmin || targetUserId === callerUserId || Number(target.is_service ?? 0) === 1) return true;
+  const email = (target.email || "").toLowerCase();
+  if (!email) return false;
+  const offered = await suggestPeopleForUser(callerUserId, email);
+  return offered.some((p) => p.email.toLowerCase() === email);
 }

@@ -368,6 +368,7 @@ const api = vi.hoisted(() => ({
   listCollaborators: vi.fn(),
   updateCollaborator: vi.fn(),
   requestInvite: vi.fn(),
+  namesOf: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => api);
@@ -453,6 +454,10 @@ async function click(el: El | undefined) {
 
 beforeEach(async () => {
   for (const f of Object.values(api)) f.mockReset();
+  // The real helper: the billing confirm names people as the popup does (walk-through W-7).
+  api.namesOf.mockImplementation((people: Array<{ email: string; name?: string | null }>) =>
+    Object.fromEntries(people.filter((p) => p.name?.trim()).map((p) => [p.email.toLowerCase(), p.name!.trim()])),
+  );
   api.createGrant.mockResolvedValue({ grant: { id: "g1" } });
   api.addCollaborator.mockResolvedValue({ collaborator: { id: "c-new" } });
   api.updateCollaborator.mockResolvedValue({ updated: true });
@@ -509,7 +514,9 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     await offer([person(DANA, true, ["document", "nest"])], node);
     await click(one("mention-invite-document", row(DANA)));
     expect(api.createGrant).toHaveBeenCalledTimes(1);
-    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: DANA, role: "write" });
+    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: DANA, role: "write" }, expect.any(Object));
+    // The billing confirm names her as the popup did (walk-through W-7).
+    expect(api.createGrant.mock.calls[0][2]).toEqual({ [DANA.toLowerCase()]: person(DANA, true, []).display_name });
     expect(api.addCollaborator).not.toHaveBeenCalled();
     expect(api.updateCollaborator).not.toHaveBeenCalled();
     expect(row(DANA)).toBeUndefined();
@@ -519,7 +526,7 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     await offer([person(SAL, false, ["document", "nest"])], freshNode());
     await click(one("mention-invite-nest", row(SAL)));
     expect(api.addCollaborator).toHaveBeenCalledTimes(1);
-    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: SAL, permission: "write" });
+    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: SAL, permission: "write" }, expect.any(Object));
     expect(api.createGrant).not.toHaveBeenCalled();
     expect(row(SAL)).toBeUndefined();
   });
@@ -534,7 +541,7 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     await offer([person(DANA, true, ["document", "nest"])], freshNode());
     await click(one("mention-invite-nest", row(DANA)));
     expect(api.listCollaborators).toHaveBeenCalledWith("n1");
-    expect(api.updateCollaborator).toHaveBeenCalledWith("n1", "c-dana", "write");
+    expect(api.updateCollaborator).toHaveBeenCalledWith("n1", "c-dana", "write", expect.any(Object));
     expect(api.addCollaborator).not.toHaveBeenCalled();
     expect(row(DANA)).toBeUndefined();
   });
@@ -544,7 +551,7 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     await offer([person(DANA, true, ["nest"])], freshNode());
     await click(one("mention-invite-nest", row(DANA)));
     expect(api.updateCollaborator).not.toHaveBeenCalled();
-    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: DANA, permission: "write" });
+    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: DANA, permission: "write" }, expect.any(Object));
   });
 
   it("EX-4 Not now calls nothing; the same person on the same document does not come back; another document does", async () => {
@@ -603,8 +610,8 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     expect(byTestId("mention-invite-all-nest")).toHaveLength(1);
     await click(one("mention-invite-all-document"));
     expect(api.createGrant).toHaveBeenCalledTimes(2);
-    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: DANA, role: "write" });
-    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: SAL, role: "write" });
+    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: DANA, role: "write" }, expect.any(Object));
+    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: SAL, role: "write" }, expect.any(Object));
     expect(api.addCollaborator).not.toHaveBeenCalled();
     expect(api.updateCollaborator).not.toHaveBeenCalled();
     expect(rows()).toHaveLength(0);
@@ -616,7 +623,7 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     expect(byTestId("mention-invite-all-document")).toHaveLength(1);
     await click(one("mention-invite-all-document"));
     expect(api.createGrant).toHaveBeenCalledTimes(1);
-    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: DANA, role: "write" });
+    expect(api.createGrant).toHaveBeenCalledWith("n1", { target_type: "document", target: node, email: DANA, role: "write" }, expect.any(Object));
     expect(row(DANA)).toBeUndefined();
     expect(row(SAL)).toBeTruthy();
   });
@@ -647,7 +654,7 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     expect(buttonsIn(r)).toEqual(["mention-invite-nest", "mention-invite-skip"]);
     expect(byTestId("mention-invite-document")).toHaveLength(0);
     await click(one("mention-invite-nest", r));
-    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: SAL, permission: "read" });
+    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: SAL, permission: "read" }, expect.any(Object));
     expect(api.createGrant).not.toHaveBeenCalled();
   });
 });
