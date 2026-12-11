@@ -179,7 +179,7 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
 
   it("gives an editor every view, workflows only when the plane is on", () => {
     expect(ids(nestSidebarViews(full, governed))).toEqual([
-      "documents", "board", "graph", "definitions", "workflows", "structure",
+      "documents", "stream", "board", "graph", "definitions", "workflows", "structure",
     ]);
     expect(ids(nestSidebarViews(full, { ...governed, workflowPlaneEnabled: false }))).not.toContain("workflows");
   });
@@ -199,6 +199,11 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
     expect(ids(nestSidebarViews(reader, { ...governed, agentStreamEnabled: true }))).not.toContain("channels");
   });
 
+  it("lists Stream, not a share-grant-only reader's: the server gives them no Stream", () => {
+    expect(ids(nestSidebarViews(full, governed))).toContain("stream");
+    expect(ids(nestSidebarViews(full, { ...governed, grantOnly: true }))).not.toContain("stream");
+  });
+
   it("has no Review queue row: drafts in review are in the nest's Stream (PO-1629)", () => {
     expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true, hasPending: true }))).not.toContain("review");
     expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true, stewardshipEnabled: true }))).not.toContain("review");
@@ -206,7 +211,7 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
 
   it("hides workflows from a read-only caller", () => {
     const v = ids(nestSidebarViews({ ...full, isReadOnly: true, canEditDocs: false }, governed));
-    expect(v).toEqual(["documents", "board", "graph", "definitions", "structure"]);
+    expect(v).toEqual(["documents", "stream", "board", "graph", "definitions", "structure"]);
   });
 
   it("leaves a public reader in reader mode with Documents only", () => {
@@ -216,9 +221,9 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
     expect(v).toEqual(["documents"]);
   });
 
-  it("keeps Documents at the top and folds the rest under Views", () => {
+  it("keeps Documents and Stream at the top and folds the rest under Views", () => {
     const v = nestSidebarViews(full, governed);
-    expect(v.filter((x) => !x.group).map((x) => x.id)).toEqual(["documents"]);
+    expect(v.filter((x) => !x.group).map((x) => x.id)).toEqual(["documents", "stream"]);
     expect(v.filter((x) => x.group === "views").map((x) => x.id)).toEqual([
       "board", "graph", "definitions", "workflows", "structure",
     ]);

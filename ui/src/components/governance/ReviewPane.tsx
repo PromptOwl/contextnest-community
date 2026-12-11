@@ -4,7 +4,7 @@
  * pending text, compares it with what is published, sees why the author made
  * the change, and decides in place.
  *
- * Decisions are one step: Approve & publish takes an optional comment inline,
+ * Decisions are one step: Publish takes an optional comment inline,
  * Request changes takes a required reason inline. Edit draft hands off to the
  * document editor, where the edit-and-approve flow (CU-wdqcq04wnw) lives.
  */
@@ -392,7 +392,7 @@ export function ReviewPane({
                   ) : (
                     <CheckCircle2 className="mr-2 h-4 w-4" />
                   )}
-                  {mode === "approve" ? "Post comment & approve" : "Approve & publish"}
+                  {mode === "approve" ? "Post comment & publish" : "Publish"}
                 </Button>
               )}
             </div>
@@ -563,7 +563,7 @@ export function ReviewPane({
                 <>
                   <p className="text-sm font-semibold">Waiting for review</p>
                   <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
-                    A reviewer can approve and publish it, or send it back with feedback.
+                    A reviewer can publish it, or send it back with feedback.
                   </p>
                   {decision}
                 </>

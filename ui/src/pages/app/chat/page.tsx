@@ -2,12 +2,13 @@
  * Chat (/chat): one place to talk, across every nest or inside one (One chat).
  * The list on the left is drawn here; a conversation on the right is the same
  * ChatPage a nest uses, so posting, threads and access are the nest's own.
- * Updates is the document stream, Hootie its own panel drawn in place, and My
+ * Stream is every readable nest's Stream in one feed (a nest's own is its
+ * Stream view, the same name on purpose), Hootie its own panel drawn in place, and My
  * agents what the agents that write under my login have said.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Bot, ListTodo, MessageSquare, PanelLeft, Plus, Rss } from "lucide-react";
+import { AlignLeft, AtSign, Bot, ListTodo, MessageSquare, PanelLeft, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -171,7 +172,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   const [registering, setRegistering] = useState(false);
   const noAgentsYet = "No agent has written in chat or comments under your name yet. Connect one to a nest and it shows here when it speaks.";
 
-  // Where to land: the channel with something new, else the first, else Hootie, else Updates.
+  // Where to land: the channel with something new, else the first, else Hootie, else Stream.
   const current: ChatPlace | null = place && (place.kind !== "channel" || nests.some((n) => n.nest_id === place.nestId)) ? place : null;
   useEffect(() => {
     if (current || summary.isLoading) return;
@@ -217,7 +218,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
         {!query && (
           <div className="space-y-px pt-2">
             {hootie && <Row testId="one-chat-hootie" icon={<img src={hootieBrand.logo_url || hootieIcon} alt="" referrerPolicy="no-referrer" className={ICON} />} label={hootieBrand.name} active={at("hootie")} onClick={() => setPlace({ kind: "hootie" })} />}
-            {docStreamEnabled && <Row testId="one-chat-updates" icon={<Rss className={ICON} />} label="Updates" active={at("updates")} onClick={() => setPlace({ kind: "updates" })} />}
+            {docStreamEnabled && <Row testId="one-chat-updates" icon={<AlignLeft className={ICON} />} label="Stream" active={at("updates")} onClick={() => setPlace({ kind: "updates" })} />}
             <Row testId="one-chat-mentions" icon={<AtSign className={ICON} />} label="Mentions" count={myMentions.length} active={at("mentions")} onClick={() => setPlace({ kind: "mentions" })} />
             {agentStreamEnabled && <Row testId="one-chat-agents" icon={<Bot className={ICON} />} label="My agents" count={answered} active={at("agents")} onClick={() => setPlace({ kind: "agents" })} />}
           </div>
@@ -255,7 +256,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   );
 
   // What is open, for the button that opens the list when it is a sheet.
-  const placeLabel = at("hootie") ? hootieBrand.name : at("updates") ? "Updates" : at("mentions") ? "Mentions" : at("agents") ? "My agents" : "Chat";
+  const placeLabel = at("hootie") ? hootieBrand.name : at("updates") ? "Stream" : at("mentions") ? "Mentions" : at("agents") ? "My agents" : "Chat";
   const listUnread = rows.direct.reduce((t, r) => t + r.unread, 0) + rows.nests.reduce((t, n) => t + n.channels.reduce((c, r) => c + r.unread, 0), 0);
 
   if (current?.kind === "channel") {
@@ -311,7 +312,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
           />
         )}
         {at("updates") && (
-          <Pane title="Updates" hint="What people and agents changed, in every nest you can read.">
+          <Pane title="Stream" hint="What people and agents changed, in every nest you can read. Each nest's own is its Stream view.">
             <DocStream key={scoped} pinnedNestId={scoped === "all" ? undefined : scoped} onOpen={(item, threadId) => openReview(item.nestId, item.nestName, item.nodeId, threadId ? { thread: threadId } : undefined)} />
           </Pane>
         )}

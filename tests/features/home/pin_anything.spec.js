@@ -51,7 +51,7 @@ test.describe('Pin anything you open', () => {
     await page.getByRole('menuitem', { name: 'Pin to my Home' }).click();
     await expect(page.getByRole('button', { name: 'Pin this board' })).toHaveAttribute('title', /Pinned/, SLOW);
 
-    // The document, pinned to Home over REST (its header's Pin for me is the same call).
+    // The document, pinned to Home over REST (its header's Pin to my Home is the same call).
     const p = await page.request.post(`/nests/${nest.id}/pins`, { data: { node_id: doc.id, scope: 'user' } });
     expect(p.status()).toBe(201);
 

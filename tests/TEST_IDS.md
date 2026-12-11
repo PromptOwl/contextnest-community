@@ -57,8 +57,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
-| `my-work-access-approve` | Access-request row: Approve (grants the access) |
-| `my-work-access-deny` | Access-request row: Deny (opens the note dialog) |
+| `my-work-access-approve` | Access-request row: Give access (grants the access) |
+| `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 

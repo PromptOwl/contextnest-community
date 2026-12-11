@@ -93,13 +93,13 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
     ]);
   });
 
-  it("the caller's own review queue is an action, shown only when there is something to review", () => {
+  it("what waits on the caller opens Needs your decision, shown only when something does", () => {
     const none = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 0, approved: 5, needsDecision: 0 } });
-    expect(none.find((f) => f.action === "review")).toBeUndefined();
+    expect(none.find((f) => f.action)).toBeUndefined();
     // Zero pending is not news on a governed nest either.
     expect(none.map((f) => f.text)).toEqual(["5 documents", "5 AI ready"]);
     const some = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, needsDecision: 1 } });
-    expect(some[some.length - 1]).toMatchObject({ text: "1 waiting on your decision", action: "review" });
+    expect(some[some.length - 1]).toMatchObject({ text: "1 waiting on your decision", action: "decide" });
   });
 
   // Recording 07 (2026-12-07): the header said "50 waiting on your review"
@@ -109,7 +109,7 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
   // Stream and MCP word it.
   it("the waiting fact is the Stream's Needs your decision count, past 50", () => {
     const facts = overviewFacts({ total: 58, folderCount: 0, editedThisWeek: 0, governance: { pending: 56, approved: 3, needsDecision: 56 } });
-    expect(facts.find((f) => f.key === "review")).toMatchObject({ text: "56 waiting on your decision", action: "review" });
+    expect(facts.find((f) => f.key === "review")).toMatchObject({ text: "56 waiting on your decision", action: "decide" });
   });
 
   it("NestView feeds the header the Stream's count, not the length of the fetched queue", () => {
@@ -118,9 +118,9 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
     expect(view).not.toMatch(/reviewableQueue\.length/);
   });
 
-  it("the pending count opens the review queue too (CU-wdqcq04wnu)", () => {
+  it("the pending count opens the Stream on Everything (CU-wdqcq04wnu): an editor whose own draft waits decides none of it", () => {
     const facts = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, needsDecision: 0 } });
-    expect(facts.find((f) => f.key === "pending")).toMatchObject({ text: "2 pending review", tone: "warn", action: "review" });
+    expect(facts.find((f) => f.key === "pending")).toMatchObject({ text: "2 pending review", tone: "warn", action: "stream" });
   });
 
   it("no green dot on zero: a governed nest with nothing approved yet must not look healthy", () => {

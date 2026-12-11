@@ -44,7 +44,7 @@ describe("PO-1640 fix: the deny and delete dialogs and the nest's deletion reque
   const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
   it("My Work's deny dialog and deletion dialog use requesterName", () => {
     const page = src("pages/app/my-work/page.tsx");
-    expect(page).toContain("title={`Deny ${requesterName(denyAccessTarget)}'s request?`}");
+    expect(page).toContain("title={`Decline ${requesterName(denyAccessTarget)}'s request?`}");
     expect(page).toContain("description={`${requesterName(deletionTarget)} asked for this:");
     expect(page).not.toMatch(/\$\{(denyAccessTarget|deletionTarget)\.requested_by\}/);
   });

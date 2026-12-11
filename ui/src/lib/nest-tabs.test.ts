@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
+  moreSettingsParts,
   STREAM_FILTERS,
   STREAM_FILTER_LABELS,
   defaultStreamFilter,
+  settledStreamFilter,
   streamFilterFromParam,
   DEFAULT_NEST_TAB,
   DEFAULT_NEST_VIEW,
@@ -123,6 +125,16 @@ describe("Stream filters (PO-1629) ride in ?section= on the stream tab", () => {
     expect(defaultStreamFilter(2)).toBe("needs");
     expect(defaultStreamFilter(0)).toBe("everything");
   });
+  it("picks no default until the count is known, so it never opens on Everything and jumps", () => {
+    expect(settledStreamFilter(null, undefined)).toBeUndefined();
+    expect(settledStreamFilter(null, 3)).toBe("needs");
+  });
+  it("a chosen filter wins, so a decision that empties Needs your decision stays there", () => {
+    // NestView keeps the filter it settled on: after the last decision the
+    // count is 0, but the chosen "needs" is what shows.
+    expect(settledStreamFilter("needs", 0)).toBe("needs");
+    expect(settledStreamFilter("people", 4)).toBe("people");
+  });
 });
 
 describe("EX-5: old ?tab=settings, collaborators and instructions links open the matching Setup section", () => {
@@ -181,16 +193,42 @@ describe("EX-15 (denied): an editor (not owner) opens Setup", () => {
 });
 
 describe("EX-5: an old link lands on the matching Setup section", () => {
-  it("Given ?tab=collaborators or instructions, then Who can read it, with that part open", () => {
+  it("Given ?tab=collaborators, then Who can read it; ?tab=instructions, then Agents (what agents read), with that part open", () => {
     expect(setupLanding("collaborators", { sections: SETUP_SECTIONS })).toEqual({ section: "access", part: "collaborators" });
-    expect(setupLanding("instructions", { sections: SETUP_SECTIONS })).toEqual({ section: "access", part: "instructions" });
+    expect(setupLanding("instructions", { sections: SETUP_SECTIONS })).toEqual({ section: "agents", part: "instructions" });
   });
   it("Given ?tab=settings or the activity log, then More settings, open", () => {
     expect(setupLanding("settings", { sections: SETUP_SECTIONS })).toEqual({ section: "more", part: "settings" });
     expect(setupLanding("activity", { sections: SETUP_SECTIONS })).toEqual({ section: "more", part: "activity" });
   });
-  it("Given an editor and ?tab=instructions, then Who can read it (read-only) with Instructions open", () => {
-    expect(setupLanding("instructions", { sections: ["sources", "agents", "access"] })).toEqual({ section: "access", part: "instructions" });
+  it("Given an editor and ?tab=instructions, then Agents with Instructions open", () => {
+    expect(setupLanding("instructions", { sections: ["sources", "agents", "access"] })).toEqual({ section: "agents", part: "instructions" });
+  });
+});
+
+describe("More settings names only what it holds for this viewer", () => {
+  it("an owner: every group, in the order drawn", () => {
+    expect(moreSettingsParts({ review: true, chat: true, fields: true, danger: "delete", activity: true })).toEqual([
+      "review and access",
+      "team chat",
+      "fields and task rules",
+      "delete",
+      "activity log",
+    ]);
+  });
+  it("an editor: no review and access, no activity log, and a request to delete rather than delete", () => {
+    expect(moreSettingsParts({ review: false, chat: true, fields: true, danger: "request", activity: false })).toEqual([
+      "team chat",
+      "fields and task rules",
+      "request deletion",
+    ]);
+  });
+  it("chat off on the server, nothing to delete: neither is named", () => {
+    expect(moreSettingsParts({ review: true, chat: false, fields: true, danger: null, activity: true })).toEqual([
+      "review and access",
+      "fields and task rules",
+      "activity log",
+    ]);
   });
   it("Given Workflows' old Agents tab, then Setup's Agents", () => {
     expect(retiredNestPageTarget("workflows", "agents")).toEqual({ tab: "setup", section: "agents" });

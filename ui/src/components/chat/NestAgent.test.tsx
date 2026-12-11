@@ -194,7 +194,7 @@ describe("PO-1551 the suggestion card (UI)", () => {
 
   it("EX-3: an editor sent it to review → it says it is waiting; never approved", () => {
     const html = renderCard(card({ asked_by_name: "Dana Kim" }));
-    expect(html).toContain("Waiting for a reviewer. Dana Kim sent it to the review queue.");
+    expect(html).toContain("Waiting for a reviewer. Dana Kim sent it to the nest&#x27;s Stream.");
     expect(html).not.toContain("Approved by");
   });
 

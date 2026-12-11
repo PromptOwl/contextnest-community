@@ -102,8 +102,9 @@ test.describe('Nest archive', () => {
     await page.archiveInstead.click();
     await expect(page.deleteDialog).toBeHidden(WRITE);
     await expect(page.toasts.filter({ hasText: `"${nest.name}" archived` })).toBeVisible(WRITE);
-    // Back on the dashboard, with the nest archived — not deleted.
-    await expect.poll(() => new URL(page.page.url()).pathname, WRITE).toBe('/');
+    // Back on All nests (leaving a nest lands on the list it was picked from,
+    // where the Archived switch is), with the nest archived — not deleted.
+    await expect.poll(() => new URL(page.page.url()).pathname, WRITE).toBe('/all-nests');
     await expect.poll(() => api.isArchived(nest.id), WRITE).toBe(true);
     expect(await api.isLive(nest.id), 'the nest left the live list').toBe(false);
   });

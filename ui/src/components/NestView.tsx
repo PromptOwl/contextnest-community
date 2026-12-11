@@ -64,13 +64,14 @@ import {
   nestTabOpening,
   nestViewMenuItems,
   setupLanding,
+  moreSettingsParts,
   setupSectionFromParam,
   type NestViewKey,
   type SetupAnchor,
   type SetupPart,
   type StreamFilter,
   streamFilterFromParam,
-  defaultStreamFilter,
+  settledStreamFilter,
 } from "../lib/nest-tabs";
 import { NestViewSwitch } from "./nest/NestViewSwitch";
 import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
@@ -734,7 +735,7 @@ export function NestView({
       ? empty({ requests: [], total: 0 })
       : qc.fetchQuery(reads.reviewQueue(nestId)).catch((e) => {
         console.error("[NestView] getReviewQueue failed", nestId, e);
-        toast.error(e?.message || "Failed to load review queue");
+        toast.error(e?.message || "Couldn't load the drafts waiting for review");
         return { requests: [], total: 0 };
       });
     // Pending AND declined in one call: pending drives the admin queue,
@@ -969,8 +970,20 @@ export function NestView({
 
   // What waits on this viewer's decision: Stream's badge and its first filter
   // (PO-1629). Only what they may decide, on documents they can read.
-  const decisionCount =
-    useQuery({ ...reads.nestDecisionCount(nestId), enabled: !grantOnly && !isArchived }).data?.needs_decision ?? 0;
+  // Whether More settings holds Team chat: NestChatPanel draws only while the
+  // server's chat switch answers (the same cached read).
+  const setupChatSettings = useQuery({ ...reads.chatSettings(nestId), retry: false, enabled: activeTab === "setup" });
+  const decisionCountRead = useQuery({ ...reads.nestDecisionCount(nestId), enabled: !grantOnly && !isArchived });
+  const decisionCount = decisionCountRead.data?.needs_decision ?? 0;
+  // Known once read or failed (then nothing is known to wait), and at once
+  // where it is never read (an archived nest decides nothing).
+  const decisionCountKnown = !decisionCountRead.isPending || grantOnly || isArchived ? decisionCount : undefined;
+  const shownStreamFilter = settledStreamFilter(streamFilter, decisionCountKnown);
+  // Stream's default filter is picked once, when the count is first known,
+  // then kept (settledStreamFilter): no jump on load or after a decision.
+  useEffect(() => {
+    if (activeTab === "stream" && streamFilter === null && shownStreamFilter) setStreamFilterState(shownStreamFilter);
+  }, [activeTab, streamFilter, shownStreamFilter]);
   // A ?review=<node> link (a notification, an old bookmark) opens that
   // document, where the draft is reviewed: the review pane left with the
   // Review queue tab.
@@ -1849,7 +1862,7 @@ export function NestView({
               folderCount={folderCount}
               editedThisWeek={recentlyEditedCount}
               governance={stewardshipEnabled ? stats : undefined}
-              onOpenReview={!isReadOnly ? () => setActiveTab("stream", "needs") : undefined}
+              onOpenStream={streamAvailable ? (filter) => setActiveTab("stream", filter) : undefined}
               recent={recentlyEdited}
               people={roster?.people}
               onOpenDocument={(id) => onOpenDocument(id)}
@@ -1927,9 +1940,12 @@ export function NestView({
         {streamAvailable && (
           <TabsContent value="stream" className="space-y-6">
             <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
+              {!shownStreamFilter ? (
+                <div className="py-12 text-center text-muted-foreground" data-testid="nest-stream-settling">Loading...</div>
+              ) : (
               <NestStream
                 nestId={nestId}
-                filter={streamFilter ?? defaultStreamFilter(decisionCount)}
+                filter={shownStreamFilter}
                 onFilterChange={(f) => setActiveTab("stream", f)}
                 onOpenDocument={(id) => onOpenDocument(id)}
                 // A deletion request is an item of the Stream; the confirm
@@ -1943,6 +1959,7 @@ export function NestView({
                 // this page's own state: re-read them after a Stream decision.
                 onDecided={reconcileSoon}
               />
+              )}
             </Suspense>
           </TabsContent>
         )}
@@ -1968,6 +1985,18 @@ export function NestView({
                   : null
               }
               onEditReview={() => setShowSettings(true)}
+              moreParts={moreSettingsParts({
+                review: canManageGovernance && !isReadOnly,
+                chat: !!setupChatSettings.data,
+                fields: !grantOnly,
+                danger:
+                  !isReadOnly && (canDeleteNest || canEditDocs) && (canDeleteNest || !nestFlagPending)
+                    ? canDeleteNest
+                      ? "delete"
+                      : "request"
+                    : null,
+                activity: canManageGovernance,
+              })}
               agents={
                 !metacognitionEnabled ? (
                   <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
