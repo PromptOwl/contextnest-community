@@ -329,6 +329,23 @@ describe("PO-1681 red-team fixes", () => {
     await z.close();
   });
 
+  it("#767 a member removed from the nest hears its live chat no more, at once (not after a cache)", async () => {
+    await resetAuthRateLimit();
+    const ula = await registerUser(app, "ula@fernhill.test", "Ula");
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: ula.email, permission: "read" }, priya.apiKey)).status).toBeLessThan(300);
+    const u = await listen(ula);
+    await u.next("hello");
+    expect((await post("nodes/channels/general-live", "before", dana)).status).toBe(201);
+    expect(await u.next("chat.event", 5000)).not.toBeNull(); // her "may hear" answer is now cached
+    const rows = (await jsonRequest(app, "GET", `/nests/${nestId}/collaborators`, undefined, priya.apiKey)).data;
+    const row = (rows.collaborators ?? rows).find((c: any) => c.email === ula.email);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/collaborators/${row.id}`, undefined, priya.apiKey)).status).toBeLessThan(300);
+    u.clear();
+    expect((await post("nodes/channels/general-live", "after", dana)).status).toBe(201);
+    expect(await u.next("chat.event", 700)).toBeNull();
+    await u.close();
+  });
+
   it("FIX-6 a bulk approve is one burst: one signal at once, then at most one per 500 ms while it lasts (was two per document)", async () => {
     const ids: string[] = [];
     for (let i = 0; i < 8; i++) {
