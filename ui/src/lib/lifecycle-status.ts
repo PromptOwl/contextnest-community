@@ -56,7 +56,7 @@ export function isSentBack(status: string | null | undefined, kind: string | nul
 }
 
 /** A request for changes, as the author's lists and badges name it. */
-export const SENT_BACK = "Sent back";
+const SENT_BACK = "Sent back";
 
 /** How a review ended without publishing, as one word: "Sent back" for a
  *  request for changes (and a NULL kind), "Rejected" for a reject for good. */
