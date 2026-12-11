@@ -29,7 +29,7 @@ import * as api from "../../lib/api";
 import { reads } from "../../lib/queries";
 import { refreshAfterDecision } from "../../lib/decision-refresh";
 import { relTime } from "../../lib/dates";
-import { PUBLISH, statusWord, verdictWord } from "../../lib/lifecycle-status";
+import { PUBLISH, statusWord, verdictActivity, verdictWord } from "../../lib/lifecycle-status";
 import { STREAM_FILTERS, STREAM_FILTER_LABELS, type StreamFilter } from "../../lib/nest-tabs";
 import { mergeStreamPages } from "../../lib/nest-stream-pages";
 
@@ -368,9 +368,7 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
           : a.kind === "approved" || a.kind === "published"
           ? "published"
           : a.kind === "rejected"
-            ? a.verdict_kind === "reject"
-              ? "had a change rejected on"
-              : "had a change sent back on"
+            ? verdictActivity(a.verdict_kind)
             : "updated";
   return (
     <li className="flex gap-3 border-b py-3.5 last:border-b-0" data-testid="nest-stream-activity">

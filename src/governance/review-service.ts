@@ -1046,7 +1046,7 @@ export async function versionResolutions(nestId: string, nodeId: string): Promis
       status: r.status,
       resolvedBy: r.resolved_by,
       resolutionNote: r.resolution_note?.trim() || undefined,
-      resolutionKind: r.status === "rejected" ? (r.resolution_kind === "reject" ? "reject" : "changes") : undefined,
+      resolutionKind: r.status === "rejected" ? versions.verdictKind(r.resolution_kind) : undefined,
     });
   }
   return byVersion;
@@ -1859,7 +1859,7 @@ function rowToReviewRequest(row: any): ReviewRequest {
     resolvedBy: row.resolved_by || undefined,
     resolvedAt: row.resolved_at || undefined,
     resolutionNote: row.resolution_note || undefined,
-    resolutionKind: row.status === "rejected" ? (row.resolution_kind === "reject" ? "reject" : "changes") : undefined,
+    resolutionKind: row.status === "rejected" ? versions.verdictKind(row.resolution_kind) : undefined,
     priority: row.priority,
     ...(row.run_id ? { runId: row.run_id } : {}),
     escalationLevel: Number(row.escalation_level ?? 0),

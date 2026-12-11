@@ -79,34 +79,20 @@ export function MyWorkReviewPane({
       canEditDocs={!!request.canReview}
       primeTags={s.prime_tags ?? []}
       alwaysIncludeTags={s.always_include_tags ?? ["always-include"]}
+      // A refusal propagates as the api's Error: its body carries the code
+      // (NOT_IN_REVIEW, version_changed) the pane branches on.
       onApprove={async (note, baseVersion) => {
-        try {
-          await api.approveNode(nestId, nodeId, note, baseVersion);
-        } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW,
-          // version_changed) the pane branches on.
-          throw err instanceof Error ? err : new Error("Approve failed");
-        }
+        await api.approveNode(nestId, nodeId, note, baseVersion);
         toast.success("Approved and published");
         onDecided();
       }}
       onRequestChanges={async (note) => {
-        try {
-          await api.rejectNode(nestId, nodeId, note);
-        } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
-      throw err instanceof Error ? err : new Error("Request changes failed");
-        }
+        await api.rejectNode(nestId, nodeId, note);
         toast.success("Sent back to the author");
         onDecided();
       }}
       onReject={async (note) => {
-        try {
-          await api.rejectNode(nestId, nodeId, note, "reject");
-        } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
-      throw err instanceof Error ? err : new Error("Reject failed");
-        }
+        await api.rejectNode(nestId, nodeId, note, "reject");
         toast.success("Rejected");
         onDecided();
       }}

@@ -42,6 +42,7 @@ import { normalizeTag } from "./tag-index-service.js";
 import { canUserApproveMany } from "./stewardship-service.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { isAutoPublishStamp } from "../nodes/service.js";
+import { shownStatus, verdictKind } from "./version-service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { taskFieldsOf } from "../nodes/task-fields.js";
 import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
@@ -610,7 +611,7 @@ export async function getDocStream(params: {
       version,
       // A version a send-back closed is a draft; only a reject for good is
       // "rejected" (rows written "rejected" by a send-back before #768 too).
-      status: r.status === "rejected" && r.rejection_kind !== "reject" ? "draft" : r.status,
+      status: shownStatus(r.status, r.rejection_kind === "reject"),
       author: isPublic ? null : r.author,
       authorName: isPublic ? null : r.system_name || r.author_name || null,
       client: isPublic ? null : postClient(r.client_json),
@@ -639,7 +640,7 @@ export async function getDocStream(params: {
           : {
               by: personName(r.rejected_by)!,
               note: r.rejection_note?.trim() || null,
-              kind: r.rejection_kind === "reject" ? "reject" : "changes",
+              kind: verdictKind(r.rejection_kind),
             },
     };
   });
