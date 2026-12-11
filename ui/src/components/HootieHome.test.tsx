@@ -67,7 +67,7 @@ describe("EX-32: the plate card is the rail's rows", () => {
 
   it("lists what waits on a decision, named the way the rail names it", () => {
     expect(html).toContain("Needs your decision · 1");
-    expect(html).toContain("Draft · from Dana Ortiz · Fernhill");
+    expect(html).toContain("In review · from Dana Ortiz · Fernhill");
   });
 
   it("an empty plate says so in one line", () => {
