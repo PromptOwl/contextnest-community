@@ -66,7 +66,7 @@ class MyWorkPage {
     this.bulkApprove = page.getByTestId('work-bulk-approve');
     this.bulkReject = page.getByTestId('work-bulk-reject');
     this.clearSelection = this.root.getByRole('button', { name: 'Clear', exact: true });
-    this.selectAllLabel = this.root.getByText(/^Select all up-to-date \(\d+\)$/);
+    this.selectAllLabel = this.root.getByText(/^Select all up-to-date on this page \(\d+\)$/);
     this.selectedLabel = this.root.getByText(/^\d+ selected$/);
     this.capWarning = this.root.getByText(/^Up to \d+ per nest — deselect \d+\.$/);
 
