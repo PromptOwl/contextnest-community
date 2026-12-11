@@ -109,6 +109,7 @@ import { vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { startNewPostsPoll, reviewedPatch } from "./doc-stream";
+import { statusWord } from "./lifecycle-status";
 
 describe("new-posts poll reads the shown posts at each tick (po-1375)", () => {
   const post = (id: string, at: string) => ({ id, at }) as any;
@@ -192,8 +193,12 @@ describe("a post reviewed in place says what the server stores (po-1375)", () =>
     expect(reviewedPatch(inReview, "approved")).toMatchObject({ status: "published", kind: "approved", review: null });
   });
 
-  it("Given a request for changes, Then status and kind are rejected", () => {
-    expect(reviewedPatch(inReview, "rejected")).toMatchObject({ status: "rejected", kind: "rejected", review: null });
+  // #768 W-3: a send-back stores a draft; the rejection says how it ended,
+  // so the chip reads Sent back, not Rejected.
+  it("Given a request for changes, Then the status is draft, the kind rejected, and the verdict changes", () => {
+    const p = reviewedPatch(inReview, "rejected");
+    expect(p).toMatchObject({ status: "draft", kind: "rejected", review: null, rejection: { kind: "changes" } });
+    expect(statusWord(p.status, p.rejection?.kind)).toBe("Sent back");
   });
 });
 
