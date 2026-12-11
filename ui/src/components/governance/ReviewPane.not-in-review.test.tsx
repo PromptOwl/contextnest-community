@@ -13,7 +13,7 @@ vi.mock("../../auth/AuthContext", async (orig) => ({
 }));
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ReviewPane, notInReviewText } from "./ReviewPane";
+import { NotInReviewNotice, ReviewPane, notInReviewText } from "./ReviewPane";
 import { keys } from "../../lib/queries";
 
 const nestId = "nest-1";
@@ -57,14 +57,14 @@ function render(nodeStatus: string) {
 }
 
 describe("ReviewPane when the change is no longer in review", () => {
-  it("a change still in review offers Approve", () => {
+  it("PO-1683 EX-6: a change still in review offers Publish", () => {
     const h = render("pending_review");
     expect(h).toContain('data-testid="review-pane-approve"');
     expect(h).toContain("Waiting for review");
     expect(h).not.toContain('data-testid="review-pane-not-in-review"');
   });
 
-  it("a change the server reports as a draft offers no Approve, says so, and opens the document", () => {
+  it("PO-1683 EX-6: a change the server reports as a draft offers no Publish, says so, and opens the document", () => {
     const h = render("draft");
     expect(h).not.toContain('data-testid="review-pane-approve"');
     expect(h).not.toContain("Waiting for review");
@@ -72,20 +72,43 @@ describe("ReviewPane when the change is no longer in review", () => {
     expect(h).toContain('data-testid="review-pane-open-document"');
   });
 
-  it("a change that was sent back offers no Approve", () => {
+  it("PO-1683 EX-6: a change that was sent back offers no Publish", () => {
     const h = render("rejected");
     expect(h).not.toContain('data-testid="review-pane-approve"');
     expect(h).toContain("sent back to the author");
   });
 
-  it("'published' alone is not trusted: a public-visibility reviewer is served the live body under that label", () => {
+  it("PO-1683 EX-7: 'published' alone is not trusted: a public-visibility reviewer is served the live body under that label", () => {
     const h = render("published");
     expect(h).toContain('data-testid="review-pane-approve"');
   });
 
-  it("explains each state in one sentence", () => {
-    expect(notInReviewText("published", 5)).toMatch(/already approved it: version 5 is live/);
+  it("PO-1683 EX-6 / W-1, W-4: explains each state in one sentence, in the decision bar's word, naming no one", () => {
+    expect(notInReviewText("published", 5)).toMatch(/already published: version 5 is live/);
     expect(notInReviewText("rejected")).toMatch(/sent back/);
-    expect(notInReviewText("draft")).toMatch(/withdrawn or changed/);
+    expect(notInReviewText("draft")).toMatch(/withdrawn or changed, so there is nothing to publish/);
+    for (const s of ["published", "rejected", "draft"]) {
+      expect(notInReviewText(s, 5)).not.toMatch(/approve|Someone/i);
+    }
+  });
+
+  it("W-11: the pane's full view is called Full draft, never Preview", () => {
+    const h = render("pending_review");
+    expect(h).toContain("Full draft");
+    expect(h).not.toMatch(/>Preview</);
+  });
+
+  it("W-5: the breadcrumb names the document by its title, not its id", () => {
+    const h = render("pending_review");
+    const crumb = h.slice(h.indexOf('aria-label="Location"'), h.indexOf("</nav>"));
+    expect(crumb).toContain("Seed sessions not demos");
+    expect(crumb).not.toContain("seed-sessions");
+  });
+
+  it("W-4: the not-waiting card names the document it is about", () => {
+    const h = renderToStaticMarkup(
+      <NotInReviewNotice title="Shipping and delivery rules" status="published" version={2} onOpenDocument={() => {}} />,
+    );
+    expect(h).toContain("Shipping and delivery rules");
   });
 });

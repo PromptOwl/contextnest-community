@@ -414,6 +414,8 @@ export function DocumentEditor({
   const [taskPriority, setTaskPriority] = useState<string | undefined>(undefined);
   const [taskDue, setTaskDue] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | null>(null);
+  // How the last review ended, for the badge: Sent back or Rejected (W-3).
+  const [resolutionKind, setResolutionKind] = useState<"changes" | "reject" | null>(null);
   // Creator + everyone else with a hand in the doc (version authors ∪
   // document-scope grantees) — server-resolved on GET /nodes/:id.
   const [author, setAuthor] = useState<string | null>(null);
@@ -1226,6 +1228,7 @@ export function DocumentEditor({
       setTaskPriority((node as any)?.priority ?? undefined);
       setTaskDue((node as any)?.due ?? undefined);
       setStatus(node?.status ?? null);
+      setResolutionKind(((node as any)?.resolutionKind as "changes" | "reject" | undefined) ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
       setAuthor(node?.author ?? null);
       setAgentAuthor((node as any)?.author_name ?? null);
@@ -1794,7 +1797,7 @@ export function DocumentEditor({
     // A plain save of someone else's pending submission is refused (locked);
     // the reviewer's edits only land through Save & approve.
     if (reviewerEditing) {
-      setError("Use Save & approve to publish your edits, or Cancel to drop them.");
+      setError("Use Save & publish to publish your edits, or Cancel to drop them.");
       return;
     }
     if (!canSave) {
@@ -2010,7 +2013,7 @@ export function DocumentEditor({
     if (isNew) return;
     await api.rejectNode(nestId, nodeId, note);
     if (onReviewed) {
-      toast.success("Rejected");
+      toast.success("Sent back to the author");
       onReviewed();
     } else await loadNode();
   };
@@ -2117,10 +2120,18 @@ export function DocumentEditor({
   // straight into the live editor instead of view → click → edit, which
   // remounts DocumentViewer→MarkdownEditor and loses the caret/reflows.
   // Read-only sessions (view-only / locked / reviewer) keep the rendered view.
+  // Waits for this document's steward rows: before they load a reviewer-only
+  // steward with nest write access looked like an editor, and the editor
+  // opened with Save draft and Submit for review the server then refused.
   useEffect(() => {
-    if (loading || mode === "edit" || commentMode || isPdfNode) return;
+    if (loading || !rolesLoaded || mode === "edit" || commentMode || isPdfNode) return;
     if (!isViewOnly && !isLocked && !isReviewerOnly) setMode("edit");
-  }, [loading, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode]);
+  }, [loading, rolesLoaded, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode]);
+  // Someone who can't edit this document never stays in the editor: its
+  // controls are absent for them, not merely refused (#768 walk-through W-6).
+  useEffect(() => {
+    if (!isNew && rolesLoaded && mode === "edit" && !canEditContent) setMode("view");
+  }, [isNew, rolesLoaded, mode, canEditContent]);
 
   // A doc can become locked while already in edit mode (e.g. the user just
   // submitted it for review). Kick back to read-only view so the editor
@@ -2688,6 +2699,7 @@ export function DocumentEditor({
             {!isNew && isDocumentLifecycleStatus(status) && (
               <LifecycleStatusBadge
                 status={status}
+                resolutionKind={resolutionKind}
                 className="shrink-0 whitespace-nowrap cursor-help"
                 title={lifecycleStatusHint(status, {
                   submittedBy: pendingReviewBy,
@@ -2779,7 +2791,7 @@ export function DocumentEditor({
                     setCommentMode(false);
                     setReviewerEditing(true);
                   }}
-                  title="Fix it yourself, then approve — instead of sending it back"
+                  title="Fix it yourself, then publish — instead of sending it back"
                   data-testid="document-editor-review-edit"
                 >
                   <Pencil className="h-4 w-4 sm:mr-1.5" />
@@ -3155,8 +3167,8 @@ export function DocumentEditor({
                   <Alert>
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
-                      This document is locked while it awaits steward review. Editing
-                      is disabled until the review is approved or rejected.
+                      This document is in review, so it can't be edited until a reviewer
+                      publishes it or sends it back.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -3165,7 +3177,7 @@ export function DocumentEditor({
                   <Alert data-testid="document-editor-review-edit-banner">
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
-                      You're editing a submission that's waiting for review. Save &amp; approve
+                      You're editing a submission that's waiting for review. Save &amp; publish
                       publishes your edits with the author's; the history shows your edit and
                       the author is notified. Cancel drops your edits.
                     </AlertDescription>
@@ -4642,7 +4654,7 @@ export function DocumentEditor({
                       >
                         Cancel
                       </Button>
-                      <span className="inline-flex" title={isDirty ? "Publishes your edits with theirs; the author is notified." : "No changes yet — use Approve if it's fine as is."}>
+                      <span className="inline-flex" title={isDirty ? "Publishes your edits with theirs; the author is notified." : "No changes yet — use Publish if it's fine as is."}>
                         <Button
                           size="sm"
                           className="h-8"
@@ -4652,7 +4664,7 @@ export function DocumentEditor({
                           data-testid="document-editor-save-approve"
                         >
                           {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Check className="h-4 w-4 mr-1.5" />}
-                          Save &amp; approve
+                          Save &amp; publish
                         </Button>
                       </span>
                     </>

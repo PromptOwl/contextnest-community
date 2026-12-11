@@ -22,6 +22,16 @@ export interface ActivityEvent {
   note?: string;
 }
 
+/** The server's own "Auto-published on create|edit (<reason>)" stamp, the
+ *  same shape src/nodes/service.ts isAutoPublishStamp matches: it says
+ *  nothing about the change and uses internal words, so no line shows it
+ *  (#768 walk-through W-5; the Stream hides it the same way). */
+const AUTO_PUBLISH_STAMP = /^Auto-published on (create|edit) \([^()\n]+\)$/;
+function personNote(note: string | null | undefined): string | undefined {
+  const n = note?.trim();
+  return n && !AUTO_PUBLISH_STAMP.test(n) ? n : undefined;
+}
+
 export function reviewActivity(
   versions: readonly ActivityVersion[],
   submitted: { by: string; at: string; note?: string } | null,
@@ -34,7 +44,7 @@ export function reviewActivity(
   for (const v of [...versions].sort((a, b) => b.version - a.version)) {
     if (v.resolvedBy) {
       const kind = v.resolutionStatus === "approved" ? "approved" : v.resolutionKind === "reject" ? "rejected" : "changes";
-      const text = { approved: `approved v${v.version}`, rejected: `rejected v${v.version}`, changes: `requested changes on v${v.version}` }[kind];
+      const text = { approved: `published v${v.version}`, rejected: `rejected v${v.version}`, changes: `requested changes on v${v.version}` }[kind];
       out.push({ key: `r${v.version}`, kind, who: v.resolvedBy, text, note: v.resolutionNote });
     }
     if (v.editedBy) {
@@ -44,7 +54,7 @@ export function reviewActivity(
         who: v.editedBy,
         text: v.version === 1 ? "started this document" : `saved v${v.version}`,
         at: v.editedAt,
-        note: v.changeNote ?? undefined,
+        note: personNote(v.changeNote),
       });
     }
   }
