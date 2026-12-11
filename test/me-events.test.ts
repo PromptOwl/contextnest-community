@@ -179,14 +179,47 @@ describe("PO-1681 GET /me/events", () => {
     expect(posted.status, JSON.stringify(posted.data)).toBe(201);
     expect((await p.next("chat.changed"))?.data).toEqual({ type: "chat.changed" });
     expect(await r.next("chat.changed", 400)).toBeNull();
-    // Nothing on the wire names the task, the conversation or the nest.
-    for (const s of [p.raw(), r.raw()]) {
+    // The count signals name nothing. The live chat event (#767 W-4) names
+    // the conversation to its members only, and never carries the text.
+    expect(p.raw()).not.toContain("Secret plan");
+    expect(p.raw()).not.toContain("hello Priya");
+    for (const s of [r.raw()]) {
       expect(s).not.toContain("Secret plan");
       expect(s).not.toContain(cid);
       expect(s).not.toContain(nestId);
     }
     await p.close();
     await r.close();
+  });
+
+  it("#767 W-4 a nest's live chat rides /me/events as chat.event, to exactly who the nest chat stream would tell", async () => {
+    const enc = encodeURIComponent;
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "w4-open" }, dana.apiKey)).status).toBeLessThan(300);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "w4-private", private: true }, dana.apiKey)).status).toBeLessThan(300);
+    await resetAuthRateLimit();
+    const outsider = await registerUser(app, "olga@elsewhere.test", "Olga");
+    const p = await listen(priya);
+    const v = await listen(vic);
+    const o = await listen(outsider);
+    for (const l of [p, v, o]) await l.next("hello");
+    const post = (channel: string, body: string) =>
+      jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(`nodes/channels/${channel}`)}/annotations`, { body }, dana.apiKey);
+    expect((await post("w4-open", "open news")).status).toBe(201);
+    const heard = await p.next("chat.event", 5000);
+    expect(heard?.data.nest_id).toBe(nestId);
+    expect(heard?.data.event).toMatchObject({ type: "message.new", conversation: "nodes/channels/w4-open" });
+    expect(await v.next("chat.event", 5000)).not.toBeNull(); // a read collaborator reads chat too
+    expect(await o.next("chat.event", 400)).toBeNull(); // not on the nest
+    expect(p.raw()).not.toContain("open news"); // a pointer, never the text
+    // A private channel: its members only (Dana made it; Priya is not in it).
+    p.clear();
+    expect((await post("w4-private", "members only")).status).toBe(201);
+    expect(await p.next("chat.event", 700)).toBeNull();
+    // Typing reaches the channel's readers live, as it did on the nest stream.
+    p.clear();
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/chat/typing`, { conversation: "nodes/channels/w4-open" }, dana.apiKey)).status).toBe(200);
+    expect((await p.next("chat.event", 5000))?.data.event.type).toBe("typing");
+    for (const l of [p, v, o]) await l.close();
   });
 
   it("requires a signed-in caller", async () => {
@@ -252,9 +285,13 @@ describe("PO-1681 red-team fixes", () => {
     expect((await post("nodes/channels/need-to-know", "for members", dana)).status).toBe(201);
     expect(await p.next("chat.changed", 700)).toBeNull();
     expect(await r.next("chat.changed", 100)).toBeNull();
+    // The private channel reaches neither (Dana made it; they are not in
+    // it). The open one reaches both as a chat.event (#767 W-4): a pointer,
+    // never the text.
     for (const s of [p.raw(), r.raw()]) {
-      expect(s).not.toContain("general-live");
       expect(s).not.toContain("need-to-know");
+      expect(s).not.toContain("hello all");
+      expect(s).toContain('"conversation":"nodes/channels/general-live"');
     }
     await p.close();
     await r.close();
