@@ -90,7 +90,7 @@ export interface StreamItem {
   fields?: StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why (PO-1493). null
    *  otherwise, and for public readers. */
-  rejection?: { by: string; note: string | null } | null;
+  rejection?: { by: string; note: string | null; kind: "changes" | "reject" } | null;
 }
 
 /** Tail of a subquery: the latest rejection of the row's version. */
@@ -432,7 +432,8 @@ export async function getDocStream(params: {
               v.tags_json, v.client_json, v.change_note, ni.title, ni.type,
               u.name AS author_name, sa.name AS system_name,
               (SELECT rr.resolved_by ${REJECTION_OF_VERSION}) AS rejected_by,
-              (SELECT rr.resolution_note ${REJECTION_OF_VERSION}) AS rejection_note
+              (SELECT rr.resolution_note ${REJECTION_OF_VERSION}) AS rejection_note,
+              (SELECT rr.resolution_kind ${REJECTION_OF_VERSION}) AS rejection_kind
          ${FROM}
          -- The same join getVersionAttribution uses: users.email is UNIQUE and
          -- stored lowercased, as is node_versions.author; system_accounts is
@@ -461,6 +462,7 @@ export async function getDocStream(params: {
         system_name: string | null;
         rejected_by: string | null;
         rejection_note: string | null;
+        rejection_kind: string | null;
       }>
     >,
   ]);
@@ -568,6 +570,7 @@ export async function getDocStream(params: {
   });
   const emails = new Set<string>();
   for (const c of fieldChanges) for (const f of c ?? []) if (f.field === "assignee") for (const v of [f.from, f.to]) if (v) emails.add(v.toLowerCase());
+  for (const r of rows) if (r.rejected_by) emails.add(r.rejected_by.toLowerCase());
   const names = new Map<string, string>();
   if (emails.size) {
     const list = [...emails];
@@ -625,7 +628,15 @@ export async function getDocStream(params: {
         return { kind: "fields" as const, fields: shown };
       })(),
       rejection:
-        isPublic || !r.rejected_by ? null : { by: r.rejected_by, note: r.rejection_note?.trim() || null },
+        // By display name, never the email (#768 W-3); a NULL kind reads as
+        // changes requested, as the history does.
+        isPublic || !r.rejected_by
+          ? null
+          : {
+              by: personName(r.rejected_by)!,
+              note: r.rejection_note?.trim() || null,
+              kind: r.rejection_kind === "reject" ? "reject" : "changes",
+            },
     };
   });
 

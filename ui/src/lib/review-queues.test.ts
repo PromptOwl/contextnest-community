@@ -32,7 +32,7 @@ describe("review activity", () => {
       { by: "a@x", at: "2026-01-01", note: "n" },
     );
     expect(ev.map((e) => e.text)).toEqual([
-      "submitted for review", "saved v3", "requested changes on v2", "saved v2", "approved v1", "started this document",
+      "submitted for review", "saved v3", "requested changes on v2", "saved v2", "published v1", "started this document",
     ]);
   });
 });

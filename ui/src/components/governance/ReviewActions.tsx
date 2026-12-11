@@ -49,7 +49,7 @@ export function ReviewActions({
   const handleAction = async () => {
     if (!actionType) return;
     if (actionType === "reject" && !note.trim()) {
-      setError("Please provide feedback explaining why this document is being rejected.");
+      setError("Say what needs to change, so the author can fix it.");
       return;
     }
     setProcessing(true);
@@ -81,15 +81,17 @@ export function ReviewActions({
             variant="outline"
             className={APPROVE_BUTTON_CLASS}
             onClick={() => setActionType("approve")}
+            data-testid="review-actions-publish"
           >
-            <CheckCircle2 className="h-4 w-4 mr-2" /> Approve
+            <CheckCircle2 className="h-4 w-4 mr-2" /> Publish
           </Button>
           <Button
             variant="outline"
             className={REJECT_BUTTON_CLASS}
             onClick={() => setActionType("reject")}
+            data-testid="review-actions-request-changes"
           >
-            <XCircle className="h-4 w-4 mr-2" /> Reject
+            <XCircle className="h-4 w-4 mr-2" /> Request changes
           </Button>
         </div>
       </div>
@@ -98,12 +100,12 @@ export function ReviewActions({
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
             <DialogTitle>
-              {actionType === "approve" ? "Approve Document" : "Reject Document"}
+              {actionType === "approve" ? "Publish document" : "Request changes"}
             </DialogTitle>
             <DialogDescription>
               {actionType === "approve"
-                ? `Approve "${documentTitle}" (v${version}). This version will become the official AI context for this document.`
-                : `Reject "${documentTitle}" (v${version}). The author will be notified with your feedback.`}
+                ? `Publish "${documentTitle}" (v${version}). Readers and AI will see this version.`
+                : `Send "${documentTitle}" (v${version}) back to the author. They are told what needs to change.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -159,7 +161,7 @@ export function ReviewActions({
               ) : (
                 <XCircle className="h-4 w-4 mr-2" />
               )}
-              {actionType === "approve" ? "Approve" : "Reject"}
+              {actionType === "approve" ? "Publish" : "Send back"}
             </Button>
           </DialogFooter>
         </DialogContent>
