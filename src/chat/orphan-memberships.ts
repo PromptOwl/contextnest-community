@@ -14,19 +14,22 @@
  * steward. Org and public nests are left alone: there the person may still
  * reach the nest (and its chat) through the visibility.
  *
- * One statement, two callers: removing a collaborator (scoped to that person,
- * in the same transaction as the removal) and migration 120 (every nest,
- * once, for the rows removals left before this). Type imports only: the
- * migrations load it.
+ * Two callers. Removing a collaborator drops that person's rows on every
+ * channel and conversation, in the same transaction as the removal: they keep
+ * nothing. Migration 120 clears the rows removals left before this, on every
+ * nest, once, but only on conversations and private channels. A share on a
+ * public channel can also be an owner's deliberate share to a guest (POST
+ * /grants allows it there), and nothing stored tells the two apart. Type
+ * imports only: the migrations load it.
  */
 import type { Querier } from "../db/adapter.js";
 
 /** The orphan rows' ids. Team rosters are JSON text on the team row, so the
  *  team check is a containment match on the ids (UUIDs: no false hits). */
-const ORPHAN_IDS = `
+const orphanIds = (targets: string) => `
   SELECT g.id FROM grants g JOIN nests n ON n.id = g.nest_id
    WHERE g.target_type = 'document'
-     AND (g.target LIKE 'nodes/channels/%' OR g.target LIKE 'nodes/conversations/%')
+     AND ${targets}
      AND COALESCE(n.visibility, 'private') = 'private'
      AND n.user_id <> g.user_id
      AND NOT EXISTS (SELECT 1 FROM nest_collaborators nc WHERE nc.nest_id = g.nest_id AND nc.user_id = g.user_id)
@@ -37,11 +40,17 @@ const ORPHAN_IDS = `
        SELECT 1 FROM teams t
         WHERE n.shared_teams LIKE '%' || t.id || '%' AND t.members LIKE '%' || g.user_id || '%')`;
 
-/** Migration 120: every orphan, on every nest. */
-export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${ORPHAN_IDS});`;
+/** Every chat container: a removed person keeps none of them. */
+const ANY_CHAT = `(g.target LIKE 'nodes/channels/%' OR g.target LIKE 'nodes/conversations/%')`;
+/** Conversations and private channels (tagged #private, chat/containers.ts PRIVATE_TAG). */
+const PRIVATE_CHAT = `(g.target LIKE 'nodes/conversations/%' OR (g.target LIKE 'nodes/channels/%' AND EXISTS (
+       SELECT 1 FROM node_tag_index ti WHERE ti.nest_id = g.nest_id AND ti.node_id = g.target AND ti.tag_name = 'private')))`;
+
+/** Migration 120: every orphan on a conversation or private channel, on every nest. */
+export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${orphanIds(PRIVATE_CHAT)});`;
 
 /** One person's orphans in one nest. Params: (nestId, userId). */
-const ORPHAN_CHAT_MEMBERSHIPS_OF = `DELETE FROM grants WHERE id IN (${ORPHAN_IDS} AND g.nest_id = ? AND g.user_id = ?)`;
+const ORPHAN_CHAT_MEMBERSHIPS_OF = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT)} AND g.nest_id = ? AND g.user_id = ?)`;
 
 /** Drop one person's orphaned membership rows in a nest; run it with the
  *  transaction that removed their access. */

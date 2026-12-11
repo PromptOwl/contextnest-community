@@ -270,9 +270,13 @@ describe("W-2 migration 120: membership rows already left behind are cleared onc
     grant.run("g2", "nodes/channels/leads", "r", now, now); // r was removed
     grant.run("g3", "nodes/handover", "r", now, now); // a real share: kept
     grant.run("g4", "nodes/conversations/11111111-1111-1111-1111-111111111111", "m", now, now); // a member: kept
+    // A public channel's share may be an owner's deliberate share to a guest
+    // (POST /grants allows it there): the migration can't tell, so it stays.
+    grant.run("g5", "nodes/channels/general", "r", now, now);
+    db.prepare("INSERT INTO node_tag_index (nest_id, node_id, tag_name) VALUES ('n', 'nodes/channels/leads', 'private')").run();
     runMigrations(db);
     const ids = (db.prepare("SELECT id FROM grants ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
-    expect(ids).toEqual(["g3", "g4"]);
+    expect(ids).toEqual(["g3", "g4", "g5"]);
     db.close();
   });
 });
