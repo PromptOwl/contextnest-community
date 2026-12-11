@@ -218,7 +218,7 @@ test.describe('Assign Steward', () => {
   // ── Assigning, and the list ────────────────────────────────────────────────
 
   // CN-STEW-005 fails on development in the e2e PR build (runs 44718607629 and 44710632066, 2026-11-20), not because of this branch.
-  // test('CN-STEW-005: Verify that a steward can be assigned to the entire nest, a tag or a document and appears in the Stewards list with the right scope and role, that the scope and role filters show only matching rows, and that making a free account a Reviewer shows "This gives someone a billed role", where Cancel assigns nothing and "Confirm and save" assigns them', async ({ primary_user, secondary_user, commonFunction }) => {
+  // test('CN-STEW-005: Verify that a steward can be assigned to the entire nest, a tag or a document and appears in the Stewards list with the right scope and role, that the scope and role filters show only matching rows, and that making a free account a Reviewer shows "This gives someone a billed role", where Cancel assigns nothing and "Confirm" assigns them', async ({ primary_user, secondary_user, commonFunction }) => {
   //   test.skip(!secondaryRole, 'secondary_user is not configured. See tests/env.template.');
   //   const owner = await ownerNest(primary_user, commonFunction, 'stew-assign');
   //   const { page, api, nest } = owner;
@@ -238,7 +238,7 @@ test.describe('Assign Steward', () => {
   //   expect(await api.stewardOf(nest.id, third)).toBeNull();
   //   if (await page.assignDialog.isVisible()) await page.page.keyboard.press('Escape');
 
-  //   // "Confirm and save" assigns them.
+  //   // "Confirm" assigns them.
   //   await page.assign(nest.id, { email: third, scope: 'Entire Nest', role: 'Reviewer' });
   //   await page.billingConfirm.click();
   //   const confirmed = await expect

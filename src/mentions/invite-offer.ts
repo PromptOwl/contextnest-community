@@ -37,7 +37,8 @@
  * address never resolves to an account, so the answer would confirm that an
  * account exists. Someone on the roster is reported either way: the writer can
  * see the roster already. An agent or a service or system account is never
- * reported.
+ * reported, and is never told: the share routes and Ask an owner are a
+ * person's, so a system key would be pointed at a follow-up it cannot take.
  */
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
@@ -114,7 +115,9 @@ export async function mentionInviteOffer(params: {
       params.actorUserId ??
       ((await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [actorEmail])) as { id: string } | undefined)
         ?.id;
-    if (!actorUserId) return null;
+    // Every follow-up on offer (a share, Ask an owner) is a person's: a system
+    // or service key is refused all of them, so it is offered none (walk-through W-9).
+    if (!actorUserId || !(await isPersonAccount(actorUserId))) return null;
     const roster = await listNestPeople(nestId);
     if (!(await canSeeRoster(nestId, actorUserId, actorEmail, roster))) return null;
     if (!(await nestTakesInvites(nestId))) return null;

@@ -53,9 +53,21 @@ export function clearLegacyLocalStorage() {
   }
 }
 
+/** A request, plus the names the caller already shows for the people it may
+ *  raise (lowercased email → display name), so a billing confirm names them
+ *  as the screen did. Never sent: the server answers with addresses only (PO-1637). */
+type RequestOptions = RequestInit & { names?: Record<string, string> };
+
+/** The display names a screen already shows, keyed for RequestOptions.names. */
+export function namesOf(people: Array<{ email: string; name?: string | null }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of people) if (p.name?.trim()) out[p.email.toLowerCase()] = p.name.trim();
+  return out;
+}
+
 async function request<T = any>(
   path: string,
-  options: RequestInit = {},
+  { names, ...options }: RequestOptions = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -90,13 +102,14 @@ async function request<T = any>(
     // (BillingConfirmHost) asks, and a yes resends with the confirm header.
     if (res.status === 409 && data.code === "billing_confirm" && !headers["X-Confirm-Billing"] && typeof window !== "undefined") {
       const ok = await new Promise<boolean>((resolve) => {
+        const changes = ((data.changes ?? []) as BillingChange[]).map((c) => ({ ...c, name: (c.email && names?.[c.email.toLowerCase()]) || undefined }));
         const ev = new CustomEvent<BillingConfirmRequest>(BILLING_CONFIRM_EVENT, {
-          detail: { changes: data.changes ?? [], resolve },
+          detail: { changes, resolve },
           cancelable: true,
         });
         if (window.dispatchEvent(ev)) resolve(false); // no host mounted
       });
-      if (ok) return request<T>(path, { ...options, headers: { ...headers, "X-Confirm-Billing": "true" } });
+      if (ok) return request<T>(path, { ...options, names, headers: { ...headers, "X-Confirm-Billing": "true" } });
       data.error = "Cancelled. Nothing was saved and no one's billing changed.";
     }
     // 401 = the server says we're not logged in. Drop any legacy
@@ -187,6 +200,8 @@ export function invalidateNestReads(nestId?: string): void {
  *  change is this grant's own: no user id, never a seat held elsewhere. */
 export interface BillingChange {
   email: string | null;
+  /** The name the screen showed for them (RequestOptions.names); client side only. */
+  name?: string;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";
 }
@@ -2716,10 +2731,10 @@ export async function getMyAccessRequest(nestId: string, target: AccessTarget) {
   );
 }
 
-export async function approveAccessRequest(nestId: string, id: string, note?: string) {
+export async function approveAccessRequest(nestId: string, id: string, note?: string, names?: Record<string, string>) {
   return request<{ request: AccessRequest }>(
     `/nests/${nestId}/access-requests/${id}/approve`,
-    { method: "POST", body: JSON.stringify(note ? { note } : {}) },
+    { method: "POST", body: JSON.stringify(note ? { note } : {}), names },
   );
 }
 
@@ -4432,10 +4447,12 @@ export async function suggestPeople(q = "") {
 export async function addCollaborator(
   nestId: string,
   data: { email?: string; user_id?: string; permission: string },
+  names?: Record<string, string>,
 ) {
   return request(`/nests/${nestId}/collaborators`, {
     method: "POST",
     body: JSON.stringify(data),
+    names,
   });
 }
 
@@ -4443,10 +4460,11 @@ export async function updateCollaborator(
   nestId: string,
   collabId: string,
   permission: string,
+  names?: Record<string, string>,
 ) {
   return request<{ updated: boolean }>(
     `/nests/${nestId}/collaborators/${collabId}`,
-    { method: "PATCH", body: JSON.stringify({ permission }) },
+    { method: "PATCH", body: JSON.stringify({ permission }), names },
   );
 }
 
@@ -4486,10 +4504,12 @@ export async function createGrant(
     email: string;
     role: "read" | "write";
   },
+  names?: Record<string, string>,
 ) {
   return request<{ grant: Grant }>(`/nests/${nestId}/grants`, {
     method: "POST",
     body: JSON.stringify(data),
+    names,
   });
 }
 
@@ -4816,6 +4836,8 @@ export interface WorkItem {
   /** Access items only (PO-1625): the member who asked an owner to invite
    *  `requested_by` after mentioning them. Absent when they asked themselves. */
   invited_by?: string | null;
+  /** The asker's display name; null when they set none (walk-through W-3). */
+  invited_by_name?: string | null;
   /** Review and access items: the agent run that filed it, if one did. */
   run_id?: string | null;
 }

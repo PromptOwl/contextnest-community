@@ -3,11 +3,11 @@
  * does to nest access (PO-1624, decided by Misha 2026-12-04). UI twin of
  * `slack_link_access` on PATCH /nests/:id/settings and MCP
  * `context_surfaces_link_access_update`. Owner / nest admin only (the host
- * gates it; the server re-checks). Saves on change, like SystemsPanel.
+ * gates it; the server re-checks). The choice is saved with the rest of the
+ * dialog by Save Settings, and Cancel drops it (walk-through W-8: it used to
+ * save, and say "Saved", the moment it was picked).
  */
-import { useEffect, useState } from "react";
-import { Link2, Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { Link2 } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -32,42 +32,17 @@ export const SLACK_LINK_ACCESS_OPTIONS: Array<{ value: api.SlackLinkAccess; labe
   },
 ];
 
-export function SlackLinkAccessPanel({ nestId }: { nestId: string }) {
-  const [mode, setMode] = useState<api.SlackLinkAccess | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getNestSettings(nestId)
-      .then((s) => {
-        if (!cancelled) setMode(s.slack_link_access ?? "ask_owner");
-      })
-      .catch(() => {
-        if (!cancelled) setMode("ask_owner");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [nestId]);
-
-  const change = async (next: api.SlackLinkAccess) => {
-    const prev = mode;
-    setMode(next);
-    setBusy(true);
-    try {
-      const saved = await api.updateNestSettings(nestId, { slack_link_access: next });
-      setMode(saved.slack_link_access ?? next);
-      toast.success("Saved");
-    } catch (err: any) {
-      setMode(prev);
-      toast.error(err?.message || "Couldn't save this setting");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const current = SLACK_LINK_ACCESS_OPTIONS.find((o) => o.value === mode);
+export function SlackLinkAccessPanel({
+  value,
+  onChange,
+  disabled,
+}: {
+  /** The choice on screen; null while the settings load. */
+  value: api.SlackLinkAccess | null;
+  onChange: (next: api.SlackLinkAccess) => void;
+  disabled?: boolean;
+}) {
+  const current = SLACK_LINK_ACCESS_OPTIONS.find((o) => o.value === value);
   return (
     <div className="rounded-lg border p-4 space-y-3" data-testid="slack-link-access-panel">
       <div className="space-y-1">
@@ -79,21 +54,18 @@ export function SlackLinkAccessPanel({ nestId }: { nestId: string }) {
           A private DM nest or a channel's own nest never gives access.
         </p>
       </div>
-      <div className="flex items-center gap-2">
-        <Select value={mode ?? undefined} onValueChange={(v) => void change(v as api.SlackLinkAccess)} disabled={!mode || busy}>
-          <SelectTrigger id="slack-link-access" className="w-[220px]" aria-label="Slack account links">
-            <SelectValue placeholder="Loading…" />
-          </SelectTrigger>
-          <SelectContent>
-            {SLACK_LINK_ACCESS_OPTIONS.map((o) => (
-              <SelectItem key={o.value} value={o.value}>
-                {o.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-      </div>
+      <Select value={value ?? undefined} onValueChange={(v) => onChange(v as api.SlackLinkAccess)} disabled={!value || disabled}>
+        <SelectTrigger id="slack-link-access" className="w-[220px]" aria-label="Slack account links">
+          <SelectValue placeholder="Loading…" />
+        </SelectTrigger>
+        <SelectContent>
+          {SLACK_LINK_ACCESS_OPTIONS.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       {current && <p className="text-xs text-muted-foreground" data-testid="slack-link-access-help">{current.help}</p>}
     </div>
   );

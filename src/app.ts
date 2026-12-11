@@ -3803,7 +3803,11 @@ export function createApp(): Hono<AuthEnv> {
       resource === "agent-webhooks" ||
       // instructions (CU-wdqcq05mty): CONTEXT.md is what every agent reads
       // first, so changing it is owner/admin. Reading stays at read tier.
-      (resource === "instructions" && c.req.method !== "GET")
+      (resource === "instructions" && c.req.method !== "GET") ||
+      // settings: changing them is owner/admin (nests/routes.ts). At write
+      // tier a reader was told to request write access, which would not let
+      // them change settings either (walk-through W-11).
+      (resource === "settings" && c.req.method !== "GET")
     ) {
       // reader-mode: the nest owner/admin collaborator AND the server admin
       // may configure it — this "admin" tier already covers both

@@ -33,6 +33,15 @@ export interface MentionInviteOffer {
 
 export const MENTION_INVITE_EVENT = "mention:invite-offer";
 
+/** After the popup shared a document with someone: the open document adds
+ *  them to its people at once, not on the next reload (walk-through W-6). */
+export const DOCUMENT_SHARED_EVENT = "mention:document-shared";
+export interface DocumentShared {
+  nestId: string;
+  nodeId: string;
+  email: string;
+}
+
 /** The offer a successful write's response carries, or null. */
 export function mentionInviteFrom(path: string, method: string, body: unknown): MentionInviteOffer | null {
   if (method.toUpperCase() === "GET" || !body || typeof body !== "object") return null;

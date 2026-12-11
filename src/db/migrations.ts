@@ -7,6 +7,7 @@ import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
 /** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
 export const HIRED_AGENT_OWNER_BACKFILL = `
@@ -3070,6 +3071,15 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
     `);
     recordMigration("118_hootie_batches");
+  }
+  // 120: chat membership rows left behind by people removed from a private
+  //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
+  //   person's list as a share; removal now drops them as it happens
+  //   (chat/orphan-memberships.ts), and this clears the ones already there.
+  //   Numbered after the stack's 118 (rollup 5) and 119 (rollup 7).
+  if (!hasMigration("120_orphan_chat_memberships")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("120_orphan_chat_memberships");
   }
 }
 
