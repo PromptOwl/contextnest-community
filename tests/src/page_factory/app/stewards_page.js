@@ -101,7 +101,13 @@ class StewardsPage {
       )
       .catch(() => null);
     await this.page.goto(`/nest/${nestId}${query}`);
-    await this.tabs.first().waitFor({ state: 'visible' });
+    // The nest page has drawn: its view switch, or Setup (an old ?tab= link
+    // opens Setup since One nest shape, PO-1635, and Setup hides the header).
+    await this.page
+      .locator('[data-testid="nest-view-switch"], [data-testid="nest-setup-page"]')
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: 'visible' });
     await settings;
     await this.page.waitForTimeout(500);
   }

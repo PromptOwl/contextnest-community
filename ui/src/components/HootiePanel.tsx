@@ -62,6 +62,8 @@ import {
   answerReadyLine,
   answerOnlyBanner,
   HOOTIE_OPEN_EVENT,
+  draftAfterOpen,
+  draftOfOpenEvent,
 } from "@/lib/hootie-panel";
 
 /** Where the page is; the panel derives its scope from it. */
@@ -138,12 +140,6 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   useEffect(() => {
     if (inline) setOpen(false);
   }, [inline, setOpen]);
-  useEffect(() => {
-    if (inline) return;
-    const onOpen = () => setOpen(true);
-    window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
-    return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);
-  }, [inline, setOpen]);
   const push = !inline && open && pushesContent(viewport);
   // On wide screens the open panel sits beside the page instead of over it:
   // the app shell pads its right side by --hootie-inset (App.tsx).
@@ -188,6 +184,18 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   const [override, setOverride] = useState<NestOption | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
+  // Opened from elsewhere (the welcome screen's tile, the empty Apps row);
+  // a question in the event goes into the box, unsent (PO-1615).
+  useEffect(() => {
+    if (inline) return;
+    const onOpen = (e: Event) => {
+      setOpen(true);
+      const q = draftOfOpenEvent(e);
+      if (q) setDraft((cur) => draftAfterOpen(cur, q));
+    };
+    window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);
+  }, [inline, setOpen]);
   const [busy, setBusy] = useState(false);
   /** What the polite live region says: status lines and the final line only
    *  — never the streamed answer (AC-H1-09). */

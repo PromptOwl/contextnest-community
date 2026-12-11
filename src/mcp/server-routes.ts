@@ -91,6 +91,7 @@ import { isSystemUser } from "../auth/systems.js";
 import { ONBOARDING_READ_TOOL_NAMES, ONBOARDING_TOOL_DEFINITIONS, ONBOARDING_TOOL_NAMES, handleOnboardingTool } from "./onboarding-tools.js";
 import { logTraceEvent } from "../telemetry/trace-log.js";
 import { APPEARANCE_READ_TOOL_NAMES, APPEARANCE_TOOL_DEFINITIONS, APPEARANCE_TOOL_NAMES, handleAppearanceTool } from "./appearance-tools.js";
+import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAMES, handleTemplateTool } from "./template-tools.js";
 import { isInitializeRequest, serverConnectInstructions } from "./connect-instructions.js";
 import { nestWebUrl } from "../shared/web-links.js";
 
@@ -441,6 +442,8 @@ export const SERVER_TOOL_DEFINITIONS = [
   ...ONBOARDING_TOOL_DEFINITIONS,
   // Server appearance (PO-1430): the navigation rail color, server-level only.
   ...APPEARANCE_TOOL_DEFINITIONS,
+  // Nest templates (PO-1619, PO-1620): they name their source nest and library, so server-level.
+  ...TEMPLATE_TOOL_DEFINITIONS,
   // Agent control room (po-1186): org-wide ledger + rollups (GET /ledger,
   // GET /rollups twins). Advertised only while the workflow plane is on.
   ...AGENT_ORG_TOOL_DEFINITIONS,
@@ -461,6 +464,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   "nest_index",
   ...ONBOARDING_READ_TOOL_NAMES,
   ...APPEARANCE_READ_TOOL_NAMES,
+  ...TEMPLATE_READ_TOOL_NAMES,
   "context_agent_ledger_org",
   "context_agent_rollups_org",
   "context_query",
@@ -563,6 +567,22 @@ async function handleServerToolCall(
       userId,
       userEmail,
       status,
+      durationMs: Date.now() - started,
+      client,
+    });
+    return out;
+  }
+
+  if (TEMPLATE_TOOL_NAMES.has(toolName)) {
+    const started = Date.now();
+    const out = await handleTemplateTool(toolName, args ?? {}, { userId, nestScope, contributorCredential: contributorCredential === true });
+    void logTraceEvent({
+      kind: "mcp",
+      tool: toolName,
+      nestId: null,
+      userId,
+      userEmail,
+      status: typeof out === "object" && out.isError ? 400 : 200,
       durationMs: Date.now() - started,
       client,
     });

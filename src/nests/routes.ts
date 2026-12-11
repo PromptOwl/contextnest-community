@@ -1,5 +1,6 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
+import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
@@ -28,6 +29,11 @@ import {
   isStewardshipEnabled,
   setStewardshipEnabled,
   nestAccessLogEnabled,
+  nestOpensOn,
+  setNestOpensOn,
+  parseNestOpensOn,
+  NEST_OPENS_ON,
+  DEFAULT_NEST_OPENS_ON,
   setAccessLogEnabled,
   disableStewardshipAndWipeGovernance,
   nestAllowsSelfApprove,
@@ -659,6 +665,8 @@ nestRoutes.get("/:nestId", async (c) => {
   // every org reader needs (on a shared server org readers span customers).
   const shown = withParsedBranding(nest) as Record<string, unknown> | null;
   if (shown && permission !== "owner" && permission !== "admin") delete shown.org_domains;
+  // Which view the nest opens on, never the raw column (NULL is Documents; PO-1627).
+  if (shown) shown.opens_on = parseNestOpensOn(shown.opens_on) ?? DEFAULT_NEST_OPENS_ON;
   const member = await isNestMember(nestId, userId);
   return c.json({
     nest: shown,
@@ -666,6 +674,9 @@ nestRoutes.get("/:nestId", async (c) => {
     roles: grant_only ? ["viewer"] : roles,
     myStewards,
     grant_only,
+    // Who gets Setup and which sections (GET /nests/:id/setup's own rule), or
+    // null: the app shows the Setup entry by this and nothing else.
+    setup: grant_only ? null : setupAccessOf(access.permission),
     // A person added to the nest (channelAccess's rule); a client shows channels when true.
     member,
     // Team chat (C2, PO-1197) is on for this caller here: the server switch,
@@ -794,6 +805,15 @@ nestRoutes.post("/:nestId/restore", async (c) => {
   return c.json({ restored: true });
 });
 
+// GET /nests/:nestId/setup — what the nest's Setup page shows (PO-1635): the
+// template, sources, agents, who can read it and where it opens, each part
+// under the gate its own store has. Owner/admin: all five sections; editor:
+// Sources, Agents, a read-only Who can read it; viewer 403; no access 404.
+// MCP twin: context_nest_setup.
+nestRoutes.get("/:nestId/setup", async (c) => {
+  return c.json(await nestSetup(c.req.param("nestId")!, c.get("userId")));
+});
+
 // GET /nests/:nestId/settings — read nest settings (stewardship enabled, etc.)
 nestRoutes.get("/:nestId/settings", async (c) => {
   const nestId = c.req.param("nestId")!;
@@ -816,6 +836,8 @@ nestRoutes.get("/:nestId/settings", async (c) => {
     review_sla_hours: await nestReviewSlaHours(nestId),
     access_log_enabled: await nestAccessLogEnabled(nestId),
     slack_link_access: await nestSlackLinkAccess(nestId),
+    // Which view the nest opens on: chat, documents or stream (PO-1627).
+    opens_on: await nestOpensOn(nestId),
     ...(await nestOrgContributions(nestId)),
   });
 });
@@ -856,6 +878,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     org_contributions?: unknown;
     org_domains?: unknown;
     slack_link_access?: unknown;
+    opens_on?: unknown;
   }>();
 
   // What a Slack account link does to nest access (PO-1624). Checked before
@@ -876,6 +899,12 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     throw new ValidationError(
       `review_sla_hours must be a whole number of hours between 1 and ${MAX_REVIEW_SLA_HOURS}, or null to turn it off`,
     );
+  }
+
+  // Where the nest opens (PO-1627): checked up front like the SLA.
+  const opensOn = body.opens_on === undefined ? undefined : parseNestOpensOn(body.opens_on);
+  if (opensOn === null) {
+    throw new ValidationError(`opens_on must be one of ${NEST_OPENS_ON.join(", ")}`);
   }
 
   // Task rules (exclusive tag namespaces, default stage, ticket numbering) are
@@ -1009,6 +1038,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
   }
   if (orgPatch) await setOrgContributions(nestId, orgPatch);
   if (slackLinkAccess) await setSlackLinkAccess(nestId, slackLinkAccess);
+  if (opensOn) await setNestOpensOn(nestId, opensOn);
 
   return c.json({
     stewardship_enabled: await isStewardshipEnabled(nestId),
@@ -1023,6 +1053,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     review_sla_hours: await nestReviewSlaHours(nestId),
     access_log_enabled: await nestAccessLogEnabled(nestId),
     slack_link_access: await nestSlackLinkAccess(nestId),
+    opens_on: await nestOpensOn(nestId),
     ...(await nestOrgContributions(nestId)),
     wiped,
   });

@@ -138,7 +138,7 @@ test.describe('Collaborators', () => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-owner');
 
     await owner.page.goto(owner.nest.id);
-    await expect(owner.page.collaboratorsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(owner.page.collaboratorsTab).toBeVisible();
     await expect(owner.page.visibilitySelect).toBeVisible();
     await expect(owner.page.headlessPanel).toBeVisible();
     await expect(owner.page.peopleWithAccess).toBeVisible();

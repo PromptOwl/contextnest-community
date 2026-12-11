@@ -101,6 +101,17 @@ export async function isPrivateContainer(nestId: string, nodeId: string): Promis
 
 export const isPrivateChannel = isPrivateContainer;
 
+/** Which of these containers are private, keyed as given: `nest\u0000node`.
+ *  For lists that name a channel per row (search hits, saved messages). */
+export async function privateFlags(keys: Iterable<string>): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const k of new Set(keys)) {
+    const [nestId, nodeId] = k.split("\u0000");
+    out.set(k, await isPrivateContainer(nestId, nodeId).catch(() => false));
+  }
+  return out;
+}
+
 /** Every private channel and conversation node of the nest, from the index. */
 export async function privateContainerIds(nestId: string): Promise<Set<string>> {
   const rows = (await getDb().all(

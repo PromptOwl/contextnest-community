@@ -703,7 +703,7 @@ export async function listAccessRequests(params: {
     let title: string;
     if (r.target_type === "node") {
       if (!titlesByNest.has(r.nest_id)) titlesByNest.set(r.nest_id, await buildTitleMap(r.nest_id));
-      title = titlesByNest.get(r.nest_id)!.get(r.target_id) ?? (await titleForNode(r.nest_id, r.target_id));
+      title = titlesByNest.get(r.nest_id)!.get(r.target_id) || (await titleForNode(r.nest_id, r.target_id));
     } else if (r.target_type === "folder") {
       title = prettyFolderPath(r.target_id);
     } else {

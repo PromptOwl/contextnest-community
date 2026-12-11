@@ -44,6 +44,12 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_appearance: read("View appearance", "Returns the server's navigation rail color; changes nothing."),
   context_appearance_update: overwrite("Set navigation color", "Replaces the server-wide navigation rail color for every user (an empty value restores the default)."),
   context_onboarding: read("Onboarding status", "Reads the caller's welcome-screen state, the activity trace and the caller's own distill job; changes nothing."),
+  // Nest templates (PO-1619).
+  context_template_libraries: read("List templates", "Lists the template libraries and their templates for a server admin; changes nothing."),
+  context_template_library_add: overwrite("Add template library", "Changes the server-wide list of template library nests (what every New nest picker offers)."),
+  context_template_library_remove: overwrite("Remove template library", "Removes a nest from the server-wide template library list, so its templates leave every New nest picker; no document is deleted."),
+  context_template_retire: add("Retire template", "Writes a manifest change as a new draft submitted for review in the library; takes effect only when a reviewer approves it."),
+  context_template_save: add("Save as template", "Writes a nest's snapshot into a template library as new drafts submitted for review; publishes nothing and overwrites no approved text (a re-save drafts a new version)."),
   context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
   context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),
@@ -148,6 +154,10 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
 
   // ─── Nest administration ────────────────────────────────────────────────
   context_headless: overwrite("Manage headless publishing", "Dispatches status, enable, disable, create_key and revoke_key; disabling pauses and revoking removes keys. The token goes only to the caller."),
+  context_nest_stream: read("Read the nest's Stream", "Lists drafts in review, edits made outside the app, recent decisions and changes the caller can read (PO-1629)."),
+  context_external_edit_decide: overwrite("Decide an outside edit", "Accepting commits an edit made outside the app as the document's new version; rejecting discards it."),
+  context_nest_setup: read("Read nest setup", "Reads the nest's Setup: template, sources, agents, who can read it, where it opens."),
+  context_opens_on: overwrite("Set the opening view", "Reads, or (owner/admin) replaces, which view the nest opens on: Chat, Documents or Stream."),
   context_set_visibility: overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet."),
   // Public links (PO-1365): /p/<slug> pages on the open web.
   context_public_links: read("List public links", "Lists the nest's publish rows and their URLs."),

@@ -38,12 +38,15 @@ describe("approve: publish first, then record", () => {
        VALUES ('st-1', ?, 'document', ?, 'reviewer@acme.com', 'reviewer', 'owner@acme.com')`,
       [nestId, nodeId],
     );
-    // The engine refuses to publish a rejected document.
+    // An archived document can't be published. (A rejected file under a
+    // pending review is put back in review by approve itself now —
+    // review-status-drift.test.ts — so that no longer makes one unpublishable.)
     const { engineCache } = await import("../src/nodes/engine.js");
     const { serializeDocument } = await import("@promptowl/contextnest-engine");
     const { storage } = await engineCache.get(nestId);
     const doc = await storage.readDocument(nodeId);
     doc.frontmatter.status = "rejected";
+    (doc.frontmatter as any).archived = { at: new Date().toISOString(), by: "owner@acme.com" };
     await storage.writeDocument(nodeId, serializeDocument(doc));
 
     const res = await jsonRequest(
@@ -55,7 +58,7 @@ describe("approve: publish first, then record", () => {
     );
 
     expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(res.data.error).toMatch(/^Couldn't publish this document:/);
+    expect(res.data.error).toMatch(/archived, so it can't be published/);
     const review = (await db.get(
       "SELECT status FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1",
       [nestId, nodeId],

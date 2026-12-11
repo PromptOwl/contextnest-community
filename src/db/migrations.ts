@@ -17,7 +17,7 @@ export const HIRED_AGENT_OWNER_BACKFILL = `
 /**
  * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
  * Slack account link makes the person a reader) as `automatic`; every other
- * nest keeps the column default, `ask_owner`. Runs once, under migration 114.
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 117 (was 114).
  * Decision to flip: drop this UPDATE and every existing nest asks the owner.
  */
 export const SLACK_LINK_ACCESS_BACKFILL = `
@@ -2995,15 +2995,43 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("111_access_request_invited_by");
   }
 
-  // 114: what a Slack account link does to nest access (PO-1624): ask_owner
+  // 115: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("115_nest_opens_on")) {
+    const nestCols115 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("115_nest_opens_on");
+  }
+
+  // 116: indexes for the review path (PO-1685). Every notifications query
+  //   matches the person with LOWER(user_email), which idx_notifications_user
+  //   (raw column) could not serve, so it is replaced; approve clears a
+  //   review's inbox rows by subject_id inside the node write lock; and the
+  //   document stream pages node_versions newest-first. Each was a full scan
+  //   that grew with the server's history. Renumbered from 113 when it was
+  //   stacked on development (115); ids are matched by their full string.
+  if (!hasMigration("116_review_path_indexes")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_notifications_user;
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+        ON notifications(LOWER(user_email), read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
+    `);
+    recordMigration("116_review_path_indexes");
+  }
+
+  // 117: what a Slack account link does to nest access (PO-1624): ask_owner
   //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
-  //   PR; 112 and 113 are taken by open branches (Hootie home, review-path
-  //   indexes in rollup 3).
-  if (!hasMigration("114_nest_slack_link_access")) {
+  //   PR, then 114; renumbered after rollup 3's 116 when the rollups were
+  //   stacked (RENUMBERED_MIGRATIONS keeps a database that ran 114 from
+  //   adding the column twice or re-running the backfill).
+  if (!hasMigration("117_nest_slack_link_access")) {
     db.transaction(() => {
       db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
     })();
-    recordMigration("114_nest_slack_link_access");
+    recordMigration("117_nest_slack_link_access");
   }
 }
 
