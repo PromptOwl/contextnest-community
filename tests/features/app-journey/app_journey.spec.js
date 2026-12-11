@@ -286,14 +286,15 @@ test.describe('The whole-app journey', () => {
 
     await step('EX-3 › the pin shows on Home', async () => {
       await page.goto('/');
-      const tile = page.getByTestId('home-apps').getByTestId(`app-tile-${view.id}`);
+      // A view's id is its path in the nest, so a tile is told apart by its nest.
+      const tile = page.getByTestId('home-apps').getByTestId(`app-tile-${view.id}`).filter({ hasText: journey.nestName });
       await expect(tile).toBeVisible(SLOW);
       await expect(tile).toContainText('Journey app');
       await expect(tile).toContainText(journey.nestName);
     });
 
     await step('EX-3 › open the app from its tile', async () => {
-      await page.getByTestId('home-apps').getByTestId(`app-tile-${view.id}`).getByRole('link').click();
+      await page.getByTestId('home-apps').getByTestId(`app-tile-${view.id}`).filter({ hasText: journey.nestName }).getByRole('link').click();
       await expect(page).toHaveURL(/[?&]app=1(&|$)/, SLOW);
       await expect(page).toHaveURL(new RegExp(`/nest/${journey.nestId}`));
     });
@@ -363,7 +364,9 @@ test.describe('The whole-app journey', () => {
       await page.reload();
       await expect(page.getByRole('heading', { name: `${name}-general`, level: 2 })).toBeVisible(SLOW);
       const row = page.getByTestId('channel-row').filter({ hasText: new RegExp(`^\\W*${name}\\W*\\d*$`) });
-      await expect(row.getByTestId('channel-unread')).toHaveText('1', SLOW);
+      // The reader's message, plus the nest agent's opener when it lands after
+      // the owner looked: a count, not an exact number.
+      await expect(row.getByTestId('channel-unread')).toHaveText(/^[1-9]\d*$/, SLOW);
     });
 
     await step('EX-4 › open the channel: the unread badge clears', async () => {
