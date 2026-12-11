@@ -42,6 +42,7 @@ import { upsertAgent, type MetacognitionAgent } from "../metacognition/store.js"
 import { displayNames } from "./message-meta.js";
 import { getNestAgent, NEST_AGENT_NODE, withAgentConfigLock } from "./nest-agent.js";
 import { withNodeWriteLock } from "../shared/node-write-lock.js";
+import { channelNameOf } from "./channel-node.js";
 
 const PREVIEW_MAX = 600;
 const MAX_DIFF_LINES = 40;
@@ -84,6 +85,13 @@ export interface SuggestionMark {
   error?: string;
   /** #590 compatibility: no agent handle is woken by a decision. */
   proposed_by: null;
+  // ── Approve always (story 4, PO-1552) ──
+  /** Saved by Approve always: under whose approval, and when (EX-1, EX-5). */
+  auto?: { by: string; at: string; version?: number | null };
+  /** Undone (EX-9): who and when. The document is archived, its history kept. */
+  undone?: { by: string; at: string };
+  /** Approve always was on but this one asks, and why (EX-2, EX-6, EX-8, EX-12, EX-15, EX-16). */
+  auto_note?: string;
 }
 
 // ─── Sensitive talk (EX-16) ─────────────────────────────────────────────
@@ -119,7 +127,7 @@ export async function wasDismissed(nestId: string, key: string): Promise<boolean
   return dismissalsOf(await getNestAgent(nestId)).some((d) => d.key === key);
 }
 
-function rememberDismissal(nestId: string, key: string, by: string): Promise<void> {
+export function rememberDismissal(nestId: string, key: string, by: string): Promise<void> {
   return withAgentConfigLock(nestId, async () => {
     const agent = await getNestAgent(nestId);
     if (!agent) return;
@@ -155,6 +163,17 @@ async function bodyAt(nestId: string, nodeId: string): Promise<{ title: string; 
   const { storage } = await engineCache.get(nestId);
   const doc = await storage.readDocument(nodeId);
   return { title: String(doc.frontmatter.title ?? nodeId), body: doc.body ?? "", tags: ((doc.frontmatter.tags ?? []) as string[]).map((t) => String(t).replace(/^#/, "")) };
+}
+
+/**
+ * The draft moved on since its card was made: the card shows the draft as
+ * it is now (version, title, preview, tags), so whoever decides it sees what
+ * would be published.
+ */
+export async function refreshCard(nestId: string, loc: CardLocation, patch: Partial<SuggestionMark> = {}): Promise<SuggestionMark> {
+  const doc = await bodyAt(nestId, loc.mark.node_id);
+  const version = await getCurrentVersion(nestId, loc.mark.node_id);
+  return saveMark(loc, { ...patch, version, title: doc.title, preview: previewOf(doc.body), tags: doc.tags });
 }
 
 /** The approved text an edit is made against, read before the edit is filed. */
@@ -258,18 +277,18 @@ export async function locateCard(nestId: string, channelId: string, messageId: s
   return { messageId: row.id, channelId, mark, client };
 }
 
-async function saveMark(loc: CardLocation, patch: Partial<SuggestionMark>): Promise<SuggestionMark> {
+export async function saveMark(loc: CardLocation, patch: Partial<SuggestionMark>): Promise<SuggestionMark> {
   const mark = { ...loc.mark, ...patch };
   for (const k of Object.keys(patch) as Array<keyof SuggestionMark>) if (patch[k] === undefined) delete mark[k];
   await getDb().run("UPDATE annotation_comments SET client_json = ? WHERE id = ?", [serializeClient({ ...loc.client, proposal: mark } as unknown as ClientMetadata), loc.messageId]);
   return mark;
 }
 
-export type CardDecision = "approve" | "edit" | "dismiss";
+export type CardDecision = "approve" | "edit" | "dismiss" | "approve_always" | "undo";
 
 export interface CardResult {
   /** What the card says now. */
-  outcome: "approved" | "waiting_for_reviewer" | "dismissed";
+  outcome: "approved" | "waiting_for_reviewer" | "dismissed" | "undone";
   node_id: string;
   decided_by: string;
   card: SuggestionMark;
@@ -285,17 +304,61 @@ async function reviewRow(nestId: string, reviewId: string) {
  * A person decides a card. The caller has already been checked as able to
  * read and post in the channel (the route). Agents never decide (EX-20).
  */
-export function decideCard(caller: Caller, loc: CardLocation, decision: unknown, input: { content?: unknown; baseUrl?: string }): Promise<CardResult> {
+export function decideCard(
+  caller: Caller,
+  loc: CardLocation,
+  decision: unknown,
+  input: { content?: unknown; baseUrl?: string; confirm?: unknown; signedIn?: boolean },
+): Promise<CardResult & { approve_always?: unknown; stopped?: boolean }> {
   // One decision per card at a time (EX-7), each on the card as it is now: two taps never overwrite each other.
-  return withNodeWriteLock(cardLockKey(loc.messageId), async () => decide(caller, await locateCard(caller.nestId, loc.channelId, loc.messageId), decision, input));
+  return withCardLock(loc.messageId, async () => decide(caller, await locateCard(caller.nestId, loc.channelId, loc.messageId), decision, input));
 }
 
 const cardLockKey = (messageId: string) => `suggestion-card::${messageId}`;
 
-async function decide(caller: Caller, loc: CardLocation, decision: unknown, input: { content?: unknown; baseUrl?: string }): Promise<CardResult> {
-  if (decision !== "approve" && decision !== "edit" && decision !== "dismiss") throw new ValidationError('decision must be "approve", "edit" or "dismiss"');
+/** Run fn holding one card's lock: decisions, withdrawals and Approve always's save never overlap on a card. */
+export function withCardLock<T>(messageId: string, fn: () => Promise<T>): Promise<T> {
+  return withNodeWriteLock(cardLockKey(messageId), fn);
+}
+
+async function decide(
+  caller: Caller,
+  loc: CardLocation,
+  decision: unknown,
+  input: { content?: unknown; baseUrl?: string; confirm?: unknown; signedIn?: boolean },
+): Promise<CardResult & { approve_always?: unknown; stopped?: boolean }> {
+  if (decision !== "approve" && decision !== "edit" && decision !== "dismiss" && decision !== "approve_always" && decision !== "undo") {
+    throw new ValidationError('decision must be "approve", "edit", "dismiss", "approve_always" or "undo"');
+  }
   if (await agentPrincipalOf(caller.userId)) throw new ForbiddenError("An agent cannot decide a suggestion. A person approves it.");
   const { nestId } = caller;
+  // Story 4 (PO-1552): Undo a save that Approve always made (EX-9, EX-10, EX-12).
+  if (decision === "undo") {
+    const { undoSaved } = await import("./approve-always.js");
+    const r = await undoSaved(caller, loc, input.confirm);
+    return { outcome: "undone", node_id: r.node_id, decided_by: caller.userEmail, card: r.card, stopped: r.stopped };
+  }
+  // Story 4: approve this one and turn on Approve always here, for this
+  // person, signed in to the app (EX-1, EX-7, EX-13). Checked BEFORE the approval.
+  if (decision === "approve_always") {
+    const { ONLY_SIGNED_IN, setApproveAlways, viewFor } = await import("./approve-always.js");
+    if (!input.signedIn) throw new ForbiddenError(ONLY_SIGNED_IN);
+    if (loc.mark.kind !== "new") throw new ValidationError("Approve always covers new documents only. Approve this edit on its own.");
+    const channel = channelNameOf(loc.channelId) ?? "";
+    // A private channel is never watched with Approve always (EX-3): refuse
+    // before approving, not after (PO-1552 review).
+    const { isPrivateContainer } = await import("../chat/containers.js");
+    if (await isPrivateContainer(nestId, loc.channelId)) {
+      throw new ValidationError("Approve always is for public channels only. Approve this one on its own.");
+    }
+    const pre = await viewFor({ ...caller, signedIn: true }, loc.channelId, channel, false);
+    if (!pre.mine && !pre.can_turn_on) throw new ForbiddenError(pre.refusal ?? "Approve always is not offered to you here.");
+    // Already inside this card's lock: approve directly, not through decideCard (which would wait on itself).
+    const res = await decide(caller, loc, "approve", input);
+    if (res.outcome !== "approved") return res;
+    const on = await setApproveAlways({ ...caller, signedIn: true }, loc.channelId, true);
+    return { ...res, approve_always: on.approve_always };
+  }
   // A viewer reads the card and cannot decide it (EX-4): deciding needs write access.
   const access = await resolveNestAccess(nestId, caller.userId);
   if (!["write", "admin", "owner"].includes(access.permission)) throw new ForbiddenError("Only someone who can edit this nest can decide a suggestion.");
@@ -385,7 +448,7 @@ export async function withdrawCardsFrom(nestId: string, channelId: string, delet
       const mark = client?.proposal as SuggestionMark | undefined;
       if (client?.nest_agent !== true || !mark || mark.withdrawn || !mark.sources?.message_ids?.includes(deletedMessageId)) continue;
       const persona = (await getNestAgent(nestId))?.persona.email ?? by;
-      await withNodeWriteLock(cardLockKey(r.id), async () => {
+      await withCardLock(r.id, async () => {
         // Checked under the card's lock: a decision a moment ago wins.
         if ((await reviewRow(nestId, mark.review_id))?.status !== "pending") return;
         await cancelReview({ nestId, nodeId: mark.node_id, cancelledBy: persona }).catch(() => {});
@@ -398,6 +461,7 @@ export async function withdrawCardsFrom(nestId: string, channelId: string, delet
 }
 
 export function cardText(r: CardResult): string {
+  if (r.outcome === "undone") return `Undone. ${r.card.title} (${r.node_id}) is archived; its history is kept. The nest agent will not suggest it again.`;
   if (r.outcome === "approved") return `Approved. ${r.card.title} (${r.node_id}) is published.`;
   if (r.outcome === "waiting_for_reviewer") return `Sent to the review queue. A reviewer decides ${r.card.title}; the card says it is waiting.`;
   return `Dismissed. ${r.card.title} will not be suggested again. Nobody was told.`;

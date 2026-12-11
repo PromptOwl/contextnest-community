@@ -26,9 +26,11 @@ export interface NestPageContext {
   folder?: string;
   /** Board: the card to bring into view and mark (a task opened from Home). */
   focusCard?: string;
-  /** Channels: the selected channel and the open thread (?channel=&thread=). */
+  /** Channels: the selected channel, the expanded thread and the message
+   *  highlighted in it (?channel=&thread=&message=). */
   channel?: string;
   thread?: string;
+  message?: string;
   /** Channels: select a channel and/or open a thread; App writes the URL.
    *  `replace` keeps it off the Back stack (choosing the landing channel). */
   setChannelLocation?: (

@@ -25,7 +25,7 @@ import { cardRoutes } from "./stream/card-routes.js";
 import { agentWebhookRoutes } from "./stream/agent-webhook-routes.js";
 import { hireRoutes, recommendationRoutes } from "./hire/routes.js";
 import { promoteRoutes } from "./stream/promote-routes.js";
-import { decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
+import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
 import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
@@ -4252,6 +4252,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId/channels", memoryChannelRoutes);
   // Cold start story 2 (PO-1550): the nest agent's name.
   nestsApp.route("/:nestId/nest-agent", nestAgentRoutes);
+  // Cold start story 4 (PO-1552): every Approve always in the nest (owner/admin) or your own.
+  nestsApp.route("/:nestId/approve-always", approveAlwaysRoutes);
   // The nest in the conversation (team chat C7, PO-1198): ask, agent
   // profiles, handoffs. Behind the channels switch (middleware above).
   nestsApp.route("/:nestId", agentRoutes);

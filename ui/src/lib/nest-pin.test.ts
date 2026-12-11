@@ -3,7 +3,7 @@
  * draws, and the optimistic toggle every pin control shares.
  */
 import { describe, it, expect, vi } from "vitest";
-import { railNestRows, withNestPinned, toggleNestPin, createPinGuard } from "./nest-pin";
+import { railNestRows, railNestDepth, withNestPinned, toggleNestPin, createPinGuard } from "./nest-pin";
 
 const nest = (id: string, name: string, pinned = false) => ({ id, name, pinned });
 
@@ -43,6 +43,36 @@ describe("railNestRows — the rail's nest order", () => {
     const copy = list.map((n) => n.id);
     railNestRows(list, null, "");
     expect(list.map((n) => n.id)).toEqual(copy);
+  });
+});
+
+describe("railNestRows — a private channel's own nest sits under its nest (PO-1555)", () => {
+  const ch = (id: string, name: string, parent: string, channel: string) => ({
+    id,
+    name,
+    pinned: false,
+    channel_of: { nest_id: parent, nest_name: "Fernhill", channel },
+  });
+  const list = [nest("z", "Zeta"), ch("l", "leads", "f", "leads"), nest("f", "Fernhill"), ch("b", "board", "f", "board")];
+  const ids = (rows: Array<{ id: string }>) => rows.map((r) => r.id);
+
+  it("is never a top-level row: it follows its nest, channel nests by name", () => {
+    expect(ids(railNestRows(list, null, ""))).toEqual(["f", "b", "l", "z"]);
+    expect(railNestRows(list, null, "").map((r) => railNestDepth(r, list))).toEqual([0, 1, 1, 0]);
+  });
+
+  it("opened, it keeps its nest first with it, not jump to the top alone", () => {
+    expect(ids(railNestRows(list, "l", ""))).toEqual(["f", "b", "l", "z"]);
+  });
+
+  it("a filter that matches only the channel nest keeps its nest above it", () => {
+    expect(ids(railNestRows(list, null, "lea"))).toEqual(["f", "l"]);
+  });
+
+  it("whose nest is not in the list stays a row of its own", () => {
+    const alone = [nest("z", "Zeta"), ch("l", "leads", "gone", "leads")];
+    expect(ids(railNestRows(alone, null, ""))).toEqual(["l", "z"]);
+    expect(railNestDepth(alone[1], alone)).toBe(0);
   });
 });
 

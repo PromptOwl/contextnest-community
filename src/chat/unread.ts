@@ -13,6 +13,7 @@ import { config } from "../config.js";
 import { ensureNodeIndex, readIndexedNodes } from "../nodes/node-index.js";
 import { filterAccessible } from "../governance/access-guard.js";
 import { listVisibleNests } from "../nests/service.js";
+import { channelOfNests } from "./chat-nests.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { ARCHIVED_TAG, channelNameOf, hasTag, isChannelDoc, isChannelId } from "../channels/channel-node.js";
 import { channelStats, isNestMember } from "../channels/channel-service.js";
@@ -52,7 +53,11 @@ async function build(
   const { userId, email } = params;
   // Every nest at once, not one after another: the per-nest checks are
   // independent, and in sequence their latencies added up per visible nest.
-  const visible = (await listVisibleNests(userId)).filter((n) => !params.onlyNestId || n.id === params.onlyNestId);
+  const listed = (await listVisibleNests(userId)).filter((n) => !params.onlyNestId || n.id === params.onlyNestId);
+  // A private channel's own nest (PO-1555) has no chat of its own: its talk
+  // is the channel, in the parent nest. It is not a chat group.
+  const channelNests = await channelOfNests(listed.map((n) => n.id));
+  const visible = listed.filter((n) => !channelNests.has(n.id));
   const eligible = await Promise.all(
     visible.map(async (n) => (await nestChatEnabled(n.id)) && (await isNestMember(n.id, userId))),
   );

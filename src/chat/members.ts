@@ -189,6 +189,8 @@ export async function leaveChannel(caller: Caller, rawName: unknown): Promise<{ 
   }
   await removePersonMember(caller.nestId, node.id, caller.userId);
   await syncContainerNest(caller.nestId, node.id);
+  // Cold start story 4 (PO-1552): leaving a channel ends your Approve always there.
+  await (await import("../channels/approve-always.js")).endOnLeave(caller.nestId, node.id, caller.userId).catch(() => {});
   emitChatEvent(caller.nestId, { type: "membership.changed", conversation: node.id, action: "left", member: me, by: me });
   return { left: true, channel: node.id };
 }

@@ -22,7 +22,7 @@
 import { randomBytes } from "node:crypto";
 import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from "./model.js";
 import type { ModelRoute } from "../shared/model-route.js";
-import { callCap, spend, type ToolKind, type TurnContext } from "./turn.js";
+import { callCap, callSeat, spend, type ToolKind, type TurnContext } from "./turn.js";
 import type { HootieCard } from "./cards.js";
 
 /** What a tool hands back: what the model reads, and maybe a card. */
@@ -160,12 +160,17 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     if (toolCalls.length === 0 || spent || specs.length === 0) return;
 
     messages.push({ role: "assistant", content: assistant });
-    const results: unknown[] = [];
+    // One round's calls are independent (the model asked for them together,
+    // before seeing any result), so they run at once (PO-1661). Each is
+    // checked, budgeted and announced in the order asked; results go back in
+    // that order too.
+    type Ran = { content: string; isError: boolean; ran?: { tool: string; input: unknown }; card?: HootieCard };
+    type Slot = Ran & { id: string; run?: () => Promise<Ran> };
+    const slots: Slot[] = [];
+    let announced = false;
     for (const call of toolCalls) {
       if (signal.aborted) return;
       const tool = byName.get(call.name);
-      let content: string;
-      let isError = false;
       let invalid: string | null = null;
       if (tool && !turn.answerOnly) {
         try {
@@ -179,26 +184,23 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
       if (!tool) {
         // Counts against the cap too, or a model inventing names loops forever.
         calls++;
-        content = `There is no tool named ${call.name}.`;
-        isError = true;
+        slots.push({ id: call.id, content: `There is no tool named ${call.name}.`, isError: true });
         turn.rejectedCall = true;
       } else if (turn.answerOnly) {
-        content = "No more tool calls for this question. Answer with what you have.";
-        isError = true;
+        slots.push({ id: call.id, content: "No more tool calls for this question. Answer with what you have.", isError: true });
       } else if (invalid !== null) {
         // Malformed, or names something this turn never returned: not run,
         // and nothing more runs this turn (§3.1 degraded mode b).
-        content = invalid;
-        isError = true;
+        slots.push({ id: call.id, content: invalid, isError: true });
         turn.rejectedCall = true;
       } else if (calls >= maxCalls || !spend(turn, kindOf(tool, call.input))) {
-        content = SPENT[kindOf(tool, call.input)] ?? "No more reads for this question. Answer with what you have.";
-        isError = true;
+        slots.push({ id: call.id, content: SPENT[kindOf(tool, call.input)] ?? "No more reads for this question. Answer with what you have.", isError: true });
       } else {
-        // Before the status line too: someone removed hears nothing more.
-        await gate();
+        // Before the first status line too: someone removed hears nothing more.
+        if (!announced) await gate();
+        announced = true;
         if (signal.aborted) return;
-        calls++;
+        const seat = ++calls;
         let line: StatusLine;
         try {
           const s = await tool.status(call.input);
@@ -208,27 +210,48 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           line = { text: "Looking" };
         }
         yield { type: "status", tool: tool.name, text: line.text, input: call.input, ...(line.node ? { node: line.node } : {}) };
-        if (signal.aborted) return;
-        // And again right before the run: writing the status line awaits
-        // the client, which can stall — the first check is not "now".
-        await gate();
-        if (signal.aborted) return;
-        try {
-          const out = await tool.run(call.input, signal);
-          ({ content, isError = false } = out);
-          turn?.calls.push({ tool: tool.name, input: call.input });
-          if (out.card && !isError) yield { type: "card", card: out.card };
-          // Whatever a tool hands back is data, an error as much as a
-          // result: an outside tool's error text is the outside server's.
-          content = frameAsData(content, fence);
-        } catch (err) {
-          console.error(`[hootie] tool ${call.name} failed`, err);
-          content = `${call.name} failed. Answer with the documents you have.`;
-          isError = true;
-        }
+        slots.push({
+          id: call.id,
+          content: "",
+          isError: false,
+          run: async () => {
+            try {
+              // The seat keeps the confirm card in the order asked (confirm.ts).
+              const out = await callSeat.run(seat, () => tool.run(call.input, signal));
+              const isError = out.isError ?? false;
+              return {
+                // Whatever a tool hands back is data, an error as much as a
+                // result: an outside tool's error text is the outside server's.
+                content: frameAsData(out.content, fence),
+                isError,
+                ran: { tool: tool.name, input: call.input },
+                ...(out.card && !isError ? { card: out.card } : {}),
+              };
+            } catch (err) {
+              console.error(`[hootie] tool ${call.name} failed`, err);
+              return { content: `${call.name} failed. Answer with the documents you have.`, isError: true };
+            }
+          },
+        });
       }
-      results.push({ type: "tool_result", tool_use_id: call.id, content, ...(isError ? { is_error: true } : {}) });
     }
+    if (signal.aborted) return;
+    if (announced) {
+      // And again right before the runs: writing the status lines awaits
+      // the client, which can stall — the first check is not "now".
+      await gate();
+      if (signal.aborted) return;
+      const outs = await Promise.all(slots.map((slot) => slot.run?.()));
+      outs.forEach((out, i) => {
+        if (out) Object.assign(slots[i], out);
+      });
+      // In the order asked: the turn's record of calls, and any card a tool made.
+      for (const slot of slots) {
+        if (slot.ran) turn.calls.push(slot.ran);
+        if (slot.card) yield { type: "card", card: slot.card };
+      }
+    }
+    const results = slots.map((slot) => ({ type: "tool_result", tool_use_id: slot.id, content: slot.content, ...(slot.isError ? { is_error: true } : {}) }));
     if (signal.aborted) return;
     messages.push({ role: "user", content: results });
   }

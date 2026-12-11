@@ -173,6 +173,7 @@ async function* answer(
   state = { started: false },
 ): AsyncGenerator<string, RoundResult> {
   const startedAt = Date.now();
+  let firstTextAt = 0;
   const last = params.messages[params.messages.length - 1]?.content ?? "";
   const tools = params.tools?.length
     ? {
@@ -203,6 +204,10 @@ async function* answer(
           thinking: { type: "adaptive" },
           output_config: { effort: "medium" },
           ...tools,
+          // The tool list is the same for every question of its kind, so it
+          // is cached on its own (PO-1661): a first round reads it from the
+          // cache even though the system prompt (with retrieval) is new.
+          ...(tools.tools ? { tools: cacheLast(tools.tools) } : {}),
         }
       : // The bare request every Messages-speaking model accepts.
         {
@@ -219,6 +224,7 @@ async function* answer(
       event.type === "content_block_delta" &&
       event.delta.type === "text_delta"
     ) {
+      if (!state.started) firstTextAt = Date.now();
       state.started = true;
       yield event.delta.text;
     }
@@ -232,8 +238,9 @@ async function* answer(
   const u = final.usage;
   console.log(
     `[hootie] ← response model=${final.model} stop=${final.stop_reason} in=${u?.input_tokens ?? "?"} ` +
-      `out=${u?.output_tokens ?? "?"} cache_read=${u?.cache_read_input_tokens ?? 0} ` +
-      `text=${text.length} chars tool_calls=${toolCalls.length} ${((Date.now() - startedAt) / 1000).toFixed(1)}s`,
+      `out=${u?.output_tokens ?? "?"} cache_read=${u?.cache_read_input_tokens ?? 0} cache_write=${u?.cache_creation_input_tokens ?? 0} ` +
+      `text=${text.length} chars tool_calls=${toolCalls.length} ${((Date.now() - startedAt) / 1000).toFixed(1)}s` +
+      ` first_text=${firstTextAt ? `${((firstTextAt - startedAt) / 1000).toFixed(1)}s` : "-"}`,
   );
   if (config.HOOTIE_DEBUG_LOG) console.log("[hootie][debug] answer:\n" + text);
   if (final.stop_reason === "refusal") {
@@ -242,6 +249,11 @@ async function* answer(
     );
   }
   return { toolCalls, assistant: content };
+}
+
+/** The list with a cache breakpoint on its last entry (tools precede system). */
+function cacheLast(tools: Anthropic.Messages.Tool[]): Anthropic.Messages.Tool[] {
+  return tools.map((t, i) => (i === tools.length - 1 ? { ...t, cache_control: { type: "ephemeral" as const } } : t));
 }
 
 /**

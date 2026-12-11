@@ -228,10 +228,12 @@ type View =
       isAnonOwned: boolean;
       readerMode?: boolean;
       isArchived?: boolean;
-      /** The selected channel and the open thread (?channel=&thread=), so a
-       *  reload, Back/Forward and a copied link restore the same view. */
+      /** The selected channel, the expanded thread and the message a link
+       *  named (?channel=&thread=&message=), so a reload, Back/Forward and a
+       *  copied link restore the same view. */
       channel?: string;
       thread?: string;
+      message?: string;
     }
   | {
       page: "board";
@@ -1137,7 +1139,7 @@ export default function App() {
     open: (t) => {
       const nav = appNavRef.current;
       if (!nav) return;
-      if (t.kind === "channel") nav.openChannel(t.nestId, t.nestName, t.channel, t.thread);
+      if (t.kind === "channel") nav.openChannel(t.nestId, t.nestName, t.channel, t.thread, t.message);
       else if (t.kind === "document") nav.openReview(t.nestId, t.nestName, t.nodeId, t.thread ? { thread: t.thread } : undefined);
       else if (t.kind === "review") nav.openReviewPane(t.nestId, t.nestName, t.nodeId);
       else setView({ page: "dashboard", tab: "my-work" });
@@ -1230,9 +1232,9 @@ export default function App() {
           returnTo: viewRef.current,
         }),
       // A channel mention in My Work: in-app, straight to the thread.
-      openChannel: (nestId, nestName, channel, thread) =>
+      openChannel: (nestId, nestName, channel, thread, message) =>
         withNestCaps(nestId, (caps) =>
-          setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }),
+          setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined, message: (thread && message) || undefined }),
         ),
       // Home rail (PO-1628): a decision opens its nest's Stream; a task its
       // card on that nest's Board (EX-31).
@@ -2461,6 +2463,7 @@ export default function App() {
             focusCard: v.page === "board" ? v.focusCard : undefined,
             channel: v.page === "channels" ? v.channel : undefined,
             thread: v.page === "channels" ? v.thread : undefined,
+            message: v.page === "channels" ? v.message : undefined,
             // Not a guarded navigation (the page holds no unsaved document),
             // and functional so it never writes over a newer view.
             setChannelLocation: (loc: { channel: string | null; thread?: string | null }, opts?: { replace?: boolean }) => {
@@ -2469,7 +2472,7 @@ export default function App() {
               const to = nextChannelLocation(viewRef.current, v.nestId, loc);
               if (!to) return;
               if (opts?.replace) replaceNextRef.current = true;
-              setViewNow((cur) => (cur.page === "channels" && cur.nestId === v.nestId ? { ...cur, ...to } : cur));
+              setViewNow((cur) => (cur.page === "channels" && cur.nestId === v.nestId ? { ...cur, ...to, message: undefined } : cur));
             },
           };
           return (

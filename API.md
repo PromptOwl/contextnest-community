@@ -3831,6 +3831,38 @@ Body `{ "decision": "approve" | "edit" | "dismiss", "content"?: "<full new body,
 
 MCP twin: `context_channel_watch` `action: "decide"` with `message_id`, `decision`, `content`.
 
+#### Approve always — `/nests/:nestId/channels/:name/approve-always` (cold start story 4, PO-1552)
+
+One person lets the nest agent's **new documents** in **one public channel** be approved under their name, without asking (decision D1). Never an edit, never a prime, always-included or `governed/` document, never a private channel.
+
+- `GET …/channels/:name/approve-always` → `{ "approve_always": { "on", "mine", "holder_name", "since", "expires_at", "can_turn_on", "can_turn_off", "refusal", "saved_last_hour", "limit_per_hour", "days" } }`. Any member who can read the channel; `404` otherwise.
+- `PUT …/channels/:name/approve-always { "enabled": true | false }`. **On:** a person signed in to the app (session cookie). An API key, an agent principal and MCP are `403` (*"Only a person signed in to the app can turn on Approve always…"*). The person must be able to approve the nest agent's new documents here (`403` otherwise); a private channel is `400`; someone else already holding it is `409`. Turning it on joins the person to the channel. **Off:** the holder, the nest's owner or an admin, or any key or agent principal; anyone else `403`. The holder gets one inbox note when someone else turns it off.
+- `GET /nests/:nestId/approve-always` → `{ "approve_always": [ { "user_name", "user_email", "channel", "since", "expires_at", … } ], "all" }`: every one in the nest for an owner or admin (`all: true`), the caller's own for anyone else.
+- On a suggestion card: `POST …/messages/:messageId/card { "decision": "approve_always" }` approves this card and turns it on (session only, same rules); `{ "decision": "undo", "confirm"?: true }` undoes a save Approve always made: the document is archived (history kept) and is not suggested again. Holder or owner/admin, within 24 hours. `409 { "code": "undo_needs_confirm", "needs_confirm": true, "lost": [...] }` when someone changed it since the save, until `confirm: true`.
+- Each save is checked by the server, never the model, just before it happens: new document, nest agent only, public channel, under 90 days, the person still in the channel, the person may approve it now (`canUserApprove`), not governed, under `CHANNEL_APPROVE_ALWAYS_PER_HOUR` saves in the last hour, and still on. A failed check leaves the card for a person with `proposal.auto_note` saying why. It ends by itself (inbox note) after 90 days, when the person leaves the channel or loses approve rights, and when their two most recent saves were both undone.
+- Cards carry `proposal.auto { by, at, version }`, `auto_by_name`, `undone { by, at }`, and per reader `can_undo` and `can_approve_always`. The person gets one inbox note per save (`approve_always_saved`, in My Work).
+- MCP: `context_channel_watch` actions `approve_always` (read) and `approve_always_off`; `decide` with `undo`. No way to turn it on over MCP.
+
+#### The cheap check every few messages (cold start story 5, PO-1553)
+
+Server setting `CHANNEL_TURN_CHECK=true` (off by default; see CONFIGURATION.md). In a channel an agent watches, in either mode, every `CHANNEL_TURN_CHECK_EVERY` messages (default 3) one small model call answers yes or no. A yes starts the full run with `trigger: "turns"` (it reads the newest batch since its cursor, and in asks mode it stands in for the ask). The full run keeps every rule it had; the check can only start it.
+
+- Joined: at most one check a minute per channel. Two server processes check once (a compare-and-set in `stream_marks`, kind `turn_check`).
+- An ask ("@nest remember this") skips the check and starts the count again.
+- `CHANNEL_TURN_CHECK_PER_DAY` checks per nest per UTC day. Past it, no check until midnight UTC.
+- A failed check is recorded and nothing is posted; in quiet mode the quiet window still runs.
+- Each check is a `runs` row: `triggered_by: "check:<channel>"`, `trace: { kind: "turn_check", answer: "yes"|"no"|null, messages, model, usage, est_cost_usd, reason_code? }`. Never message text. Check rows do not count toward `METACOGNITION_STARTS_PER_HOUR`.
+
+`GET /nests/:nestId/channels/:name/watch` → `watch.checks`:
+
+```json
+{ "on": true, "every": 3, "per_day": 200, "used_today": 14,
+  "today": { "checks": 9, "yes": 2, "failed": 0, "full_runs": 2, "proposals": 1 },
+  "cost_usd_today": 0.0031, "limit_reached": false, "resets_at": "2026-12-05T00:00:00.000Z" }
+```
+
+`cost_usd_today` is for owners and admins; `null` for everyone else. `watch.last_run.trigger` may be `"turns"`. MCP: `context_channel_watch` action `get` includes the same.
+
 #### The nest agent's name — `/nests/:nestId/nest-agent` (team chat on)
 
 - **GET** → `{ "nest_agent": { "name", "default_name", "named", "handle", "previous_handles", "history": [{ "name", "previous", "by", "at" }], "can_rename" } }` (any person added to the nest; `404` otherwise). Unnamed it is "<nest name> agent".

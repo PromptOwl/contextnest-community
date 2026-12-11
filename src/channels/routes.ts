@@ -119,7 +119,9 @@ channelRoutes.post("/:name/messages/:messageId/card", async (c) => {
   if (refusal) throw new ForbiddenError(refusal.error);
   const loc = await locateCard(who.nestId, node.id, c.req.param("messageId")!);
   const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  return c.json(await decideCard(who, loc, b.decision, { content: b.content, baseUrl: new URL(c.req.url).origin }));
+  // Story 4 (PO-1552): "approve_always" needs a person signed in to the app (a session, EX-13); "undo" takes `confirm` (EX-10).
+  const signedIn = c.get("apiKeyId") === null && c.get("principalKind") === "human";
+  return c.json(await decideCard(who, loc, b.decision, { content: b.content, confirm: b.confirm, signedIn, baseUrl: new URL(c.req.url).origin }));
 });
 
 /** `:name` may be a node id, so it arrives URL-encoded. */

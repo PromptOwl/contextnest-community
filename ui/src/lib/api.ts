@@ -3410,6 +3410,10 @@ export interface ChannelMessage {
   /** An approve card (#590); from the nest agent, a suggestion (PO-1551);
    *  from an agent at work, a draft in the review queue (PO-1655). */
   proposal?: ChannelSuggestion | AgentProposal;
+  /** Text a model wrote (a Hootie answer): rendered as untrusted text. */
+  model_answer?: true;
+  /** A Hootie answer still being written into the thread (PO-1661). */
+  streaming?: true;
   // ── Agents room (PO-1655) ──
   /** An agent's work: each tool it called, as the server's status line. */
   steps?: AgentStep[];
@@ -3444,13 +3448,68 @@ export interface ChannelSuggestion {
   error?: string;
   /** May THIS reader decide it (a person who can edit; never a viewer or an agent). */
   can_decide?: boolean;
+  // ── Approve always (story 4, PO-1552) ──
+  /** Saved by Approve always: under whose approval and when. */
+  auto?: { by: string; at: string; version?: number | null };
+  auto_by_name?: string | null;
+  /** Undone: archived, its history kept. */
+  undone?: { by: string; at: string };
+  /** May THIS reader Undo it (the holder or an owner/admin, within a day). */
+  can_undo?: boolean;
+  /** Is "Approve always" offered to THIS reader on this card. */
+  can_approve_always?: boolean;
+  /** Approve always was on, but this one asks: why. */
+  auto_note?: string;
+}
+
+/** Approve always in one channel (story 4, PO-1552). */
+export interface ApproveAlwaysView {
+  channel: string;
+  on: boolean;
+  mine: boolean;
+  holder_name: string | null;
+  since: string | null;
+  expires_at: string | null;
+  can_turn_on: boolean;
+  can_turn_off: boolean;
+  refusal: string | null;
+  saved_last_hour: number;
+  limit_per_hour: number;
+  days: number;
+}
+
+export async function getApproveAlways(nestId: string, channel: string) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`);
+}
+
+/** On: a person signed in to the app who may approve. Off: the holder, an owner or admin. */
+export async function setApproveAlways(nestId: string, channel: string, enabled: boolean) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export interface ApproveAlwaysEntry {
+  user_name: string;
+  user_email: string;
+  channel: string;
+  since: string;
+  expires_at: string;
+}
+
+/** Every Approve always in the nest (owner or admin), or your own. */
+export async function listApproveAlways(nestId: string) {
+  return request<{ approve_always: ApproveAlwaysEntry[]; all: boolean }>(`/nests/${nestId}/approve-always`);
 }
 
 /** Decide a suggestion card: approve, edit first (with the full text), or not worth saving. */
-export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) {
-  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed"; node_id: string }>(
+export type CardDecision = "approve" | "edit" | "dismiss" | "approve_always" | "undo";
+
+export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: CardDecision, content?: string, confirm?: boolean) {
+  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed" | "undone"; node_id: string }>(
     `/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/card`,
-    { method: "POST", body: JSON.stringify(content === undefined ? { decision } : { decision, content }) },
+    { method: "POST", body: JSON.stringify({ decision, ...(content === undefined ? {} : { content }), ...(confirm ? { confirm: true } : {}) }) },
   );
 }
 
@@ -3501,6 +3560,20 @@ export interface ChannelWatchView {
   on_since: string | null;
   pays: "own" | "promptowl" | null;
   nest_agent: boolean;
+  /** Story 5 (PO-1553): the cheap check every few messages (server setting). */
+  checks?: ChannelTurnChecks;
+}
+
+export interface ChannelTurnChecks {
+  on: boolean;
+  every: number;
+  per_day: number;
+  used_today: number;
+  today: { checks: number; yes: number; failed: number; full_runs: number; proposals: number };
+  /** Owners and admins only. */
+  cost_usd_today: number | null;
+  limit_reached: boolean;
+  resets_at: string;
 }
 
 export interface ChannelWatchState {
@@ -3688,6 +3761,8 @@ export interface ChannelPost extends ChannelMessage {
   /** Newest message in the thread. */
   last_activity_at?: string;
   promoted?: ChannelPromotion[];
+  /** On a timeline: the thread's newest replies (at most 2), oldest first (PO-1790). */
+  latest_replies?: ChannelMessage[];
 }
 
 export interface ChannelList {
@@ -4146,7 +4221,8 @@ export async function markChannelRead(nestId: string, name: string) {
 
 /** Agent handles the `@` picker offers next to the nest's people. */
 export async function listAgentHandles(nestId: string) {
-  return request<{ agents: AgentHandle[] }>(`/nests/${nestId}/agent-handles`);
+  // `hootie`: an @hootie in a channel is answered here (PO-1650).
+  return request<{ agents: AgentHandle[]; hootie?: boolean }>(`/nests/${nestId}/agent-handles`);
 }
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────

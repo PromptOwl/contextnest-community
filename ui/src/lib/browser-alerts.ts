@@ -85,7 +85,7 @@ export function tabTitleWithCount(title: string, count: number): string {
 
 /** Where clicking an alert goes. `channel` is a channel name or `~<uuid>` for a conversation. */
 export type AlertTarget =
-  | { kind: "channel"; nestId: string; nestName: string; channel: string; thread: string | null }
+  | { kind: "channel"; nestId: string; nestName: string; channel: string; thread: string | null; message?: string | null }
   | { kind: "document"; nestId: string; nestName: string; nodeId: string; thread: string | null }
   /** A change waiting on my review: opens in My Work's review pane. */
   | { kind: "review"; nestId: string; nestName: string; nodeId: string }
@@ -142,7 +142,7 @@ export function mentionAlert(m: MentionItem): Alert {
       key: `mention:${m.thread_id}:${m.comment_id}`,
       title,
       body: `${m.nest_name}, direct message`,
-      target: { kind: "channel", nestId: m.nest_id, nestName: m.nest_name, channel: conv, thread: m.thread_id },
+      target: { kind: "channel", nestId: m.nest_id, nestName: m.nest_name, channel: conv, thread: m.thread_id, message: m.comment_id },
       nodeId: m.node_id,
     };
   }
@@ -151,7 +151,7 @@ export function mentionAlert(m: MentionItem): Alert {
       key: `mention:${m.thread_id}:${m.comment_id}`,
       title,
       body: `${m.nest_name}, ${channelLabel({ name: m.channel, private: m.channel_private })}`,
-      target: { kind: "channel", nestId: m.nest_id, nestName: m.nest_name, channel: m.channel, thread: m.thread_id },
+      target: { kind: "channel", nestId: m.nest_id, nestName: m.nest_name, channel: m.channel, thread: m.thread_id, message: m.comment_id },
       nodeId: m.node_id,
     };
   }

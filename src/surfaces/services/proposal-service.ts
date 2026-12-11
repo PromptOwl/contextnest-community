@@ -72,7 +72,7 @@ export async function createProposal(input: {
   install: InstallRow;
   ctx: ToolContext;
   items: Array<{ item: VerdictItem; heldOn: string | null }>;
-  rows: Map<string, { id: string; ts: string }>;
+  rows: Map<string, { id: string; ts: string; author_surface_user_id?: string }>;
   folders: string[];
   nowMs: number;
 }): Promise<CreatedProposal> {
@@ -143,10 +143,12 @@ export async function createProposal(input: {
         return null;
       });
     const where = binding.conversation_name ? `#${binding.conversation_name.replace(/^#/, "")}` : "a conversation";
+    // PO-1554 (EX-5): the same words as the in-app card: who said it.
+    const said = await speakersLine(binding.install_id, item.evidence_message_ids.map((id) => input.rows.get(id)?.author_surface_user_id).filter((u): u is string => !!u));
     const provenance = [`Source: ${install.surface === "slack" ? "Slack" : install.surface} · ${where} · ${rangeUtc(evidence.map((e) => e.ts))}`, link]
       .filter(Boolean)
       .join(" · ");
-    const content = `${item.body.trim()}\n\n---\n_${provenance}_\n`;
+    const content = `${item.body.trim()}\n\n---\n_${said ? `${said} ` : ""}${provenance}_\n`;
     const note = `${item.why || "Proposed from a conversation"} (from ${install.surface})`;
     // Server-side, whatever the verdict schema said: an edit may only
     // target a plain document (security N6).
@@ -378,4 +380,36 @@ export async function retryWithdrawals(nowMs = Date.now()): Promise<number> {
   )) as Array<{ id: string }>;
   for (const r of decided) n += await withdrawProposalItems(r.id, "review_resolved", true);
   return n;
+}
+
+/** A speaker's name as plain text in a nest draft: no markdown (links, images,
+ *  headings, emphasis), no HTML, one line, at most 60 characters (#688 review). */
+export function safeSpeakerName(name: string | null): string {
+  return (name ?? "a Slack member").replace(/[\r\n<>_*`|[\]()!#~\\]/g, " ").slice(0, 60);
+}
+
+/**
+ * "From what Bob Reader and Dana Kim said." (PO-1554, EX-5): the same words
+ * the in-app suggestion card uses. A linked person is named as the nest knows
+ * them; otherwise by their Slack display name. Only ever written into a draft
+ * of a binding whose guard allows capture (every nest reader is in the
+ * conversation), so it names people only to people who were there.
+ */
+async function speakersLine(installId: string, surfaceUserIds: string[]): Promise<string | null> {
+  const ids = [...new Set(surfaceUserIds)].slice(0, 5);
+  if (!ids.length) return null;
+  const { activeLink, getProfile } = await import("./identity-service.js");
+  const names: string[] = [];
+  for (const uid of ids) {
+    let name: string | null = null;
+    const link = await activeLink(installId, uid).catch(() => null);
+    if (link) {
+      const u = (await getDb().get("SELECT name FROM users WHERE id = ?", [link.community_user_id])) as { name: string | null } | undefined;
+      name = u?.name?.trim() || null;
+    }
+    if (!name) name = (await getProfile(installId, uid).catch(() => null))?.display_name?.trim() || null;
+    names.push(safeSpeakerName(name));
+  }
+  const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `From what ${who} said.`;
 }

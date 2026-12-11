@@ -269,6 +269,60 @@ describe("AC-C3-03 one pull per timeline (review of PR #552)", () => {
   });
 });
 
+// ─── PO-1790 inline replies: a live reply lands under its post ─────────────
+
+describe("PO-1790 EX-5 applyNewMessages keeps latest_replies current", () => {
+  const replyOf = (id: string, at: string) => {
+    const { thread_id: _t, reply: _r, ...m } = incoming(id, "t1", at, true);
+    return m;
+  };
+
+  it("EX-5 a new reply is appended to its post's latest_replies, without thread_id or reply", () => {
+    const posts = [post("t1", "2026-11-09 10:00:00.000", { reply_count: 0, latest_replies: [] })];
+    const r = applyNewMessages(posts, [incoming("m1", "t1", "2026-11-09 10:01:00.000", true)]);
+    const p = r.posts[0];
+    expect(p.reply_count).toBe(1);
+    expect(p.latest_replies?.map((m) => m.id)).toEqual(["m1"]);
+    expect(p.latest_replies?.[0]).toMatchObject({ id: "m1", body: "message m1", author: "rita@team.test", author_name: "Rita Reader" });
+    expect(p.latest_replies?.[0]).not.toHaveProperty("thread_id");
+    expect(p.latest_replies?.[0]).not.toHaveProperty("reply");
+  });
+
+  it("EX-5 keeps only the last two, oldest first", () => {
+    const posts = [
+      post("t1", "2026-11-09 10:00:00.000", {
+        reply_count: 2,
+        last_activity_at: "2026-11-09 10:02:00.000",
+        latest_replies: [replyOf("m1", "2026-11-09 10:01:00.000"), replyOf("m2", "2026-11-09 10:02:00.000")],
+      }),
+    ];
+    const r = applyNewMessages(posts, [incoming("m3", "t1", "2026-11-09 10:03:00.000", true)]);
+    expect(r.posts[0].reply_count).toBe(3);
+    expect(r.posts[0].latest_replies?.map((m) => m.id)).toEqual(["m2", "m3"]);
+  });
+
+  it("EX-5 a post with no latest_replies yet gets one", () => {
+    const posts = [post("t1", "2026-11-09 10:00:00.000")];
+    const r = applyNewMessages(posts, [incoming("m1", "t1", "2026-11-09 10:01:00.000", true), incoming("m2", "t1", "2026-11-09 10:02:00.000", true), incoming("m3", "t1", "2026-11-09 10:03:00.000", true)]);
+    expect(r.posts[0].reply_count).toBe(3);
+    expect(r.posts[0].latest_replies?.map((m) => m.id)).toEqual(["m2", "m3"]);
+  });
+
+  it("EX-5 a reply the post already counts changes nothing (no duplicate in latest_replies)", () => {
+    const posts = [
+      post("t1", "2026-11-09 10:00:00.000", { reply_count: 1, last_activity_at: "2026-11-09 10:01:00.000", latest_replies: [replyOf("m1", "2026-11-09 10:01:00.000")] }),
+    ];
+    const r = applyNewMessages(posts, [incoming("m1", "t1", "2026-11-09 10:01:00.000", true)]);
+    expect(r.posts[0].latest_replies?.map((m) => m.id)).toEqual(["m1"]);
+    expect(r.posts[0].reply_count).toBe(1);
+  });
+
+  it("EX-5 a new post starts with latest_replies [] (or none) and never lists itself", () => {
+    const r = applyNewMessages([], [incoming("m9", "t9", "2026-11-09 10:05:00.000", false)]);
+    expect(r.posts[0].latest_replies ?? []).toEqual([]);
+  });
+});
+
 describe("PO-1639 channelLabel", () => {
   it("EX-P3 an open channel is #name; a private one is its bare name (the lock icon marks it)", () => {
     expect(channelLabel({ name: "general", private: false })).toBe("#general");

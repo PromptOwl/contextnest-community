@@ -28,7 +28,8 @@ import { listNestPeople, findDirectoryPerson, type NestPerson } from "../nests/p
 import { extractMentions, resolveMention } from "../shared/mentions.js";
 import { deserializeClient, parseClientMetadata, type ClientMetadata } from "../shared/client-metadata.js";
 import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
-import { HOOTIE_ALIASES, HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
+import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
+import { hootieAnswersInChannels, isHootieAlias } from "../agents/hootie-in-channels.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
 import { hiredAgentHandles } from "../agents/principals.js";
@@ -301,8 +302,12 @@ export async function resolveBodyMentions(
         row.push({ name, person });
         continue;
       }
-      // Hootie answers in-house, like a nest agent (agents/crew.ts, the wake path).
-      if (HOOTIE_ALIASES.has(normHandle(name))) {
+      // `@hootie` / `@nest` where Hootie answers in channels (PO-1650): the
+      // nest's assistant, never "matched nobody". It answers in-house, like a
+      // nest agent (agents/crew.ts, the wake path), under its one handle. Not
+      // a known agent: no one can claim the handle, and the agent lists stay
+      // as they are (C7).
+      if (isHootieAlias(name) && hootieAnswersInChannels()) {
         row.push({ name, agent: { handle: HOOTIE_HANDLE, wakeable: true, kind: "nest" } });
         continue;
       }

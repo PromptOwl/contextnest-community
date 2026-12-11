@@ -38,6 +38,7 @@
  * NotFound for "no such channel" and "can't read it" alike, so nothing here is
  * an existence oracle.
  */
+import { hootieAnswersInChannels } from "../agents/hootie-in-channels.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
@@ -83,6 +84,8 @@ import { recordChannelCreator } from "../chat/members.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
 import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
+import { dbTimeMs } from "../shared/db-time.js";
+import { LONGEST_TURN_MS } from "../hootie/turn.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -598,10 +601,16 @@ export async function markChannelRead(caller: Caller, rawName: unknown): Promise
  * handles with a wake-up target plus declared agents seen in this nest's
  * channels. People added to the nest only; NotFound for anyone else.
  */
-export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[] }> {
+export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[]; hootie: boolean }> {
   if (!(await isNestMember(caller.nestId, caller.userId))) throw new NotFoundError("Not found");
-  // Nest agents only as far as this caller may open their documents (PO-1655).
-  return { agents: await knownAgents(caller.nestId, undefined, { userId: caller.userId, email: caller.userEmail }) };
+  // `hootie`: an @hootie in a channel gets an answer here (PO-1650), so the
+  // @ list can offer it. Hootie is the nest's assistant, not a known agent:
+  // it stays out of `agents` (C7, reserved handles). Nest agents only as far
+  // as this caller may open their documents (PO-1655).
+  return {
+    agents: await knownAgents(caller.nestId, undefined, { userId: caller.userId, email: caller.userEmail }),
+    hootie: hootieAnswersInChannels(),
+  };
 }
 
 // ─── Timeline ───────────────────────────────────────────────────────────
@@ -647,6 +656,8 @@ export interface ChannelMessage {
   asked_by?: string;
   /** The nodes the server verified the answer cites; only with `model_answer`. */
   citations?: Array<{ id: string; title: string }>;
+  /** The answer is still being written (PO-1661); only with `model_answer`. */
+  streaming?: true;
   /** What shaped a Hootie answer (PO-1657): the asker's turn record. Only with `model_answer`. */
   shaped?: Record<string, unknown>;
   /** A proposal card from before the one confirm card (a review-queue
@@ -678,7 +689,7 @@ export interface ChannelMessage {
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
  *  them. Only the server writes these keys (message-meta callerSafeClient). */
-export function conversationMarks(client: Record<string, unknown> | undefined): Partial<ChannelMessage> {
+export function conversationMarks(client: Record<string, unknown> | undefined, createdAt?: string): Partial<ChannelMessage> {
   if (!client) return {};
   const out: Partial<ChannelMessage> = {};
   if (client.model_answer === true) {
@@ -687,6 +698,10 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     out.citations = Array.isArray(client.citations)
       ? client.citations.filter((c): c is { id: string; title: string } => !!c && typeof c === "object" && typeof (c as any).id === "string")
       : [];
+    // Derived, not only stored (PO-1703): the mark is cleared when the turn
+    // settles, so one left on a message older than any turn can run is from
+    // a process that died mid-answer.
+    if (client.streaming === true && Date.now() - dbTimeMs(createdAt) <= LONGEST_TURN_MS) out.streaming = true;
     if (client.shaped && typeof client.shaped === "object" && !Array.isArray(client.shaped)) out.shaped = client.shaped as Record<string, unknown>;
   }
   for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update", "run"] as const) {
@@ -724,6 +739,9 @@ export interface ChannelPost extends ChannelMessage {
   /** Nodes this thread touched — mentioned, promoted, remembered, corrected,
    *  proposed — that the reader can open (team chat C6, PO-1199). */
   related_nodes: RelatedNode[];
+  /** On a timeline: the thread's newest replies (at most LATEST_REPLIES),
+   *  oldest first, never the opening message (PO-1790). */
+  latest_replies?: ChannelMessage[];
 }
 
 /** A message in a "what is new since" read: flat, oldest first. */
@@ -862,6 +880,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   });
   const cardNames = cardPeople.length ? await displayNames(cardPeople) : new Map<string, string>();
   const cardName = (email: unknown) => (email ? (cardNames.get(String(email).toLowerCase()) ?? null) : null);
+  let offered: Promise<boolean> | null = null;
   const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
     openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
@@ -869,7 +888,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const client = clients[i] as ClientMetadata | undefined;
       const { actor, name } = await namedActor(row.author, client, names);
       // A tombstone keeps no model text, citations or card.
-      const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
+      const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined), row.created_at);
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
       // The nest agent's suggestion card (PO-1551): who decided, by name, and
@@ -881,6 +900,12 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
           asked_by_name: cardName(marks.proposal.asked_by),
           can_decide: await (canDecide ??= readerMayDecide(caller, channelName)),
         };
+        // Story 4 (PO-1552): saved by Approve always (with Undo for whom it may), or offered.
+        const { readerAutoFields, approveAlwaysOffered } = await import("./approve-always.js");
+        Object.assign(
+          marks.proposal,
+          await readerAutoFields(caller, marks.proposal as any, () => (offered ??= approveAlwaysOffered(caller, channelIdFor(channelName)).catch(() => false))),
+        );
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
@@ -944,14 +969,54 @@ export async function firstMessageIds(threadIds: string[]): Promise<Map<string, 
   return firsts;
 }
 
-/** Threads → posts (the opening message of each, plus its thread's counts). */
-async function toPosts(caller: Caller, hostNodeId: string, channelName: string, threads: ThreadRow[]): Promise<ChannelPost[]> {
+/** How many of a thread's newest replies the timeline carries under its post. */
+export const LATEST_REPLIES = 2;
+
+/** Each thread's newest replies, oldest first, never its opening message:
+ *  what a timeline shows under each post (PO-1790). One windowed query per
+ *  chunk, never every reply of every post. */
+async function latestRepliesFor(threads: Array<{ id: string; firstId: string }>): Promise<Map<string, CommentRow[]>> {
+  const out = new Map<string, CommentRow[]>();
+  const firstOf = new Map(threads.map((t) => [t.id, t.firstId]));
+  for (const ids of chunks(threads.map((t) => t.id))) {
+    // One more than shown: in a short thread the opening message is among them.
+    const rows = (await getDb().all(
+      `SELECT * FROM (
+         SELECT ${MESSAGE_COLUMNS}, ROW_NUMBER() OVER (PARTITION BY c.thread_id ORDER BY c.created_at DESC, c.id DESC) AS rn
+           FROM annotation_comments c WHERE c.thread_id IN (${marks(ids)})
+       ) latest WHERE latest.rn <= ? ORDER BY latest.created_at ASC, latest.id ASC`,
+      [...ids, LATEST_REPLIES + 1],
+    )) as Array<CommentRow & { rn?: unknown }>;
+    for (const { rn: _rn, ...row } of rows) {
+      if (row.id === firstOf.get(row.thread_id)) continue;
+      out.set(row.thread_id, [...(out.get(row.thread_id) ?? []), row].slice(-LATEST_REPLIES));
+    }
+  }
+  return out;
+}
+
+/** Threads → posts (the opening message of each, plus its thread's counts;
+ *  on a timeline, also its newest replies). */
+async function toPosts(
+  caller: Caller,
+  hostNodeId: string,
+  channelName: string,
+  threads: ThreadRow[],
+  opts: { latestReplies?: boolean } = {},
+): Promise<ChannelPost[]> {
   const openings = await openingsFor(threads.map((t) => t.id));
   // A thread is created with its opening message in one transaction, so a
   // thread without one does not occur; skip rather than invent a message.
   const kept = threads.filter((t) => openings.get(t.id)?.first);
   const firsts = kept.map((t) => openings.get(t.id)!.first!);
   const messages = await toMessages(caller, channelName, firsts);
+  const latest = new Map<string, ChannelMessage[]>();
+  if (opts.latestReplies) {
+    const rows = await latestRepliesFor(kept.filter((t) => openings.get(t.id)!.replies > 0).map((t) => ({ id: t.id, firstId: openings.get(t.id)!.first!.id })));
+    const flat = [...rows.values()].flat();
+    const built = await toMessages(caller, channelName, flat);
+    flat.forEach((row, i) => latest.set(row.thread_id, [...(latest.get(row.thread_id) ?? []), built[i]]));
+  }
   const promoted = await promotedFromThreads(caller, kept.map((t) => t.id));
   const related = await relatedNodesForThreads(caller, hostNodeId, kept.map((t) => t.id)).catch(() => new Map<string, RelatedNode[]>());
   return kept.map((t, i) => {
@@ -969,6 +1034,7 @@ async function toPosts(caller: Caller, hostNodeId: string, channelName: string, 
       last_activity_at: o.lastReplyAt ?? t.created_at,
       promoted: promoted.get(t.id) ?? [],
       related_nodes: related.get(t.id) ?? [],
+      ...(opts.latestReplies ? { latest_replies: latest.get(t.id) ?? [] } : {}),
     };
   });
 }
@@ -1091,6 +1157,9 @@ export async function readChannel(
         WHERE t.nest_id = ? AND t.node_id = ?
           AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))
           AND c.created_at < ${nowMsExpr(db)}
+          -- An answer still being written (PO-1661) is not "new" yet: it is
+          -- handed out once, when it settles (its time moves then).
+          AND (c.client_json IS NULL OR c.client_json NOT LIKE '%"streaming":true%')
         ORDER BY c.created_at ASC, c.id ASC
         LIMIT ?`,
       [caller.nestId, node.id, cursor.at, cursor.at, cursor.id, limit + 1],
@@ -1121,7 +1190,7 @@ export async function readChannel(
       LIMIT ? OFFSET ?`,
     [caller.nestId, node.id, limit, offset],
   )) as ThreadRow[];
-  const posts = await toPosts(caller, node.id, view.name, threads);
+  const posts = await toPosts(caller, node.id, view.name, threads, { latestReplies: true });
   const newest = (await db.get(
     `SELECT c.id FROM annotation_comments c
        JOIN annotation_threads t ON t.id = c.thread_id
