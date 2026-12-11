@@ -28,11 +28,13 @@ interface ReviewActionsProps {
   documentTitle: string;
   version: number;
   onApprove: (note?: string) => Promise<void>;
-  onReject: (note: string) => Promise<void>;
+  /** "changes" sends it back to the author; "reject" declines it for good. */
+  onReject: (note: string, kind: "changes" | "reject") => Promise<void>;
   className?: string;
 }
 
-type ActionType = "approve" | "reject" | null;
+// The same three decisions as My Work and the nest's Stream (#768 W2-6).
+type ActionType = "approve" | "changes" | "reject" | null;
 
 export function ReviewActions({
   documentTitle,
@@ -48,15 +50,15 @@ export function ReviewActions({
 
   const handleAction = async () => {
     if (!actionType) return;
-    if (actionType === "reject" && !note.trim()) {
-      setError("Say what needs to change, so the author can fix it.");
+    if (actionType !== "approve" && !note.trim()) {
+      setError(actionType === "reject" ? "Say why, so the author knows." : "Say what needs to change, so the author can fix it.");
       return;
     }
     setProcessing(true);
     setError(null);
     try {
       if (actionType === "approve") await onApprove(note || undefined);
-      else await onReject(note);
+      else await onReject(note, actionType);
       handleClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to ${actionType} document`);
@@ -88,10 +90,18 @@ export function ReviewActions({
           <Button
             variant="outline"
             className={REJECT_BUTTON_CLASS}
-            onClick={() => setActionType("reject")}
+            onClick={() => setActionType("changes")}
             data-testid="review-actions-request-changes"
           >
             <XCircle className="h-4 w-4 mr-2" /> Request changes
+          </Button>
+          <Button
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => setActionType("reject")}
+            data-testid="review-actions-reject"
+          >
+            Reject
           </Button>
         </div>
       </div>
@@ -100,12 +110,14 @@ export function ReviewActions({
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
             <DialogTitle>
-              {actionType === "approve" ? "Publish document" : "Request changes"}
+              {actionType === "approve" ? "Publish document" : actionType === "reject" ? "Reject" : "Request changes"}
             </DialogTitle>
             <DialogDescription>
               {actionType === "approve"
                 ? `Publish "${documentTitle}" (v${version}). Readers and AI will see this version.`
-                : `Send "${documentTitle}" (v${version}) back to the author. They are told what needs to change.`}
+                : actionType === "reject"
+                  ? `Decline "${documentTitle}" (v${version}) for good. The author is told why.`
+                  : `Send "${documentTitle}" (v${version}) back to the author. They are told what needs to change.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -119,7 +131,7 @@ export function ReviewActions({
             <div className="space-y-2">
               <Label htmlFor="review-note">
                 <MessageSquare className="h-4 w-4 inline mr-2" />
-                {actionType === "approve" ? "Note (optional)" : "Feedback (required)"}
+                {actionType === "approve" ? "Note (optional)" : actionType === "reject" ? "Reason (required)" : "Feedback (required)"}
               </Label>
               <Textarea
                 id="review-note"
@@ -133,7 +145,7 @@ export function ReviewActions({
                 disabled={processing}
                 className="min-h-[100px]"
               />
-              {actionType === "reject" && (
+              {actionType === "changes" && (
                 <p className="text-xs text-muted-foreground">
                   Providing clear feedback helps authors make the right changes.
                 </p>
@@ -161,7 +173,7 @@ export function ReviewActions({
               ) : (
                 <XCircle className="h-4 w-4 mr-2" />
               )}
-              {actionType === "approve" ? "Publish" : "Send back"}
+              {actionType === "approve" ? "Publish" : actionType === "reject" ? "Reject" : "Send back"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -2009,11 +2009,11 @@ export function DocumentEditor({
     setReviewerEditing(false);
     await loadNode();
   };
-  const handleReject = async (note: string) => {
+  const handleReject = async (note: string, kind: "changes" | "reject" = "changes") => {
     if (isNew) return;
-    await api.rejectNode(nestId, nodeId, note);
+    await api.rejectNode(nestId, nodeId, note, kind);
     if (onReviewed) {
-      toast.success("Sent back to the author");
+      toast.success(kind === "reject" ? "Rejected" : "Sent back to the author");
       onReviewed();
     } else await loadNode();
   };
