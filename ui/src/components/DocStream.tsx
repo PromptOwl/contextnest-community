@@ -522,7 +522,7 @@ export function StreamPost({
           </time>
           {(item.status === "draft" || inReview) && (
             <span className="ml-1 shrink-0 self-center rounded border px-1 text-[10px] leading-4 text-muted-foreground">
-              {statusWord(item.status).toLowerCase()}
+              {statusWord(item.status, item.rejection?.kind)}
             </span>
           )}
         </div>

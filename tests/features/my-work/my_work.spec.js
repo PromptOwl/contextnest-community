@@ -808,9 +808,14 @@ test.describe('My Work', () => {
       // Edit draft opens the document page for its author.
       await myWork.reviewPane.getByRole('button', { name: 'Edit draft' }).click();
       const page = secondary_user.page;
-      const badge = page.getByTestId('document-status-rejected');
+      // A send-back is a draft whose review ended "changes" (PO-1723 EX-1).
+      const badge = page.getByTestId('document-status-draft');
       await expect(badge).toHaveText(/Sent back/, WRITE);
       await expect(badge).not.toHaveText(/Rejected/);
+      const read = await author.request('GET', `/nests/${nest.id}/nodes/${doc.id}`);
+      const node = read.data?.node ?? read.data;
+      expect(node.status).toBe('draft');
+      expect(node.resolutionKind).toBe('changes');
       // W-6: Share and Prime are the owner's; they are absent, not refused.
       await expect(page.getByTestId('document-editor-share')).toHaveCount(0);
       await expect(page.getByRole('switch', { name: /Prime document/ })).toHaveCount(0);

@@ -51,8 +51,10 @@ describe("doc stream feed posts (po-1214)", () => {
     expect(postAction(item({ kind: "updated", version: 2, status: "pending_review" }))).toBe("submitted for review");
     expect(postAction(item({ kind: "created", status: "pending_review" }))).toBe("submitted for review");
     expect(postAction(item({ kind: "published", version: 3 }))).toBe("published");
-    expect(postAction(item({ kind: "approved" }))).toBe("got approval on");
-    expect(postAction(item({ kind: "rejected" }))).toBe("got changes requested on");
+    // The glossary's words (#768 W2-1, W2-3): published, sent back, rejected.
+    expect(postAction(item({ kind: "approved" }))).toBe("had a change published on");
+    expect(postAction(item({ kind: "rejected", rejection: { by: "Priya", note: null, kind: "changes" } } as any))).toBe("had a change sent back on");
+    expect(postAction(item({ kind: "rejected", rejection: { by: "Priya", note: null, kind: "reject" } } as any))).toBe("had a change rejected on");
   });
 
   it("AC-ST-02: Given a name, Then the avatar shows up to two initials", () => {

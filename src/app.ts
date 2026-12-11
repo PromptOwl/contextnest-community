@@ -2671,6 +2671,7 @@ export function createApp(): Hono<AuthEnv> {
         // Where it actually lives — the thing that was impossible to find.
         folder: folderForNode(d.nodeId),
         status: d.status,
+        sent_back: d.sentBack,
         version: d.version,
         updated_at: d.updatedAt,
       })),

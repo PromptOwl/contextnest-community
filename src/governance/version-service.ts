@@ -517,8 +517,15 @@ export async function deleteSupersededDrafts(
 ): Promise<void> {
   const db = getDb();
   await db.run(
+    // A version that went to review was sealed when it was submitted, and a
+    // send-back leaves it a draft (#768 W-3): it is history, not a superseded
+    // working copy, so its row stays with its verdict.
     `DELETE FROM node_versions
-      WHERE nest_id = ? AND node_id = ? AND status = 'draft' AND version < ?`,
+      WHERE nest_id = ? AND node_id = ? AND status = 'draft' AND version < ?
+        AND NOT EXISTS (
+          SELECT 1 FROM review_requests rr
+           WHERE rr.nest_id = node_versions.nest_id AND rr.node_id = node_versions.node_id
+             AND rr.version = node_versions.version)`,
     [nestId, nodeId, belowVersion],
   );
 }
@@ -651,10 +658,12 @@ export type DisplayStatus =
  * The decision itself, given the three facts it needs. Shared by the
  * single-node and whole-nest resolvers so the two can never disagree.
  */
-function decideDisplayStatus(
+export function decideDisplayStatus(
   hasPendingReview: boolean,
   current: { version: number; status: string } | undefined,
   approvedVersion: number | undefined,
+  /** The current version's review was declined for good (kind "reject"). */
+  rejectedForGood = false,
 ): DisplayStatus {
   // 1. Any pending review wins — even if the current version row says
   // something else, an open review request is the live workflow state.
@@ -671,8 +680,39 @@ function decideDisplayStatus(
     }
     return "draft";
   }
-  if (current.status === "rejected") return "rejected";
+  // 3. A send-back is not a document status: the document is a draft again,
+  // and "Sent back" is how its review ended (PO-1723 EX-1, glossary). Only a
+  // reject for good leaves it rejected. A row written "rejected" by a
+  // send-back before #768 is read the same way, so no data is rewritten.
+  if (current.status === "rejected") return rejectedForGood ? "rejected" : "draft";
   return "draft";
+}
+
+/** SQL tail: the newest closed-without-publishing review of version `v`. */
+const REJECTED_FOR_GOOD = `SELECT 1 FROM review_requests rr
+  WHERE rr.nest_id = ? AND rr.node_id = ? AND rr.version = ?
+    AND rr.status = 'rejected' AND rr.resolution_kind = 'reject' LIMIT 1`;
+
+/** Was this version's review declined for good (Reject), not sent back? */
+async function wasRejectedForGood(nestId: string, nodeId: string, version: number): Promise<boolean> {
+  return !!(await getDb().get(REJECTED_FOR_GOOD, [nestId, nodeId, version]));
+}
+
+/**
+ * How the document's newest review ended, when it ended without publishing
+ * and nothing is in review now: "changes" (sent back; a NULL kind) or
+ * "reject" (declined for good). null otherwise. "Sent back" is this, on a
+ * document whose status is draft.
+ */
+export async function getLastVerdict(nestId: string, nodeId: string): Promise<"changes" | "reject" | null> {
+  const row = (await getDb().get(
+    `SELECT status, resolution_kind FROM review_requests
+      WHERE nest_id = ? AND node_id = ? AND status <> 'superseded'
+      ORDER BY requested_at DESC, version DESC LIMIT 1`,
+    [nestId, nodeId],
+  )) as { status: string; resolution_kind: string | null } | undefined;
+  if (!row || row.status !== "rejected") return null;
+  return row.resolution_kind === "reject" ? "reject" : "changes";
 }
 
 export async function getDisplayStatus(
@@ -701,7 +741,9 @@ export async function getDisplayStatus(
         )) as { approved_version: number } | undefined)
       : undefined;
 
-  return decideDisplayStatus(!!pending, current, approved?.approved_version);
+  const forGood =
+    !pending && current?.status === "rejected" ? await wasRejectedForGood(nestId, nodeId, current.version) : false;
+  return decideDisplayStatus(!!pending, current, approved?.approved_version, forGood);
 }
 
 /**
@@ -722,7 +764,7 @@ export async function getDisplayState(
   nestId: string,
 ): Promise<{ statuses: Map<string, DisplayStatus>; approved: Map<string, number> }> {
   const db = getDb();
-  const [pendingRows, currentRows, approvedRows] = await Promise.all([
+  const [pendingRows, currentRows, approvedRows, forGoodRows] = await Promise.all([
     db.all(
       "SELECT DISTINCT node_id FROM review_requests WHERE nest_id = ? AND status = 'pending'",
       [nestId],
@@ -742,7 +784,12 @@ export async function getDisplayState(
       "SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?",
       [nestId],
     ) as Promise<Array<{ node_id: string; approved_version: number }>>,
+    db.all(
+      "SELECT node_id, version FROM review_requests WHERE nest_id = ? AND status = 'rejected' AND resolution_kind = 'reject'",
+      [nestId],
+    ) as Promise<Array<{ node_id: string; version: number }>>,
   ]);
+  const forGood = new Set(forGoodRows.map((r) => `${r.node_id}@${Number(r.version)}`));
 
   const pending = new Set(pendingRows.map((r) => r.node_id));
   const approved = new Map(
@@ -757,6 +804,7 @@ export async function getDisplayState(
         pending.has(nodeId),
         current.get(nodeId),
         approved.get(nodeId),
+        forGood.has(`${nodeId}@${Number(current.get(nodeId)?.version)}`),
       ),
     );
   }
@@ -769,7 +817,12 @@ export interface MyDraft {
   nestId: string;
   nodeId: string;
   title: string;
+  /** "rejected" only when its review was declined for good; a send-back is
+   *  a draft (PO-1723 EX-1). */
   status: "draft" | "rejected";
+  /** Its newest review was sent back for changes and it hasn't been
+   *  submitted since: My Work's Sent back list (glossary "Sent back"). */
+  sentBack: boolean;
   /** The version that would go to review — what the submit dialog names. */
   version: number;
   updatedAt: string;
@@ -870,16 +923,24 @@ export async function listMyDrafts(params: {
     ),
   );
 
+  // How each document's newest review ended, in one read for the whole list.
+  const verdicts = await lastVerdicts(rows);
+
   let drafts = rows
     // Deleting a document leaves its version rows behind (only nest deletion
     // clears the table), so the title map doubles as the existence check —
     // without it the list fills with ghosts of deleted drafts.
     .filter((r) => titlesByNest.get(r.nest_id)?.has(r.node_id))
-    .map((r) => ({
+    .map((r) => {
+      const verdict = verdicts.get(`${r.nest_id}\u0000${r.node_id}`) ?? null;
+      return { r, verdict };
+    })
+    .map(({ r, verdict }) => ({
       nestId: r.nest_id,
       nodeId: r.node_id,
       title: titlesByNest.get(r.nest_id)!.get(r.node_id) || r.node_id,
-      status: r.status,
+      status: (r.status === "rejected" && verdict === "reject" ? "rejected" : "draft") as MyDraft["status"],
+      sentBack: verdict === "changes",
       // Number(): Postgres returns INTEGER columns fine, but stay explicit —
       // the modal renders this straight into copy.
       version: Number(r.version),
@@ -900,6 +961,32 @@ export async function listMyDrafts(params: {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────
+
+/** getLastVerdict for many documents: nest+node → how the newest review
+ *  ended without publishing ("changes" or "reject"), absent otherwise. */
+async function lastVerdicts(
+  docs: ReadonlyArray<{ nest_id: string; node_id: string }>,
+): Promise<Map<string, "changes" | "reject">> {
+  const out = new Map<string, "changes" | "reject">();
+  const nests = [...new Set(docs.map((d) => d.nest_id))];
+  for (const nestId of nests) {
+    const ids = [...new Set(docs.filter((d) => d.nest_id === nestId).map((d) => d.node_id))];
+    if (!ids.length) continue;
+    const rows = (await getDb().all(
+      `SELECT node_id, status, resolution_kind, requested_at FROM review_requests
+        WHERE nest_id = ? AND node_id IN (${ids.map(() => "?").join(",")}) AND status <> 'superseded'
+        ORDER BY requested_at DESC, version DESC`,
+      [nestId, ...ids],
+    )) as Array<{ node_id: string; status: string; resolution_kind: string | null }>;
+    const seen = new Set<string>();
+    for (const r of rows) {
+      if (seen.has(r.node_id)) continue;
+      seen.add(r.node_id);
+      if (r.status === "rejected") out.set(`${nestId}\u0000${r.node_id}`, r.resolution_kind === "reject" ? "reject" : "changes");
+    }
+  }
+  return out;
+}
 
 /** An agent's persona is named as a system account is: by its name, never its internal address. */
 async function namePersonas(list: DocumentVersion[]): Promise<DocumentVersion[]> {

@@ -2163,7 +2163,7 @@ export function DocumentEditor({
     !isNew &&
     stewardshipEnabled &&
     !isReviewerOnly &&
-    (isDirty ? outcome === "draft" : status === "draft");
+    (isDirty ? outcome === "draft" : status === "draft" || status === "rejected");
 
   // Own pending submission: edits save themselves to it once typing pauses.
   useEffect(() => {
@@ -2706,6 +2706,7 @@ export function DocumentEditor({
                 title={lifecycleStatusHint(status, {
                   submittedBy: pendingReviewBy,
                   stewardship: stewardshipEnabled,
+                  sentBack: status === "draft" && resolutionKind === "changes",
                 })}
                 data-testid={`document-status-${status}`}
               />
@@ -2984,7 +2985,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setShowSubmitModal(true)}
                   data-testid="document-editor-submit"
-                  title="Requires steward approval — with stewardship on, publishing in this nest submits the document for steward review."
+                  title="Changes in this nest are reviewed before they go live: a reviewer publishes it."
                 >
                   <Send className="h-4 w-4 sm:mr-1.5" />
                   <span className="hidden sm:inline">Submit for review</span>

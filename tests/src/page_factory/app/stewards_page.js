@@ -75,7 +75,7 @@ class StewardsPage {
     this.rejectDialog = page.getByRole('dialog').filter({ hasText: 'Request changes' });
     this.cantApproveOwn = page.getByText(/can't approve your own changes/);
     this.publishedBadge = page.getByText('Published', { exact: true }).first();
-    this.rejectedBadge = page.getByText('Sent back', { exact: true }).first();
+    this.rejectedBadge = page.getByText(/^(Sent back|Rejected)$/).first();
 
     // Sonner toasts (mounted at the app root in ui/src/main.tsx)
     this.toasts = page.locator('[data-sonner-toast]');

@@ -367,12 +367,12 @@ export default function MyDraftsPage() {
                         />
                       )}
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${d.status === "rejected"
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${d.status === "rejected" || d.sent_back
                             ? "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
                             : "bg-muted text-muted-foreground"
                           }`}
                       >
-                        {statusWord(d.status)}
+                        {statusWord(d.status, d.sent_back ? "changes" : null)}
                       </span>
                       {/* Two lines: the title gets the full width (these run
                           long), its location sits under it. Inline, both

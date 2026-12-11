@@ -862,14 +862,12 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     const pending = await reviews.getPendingReview(nestId, nodeId);
     (response as any).pendingReviewBy = pending?.requestedBy ?? null;
   }
-  // How the last review ended, so a sent-back document reads "Sent back" and
-  // only one declined for good reads "Rejected" (glossary; #768 W-3). The
-  // stored status is "rejected" for both.
-  if (response.status === "rejected") {
-    // The newest version's verdict (decisions within one second tie on time).
-    const rejected = [...(await reviews.versionResolutions(nestId, nodeId))].filter(([, r]) => r.status === "rejected");
-    const newest = rejected.sort(([a], [b]) => b - a)[0]?.[1];
-    (response as any).resolutionKind = newest?.resolutionKind ?? "changes";
+  // How the last review ended, so a sent-back document (status draft) reads
+  // "Sent back" and one declined for good (status rejected) reads "Rejected"
+  // (glossary; #768 W-3, W2-1). Nothing while it is in review or published.
+  if (response.status === "draft" || response.status === "rejected") {
+    const verdict = await versions.getLastVerdict(nestId, nodeId);
+    if (verdict) (response as any).resolutionKind = verdict;
   }
   // Latest deletion flag, pending or declined. Pending hides the doc view's
   // "Request deletion" button; declined carries the resolver's note, which is

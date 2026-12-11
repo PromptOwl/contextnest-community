@@ -463,7 +463,7 @@ test.describe('Nest documents', () => {
 
     await row.getByRole('button', { name: 'Submit', exact: true }).click();
     await expect(page.submitDialog).toBeVisible();
-    await page.submitDialog.getByRole('button', { name: 'Submit for approval', exact: true }).click();
+    await page.submitDialog.getByRole('button', { name: 'Submit for review', exact: true }).click();
 
     await expect(page.toast('Submitted for review')).toBeVisible(WRITE);
     await expect(row).toContainText('In review', WRITE);

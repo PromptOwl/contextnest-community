@@ -317,7 +317,7 @@ test.describe('Document version history', () => {
     expect(await api.versionCount(nest.id, html.id)).toBe(htmlVersions);
   });
 
-  test('CN-VER-005: Verify that in a nest with review on, a never-approved draft shows “Never published — no approved version exists yet.”; rows show “Rejected by” with the reason, “Approved by” with the reviewer’s note, and “Review Approved”; a restore is saved as a draft while “AI-active” stays on the approved version; and “Discard draft” goes back to it without adding a version', async ({
+  test('CN-VER-005: Verify that in a nest with review on, a never-approved draft shows “Never published — no approved version exists yet.”; rows show “Rejected by” with the reason, “Approved by” with the reviewer’s note, and “Published in review”; a restore is saved as a draft while “AI-active” stays on the approved version; and “Discard draft” goes back to it without adding a version', async ({
     primary_user,
     secondary_user,
     commonFunction,
@@ -328,7 +328,7 @@ test.describe('Document version history', () => {
 
     // Never approved: one draft.
     const never = await versionedDoc(owner, 'Never Doc', ['Never line']);
-    // Rejected; revised and approved ("Review Approved"); revised again and
+    // Rejected; revised and approved ("Published in review"); revised again and
     // approved with a note ("Reviewer note").
     const doc = await versionedDoc(owner, 'Review Doc', ['Version A']);
     await api.submitForReview(nest.id, doc.id);
@@ -353,7 +353,9 @@ test.describe('Document version history', () => {
     expect(text).toMatch(/Reason: Needs more detail/);
     expect(text).toMatch(/Approved by:\s*\S+/);
     expect(text).toMatch(/Reviewer note: Looks good to me/);
-    expect(text).toMatch(/Review Approved/);
+    expect(text).toMatch(/Published in review/);
+    // The history names the person, never a review id (#768 W2-3).
+    expect(text).not.toMatch(/review request [0-9a-f-]{8,}/i);
     await expect(page.versionRow(before.approvedVersion)).toContainText('AI-active');
     await expect(page.discardButton).toHaveCount(0);
 

@@ -89,7 +89,7 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
       ["5 documents", null],
       ["2 folders", null],
       ["3 AI ready", "ok"],
-      ["2 pending review", "warn"],
+      ["2 in review", "warn"],
     ]);
   });
 
@@ -120,7 +120,7 @@ describe("overviewFacts (the summary line that replaces the stat cards)", () => 
 
   it("the pending count opens the Stream on Everything (CU-wdqcq04wnu): an editor whose own draft waits decides none of it", () => {
     const facts = overviewFacts({ total: 5, folderCount: 0, editedThisWeek: 0, governance: { pending: 2, approved: 3, needsDecision: 0 } });
-    expect(facts.find((f) => f.key === "pending")).toMatchObject({ text: "2 pending review", tone: "warn", action: "stream" });
+    expect(facts.find((f) => f.key === "pending")).toMatchObject({ text: "2 in review", tone: "warn", action: "stream" });
   });
 
   it("no green dot on zero: a governed nest with nothing approved yet must not look healthy", () => {

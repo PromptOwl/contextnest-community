@@ -498,12 +498,12 @@ test.describe('My Drafts', () => {
       await drafts.rowSubmit(doc.title).click();
 
       // The same dialog the editor uses, naming the document and its version.
-      const dialog = drafts.submitDialogTitled(`Publish “${doc.title}” (requires approval)`);
+      const dialog = drafts.submitDialogTitled(`Submit “${doc.title}” for review`);
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText('Version 1 will move to pending review');
+      await expect(dialog).toContainText('Version 1 goes in review');
       await expect(drafts.submitPriority).toContainText('Normal');
       await expect(drafts.submitNote).toHaveValue('');
-      await expect(dialog.locator('label[for="note"]')).toHaveText('Note for Reviewer (optional)');
+      await expect(dialog.locator('label[for="note"]')).toHaveText('Note for the reviewer (optional)');
 
       await drafts.choosePriority('High');
       await expect(drafts.submitPriority).toContainText('High');
@@ -632,9 +632,9 @@ test.describe('My Drafts', () => {
       await drafts.bulkSubmit.click();
 
       // One dialog for the lot — it names no single version.
-      const dialog = drafts.submitDialogTitled('Publish 2 drafts (requires approval)');
+      const dialog = drafts.submitDialogTitled('Submit 2 drafts for review');
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText('Each selected draft moves to pending review');
+      await expect(dialog).toContainText('Each selected draft goes in review');
       await expect(dialog).not.toContainText('Version');
       await drafts.choosePriority('Urgent');
       await drafts.submitNote.fill(note);
@@ -676,7 +676,7 @@ test.describe('My Drafts', () => {
       await drafts.selectAll.click();
       await expect(drafts.selectedLabel).toHaveText('2 selected');
       await drafts.bulkSubmit.click();
-      await expect(drafts.submitDialogTitled('Publish 2 drafts (requires approval)')).toBeVisible();
+      await expect(drafts.submitDialogTitled('Submit 2 drafts for review')).toBeVisible();
 
       // Submitted elsewhere after the list loaded, so the server refuses it
       // here (a review is already pending) while the other one goes through.
@@ -691,9 +691,9 @@ test.describe('My Drafts', () => {
         `1 submitted. Couldn't submit 1: ${refused.title}`,
         WRITE
       );
-      const narrowed = drafts.submitDialogTitled(`Publish “${refused.title}” (requires approval)`);
+      const narrowed = drafts.submitDialogTitled(`Submit “${refused.title}” for review`);
       await expect(narrowed).toBeVisible();
-      await expect(narrowed).toContainText('Version 1 will move to pending review');
+      await expect(narrowed).toContainText('Version 1 goes in review');
       await expect(drafts.toast('submitted for review')).toHaveCount(0);
 
       // The one that landed is under review with the dialog's note; the

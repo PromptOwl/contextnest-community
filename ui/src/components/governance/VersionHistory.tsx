@@ -24,6 +24,7 @@ import { parseServerDate } from "@/lib/dates";
 import { formatClient, type ClientAttribution } from "@/lib/client-attribution";
 import { versionAgent, clientTitle } from "@/lib/version-author";
 import { NEVER_PUBLISHED_HINT } from "./version-hints";
+import { SENT_BACK } from "@/lib/lifecycle-status";
 
 export interface Version {
   version: number;
@@ -165,7 +166,7 @@ interface ParsedNote {
 // action + the bare request id so each can render on its own line. A
 // "Restored from version N" note is surfaced as its own labelled marker so
 // the row reads as a restore of version N, not just another edit.
-function parseChangeNote(changeNote?: string): ParsedNote {
+export function parseChangeNote(changeNote?: string): ParsedNote {
   if (!changeNote) return {};
   const restore = changeNote.match(/^Restored from version\s+(\d+)/i);
   if (restore) {
@@ -185,11 +186,18 @@ function parseChangeNote(changeNote?: string): ParsedNote {
       note: ext[2]?.trim() || undefined,
     };
   }
+  // The default note a publish from review writes (#768 W2-3): "Published by
+  // Rita" or "Published in a batch by Rita". Before #768 it was "Approved
+  // review request <id>" / "Approved in bulk review"; both read the same.
+  const pub = changeNote.match(/^Published (in a batch )?by \S/i) ?? changeNote.match(/^Approved in bulk review$/i);
+  if (pub) {
+    return { action: { label: /batch|bulk/i.test(changeNote) ? "Published in a batch" : "Published in review", rejected: false } };
+  }
   const m = changeNote.match(/^(Approved|Rejected)\s+review\s+request\s+(\S+)/i);
   if (m) {
     const rejected = m[1].toLowerCase() === "rejected";
     return {
-      action: { label: rejected ? "Review Rejected" : "Review Approved", rejected },
+      action: { label: rejected ? "Review Rejected" : "Published in review", rejected },
       requestId: m[2],
     };
   }
@@ -491,7 +499,7 @@ export function VersionHistory({
                   {previewVersion.resolutionStatus === "rejected"
                     ? previewVersion.resolutionKind === "reject"
                       ? "Rejected by"
-                      : "Changes requested by"
+                      : `${SENT_BACK} by`
                     : "Approved by"}{" "}
                   {previewVersion.resolvedBy}: {previewVersion.resolutionNote}
                 </div>
@@ -710,7 +718,7 @@ export function VersionHistory({
                           {version.resolutionStatus === "rejected"
                             ? version.resolutionKind === "reject"
                               ? "Rejected by"
-                              : "Changes requested by"
+                              : `${SENT_BACK} by`
                             : "Approved by"}
                           :{" "}
                           <span className="font-medium text-foreground/80">
