@@ -42,6 +42,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Switch } from "./ui/switch";
+import { ROLE_WORDS } from "../../../src/shared/glossary-words";
 
 export interface SectionProps {
   form: FormState;
@@ -351,18 +352,18 @@ export function AdvancedSection({ form, update, prefilled }: SectionProps) {
                   data-testid="metacognition-mcp-tools"
                 />
                 <Input value={r.auth_env} placeholder="MCP_DESK_TOKEN" title="Name of a nest env value holding a bearer token (starts MCP_)" onChange={(e) => row("mcp", i, { auth_env: e.target.value })} />
-                {/* Hootie on Home may use this server on the nest's token: owners and admins always; this opens it wider. */}
+                {/* Hootie may use this server with the nest's connection: the owner and Admins always; this opens it wider (role words: glossary-words.ts). */}
                 <select
                   className="h-9 rounded-md border border-input bg-background px-2 text-sm"
                   value={r.hootie_use ?? "admin"}
-                  title="Who may use this server from Hootie on Home, on this nest's token. Below admin: only the tools you list as reads, never one that changes something."
+                  title="Who may use this server when they ask Hootie, with this nest's connection to it. Below Admin: only the tools you list as reads, never one that changes something."
                   aria-label="Who may use it from Hootie"
                   onChange={(e) => row("mcp", i, { hootie_use: e.target.value === "admin" ? undefined : (e.target.value as "write" | "read") })}
                   data-testid="metacognition-mcp-hootie-use"
                 >
-                  <option value="admin">Hootie: owner and admins only</option>
-                  <option value="write">Hootie: editors get its read tools</option>
-                  <option value="read">Hootie: readers and editors get its read tools</option>
+                  <option value="admin">{`Hootie: owner and ${ROLE_WORDS.admin}s only`}</option>
+                  <option value="write">{`Hootie: ${ROLE_WORDS.write}s get its read tools`}</option>
+                  <option value="read">{`Hootie: ${ROLE_WORDS.read}s and ${ROLE_WORDS.write}s get its read tools`}</option>
                 </select>
                 <Button type="button" variant="ghost" size="icon" className="h-9 w-9" title="Remove" onClick={() => remove("mcp", i)}>
                   <Trash2 className="h-3.5 w-3.5" />

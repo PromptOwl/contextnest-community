@@ -2,7 +2,7 @@
  * What a confirm card says (FU-3): one presentation layer between a proposed
  * action and the one card renderer (HootieCard.tsx), so the person reads
  * "Reassign task · Assign to Dana Okafor", not "Update document · Assignee
- * dana@…", and "Pin for the whole team · App Launch board", not "Pin app ·
+ * dana@…", and "Pin for everyone · App Launch board", not "Pin app ·
  * Node · Target nest · Pinned true".
  *
  * Generic first: the title is the tool's own title from the MCP annotations
@@ -20,6 +20,7 @@
  */
 import { changesAccess, toolTitle, TOOL_CLASSIFICATION } from "../mcp/annotations.js";
 import type { ConfirmAction } from "./cards.js";
+import { PIN_WORDS, ROLE_WORDS } from "../shared/glossary-words.js";
 
 type Field = ConfirmAction["fields"][number];
 type Args = Record<string, unknown>;
@@ -121,7 +122,13 @@ const OPS: Record<string, OpPresentation> = {
     labels: { id: "On", body: "Comment" },
   },
   context_app_pin: {
-    title: (a) => `${a.pinned === false ? "Unpin" : "Pin"} ${a.target === "nest" ? "for the whole team" : a.target === "home" ? (a.pinned === false ? "from your Home" : "to your Home") : ""}`.trim(),
+    // The pin menus' words (glossary-words.ts), never a second set.
+    title: (a) => {
+      const off = a.pinned === false;
+      if (a.target === "nest") return off ? PIN_WORDS.unpinEveryone : PIN_WORDS.everyone;
+      if (a.target === "home") return off ? PIN_WORDS.unpinMe : PIN_WORDS.me;
+      return off ? "Unpin" : "Pin";
+    },
     labels: { node: "App" },
     hide: ["target", "pinned"],
   },
@@ -152,7 +159,7 @@ const OPS: Record<string, OpPresentation> = {
 /** Values worth words of their own, by argument name. */
 const OPS_VALUES: Record<string, Record<string, string>> = {
   visibility: { private: "Only the people added to it", org: "Anyone signed in to this server", public: "Anyone on the internet" },
-  permission: { read: "Reader", write: "Editor", admin: "Admin" },
+  permission: ROLE_WORDS,
 };
 
 /** Generic access line for an access change no op above describes. */

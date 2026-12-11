@@ -2,6 +2,7 @@ import { config } from "../config.js";
 import { getModelGateway, getOwnGateway, OWN_KEY_PROVIDERS, setOwnProviderKey, validateLicense } from "../auth/license.js";
 import { persistSetting } from "../db/settings.js";
 import { hasEntitlement } from "../auth/entitlements.js";
+import { scriptedCredential } from "../hootie/scripted-model.js";
 
 /** Which key a model call uses, and where it goes. */
 export interface ModelCredential {
@@ -49,7 +50,8 @@ export function resolveModelCredential(
   const gateway = getModelGateway();
   return gateway
     ? { apiKey: gateway.key, baseUrl: gateway.baseUrl, source: "promptowl", defaultModel: gateway.defaultModel }
-    : null;
+    : // Test servers only (HOOTIE_SCRIPTED_MODEL): the scripted model, last.
+      scriptedCredential();
 }
 
 /**

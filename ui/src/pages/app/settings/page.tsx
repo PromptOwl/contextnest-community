@@ -65,6 +65,7 @@ import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
 import { modelSourceLine } from "../../../lib/model-key-copy";
+import { useAppNav } from "../../../lib/app-nav";
 
 interface SettingsPageProps {
   settings: AdminSettings | null;
@@ -592,7 +593,9 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
   // Controlled tab so a failed save can jump the admin to the tab holding the
   // rejected field — otherwise the error banner points at fields on a tab
   // they've navigated away from.
-  const [activeTab, setActiveTab] = useState<string>("basic");
+  // Opened on a tab (Hootie's "Open Server settings" opens it on Hootie).
+  const { initialSection } = useAppNav();
+  const [activeTab, setActiveTab] = useState<string>(() => (initialSection && TABS.some((t) => t.id === initialSection) ? initialSection : "basic"));
   // SSO provider picked before an issuer is typed (enterprise with no issuer yet).
   const [oidcPick, setOidcPick] = useState<"google" | "enterprise" | null>(null);
   // Switching SSO off while on its tab hides that tab — fall back to Features.
@@ -2571,12 +2574,13 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
               <CardHeader>
                 <CardTitle className="text-base">Model keys</CardTitle>
                 <CardDescription>
-                  Your own model keys. A Hootie model from a provider below runs
-                  on that provider's key; any other model, and agent runs, use
-                  the server's model connection shown below (a nest can set
-                  its own key for runs in its Tool environment). Each key is
-                  checked with the provider when you save and kept by
-                  PromptOwl's model gateway, not on this server.
+                  Your own keys for other model providers. A Hootie model from
+                  one of these providers runs on that provider's key. Any other
+                  model, and agent runs, use the connection the line below
+                  names (a nest can set its own key for runs in its Tool
+                  environment). Each key is checked with the provider when you
+                  save, and PromptOwl stores it with this server's licence, not
+                  on this server.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -2584,7 +2588,7 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                   // Pricing spec §9.3: own key only with the byok licence feature.
                   <div className="text-sm text-muted-foreground space-y-2" data-testid="settings-models-by-promptowl">
                     <p data-testid="settings-model-source">
-                      {modelSourceLine(settings?.model_source, settings?.model_key_reason)}
+                      {modelSourceLine(settings?.model_source, settings?.model_key_reason, false)}
                     </p>
                     <p>Using your own model key or gateway is an Enterprise feature.</p>
                   </div>
@@ -2594,7 +2598,7 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     panel and agent runs use — never a guess from own_providers. */}
                 <p className="text-xs text-muted-foreground" data-testid="settings-model-source">
                   {Object.keys(settings?.own_providers ?? {}).length === 0 ? "No own keys set. " : ""}
-                  {modelSourceLine(settings?.model_source, settings?.model_key_reason)}
+                  {modelSourceLine(settings?.model_source, settings?.model_key_reason, true)}
                 </p>
                 <ProviderKeyFields
                   draft={draft.provider_keys ?? {}}
