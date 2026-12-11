@@ -81,7 +81,7 @@ sharingRoutes.post("/collaborators", async (c) => {
 
   // An id names only someone the caller already works with; any other id
   // answers as one that belongs to nobody (rollup 4 red team R-1).
-  if (body.user_id && !body.email) {
+  if (body.user_id) {
     const caller = c.get("userId");
     const admin = (await isServerAdminUserId(caller)) || (await isLicenseAdminUserId(caller));
     if (!(await mayNameByUserId(caller, body.user_id, admin))) throw new ValidationError("User not found");
