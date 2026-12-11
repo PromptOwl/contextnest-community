@@ -19,20 +19,69 @@ export type WorkSignal = "work.changed" | "chat.changed" | "resync";
 /** The one slow re-read every visible tab does, stream or no stream. */
 export const FALLBACK_MS = 90_000;
 
-/** The queries one signal re-reads. `resync` (a stream opened, or the slow
- *  timer: events may have been missed) re-reads them all. A chat change also
- *  re-reads which nests show Chat: it is the same query. */
-export function keysFor(signal: string): ReadonlyArray<readonly unknown[]> {
+/** A query filter for `invalidateQueries`: a key prefix, or a test on the key. */
+export type WorkFilter = { queryKey: readonly unknown[] } | { predicate: (q: { queryKey: readonly unknown[] }) => boolean };
+
+/**
+ * The review reads of every nest: the nest Stream (its Needs your decision
+ * list and badge) and the review queue (the pane in My Work and the nest).
+ * Signals carry no nest id, so the test is on the key's shape; only the
+ * queries a screen is showing are re-read.
+ */
+export function isNestReviewKey(key: readonly unknown[]): boolean {
+  const nest = keys.nest("");
+  return key[0] === nest[0] && key[1] === nest[1] && (key[3] === "stream" || key[3] === "review-queue");
+}
+
+/**
+ * The queries one signal re-reads (#767 walk-through W-1 to W-3: one live
+ * source, so Home, My Work, the nest Stream, the review pane and the
+ * author's Sent back and Drafts agree within a second). `resync` (a stream
+ * opened, or the slow timer: events may have been missed) re-reads them all.
+ * A chat change also re-reads which nests show Chat: it is the same query.
+ */
+export function filtersFor(signal: string): WorkFilter[] {
+  const work: WorkFilter[] = [
+    { queryKey: keys.myWorkAll() },
+    { queryKey: keys.myDraftsAll() },
+    { predicate: (q) => isNestReviewKey(q.queryKey) },
+  ];
   switch (signal) {
     case "work.changed":
-      return [keys.myWorkAll(), keys.alertFeedAll()];
+      return [...work, { queryKey: keys.alertFeedAll() }];
     case "chat.changed":
-      return [keys.chatUnread(), keys.alertFeedAll()];
+      return [{ queryKey: keys.chatUnread() }, { queryKey: keys.alertFeedAll() }];
     case "resync":
-      return [keys.myWorkAll(), keys.chatUnread(), keys.alertFeedAll()];
+      return [...work, { queryKey: keys.chatUnread() }, { queryKey: keys.alertFeedAll() }];
     default:
       return [];
   }
+}
+
+/** A live chat event of one nest, as `/me/events` carries it (`chat.event`). */
+export interface LiveChatFrame {
+  nest_id: string;
+  event: { type: string; [key: string]: unknown };
+}
+
+/**
+ * What the browser's chat screens hear, in every tab (#767 walk-through W-4).
+ * The chat screens used to open one stream per tab; with `/me/events` that
+ * was six long-held connections at five chat tabs, Chrome's per-host limit
+ * on HTTP/1.1, and every tab froze. Now the one `/me/events` stream carries
+ * chat too, and the tab that holds it passes it on:
+ *   - `event`: a chat event (`frame`).
+ *   - `live`: whether that stream is up, and since when (`since`): a new
+ *     `since` means events may have been missed, so chat screens re-read.
+ *   - `ask`: a tab that just opened asks the stream's tab for `live`.
+ */
+export type LiveChatMessage =
+  | { kind: "event"; frame: LiveChatFrame }
+  | { kind: "live"; up: boolean; since: number | null }
+  | { kind: "ask" };
+
+export function isLiveChatMessage(m: unknown): m is LiveChatMessage {
+  return !!m && typeof m === "object" && ["event", "live", "ask"].includes((m as { kind?: unknown }).kind as string);
 }
 
 export interface WorkSignalDeps {
@@ -41,11 +90,17 @@ export interface WorkSignalDeps {
   /** Re-read what this signal names, in this tab. */
   apply: (signal: string) => void;
   /** Open the `/me/events` stream; returns its stop function. */
-  openStream: (h: { onOpen: () => void; onFrame: (event: string) => void }) => () => void;
+  openStream: (h: { onOpen: () => void; onClose: () => void; onFrame: (event: string, data: string) => void }) => () => void;
   /** Web Locks, where the browser has them (not on plain HTTP or old Safari). */
   locks?: { request: (name: string, opts: { signal: AbortSignal }, run: () => Promise<void>) => Promise<unknown> };
-  /** Pass a signal to this person's other tabs. */
-  broadcast: (signal: string) => void;
+  /** Pass a signal or a chat message to this person's other tabs. */
+  broadcast: (message: string | LiveChatMessage) => void;
+  /** Hand a chat message to this tab's chat screens. */
+  chat?: (message: LiveChatMessage) => void;
+  /** Hear this person's other tabs' chat messages; returns the unsubscribe. */
+  onChatMessage?: (fn: (message: LiveChatMessage) => void) => () => void;
+  /** The clock, for `since`. */
+  now?: () => number;
   every: (fn: () => void, ms: number) => () => void;
   visible: () => boolean;
   /** Call `fn` when the tab is shown again; returns the unsubscribe. */
@@ -79,21 +134,57 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
       d.apply(s);
       d.broadcast(s);
     };
+    const chatOut = (m: LiveChatMessage) => {
+      d.chat?.(m);
+      d.broadcast(m);
+    };
+    // Set only in the tab that holds the stream, while it is up.
+    let since: number | null = null;
+    let leading = false;
     const abort = new AbortController();
     let release = () => {};
     let stopStream = () => {};
     void d.locks
       .request(`cn-work-events:${d.me.toLowerCase()}`, { signal: abort.signal }, () =>
         new Promise<void>((resolve) => {
+          leading = true;
           release = resolve;
-          stopStream = d.openStream({ onOpen: () => signal("resync"), onFrame: signal });
+          stopStream = d.openStream({
+            onOpen: () => {
+              since = (d.now ?? Date.now)();
+              signal("resync");
+              chatOut({ kind: "live", up: true, since });
+            },
+            onClose: () => {
+              since = null;
+              chatOut({ kind: "live", up: false, since: null });
+            },
+            onFrame: (event, data) => {
+              if (event !== "chat.event") return signal(event);
+              try {
+                chatOut({ kind: "event", frame: JSON.parse(data) as LiveChatFrame });
+              } catch {
+                /* not a frame */
+              }
+            },
+          });
         }),
       )
       .catch(() => undefined);
+    if (d.onChatMessage) {
+      stops.push(
+        d.onChatMessage((m) => {
+          if (m.kind === "ask" && leading && since !== null) d.broadcast({ kind: "live", up: true, since });
+        }),
+      );
+    }
+    d.broadcast({ kind: "ask" });
     stops.push(() => {
       abort.abort();
       stopStream();
       release();
+      if (leading) d.broadcast({ kind: "live", up: false, since: null });
+      leading = false;
     });
   }
   return () => stops.forEach((stop) => stop());
@@ -124,3 +215,43 @@ export function coalesce(
     else fire(signal);
   };
 }
+
+export interface LiveChatListener {
+  /** A chat event for some nest (check `frame.nest_id`). */
+  onEvent: (frame: LiveChatFrame) => void;
+  /** The stream (re)opened: events may have been missed, re-read. */
+  onReset: () => void;
+  /** Whether the stream is up changed (a chat screen polls slower while it is). */
+  onLive?: (up: boolean) => void;
+}
+
+/** One tab's live chat: fed by the stream's tab (lib above), read by the chat screens. */
+export function createLiveChat() {
+  const listeners = new Set<LiveChatListener>();
+  let up = false;
+  let since: number | null = null;
+  return {
+    isUp: () => up,
+    receive(m: LiveChatMessage) {
+      if (m.kind === "event") {
+        for (const l of listeners) l.onEvent(m.frame);
+        return;
+      }
+      if (m.kind !== "live") return;
+      if (m.up !== up) {
+        up = m.up;
+        for (const l of listeners) l.onLive?.(up);
+      }
+      if (m.up && m.since !== since) {
+        since = m.since;
+        for (const l of listeners) l.onReset();
+      }
+    },
+    listen(l: LiveChatListener): () => void {
+      listeners.add(l);
+      return () => void listeners.delete(l);
+    },
+  };
+}
+
+export const liveChat = createLiveChat();
