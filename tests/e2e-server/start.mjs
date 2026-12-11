@@ -194,10 +194,10 @@ async function seed() {
   }
 
   // The second account and some of the directory already hold a paid seat, as
-  // on a long-lived server. A person's first paid role asks the granter to
-  // confirm the billing change (409 billing_confirm); the suites grant roles
-  // to these people all the time and expect no such prompt. One standing nest
-  // gives each of them a seat. Its name has no AUTO_ prefix, so the orphan sweep leaves it alone.
+  // on a long-lived server. Every editor/user grant asks the granter to
+  // confirm the billing change (409 billing_confirm), whatever seat the person
+  // already holds (PO-1637); the suites' REST helpers confirm as they arrange
+  // (DashboardApi.request). One standing nest gives each of them a seat. Its name has no AUTO_ prefix, so the orphan sweep leaves it alone.
   const seats = must('POST /nests (seats)', await call('POST', '/nests', { name: SEATS_NEST_NAME }, adminCookie), [200, 201]);
   const nestId = seats.data?.nest?.id;
   for (const email of [...settings.accounts.slice(1).map((a) => a.email), ...PAID_SEAT_PEOPLE]) {

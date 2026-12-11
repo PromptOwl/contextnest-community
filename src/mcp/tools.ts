@@ -2358,7 +2358,7 @@ export async function handleToolCall(
         .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
-        `This raises what ${who} is billed. Ask the user to confirm, then call this tool again with confirm_billing: true.`,
+        `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
         "BILLING_CONFIRMATION_REQUIRED",
         { changes: err.changes },
       );
@@ -5562,12 +5562,24 @@ async function runTool(
       if (!target) return "target is required (a node id or folder prefix).";
       if (!["read", "write"].includes(role)) return "role must be read or write.";
       try {
-        const { createGrant } = await import("../governance/grants-service.js");
+        const { assertGrantTarget, createGrant } = await import("../governance/grants-service.js");
         // Resolve the grantee — mint a placeholder invited user if unknown,
         // same as collaborator/document sharing.
         const { normalizeEmail } = await import("../shared/email.js");
         const e = normalizeEmail(String(args.email || ""));
         if (!e) return "email is required.";
+        // Confirm a billed grant before minting anyone (PO-1637): an unconfirmed
+        // share leaves no placeholder behind and answers the same for every address.
+        const { assertCanGrant, permissionClass } = await import("../auth/seats.js");
+        const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
+          | { id: string }
+          | undefined;
+        // Check the target first, as createGrant does for a known address, so a
+        // refused target answers the same for every address.
+        if (!known) {
+          await assertGrantTarget({ nestId: ctx.nestId, targetType: targetType as any, target, role });
+          await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        }
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
@@ -5577,6 +5589,7 @@ async function runTool(
           userId: row.id,
           role,
           grantedBy: ctx.userEmail,
+          email: e,
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {
