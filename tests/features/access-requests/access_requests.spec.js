@@ -111,6 +111,14 @@ test.describe('Request access on a denied write', () => {
     await primary_user.initialize();
     const page = primary_user.page;
     await page.goto('/my-work');
+    // Other suites leave reviews in the same account's queue, and the pane
+    // opens the first row, so open this request's row by its document.
+    await page
+      .getByTestId('my-work-row')
+      .filter({ hasText: seeded.docTitle })
+      .filter({ has: page.locator('span.uppercase', { hasText: 'Access' }) })
+      .locator('button.text-left')
+      .click();
     const row = page.locator('div', { hasText: seeded.docTitle }).filter({
       has: page.getByTestId('my-work-access-approve'),
     });
@@ -266,7 +274,7 @@ test.describe('Request access on a denied write', () => {
     await expect(row).toContainText('E2E Member');
     await expect(row).toContainText('let Vic Reyes edit');
     await expect(row).not.toContainText(secondaryRole.email);
-    await row.getByRole('button').first().click();
+    await row.locator('button.text-left').click();
     const pane = page.getByTestId('my-work-request-pane');
     await expect(pane).toContainText('E2E Member asked to let Vic Reyes edit this document', WRITE);
     await expect(pane).not.toContainText(secondaryRole.email);

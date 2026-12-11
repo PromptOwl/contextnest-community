@@ -2137,9 +2137,11 @@ export function DocumentEditor({
   // steward with nest write access looked like an editor, and the editor
   // opened with Save draft and Submit for review the server then refused.
   useEffect(() => {
+    // canEditContent too: without it a reader the nest flags don't catch (a
+    // steward not shared on the nest) flipped edit -> view -> edit forever.
     if (loading || !rolesLoaded || mode === "edit" || commentMode || isPdfNode) return;
-    if (!isViewOnly && !isLocked && !isReviewerOnly) setMode("edit");
-  }, [loading, rolesLoaded, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode]);
+    if (!isViewOnly && !isLocked && !isReviewerOnly && canEditContent) setMode("edit");
+  }, [loading, rolesLoaded, isViewOnly, isLocked, isReviewerOnly, canEditContent, mode, commentMode, isPdfNode]);
   // Someone who can't edit this document never stays in the editor: its
   // controls are absent for them, not merely refused (#768 walk-through W-6).
   useEffect(() => {
