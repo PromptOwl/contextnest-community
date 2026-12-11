@@ -19,6 +19,7 @@ export function MyWorkReviewPane({
   onDecided,
   onSkip,
   onOpenDocument,
+  onOpenNest,
   onClose,
   nestName,
   panel,
@@ -31,6 +32,8 @@ export function MyWorkReviewPane({
   /** Open the next review without deciding this one. Omit when there is none. */
   onSkip?: () => void;
   onOpenDocument: (nodeId: string) => void;
+  /** The breadcrumb's nest name opens the nest. */
+  onOpenNest?: () => void;
   onClose: () => void;
   nestName?: string;
   /** Replaces the decision: your own submission has Withdraw instead. */
@@ -57,6 +60,7 @@ export function MyWorkReviewPane({
     return (
       <div className="mx-auto max-w-sm rounded-lg border p-6">
         <NotInReviewNotice
+          title={node.data?.node?.title}
           status={node.data?.node?.status}
           version={node.data?.node?.version}
           onOpenDocument={() => onOpenDocument(nodeId)}
@@ -108,6 +112,7 @@ export function MyWorkReviewPane({
       onSkip={onSkip}
       onEditDraft={() => onOpenDocument(nodeId)}
       onOpenDocument={onOpenDocument}
+      onOpenNest={onOpenNest}
       onClose={onClose}
       layout="workspace"
       nestName={nestName}

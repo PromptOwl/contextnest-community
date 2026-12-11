@@ -72,7 +72,7 @@ beforeAll(async () => {
 
 afterAll(() => env.cleanup());
 
-describe("PO-1679 what the My Work count counts", () => {
+describe("PO-1679 EX-1, EX-2: what the My Work count counts", () => {
   const cases: Array<{ name: string; expected: number; run: () => Promise<any> }> = [
     {
       name: "an open task assigned to me counts once (the 'assigned you' notice is not a second one)",
@@ -165,7 +165,7 @@ describe("PO-1679 what the My Work count counts", () => {
     },
   ];
 
-  it.each(cases)("$name", async ({ expected, run }) => {
+  it.each(cases)("PO-1679 EX-1, EX-2: $name", async ({ expected, run }) => {
     const me = await run();
     expect((await count(me)).count).toBe(expected);
   }, 60_000);
@@ -173,8 +173,8 @@ describe("PO-1679 what the My Work count counts", () => {
 
 // Review finding on #744: an "assigned you" notice counts 0 only because its
 // task is counted. A read that did not count tasks keeps the notice.
-describe("PO-1679 myWorkTotals: an assigned notice never vanishes from the count", () => {
-  it("counts it 0 beside the task, 1 when tasks were not read", async () => {
+describe("PO-1679 EX-2: myWorkTotals: an assigned notice never vanishes from the count", () => {
+  it("PO-1679 EX-2: counts it 0 beside the task, 1 when tasks were not read", async () => {
     const { myWorkTotals } = await import("../src/me/my-work-count.js");
     const base = { decidable: 0, openMentions: 0, openTasks: 1, notices: [{ nest_id: "n", kind: "assigned" }], decides: () => false };
     expect(myWorkTotals(base).notifications_unread_total).toBe(0);

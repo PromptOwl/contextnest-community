@@ -88,7 +88,7 @@ async function alignFileWithReview(nestId: string, nodeId: string, review: "open
   }
   if (live.frontmatter.archived) {
     throw new ReviewRefusal(
-      "This document is archived, so it can't be published. Restore it first (document menu, Restore), then approve it.",
+      "This document is archived, so it can't be published. Restore it first (document menu, Restore), then publish it.",
       "ARCHIVED",
     );
   }
@@ -124,7 +124,7 @@ function publishFailure(err: any): Error {
   const code = err?.code;
   if (code === "REJECTED_DOCUMENT") {
     return new ReviewRefusal(
-      "This document is marked rejected, so it can't be published. Open it, save it once (or use Edit and approve), then approve it.",
+      "This document is marked rejected, so it can't be published. Open it, save it once, then publish it.",
       "REJECTED_DOCUMENT",
     );
   }
@@ -406,7 +406,7 @@ export async function approve(params: {
  */
 export function versionChangedSince(seen: number | undefined, current: number): string | null {
   if (seen === undefined || seen === current) return null;
-  return `This document changed since you opened it (you were shown v${seen}, it is now v${current}). Read the new changes, then approve.`;
+  return `This document changed since you opened it (you were shown v${seen}, it is now v${current}). Read the new changes, then publish.`;
 }
 
 async function approveInner(params: Parameters<typeof approve>[0]): Promise<ReviewRequest> {
@@ -1856,6 +1856,7 @@ function rowToReviewRequest(row: any): ReviewRequest {
     resolvedBy: row.resolved_by || undefined,
     resolvedAt: row.resolved_at || undefined,
     resolutionNote: row.resolution_note || undefined,
+    resolutionKind: row.status === "rejected" ? (row.resolution_kind === "reject" ? "reject" : "changes") : undefined,
     priority: row.priority,
     ...(row.run_id ? { runId: row.run_id } : {}),
     escalationLevel: Number(row.escalation_level ?? 0),

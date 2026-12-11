@@ -282,10 +282,10 @@ describe("status columns", () => {
     ]);
     expect(cols.map((c) => c.label)).toEqual([
       "Draft",
-      "Pending Review",
+      "In review",
       "Approved",
       "Published",
-      "Rejected",
+      "Sent back",
       "External Edit",
     ]);
   });

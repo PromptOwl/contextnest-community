@@ -87,9 +87,10 @@ describe("the nest's Stream", () => {
     expect(html).toMatch(/data-testid="nest-stream-needs-count"[^>]*>2</);
   });
 
-  it("EX-7: a draft in review shows its diff with Publish, Edit and Reject", () => {
+  it("EX-7 / #768 W-2: a change in review reads In review and shows its diff with Publish, Edit, Request changes and Reject", () => {
     const html = render("needs", { needs_decision: 1, pending: [draft()] });
-    expect(html).toContain("Draft");
+    expect(html).toContain("In review");
+    expect(count(html, "nest-stream-request-changes")).toBe(1);
     expect(html).toContain("Juniper Health account notes");
     expect(html).toContain("proposed by Dana");
     expect(html).toContain("CFO needs pricing by Thursday.");
