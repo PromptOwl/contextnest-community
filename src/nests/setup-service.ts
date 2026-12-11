@@ -107,11 +107,17 @@ export function setupAccessOf(permission: string): { role: NestSetupView["role"]
 async function templatePart(nestId: string, userId: string): Promise<NonNullable<NestSetupView["template"]>> {
   const rows = (await getDb()
     .all("SELECT seed_id, seed_version, library_nest_id FROM surface_seed_applications WHERE nest_id = ? ORDER BY applied_at, seed_id", [nestId])
-    .catch(() => [])) as Array<{ seed_id: string; seed_version: number; library_nest_id: string | null }>;
+    .catch((err) => {
+      console.error(`[setup] could not read the template of nest ${nestId}:`, err);
+      return [];
+    })) as Array<{ seed_id: string; seed_version: number; library_nest_id: string | null }>;
   if (!rows.length) return { blank: true, applied: [] };
   // Names from the recipe catalog the caller can read; a seed that is not a
   // recipe (or no longer readable) keeps its id as its name.
-  const catalog = await listRecipes(userId).catch(() => []);
+  const catalog = await listRecipes(userId).catch((err) => {
+    console.error(`[setup] could not read the recipe catalog for nest ${nestId}:`, err);
+    return [];
+  });
   return {
     blank: false,
     applied: rows.map((r) => {
