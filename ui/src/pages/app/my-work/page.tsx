@@ -40,6 +40,7 @@ import {
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
 import { requesterName } from "../../../lib/person-name";
+import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
@@ -461,16 +462,18 @@ export default function MyWorkPage() {
           : "Deletion";
 
   // Access requests (CU-wdqcq041jn): approve grants the access straight away;
-  // deny opens a dialog for an optional note to the requester.
+  // deny opens a dialog for an optional note to the requester. An ask a member
+  // filed for someone else (invited_by, PO-1625/PO-1788) is the same grant, for
+  // that person: "let Vic Reyes edit", never "invite" (walk-through W-3).
+  const accessVerb = (w: api.WorkItem) => (w.level === "read" ? "view" : "edit");
+  const accessTarget = (w: api.WorkItem) =>
+    w.target_type === "nest" ? "this nest" : w.target_type === "folder" ? "this folder" : "this document";
+  const askerName = (w: api.WorkItem) => (w.invited_by ? w.invited_by_name?.trim() || w.invited_by : requesterName(w));
   const approveAccessItem = async (w: api.WorkItem) => {
     setApprovingAccessId(w.request_id!);
     try {
-      await api.approveAccessRequest(w.nest_id, w.request_id!);
-      toast.success(
-        w.invited_by
-          ? `${requesterName(w)} is invited to "${w.title}"`
-          : `${requesterName(w)} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
-      );
+      await api.approveAccessRequest(w.nest_id, w.request_id!, undefined, api.namesOf([{ email: w.requested_by, name: w.requested_by_name }]));
+      toast.success(`${requesterName(w)} can now ${accessVerb(w)} "${w.title}"`);
       dropWorkItem(w);
     } catch (err: any) {
       toast.error(err?.message || "Couldn't give access");
@@ -557,6 +560,15 @@ export default function MyWorkPage() {
   };
 
   const dropWorkItem = (w: api.WorkItem) => {
+    // The pane moves on with its row. Left open on a decided request it fell
+    // through to the review card for the same document ("Not waiting for
+    // review … version 2 is live", walk-through W-3).
+    if (isOpen(w, rowRequestId(w))) {
+      const at = listItems.findIndex((i) => workItemKey(i) === workItemKey(w));
+      const rest = listItems.filter((i) => workItemKey(i) !== workItemKey(w));
+      const next = rest[at] ?? rest[at - 1];
+      setOpenRev(next ? { nestId: next.nest_id, nodeId: next.node_id, requestId: rowRequestId(next) } : null);
+    }
     setWork((prev) => ({
       ...prev,
       items: prev.items.filter((i) => workItemKey(i) !== workItemKey(w)),
@@ -567,7 +579,8 @@ export default function MyWorkPage() {
       next.delete(`${w.nest_id}:${w.node_id}`);
       return next;
     });
-    void goToWorkPage(work.pagination?.offset ?? 0);
+    // Every count of it, the header's included, at once rather than on the next poll.
+    void refreshAfterDecision(qc, w.nest_id).then(() => goToWorkPage(work.pagination?.offset ?? 0));
   };
 
   const mentionCount = work.mentions_pagination?.total ?? work.mentions?.length ?? 0;
@@ -661,11 +674,11 @@ export default function MyWorkPage() {
       <p className="text-xs text-muted-foreground">{w.nest_name}</p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground/80" title={w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}>{w.type === "access" && w.invited_by ? w.invited_by : requesterName(w)}</span>{" "}
+        <span className="font-medium text-foreground/80" title={w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}>{w.type === "access" ? askerName(w) : requesterName(w)}</span>{" "}
         {w.type === "access" && w.invited_by
-          ? `asked to invite ${requesterName(w)} to view this nest`
+          ? `asked to let ${requesterName(w)} ${accessVerb(w)} ${accessTarget(w)}`
           : w.type === "access"
-          ? `asked for ${w.level === "read" ? "view" : "edit"} access`
+          ? `asked for ${accessVerb(w)} access`
           : isArchiveAsk(w)
             ? "asked to archive this nest"
             : "asked to delete this"}{" "}
@@ -952,7 +965,7 @@ export default function MyWorkPage() {
                     <QueueRow
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
-                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${requesterName(w)}` : requesterName(w)}
+                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${askerName(w)}: let ${requesterName(w)} ${accessVerb(w)}` : requesterName(w)}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
                       onOpen={() => openRow(w)}
