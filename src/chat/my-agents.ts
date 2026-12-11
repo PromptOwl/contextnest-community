@@ -12,6 +12,7 @@
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { listVisibleNests } from "../nests/service.js";
+import { channelOfNests } from "./chat-nests.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { channelNameOf, isChannelId } from "../channels/channel-node.js";
 import { isNestMember } from "../channels/channel-service.js";
@@ -74,7 +75,16 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
   if (!config.TEAM_CHAT_ENABLED) return out;
   const { userId } = params;
   const email = params.email.toLowerCase();
-  const nests = new Map((await listVisibleNests(userId)).map((n) => [n.id, n.name ?? n.id]));
+  const visible = await listVisibleNests(userId);
+  // A private channel's own nest (PO-1555) is named by its channel, so a
+  // thread there reads "#leads in Fernhill", not as a nest of its own.
+  const channelOf = await channelOfNests(visible.map((n) => n.id));
+  const nests = new Map(
+    visible.map((n) => {
+      const c = channelOf.get(n.id);
+      return [n.id, c?.channel ? `#${c.channel} in ${c.nest_name}` : (n.name ?? n.id)];
+    }),
+  );
   if (nests.size === 0) return out;
   const ids = [...nests.keys()];
   const rows = (await getDb().all(

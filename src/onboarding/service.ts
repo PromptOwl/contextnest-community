@@ -120,7 +120,12 @@ async function upsert(userId: string, patch: Partial<Omit<OnboardingRow, "user_i
 
 async function ownedNests(userId: string): Promise<NestRef[]> {
   return (await getDb().all(
-    "SELECT id, name FROM nests WHERE user_id = ? AND archived_at IS NULL ORDER BY created_at DESC",
+    // A private channel's own nest (PO-1555) is the channel's, not a nest the
+    // person set up: Getting started never points at it.
+    `SELECT id, name FROM nests
+      WHERE user_id = ? AND archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM container_nests cn WHERE cn.nest_id = nests.id)
+      ORDER BY created_at DESC`,
     [userId],
   )) as NestRef[];
 }
