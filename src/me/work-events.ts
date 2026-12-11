@@ -53,7 +53,11 @@ export type WorkChange = "work" | "chat";
  * afresh), and a burst of changes is one signal now and one at its end.
  */
 export function announceWork(userId: string, what: WorkChange): void {
-  if (what === "chat") invalidateChatUnread(userId);
+  if (what === "chat") {
+    invalidateChatUnread(userId);
+    // Their nest or channel access changed: ask again before the next chat event.
+    forgetHearing(userId);
+  }
   oncePerBurst(`${what}:${userId}`, () => {
     emitChatEvent(personTopic(userId), { type: what === "work" ? "work.changed" : "chat.changed" });
   });
@@ -165,7 +169,8 @@ async function cached(key: string, ask: () => Promise<boolean>): Promise<boolean
 /**
  * May this person hear this nest chat event? The nest chat stream's own
  * rules (chat/routes.ts GET /events): on the nest with chat on, and for an
- * event about a container, able to read it. A membership change re-asks.
+ * event about a container, able to read it. A membership change re-asks, and
+ * so does a chat announce for the person (added to or removed from the nest).
  */
 async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<boolean> {
   if (ev.only && ev.only !== userId) return false;
@@ -207,6 +212,11 @@ function forwardChatEvent(ev: StoredChatEvent): void {
   });
 }
 onNestChatEvent(forwardChatEvent);
+
+/** Drop one person's cached "may hear" answers (a chat announce for them). */
+function forgetHearing(userId: string): void {
+  for (const key of hearCache.keys()) if (key.endsWith(`:${userId}`)) hearCache.delete(key);
+}
 
 /** Tests only. */
 export function _forgetChatHearing(): void {
