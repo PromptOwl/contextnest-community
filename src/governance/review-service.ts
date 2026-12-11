@@ -5,12 +5,13 @@
  * Permission checks use the stewardship resolution from stewardship-service.
  */
 
+import { announceReviewChange } from "../me/work-events.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
-import { ConflictError, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { CodedError, ConflictError, ReviewRefusal, ValidationError } from "../shared/errors.js";
 import { assertDeletionRequestable } from "../structure/writes.js";
 import {
   notifyReviewRequested,
@@ -50,6 +51,92 @@ import { withWriteStats } from "../nodes/io-stats.js";
 // ─── Submit for Review ──────────────────────────────────────────────────
 // Ported from PromptOwl submitForReview()
 
+/**
+ * What a reviewer is told when the document they are deciding is no longer in
+ * review. "No pending review for this node" read like a server fault; this
+ * says what happened and what to do (PO-drift, 2026-12-07).
+ */
+export const NOT_IN_REVIEW =
+  "This document isn't waiting for review any more: it was already approved, sent back or withdrawn. Reload it to see where it stands.";
+
+/**
+ * The file's own status follows the review: the one place it is aligned, in
+ * both directions, always under the node lock.
+ *
+ * "open" (submit, approve): the file has to agree before anything is sealed
+ * or published. An edit that names `status: rejected` (or "archived", which
+ * engine 3.x stores as rejected without archiving) leaves the file rejected
+ * while the DB still treats the document as a live draft; it can be moved
+ * and submitted, and then every approval fails with the engine's
+ * `Document "…" is rejected — change status before publishing`. Submitting
+ * and approving are both the intent to publish, so they put a rejected file
+ * back in review. A really archived document (it carries `archived`) is
+ * refused in plain words instead: archive is a decision only Restore undoes.
+ *
+ * "closed" (send-back, withdraw): a file put in review above goes back to
+ * `draft`, what a working file says after a send-back in the ordinary flow.
+ * Left at `pending_review` it said "in review" with no review open
+ * (PO-1723). A file that says anything else is not rewritten.
+ */
+async function alignFileWithReview(nestId: string, nodeId: string, review: "open" | "closed"): Promise<void> {
+  const { storage } = await engineCache.get(nestId);
+  const live = await storage.readDocument(nodeId).catch(() => null);
+  if (!live) return;
+  if (review === "closed") {
+    if ((live.frontmatter.status as string) === "pending_review") await storage.patchFrontmatter(live, { status: "draft" as any });
+    return;
+  }
+  if (live.frontmatter.archived) {
+    throw new ReviewRefusal(
+      "This document is archived, so it can't be published. Restore it first (document menu, Restore), then approve it.",
+      "ARCHIVED",
+    );
+  }
+  if (live.frontmatter.status !== "rejected") return;
+  await storage.patchFrontmatter(live, { status: "pending_review" as any });
+}
+
+/** The code cancelReview refuses with when the caller may not withdraw. */
+const WITHDRAW_REFUSED = "WITHDRAW_REFUSED";
+
+/**
+ * The author marked their document rejected while it was in review: that is
+ * their decision to pull it, so the open review is withdrawn with it
+ * (PO-1724). Left open, Approve "healed" the file and published a document
+ * its author had rejected. Called by updateNode, which holds the node lock.
+ * The heal in approve stays for a file that says rejected with a review
+ * still open and no such edit behind it (documents stuck before the
+ * alignment existed).
+ */
+export async function withdrawReviewForRejectedFile(params: { nestId: string; nodeId: string; by: string }): Promise<void> {
+  try {
+    await cancelReview({ nestId: params.nestId, nodeId: params.nodeId, cancelledBy: params.by, underNodeLock: true });
+  } catch (err) {
+    // Someone who may not withdraw it (an editor who is neither its submitter
+    // nor a reviewer, possible only where stewardship is off) leaves the
+    // review open for its reviewer to decide. Their status write stands.
+    if (!(err instanceof ReviewRefusal && err.code === WITHDRAW_REFUSED)) throw err;
+  }
+}
+
+/** The engine's refusals, in words a reviewer can act on. */
+function publishFailure(err: any): Error {
+  const code = err?.code;
+  if (code === "REJECTED_DOCUMENT") {
+    return new ReviewRefusal(
+      "This document is marked rejected, so it can't be published. Open it, save it once (or use Edit and approve), then approve it.",
+      "REJECTED_DOCUMENT",
+    );
+  }
+  if (code === "SUPERSEDED_DOCUMENT") {
+    return new ReviewRefusal(
+      "This document was replaced by a newer one, so it can't be published. Approve the newer document instead.",
+      "SUPERSEDED_DOCUMENT",
+    );
+  }
+  return new Error(`Couldn't publish this document: ${err?.message ?? err}`);
+}
+
 export async function submitForReview(params: {
   nestId: string;
   nodeId: string;
@@ -82,6 +169,9 @@ export async function submitForReview(params: {
       if (live?.frontmatter.archived) {
         throw new ValidationError("This document is archived. Restore it first.");
       }
+      // A file left `status: rejected` by an edit would make the approval
+      // this submission asks for impossible: put it in review with the row.
+      await alignFileWithReview(params.nestId, params.nodeId, "open");
 
       // Check no pending review already exists for this node
       const existing = (await db.get(
@@ -232,6 +322,7 @@ export async function submitForReview(params: {
     );
   }
 
+  void announceReviewChange(params.nestId, params.requestedBy);
   return (await getReviewRequest(id))!;
 }
 
@@ -300,8 +391,22 @@ export async function approve(params: {
   withEdits?: boolean;
   /** The API key the decision came on (null: a session). Tells an agent's own key from its hirer's login. */
   deciderKeyId?: string | null;
+  /** The version the reviewer was shown. Approve publishes the current
+   *  version, so a different one is refused: nobody read it (PO-1736). */
+  baseVersion?: number;
 }): Promise<ReviewRequest> {
   return withWriteStats(params.nestId, "approve", () => approveInner(params));
+}
+
+/**
+ * Why an approval of `seen` is refused when the document is now at `current`:
+ * the author may revise a pending submission, and approve publishes whatever
+ * is current, so approving an older version would publish text the reviewer
+ * never read. One message for approve, bulk approve and MCP (PO-1736).
+ */
+export function versionChangedSince(seen: number | undefined, current: number): string | null {
+  if (seen === undefined || seen === current) return null;
+  return `This document changed since you opened it (you were shown v${seen}, it is now v${current}). Read the new changes, then approve.`;
 }
 
 async function approveInner(params: Parameters<typeof approve>[0]): Promise<ReviewRequest> {
@@ -321,7 +426,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
     )) as any;
 
     if (!pending) {
-      throw new ReviewRefusal("No pending review for this node");
+      throw new ReviewRefusal(NOT_IN_REVIEW, "NOT_IN_REVIEW");
     }
 
     // A Surfaces personal (DM) nest is reviewed by its owner only — no
@@ -347,11 +452,19 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
       }
     }
 
+    // After the permission checks, so a caller who may not approve learns
+    // nothing about the document's versions.
+    const changed = versionChangedSince(params.baseVersion, version);
+    if (changed) throw new CodedError(409, changed, "version_changed", { current_version: version });
+
     // Publish FIRST, then record: a document the engine will not publish must
     // not be recorded as approved (same as bulk approve). The engine publish
     // gives the file frontmatter.checksum + status:published, without which
     // drift detection silently no-ops on later local edits.
     const note = params.note || `Approved review request ${pending.id}`;
+    // Heals documents submitted before submit aligned the file (the stuck
+    // production case): a pending review on a file that says rejected.
+    await alignFileWithReview(params.nestId, params.nodeId, "open");
     let engineVersion: number;
     try {
       // Publish through the engine's canonical operation, so an approval seals
@@ -363,7 +476,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
         await opContext(params.nestId, params.approvedBy),
       ));
     } catch (err: any) {
-      throw new Error(`Couldn't publish this document: ${err?.message ?? err}`);
+      throw publishFailure(err);
     }
 
     await markApproved({
@@ -430,6 +543,8 @@ export async function approveMany(params: {
   baseUrl?: string;
   client?: ClientMetadata;
   deciderKeyId?: string | null;
+  /** The version the reviewer was shown, per document (see approve's baseVersion). */
+  baseVersions?: Record<string, number>;
 }): Promise<Array<{ nodeId: string; ok: boolean; error?: string }>> {
   const ids = [...new Set(params.nodeIds)];
   const outcome = new Map<string, string | null>(); // null = approved
@@ -458,9 +573,30 @@ export async function approveMany(params: {
       const eligible: string[] = [];
       for (const id of ids) {
         const verdict = verdicts.get(id);
-        if (!pendingByNode.has(id)) outcome.set(id, "No pending review for this node");
+        if (!pendingByNode.has(id)) outcome.set(id, NOT_IN_REVIEW);
         else if (!verdict?.allowed) outcome.set(id, verdict?.reason ?? "Not allowed");
-        else eligible.push(id);
+        else {
+          // Refuse a document the reviewer did not see first (PO-1736): it
+          // writes nothing. Then the same file/review alignment as single
+          // approve, per document (PO-1683).
+          const seen = params.baseVersions?.[id];
+          // A version the reviewer named but the server can't read is never
+          // treated as v0: refuse rather than guess.
+          const changed =
+            seen !== undefined && !currentVersions.has(id)
+              ? "Couldn't read this document's current version. Reload it and try again."
+              : versionChangedSince(seen, currentVersions.get(id) ?? 0);
+          if (changed) {
+            outcome.set(id, changed);
+            continue;
+          }
+          try {
+            await alignFileWithReview(params.nestId, id, "open");
+            eligible.push(id);
+          } catch (err: any) {
+            outcome.set(id, err?.message ?? String(err));
+          }
+        }
       }
       if (eligible.length === 0) return;
 
@@ -523,6 +659,89 @@ export async function approveMany(params: {
   });
 }
 
+/** Who closed a pending row that a decision on a newer one left behind. */
+export const SUPERSEDED_BY_SYSTEM = "system:superseded";
+
+/**
+ * The one place a review row is resolved: approve (single and bulk), reject,
+ * withdraw and the system withdrawal all end here, under the node's lock.
+ *
+ * Sets the verdict on this row while it is still pending (false when someone
+ * else resolved it first), marks its "review requested" inbox rows read, and
+ * closes every OTHER pending row of the same document. There should be none:
+ * submitForReview refuses a second one. But that check runs under an
+ * in-process lock, so two server instances, or rows from an older build, can
+ * leave two; each decision used to resolve the newest and strand the rest in
+ * the queue for ever (PO-1686). The document was decided, so they are closed
+ * as superseded rather than left to be decided again.
+ */
+async function resolveReview(
+  reviewId: string,
+  verdict: {
+    status: "approved" | "rejected" | "cancelled";
+    by: string;
+    note?: string | null;
+    kind?: string | null;
+    override?: boolean;
+  },
+): Promise<boolean> {
+  const db = getDb();
+  // One transaction, so a failure part way never leaves this row decided and
+  // a superseded one still pending (the multi-instance case this exists for).
+  const closed = await db.transaction(async (tx) => {
+    const r = await tx.run(
+      `UPDATE review_requests
+          SET status = ?, resolved_by = ?, resolved_at = ${nowExpr(db)},
+              resolution_note = ?, resolution_kind = ?, is_override = ?
+        WHERE id = ? AND status = 'pending'`,
+      [verdict.status, verdict.by, verdict.note ?? null, verdict.kind ?? null, verdict.override ? 1 : 0, reviewId],
+    );
+    if (r.changes === 0) return null;
+    const others = (await tx.all(
+      `SELECT o.id FROM review_requests o
+         JOIN review_requests r ON r.nest_id = o.nest_id AND r.node_id = o.node_id
+        WHERE r.id = ? AND o.id <> r.id AND o.status = 'pending'`,
+      [reviewId],
+    )) as Array<{ id: string }>;
+    for (const o of others) {
+      await tx.run(
+        `UPDATE review_requests
+            SET status = 'cancelled', resolved_by = ?, resolved_at = ${nowExpr(db)}, resolution_note = ?
+          WHERE id = ? AND status = 'pending'`,
+        [SUPERSEDED_BY_SYSTEM, `Superseded by review ${reviewId} (${verdict.status})`, o.id],
+      );
+    }
+    return [reviewId, ...others.map((o) => o.id)];
+  });
+  if (!closed) return false;
+  // The requests (and any SLA escalation of them) are answered.
+  for (const id of closed) await markReviewNotificationsRead(id);
+  return true;
+}
+
+/**
+ * Close a review without publishing (send back, reject, withdraw, system
+ * withdrawal): resolve the row (PO-1686), set the reviewed version's status,
+ * and take the file back out of review (PO-1723). Under the node's lock.
+ */
+async function closeReview(
+  nestId: string,
+  nodeId: string,
+  pending: { id: string },
+  verdict: Parameters<typeof resolveReview>[1] & { status: "rejected" | "cancelled" },
+  versionUpdate: { version: number; status: "rejected" | "draft" },
+): Promise<boolean> {
+  if (!(await resolveReview(pending.id, verdict))) return false;
+  await getDb().run("UPDATE node_versions SET status = ? WHERE nest_id = ? AND node_id = ? AND version = ?", [
+    versionUpdate.status,
+    nestId,
+    nodeId,
+    versionUpdate.version,
+  ]);
+  await alignFileWithReview(nestId, nodeId, "closed");
+  return true;
+}
+
 /** Resolve the review, mark the reviewed version published, and pin it as approved. */
 async function markApproved(p: {
   nestId: string;
@@ -534,16 +753,8 @@ async function markApproved(p: {
   version: number;
 }): Promise<void> {
   const db = getDb();
-  await db.run(
-    `UPDATE review_requests
-     SET status = 'approved', resolved_by = ?, resolved_at = ${nowExpr(db)},
-         resolution_note = ?, is_override = ?
-     WHERE id = ?`,
-    [p.approvedBy, p.note || null, p.override ? 1 : 0, p.reviewId],
-  );
-  // The request (and any SLA escalation of it) is answered — single and bulk
-  // approve both land here.
-  await markReviewNotificationsRead(p.reviewId);
+  // Single and bulk approve both land here.
+  await resolveReview(p.reviewId, { status: "approved", by: p.approvedBy, note: p.note || null, override: p.override });
 
   // Update version status. We write 'published' (not 'approved') so the DB
   // mirrors the engine's terminal status — history.yaml/frontmatter record
@@ -631,6 +842,7 @@ async function notifyApproved(p: {
   withEdits?: boolean;
   deciderKeyId?: string | null;
 }): Promise<void> {
+  void announceReviewChange(p.nestId, p.pending.requested_by);
   const ctx = await buildDocContext(p.nestId, p.nodeId, p.baseUrl);
   const verdict = p.withEdits ? "edited and approved" : "approved";
   void dispatchEvent({
@@ -718,7 +930,7 @@ export async function reject(params: {
     )) as any;
 
     if (!pending) {
-      throw new ReviewRefusal("No pending review for this node");
+      throw new ReviewRefusal(NOT_IN_REVIEW, "NOT_IN_REVIEW");
     }
 
     const check = await canUserApprove(
@@ -731,23 +943,13 @@ export async function reject(params: {
       throw new ReviewRefusal(check.reason);
     }
 
-    await db.run(
-      `UPDATE review_requests
-     SET status = 'rejected', resolved_by = ?, resolved_at = ${nowExpr(db)}, resolution_note = ?, resolution_kind = ?
-     WHERE id = ?`,
-      [params.rejectedBy, params.note, kind, pending.id],
-    );
-    await markReviewNotificationsRead(pending.id);
-
-    await db.run(
-      "UPDATE node_versions SET status = 'rejected' WHERE nest_id = ? AND node_id = ? AND version = ?",
-      [params.nestId, params.nodeId, version],
-    );
+    await closeReview(params.nestId, params.nodeId, pending, { status: "rejected", by: params.rejectedBy, note: params.note, kind }, { version, status: "rejected" });
 
     return { pending, version };
   });
 
   // Notifications run outside the lock, same as approve.
+  void announceReviewChange(params.nestId, pending.requested_by);
   const rejectCtx = await buildDocContext(params.nestId, params.nodeId, params.baseUrl);
   void dispatchEvent({
     kind: "review_rejected",
@@ -845,10 +1047,15 @@ export async function cancelReview(params: {
   nestId: string;
   nodeId: string;
   cancelledBy: string;
+  /** The caller already holds this node's write lock (updateNode: the
+   *  document was marked rejected). The withdraw rights are checked all the
+   *  same: holding the lock is not a permission. */
+  underNodeLock?: boolean;
 }): Promise<ReviewRequest | null> {
   // Same lock as approve/reject so a cancel can't interleave with an author
   // edit and release the lock while an edit is mid-write.
-  return withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), async () => {
+  const locked = <T>(fn: () => Promise<T>) => (params.underNodeLock ? fn() : withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), fn));
+  const cancelled = await locked(async () => {
     const db = getDb();
 
     const pending = (await db.get(
@@ -860,10 +1067,7 @@ export async function cancelReview(params: {
 
     // Withdrawing is the author's own undo, so the submitter always may.
     // Anyone else needs the rights they'd need to resolve it any other way.
-    if (
-      String(pending.requested_by).toLowerCase() !==
-      params.cancelledBy.toLowerCase()
-    ) {
+    if (String(pending.requested_by).toLowerCase() !== params.cancelledBy.toLowerCase()) {
       const verdict = await canUserApprove(
         params.nestId,
         params.nodeId,
@@ -871,27 +1075,17 @@ export async function cancelReview(params: {
         { requestedBy: pending.requested_by },
       );
       if (!verdict.allowed) {
-        throw new Error(
-          "Only the submitter or a reviewer can withdraw this review",
-        );
+        throw new ReviewRefusal("Only the submitter or a reviewer can withdraw this review", WITHDRAW_REFUSED);
       }
     }
 
-    await db.run(
-      `UPDATE review_requests
-     SET status = 'cancelled', resolved_by = ?, resolved_at = ${nowExpr(db)}
-     WHERE id = ?`,
-      [params.cancelledBy, pending.id],
-    );
-    await markReviewNotificationsRead(pending.id);
-
-    await db.run(
-      "UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?",
-      [params.nestId, params.nodeId, pending.version],
-    );
+    await closeReview(params.nestId, params.nodeId, pending, { status: "cancelled", by: params.cancelledBy }, { version: pending.version, status: "draft" });
 
     return (await getReviewRequest(pending.id))!;
   });
+  // After every write, outside the lock, same as approve and reject.
+  if (cancelled) void announceReviewChange(params.nestId, cancelled.requestedBy);
+  return cancelled;
 }
 
 /**
@@ -917,19 +1111,22 @@ export async function withdrawReviewAsSystem(params: {
     | { node_id: string }
     | undefined;
   if (!row) return null;
-  return withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
+  const withdrawn = await withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
     const pending = (await db.get("SELECT * FROM review_requests WHERE id = ? AND nest_id = ? AND status = 'pending'", [params.reviewId, params.nestId])) as any;
     if (!pending) return null;
-    const r = await db.run(
-      `UPDATE review_requests SET status = 'cancelled', resolved_by = ?, resolution_note = ?, resolved_at = ${nowExpr(db)}
-        WHERE id = ? AND status = 'pending'`,
-      [SYSTEM_WITHDRAWER, params.reason.slice(0, 200), pending.id],
+    const closed = await closeReview(
+      params.nestId,
+      String(pending.node_id),
+      pending,
+      { status: "cancelled", by: SYSTEM_WITHDRAWER, note: params.reason.slice(0, 200) },
+      { version: Number(pending.version), status: "draft" },
     );
-    if (r.changes === 0) return null;
-    await markReviewNotificationsRead(pending.id);
-    await db.run("UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?", [params.nestId, pending.node_id, pending.version]);
+    if (!closed) return null;
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
   });
+  // After every write, outside the lock, same as approve and reject.
+  if (withdrawn) void announceReviewChange(params.nestId, withdrawn.requestedBy);
+  return withdrawn;
 }
 
 // ─── Queue ──────────────────────────────────────────────────────────────
@@ -947,6 +1144,8 @@ export async function getReviewQueue(params: {
   requestedByEmail?: string;
   /** Only requests filed at this priority (My Work's urgent count). */
   priority?: ReviewRequestPriority;
+  /** Only this document's requests (the review pane reading the one it shows). */
+  nodeId?: string;
   limit?: number;
   offset?: number;
 }): Promise<{ requests: ReviewRequest[]; total: number }> {
@@ -989,6 +1188,11 @@ export async function getReviewQueue(params: {
   if (params.priority) {
     whereClauses.push("priority = ?");
     args.push(params.priority);
+  }
+
+  if (params.nodeId) {
+    whereClauses.push("node_id = ?");
+    args.push(params.nodeId);
   }
 
   const where =
@@ -1039,17 +1243,19 @@ export async function getReviewQueue(params: {
   // Resolve human-facing document titles. The governance DB only stores
   // node ids like "nodes/api-rate-limits"; rendering those raw leaks the
   // storage path into the UI (CU bug — steward review queue showed
-  // "nodes/TitleA" instead of "TitleA"). Title lives in the on-disk
-  // frontmatter, so we pull it via storage. Build one title map per nest
-  // to avoid re-scanning when the queue spans multiple nests.
+  // "nodes/TitleA" instead of "TitleA"). One node_index lookup per nest on
+  // the page, for that page's ids only.
   const titleMapsByNest = new Map<string, Map<string, string>>();
   const nestIds = new Set(requests.map((r) => r.nestId));
   for (const nid of nestIds) {
-    titleMapsByNest.set(nid, await buildTitleMap(nid));
+    titleMapsByNest.set(
+      nid,
+      await buildTitleMap(nid, requests.filter((r) => r.nestId === nid).map((r) => r.nodeId)),
+    );
   }
   requests = requests.map((r) => ({
     ...r,
-    title: titleMapsByNest.get(r.nestId)?.get(r.nodeId),
+    title: titleMapsByNest.get(r.nestId)?.get(r.nodeId) || undefined,
   }));
 
   return { requests, total };
@@ -1130,7 +1336,7 @@ export async function deletionTargetTitle(
   if (request.targetType === "folder") return prettyFolderPath(request.nodeId);
   if (isNestTarget(request.targetType)) return await nestName(request.nestId);
   return (
-    titles?.get(request.nodeId) ??
+    titles?.get(request.nodeId) ||
     (await titleForNode(request.nestId, request.nodeId))
   );
 }

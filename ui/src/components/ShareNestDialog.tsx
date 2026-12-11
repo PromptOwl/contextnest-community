@@ -85,10 +85,10 @@ export function ShareNestDialog({
             anyone a steward.{" "}
             {stewardshipEnabled ? (
               <>To restrict who can touch an individual document, assign
-              stewards, under Stewards on the Collaborators tab, instead.</>
+              stewards instead, under Stewards in Setup → Who can read it → Manage people.</>
             ) : (
               <>Per-document control comes from stewards, which need
-              Stewardship &amp; Approval Workflow turned on in Nest settings.</>
+              Stewardship &amp; Approval Workflow turned on in Setup → Who can read it → Review settings.</>
             )}
           </DialogDescription>
         </DialogHeader>

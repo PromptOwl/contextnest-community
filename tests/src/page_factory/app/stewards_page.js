@@ -51,7 +51,7 @@ class StewardsPage {
     this.ownerNote = page.getByText(/already holds full\s+stewardship authority/);
 
     // ── Billing confirmation (a free account moved to a paid role) ─────────
-    this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This raises what someone is billed' });
+    this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This gives someone a billed role' });
     this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save', exact: true });
     this.billingCancel = this.billingDialog.getByRole('button', { name: 'Cancel', exact: true });
 
@@ -101,7 +101,13 @@ class StewardsPage {
       )
       .catch(() => null);
     await this.page.goto(`/nest/${nestId}${query}`);
-    await this.tabs.first().waitFor({ state: 'visible' });
+    // The nest page has drawn: its view switch, or Setup (an old ?tab= link
+    // opens Setup since One nest shape, PO-1635, and Setup hides the header).
+    await this.page
+      .locator('[data-testid="nest-view-switch"], [data-testid="nest-setup-page"]')
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: 'visible' });
     await settings;
     await this.page.waitForTimeout(500);
   }

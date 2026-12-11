@@ -13,7 +13,7 @@ import { ValidationError, NotFoundError, ConflictError } from "../shared/errors.
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { requireWorkflowPlane } from "./edge-type-routes.js";
-import { isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
+import { agentsHiddenFrom, isMetacognitionAgent, requireMetacognitionAdmin } from "../metacognition/manage.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "./schedule-time.js";
 
 const RUNNABLE_TYPES = ["agent", "skill"];
@@ -104,6 +104,44 @@ function parseEvery(v: unknown): number {
   return n;
 }
 
+/**
+ * One agent's schedule, read or set by the agent's id (the MCP twin of these
+ * routes for a metacognition agent, PO-1666). The caller has already passed
+ * the owner/admin gate. Setting creates the row (every_minutes needed) or
+ * patches it, with the same bounds and the same "re-enabling restarts the
+ * count" rule as PATCH.
+ */
+export async function agentSchedule(nestId: string, agentNode: string): Promise<ReturnType<typeof toResponse> | null> {
+  const row = (await getDb().get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
+  return row ? toResponse(row) : null;
+}
+
+export async function setAgentSchedule(
+  nestId: string,
+  agentNode: string,
+  patch: { every_minutes?: unknown; enabled?: unknown },
+  by: string,
+): Promise<ReturnType<typeof toResponse>> {
+  if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw new ValidationError("enabled must be true or false");
+  const db = getDb();
+  const row = (await db.get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
+  const now = new Date().toISOString();
+  if (!row) {
+    if (patch.every_minutes === undefined) throw new ValidationError("This agent has no schedule yet: give every_minutes to make one.");
+    await db.run(
+      `INSERT INTO schedules (id, nest_id, agent_node, every_minutes, enabled, last_run_at, max_runs, runs_created, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)`,
+      [`sch_${uuid()}`, nestId, agentNode, parseEvery(patch.every_minutes), patch.enabled === false ? 0 : 1, by, now, now],
+    );
+  } else {
+    const every = patch.every_minutes === undefined ? row.every_minutes : parseEvery(patch.every_minutes);
+    const enabled = patch.enabled === undefined ? row.enabled : patch.enabled ? 1 : 0;
+    const runsCreated = patch.enabled === true && !row.enabled ? 0 : row.runs_created;
+    await db.run("UPDATE schedules SET every_minutes = ?, enabled = ?, runs_created = ?, updated_at = ? WHERE id = ?", [every, enabled, runsCreated, now, row.id]);
+  }
+  return (await agentSchedule(nestId, agentNode))!;
+}
+
 export const scheduleRoutes = new Hono<AuthEnv>();
 // Per-route gating (not use("*")) — see the LinearRouter note in edge-routes.
 
@@ -114,7 +152,10 @@ scheduleRoutes.get("/", requireWorkflowPlane, async (c) => {
     "SELECT * FROM schedules WHERE nest_id = ? ORDER BY created_at",
     [nestId],
   )) as ScheduleRow[];
-  return c.json({ count: rows.length, schedules: rows.map(toResponse) });
+  // A keep-current agent's schedule is the owner's and admins' (PO-1725).
+  const hidden = await agentsHiddenFrom(nestId, c.get("nestPermission"));
+  const shown = rows.filter((row) => !hidden.has(row.agent_node));
+  return c.json({ count: shown.length, schedules: shown.map(toResponse) });
 });
 
 // POST /nests/:nestId/schedules { agent_node, every_minutes, enabled? }
@@ -193,10 +234,11 @@ scheduleRoutes.patch("/:id", requireWorkflowPlane, async (c) => {
     "SELECT * FROM schedules WHERE id = ? AND nest_id = ?",
     [id, nestId],
   )) as ScheduleRow | undefined;
-  if (!row) throw new NotFoundError("Schedule not found");
-  // Retuning or switching on a metacognition agent's schedule: owner/admin.
-  // (Deleting one, which only stops spend, stays at write.)
-  if (await isMetacognitionAgent(nestId, row.agent_node)) requireMetacognitionAdmin(c.get("nestPermission"));
+  // Retuning or switching on a keep-current agent's schedule is owner/admin;
+  // to anyone else it isn't there (PO-1725).
+  if (!row || (await agentsHiddenFrom(nestId, c.get("nestPermission"))).has(row.agent_node)) {
+    throw new NotFoundError("Schedule not found");
+  }
 
   const every =
     body.every_minutes === undefined ? row.every_minutes : parseEvery(body.every_minutes);
@@ -226,11 +268,13 @@ scheduleRoutes.delete("/:id", requireWorkflowPlane, async (c) => {
   const nestId = c.req.param("nestId")!;
   const id = c.req.param("id")!;
   const db = getDb();
-  const row = await db.get(
-    "SELECT id FROM schedules WHERE id = ? AND nest_id = ?",
+  const row = (await db.get(
+    "SELECT id, agent_node FROM schedules WHERE id = ? AND nest_id = ?",
     [id, nestId],
-  );
-  if (!row) throw new NotFoundError("Schedule not found");
+  )) as { id: string; agent_node: string } | undefined;
+  if (!row || (await agentsHiddenFrom(nestId, c.get("nestPermission"))).has(row.agent_node)) {
+    throw new NotFoundError("Schedule not found");
+  }
   await db.run("DELETE FROM schedules WHERE id = ?", [id]);
   return c.json({ deleted: true });
 });

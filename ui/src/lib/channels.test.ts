@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelList, ChannelNewMessage, ChannelPost, ChannelSummary, PostedMention } from "./api";
 import {
+  channelLabel,
   CHANNEL_POLL_MS,
   PullGuard,
   appendPage,
@@ -319,5 +320,13 @@ describe("PO-1790 EX-5 applyNewMessages keeps latest_replies current", () => {
   it("EX-5 a new post starts with latest_replies [] (or none) and never lists itself", () => {
     const r = applyNewMessages([], [incoming("m9", "t9", "2026-11-09 10:05:00.000", false)]);
     expect(r.posts[0].latest_replies ?? []).toEqual([]);
+  });
+});
+
+describe("PO-1639 channelLabel", () => {
+  it("EX-P3 an open channel is #name; a private one is its bare name (the lock icon marks it)", () => {
+    expect(channelLabel({ name: "general", private: false })).toBe("#general");
+    expect(channelLabel({ name: "leadership", private: true })).toBe("leadership");
+    expect(channelLabel({ name: "general" })).toBe("#general");
   });
 });

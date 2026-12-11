@@ -172,6 +172,7 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
           case "refetch":
             if (e.what === "channels") void qc.invalidateQueries({ queryKey: listKey });
             else if (e.what === "conversations") void qc.invalidateQueries({ queryKey: convKey });
+            else if (e.what === "agents") void qc.invalidateQueries({ queryKey: reads.nestAgentWork(nestId).queryKey });
             else void qc.invalidateQueries({ queryKey: [...keys.channels(nestId), "members"] });
             break;
           case "typing":

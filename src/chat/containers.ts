@@ -101,6 +101,17 @@ export async function isPrivateContainer(nestId: string, nodeId: string): Promis
 
 export const isPrivateChannel = isPrivateContainer;
 
+/** Which of these containers are private, keyed as given: `nest\u0000node`.
+ *  For lists that name a channel per row (search hits, saved messages). */
+export async function privateFlags(keys: Iterable<string>): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const k of new Set(keys)) {
+    const [nestId, nodeId] = k.split("\u0000");
+    out.set(k, await isPrivateContainer(nestId, nodeId).catch(() => false));
+  }
+  return out;
+}
+
 /** Every private channel and conversation node of the nest, from the index. */
 export async function privateContainerIds(nestId: string): Promise<Set<string>> {
   const rows = (await getDb().all(
@@ -326,7 +337,7 @@ function onTheNest(p: NestPerson | undefined): p is NestPerson & { userId: strin
  * and known agent handles. Refuses (400) a spec that matches neither — without
  * echoing who it might have been — and a set that is not a list.
  */
-export async function resolveMemberSpecs(nestId: string, raw: unknown): Promise<ResolvedMembers> {
+export async function resolveMemberSpecs(nestId: string, raw: unknown, viewer?: { userId: string; email: string }): Promise<ResolvedMembers> {
   if (!Array.isArray(raw)) throw new ValidationError("members must be a list of people (name or email) and agents (@handle).");
   if (raw.length > MAX_CONVERSATION_MEMBERS) throw new ValidationError(`A conversation has at most ${MAX_CONVERSATION_MEMBERS} members.`);
   const roster = await listNestPeople(nestId);
@@ -342,7 +353,7 @@ export async function resolveMemberSpecs(nestId: string, raw: unknown): Promise<
       people.set(person.email.toLowerCase(), { email: person.email.toLowerCase(), userId: person.userId, name: person.name });
       continue;
     }
-    agents ??= new Map((await knownAgents(nestId)).map((a) => [a.handle, true]));
+    agents ??= new Map((await knownAgents(nestId, undefined, viewer)).map((a) => [a.handle, true]));
     const h = normHandle(bare);
     if (agents.has(h)) {
       handles.add(h);

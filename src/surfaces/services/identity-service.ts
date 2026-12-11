@@ -510,18 +510,80 @@ export async function redeemLinkToken(input: { token: string; userId: string; no
     surfaceEmail: p?.email ?? null,
   });
   await finish("linked");
-  if (row.nest_id) await shareLinkedNest(row.nest_id, input.userId);
-  return { ok: true, linked: true, executed: false, message: CLICK_AGAIN, linkId: link.id };
+  const access = row.nest_id ? await applyLinkAccess(row.nest_id, input.userId, u?.email ?? "") : "member";
+  return { ok: true, linked: true, executed: false, message: LINK_ACCESS_MESSAGE[access], linkId: link.id };
 }
 
-/** Viewer on the nest the click came from, so the person can open it. Never a private (DM) nest; never fails the link. */
-async function shareLinkedNest(nestId: string, userId: string): Promise<void> {
+/** What a link did to the person's access to the card's nest (PO-1624). */
+export type LinkAccessOutcome = "member" | "granted" | "requested" | "none" | "neutral";
+
+export const LINK_ACCESS_MESSAGE: Record<LinkAccessOutcome, string> = {
+  member: CLICK_AGAIN,
+  granted: CLICK_AGAIN,
+  requested:
+    "Linked. You do not have access to this nest yet, so we asked the owners of the nest to give you view access. You get a notice when they decide.",
+  none: "Linked. You do not have access to this nest. Ask an owner to share it with you.",
+  // A nest a link never opens (sealed DM, a channel's own nest) or a fault
+  // before we knew: say nothing about access, as before PO-1624.
+  neutral: CLICK_AGAIN,
+};
+
+/**
+ * A private channel's own nest (PO-1555 container nest). Its people come from
+ * the channel only, so a link never adds anyone. Fails CLOSED: only a database
+ * without the table means "not a channel nest".
+ */
+async function isContainerNest(nestId: string): Promise<boolean> {
   try {
-    if (await surfacesPersonalOwner(nestId)) return;
-    if ((await resolveNestPermission(nestId, userId)) !== "none") return;
-    await addCollaborator({ nestId, userId, permission: "read" });
+    return !!(await getDb().get("SELECT 1 AS x FROM container_nests WHERE nest_id = ? LIMIT 1", [nestId]));
   } catch (err) {
-    logCaught("identity", err, { nest: nestId, call: "share_linked_nest" }, "warn");
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such table:\s*container_nests\b|relation "container_nests" does not exist/i.test(msg)) return false;
+    logCaught("identity", err, { nest: nestId, call: "container_nest" }, "warn");
+    return true;
+  }
+}
+
+/**
+ * What a Slack account link does to access on the nest the click came from,
+ * as the nest's owner chose (`slack_link_access`, PO-1624, decided by Misha
+ * 2026-12-04): ask_owner files an access request for view access that the
+ * owner and admins decide; automatic adds a reader at once (the PO-1576
+ * behaviour); off does nothing. A sealed personal (DM) nest or a channel's
+ * own nest never grants and never asks, in any mode. Never fails the link.
+ */
+async function applyLinkAccess(nestId: string, userId: string, email: string): Promise<LinkAccessOutcome> {
+  try {
+    if ((await resolveNestPermission(nestId, userId)) !== "none") return "member";
+    if (await surfacesPersonalOwner(nestId)) return "neutral";
+    const { sealedNest } = await import("../sealed.js");
+    if (await sealedNest(nestId)) return "neutral";
+    if (await isContainerNest(nestId)) return "neutral";
+    const { nestSlackLinkAccess } = await import("../../nests/service.js");
+    const mode = await nestSlackLinkAccess(nestId);
+    if (mode === "off") return "none";
+    if (mode === "automatic") {
+      await addCollaborator({ nestId, userId, permission: "read" });
+      return "granted";
+    }
+    const { createAccessRequest } = await import("../../governance/access-request-service.js");
+    await createAccessRequest({
+      nestId,
+      requesterId: userId,
+      requesterEmail: email,
+      targetType: "nest",
+      level: "read",
+      note: "Linked their Slack account from a card in this nest.",
+      viaSurfaceLink: true,
+      baseUrl: config.PUBLIC_BASE_URL || undefined,
+    });
+    return "requested";
+  } catch (err) {
+    // A denial cooldown (429), the pending cap or an archived nest: the link
+    // stands, and the person is told to ask an owner. Any other fault says
+    // nothing about access (review of #692): we may not know they lack it.
+    logCaught("identity", err, { nest: nestId, call: "link_access" }, "warn");
+    return err instanceof AppError ? "none" : "neutral";
   }
 }
 

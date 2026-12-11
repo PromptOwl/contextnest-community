@@ -181,7 +181,8 @@ describe("where the welcome screen says it can be reopened (PO-1555 follow-up)",
     // The button lives on the nest list page…
     expect(page).toContain('data-testid="getting-started"');
     // …and the hint names that page by its own label.
-    expect(WELCOME_REOPEN_HINT).toBe(`Open this again any time from Getting started on the ${meta.label} page.`);
+    // #771's words: "… on All nests."
+    expect(WELCOME_REOPEN_HINT).toBe(`Open this again any time from Getting started on ${meta.label}.`);
     expect(WELCOME_REOPEN_HINT).not.toMatch(/on Home/);
   });
 });

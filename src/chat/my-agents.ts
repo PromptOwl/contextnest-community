@@ -17,7 +17,7 @@ import { canOpenNode } from "../governance/mention-notify.js";
 import { channelNameOf, isChannelId } from "../channels/channel-node.js";
 import { isNestMember } from "../channels/channel-service.js";
 import { writerHandlesOf } from "../channels/message-meta.js";
-import { containerReadVerdict, isConversationId } from "./containers.js";
+import { containerReadVerdict, isConversationId, isPrivateContainer } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
 
 /** Newest messages of mine considered, and threads listed. */
@@ -31,6 +31,8 @@ export interface MyAgentThread {
   node_id: string;
   /** The channel's name, for a channel. */
   channel: string | null;
+  /** A private channel: named with a lock, never "#" (PO-1639). */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document";
   thread_id: string;
   /** My agents' handles in this thread, newest speaker first. */
@@ -96,29 +98,7 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
     [email, ...ids],
   )) as Array<{ thread_id: string; body: string; created_at: string; client_json: string; nest_id: string; node_id: string }>;
 
-  const readable = new Map<string, Promise<boolean>>();
-  const chatHere = new Map<string, Promise<boolean>>();
-  const canRead = (nestId: string, nodeId: string) => {
-    const key = `${nestId}\u0000${nodeId}`;
-    let p = readable.get(key);
-    if (!p) {
-      p = (async () => {
-        if (isChannelId(nodeId) || isConversationId(nodeId)) {
-          let on = chatHere.get(nestId);
-          if (!on) {
-            on = (async () => (await nestChatEnabled(nestId)) && (await isNestMember(nestId, userId)))();
-            chatHere.set(nestId, on);
-          }
-          if (!(await on)) return false;
-          const verdict = await containerReadVerdict(nestId, nodeId, userId);
-          if (verdict !== null) return verdict;
-        }
-        return canOpenNode(nestId, nodeId, userId, email);
-      })().catch(() => false);
-      readable.set(key, p);
-    }
-    return p;
-  };
+  const canRead = readChecker(userId, email);
 
   const threads = new Map<string, MyAgentThread>();
   for (const r of rows) {
@@ -135,6 +115,7 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
       nest_name: nests.get(r.nest_id)!,
       node_id: r.node_id,
       channel: isChannelId(r.node_id) ? channelNameOf(r.node_id) : null,
+      ...(isChannelId(r.node_id) ? { channel_private: await isPrivateContainer(r.nest_id, r.node_id).catch(() => false) } : {}),
       kind: isConversationId(r.node_id) ? "conversation" : isChannelId(r.node_id) ? "channel" : "document",
       thread_id: r.thread_id,
       agents: [...handles],
@@ -173,4 +154,36 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
   }
   out.agents = [...byHandle.values()];
   return out;
+}
+
+/**
+ * Can this person read the thread on (nest, node) now? Memoised per call
+ * site. A channel or conversation needs chat on and nest membership, then its
+ * own membership verdict; anything else is the node rule. Shared with the
+ * Agents room feed (agents-room.ts), so both lists drop the same rows.
+ */
+export function readChecker(userId: string, email: string): (nestId: string, nodeId: string) => Promise<boolean> {
+  const readable = new Map<string, Promise<boolean>>();
+  const chatHere = new Map<string, Promise<boolean>>();
+  return (nestId: string, nodeId: string) => {
+    const key = `${nestId}\u0000${nodeId}`;
+    let p = readable.get(key);
+    if (!p) {
+      p = (async () => {
+        if (isChannelId(nodeId) || isConversationId(nodeId)) {
+          let on = chatHere.get(nestId);
+          if (!on) {
+            on = (async () => (await nestChatEnabled(nestId)) && (await isNestMember(nestId, userId)))();
+            chatHere.set(nestId, on);
+          }
+          if (!(await on)) return false;
+          const verdict = await containerReadVerdict(nestId, nodeId, userId);
+          if (verdict !== null) return verdict;
+        }
+        return canOpenNode(nestId, nodeId, userId, email);
+      })().catch(() => false);
+      readable.set(key, p);
+    }
+    return p;
+  };
 }

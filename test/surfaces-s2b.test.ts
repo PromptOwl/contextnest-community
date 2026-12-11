@@ -3563,6 +3563,8 @@ describe("audit, parity, disconnect", () => {
       ["PATCH /surfaces/settings", "context_surfaces_settings_update"],
       ["GET /surfaces/nests/:nestId/budget", "context_surfaces_budget_get"],
       ["PATCH /surfaces/nests/:nestId/budget", "context_surfaces_budget_update"],
+      ["GET /nests/:nestId/settings", "context_surfaces_link_access_get"],
+      ["PATCH /nests/:nestId/settings", "context_surfaces_link_access_update"],
     ];
     for (const [route, tool] of pairs) {
       expect(names.has(tool), tool).toBe(true);

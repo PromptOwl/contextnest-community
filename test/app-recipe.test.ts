@@ -31,6 +31,9 @@ describe("the recipe text", () => {
     for (const re of STEPS) expect(APP_RECIPE).toMatch(re);
     // The frame's sandbox has no allow-forms: a <form> never submits.
     expect(APP_RECIPE).toMatch(/not a <form>/);
+    // The one place agents learn an app can write rows, and that both parts need approving (#764 review).
+    expect(APP_RECIPE).toMatch(/reads and writes table rows/);
+    expect(APP_RECIPE).toMatch(/the view and the artifact approved/);
     // Compact: it rides on every tools/list.
     expect(APP_RECIPE.length).toBeLessThanOrEqual(900);
   });
@@ -64,8 +67,8 @@ describe("EX-3 (agent): the server-level endpoint carries the same recipe", () =
 
 describe("EX-4: Hootie knows the recipe and that it cannot build the app itself", () => {
   it("the system prompt holds the recipe and the limit", async () => {
-    const { buildSystemPrompt } = await import("../src/hootie/routes.js");
-    const p = buildSystemPrompt({ nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] });
+    const { buildSystemPrompt } = await import("../src/hootie/prompt.js");
+    const p = buildSystemPrompt({ nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] }).system;
     for (const re of STEPS) expect(p).toMatch(re);
     expect(p).toMatch(/cannot (create|make)/i);
     // The recipe is product knowledge, not a nest fact: it sits before the documents.

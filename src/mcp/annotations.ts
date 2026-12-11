@@ -25,6 +25,12 @@ export interface ToolClassification {
   /** What a person sees: 2-4 plain words. */
   title: string;
   why: string;
+  /** The actions of an action-dispatching tool that change nothing ("list").
+   *  The tool as a whole still writes; only these actions are reads. */
+  readActions?: readonly string[];
+  /** Does this call change who, or what outside system, can see or reach
+   *  something? `true`: every call does. */
+  access?: true | ((args: Record<string, unknown>) => boolean);
 }
 
 const read = (title: string, why: string): ToolClassification => ({ readOnlyHint: true, destructiveHint: false, openWorldHint: false, title, why });
@@ -37,13 +43,29 @@ const addOutside = (title: string, why: string): ToolClassification => ({ readOn
 const overwrite = (title: string, why: string): ToolClassification => ({ readOnlyHint: false, destructiveHint: true, openWorldHint: false, title, why });
 const overwriteOutside = (title: string, why: string): ToolClassification => ({ readOnlyHint: false, destructiveHint: true, openWorldHint: true, title, why });
 
+/** Marks the actions of a writing tool that only read. */
+const reads = (row: ToolClassification, ...readActions: string[]): ToolClassification => ({ ...row, readActions });
+/** Marks a tool whose calls (all, or those `when` picks) change who can see
+ *  or reach something. */
+const access = (row: ToolClassification, when?: (args: Record<string, unknown>) => boolean): ToolClassification => ({ ...row, access: when ?? true });
+// Every handler lower-cases the action before it acts on it, so the rules do too:
+// "Invite" is an invite (rollup 5 red team, F1).
+const actionIs = (...actions: string[]) => (a: Record<string, unknown>) => actions.includes(String(a.action).toLowerCase());
+
 export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   // ─── Server level ───────────────────────────────────────────────────────
   nest_index: read("List nests", "Lists the nests these credentials can read."),
   // First-run onboarding (PO-1185).
   context_appearance: read("View appearance", "Returns the server's navigation rail color; changes nothing."),
+  context_hootie_instructions: overwrite("Hootie instructions", "Reads the instruction layers that apply to the caller; saves their own (or, for a server admin, the organization's draft) as a new version."),
   context_appearance_update: overwrite("Set navigation color", "Replaces the server-wide navigation rail color for every user (an empty value restores the default)."),
   context_onboarding: read("Onboarding status", "Reads the caller's welcome-screen state, the activity trace and the caller's own distill job; changes nothing."),
+  // Nest templates (PO-1619).
+  context_template_libraries: read("List templates", "Lists the template libraries and their templates for a server admin; changes nothing."),
+  context_template_library_add: overwrite("Add template library", "Changes the server-wide list of template library nests (what every New nest picker offers)."),
+  context_template_library_remove: overwrite("Remove template library", "Removes a nest from the server-wide template library list, so its templates leave every New nest picker; no document is deleted."),
+  context_template_retire: add("Retire template", "Writes a manifest change as a new draft submitted for review in the library; takes effect only when a reviewer approves it."),
+  context_template_save: add("Save as template", "Writes a nest's snapshot into a template library as new drafts submitted for review; publishes nothing and overwrites no approved text (a re-save drafts a new version)."),
   context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
   context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),
@@ -99,12 +121,12 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
 
   // ─── Comments and relations ─────────────────────────────────────────────
   context_channels: overwriteOutside("Manage channels", "Lists, creates or archives channels; a channel is a node, so creating or archiving one can change what a public docs site serves, like context_create."),
-  context_agent_webhooks: overwriteOutside("Manage agent webhooks", "Lists, sets or removes where an agent's @mentions are POSTed; set replaces a target and the server then sends events to that outside URL."),
+  context_agent_webhooks: access(overwriteOutside("Manage agent webhooks", "Lists, sets or removes where an agent's @mentions are POSTed; set replaces a target and the server then sends events to that outside URL."), actionIs("set")),
   // Team chat C2 (PO-1197). Conversations and private channels are nodes the
   // public docs site never serves, so none of these reaches outside.
   context_conversation_read: read("Read conversation", "Returns a direct or group conversation's posts, one thread, or what is new since a cursor; nothing changes."),
-  context_conversations: overwrite("Manage conversations", "Lists, starts or finds direct and group conversations, adds a member, or leaves one; leaving removes your own membership."),
-  context_channel_members: overwrite("Manage channel members", "Lists a channel's members, invites, joins or leaves, or makes it private or public, which changes who can read it."),
+  context_conversations: access(overwrite("Manage conversations", "Lists, starts or finds direct and group conversations, adds a member, or leaves one; leaving removes your own membership."), actionIs("add")),
+  context_channel_members: access(overwrite("Manage channel members", "Lists a channel's members, invites, joins or leaves, or makes it private or public, which changes who can read it."), actionIs("invite", "set_private")),
   context_chat_preferences: overwrite("Chat notification preferences", "Reads or sets your chat notification level for a nest or one conversation, replacing the previous level."),
   context_presence: add("Set presence", "Lists who is around in the nest, or marks you active for five minutes; nothing is kept beyond that."),
   context_remember: addOutside("Remember as node", "Creates a node from a message or thread as your own draft (review queue on a governed nest) and replies in the thread. On a nest with a docs site, a published one can change a public page."),
@@ -120,7 +142,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_hired_agents: read("List hired agents", "Lists the nest's hired agents, derived from existing rows."),
   context_agent_identity: read("Who am I (agent)", "For a hired agent's key: its handle, name, nest and owner."),
   context_agent_recommendations: add("Agent recommendations", "Lists rule-based recommendations; dismiss adds the caller's own mark and removes nothing shared."),
-  context_hire_agent: overwriteOutside("Hire or release agent", "Hire creates a metacognition agent, an agent webhook (the server then POSTs to that outside URL) or a nest-scoped key; let_go deletes one of those."),
+  context_hire_agent: access(overwriteOutside("Hire or release agent", "Hire creates a metacognition agent, an agent webhook (the server then POSTs to that outside URL) or a nest-scoped key; let_go deletes one of those."), (a) => a.action !== "let_go"),
   context_promote_thread: addOutside("Promote thread to node", "Creates a decision or task node from a thread and replies in it; a title already in use is refused. On a nest with a docs site, this can change a public page."),
   context_comment: add("Add comment", "Adds a comment; it never edits an existing one. Notifies nest members."),
   context_message: overwrite("Act on message", "Reacts to, pins or saves a channel message; edit replaces the caller's own text (history kept) and delete leaves a tombstone. Nothing leaves the nest."),
@@ -137,25 +159,29 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_request_deletion: add("Request deletion", "Files a request; nothing is deleted."),
   context_resolve_deletion: overwriteOutside("Decide deletion request", "Honouring a request deletes a document or folder, or deletes or archives the nest. On a nest with a docs site, this can change a public page."),
   context_request_access: add("Request write access", "Files a request; the nest's admins are notified."),
-  context_resolve_access_request: add("Decide access request", "Adds access or raises a role; nobody loses anything, unlike context_grant, which can lower one."),
+  context_resolve_access_request: access(add("Decide access request", "Adds access or raises a role; nobody loses anything, unlike context_grant, which can lower one.")),
   context_submit_review: add("Submit for review", "Opens a review request on an existing version; content is unchanged."),
   context_approve: overwriteOutside("Approve document", "Publishes the version, replacing the text served to AI. On a nest with a docs site, this can change a public page."),
   context_reject: add("Reject document", "Marks the version rejected; the published text and the draft stay."),
-  context_assign_steward: addOutside("Assign steward", "Adds a steward and turns on governed mode; an unknown email address is emailed an invitation. An existing assignment is refused, not replaced."),
-  context_share_nest: addOutside("Share nest", "Adds a collaborator; an unknown email address is emailed an invitation. An existing collaborator is refused, not changed."),
-  context_grant: overwriteOutside("Share document or folder", "Shares a document or folder; an unknown email address is emailed an invitation, and an existing grant's role is overwritten."),
+  context_assign_steward: access(addOutside("Assign steward", "Adds a steward and turns on governed mode; an unknown email address is emailed an invitation. An existing assignment is refused, not replaced.")),
+  context_share_nest: access(addOutside("Share nest", "Adds a collaborator; an unknown email address is emailed an invitation. An existing collaborator is refused, not changed.")),
+  context_grant: access(overwriteOutside("Share document or folder", "Shares a document or folder; an unknown email address is emailed an invitation, and an existing grant's role is overwritten.")),
   context_sync_folder: overwrite("Import server folder", "Imports a server folder into a new nest, then deletes the source folder from disk."),
 
   // ─── Nest administration ────────────────────────────────────────────────
-  context_headless: overwrite("Manage headless publishing", "Dispatches status, enable, disable, create_key and revoke_key; disabling pauses and revoking removes keys. The token goes only to the caller."),
-  context_set_visibility: overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet."),
+  context_headless: access(overwrite("Manage headless publishing", "Dispatches status, enable, disable, create_key and revoke_key; disabling pauses and revoking removes keys. The token goes only to the caller."), actionIs("enable", "create_key")),
+  context_nest_stream: read("Read the nest's Stream", "Lists drafts in review, edits made outside the app, recent decisions and changes the caller can read (PO-1629)."),
+  context_external_edit_decide: overwrite("Decide an outside edit", "Accepting commits an edit made outside the app as the document's new version; rejecting discards it."),
+  context_nest_setup: read("Read nest setup", "Reads the nest's Setup: template, sources, agents, who can read it, where it opens."),
+  context_opens_on: overwrite("Set the opening view", "Reads, or (owner/admin) replaces, which view the nest opens on: Chat, Documents or Stream."),
+  context_set_visibility: access(overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet.")),
   // Public links (PO-1365): /p/<slug> pages on the open web.
   context_public_links: read("List public links", "Lists the nest's publish rows and their URLs."),
-  context_public_link_create: addOutside("Publish public link", "Adds a page on the open web that serves the document's approved version, and emails an invite list; it replaces nothing."),
-  context_public_link_update: overwriteOutside("Update public link", "Overwrites a published page's settings in place (whether it shows the Make your own nest strip); the page is on the open web."),
+  context_public_link_create: access(addOutside("Publish public link", "Adds a page on the open web that serves the document's approved version, and emails an invite list; it replaces nothing.")),
+  context_public_link_update: access(overwriteOutside("Update public link", "Overwrites a published page's settings in place (whether it shows the Make your own nest strip); the page is on the open web.")),
   context_public_link_revoke: overwriteOutside("Revoke public link", "Takes a published page off the open web for good; the document is untouched."),
-  context_nest_teams: overwrite("Share nest with teams", "Dispatches list, share and unshare; sharing gives every team member their team role on the nest, and unsharing removes it."),
-  context_systems: overwrite("Manage system identities", "Dispatches list, create, rotate, revoke, add_nest and remove_nest; rotating and revoking kill keys. The token goes only to the caller."),
+  context_nest_teams: access(reads(overwrite("Share nest with teams", "Dispatches list, share and unshare; sharing gives every team member their team role on the nest, and unsharing removes it."), "list"), actionIs("share")),
+  context_systems: access(reads(overwrite("Manage system identities", "Dispatches list, create, rotate, revoke, add_nest and remove_nest; rotating and revoking kill keys. The token goes only to the caller."), "list"), actionIs("create", "add_nest")),
 
   // ─── Metacognition agents ───────────────────────────────────────────────
   context_metacognition_list: read("List metacognition agents", "Lists configured agents and agent documents."),
@@ -163,6 +189,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_metacognition_preview: read("Preview agent settings", "Validates a config and summarizes it; it saves nothing and fetches nothing."),
   context_metacognition_configure: overwriteOutside("Save agent settings", "Replaces an agent's stored settings and points it at arbitrary public feeds and MCP servers, which its schedules and hooks then reach."),
   context_metacognition_run: overwriteOutside("Run agent now", "Starts one run that may fetch the agent's feeds, call its MCP servers and the model; its drafts replace working copies, and it withdraws its own rejected drafts, deleting any never published."),
+  context_metacognition_schedule: overwrite("Schedule agent", "Reads or replaces an agent's schedule; each scheduled run calls the model and spends the nest's budget."),
   context_metacognition_remove: overwrite("Remove metacognition agent", "Removes an agent's settings; the document and past runs stay."),
 
   // ─── Workflow plane ─────────────────────────────────────────────────────
@@ -205,24 +232,26 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_surfaces_my_pending: read("View my pending proposals", "Lists the caller's pending proposals."),
   context_surfaces_commits_list: read("View commit audit", "Returns the commit audit."),
   context_surfaces_budget_get: read("View Surfaces budget", "Returns the nest's spend budget."),
+  context_surfaces_link_access_get: read("View Slack link access", "Returns what a Slack account link does to nest access."),
   context_surfaces_seed_list: read("List available seeds", "Lists available seeds."),
   context_surfaces_seed_status: read("View applied seeds", "Lists applied seeds."),
   context_surfaces_cold_start: read("View cold start", "Counts approved documents per seed folder from the server's own tables."),
   context_surfaces_slack_channels_list: readOutside("List Slack channels", "Saves nothing, but asks the third-party workspace which channels the bot is in."),
 
   // ─── Surfaces: writes ───────────────────────────────────────────────────
-  context_surfaces_binding_create: addOutside("Bind conversation", "Binds a conversation: reads its members from the workspace and posts a notice there."),
+  context_surfaces_binding_create: access(addOutside("Bind conversation", "Binds a conversation: reads its members from the workspace and posts a notice there.")),
   context_surfaces_binding_update: overwriteOutside("Update conversation binding", "Overwrites a binding's settings and re-runs the guard against the workspace, which can pause it and purge its buffer."),
   context_surfaces_binding_delete: overwriteOutside("Unbind conversation", "Unbinds: purges the buffer and withdraws pending cards in the workspace."),
   context_surfaces_binding_recheck: overwriteOutside("Recheck binding guard", "Re-reads members from the workspace; a failed guard pauses the binding and purges its buffer."),
-  context_surfaces_binding_resume: addOutside("Resume conversation binding", "Resumes capture after re-reading members from the workspace."),
-  context_surfaces_binding_invite: addOutside("Invite Nest back", "Brings Nest back to a conversation after checking its members in the workspace."),
+  context_surfaces_binding_resume: access(addOutside("Resume conversation binding", "Resumes capture after re-reading members from the workspace.")),
+  context_surfaces_binding_invite: access(addOutside("Invite Nest back", "Brings Nest back to a conversation after checking its members in the workspace.")),
   context_surfaces_link_revoke: overwriteOutside("Revoke identity link", "Revokes an identity link and can DM the linked owner in the workspace."),
-  context_surfaces_link_unblock: overwrite("Unblock identity matching", "Clears a matching block, so auto-matching can link that user again; it removes no link and no content."),
-  context_surfaces_link_review_decide: add("Decide link review", "Records the decision and creates the link on approval; an existing link is refused."),
+  context_surfaces_link_unblock: access(overwrite("Unblock identity matching", "Clears a matching block, so auto-matching can link that user again; it removes no link and no content.")),
+  context_surfaces_link_review_decide: access(add("Decide link review", "Records the decision and creates the link on approval; an existing link is refused.")),
   context_surfaces_slack_install_create: add("Start Slack install", "Creates a pending install and returns the manifest; it contacts nothing."),
   context_surfaces_settings_update: overwriteOutside("Update Surfaces settings", "Overwrites settings; turning DM capture off deletes DM buffers, and sign-in alert changes DM and email owners."),
   context_surfaces_budget_update: overwrite("Set Surfaces budget", "Overwrites the nest's spend cap."),
+  context_surfaces_link_access_update: overwrite("Set Slack link access", "Overwrites what a Slack account link does to nest access."),
   context_surfaces_disconnect: overwriteOutside("Disconnect workspace", "Revokes the workspace token and deletes the install's secrets, bindings, buffers, drafts and links."),
   context_surfaces_seed_apply: overwriteOutside("Apply seed to nest", "With upgrade, overwrites untouched seeded documents; the org mirror reads members from the workspace."),
 };
@@ -230,6 +259,29 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
 /** What a tool with no row gets. The guard test fails on such a tool, but one
  *  that reached production anyway must claim the most caution, not the least. */
 const UNCLASSIFIED = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
+
+/**
+ * Is this call a read? Decided by the tool's row, never by an argument alone:
+ * the tool is read-only, or the row names this action as one of its read
+ * actions. A tool with no row is never a read.
+ */
+export function isReadCall(name: string, args: Record<string, unknown> = {}): boolean {
+  const row = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name] : undefined;
+  if (!row) return false;
+  return row.readOnlyHint || (typeof args.action === "string" && (row.readActions ?? []).includes(args.action.toLowerCase()));
+}
+
+/** Does the tool reach outside the nest (another service, the network)? A
+ *  tool with no row is taken to. */
+export function reachesOutside(name: string): boolean {
+  return !Object.hasOwn(TOOL_CLASSIFICATION, name) || TOOL_CLASSIFICATION[name].openWorldHint !== false;
+}
+
+/** Does this call change who can see or reach something? */
+export function changesAccess(name: string, args: Record<string, unknown> = {}): boolean {
+  const rule = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].access : undefined;
+  return rule === true || (typeof rule === "function" && rule(args));
+}
 
 /** A title for a tool with no row: its name, spaced out. */
 function fallbackTitle(name: string): string {

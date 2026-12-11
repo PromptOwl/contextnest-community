@@ -15,6 +15,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { linkCitations, type CitableNode } from "@/lib/hootie-panel";
 import { settlePartialMarkdown } from "../../../src/hootie/partial-markdown";
+import { useSourcePrefetch } from "@/lib/source-prefetch";
 
 /** The cited id a `#cite:` href names, or null (not a cite, malformed). */
 function citeId(href: string | undefined): string | null {
@@ -35,13 +36,18 @@ export function HootieAnswerMarkdown({
   content: string;
   /** The server's citations; undefined while the answer streams. */
   cited: readonly CitableNode[] | undefined;
+  /** The nest asked about; on Home each cited node names its own. */
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
 }) {
   // While it streams (no citations yet), an unfinished `**` or `[[` is
   // settled instead of flashing as raw characters (PO-1661).
   const source = linkCitations(cited === undefined ? settlePartialMarkdown(content) : content, cited);
+  // Resting on a source warms what opening it needs (PO-1662).
+  const prefetch = useSourcePrefetch();
   const citedIds = new Set((cited ?? []).map((n) => n.id));
+  // A source opens in its own nest: on Home an answer cites several (PO-1643).
+  const nestOf = (id: string) => cited?.find((n) => n.id === id)?.nest_id ?? nestId;
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -54,7 +60,10 @@ export function HootieAnswerMarkdown({
           return (
             <button
               type="button"
-              onClick={() => onOpenNode(nestId, id)}
+              onClick={() => onOpenNode(nestOf(id), id)}
+              onPointerEnter={() => prefetch.warm(nestOf(id))}
+              onFocus={() => prefetch.warm(nestOf(id))}
+              onPointerDown={() => prefetch.press(nestOf(id), id)}
               className="inline-flex items-center rounded-md border border-primary/20 bg-primary/5 px-1.5 py-0.5 align-baseline text-xs font-medium text-primary no-underline hover:bg-primary/10"
               data-testid="hootie-citation"
             >

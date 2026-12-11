@@ -34,6 +34,7 @@ import {
 import * as api from "../lib/api";
 import { SystemsPanel } from "./nest/SystemsPanel";
 import { AgentWebhooksPanel } from "./nest/AgentWebhooksPanel";
+import { SlackLinkAccessPanel } from "./nest/SlackLinkAccessPanel";
 
 interface NestSettingsModalProps {
   nestId: string;
@@ -397,8 +398,8 @@ export function NestSettingsModal({
                 </Label>
                 <p className="text-xs text-muted-foreground">
                   Default off. When enabled, edits by an owner or admin publish
-                  immediately — their changes skip the review queue instead of
-                  waiting for approval. Editors and reviewers are unaffected: they
+                  immediately — their changes skip review instead of waiting in
+                  the Stream for a decision. Editors and reviewers are unaffected: they
                   still submit drafts for review as usual. Turning this back off
                   only changes future behavior; it doesn't unpublish anything.
                   Audit logs still record every actor.
@@ -715,6 +716,7 @@ export function NestSettingsModal({
           {/* Acts on its own (each change saves immediately), not via Save. */}
           {canManageStewardship && <SystemsPanel nestId={nestId} />}
           {canManageStewardship && <AgentWebhooksPanel nestId={nestId} />}
+          {canManageStewardship && <SlackLinkAccessPanel nestId={nestId} />}
         </div>
 
         <DialogFooter>

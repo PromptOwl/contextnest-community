@@ -131,13 +131,13 @@ describe("PO-1550 the channel's agent in the header (UI)", () => {
   });
 
   it("EX-2: off → the channel says who turned it off and that it is not reading", () => {
-    const html = renderToStaticMarkup(<AgentOffNotice name="Fernhill agent" channel="launch" offBy="Vic Viewer" offAt="2026-12-04T09:30:00Z" />);
+    const html = renderToStaticMarkup(<AgentOffNotice name="Fernhill agent" channel="#launch" offBy="Vic Viewer" offAt="2026-12-04T09:30:00Z" />);
     expect(html).toContain("Fernhill agent is off in #launch. Vic Viewer turned it off at");
     expect(html).toContain("It is not reading this channel.");
   });
 
   it("EX-8: before writing, a person is told an agent reads the channel", () => {
-    const html = renderToStaticMarkup(<AgentReadsNotice name="Fernhill agent" channel="launch" onDismiss={() => {}} />);
+    const html = renderToStaticMarkup(<AgentReadsNotice name="Fernhill agent" channel="#launch" onDismiss={() => {}} />);
     expect(html).toContain("Fernhill agent reads messages in #launch.");
     expect(html).toContain("saves nothing without a person");
   });
@@ -194,7 +194,7 @@ describe("PO-1551 the suggestion card (UI)", () => {
 
   it("EX-3: an editor sent it to review → it says it is waiting; never approved", () => {
     const html = renderCard(card({ asked_by_name: "Dana Kim" }));
-    expect(html).toContain("Waiting for a reviewer. Dana Kim sent it to the review queue.");
+    expect(html).toContain("Waiting for a reviewer. Dana Kim sent it to the nest&#x27;s Stream.");
     expect(html).not.toContain("Approved by");
   });
 

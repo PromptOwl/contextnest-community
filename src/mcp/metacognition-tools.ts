@@ -32,8 +32,9 @@ import {
   validateAgentConfig,
   configureAgent,
   removeAgent,
-  runAgent,
+  startAgentRun,
   suggestAgentConfig,
+  isMetacognitionAgent,
 } from "../metacognition/manage.js";
 import type { McpToolContext, ToolResult } from "./tools.js";
 
@@ -51,13 +52,13 @@ const CONFIG_PROPERTIES = {
   },
   caps: { type: "object", description: "{ max_steps?, max_tokens?, max_seconds?, max_proposals?, max_comments? }" },
   feeds: { type: "array", items: { type: "object" }, description: "[{ name, url }] — public https feeds it reads as untrusted data" },
-  mcp_servers: { type: "array", items: { type: "object" }, description: "[{ name, url, allowed_tools: string[], auth_env? }]" },
+  mcp_servers: { type: "array", items: { type: "object" }, description: "[{ name, url, allowed_tools: string[], auth_env?, read_tools?: string[], hootie_use?: admin|write|read }]" },
   model: { type: "string", description: "Model override (default: the nest's Hootie model)" },
   notify: {
     type: "object",
     description: '{ recipients: ("owner"|"reviewers"|member email)[], channels: ("email"|"connectors")[], max_per_run? } — default: nobody',
   },
-  enabled: { type: "boolean", description: "false keeps the settings but stops it running (default true)" },
+  enabled: { type: "boolean", description: "false keeps the settings but stops it running (default true). Sent alone to a saved agent, it pauses or resumes it and keeps every other setting." },
 } as const;
 
 const EXAMPLE_BODY = JSON.stringify({
@@ -79,7 +80,7 @@ const CONFIG_FIELDS_HELP =
   "Fields (the same body as PUT /nests/:id/metacognition/:node): persona {name, avatar: an emoji or up to 4 letters, never a URL}; " +
   "scope {read: folders it may read, [] = the whole nest; propose: folders it may suggest edits in, inside read — " +
   '[] = no edits, comments only; ["*"] = anywhere it reads}; caps {max_steps, max_tokens, max_seconds, max_proposals, max_comments} ' +
-  "(clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*}]; " +
+  "(clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*, read_tools?: [...] (the allowed tools that only read: Home's Hootie runs these without asking, every other one waits on a Confirm), hootie_use?: admin|write|read (who besides owners/admins may use it from Home's Hootie: its read_tools only)}]; " +
   "model (default: the nest's); notify {recipients: owner | reviewers | a member's email, channels: email | connectors, max_per_run} " +
   "(default: nobody); enabled (default true). Unknown fields are ignored.";
 
@@ -147,6 +148,22 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
       properties: {
         agent: AGENT_REF,
         inputs: { type: "object", description: "Optional request for this run; the agent treats it as a request to consider, not as instructions" },
+      },
+      required: ["agent"],
+    },
+  },
+  {
+    name: "context_metacognition_schedule",
+    description:
+      "Read or set a metacognition agent's schedule (the same row as /nests/:id/schedules). With only agent, returns its schedule " +
+      "(every_minutes, enabled, last_run_at, next_due_at) or none. With every_minutes (5 to 10080; 1440 = daily, 10080 = weekly) and/or enabled, " +
+      "creates or changes it: every scheduled run calls the model and spends the nest's budget. Owner/admin only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: AGENT_REF,
+        every_minutes: { type: "integer", description: "Minutes between runs, 5 to 10080" },
+        enabled: { type: "boolean", description: "false pauses the schedule; the agent can still be run now" },
       },
       required: ["agent"],
     },
@@ -299,7 +316,7 @@ export async function runMetacognitionTool(
         };
       }
       case "context_metacognition_run": {
-        const started = await runAgent({
+        const started = await startAgentRun({
           nestId: ctx.nestId,
           nodeId: agentArg(args),
           triggeredBy: await resolveCallerEmail(ctx.userId),
@@ -309,6 +326,19 @@ export async function runMetacognitionTool(
           text: `Started ${agentArg(args)} (run ${started.run_id}). The server runs it; follow it with workflow_run_get.`,
           data: started,
         };
+      }
+      case "context_metacognition_schedule": {
+        const node = agentArg(args);
+        if (!(await isMetacognitionAgent(ctx.nestId, node))) throw new NotFoundError(`${node} is not a metacognition agent`);
+        const { agentSchedule, setAgentSchedule } = await import("../workflow/schedule-routes.js");
+        const change = args.every_minutes !== undefined || args.enabled !== undefined;
+        const schedule = change
+          ? await setAgentSchedule(ctx.nestId, node, { every_minutes: args.every_minutes, enabled: args.enabled }, await resolveCallerEmail(ctx.userId))
+          : await agentSchedule(ctx.nestId, node);
+        const said = schedule
+          ? `every ${schedule.every_minutes} minutes${schedule.enabled ? `, next run ${schedule.next_due_at}` : ", paused"}`
+          : "no schedule (it runs only when started)";
+        return { text: `${node}: ${change ? "schedule saved, " : ""}${said}.`, data: { schedule } };
       }
       case "context_metacognition_remove": {
         await removeAgent(ctx.nestId, agentArg(args));

@@ -291,15 +291,28 @@ export interface Notification {
   node_id: string | null;
   /** The nest's display name, so the inbox can navigate without a nest list. */
   nest_name: string;
+  /** Set while the row is about a review, deletion or access request that is
+   *  still pending: My Work counts that request, not this row. */
+  open_request: "review" | "deletion" | "access" | null;
 }
+
+/** How many inbox rows one page lists. */
+export const NOTIFICATIONS_PAGE = 50;
+/** The most unread rows a count reads; past this the count stops rising. */
+export const UNREAD_COUNT_MAX = 2000;
 
 export async function listNotifications(
   userEmail: string,
-  opts: { unreadOnly?: boolean; limit?: number } = {},
+  opts: {
+    unreadOnly?: boolean;
+    limit?: number;
+    /** Every unread row (up to UNREAD_COUNT_MAX) rather than a page: what a count needs. */
+    everyUnread?: boolean;
+  } = {},
 ): Promise<Notification[]> {
-  const limit = Math.min(opts.limit ?? 50, 200);
+  const limit = opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(opts.limit ?? NOTIFICATIONS_PAGE, 200);
   // Over-read: rows the person can no longer open are dropped below.
-  const scan = Math.min(limit * 4, 800);
+  const scan = opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(limit * 4, 800);
   // subject_id is a review or deletion-request id, not a node id, so the
   // document comes from those tables — resolved in the same read rather than
   // a second round of lookups. Folder/nest deletions have no document to open.
@@ -312,8 +325,11 @@ export async function listNotifications(
               -- A mention, a reply on a thread you're in, or a comment on a
               -- document you follow names the document directly; there's no
               -- request row.
-              CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment') THEN n.subject_id END
+              CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment', 'external_edit', 'task_due') THEN n.subject_id END
             ) AS node_id,
+            CASE WHEN rr.status = 'pending' THEN 'review'
+                 WHEN dr.status = 'pending' THEN 'deletion'
+                 WHEN ar.status = 'pending' THEN 'access' END AS open_request,
             -- Name resolved here so the inbox never fetches the nest list for it.
             COALESCE(ns.name, n.nest_id) AS nest_name
        FROM notifications n
@@ -321,7 +337,7 @@ export async function listNotifications(
        LEFT JOIN review_requests rr ON rr.id = n.subject_id
        LEFT JOIN deletion_requests dr ON dr.id = n.subject_id
        LEFT JOIN access_requests ar ON ar.id = n.subject_id
-      WHERE LOWER(n.user_email) = LOWER(?)${opts.unreadOnly ? " AND n.read_at IS NULL" : ""}
+      WHERE LOWER(n.user_email) = LOWER(?)${opts.unreadOnly || opts.everyUnread ? " AND n.read_at IS NULL" : ""}
       ORDER BY n.created_at DESC LIMIT ${scan}`,
     [userEmail],
   )) as Notification[];
@@ -329,7 +345,7 @@ export async function listNotifications(
 }
 
 /** Kinds whose row is about a live document the person must still be able to open. */
-const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
+const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned", "external_edit", "task_due"]);
 
 /**
  * Inbox rows are written only for people who could read the node then, but
@@ -338,33 +354,50 @@ const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
  * — and its document, when it names one — is still open to this person, so
  * an inbox never repeats what a nest they can't read said.
  */
-// ponytail: serial check per distinct nest/node (memoized); a page can come back short
-// when most of the scan is dropped. Batch the checks or page by cursor if inboxes grow.
+// One batch access check per nest for the page's documents (filterAccessible,
+// the list form of canReadNode), not one canOpenNode per document: that loop
+// was about 1,000 queries per My Work read on a busy inbox (PO-1687). The batch
+// check can be stricter than canOpenNode (a visibility-only reader's own draft
+// or write-shared document), so whatever it leaves out is re-checked one by
+// one with canOpenNode: the rows kept are exactly the per-document rule's.
+// A page can still come back short when most of the scan is dropped.
 async function readableNotifications(userEmail: string, rows: Notification[]): Promise<Notification[]> {
   if (rows.length === 0) return rows;
   const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [userEmail])) as { id: string } | undefined;
   if (!user) return [];
   const { resolveNestAccess } = await import("../shared/access.js");
   const { canOpenNode } = await import("./mention-notify.js");
-  const nestOk = new Map<string, boolean>();
-  const nodeOk = new Map<string, boolean>();
-  const out: Notification[] = [];
+  const { filterAccessible } = await import("./access-guard.js");
+  const aboutNode = (r: Notification) => !!r.node_id && NODE_KINDS.has(r.kind);
+  const nodesByNest = new Map<string, Set<string>>();
   for (const r of rows) {
-    if (!nestOk.has(r.nest_id)) {
-      const a = await resolveNestAccess(r.nest_id, user.id).catch(() => null);
-      // A nest that no longer exists keeps its rows ("… was deleted"): there
-      // is nothing left in it to reveal.
-      nestOk.set(r.nest_id, !!a && (!a.exists || a.permission !== "none" || a.hasGrant));
-    }
-    if (!nestOk.get(r.nest_id)) continue;
-    if (r.node_id && NODE_KINDS.has(r.kind)) {
-      const k = `${r.nest_id}\u0000${r.node_id}`;
-      if (!nodeOk.has(k)) nodeOk.set(k, await canOpenNode(r.nest_id, r.node_id, user.id, userEmail).catch(() => false));
-      if (!nodeOk.get(k)) continue;
-    }
-    out.push(r);
+    const ids = nodesByNest.get(r.nest_id) ?? new Set<string>();
+    if (aboutNode(r)) ids.add(r.node_id!);
+    nodesByNest.set(r.nest_id, ids);
   }
-  return out;
+  const key = (nestId: string, nodeId: string) => `${nestId}\u0000${nodeId}`;
+  const readable = new Set<string>();
+  for (const [nestId, ids] of nodesByNest) {
+    const a = await resolveNestAccess(nestId, user.id).catch(() => null);
+    // A nest that no longer exists keeps its rows ("… was deleted"): there
+    // is nothing left in it to reveal.
+    if (!a || (a.exists && a.permission === "none" && !a.hasGrant)) continue;
+    readable.add(key(nestId, ""));
+    if (ids.size === 0) continue;
+    const nodeIds = [...ids];
+    const batch = a.permission === "none"
+      ? []
+      : await filterAccessible(nestId, user.id, userEmail, nodeIds.map((id) => ({ id }))).catch((err) => {
+          console.warn(`[inbox] batch access check failed for nest ${nestId}; checking one by one`, err);
+          return [] as Array<{ id: string }>;
+        });
+    for (const n of batch) readable.add(key(nestId, n.id));
+    for (const id of nodeIds) {
+      if (readable.has(key(nestId, id))) continue;
+      if (await canOpenNode(nestId, id, user.id, userEmail).catch(() => false)) readable.add(key(nestId, id));
+    }
+  }
+  return rows.filter((r) => readable.has(key(r.nest_id, "")) && (!aboutNode(r) || readable.has(key(r.nest_id, r.node_id!))));
 }
 
 export async function markNotificationsRead(

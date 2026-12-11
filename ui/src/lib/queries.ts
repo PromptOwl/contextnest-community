@@ -11,7 +11,8 @@
  * Reads live here; the api module keeps owning the wire format and mutations.
  */
 
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { QueryClient, infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
+import { FIRST_STREAM_CURSOR, nextStreamCursor } from "./nest-stream-pages";
 import * as api from "./api";
 import { channelPollInterval } from "./channels";
 import { stageLabel, stageStyle } from "./task-details";
@@ -47,6 +48,7 @@ export const keys = {
   nest: (nestId: string) => [...keys.nests, "detail", nestId] as const,
 
   settings: (nestId: string) => [...keys.nest(nestId), "settings"] as const,
+  setup: (nestId: string) => [...keys.nest(nestId), "setup"] as const,
   // CONTEXT.md and its history (CU-wdqcq05mty). Revisions sit under it, so a
   // save that drops the instructions drops the history with them.
   instructions: (nestId: string) => [...keys.nest(nestId), "instructions"] as const,
@@ -83,6 +85,8 @@ export const keys = {
   // precisely for the callers who don't have it.
   mentionable: (nestId: string) =>
     [...keys.nest(nestId), "mentionable"] as const,
+  /** Home's @ picker: the people across every nest (GET /hootie/people). */
+  homePeople: () => ["hootie", "people"] as const,
   // Channels (PO-1189). The list is the polled "anything new?" read; each
   // channel's timeline and each open thread are their own entries, which the
   // page updates in place from the "what is new" read rather than refetching.
@@ -130,15 +134,17 @@ export const keys = {
   env: (nestId: string) => [...keys.nest(nestId), "env"] as const,
   connectors: (nestId: string) => [...keys.nest(nestId), "connectors"] as const,
   nestTeams: (nestId: string) => [...keys.nest(nestId), "teams"] as const,
-  externalEdits: (nestId: string) =>
-    [...keys.nest(nestId), "external-edits"] as const,
-  // Under keys.externalEdits so whatever drops the list drops the count.
-  externalEditCount: (nestId: string) =>
-    [...keys.externalEdits(nestId), "count"] as const,
   hooks: (nestId: string, agent?: string) =>
     [...keys.nest(nestId), "hooks", agent ?? "all"] as const,
-  reviewQueue: (nestId: string, status: string) =>
-    [...keys.nest(nestId), "review-queue", status] as const,
+  // The nest's Stream (PO-1629); the badge count sits under it, so a decision
+  // that drops the list drops the count.
+  nestStream: (nestId: string) => [...keys.nest(nestId), "stream"] as const,
+  nestStreamPage: (nestId: string, filter: string) => [...keys.nestStream(nestId), filter] as const,
+  nestDecisionCount: (nestId: string) => [...keys.nestStream(nestId), "count"] as const,
+  reviewQueue: (nestId: string, status: string, nodeId?: string) =>
+    nodeId
+      ? ([...keys.nest(nestId), "review-queue", status, nodeId] as const)
+      : ([...keys.nest(nestId), "review-queue", status] as const),
   deletionRequests: (nestId: string, status: string) =>
     [...keys.nest(nestId), "deletion-requests", status] as const,
   feed: (nestId: string, filter: string, limit: number, offset: number) =>
@@ -193,10 +199,16 @@ export const keys = {
 
   me: ["me"] as const,
   unreadNotifications: () => [...keys.me, "notifications", "unread"] as const,
+  /** What browser alerts watch (PO-1542), per person; re-read on a work event. */
+  alertFeedAll: () => [...keys.me, "alert-feed"] as const,
+  alertFeed: (me: string) => [...keys.me, "alert-feed", me] as const,
   myWorkAll: () => [...keys.me, "work"] as const,
   /** My open mentions on their own (the chat sidebar, PO-1200); under
    *  myWorkAll so a reply or Mark done refreshes it with the rest. */
   myMentions: () => [...keys.myWorkAll(), "mentions"] as const,
+  /** The Home rail's tasks and decisions (PO-1628); under myWorkAll so a
+   *  decision or Mark done anywhere refreshes it with the rest. */
+  homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -377,7 +389,7 @@ const NEST_WRITE_SCOPES: Array<{
     affects: (n) => [
       keys.nodes(n),
       [...keys.nest(n), "review-queue"],
-      keys.externalEdits(n),
+      keys.nestStream(n),
       [...keys.nest(n), "feed"],
       keys.me,
     ],
@@ -482,7 +494,7 @@ const NEST_WRITE_SCOPES: Array<{
   { match: /^\/connectors/, affects: (n) => [keys.connectors(n)] },
   {
     match: /^\/external-edits/,
-    affects: (n) => [keys.externalEdits(n), keys.nodes(n)],
+    affects: (n) => [keys.nestStream(n), keys.nodes(n)],
   },
   {
     match: /^\/deletion-requests/,
@@ -511,6 +523,8 @@ const NEST_WRITE_SCOPES: Array<{
   // Document pins (CU-wdqcq02crw) — BEFORE the nest-pin rule below, whose
   // `/pin` is a prefix of `/pins`.
   { match: /^\/pins(?:\/|$)/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
+  // A board renamed, made private or deleted changes its pin tile (PO-1634).
+  { match: /^\/boards\/[^/]+$/, affects: (n) => [keys.docPins(n), keys.homeApps()] },
   { match: /^\/pin/, affects: () => [keys.nestList()] },
 ];
 
@@ -834,6 +848,13 @@ export const reads = {
       queryFn: () => api.getNestSettings(nestId),
       staleTime: STALE.reference,
     }),
+  // The nest's Setup page in one read (PO-1635).
+  setup: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.setup(nestId),
+      queryFn: () => api.getNestSetup(nestId),
+      staleTime: STALE.reference,
+    }),
   nodes: (nestId: string) =>
     queryOptions({
       queryKey: keys.nodes(nestId),
@@ -894,6 +915,12 @@ export const reads = {
     queryOptions({
       queryKey: keys.collaborators(nestId),
       queryFn: () => api.listCollaborators(nestId),
+      staleTime: STALE.reference,
+    }),
+  homePeople: () =>
+    queryOptions({
+      queryKey: keys.homePeople(),
+      queryFn: () => api.listHomePeople(),
       staleTime: STALE.reference,
     }),
   mentionable: (nestId: string) =>
@@ -1051,23 +1078,33 @@ export const reads = {
       queryFn: () => api.listHooks(nestId, agent),
       staleTime: STALE.reference,
     }),
-  externalEdits: (nestId: string) =>
-    queryOptions({
-      queryKey: keys.externalEdits(nestId),
-      queryFn: () => api.listExternalEdits(nestId),
+  // Read in pages: what is pending and what changed each have their own
+  // place (lib/nest-stream-pages).
+  nestStream: (nestId: string, filter: string) =>
+    infiniteQueryOptions({
+      queryKey: keys.nestStreamPage(nestId, filter),
+      queryFn: ({ pageParam }) => api.getNestStream(nestId, filter, pageParam),
+      initialPageParam: FIRST_STREAM_CURSOR,
+      getNextPageParam: (last, _all, sent) => nextStreamCursor(last, sent),
       staleTime: STALE.governance,
+      // Someone else deciding, or an agent filing, changes it with no action here.
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
     }),
-  externalEditCount: (nestId: string) =>
+  nestDecisionCount: (nestId: string) =>
     queryOptions({
-      queryKey: keys.externalEditCount(nestId),
-      queryFn: async () =>
-        (await isGrantOnly(nestId)) ? { total: 0 } : api.countExternalEdits(nestId),
+      queryKey: keys.nestDecisionCount(nestId),
+      queryFn: async () => ((await isGrantOnly(nestId)) ? { needs_decision: 0 } : api.countNestDecisions(nestId)),
       staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
     }),
-  reviewQueue: (nestId: string, status = "pending") =>
+  /** With `nodeId`: that one document's request (a pane showing one change). */
+  reviewQueue: (nestId: string, status = "pending", nodeId?: string) =>
     queryOptions({
-      queryKey: keys.reviewQueue(nestId, status),
-      queryFn: () => api.getReviewQueue(nestId, status),
+      queryKey: keys.reviewQueue(nestId, status, nodeId),
+      queryFn: () => api.getReviewQueue(nestId, status, nodeId),
       staleTime: STALE.governance,
       // Someone else approving (or an agent filing) changes this list without
       // any action here, so it re-reads on focus and every half minute while
@@ -1274,6 +1311,9 @@ export const reads = {
     }),
   myAgents: () =>
     queryOptions({ queryKey: keys.myAgents(), queryFn: () => api.getMyAgents(), staleTime: 15_000, retry: false }),
+  /** One nest's agent work, for the live lines in a channel (Agents room, PO-1655). */
+  nestAgentWork: (nestId: string) =>
+    queryOptions({ queryKey: [...keys.myAgents(), "nest", nestId] as const, queryFn: () => api.getMyAgents(nestId), staleTime: 2_000, retry: false }),
   chatUnread: () =>
     queryOptions({
       queryKey: keys.chatUnread(),
@@ -1310,13 +1350,22 @@ export const reads = {
       queryFn: () => api.getMyMentions({ limit: 50 }),
       staleTime: 0,
     }),
+  homeRail: () =>
+    queryOptions({
+      queryKey: keys.homeRail(),
+      queryFn: () => api.getHomeRail(),
+      staleTime: STALE.governance,
+      refetchInterval: LIVE_QUEUE_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
+    }),
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
     queryOptions({
       queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
       queryFn: () => api.getMyWork(opts),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // No timer of its own: lib/work-events.ts says when to re-read it
+      // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
       refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {

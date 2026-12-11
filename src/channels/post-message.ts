@@ -39,7 +39,7 @@ import { isConversationId } from "../chat/containers.js";
 import { afterPostedMessage, indexConversationAgents } from "../chat/hooks.js";
 import { recordMessageLinks } from "../memory/links.js";
 import { onPostedMessage as watchPostedMessage } from "../memory/watcher.js";
-import { mentionInviteOffer, type InviteAction, type OffNestPerson } from "../mentions/invite-offer.js";
+import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
 import { extractMentions } from "../shared/mentions.js";
 
 export type MentionOutcome =
@@ -55,11 +55,9 @@ export interface PostedMessage {
   /** The message just written (null only if it can't be told apart). */
   comment_id: string | null;
   mentions: MentionOutcome[];
-  /** PO-1625: people the message named who cannot open it, when the poster
-   *  may be told (see mentions/invite-offer.ts). Absent when none. */
-  not_in_nest?: OffNestPerson[];
-  /** What the poster may do about them: share the nest, or ask an owner. */
-  invite_action?: InviteAction;
+  /** PO-1625/PO-1788: who the message named that lacks access, and what the
+   *  poster may do (mentions/invite-offer.ts). Absent when none. */
+  invite?: InviteOffer;
 }
 
 export async function fanOutPostedMessage(params: {
@@ -91,6 +89,13 @@ export async function fanOutPostedMessage(params: {
   if (conversation) await indexConversationAgents({ nestId, nodeId, thread, authorEmail });
   // Reads the index rows just written, so it runs after them.
   const wakes = await wakeForPostedMessage({ nestId, nodeId, thread, authorEmail });
+  // Agents the back-and-forth limit held back: said on the message itself, so
+  // the room shows "paused" instead of silence (Agents room, PO-1655).
+  const held = [...wakes].filter(([, w]) => w === "rate_limited").map(([h]) => h);
+  if (held.length && commentId) {
+    const { markMessage } = await import("../agents/runs.js");
+    await markMessage(nestId, nodeId, thread.id, commentId, { wake_paused: held }).catch(() => {});
+  }
   // A conversation has no node to project into.
   if (!conversation) await syncAnnotationsNode(nestId, nodeId, authorEmail);
 
@@ -121,7 +126,7 @@ export async function fanOutPostedMessage(params: {
 
   const author = authorEmail.toLowerCase();
   const mentions = posted.mentions;
-  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel }).catch(() => [[]]))[0] ?? []) {
+  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel, viewer: { userId: params.authorUserId, email: authorEmail } }).catch(() => [[]]))[0] ?? []) {
     if (m.everyone) {
       mentions.push({ name: m.name, kind: "everyone", reached });
       continue;
@@ -140,10 +145,14 @@ export async function fanOutPostedMessage(params: {
     const answers =
       nestAgent && channel && !conversation && commentId && (await (await import("../agents/ask-nest.js")).nestAgentWillAnswer(nestId, channelNameOf(nodeId), body));
     // Hootie (PO-1650) and the nest agent (PO-1550) each say "sent" only when they will answer.
-    const wake = isHootieAlias(m.name)
+    const hootie = isHootieAlias(m.name);
+    const wake = hootie
       ? hootieAsked ? "sent" : "skipped"
       : nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
-    if (m.agent || wake === "sent") {
+    if (m.agent?.kind === "nest" && !hootie) {
+      // A nest agent document answers in-house, in the thread (agents/crew.ts).
+      mentions.push({ name: m.name, kind: "agent", wake: channel && !conversation ? "sent" : "no_webhook" });
+    } else if (m.agent || wake === "sent") {
       mentions.push({ name: m.name, kind: "agent", wake: wake ?? (m.agent?.wakeable ? "skipped" : "no_webhook") });
     } else {
       mentions.push({ name: m.name, kind: "nobody" });
@@ -156,15 +165,11 @@ export async function fanOutPostedMessage(params: {
   // A DM (conversation) has its own member list: not offered there.
   if (!conversation) {
     const offer = await mentionInviteOffer({ nestId, nodeId, names: extractMentions(body || ""), actorEmail: authorEmail, actorUserId: params.authorUserId });
-    if (offer) Object.assign(posted, offer);
+    if (offer) posted.invite = offer;
   }
   return posted;
 }
 
-/** PO-1625: the invite offer's fields for a response, or nothing. */
-export function inviteFields(p: Pick<PostedMessage, "not_in_nest" | "invite_action">): Partial<PostedMessage> {
-  return p.not_in_nest?.length ? { not_in_nest: p.not_in_nest, invite_action: p.invite_action } : {};
-}
 
 /** The outcomes in one line, for a tool's text result; "" when none. */
 export function mentionsLine(mentions: MentionOutcome[]): string {

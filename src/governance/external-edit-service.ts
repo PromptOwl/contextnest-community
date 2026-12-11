@@ -7,7 +7,7 @@
  * scan / list / approve / reject.
  */
 
-import { ForbiddenError } from "../shared/errors.js";
+import { ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
 import { readFile, readdir, stat } from "fs/promises";
 import { join, relative, sep } from "path";
@@ -232,6 +232,9 @@ async function scanDocumentForDriftInternal(
   // The listing reads these rows instead of walking the vault for
   // `_suggestions/` directories, so staging has to record the suggestion.
   await syncSuggestionRows(nestId, documentId, [...existing, result.meta]);
+  // The document's author hears about it (PO-1654 event nudge), if they can
+  // still open it. Best-effort; never fails the scan.
+  await import("../hootie/nudges.js").then((m) => m.notifyExternalEdit(nestId, documentId)).catch(() => undefined);
   return { meta: result.meta, created: true };
 }
 
@@ -440,11 +443,22 @@ export async function listNestExternalEdits(
 }
 
 /** Read a single suggestion's full patch + meta for UI diff render. */
+/**
+ * A suggestion id is one file name in its document's staging folder. The
+ * engine joins it into a path, and the decide gate checks the document named
+ * beside it, so "../" would reach another document's outside edit. The REST
+ * routes get it as one URL segment; MCP passes any string.
+ */
+function isSuggestionId(id: string): boolean {
+  return !!id && id !== "." && id !== ".." && !/[/\\\0]/.test(id);
+}
+
 export async function getExternalEditDetail(
   nestId: string,
   documentId: string,
   suggestionId: string,
 ): Promise<ExternalEditEntry | null> {
+  if (!isSuggestionId(suggestionId)) return null;
   const { storage } = await engineCache.get(nestId);
   const found = await readSuggestion(storage, documentId, suggestionId);
   if (!found) return null;
@@ -490,6 +504,7 @@ async function recordVerdict(
   try {
     const { storage } = await engineCache.get(nestId);
     await new ChainEventLog(storage).append(event);
+    forgetNestExternalEditVerdicts(nestId);
     return true;
   } catch (err) {
     console.error(
@@ -519,33 +534,73 @@ export async function listExternalEditVerdicts(
     const { storage } = await engineCache.get(nestId);
     const events = await new ChainEventLog(storage).readByDocument(documentId);
     return events.flatMap((e) => {
-      const meta = (e.action_metadata || {}) as Record<string, unknown>;
-      if (typeof meta.suggestion_id !== "string") return [];
-      const reason = meta.rejection_reason;
-      const comment = meta.approval_comment;
-      return [
-        {
-          suggestion_id: meta.suggestion_id,
-          status: (typeof reason === "string" ? "rejected" : "approved") as
-            | "approved"
-            | "rejected",
-          actor: e.actor,
-          at: e.timestamp,
-          note:
-            typeof reason === "string"
-              ? reason
-              : typeof comment === "string"
-                ? comment
-                : undefined,
-          source: typeof meta.source === "string" ? meta.source : undefined,
-        },
-      ];
+      const v = verdictOf(e);
+      return v ? [v] : [];
     });
   } catch (err) {
     console.error(
       `[external-edit] failed to read verdicts for ${nestId}/${documentId}:`,
       err,
     );
+    return [];
+  }
+}
+
+/** One chain event as a verdict on a staged edit, or null when it is not one. */
+function verdictOf(e: HashChainEvent): ExternalEditVerdict | null {
+  const meta = (e.action_metadata || {}) as Record<string, unknown>;
+  if (typeof meta.suggestion_id !== "string") return null;
+  const reason = meta.rejection_reason;
+  const comment = meta.approval_comment;
+  return {
+    suggestion_id: meta.suggestion_id,
+    status: typeof reason === "string" ? "rejected" : "approved",
+    actor: e.actor,
+    at: e.timestamp,
+    note: typeof reason === "string" ? reason : typeof comment === "string" ? comment : undefined,
+    source: typeof meta.source === "string" ? meta.source : undefined,
+  };
+}
+
+/**
+ * The nest's most recent verdicts on external edits, newest first, each with
+ * the document it was on (PO-1629: Stream's "Earlier, already decided"). The
+ * caller filters by what the viewer may read.
+ *
+ * The chain-event log is one file that only grows, and reading it validates
+ * every event, so it is not read on every Stream load: the list is kept per
+ * nest and dropped when a verdict is recorded here (approve / reject below)
+ * or after VERDICTS_TTL_MS, which covers a verdict written by another process.
+ */
+const VERDICTS_TTL_MS = 60_000;
+/** The most verdicts kept per nest (Stream shows 20). */
+const VERDICTS_KEPT = 50;
+type NestVerdict = ExternalEditVerdict & { document_id: string };
+const nestVerdicts = new Map<string, { at: number; verdicts: NestVerdict[] }>();
+
+/** A verdict was recorded in this nest: the next read goes to the log. */
+export function forgetNestExternalEditVerdicts(nestId?: string): void {
+  if (nestId) nestVerdicts.delete(nestId);
+  else nestVerdicts.clear();
+}
+
+export async function listNestExternalEditVerdicts(nestId: string, limit: number): Promise<NestVerdict[]> {
+  const kept = nestVerdicts.get(nestId);
+  if (kept && Date.now() - kept.at < VERDICTS_TTL_MS) return kept.verdicts.slice(0, limit);
+  try {
+    const { storage } = await engineCache.get(nestId);
+    const events = await new ChainEventLog(storage).readAll();
+    const out: NestVerdict[] = [];
+    for (let i = events.length - 1; i >= 0 && out.length < VERDICTS_KEPT; i--) {
+      const e = events[i];
+      const v = verdictOf(e);
+      const doc = e.document_id;
+      if (v && typeof doc === "string") out.push({ ...v, document_id: doc });
+    }
+    nestVerdicts.set(nestId, { at: Date.now(), verdicts: out });
+    return out.slice(0, limit);
+  } catch (err) {
+    console.error(`[external-edit] failed to read verdicts for ${nestId}:`, err);
     return [];
   }
 }
@@ -653,6 +708,7 @@ export async function approveExternalEdit(input: {
   actor: string;
   comment?: string;
 }) {
+  if (!isSuggestionId(input.suggestionId)) throw new NotFoundError("Suggestion not found");
   await assertCanDecide(input, "approve");
   // A seed's admin-only folders: nest admins only (S7-R3 R2-L3; the route checks first).
   const adminOnly = await adminFolderRefusal(input.nestId, input.documentId, input.actor);
@@ -732,6 +788,7 @@ export async function rejectExternalEdit(input: {
   actor: string;
   reason: string;
 }) {
+  if (!isSuggestionId(input.suggestionId)) throw new NotFoundError("Suggestion not found");
   await assertCanDecide(input, "reject");
   const { storage } = await engineCache.get(input.nestId);
   const result = await rejectSuggestion({

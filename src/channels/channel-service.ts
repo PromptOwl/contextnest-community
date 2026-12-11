@@ -81,7 +81,6 @@ import { emitChatEvent } from "../chat/events.js";
 import { isConversationId, isPrivateChannel, isContainerMember, memberContainers, privateContainerIds, PRIVATE_TAG } from "../chat/containers.js";
 import { conversationPostRefusal } from "../chat/conversations.js";
 import { recordChannelCreator } from "../chat/members.js";
-import { proposalStatuses } from "../agents/proposals.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
 import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
@@ -95,8 +94,19 @@ import {
   syncChatNest,
   syncContainerNest,
 } from "../chat/chat-nests.js";
+import type { ConfirmCard } from "../hootie/cards.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
+
+/** The body of a channel made without a purpose: a line that says what the
+ *  node is, so it reads sensibly in ctx / context_get. Not a purpose. */
+const standInBody = (name: string) => `Channel #${name}.`;
+/** The channel's purpose: its body, unless that is only the stand-in line. A
+ *  private channel is never named with "#" (PO-1639), and nobody wrote this. */
+function purposeOf(name: string, body: unknown): string {
+  const text = String(body ?? "").trim();
+  return text === standInBody(name) ? "" : text;
+}
 
 /** The longest purpose a channel keeps (its node body). */
 export const MAX_PURPOSE_LENGTH = 4000;
@@ -336,7 +346,7 @@ function toView(
     name,
     title: String(node.frontmatter?.title ?? `#${name}`),
     type: "channel",
-    purpose: String(node.body ?? "").trim(),
+    purpose: purposeOf(name, node.body),
     archived: hasTag(node, ARCHIVED_TAG),
     post_count: stats?.count ?? 0,
     last_post_at: stats?.lastAt ?? null,
@@ -511,7 +521,7 @@ export async function createChannel(
       title: `#${name}`,
       // The body is the purpose; without one, a line that says what the node
       // is, so it reads sensibly in ctx / context_get.
-      content: purpose || `Channel #${name}.`,
+      content: purpose || standInBody(name),
       type: "document",
       // A private channel (C2) carries #private: its shares are its members.
       tags: [`#${CHANNEL_TAG}`, ...(isPrivate ? [`#${PRIVATE_TAG}`] : [])],
@@ -595,8 +605,12 @@ export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAg
   if (!(await isNestMember(caller.nestId, caller.userId))) throw new NotFoundError("Not found");
   // `hootie`: an @hootie in a channel gets an answer here (PO-1650), so the
   // @ list can offer it. Hootie is the nest's assistant, not a known agent:
-  // it stays out of `agents` (C7, reserved handles).
-  return { agents: await knownAgents(caller.nestId), hootie: hootieAnswersInChannels() };
+  // it stays out of `agents` (C7, reserved handles). Nest agents only as far
+  // as this caller may open their documents (PO-1655).
+  return {
+    agents: await knownAgents(caller.nestId, undefined, { userId: caller.userId, email: caller.userEmail }),
+    hootie: hootieAnswersInChannels(),
+  };
 }
 
 // ─── Timeline ───────────────────────────────────────────────────────────
@@ -644,8 +658,15 @@ export interface ChannelMessage {
   citations?: Array<{ id: string; title: string }>;
   /** The answer is still being written (PO-1661); only with `model_answer`. */
   streaming?: true;
-  /** A proposal card: a write Hootie wanted to make, waiting for a writer. */
+  /** What shaped a Hootie answer (PO-1657): the asker's turn record. Only with `model_answer`. */
+  shaped?: Record<string, unknown>;
+  /** A proposal card from before the one confirm card (a review-queue
+   *  draft); kept so old threads read back as they were. */
   proposal?: Record<string, unknown>;
+  /** The changes this answer proposed (confirm.ts): open until the asker
+   *  confirms or cancels them, or they expire. `card` only for the asker,
+   *  while open — nobody else sees what it would change. */
+  confirm?: { open: boolean; count: number; card: ConfirmCard | null };
   /** The outcome of a proposal (approved / rejected), posted by the decider. */
   proposal_outcome?: Record<string, unknown>;
   /** A handoff: this message hands the thread to a person or an agent. */
@@ -657,6 +678,13 @@ export interface ChannelMessage {
   nest_agent?: true;
   /** The channel's first message, as THIS reader may see it. */
   opener?: OpenerView;
+  // ── Agents room (PO-1655; src/agents/runs.ts) ──
+  /** The agent run's steps: each tool it called, as the server's status line. */
+  steps?: Array<{ tool: string; text: string; node?: { id: string; title: string }; at: string }>;
+  /** The run behind the message: its id and how it ended. */
+  run?: Record<string, unknown>;
+  /** Agents this message tagged that the back-and-forth limit held back. */
+  wake_paused?: string[];
 }
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
@@ -674,12 +702,25 @@ export function conversationMarks(client: Record<string, unknown> | undefined, c
     // settles, so one left on a message older than any turn can run is from
     // a process that died mid-answer.
     if (client.streaming === true && Date.now() - dbTimeMs(createdAt) <= LONGEST_TURN_MS) out.streaming = true;
+    if (client.shaped && typeof client.shaped === "object" && !Array.isArray(client.shaped)) out.shaped = client.shaped as Record<string, unknown>;
   }
-  for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update"] as const) {
+  for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update", "run"] as const) {
     const v = client[key];
     if (v && typeof v === "object" && !Array.isArray(v)) out[key] = v as Record<string, unknown>;
   }
   if (client.nest_agent === true) out.nest_agent = true;
+  if (Array.isArray(client.steps)) {
+    out.steps = client.steps
+      .filter((s): s is Record<string, unknown> => !!s && typeof s === "object" && typeof (s as any).tool === "string")
+      .slice(-40)
+      .map((s) => ({
+        tool: String(s.tool),
+        text: String(s.text ?? ""),
+        ...(s.node && typeof (s.node as any).id === "string" ? { node: { id: String((s.node as any).id), title: String((s.node as any).title ?? "") } } : {}),
+        at: String(s.at ?? ""),
+      }));
+  }
+  if (Array.isArray(client.wake_paused)) out.wake_paused = client.wake_paused.filter((h): h is string => typeof h === "string").slice(0, 20);
   return out;
 }
 
@@ -780,6 +821,21 @@ async function openingsFor(
   return out;
 }
 
+/** The live status of each review an old proposal card names, in one query
+ *  — scoped to the nest the cards are read in, so a review id can never be
+ *  looked up across nests whatever a stored card says. */
+async function proposalStatuses(nestId: string, reviewIds: string[]): Promise<Map<string, { status: string; decided_by: string | null; decided_at: string | null }>> {
+  const out = new Map<string, { status: string; decided_by: string | null; decided_at: string | null }>();
+  const ids = [...new Set(reviewIds.filter(Boolean))].slice(0, 500);
+  if (ids.length === 0) return out;
+  const rows = (await getDb().all(
+    `SELECT id, status, resolved_by, resolved_at FROM review_requests WHERE nest_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+    [nestId, ...ids],
+  )) as Array<{ id: string; status: string; resolved_by: string | null; resolved_at: string | null }>;
+  for (const r of rows) out.set(r.id, { status: r.status, decided_by: r.resolved_by, decided_at: r.resolved_at });
+  return out;
+}
+
 /**
  * Rows → messages, in one pass per concern: display names, the actor seam,
  * which @names resolved, and the reader's artifact cards. Same order out as in.
@@ -803,12 +859,15 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   // needed too (C7). A card's status is read live from its review request.
   const askedFor = clients.map((c) => (c?.model_answer === true && typeof c.for === "string" ? c.for : "")).filter(Boolean);
   const reviewIds = clients.map((c) => String((c?.proposal as { review_id?: unknown } | undefined)?.review_id ?? "")).filter(Boolean);
-  const [names, mentions, cards, extras, statuses] = await Promise.all([
+  const batchIds = clients.map((c) => String((c?.confirm as { batch?: unknown } | undefined)?.batch ?? "")).filter(Boolean);
+  const [names, mentions, cards, extras, statuses, open] = await Promise.all([
     displayNames([...rows.map((r) => r.author), ...askedFor]),
     bodyMentions(caller.nestId, bodies, { broadcast: true }),
     resolveMessageCards(caller, bodies),
     messageExtras(caller, channelName, rows),
     proposalStatuses(caller.nestId, reviewIds),
+    // Loaded on use: Hootie's modules reach back into the channel path.
+    batchIds.length ? import("../hootie/confirm.js").then((m) => m.openBatches(batchIds)) : new Map<string, string>(),
   ]);
   // The first message (PO-1549) is rebuilt for this reader: only documents
   // they can open, and the listening line only while the watch is active.
@@ -850,6 +909,15 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
+      // Only an in-house agent's answer carries a card (Hootie's or a nest
+      // agent's, PO-1655): `confirm` and `model_answer` are server-only keys,
+      // so nobody else's message ever shows one.
+      const stored = !row.deleted_at && marks.model_answer && (client as Record<string, unknown> | undefined)?.confirm;
+      if (stored && typeof stored === "object") {
+        const card = stored as ConfirmCard;
+        const bound = open.get(String(card.batch ?? ""));
+        marks.confirm = { open: !!bound, count: Array.isArray(card.actions) ? card.actions.length : 0, card: bound && bound === caller.userId ? card : null };
+      }
       return {
         id: row.id,
         author: row.author,
@@ -1153,6 +1221,10 @@ export function messageText(m: ChannelMessage): string {
   if (m.edited_at) marks.push("edited");
   if (m.pinned) marks.push("pinned");
   if (m.reactions.length) marks.push(m.reactions.map((r) => `${r.emoji} ${r.count}`).join(" "));
+  // An agent's work (Agents room, PO-1655): the tools it called, and who the limit held back.
+  if (m.steps?.length) marks.push(`steps: ${m.steps.map((s) => s.text || s.tool).join(" → ")}`);
+  if (m.handoff && (m.handoff as any).to_kind === "agent") marks.push(`handoff to @${String((m.handoff as any).to)} (${String((m.handoff as any).status ?? "open")})`);
+  if (m.wake_paused?.length) marks.push(`paused (back-and-forth limit): ${m.wake_paused.map((h) => `@${h}`).join(", ")}`);
   return `${m.body}${marks.length ? ` [${marks.join("; ")}]` : ""}`;
 }
 

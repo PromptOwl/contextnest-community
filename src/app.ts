@@ -1,3 +1,4 @@
+import { serveWorkEvents } from "./me/work-events.js";
 import { signInAlertSoon } from "./surfaces/signin-alerts.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -29,7 +30,7 @@ import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomePins } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -74,7 +75,9 @@ import { viewRoutes } from "./views/routes.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
-import { hootieRoutes } from "./hootie/routes.js";
+import { hootieRoutes, homeHootieRoutes } from "./hootie/routes.js";
+import { instructionsRoutes as hootieInstructionsRoutes } from "./hootie/instructions-routes.js";
+import { briefingRoute } from "./hootie/briefing-routes.js";
 import { verifyModelKey } from "./hootie/model.js";
 import {
   HOOTIE_BRAND_FIELDS,
@@ -99,6 +102,7 @@ import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
+import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
@@ -249,6 +253,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { existsSync } from "node:fs";
+import { noModelKeyReason } from "./shared/model-key-copy.js";
 
 // Resolve UI static files. In built mode this file lives at dist/index.js,
 // so siblings of __dirname include dist/web3. In dev (`tsx src/index.ts`)
@@ -759,9 +764,15 @@ export function createApp(): Hono<AuthEnv> {
       // Lets a client know this server can run the OAuth flow before it tries.
       mcp_oauth_enabled: config.MCP_OAUTH_ENABLED,
       logo_url: config.LOGO_URL,
+      // The server's display name (Settings → Community name), or null. Public
+      // like the logo: the All nests page is headed with it (PO-1642).
+      community_name: config.COMMUNITY_NAME,
       // Presence only, never the value: lets the UI stop prompting for a
       // runner key once runs have a credential (own key or PromptOwl's).
       runner_key_configured: !!resolveModelCredential(),
+      // PO-1633: when nothing resolves, the one sentence every surface shows
+      // (Hootie's panel, Settings, agent runs). null once a credential does.
+      model_key_reason: resolveModelCredential() ? null : noModelKeyReason(hasEntitlement("byok")),
       // Presence only: the publish dialog hides the email/invite gates when
       // this server cannot send mail, because their only way in is a mailed link.
       email_configured: isEmailConfigured(),
@@ -1102,10 +1113,14 @@ export function createApp(): Hono<AuthEnv> {
       : null,
     // Which key Hootie's calls use: own (the server's gateway) or promptowl (credits).
     model_source: resolveModelCredential()?.source ?? null,
+    // PO-1633: the same sentence /health carries, null while a credential resolves.
+    model_key_reason: resolveModelCredential() ? null : noModelKeyReason(hasEntitlement("byok")),
     // po-1419: an own key that fails (billing, auth, rate limit, outage) is
     // retried once on PromptOwl's gateway. Default on; it acts only when the
     // licence has a gateway (model_fallback_available).
     model_fallback_promptowl: config.MODEL_FALLBACK_PROMPTOWL,
+    // PO-1654: Hootie speaks first on Home, by default.
+    hootie_proactive: config.HOOTIE_PROACTIVE,
     model_fallback_available: !!getModelGateway(),
     subagent_runs_enabled: config.FEATURE_SUBAGENT_RUNS,
     metacognition_enabled: config.FEATURE_METACOGNITION,
@@ -1508,6 +1523,11 @@ export function createApp(): Hono<AuthEnv> {
         name: "HOOTIE_ENABLED",
         value: body.hootie_enabled ? "true" : "false",
       });
+    }
+    // PO-1654: Hootie speaks first on Home unless a person turns it off.
+    if ("hootie_proactive" in body) {
+      if (typeof body.hootie_proactive !== "boolean") addError("hootie_proactive", "Must be true or false.");
+      else pending.push({ name: "HOOTIE_PROACTIVE", value: body.hootie_proactive ? "true" : "false" });
     }
     if ("model_fallback_promptowl" in body) {
       if (typeof body.model_fallback_promptowl !== "boolean") addError("model_fallback_promptowl", "Must be true or false.");
@@ -2426,7 +2446,7 @@ export function createApp(): Hono<AuthEnv> {
     }
     // A superadmin is an Account Owner, and bills as a user (pricing §3).
     await assertCanAddAccountOwner(email);
-    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user" }]);
+    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user", email }]);
 
     const grantedBy = (await resolveCallerEmail(c.get("userId"))).toLowerCase();
     try {
@@ -2579,12 +2599,23 @@ export function createApp(): Hono<AuthEnv> {
   });
   app.route("/link", linkPageRoutes);
 
+  // Home's Hootie, across every nest the person can read (PO-1628 follow-up).
+  // Session only, checked in the route, like POST /nests/:id/chat.
+  app.use("/hootie/*", flexAuthMiddleware);
+  app.route("/hootie", homeHootieRoutes);
+  // Hootie's organization and personal instruction layers (PO-1656).
+  app.route("/hootie", hootieInstructionsRoutes);
+  // Home's briefing (PO-1654): what changed and what waits, at Home open.
+  app.post("/hootie/briefing", briefingRoute);
+
   app.use("/me/*", flexAuthMiddleware);
   // Saved messages and cross-nest message search (PO-1196); each 404s while
   // the channels switch is off.
   app.route("/me", meChatRoutes);
   // Team chat C2 (PO-1197): preferences and the app-wide unread summary.
   app.route("/me/chat", meTeamChatRoutes);
+  // GET /me/events: the caller's live My Work / chat count events (PO-1681).
+  app.get("/me/events", (c) => serveWorkEvents(c));
   app.get("/me/work", async (c) => {
     // The whole inbox lives in me/my-work.ts so MCP context_my_work returns
     // exactly this (PO-1180). limit/offset page the reviews; mentions_limit /
@@ -2744,8 +2775,8 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
-  // GET /me/apps — the caller's Home apps (PO-1613): their own pins on views
-  // that are apps, across every nest they still read (src/nodes/doc-pins.ts
+  // GET /me/apps — the caller's Home pins (PO-1613, PO-1634): their own pins
+  // (tiles in `apps`, documents in `documents`), across every nest they still read (src/nodes/doc-pins.ts
   // listHomeApps). Behind the document pins switch, like /nests/:id/pins:
   // off → 404. Pin and unpin are the existing POST/DELETE /nests/:id/pins
   // with scope "user".
@@ -2758,7 +2789,9 @@ export function createApp(): Hono<AuthEnv> {
       const denial = await readOnlyDenial(userId);
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
-    return c.json({ apps: await listHomeApps(userId) });
+    // PO-1634: `apps` are every tile kind (apps, views, tables, artifacts,
+    // boards); `documents` are the rows under Home's Pinned.
+    return c.json(await listHomePins(userId));
   });
 
   // Watcher notifications — read + mark-read (auth via the /me/* middleware).
@@ -2978,6 +3011,11 @@ export function createApp(): Hono<AuthEnv> {
   // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
   app.use("/recipes", flexAuthMiddleware);
   app.route("/recipes", recipeRoutes);
+
+  // Nest templates managed in the product (PO-1619): save a nest as a
+  // template into a library. Global like /recipes.
+  app.use("/templates/*", flexAuthMiddleware);
+  app.route("/templates", templateRoutes);
 
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);
@@ -3321,6 +3359,10 @@ export function createApp(): Hono<AuthEnv> {
         isCommentPath ||
         isActivityPath ||
         isFeedPath ||
+        // The nest's Stream (PO-1629) holds the review queue and the feed:
+        // licensed like both, even on GET. Exact segment, so a node slugged
+        // "stream" stays an ordinary node read.
+        (parts.length === 2 && parts[1] === "stream") ||
         isDeletionQueuePath ||
         isAgentActivityPath ||
         // Document pins (CU-wdqcq02crw) are a curation surface, licensed like

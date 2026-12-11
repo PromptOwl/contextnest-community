@@ -309,4 +309,4 @@ export function slackReturn(search: string): { returned: boolean; connected: boo
  * its own label ("Nests" while the list is Home; "All nests" once Home is
  * Chat plus a rail, PO-1628), never "Home".
  */
-export const WELCOME_REOPEN_HINT = `Open this again any time from Getting started on the ${nestListPage.label} page.`;
+export const WELCOME_REOPEN_HINT = `Open this again any time from Getting started on ${nestListPage.label}.`;

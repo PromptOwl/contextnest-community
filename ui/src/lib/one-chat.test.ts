@@ -31,3 +31,18 @@ describe("chat across nests", () => {
     expect(chatRows(summary, convs, "all", "@ed").direct).toHaveLength(1);
   });
 });
+
+describe("PO-1639 a private channel is marked so it draws a lock, not a #", () => {
+  it("EX-P1 the row carries private from the summary; an open channel is not private", () => {
+    const s = {
+      total: 0, mentions: 0,
+      nests: [{ nest_id: "f", nest_name: "Fernhill", unread: 0, mentions: 0, conversations: [],
+        channels: [{ id: "a", name: "general", unread: 0, private: false }, { id: "b", name: "leadership", unread: 0, private: true }] }],
+    } as any;
+    const rows = chatRows(s, new Map(), "all", "").nests[0].channels;
+    expect(rows.map((c) => [c.label, c.private])).toEqual([["general", false], ["leadership", true]]);
+  });
+  it("EX-P1 a summary from an older server (no flag) counts as open", () => {
+    expect(chatRows(summary, convs, "all", "").nests[0].channels.every((c) => c.private === false)).toBe(true);
+  });
+});

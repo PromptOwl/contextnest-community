@@ -48,6 +48,7 @@ import {
   type ChannelTurnChecks,
 } from "../../lib/api";
 import { keys } from "../../lib/queries";
+import { channelLabel } from "../../lib/channels";
 import { useChannelNav } from "./channel-nav";
 
 const COUNT = ["No documents", "One document", "Two documents", "Three documents"];
@@ -75,7 +76,7 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
       {opener.state === "error" ? (
         <>
           <p className="font-medium">I could not look through {opener.nest} just now.</p>
-          <p className="text-muted-foreground">The channel works as usual. Try again to see what {opener.nest} already knows about #{opener.channel}.</p>
+          <p className="text-muted-foreground">The channel works as usual. Try again to see what {opener.nest} already knows about {channelLabel({ name: opener.channel, private: opener.private })}.</p>
           {nav?.retryOpener && (
             <Button
               variant="outline"
@@ -95,7 +96,7 @@ export function OpenerCard({ opener, messageId }: { opener: ChannelOpener; messa
         </>
       ) : n === 0 ? (
         <>
-          <p className="font-medium">Nothing in {opener.nest} matches #{opener.channel} yet.</p>
+          <p className="font-medium">Nothing in {opener.nest} matches {channelLabel({ name: opener.channel, private: opener.private })} yet.</p>
           <p className="text-muted-foreground">Start from a document, a link or a question.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {EMPTY_STARTS.map((s) => (
@@ -196,7 +197,7 @@ export function AgentLine({ name, state, onOpen }: { name: string; state: AgentL
 export function AgentOffNotice({ name, channel, offBy, offAt }: { name: string; channel: string; offBy: string | null; offAt: string | null }) {
   return (
     <p className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground" role="status" data-testid="agent-off-notice">
-      {name} is off in #{channel}.{offBy ? ` ${offBy} turned it off${offAt ? ` at ${clockTime(offAt)}` : ""}.` : ""} It is not reading this channel.
+      {name} is off in {channel}.{offBy ? ` ${offBy} turned it off${offAt ? ` at ${clockTime(offAt)}` : ""}.` : ""} It is not reading this channel.
     </p>
   );
 }
@@ -227,7 +228,7 @@ export function AgentReadsNotice({ name, channel, onDismiss }: { name: string; c
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2 text-sm" role="note" data-testid="agent-reads-notice">
       <span className="min-w-0 flex-1">
-        {name} reads messages in #{channel}. It suggests documents here and saves nothing without a person. Anyone here can turn it off from the header.
+        {name} reads messages in {channel}. It suggests documents here and saves nothing without a person. Anyone here can turn it off from the header.
       </span>
       <Button size="sm" variant="outline" onClick={onDismiss}>
         Got it
@@ -297,7 +298,7 @@ export function AgentPanel({
       <DialogContent className="max-w-md" data-testid="agent-panel">
         <DialogHeader>
           <DialogTitle>
-            {name} in #{channel}
+            {name} in {channel}
           </DialogTitle>
           <DialogDescription>{agentLineText(name, agentLineState(state).state)}.</DialogDescription>
         </DialogHeader>
@@ -445,7 +446,7 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
       <>
         <AgentLine name={name} state={state} onOpen={() => setOpen(true)} />
         <AgentPanel
-          channel={channel.name}
+          channel={channelLabel(channel)}
           state={s}
           open={open}
           onOpenChange={setOpen}
@@ -466,13 +467,13 @@ export function useChannelAgent(nestId: string, channel: ChannelSummary | null, 
     ),
     banner:
       state === "off" && s.watch?.off_by ? (
-        <AgentOffNotice name={name} channel={channel.name} offBy={s.watch.off_by} offAt={s.watch.off_at} />
+        <AgentOffNotice name={name} channel={channelLabel(channel)} offBy={s.watch.off_by} offAt={s.watch.off_at} />
       ) : state === "listening" && s.watch?.checks?.limit_reached ? (
         <AgentChecksPausedNotice name={name} perDay={s.watch.checks.per_day} resetsAt={s.watch.checks.resets_at} />
       ) : state === "listening" && !seen ? (
         <AgentReadsNotice
           name={name}
-          channel={channel.name}
+          channel={channelLabel(channel)}
           onDismiss={() => {
             try {
               localStorage.setItem(key, "1");
@@ -512,7 +513,7 @@ export function cardStateLine(card: ChannelSuggestion): { text: string; tone: "o
   if (card.status === "rejected") return { text: `Turned down by ${card.decided_by_name ?? "a reviewer"}.`, tone: "muted" };
   if (card.status !== "pending") return { text: "No longer waiting for anyone.", tone: "muted" };
   if (card.error) return { text: card.error, tone: "error" };
-  if (card.asked_by_name) return { text: `Waiting for a reviewer. ${card.asked_by_name} sent it to the review queue.`, tone: "muted" };
+  if (card.asked_by_name) return { text: `Waiting for a reviewer. ${card.asked_by_name} sent it to the nest's Stream.`, tone: "muted" };
   return null;
 }
 

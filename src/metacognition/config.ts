@@ -25,6 +25,28 @@ export interface McpServerConfig {
   allowed_tools: string[];
   /** Name of a nest env value holding a bearer token for this server. */
   auth_env?: string;
+  /**
+   * Who may use this server from Hootie on Home (src/hootie/external-provider.ts),
+   * on the nest's credential: the owner and admins only (unset, the default),
+   * or everyone with at least write / read on the nest. Only an owner or admin
+   * can set it — the config is theirs (manage.ts).
+   */
+  hootie_use?: "write" | "read";
+  /**
+   * The allowed tools that only read, as the nest's owner says (never as
+   * the outside server says): Hootie on Home runs these at once and puts
+   * every other tool on the confirm card. Absent or empty: every tool asks.
+   */
+  read_tools?: string[];
+}
+
+const HOOTIE_USE = ["admin", "write", "read"];
+function hootieUse(v: unknown, i: number): { hootie_use?: "write" | "read" } {
+  if (v === undefined || v === null || v === "" || v === "admin") return {};
+  if (typeof v !== "string" || !HOOTIE_USE.includes(v)) {
+    throw new ValidationError(`mcp_servers[${i}].hootie_use must be one of ${HOOTIE_USE.join(", ")}`);
+  }
+  return { hootie_use: v as "write" | "read" };
 }
 
 export interface MetacognitionConfig {
@@ -331,11 +353,18 @@ export function parseConfig(input: unknown, opts: { members?: Set<string> } = {}
     if (auth_env && !/^MCP_[A-Z0-9_]{1,60}$/.test(auth_env)) {
       throw new ValidationError(`mcp_servers[${i}].auth_env must be an env name starting MCP_ (e.g. MCP_DESK_TOKEN)`);
     }
+    const allowed_tools = [...new Set(tools.map((t: unknown) => str(t, `mcp_servers[${i}].allowed_tools`, 100)))];
+    const reads = m?.read_tools ?? [];
+    if (!Array.isArray(reads) || reads.some((t: unknown) => typeof t !== "string" || !allowed_tools.includes(t))) {
+      throw new ValidationError(`mcp_servers[${i}].read_tools must name tools from its allowed_tools`);
+    }
     return {
       name: n,
       url: url(m?.url, `mcp_servers[${i}].url`),
-      allowed_tools: [...new Set(tools.map((t: unknown) => str(t, `mcp_servers[${i}].allowed_tools`, 100)))],
+      allowed_tools,
       ...(auth_env ? { auth_env } : {}),
+      ...hootieUse(m?.hootie_use, i),
+      ...(reads.length ? { read_tools: [...new Set(reads as string[])] } : {}),
     };
   });
   for (const list of [feeds, mcp_servers]) {

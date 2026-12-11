@@ -8,9 +8,9 @@
  * and cite documents as chips that open them. The composer keeps real
  * Hootie's conventions — `@` loops a colleague in, `/` switches the nest.
  *
- * Tagging someone is a real delivery, not decoration: the server posts the
- * exchange as a comment on the anchor document and notifies them the way a
- * comment mention does. The panel says where it landed.
+ * Tagging someone in a nest proposes the exchange as a comment on the
+ * anchor document, on the confirm card; Confirm posts it and notifies them
+ * the way a comment mention does.
  *
  * Always mounted (below the app shell) so the conversation survives closing
  * the panel and moving between pages; it resets only when the nest changes,
@@ -37,17 +37,22 @@ import { reads } from "@/lib/queries";
 import {
   chatWithHootie,
   type HootieAnswerOnly,
-  type HootieMention,
   type HootieNode,
   type HootieTurn,
+  type HootieCard as HootieCardData,
+  type NextStep,
 } from "@/lib/api";
+import { HootieCard } from "./HootieCard";
+import { HomeBriefing, HomeNudges, type StepAbout } from "./HootieBriefing";
 import { useSidePanel } from "@/lib/side-panel";
 import { MentionTextarea } from "./MentionTextarea";
 import { useChatSummary } from "./chat/ChatEntry";
 import { nestChat } from "@/lib/chat-harness";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
+import { preloadDocumentPage, useSourcePrefetch } from "@/lib/source-prefetch";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import hootieIcon from "../assets/hootie.svg";
+import { hootieNoKeyCopy } from "../lib/model-key-copy";
 import {
   HOOTIE_PANEL_DEFAULT,
   clampPanelWidth,
@@ -62,6 +67,9 @@ import {
   answerReadyLine,
   answerOnlyBanner,
   HOOTIE_OPEN_EVENT,
+  draftAfterOpen,
+  draftOfOpenEvent,
+  hootieScopeLabel,
 } from "@/lib/hootie-panel";
 
 /** Where the page is; the panel derives its scope from it. */
@@ -76,10 +84,11 @@ interface Message {
   id: number;
   role: "user" | "assistant";
   content: string;
+  /** User only: the document a chip or Reassign was about. Shown under the
+   *  message; never sent as text (PO-1706). */
+  about?: string;
   /** Assistant only: documents the answer cites, in order. */
   cited?: HootieNode[];
-  /** Assistant only: what happened to the @mentions in the question. */
-  mention?: HootieMention | null;
   /** Assistant only: still streaming in. */
   pending?: boolean;
   /** Assistant only: what Hootie is doing before the answer (a search). */
@@ -90,6 +99,10 @@ interface Message {
   answerOnly?: HootieAnswerOnly | null;
   /** Assistant only: answered on PromptOwl's gateway after the own key failed (po-1419). */
   fallbackNote?: string | null;
+  /** Assistant only: cards the answer's tools handed over (the plate card). */
+  cards?: HootieCardData[];
+  /** Assistant only, Home: up to three follow-ups as chips (PO-1654). */
+  next?: NextStep[];
 }
 
 interface NestOption {
@@ -108,12 +121,18 @@ export interface HootiePanelProps {
   inline?: boolean;
   /** The side panel's way to the chat beside it, when there is one. */
   onOpenChat?: () => void;
+  /** With no nest on the page or picked, ask across every nest the person
+   *  can read (Home) instead of asking them to pick one. */
+  home?: boolean;
+  /** Home, beside one view's app (the app-with-Hootie link): every message
+   *  is about that view (`ref.action: "app"`), and there is no briefing. */
+  subject?: { nestId: string; nodeId: string; title: string } | null;
 }
 
 const MAX_TURNS_SENT = 20;
 
-export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat }: HootiePanelProps) {
-  const { hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin } = useAuth();
+export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, onOpenChat, home = false, subject = null }: HootiePanelProps) {
+  const { hootieEnabled, hootieBrand, runnerKeyConfigured, modelKeyReason, isAdmin } = useAuth();
   const name = hootieBrand.name;
   const logo = hootieBrand.logo_url || hootieIcon;
   const accent = hootieAccentStyle(hootieBrand.accent_color);
@@ -137,12 +156,6 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // Drawn in place: the side-panel copy (same state) closes, so only one shows.
   useEffect(() => {
     if (inline) setOpen(false);
-  }, [inline, setOpen]);
-  useEffect(() => {
-    if (inline) return;
-    const onOpen = () => setOpen(true);
-    window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
-    return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);
   }, [inline, setOpen]);
   const push = !inline && open && pushesContent(viewport);
   // On wide screens the open panel sits beside the page instead of over it:
@@ -187,7 +200,21 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // around the app is the default and the override is the exception.
   const [override, setOverride] = useState<NestOption | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  // Home's briefing (PO-1654): did Hootie speak first, and what it named.
+  const [briefed, setBriefed] = useState<{ on: boolean | null; known: Set<string> }>({ on: null, known: new Set() });
   const [draft, setDraft] = useState("");
+  // Opened from elsewhere (the welcome screen's tile, the empty Apps row);
+  // a question in the event goes into the box, unsent (PO-1615).
+  useEffect(() => {
+    if (inline) return;
+    const onOpen = (e: Event) => {
+      setOpen(true);
+      const q = draftOfOpenEvent(e);
+      if (q) setDraft((cur) => draftAfterOpen(cur, q));
+    };
+    window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);
+  }, [inline, setOpen]);
   const [busy, setBusy] = useState(false);
   /** What the polite live region says: status lines and the final line only
    *  — never the streamed answer (AC-H1-09). */
@@ -201,6 +228,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     ? { nestId: override.id, nestName: override.name }
     : page;
   const scopeNestId = scope?.nestId ?? null;
+  /** Across every nest the person can read: Home, no nest picked. */
+  const across = !scope && home;
 
   // The conversation is about one nest. When that changes, so does the
   // subject — start over rather than carry answers about somewhere else.
@@ -238,9 +267,12 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     enabled: open && !!scopeNestId,
     retry: false,
   });
+  // On Home (no nest): the people this person can mention across their
+  // nests, and a tag becomes part of what Hootie proposes (FU-2).
+  const { data: everyone } = useQuery({ ...reads.homePeople(), enabled: open && across, retry: false });
   const members: MentionMember[] = useMemo(
-    () => (roster?.people ?? []).filter((p) => !!p.email),
-    [roster],
+    () => ((across ? everyone?.people : roster?.people) ?? []).filter((p) => !!p.email),
+    [across, everyone, roster],
   );
 
   // The open document's title for the header. The node read is cached by
@@ -283,10 +315,10 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   };
 
   // `text` sends a suggestion chip as-is; otherwise the draft goes.
-  const send = useCallback(async (text?: string) => {
+  const send = useCallback(async (text?: string, about?: StepAbout) => {
     const message = (text ?? draft).trim();
-    if (!message || busy || !scope) return;
-    const nestId = scope.nestId;
+    if (!message || busy || (!scope && !across)) return;
+    const nestId = scope?.nestId ?? null;
     const nodeId = override ? null : (page?.nodeId ?? null);
     const history: HootieTurn[] = messages
       .filter((m) => !m.failed && !m.pending)
@@ -297,7 +329,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const answerId = nextId.current++;
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: "user", content: message },
+      { id: userId, role: "user", content: message, ...(about ? { about: about.title } : {}) },
       { id: answerId, role: "assistant", content: "", pending: true },
     ]);
     setDraft("");
@@ -305,16 +337,22 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const patch = (p: Partial<Message>) =>
       setMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, ...p } : m)));
 
+    // A step's document, else the app this panel sits beside.
+    const ref = about?.ref ?? (subject ? { action: "app" as const, nest_id: subject.nestId, node_id: subject.nodeId } : undefined);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
       await chatWithHootie(
         nestId,
-        { message, node_id: nodeId, history },
+        { message, node_id: nodeId, history, ...(ref && !nestId ? { ref } : {}) },
         {
           delta: (text) =>
             setMessages((prev) =>
               prev.map((m) => (m.id === answerId ? withDelta(m, text) : m)),
+            ),
+          card: (card) =>
+            setMessages((prev) =>
+              prev.map((m) => (m.id === answerId ? { ...m, cards: [...(m.cards ?? []), card] } : m)),
             ),
           status: (s) => {
             setLiveLine(s.text);
@@ -327,12 +365,14 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
             patch({
               content: d.answer,
               cited: d.cited,
-              mention: d.mention,
               answerOnly: d.answer_only ?? null,
               fallbackNote: d.model_fallback?.note ?? null,
+              next: d.next,
               pending: false,
               status: undefined,
             });
+            // PO-1657: what shaped it, drawn by the card renderer, closed.
+            if (d.shaped) setMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, cards: [...(m.cards ?? []), d.shaped!] } : m)));
           },
           error: (text) => patch({ content: text, failed: true, pending: false }),
         },
@@ -357,7 +397,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
       if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
-  }, [draft, busy, scope, override, page, messages, name]);
+  }, [draft, busy, scope, across, override, page, messages, name, subject]);
 
   if (!hootieEnabled) return null;
   // On without a key answers nothing. An admin still gets the launcher —
@@ -365,11 +405,11 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // dead owl is worse than none, so they see nothing until the key is there.
   if (!runnerKeyConfigured && !isAdmin) return null;
 
-  const scopeLabel = !scope
-    ? "Pick a nest to ask about"
-    : !override && page?.nodeId
-      ? `Asking about ${nodeTitle ? `“${nodeTitle}”` : "this document"} in ${scope.nestName}`
-      : `Asking about ${scope.nestName}`;
+  const scopeLabel = subject ? `About ${subject.title}` : hootieScopeLabel({
+    nestName: scope?.nestName ?? null,
+    documentTitle: !override && page?.nodeId ? (nodeTitle ?? null) : undefined,
+    across,
+  });
 
   return (
     <>
@@ -463,8 +503,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
           </header>
 
           {!runnerKeyConfigured ? (
-            <NoKeyNotice name={name} isAdmin={isAdmin} onOpenSettings={onOpenSettings} />
-          ) : !scope ? (
+            <NoKeyNotice name={name} isAdmin={isAdmin} reason={modelKeyReason} onOpenSettings={onOpenSettings} />
+          ) : !scope && !across ? (
             <PickNest name={name} nests={nests} onPick={pickNest} />
           ) : (
             <>
@@ -472,16 +512,28 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
               {/* The feed is deliberately not a live region: a screen reader
                   hears status lines and "Answer ready", not every token. */}
               <div ref={listRef} className="flex-1 overflow-y-auto bg-muted/30 px-4 py-4">
-                {messages.length === 0 && (
+                {/* Home: Hootie speaks first (PO-1654); until it has, or when
+                    the person turned it off, the usual welcome. */}
+                {home && !scope && !subject && (
+                  <div className={cn(briefed.on && "mb-4")}>
+                    <HomeBriefing name={name} logo={logo} onAsk={(q, about) => void send(q, about)} onOpenNode={onOpenNode} onState={setBriefed} />
+                  </div>
+                )}
+                {messages.length === 0 && !(home && !scope && !subject && briefed.on !== false) && (
                   <Welcome
                     name={name}
                     logo={logo}
                     greeting={hootieGreeting(hootieBrand)}
                     onDocument={!override && !!page?.nodeId}
+                    across={across && !subject}
                     subject={
-                      !override && page?.nodeId
-                        ? nodeTitle ?? "this document"
-                        : scope.nestName
+                      subject
+                        ? subject.title
+                        : !scope
+                        ? "your nests"
+                        : !override && page?.nodeId
+                          ? nodeTitle ?? "this document"
+                          : scope.nestName
                     }
                     onAsk={(q) => void send(q)}
                   />
@@ -492,6 +544,11 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                       {m.role === "user" ? (
                         <div className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary px-3.5 py-2 text-sm text-primary-foreground shadow-sm">
                           {m.content}
+                          {m.about && (
+                            <span className="mt-0.5 block truncate text-[11px] opacity-80" data-testid="hootie-user-about">
+                              {m.about}
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <div className="flex items-start gap-2">
@@ -502,8 +559,9 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                             <AnswerBubble
                               name={name}
                               message={m}
-                              nestId={scope.nestId}
+                              nestId={scope?.nestId ?? ""}
                               onOpenNode={onOpenNode}
+                              onAsk={busy ? undefined : (q, about) => void send(q, about)}
                             />
                           </div>
                         </div>
@@ -511,6 +569,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                     </li>
                   ))}
                 </ul>
+                {home && !scope && !subject && briefed.on && <HomeNudges known={briefed.known} onOpenNode={onOpenNode} />}
               </div>
 
               <div className="border-t bg-background px-3 pb-2.5 pt-3">
@@ -539,7 +598,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
                           >
                             <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                             <span className="truncate">{n.name}</span>
-                            {n.id === scope.nestId && (
+                            {n.id === scope?.nestId && (
                               <span className="ml-auto text-xs text-muted-foreground">current</span>
                             )}
                           </button>
@@ -616,24 +675,24 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
 function NoKeyNotice({
   name,
   isAdmin,
+  reason,
   onOpenSettings,
 }: {
   name: string;
   isAdmin: boolean;
+  /** The server's sentence (PO-1633), the same one Settings and agent runs use. */
+  reason: string | null;
   onOpenSettings?: () => void;
 }) {
+  const copy = hootieNoKeyCopy(name, isAdmin, reason);
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-muted/30 px-6 text-center text-sm">
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/10 ring-8 ring-amber-500/5">
         <KeyRound className="h-6 w-6 text-amber-600 dark:text-amber-400" />
       </span>
-      <p className="text-base font-semibold">{name} needs an API key</p>
-      <p className="text-muted-foreground">
-        {isAdmin
-          ? `Add an Anthropic API key under Server settings → Hootie and ${name} can answer from your nests.`
-          : "Ask your server admin to add an Anthropic API key under Server settings → Hootie."}
-      </p>
-      {isAdmin && onOpenSettings && (
+      <p className="text-base font-semibold">{copy.title}</p>
+      <p className="text-muted-foreground" data-testid="hootie-no-key-reason">{copy.body}</p>
+      {copy.showSettings && onOpenSettings && (
         <Button size="sm" variant="outline" onClick={onOpenSettings}>
           Open Settings
         </Button>
@@ -684,6 +743,7 @@ function Welcome({
   logo,
   greeting,
   onDocument,
+  across = false,
   subject,
   onAsk,
 }: {
@@ -691,12 +751,16 @@ function Welcome({
   logo: string;
   greeting: string;
   onDocument: boolean;
+  /** Home: across every nest the person can read. */
+  across?: boolean;
   subject: string;
   onAsk: (question: string) => void;
 }) {
   const starters = onDocument
     ? ["Summarize this document", "What are the key points here?", "What's unclear or missing?"]
-    : ["What's in this nest?", "Summarize the main topics", "Where should I start?"];
+    : across
+      ? ["What's on my plate?", "What's waiting on my decision?", "What changed in my nests this week?"]
+      : ["What's in this nest?", "Summarize the main topics", "Where should I start?"];
   return (
     <div className="flex flex-col items-center px-2 pt-6 text-center">
       <span className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 ring-8 ring-primary/5">
@@ -746,18 +810,35 @@ export function HootieLiveRegion({ line }: { line: string }) {
   );
 }
 
+/** A chip's document: its reference, and its title from what the answer cited. */
+export const stepAbout = (s: NextStep, cited: HootieNode[] = []): StepAbout | undefined =>
+  s.ref && { ref: s.ref, title: cited.find((n) => n.id === s.ref!.node_id && n.nest_id === s.ref!.nest_id)?.title ?? "" };
+
 export function AnswerBubble({
   name,
   message,
   nestId,
   onOpenNode,
+  onAsk,
 }: {
   name: string;
   message: Message;
   nestId: string;
   onOpenNode: (nestId: string, nodeId: string) => void;
+  /** Sends a next-step chip as the person's next message, with the id of
+   *  the document it is about. */
+  onAsk?: (text: string, about?: StepAbout) => void;
 }) {
-  const cited = message.cited ?? [];
+  // A row a card already shows needs no second chip under the answer.
+  const inCards = new Set((message.cards ?? []).flatMap((c) => (c.kind === "plate" ? [...c.assigned.map((r) => `${r.nest_id}:${r.node_id}`), ...c.decisions.map((d) => `${d.nest_id}:${d.document_id}`)] : c.kind === "view" ? [`${c.nest_id}:${c.node_id}`] : [])));
+  const cited = (message.cited ?? []).filter((n) => !inCards.has(`${n.nest_id}:${n.id}`));
+  const prefetch = useSourcePrefetch();
+  // An answer with sources: the document page's code loads in the background,
+  // so opening one doesn't wait for it (PO-1662).
+  const hasSources = !message.pending && cited.length > 0;
+  useEffect(() => {
+    if (hasSources) void preloadDocumentPage();
+  }, [hasSources]);
   if (message.failed) {
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
@@ -804,25 +885,44 @@ export function AnswerBubble({
           </div>
         )}
       </div>
+      {message.cards?.filter((c) => c.kind !== "shaped").map((card, i) => <HootieCard key={i} card={card} />)}
       {cited.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="hootie-cited">
           {cited.map((n) => (
             <button
-              key={n.id}
+              key={`${n.nest_id ?? ""}:${n.id}`}
               type="button"
-              onClick={() => onOpenNode(nestId, n.id)}
+              onClick={() => onOpenNode(n.nest_id ?? nestId, n.id)}
+              onPointerEnter={() => prefetch.warm(n.nest_id ?? nestId)}
+              onFocus={() => prefetch.warm(n.nest_id ?? nestId)}
+              onPointerDown={() => prefetch.press(n.nest_id ?? nestId, n.id)}
               className="inline-flex max-w-full items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
-              title={n.id}
+              title={n.nest_name ? `${n.title} · ${n.nest_name}` : n.id}
             >
               <FileText className="h-3 w-3 shrink-0" />
               <span className="truncate">{n.title}</span>
+              {/* Across nests, each source says which nest it is from. */}
+              {n.nest_name && <span className="shrink-0 text-muted-foreground/70">· {n.nest_name}</span>}
             </button>
           ))}
         </div>
       )}
-      {message.mention && (
-        <MentionOutcome name={name} outcome={message.mention} nestId={nestId} onOpenNode={onOpenNode} />
+      {onAsk && message.next && message.next.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="hootie-next">
+          {message.next.map((s) => (
+            <button
+              key={s.label}
+              type="button"
+              onClick={() => onAsk(s.ask, stepAbout(s, message.cited))}
+              className="rounded-full border border-primary/25 bg-background px-2.5 py-0.5 text-xs text-primary hover:bg-primary/5"
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
       )}
+      {/* PO-1657: what shaped it — last, one quiet line until clicked. */}
+      {message.cards?.filter((c) => c.kind === "shaped").map((card, i) => <HootieCard key={`shaped-${i}`} card={card} />)}
       {/* po-1419: quiet, not an error: the answer is good, it came another way. */}
       {message.fallbackNote && (
         <p className="mt-1 text-[11px] text-muted-foreground" data-testid="hootie-fallback-note">
@@ -833,41 +933,3 @@ export function AnswerBubble({
   );
 }
 
-function MentionOutcome({
-  name,
-  outcome,
-  nestId,
-  onOpenNode,
-}: {
-  name: string;
-  outcome: HootieMention;
-  nestId: string;
-  onOpenNode: (nestId: string, nodeId: string) => void;
-}) {
-  if (outcome.status === "posted") {
-    return (
-      <p className="mt-1.5 text-[11px] text-muted-foreground" data-testid="hootie-mention-posted">
-        Posted as a comment on{" "}
-        <button
-          type="button"
-          className="underline hover:text-foreground"
-          onClick={() => onOpenNode(nestId, outcome.node_id)}
-        >
-          {outcome.node_title}
-        </button>
-        {outcome.notified > 0
-          ? ` · ${outcome.notified} ${outcome.notified === 1 ? "person" : "people"} notified`
-          : " · nobody new to notify"}
-      </p>
-    );
-  }
-  return (
-    <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-400" data-testid="hootie-mention-undeliverable">
-      {outcome.reason === "no_anchor"
-        ? `Couldn't tag anyone: there's no document to attach this to. Open one, or ask something ${name} can cite.`
-        : outcome.reason === "channel"
-          ? `Couldn't tag anyone: ${name} doesn't post into channels. Post there yourself, or ask from a document.`
-          : "Couldn't post the comment — the mention wasn't delivered."}
-    </p>
-  );
-}

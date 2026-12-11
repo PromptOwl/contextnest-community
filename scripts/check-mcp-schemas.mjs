@@ -148,7 +148,14 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
-const BASELINE = 137;
+//   137->139 context_surfaces_link_access_get, context_surfaces_link_access_update (PO-1624, src/mcp/surfaces-tools.ts) —
+//   twins of the slack_link_access field on GET/PATCH /nests/:id/settings: what a Slack account link does to nest
+//   access is Community-only Surfaces state the engine does not model, so no engine op exists. Same maintainer
+//   decision 2026-10-24 (Community-only MCP tools ship inline).
+//   139->140 context_metacognition_schedule (PO-1666, src/mcp/metacognition-tools.ts) — twin of /nests/:id/schedules
+//   for a metacognition agent (read or set every_minutes/enabled); the schedules table is this repo's workflow plane,
+//   not an engine op. Same maintainer decision 2026-10-24.
+const BASELINE = 140;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

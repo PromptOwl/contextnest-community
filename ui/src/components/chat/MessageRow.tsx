@@ -12,15 +12,17 @@ import { forwardRef, useState, type ReactNode } from "react";
 import { CheckCircle2, CornerUpRight, Lightbulb, Link2, ListChecks, Loader2, MessageSquare, Pin, RotateCcw, Trash2, type LucideIcon } from "lucide-react";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
 import { cn } from "@/lib/utils";
-import type { ChannelMessage, ChannelPost } from "../../lib/api";
+import type { ChannelMessage, ChannelPost, ChannelSuggestion } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { timeLabel } from "../../lib/chat-grouping";
 import { tombstoneLine } from "../../lib/chat-messages";
 import { formatServerDate } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
+import { HootieCard } from "../HootieCard";
 import { Avatar, MessageBody } from "./MessageBody";
 import { WORKING_LINE } from "../../../../src/hootie/partial-markdown";
 import { OpenerCard, SuggestionCard } from "./NestAgent";
+import { ChannelConfirm } from "./ChannelConfirm";
 
 export interface MessageAction {
   id: string;
@@ -120,7 +122,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
         ) : message.opener ? (
           <OpenerCard opener={message.opener} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
         ) : message.nest_agent && message.proposal ? (
-          <SuggestionCard card={message.proposal} agentName={who.name} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
+          <SuggestionCard card={message.proposal as ChannelSuggestion} agentName={who.name} messageId={"message_id" in message && message.message_id ? message.message_id : message.id} />
         ) : message.streaming ? (
           // A Hootie answer being written (PO-1661): the working line until
           // its first words, then the words as they arrive.
@@ -152,6 +154,8 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
           </>
         )}
         {!deleted && <ArtifactCards cards={message.cards} />}
+        {!deleted && message.confirm && <ChannelConfirm confirm={message.confirm} askedBy={who.onBehalfOf} />}
+        {!deleted && message.shaped?.kind === "shaped" && <HootieCard card={message.shaped} />}
         {!deleted && children}
         {post && (resolved || (post.promoted?.length ?? 0) > 0) && (
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">

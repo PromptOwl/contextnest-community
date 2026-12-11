@@ -12,7 +12,7 @@
  * aloud before searching, not the answer: the status event that follows
  * tells the client to drop it, and the route does the same.
  *
- * With a turn (H1, §3.1), every call is checked before it runs: its input
+ * Every call (H1, §3.1) is checked before it runs: its input
  * and every id it names against the turn's allowlist (a failure is a
  * rejected call — the turn is answer-only from then on), then its budget (a
  * call over budget is refused and ends the looking). A tool's result goes
@@ -22,13 +22,62 @@
 import { randomBytes } from "node:crypto";
 import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from "./model.js";
 import type { ModelRoute } from "../shared/model-route.js";
-import type { HootieTool, StatusLine } from "./tools.js";
-import { spend, type TurnContext } from "./turn.js";
+import { callCap, spend, type ToolKind, type TurnContext } from "./turn.js";
+import type { HootieCard } from "./cards.js";
+
+/** What a tool hands back: what the model reads, and maybe a card. */
+export interface ToolOutput {
+  /** What the model reads back. */
+  content: string;
+  isError?: boolean;
+  /** Something for the panel to draw beside the answer (cards.ts). */
+  card?: HootieCard;
+}
+
+/** A status line: server template text, and the node it names (a chip). */
+export interface StatusLine {
+  text: string;
+  node?: { id: string; title: string };
+}
+
+/**
+ * One tool, from any provider (providers/index.ts). The loop knows only
+ * this shape: it validates, spends the tool's budget bucket, shows its
+ * status, runs it as the person and fences the result as data.
+ */
+export interface HootieTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  /** Which budget a call spends (§3.12); a tool that runs others (call_tool) says per call. */
+  kind: ToolKind | ((input: unknown) => ToolKind);
+  /** The server's check before anything runs: input shape and every id it
+   *  names against the turn's allowlist. Fixed-copy error, or null. */
+  validate?(input: unknown): string | null;
+  /** The panel's line while it runs: server copy and names the person can read. */
+  status(input: unknown): string | StatusLine | Promise<string | StatusLine>;
+  /** Run as the person. Invalid input is an error result, never a throw. */
+  run(input: unknown, signal: AbortSignal): Promise<ToolOutput>;
+}
+
+/** What the model hears when its searches are spent. */
+export const SEARCHES_SPENT = "No more searches for this question. Answer with the documents you have.";
+
+/** What the model hears when a budget is spent, by kind (default: reads). */
+const SPENT: Record<string, string> = {
+  search: SEARCHES_SPENT,
+  lookup: "No more people lookups for this question. Answer with what you have.",
+};
+
+/** The budget one call spends. */
+export const kindOf = (tool: Pick<HootieTool, "kind">, input: unknown): ToolKind => (typeof tool.kind === "function" ? tool.kind(input) : tool.kind);
 
 export type AgentEvent =
   | { type: "text"; text: string }
   /** A tool is about to run. Supersedes any text sent since the last one. */
-  | { type: "status"; tool: string; text: string; input: unknown; node?: StatusLine["node"] };
+  | { type: "status"; tool: string; text: string; input: unknown; node?: StatusLine["node"] }
+  /** A tool handed the panel a card (cards.ts); the loop doesn't look inside. */
+  | { type: "card"; card: HootieCard };
 
 /** A fresh data-fence tag: random per question, so no document can know
  *  (and write) its closing tag (security r1 F6). */
@@ -64,12 +113,13 @@ export interface AgentParams {
    */
   route?: ModelRoute;
   system: string;
+  /** Where the system prompt's stable prefix ends (prompt.ts parts): the
+   *  model call caches up to here as well as the whole. */
+  cacheBreak?: number;
   turns: ModelTurn[];
   tools: HootieTool[];
-  /** Tool calls this question may make in all. */
-  maxCalls: number;
-  /** The turn's allowlist and budget; without one, only maxCalls applies. */
-  turn?: TurnContext;
+  /** The turn's allowlist and budget (its call cap included). */
+  turn: TurnContext;
   /** The data-fence tag the system prompt names; a fresh one when unset. */
   fenceTag?: string;
   signal: AbortSignal;
@@ -84,6 +134,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
   const byName = new Map(tools.map((t) => [t.name, t]));
   const specs: ToolSpec[] = tools.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
   const messages: ModelMessage[] = params.turns.map((t) => ({ ...t }));
+  const maxCalls = callCap(turn.budget);
   let calls = 0;
   const gate = async () => {
     if (!(await params.stillAllowed())) throw new AccessLostError();
@@ -92,8 +143,8 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     if (signal.aborted) return;
     await gate();
     if (signal.aborted) return;
-    const spent = calls >= params.maxCalls || !!turn?.answerOnly;
-    const ask = { system: params.system, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
+    const spent = calls >= maxCalls || turn.answerOnly;
+    const ask = { system: params.system, cacheBreak: params.cacheBreak, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
     const round = params.route
       ? params.route.stream((c, model) => streamRound({ ...ask, apiKey: c.apiKey, model, baseUrl: c.baseUrl }), signal)
       : streamRound({ ...ask, apiKey: params.apiKey, model: params.model, baseUrl: params.baseUrl });
@@ -113,14 +164,15 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     // before seeing any result), so they run at once (PO-1661). Each is
     // checked, budgeted and announced in the order asked; results go back in
     // that order too.
-    type Slot = { id: string; content: string; isError: boolean; run?: () => Promise<{ content: string; isError: boolean }> };
+    type Ran = { content: string; isError: boolean; ran?: { tool: string; input: unknown }; card?: HootieCard };
+    type Slot = Ran & { id: string; run?: () => Promise<Ran> };
     const slots: Slot[] = [];
     let announced = false;
     for (const call of toolCalls) {
       if (signal.aborted) return;
       const tool = byName.get(call.name);
       let invalid: string | null = null;
-      if (tool && turn && !turn.answerOnly) {
+      if (tool && !turn.answerOnly) {
         try {
           invalid = tool.validate?.(call.input) ?? null;
         } catch {
@@ -133,23 +185,16 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
         // Counts against the cap too, or a model inventing names loops forever.
         calls++;
         slots.push({ id: call.id, content: `There is no tool named ${call.name}.`, isError: true });
-        if (turn) turn.rejectedCall = true;
-      } else if (turn?.answerOnly) {
+        turn.rejectedCall = true;
+      } else if (turn.answerOnly) {
         slots.push({ id: call.id, content: "No more tool calls for this question. Answer with what you have.", isError: true });
       } else if (invalid !== null) {
         // Malformed, or names something this turn never returned: not run,
         // and nothing more runs this turn (§3.1 degraded mode b).
         slots.push({ id: call.id, content: invalid, isError: true });
-        turn!.rejectedCall = true;
-      } else if (calls >= params.maxCalls || (turn && !spend(turn, tool.kind))) {
-        slots.push({
-          id: call.id,
-          content:
-            tool.kind === "search"
-              ? "No more searches for this question. Answer with the documents you have."
-              : "No more reads for this question. Answer with what you have.",
-          isError: true,
-        });
+        turn.rejectedCall = true;
+      } else if (calls >= maxCalls || !spend(turn, kindOf(tool, call.input))) {
+        slots.push({ id: call.id, content: SPENT[kindOf(tool, call.input)] ?? "No more reads for this question. Answer with what you have.", isError: true });
       } else {
         // Before the first status line too: someone removed hears nothing more.
         if (!announced) await gate();
@@ -162,7 +207,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           line = typeof s === "string" ? { text: s } : s;
         } catch (err) {
           console.error(`[hootie] status for ${call.name} failed`, err);
-          line = { text: "Looking in the nest" };
+          line = { text: "Looking" };
         }
         yield { type: "status", tool: tool.name, text: line.text, input: call.input, ...(line.node ? { node: line.node } : {}) };
         slots.push({
@@ -171,8 +216,16 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
           isError: false,
           run: async () => {
             try {
-              const { content, isError = false } = await tool.run(call.input, signal);
-              return { content: isError ? content : frameAsData(content, fence), isError };
+              const out = await tool.run(call.input, signal);
+              const isError = out.isError ?? false;
+              return {
+                // Whatever a tool hands back is data, an error as much as a
+                // result: an outside tool's error text is the outside server's.
+                content: frameAsData(out.content, fence),
+                isError,
+                ran: { tool: tool.name, input: call.input },
+                ...(out.card && !isError ? { card: out.card } : {}),
+              };
             } catch (err) {
               console.error(`[hootie] tool ${call.name} failed`, err);
               return { content: `${call.name} failed. Answer with the documents you have.`, isError: true };
@@ -191,6 +244,11 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
       outs.forEach((out, i) => {
         if (out) Object.assign(slots[i], out);
       });
+      // In the order asked: the turn's record of calls, and any card a tool made.
+      for (const slot of slots) {
+        if (slot.ran) turn.calls.push(slot.ran);
+        if (slot.card) yield { type: "card", card: slot.card };
+      }
     }
     const results = slots.map((slot) => ({ type: "tool_result", tool_use_id: slot.id, content: slot.content, ...(slot.isError ? { is_error: true } : {}) }));
     if (signal.aborted) return;

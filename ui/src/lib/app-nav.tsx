@@ -16,12 +16,13 @@ export interface AppNav {
     tab?: string,
   ) => void;
   /** Open a document straight from a queue row — `thread` focuses that
-   *  comment thread (the ?thread= deep link). */
+   *  comment thread (the ?thread= deep link); `read` opens the read view
+   *  even for an editor (a source Hootie cited, PO-1649). */
   openReview: (
     nestId: string,
     nestName: string,
     nodeId: string,
-    opts?: { thread?: string },
+    opts?: { thread?: string; read?: boolean },
   ) => void;
   /** Open a change waiting for review in My Work, in the side-by-side pane
    *  that opens on its changes. This is the one place a review is decided,
@@ -35,6 +36,17 @@ export interface AppNav {
   openChannel: (nestId: string, nestName: string, channel?: string | null, thread?: string | null, message?: string | null) => void;
   /** Keys are minted and rotated on their own page, never inline. */
   manageKeys: () => void;
+  /** Open a nest with its New dialog showing (the top bar's New document). */
+  openNewDocument?: (nestId: string, nestName: string, isOwner: boolean) => void;
+  /** Open another app page by id ("nests" = All nests, "my-work"), on one of
+   *  its own sections when given (My Work's "tasks"). */
+  openPage?: (id: string, opts?: { section?: string }) => void;
+  /** The section the page was opened on (openPage's `section`), if any. */
+  initialSection?: string | null;
+  /** Open a nest on one of its own tabs (?tab=), e.g. the Stream (PO-1628). */
+  openNestTab?: (nestId: string, nestName: string, tab: string) => void;
+  /** Open a board task's card on that nest's Board (PO-1628 EX-31). */
+  openTask?: (nestId: string, nestName: string, nodeId: string) => void;
   /** Return to the page this one was opened from (the header bell), if any. */
   goBack?: () => void;
 }

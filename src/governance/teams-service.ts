@@ -29,6 +29,16 @@ async function assertTeamRolesFit(
   members: Array<{ userId?: string | null; email?: string | null; role: string }>,
   force = false,
 ): Promise<void> {
+  // A member's role already on this team is where their change starts — never
+  // their seat elsewhere on the server (PO-1637). A share (force) is new to the
+  // nest, so everyone starts as a viewer there.
+  const current = new Map<string, string>();
+  if (!force) {
+    const row = (await getDb().get("SELECT members FROM teams WHERE id = ?", [teamId])) as
+      | { members?: string }
+      | undefined;
+    for (const m of parseMembers(row?.members)) current.set(m.userId, m.role);
+  }
   if (!force) {
     const shared = await getDb().get(
       "SELECT 1 AS x FROM nests WHERE shared_teams LIKE ? LIMIT 1",
@@ -45,7 +55,13 @@ async function assertTeamRolesFit(
       ])) as { id: string } | undefined;
       userId = u?.id ?? null;
     }
-    changes.push({ userId, next: permissionClass(teamRoleToPermission(m.role)) });
+    const was = userId ? current.get(userId) : undefined;
+    changes.push({
+      userId,
+      next: permissionClass(teamRoleToPermission(m.role)),
+      email: m.email ?? undefined,
+      from: was ? permissionClass(teamRoleToPermission(was)) : undefined,
+    });
   }
   await assertCanGrant(changes);
 }
@@ -99,32 +115,43 @@ function rowToTeam(row: TeamRow): Team {
 }
 
 /**
- * Enrich a team for the client: resolve the owner's email and flag each member
- * as `registered` (real account) vs an invited placeholder. One batched user
- * lookup for the members plus one for the owner.
+ * Enrich a team for the client: resolve the owner's email. Members carry no
+ * `registered` flag here: whether an address has an account is not a team
+ * owner's to learn (a shared server holds several organizations, PO-1638).
+ * Only a server admin's view adds it, through withRegistered.
  */
 async function enrichTeam(team: Team): Promise<Team> {
-  const db = getDb();
+  const owner = (await getDb().get("SELECT email FROM users WHERE id = ?", [
+    team.owner_id,
+  ])) as { email?: string } | undefined;
+  return { ...team, owner_email: owner?.email };
+}
+
+/**
+ * A server admin's view of a roster: each member flagged `registered` (a real
+ * account) vs an invited placeholder. Server admins administer the accounts
+ * and see the whole directory anyway; nobody else gets the flag, so adding an
+ * address to a team answers the same whether or not it has an account
+ * (PO-1638). One batched user lookup.
+ */
+export async function withRegistered<T extends { members: TeamMember[] }>(
+  team: T,
+  isServerAdmin: boolean,
+): Promise<T> {
+  if (!isServerAdmin) return team;
   const ids = team.members.map((m) => m.userId);
   const invited = new Map<string, number>();
   if (ids.length) {
-    const rows = (await db.all(
+    const rows = (await getDb().all(
       `SELECT id, is_invited FROM users WHERE id IN (${ids.map(() => "?").join(",")})`,
       ids,
     )) as Array<{ id: string; is_invited: number }>;
-    for (const r of rows) invited.set(r.id, r.is_invited);
+    for (const r of rows) invited.set(r.id, Number(r.is_invited));
   }
-  const owner = (await db.get("SELECT email FROM users WHERE id = ?", [
-    team.owner_id,
-  ])) as { email?: string } | undefined;
   return {
     ...team,
-    owner_email: owner?.email,
     // Unknown id (deleted user) → treat as not registered.
-    members: team.members.map((m) => ({
-      ...m,
-      registered: (invited.get(m.userId) ?? 1) === 0,
-    })),
+    members: team.members.map((m) => ({ ...m, registered: (invited.get(m.userId) ?? 1) === 0 })),
   };
 }
 
@@ -605,6 +632,7 @@ export async function shareTeamWithNest(params: {
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
 }): Promise<SharedTeamRef[]> {
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const db = getDb();
   let sharedMembers: TeamMember[] = [];
   let sharedTeamName = "";

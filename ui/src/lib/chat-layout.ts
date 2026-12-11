@@ -16,6 +16,30 @@ export function paneLayout(width: number): PaneLayout {
   return { sidebar: width >= SIDEBAR_INLINE_MIN ? "inline" : "sheet" };
 }
 
+/** Home: at or above this the rail of tasks and decisions sits beside the
+ *  conversation; below, it opens from a button (Tailwind's lg). */
+export const HOME_RAIL_BESIDE_MIN = 1024;
+/** Home: at or above this the places list is a column too (Tailwind's xl).
+ *  Below, the rail has that room and the list opens from a button. */
+export const HOME_PLACES_INLINE_MIN = 1280;
+
+export interface ChatHomeLayout {
+  /** The list of places to talk in (Hootie, channels, direct messages). */
+  places: "inline" | "sheet";
+  /** Home's rail; Chat has none. */
+  rail: "beside" | "sheet" | "none";
+}
+
+/** Where the cross-nest chat puts its places list and, on Home, the rail
+ *  (PO-1628). Chat's list follows the channel list's rule (`paneLayout`). */
+export function chatHomeLayout(width: number, home: boolean): ChatHomeLayout {
+  if (!home) return { places: paneLayout(width).sidebar, rail: "none" };
+  return {
+    places: width >= HOME_PLACES_INLINE_MIN ? "inline" : "sheet",
+    rail: width >= HOME_RAIL_BESIDE_MIN ? "beside" : "sheet",
+  };
+}
+
 /** The launcher shows on a nest page when the switch is on, the caller is a
  *  person added to the nest, and the page is not the chat itself. */
 export function launcherShown(input: { streamOn: boolean; member: boolean | null | undefined; onChatPage: boolean }): boolean {

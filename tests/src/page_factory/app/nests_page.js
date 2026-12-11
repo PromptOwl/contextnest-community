@@ -32,7 +32,8 @@ class NestsPage {
     // ── Server info banner ────────────────────────────────────────────────
     this.serverBanner = page
       .locator('div')
-      .filter({ has: page.getByText('Your Community Server', { exact: true }) })
+      // Headed with the community's name (PO-1642), so find it by its URL line.
+      .filter({ has: page.getByText(/^Running at/) })
       .last();
     this.serverUrlCode = this.serverBanner.locator('code').first();
     // CopyInline (page.tsx) — an icon-only button beside the URL, no label.
@@ -162,11 +163,12 @@ class NestsPage {
   // ── Navigation ──────────────────────────────────────────────────────────
 
   /**
-   * Navigate to the nests dashboard (authenticated root)
+   * Navigate to All nests, the nest list (PO-1628: Home at / is Chat plus a
+   * rail; the list is its own page).
    */
   async goto() {
-    logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to nests dashboard`);
-    await this.page.goto('/');
+    logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to All nests`);
+    await this.page.goto('/all-nests');
     await this.pageTitle.waitFor({ state: 'visible' });
     logger.info('Nests dashboard loaded');
   }
