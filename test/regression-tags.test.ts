@@ -210,6 +210,18 @@ describe("local run selection", () => {
     expect(() => plan({ changed: [], tier: "everything" })).toThrow(/--tier/);
   });
 
+  describe("PO-1812", () => {
+    it("a change to the review's task parser runs the checklist and fetch tests", () => {
+      // Given a change to scripts/fetch-review-tasks.mjs; When plan() runs.
+      const p = plan({ changed: ["scripts/fetch-review-tasks.mjs"] });
+      // Then it selects the quality-rails area and both unit test files.
+      expect(p.areas).toContain("@area-quality-rails-e2e-and-ci");
+      expect(p.unit.mode === "files" && p.unit.files).toEqual(
+        expect.arrayContaining(["test/fetch-review-tasks.test.ts", "test/ci-pr-checklist.test.ts"]),
+      );
+    });
+  });
+
   it("uses the e2e (PR build) workflow's accounts and CN_EXPECT_* switches", () => {
     const workflow = readFileSync(join(ROOT, ".github/workflows/e2e-pr-build.yml"), "utf8");
     const env = prBuildEnv();

@@ -23,14 +23,16 @@ import { pathToFileURL } from "node:url";
  */
 export const READ_BY_TESTS = ["API.md", "CONFIGURATION.md"];
 
-/** Documentation, by path. Everything else is code, including seeds/** and any .md under src/, ui/ or test/. */
+/**
+ * Documentation, by path: Markdown files only, so no test file, config or
+ * script can ever be skipped. Everything else is code, including seeds/**, any
+ * .md under src/, ui/ or test/, and the PR template (a unit test reads it).
+ */
 const DOCS = [
   /^[^/]+\.md$/, // root docs (minus READ_BY_TESTS)
-  /^docs\//,
-  /^\.changeset\//,
-  /^\.claude\//, // agents and skills for Claude Code; nothing runs them in CI
-  /^\.github\/pull_request_template\.md$/,
-  /^\.github\/ISSUE_TEMPLATE\//,
+  /^docs\/.+\.md$/,
+  /^\.changeset\/.+\.md$/, // release notes; .changeset/config.json and its modules are code
+  /^\.claude\/.+\.md$/, // agents and skills for Claude Code; nothing runs them in CI
   /^tests\/.+\.md$/,
   /^deploy\/.+\.md$/,
 ];
@@ -41,10 +43,18 @@ export function isDocsFile(path) {
   return DOCS.some((re) => re.test(path));
 }
 
-/** `files` changed by the PR → `{ code, codeFiles, reason }`. No list (or an empty one) means code. */
-export function classify(files) {
+/**
+ * `files` changed by the PR → `{ code, codeFiles, reason }`. No list (or an empty one) means code.
+ * `deleted` lists the files the PR removes: a deletion is always code, because a test or a
+ * regression-registry glob can depend on a file existing, whatever kind of file it is.
+ */
+export function classify(files, deleted = []) {
   if (!files || files.length === 0) {
     return { code: true, codeFiles: [], reason: "No changed files found, so every job runs." };
+  }
+  if (deleted.length > 0) {
+    const shown = deleted.slice(0, 10).join(", ");
+    return { code: true, codeFiles: [...deleted], reason: `The pull request deletes ${deleted.length} file(s) (${shown}${deleted.length > 10 ? ", …" : ""}), so every job runs.` };
   }
   const codeFiles = files.filter((f) => !isDocsFile(f));
   if (codeFiles.length === 0) {
@@ -54,12 +64,25 @@ export function classify(files) {
   return { code: true, codeFiles, reason: `Code changed (${codeFiles.length} file(s): ${shown}${codeFiles.length > 10 ? ", …" : ""}), so every job runs.` };
 }
 
-/** The files the checked-out PR merge commit changes, or null when HEAD is not a merge commit. */
+/**
+ * What the checked-out PR merge commit changes → `{ files, deleted }` (repo-relative paths,
+ * unquoted, so non-ASCII names read as written), or null when HEAD is not a merge commit.
+ */
 export function changedFilesInMergeCommit(cwd = process.cwd()) {
-  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const git = (...args) => execFileSync("git", ["-c", "core.quotePath=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const parents = git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/).slice(1);
   if (parents.length !== 2) return null;
-  return git("diff", "--name-only", "--no-renames", "HEAD^1", "HEAD").split("\n").filter(Boolean);
+  // -z: NUL-separated "status, path" pairs, with paths byte for byte.
+  const fields = git("diff", "--name-status", "-z", "--no-renames", "HEAD^1", "HEAD").split("\0");
+  const files = [];
+  const deleted = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [status, path] = [fields[i], fields[i + 1]];
+    if (!path) continue;
+    files.push(path);
+    if (status.startsWith("D")) deleted.push(path);
+  }
+  return { files, deleted };
 }
 
 function main() {
@@ -68,8 +91,8 @@ function main() {
     if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
       result = { code: true, reason: `Not a pull request (${process.env.GITHUB_EVENT_NAME || "no event"}), so every job runs.` };
     } else {
-      const files = changedFilesInMergeCommit();
-      result = files ? classify(files) : { code: true, reason: "HEAD is not the PR's merge commit, so every job runs." };
+      const changes = changedFilesInMergeCommit();
+      result = changes ? classify(changes.files, changes.deleted) : { code: true, reason: "HEAD is not the PR's merge commit, so every job runs." };
     }
   } catch (err) {
     result = { code: true, reason: `Could not read the changed files (${String(err?.message ?? err).split("\n")[0]}), so every job runs.` };

@@ -169,10 +169,14 @@ jobs:
 
     steps:
       - name: Check every unit test job passed
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          UNIT: ${{ needs.unit.result }}
+          POSTGRES: ${{ needs.unit-postgres.result }}
         run: |
-          echo "changes: code=${{ needs.changes.outputs.code }}, shards: ${{ needs.unit.result }}, postgres: ${{ needs.unit-postgres.result }}"
-          if [ "${{ needs.changes.outputs.code }}" = "false" ] && [ "${{ needs.unit.result }}" = "skipped" ] && [ "${{ needs.unit-postgres.result }}" = "skipped" ]; then
+          echo "changes: code=$CODE, shards: $UNIT, postgres: $POSTGRES"
+          if [ "$CODE" = "false" ] && [ "$UNIT" = "skipped" ] && [ "$POSTGRES" = "skipped" ]; then
             echo "Docs-only pull request: the unit tests were skipped."
             exit 0
           fi
-          [ "${{ needs.unit.result }}" = "success" ] && [ "${{ needs.unit-postgres.result }}" = "success" ]
+          [ "$UNIT" = "success" ] && [ "$POSTGRES" = "success" ]

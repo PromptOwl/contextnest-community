@@ -11,23 +11,31 @@ import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseHosts, parseTaskLinks } from "../fetch-review-tasks.mjs";
 
-/** The body as a reader sees it: CRLF line ends normalised, HTML comments and code fences removed. */
-function visibleText(body) {
-  return String(body ?? "")
-    .replace(/\r\n?/g, "\n")
+/** CRLF and lone CR line ends → LF. */
+const normalise = (body) => String(body ?? "").replace(/\r\n?/g, "\n");
+
+/** The body as a reader sees it: HTML comments and code fences removed. */
+function visibleText(text) {
+  return text
     .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
     .replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, "");
 }
 
 // ClickUp references REVIEW.md still accepts: CU-<id>, [CU-<id>], an app.clickup.com/t/<id>
-// link, or #<id>. A bare #<id> must look like a ClickUp id (7+ letters and digits, at least
-// one of each, not all hex), so issue numbers (#770) and colours (#ff00aa11) do not count.
-const CLICKUP = [/\bCU-[0-9a-z]+\b/i, /\bapp\.clickup\.com\/t\/[0-9a-z]+/i];
-const HASH_ID = /(?:^|[^\w#&])#([0-9a-z]{7,})\b/gi;
-const isClickUpHashId = (id) => /\d/.test(id) && /[a-z]/i.test(id) && !/^[0-9a-f]+$/i.test(id);
+// link, or #<id>. ClickUp ids are lowercase letters and digits with at least one digit, so
+// CU-TBD, cu-none and #Release2024 do not count. A bare #<id> must also be 7+ characters
+// with a letter and not all hex, so issue numbers (#770) and colours (#ff00aa11) do not count.
+const CLICKUP = [/\bCU-([0-9a-z]*\d[0-9a-z]*)\b/, /\bapp\.clickup\.com\/t\/([0-9a-z]*\d[0-9a-z]*)\b/];
+const HASH_ID = /(?:^|[^\w#&])#([0-9a-z]{7,})\b/g;
+const isClickUpHashId = (id) => /\d/.test(id) && /[a-z]/.test(id) && !/^[0-9a-f]+$/.test(id);
 
-function checkTicket(text, nestHosts) {
-  const links = parseTaskLinks(text, parseHosts(nestHosts));
+/**
+ * Task links are read from the raw body with the review's own parser, so this check
+ * passes and fails exactly where the Claude review does. ClickUp references are read
+ * from the visible text only.
+ */
+function checkTicket(raw, visible, nestHosts) {
+  const links = parseTaskLinks(raw, parseHosts(nestHosts));
   if (links.length > 0) {
     const bad = links.filter((l) => l.error);
     if (bad.length > 0) {
@@ -36,8 +44,8 @@ function checkTicket(text, nestHosts) {
     return { ok: true, detail: links.map((l) => `Task link to ${l.nodeId}`).join(", ") };
   }
   const clickUp =
-    CLICKUP.map((re) => text.match(re)?.[0]).find(Boolean) ??
-    [...text.matchAll(HASH_ID)].map((m) => m[1]).find(isClickUpHashId);
+    CLICKUP.map((re) => visible.match(re)?.[0]).find(Boolean) ??
+    [...visible.matchAll(HASH_ID)].map((m) => m[1]).find(isClickUpHashId);
   if (clickUp) return { ok: true, detail: `ClickUp reference ${clickUp}` };
   return {
     ok: false,
@@ -45,35 +53,97 @@ function checkTicket(text, nestHosts) {
   };
 }
 
-const HEADING = /^(?:#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*|\*\*([^*\n]+?)\*\*:?[ \t]*)$/;
+/**
+ * A heading line → `{ level, title }`, or null. `#` headings have level 1 to 6. A line that
+ * is only bold text (`**Steps to test**`) is a heading of level 7, the lowest. Parsed
+ * without backtracking regexes: a body line can be long.
+ */
+function heading(line) {
+  const t = line.trim();
+  const hashes = /^#{1,6}/.exec(t)?.[0];
+  if (hashes) {
+    const rest = t.slice(hashes.length);
+    if (rest !== "" && rest[0] !== " " && rest[0] !== "\t") return null;
+    let title = rest.trim();
+    let end = title.length;
+    while (end > 0 && title[end - 1] === "#") end--;
+    if (end === 0 || title[end - 1] === " " || title[end - 1] === "\t") title = title.slice(0, end).trim();
+    return { level: hashes.length, title };
+  }
+  if (t.startsWith("**")) {
+    const close = t.indexOf("**", 2);
+    if (close > 2 && !t.slice(2, close).includes("*")) {
+      const after = t.slice(close + 2).trim();
+      if (after === "" || after === ":") return { level: 7, title: t.slice(2, close).trim() };
+    }
+  }
+  return null;
+}
+
 const STEPS_TITLE = /^(?:steps to test|how to test|testing steps)\b/i;
-// A step that only reports CI ("Unit tests pass", "CI is green") tells a tester nothing.
-const TRIVIAL_STEP =
-  /^(?:all |the )?(?:(?:unit|e2e|integration|playwright|vitest|regression) )?(?:tests?|ci|checks?|build) (?:all )?(?:pass|passes|passed|succeed|succeeds|are green|is green|green|ok)\.?$/i;
+
+// A step that only reports checks ("Unit tests pass", "Ran unit tests", "npm test passes")
+// or says nothing ("TBD", "...") tells a tester nothing.
+const CHECK_SUBJECT =
+  "(?:all |the )?(?:npm (?:run )?[\\w:-]+|(?:(?:unit|e2e|integration|playwright|vitest|regression|lint|type) )?(?:tests?|checks?|ci|build|lint|linting|typecheck|suite))";
+const CHECK_VERB = "(?:all )?(?:pass|passes|passed|succeed|succeeds|succeeded|are green|is green|green|ok|work|works)";
+const CHECK_REPORT = new RegExp(`^${CHECK_SUBJECT} ${CHECK_VERB}$`, "i");
+const RAN_CHECKS =
+  /^(?:i |we )?(?:ran|run|running) (?:the |all )?(?:(?:unit|e2e|integration|playwright|vitest|regression|lint|type) )?(?:tests?|checks?|ci|lint|linter|typecheck|build|suite)\b/i;
+const PLACEHOLDER = /^(?:tbd|tba|todo|wip|none|n\/a)$/i;
+
+function isTrivialStep(step) {
+  const t = step.trim().replace(/[.!]+$/, "").trim();
+  if (!/[a-z0-9]/i.test(t)) return true;
+  if (PLACEHOLDER.test(t) || CHECK_REPORT.test(t)) return true;
+  return RAN_CHECKS.test(t) && t.split(/\s+/).length <= 5;
+}
+
+/** A numbered list item (`1. …`, `2) …`) or a table row whose first cell is a number (`| 1 | … |`) → the step text. */
+function stepText(line) {
+  const item = /^\s*\d+[.)]\s+(\S.*)$/.exec(line);
+  if (item) return item[1].trim();
+  const t = line.trim();
+  if (!t.startsWith("|")) return null;
+  const cells = t.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  if (cells.length < 2 || !/^\d+$/.test(cells[0])) return null;
+  const text = cells.slice(1).filter(Boolean).join(" — ");
+  return text || null;
+}
 
 function checkSteps(text) {
   const lines = text.split("\n");
-  const start = lines.findIndex((l) => {
-    const m = l.trim().match(HEADING);
-    return m && STEPS_TITLE.test((m[1] ?? m[2]).trim());
-  });
+  let start = -1;
+  let level = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const h = heading(lines[i]);
+    if (h && STEPS_TITLE.test(h.title)) {
+      start = i;
+      level = h.level;
+      break;
+    }
+  }
   if (start === -1) {
     return { ok: false, detail: 'missing. Add a "## Steps to test" section with numbered steps a tester can follow.' };
   }
+  // The section ends at the next heading of the same or a higher level: sub-headings
+  // (### Setup) and bold labels (**Slack app**) inside a ## section belong to it.
   const section = [];
   for (const line of lines.slice(start + 1)) {
-    if (HEADING.test(line.trim())) break;
+    const h = heading(line);
+    if (h && h.level <= level) break;
     section.push(line);
   }
-  const steps = section.map((l) => l.match(/^\s*\d+[.)]\s+(\S.*)$/)?.[1]?.trim()).filter(Boolean);
+  const steps = section.map(stepText).filter(Boolean);
   if (steps.length > 0) {
-    if (steps.every((s) => TRIVIAL_STEP.test(s))) {
-      return { ok: false, detail: '"tests pass" is not a step. Say where to go or what to run, what to do, and what the tester should see.' };
+    if (steps.every(isTrivialStep)) {
+      return { ok: false, detail: '"tests pass" or a placeholder is not a step. Say where to go or what to run, what to do, and what the tester should see.' };
     }
     return { ok: true, detail: `${steps.length} step(s)` };
   }
   const na = section.join(" ").match(/\bN\/A\b[\s:—–-]*(.*)/i);
-  if (na && na[1].replace(/[^a-z0-9]/gi, "").length >= 10) return { ok: true, detail: "N/A, with a reason" };
+  const reason = na ? na[1].replace(/no user[- ]facing change/gi, "").replace(/[^a-z0-9]/gi, "") : "";
+  if (na && reason.length >= 6) return { ok: true, detail: "N/A, with a reason" };
   return {
     ok: false,
     detail: na
@@ -84,9 +154,10 @@ function checkSteps(text) {
 
 /** `body` (the PR description) → `{ ok, ticket: { ok, detail }, steps: { ok, detail } }`. */
 export function checkPrBody(body, { nestHosts } = {}) {
-  const text = visibleText(body);
-  const ticket = checkTicket(text, nestHosts);
-  const steps = checkSteps(text);
+  const raw = normalise(body);
+  const visible = visibleText(raw);
+  const ticket = checkTicket(raw, visible, nestHosts);
+  const steps = checkSteps(visible);
   return { ok: ticket.ok && steps.ok, ticket, steps };
 }
 

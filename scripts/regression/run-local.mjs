@@ -86,13 +86,14 @@ function suitesUsingHelpers(changed) {
   );
 }
 
+/** CI and tooling: its unit tests run when it changes, but no e2e suite carries its tag. */
+const QUALITY_RAILS = '@area-quality-rails-e2e-and-ci';
+
 /**
  * What to run for this change. Pure apart from reading git and the files.
  * @param {{ tier?: string, base?: string | null, areas?: string[], journeys?: string[],
  *           ticket?: string | null, grep?: string | null, changed?: string[] }} options
  */
-const QUALITY_RAILS = '@area-quality-rails-e2e-and-ci';
-
 export function plan(options = {}) {
   const registry = loadRegistry();
   const requested = options.tier ?? 'affected';
@@ -295,7 +296,7 @@ function describePlan(p, e2eCount) {
   const linesOut = [
     `base:      ${p.base} (${p.changed.length} changed file(s))`,
     `tier:      ${p.tier}${p.escalatedBy.length ? ` (escalated from ${p.requestedTier}: wide path ${p.escalatedBy.slice(0, 3).join(', ')}${p.escalatedBy.length > 3 ? ', …' : ''})` : ''}`,
-    `areas:     ${p.areas.join(', ') || 'none'}${p.tier === 'smoke' && p.areas.length ? ' (touched; the smoke tier runs only @smoke and any --area)' : ''}`,
+    `areas:     ${p.areas.join(', ') || 'none'}${p.tier === 'smoke' && p.areas.length ? ' (touched; the smoke tier runs only @smoke and any --area other than the quality rails)' : ''}`,
     p.journeys.length ? `journeys:  ${p.journeys.join(', ')}` : null,
     p.ticket ? `ticket:    ${p.ticket}` : null,
     `unit:      ${unitLine}`,

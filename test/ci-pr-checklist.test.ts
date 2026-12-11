@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import yaml from "js-yaml";
 import { checkPrBody } from "../scripts/ci/pr-checklist.mjs";
+import { parseTaskLinks } from "../scripts/fetch-review-tasks.mjs";
 
 /**
  * The PR checklist check: the two always-blocking REVIEW.md items (a ticket,
@@ -96,14 +98,23 @@ describe("PR checklist", () => {
     expect(result.steps.detail).toBeTruthy();
   });
 
-  it("EX-7 text inside HTML comments and code fences does not count", () => {
+  it("EX-7 text inside HTML comments and code fences does not count for Steps to test, and a one-line commented Task: line is no ticket", () => {
     const commented = `<!-- Task: ${link()} -->\n\n## Steps to test\n<!--\n1. Open the board.\n-->`;
     const fenced = "```\nTask: " + link() + "\n## Steps to test\n1. Open the board.\n```";
-    for (const b of [commented, fenced]) {
-      const result = checkPrBody(b);
-      expect(result.ticket.ok).toBe(false);
-      expect(result.steps.ok).toBe(false);
-    }
+    for (const b of [commented, fenced]) expect(checkPrBody(b).steps.ok).toBe(false);
+    // The review's parser does not see a Task: line that starts after `<!--`.
+    expect(parseTaskLinks(commented)).toEqual([]);
+    expect(checkPrBody(commented).ticket.ok).toBe(false);
+  });
+
+  it("EX-7 a valid Task: line inside a code fence counts for the ticket, as the review counts it", () => {
+    const fenced = "```\nTask: " + link() + "\n## Steps to test\n1. Open the board.\n```";
+    // Given: the review's parser reads the raw body and resolves the fenced line.
+    expect(parseTaskLinks(fenced)).toEqual([expect.objectContaining({ nestId: NEST, nodeId: "nodes/projects/tasks/po-1801" })]);
+    // Then the ticket check, which reads what the review reads, passes the ticket.
+    const result = checkPrBody(fenced);
+    expect(result.ticket.ok, result.ticket.detail).toBe(true);
+    expect(result.steps.ok).toBe(false);
   });
 
   it("EX-7 a code block inside a real step is fine", () => {
@@ -116,6 +127,144 @@ describe("PR checklist", () => {
       const result = checkPrBody(b as any);
       expect(result).toMatchObject({ ok: false, ticket: { ok: false }, steps: { ok: false } });
     }
+  });
+});
+
+describe("PO-1812 PR checklist, QA round 1", () => {
+  const ticket = `Task: ${link()}`;
+  const steps = (lines: string[]) => lines.join("\n");
+
+  it("EX-9 steps under ### Steps inside ## How to test pass: the section ends only at a heading of the same or a higher level", () => {
+    const b = body(
+      ticket,
+      steps([
+        "## How to test",
+        "### Run (Docker only)",
+        "Start the server with docker compose up and sign in as the admin.",
+        "### Seed",
+        "Create a nest called Demo with one card on its board.",
+        "### Steps",
+        "1. Open the Demo nest.",
+        "2. Open the board.",
+        "3. Drag the card to Done.",
+        "4. Reload the page.",
+        "5. See the card still in Done.",
+      ]),
+    );
+    const result = checkPrBody(b);
+    expect(result.steps.ok, result.steps.detail).toBe(true);
+  });
+
+  it("EX-10 a bold label line inside ## Steps to test does not end the section: the steps pass", () => {
+    const b = body(
+      ticket,
+      steps([
+        "## Steps to test",
+        "**Slack app**",
+        "1. Open the Slack app's Home tab.",
+        "2. Press Connect a nest and pick Demo.",
+        "3. See Demo listed under Connected nests.",
+      ]),
+    );
+    const result = checkPrBody(b);
+    expect(result.steps.ok, result.steps.detail).toBe(true);
+  });
+
+  it("EX-11 a numbered table under ## How to test passes: rows whose first cell is a number count as numbered steps", () => {
+    const b = body(
+      ticket,
+      steps([
+        "## How to test",
+        "| # | EX | Do | Expect |",
+        "|---|---|---|---|",
+        "| 1 | EX-1 | Open the board | The card shows |",
+        "| 2 | EX-2 | Drag the card to Done | The card is in Done after a reload |",
+      ]),
+    );
+    const result = checkPrBody(b);
+    expect(result.steps.ok, result.steps.detail).toBe(true);
+  });
+
+  it.each([
+    "1. Ran unit tests",
+    "1. npm test passes",
+    "1. CI passes!",
+    "1. Unit tests pass\n2. Lint passes",
+    "1. TBD",
+    "1. .",
+    "1. ...",
+  ])("EX-12 steps that only report checks, or say nothing, fail: %j", (list) => {
+    const result = checkPrBody(body(ticket, `## Steps to test\n${list}`));
+    expect(result.steps.ok, `steps accepted: ${JSON.stringify(list)}`).toBe(false);
+    expect(result.steps.detail).toBeTruthy();
+  });
+
+  it.each(["CU-TBD", "CU-x", "cu-none", "#Release2024"])(
+    "EX-13 %s with no Task: line is not a ticket: the ticket fails",
+    (text) => {
+      const result = checkPrBody(body(text));
+      expect(result.ticket.ok, `ticket accepted: ${text}`).toBe(false);
+      expect(result.ticket.detail).toBeTruthy();
+    },
+  );
+
+  it("EX-14 a placeholder Task: line in a code fence fails the ticket, as the Claude review would: the check reads the text the review reads", () => {
+    const placeholder = "Task: https://nest.promptowl.ai/nest/<nest-id>?doc=<node id>";
+    const b = body(`${ticket}\n\nThe template's line, for reference:\n\n\`\`\`\n${placeholder}\n\`\`\``);
+    // Given: the review's parser reads the raw body, fence included, and cannot resolve the placeholder.
+    const review = parseTaskLinks(b);
+    expect(review).toHaveLength(2);
+    const unresolved = review.filter((l: { error?: string }) => l.error);
+    expect(unresolved).toHaveLength(1);
+    // When the checklist runs; Then the ticket fails with the review's reason.
+    const result = checkPrBody(b);
+    expect(result.ticket.ok, "the checklist passed a ticket the review cannot resolve").toBe(false);
+    expect(result.ticket.detail).toContain(unresolved[0].error);
+  });
+
+  it.each(["#", "**"])(
+    "EX-15 a body line of %s, 20,000 spaces and a letter returns within 1 s (no catastrophic regex backtracking)",
+    (mark) => {
+      const line = `${mark} x${" ".repeat(20000)}y`;
+      const bodies = [line, `${body(ticket)}\n${line}`];
+      // In a child process, so a runaway regex fails the test instead of hanging the worker.
+      const script = [
+        "const { checkPrBody } = await import(process.env.CHECKLIST_URL);",
+        "const times = JSON.parse(process.env.BODIES).map((b) => { const t = performance.now(); checkPrBody(b); return performance.now() - t; });",
+        "process.stdout.write(JSON.stringify(times));",
+      ].join("\n");
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+        encoding: "utf8",
+        timeout: 5000,
+        env: {
+          ...process.env,
+          CHECKLIST_URL: pathToFileURL(join(repoRoot, "scripts/ci/pr-checklist.mjs")).href,
+          BODIES: JSON.stringify(bodies),
+        },
+      });
+      expect(r.signal, "checkPrBody was still running after 5 s").toBeNull();
+      expect(r.status, r.stderr).toBe(0);
+      const times: number[] = JSON.parse(r.stdout);
+      expect(times).toHaveLength(2);
+      for (const ms of times) expect(ms, "milliseconds for one checkPrBody call").toBeLessThan(1000);
+    },
+    20000,
+  );
+
+  it("EX-16 Steps to test `N/A — docs only` passes", () => {
+    const result = checkPrBody(body(ticket, "## Steps to test\nN/A — docs only"));
+    expect(result.steps.ok, result.steps.detail).toBe(true);
+  });
+
+  it("EX-16 `N/A — no user-facing change` with no further reason fails", () => {
+    const result = checkPrBody(body(ticket, "## Steps to test\nN/A — no user-facing change"));
+    expect(result.steps.ok, "a bare 'no user-facing change' was accepted").toBe(false);
+    expect(result.steps.detail).toBeTruthy();
+  });
+
+  it("EX-16 `N/A — no user-facing change: CI only` passes", () => {
+    const result = checkPrBody(body(ticket, "## Steps to test\nN/A — no user-facing change: CI only"));
+    expect(result.steps.ok, result.steps.detail).toBe(true);
   });
 });
 
