@@ -2985,7 +2985,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setShowSubmitModal(true)}
                   data-testid="document-editor-submit"
-                  title="Requires steward approval — with stewardship on, publishing in this nest submits the document for steward review."
+                  title="Changes in this nest are reviewed before they go live: a reviewer publishes it."
                 >
                   <Send className="h-4 w-4 sm:mr-1.5" />
                   <span className="hidden sm:inline">Submit for review</span>
