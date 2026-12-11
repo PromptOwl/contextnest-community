@@ -436,6 +436,18 @@ describe("D3: checks on return", () => {
     expect((await activeLinks(alex.userId))[0].surface_user_id).toBe("U_ALEX");
   });
 
+  it("EX-19 in a browser: the refusal is a page with the reason and a link back to Account", async () => {
+    const cookie = await login(sal.email);
+    const s = await startConnect(cookie);
+    const r = await finishConnect(cookie, s, { user: "U_ALEX" }, "text/html");
+    expect(r.status).toBe(409);
+    expect(r.headers.get("content-type")).toMatch(/text\/html/);
+    const html = await r.text();
+    expect(html).toMatch(/already linked to another ContextNest account/);
+    expect(html).toContain('<a href="/account">Back to Account</a>');
+    expect(await linksFor(sal.userId)).toHaveLength(0);
+  });
+
   it("D3: someone already linked to a different Slack user is refused with disconnect first; the same Slack user again is a no-op", async () => {
     const cookie = await login(rita.email);
     // Two sign-ins started in other tabs before Rita connected.
@@ -691,6 +703,14 @@ describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
     expect(del.status).toBe(404);
     const [after] = await activeLinks(nedId);
     expect(after).toMatchObject({ id: before.id, status: "active", approvals_dm: before.approvals_dm });
+  });
+
+  it("the switch on a link revoked a moment earlier is refused, not answered with the old value", async () => {
+    const gus = await reg("gus@acme.test", "Gus");
+    const link = await S.identity.linkExplicit({ installId, surfaceUserId: "U_GUS", communityUserId: gus.userId });
+    await S.identity.revokeLink({ linkId: link.id, byUserId: null, reason: "test" });
+    await expect(S.identity.setApprovalsDm(link.id, false)).rejects.toThrow(/not connected to Slack/);
+    expect((await one("SELECT approvals_dm FROM surface_identity_links WHERE id = ?", [link.id])).approvals_dm).toBe(1);
   });
 
   it("two sign-ins racing for one Slack user: the database keeps one active link", async () => {

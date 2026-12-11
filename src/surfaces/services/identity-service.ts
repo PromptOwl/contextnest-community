@@ -466,7 +466,9 @@ async function oauthLinkVerdict(
 
 /** The person's own switch for Slack DMs on one link (PO-1762 D1). */
 export async function setApprovalsDm(linkId: string, on: boolean): Promise<LinkRow> {
-  await getDb().run("UPDATE surface_identity_links SET approvals_dm = ?, updated_at = ? WHERE id = ? AND status = 'active'", [on ? 1 : 0, nowIso(), linkId]);
+  const r = await getDb().run("UPDATE surface_identity_links SET approvals_dm = ?, updated_at = ? WHERE id = ? AND status = 'active'", [on ? 1 : 0, nowIso(), linkId]);
+  // Revoked between the caller's lookup and this update: say so, rather than answer with the old value.
+  if (!r.changes) throw new NotFoundError("You're not connected to Slack in that workspace.");
   const link = await getLink(linkId);
   if (!link) throw new NotFoundError("Link not found");
   return link;
