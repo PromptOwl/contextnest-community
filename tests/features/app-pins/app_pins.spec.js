@@ -2,7 +2,7 @@
  * App Pins Test Suite — CN-APPPIN-001 … CN-APPPIN-003 (PO-1613)
  *
  * Journey: a view that is an app (its layout has an html block) is pinned as an
- * icon tile. "Pin to nest front" puts it in the nest's Apps row for everyone
+ * icon tile. "Pin for everyone" puts it in the nest's Apps row for everyone
  * who reads it; "Pin to my Home" puts it in Home's Your apps row. A tile opens
  * the view as the app (`&app=1`).
  *
@@ -56,9 +56,9 @@ test.describe('App pins', () => {
 
     await page.goto(docUrl(nest.id, view.id));
     await openPinMenu(page);
-    await expect(page.getByRole('menuitem', { name: 'Pin to nest front' })).toBeVisible(UI);
+    await expect(page.getByRole('menuitem', { name: 'Pin for everyone' })).toBeVisible(UI);
     await expect(page.getByRole('menuitem', { name: 'Pin to my Home' })).toBeVisible(UI);
-    await page.getByRole('menuitem', { name: 'Pin to nest front' }).click();
+    await page.getByRole('menuitem', { name: 'Pin for everyone' }).click();
 
     await page.goto(`/nest/${nest.id}`);
     const tile = page.getByTestId('nest-apps').getByTestId(`app-tile-${view.id}`);
@@ -112,6 +112,6 @@ test.describe('App pins', () => {
     await page.goto(docUrl(owner.nest.id, owner.view.id));
     await openPinMenu(page);
     await expect(page.getByRole('menuitem', { name: 'Pin to my Home' })).toBeVisible(UI);
-    await expect(page.getByRole('menuitem', { name: 'Pin to nest front' })).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: 'Pin for everyone' })).toHaveCount(0);
   });
 });

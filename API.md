@@ -409,7 +409,7 @@ Response (201 one-shot, 200 finalize):
 ```json
 { "nest": { ... }, "permission": "owner" | "admin" | "write" | "read", "org_contributor": false }
 ```
-404 if caller has no permission. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
+404 if caller has no permission. `setup` is who gets the nest's Setup page and which sections, by `GET /nests/:nestId/setup`'s own rule: `{ "role": "owner" | "editor", "sections": [...] }`, or `null` for someone that route refuses (a read-only member, whatever steward role they hold; a share-grant-only reader). The app shows its Setup entry by this field alone. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
 
 ### PATCH `/nests/:nestId` (owner/admin)
 Rename a nest and/or change its description.
@@ -480,11 +480,40 @@ Pins live in `node_pins` (migration 071). A deleted document takes its pins with
 
 **App pins (PO-1613).** Every pin carries `"app": true|false`: `true` when the pinned node is a §1.12 view whose layout has an html block (the same test as `view_app.available` on the node read). The web app shows app pins as icon tiles that open the view as the app, full screen (`?doc=<id>&app=1`): pins for everyone (`scope: "nest"`) on the nest's front, and your own pins (`scope: "user"`) on your Home. There is no separate store: pin and unpin with the routes above.
 
-**GET** `/me/apps` (experimental, same switch; `404` while it is off) → your Home apps: your own pins on views that are apps, across every nest you can still read, oldest pin first.
+**Pin anything you open (PO-1634).** Every pin also carries `"kind"` — `app`, `view` (a view without an html block), `table`, `artifact` (the product's hosted dashboards and decks), `board` or `document` — and `"tile": true|false`. Everything but a document is a tile; a document is a list row under Pinned. A **saved board** pins with `node_id: "board:<board id>"` on the same routes (`POST /nests/:nestId/pins { "node_id": "board:…", "scope" }`, `DELETE …?node_id=board:…`); it comes back with `"type": "board"` and the board's name as `title`. A board pin is shown only to someone who reaches the nest's boards (a member, a team, the nest's visibility — not a document or folder grantee) and, for a private board, only to its creator; a private board can't be pinned for everyone (`403`), and someone else's private board answers `404`, the same as a missing one. A deleted board takes its pins with it. Board tiles keep their place when a curator reorders the pins (they are not part of `PUT /pins/order`).
+
+**GET** `/me/apps` (experimental, same switch; `404` while it is off) → your Home pins: your own pins across every nest you can still read, oldest pin first. `apps` are the tiles (every kind but `document`); `documents` are the rows under Home's Pinned.
 ```json
-{ "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/pipeline-board", "title": "Pipeline board", "pinned_at": "…" }] }
+{ "apps": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "board:3f2…", "title": "Pipeline board", "kind": "board", "pinned_at": "…" }],
+  "documents": [{ "nest_id": "…", "nest_name": "Fernhill", "node_id": "nodes/icp", "title": "ICP", "type": "document", "pinned_at": "…" }] }
 ```
-A view you can no longer read (a revoked grant, a removed share) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home apps; `nest`: the app tiles pinned to that nest's front for everyone, that you can see; offered to read-only keys) and `context_app_pin` `{ nest, node, target: "home" | "nest", pinned? }` (a view that is not an app is refused; `target: "nest"` needs the same curators as `scope: "nest"`).
+An item you can no longer read (a revoked grant, a removed share, a board made private by someone else) is left out, with its title and nest. MCP (server-level): `context_app_pins` (no `nest`: your Home pins, tiles in `home` and rows in `documents`; `nest`: the tiles pinned to that nest's front for everyone (`apps`; your own tiles live on Home) and the documents pinned there, yours too (`documents`), that you can see, each with `kind`; offered to read-only keys) and `context_app_pin` `{ nest, node | board, target: "home" | "nest", pinned? }` (any kind; `board` is a saved board's id, or pass `node: "board:<id>"`; `target: "nest"` needs the same curators as `scope: "nest"`).
+
+### GET `/nests/:nestId/setup`
+
+What the nest's Setup page shows (PO-1635), in one read: the five sections in order, Template, Sources, Agents, Who can read it, Where it opens. Nothing new is stored; each part is read under the gate its own store already has. MCP twin: `context_nest_setup` (a read tool; same service, same answer).
+
+- **Owner or nest admin:** `role: "owner"`, all five `sections`, `template` (the recipes applied when the nest was made), Slack conversations bound to the nest with `connected` / `can_connect`, every distill of the nest, the keep-current (metacognition) agents, and `opens_on`.
+- **Editor:** `role: "editor"`, `sections: ["sources", "agents", "access"]`; `template`, `sources.slack`, `agents.list` and `opens_on` are `null`; `distills` lists only the distills this person ran; `access.can_change` is `false`.
+- **Read-only member:** `403`. **No access:** `404`, nothing about the nest.
+
+```json
+{
+  "nest_id": "…",
+  "role": "owner",
+  "sections": ["template", "sources", "agents", "access", "opens-on"],
+  "template": { "blank": false, "applied": [{ "id": "operations", "name": "Operations", "purpose": "…", "version": 1 }] },
+  "sources": {
+    "slack": { "connected": true, "can_connect": false, "conversations": [{ "name": "deals", "kind": "public_channel", "status": "active" }] },
+    "distills": [{ "url": "https://fernhill.example/", "status": "done", "at": "…", "drafts": 9, "runs": 1, "mine": true }]
+  },
+  "agents": { "available": true, "can_manage": true, "list": [{ "node_id": "nodes/curator", "name": "Curator", "enabled": true, "managed_by_slack": false }] },
+  "access": { "visibility": "private", "people": 5, "review_on": true, "can_change": true },
+  "opens_on": "documents"
+}
+```
+
+Changes go through the routes that already make them: recipes, `POST /onboarding/distill`, `/nests/:nestId/metacognition`, collaborators and instructions, and `PATCH /nests/:nestId/settings` (`opens_on`).
 
 ### GET `/nests/:nestId/settings`
 ```json
@@ -512,7 +541,8 @@ A view you can no longer read (a revoked grant, a removed share) is left out, wi
   "review_sla_hours": null,
   "access_log_enabled": true,
   "org_contributions": "off",
-  "org_domains": []
+  "org_domains": [],
+  "opens_on": "documents"
 }
 ```
 
@@ -546,6 +576,8 @@ Every field is optional; only the ones present are changed.
 
 - `org_contributions` — `"off"` (default) or `"drafts"`: anyone in the organization may suggest documents and edits on this nest without being added, always as drafts that go to review. See *Org contributors* below. Turning it on needs the nest's visibility to be `org` (`400` otherwise); if the nest later leaves `org` the stored value stays but admits nobody. On a shared deployment (`SHARED_DEPLOYMENT=true`) it also needs a non-empty `org_domains` — enabling without one, or emptying the list while it is on, is `400`. Any other value is `400`. Like every field here, a refused body writes nothing.
 - `org_domains` — the email domains that count as the organization, e.g. `["acme.com"]`. Required on a shared deployment, optional (a further restriction) on a self-hosted one. Each entry is trimmed, lowercased and stripped of a leading `@`; wildcards, schemes, ports and paths are `400`. Matched **exactly**: `acme.com` does not admit `eng.acme.com` or `evil-acme.com`. Only an email an identity provider vouched for counts (see below).
+
+- `opens_on` — which of the nest's three views it opens on: `"chat"`, `"documents"` (the default) or `"stream"`. Anyone who can read the nest reads it here and as `nest.opens_on` on `GET /nests/:nestId`; owners, nest admins and the server license-admin set it. Any other value is `400` and nothing in the body is applied. Chat applies only to someone who has the nest's chat (`chat: true` on `GET /nests/:nestId`); anyone else lands on Documents. MCP twin: `context_opens_on` (omit `opens_on` to read, give it to set).
 
 Turning stewardship **off** wipes stewards and pending reviews and is owner-only; the other fields are non-destructive and never change the state of anything already published.
 
@@ -1742,6 +1774,44 @@ Cancels the pending review. Returns node to `draft`.
 
 Allowed for the person who submitted it (withdrawing your own submission) and for anyone with approve rights on the node. Anyone else gets 403 — read access to the nest alone is not enough.
 
+### GET `/nests/:nestId/stream`
+The nest's Stream (One nest shape): drafts in review and edits made outside the app, with whether the caller may decide each, the latest decisions on both, and the nest's recent document changes. One list for what the nest's Activity, Review queue and External edits tabs used to show.
+
+Query: `?filter=` one of `needs` (only what the caller may decide, and no activity), `everything` (default), `documents`, `apps` (apps and tables: types `artifact`, `app`, `table`, `board`, `view`, `dashboard`, `workflow`), `agents`, `outside` (edits made outside the app, decided or not, and no activity) or `people`; anything else is `400`. `?count=1` answers `{ "needs_decision": n }` alone (the Stream badge). The filter is applied before a page is cut.
+
+Paging, two lists: `?pending_limit=` (default 50, at most 100) and `?pending_offset=` page `pending` (`pending_total` is how many there are under the filter); `?limit=` (default 30, at most 100) and `?offset=` page `activity`, and the next page starts at the answer's `activity_next_offset` (`null` at the end; it is not `offset + activity.length`, because changes already shown as a pending or decided item are skipped). A limit of `0` asks for none of that list. A value that is not a whole number in range is `400`.
+
+Licensed like `GET /review-queue` and `GET /feed`: `503` when the license is not valid and writes are not allowed.
+
+```json
+{
+  "filter": "needs",
+  "needs_decision": 2,
+  "pending_total": 2,
+  "pending_offset": 0,
+  "activity_next_offset": null,
+  "pending": [
+    { "id": "review:<request id>", "kind": "review", "document_id": "nodes/deals/juniper-health-account-notes", "title": "Juniper Health account notes",
+      "type": "document", "at": "…", "by": "dana@fernhill.test", "by_name": "Dana", "by_agent": false, "note": "From #deals", "source": null,
+      "version": 1, "suggestion_id": null, "changes": [{ "op": "+", "text": "CFO needs pricing by Thursday." }], "more_changes": 0,
+      "can_decide": true, "decided": null },
+    { "id": "edit:<suggestion id>", "kind": "external_edit", "document_id": "nodes/sops/customer-onboarding", "source": "out-of-band-edit",
+      "suggestion_id": "<suggestion id>", "changes": [{ "op": "-", "text": "…" }, { "op": "+", "text": "…" }], "can_decide": true, "decided": null, "…": "…" }
+  ],
+  "decided": [ { "kind": "review", "…": "…", "decided": { "status": "approved", "by": "priya@fernhill.test", "by_name": "Priya", "at": "…", "note": null } } ],
+  "activity": [ { "id": "…", "document_id": "…", "title": "…", "type": "document", "kind": "updated", "status": "published", "version": 3, "at": "…", "by": "…", "by_name": "…", "by_agent": false, "summary": "…" } ]
+}
+```
+
+- `changes` — the first 6 changed lines of a pending item (a review against the approved version, an outside edit from its patch); `more_changes` counts the rest. Blank lines are left out.
+- `can_decide` — the verdict the decide routes enforce: `POST …/approve` / `…/reject` for a review, `POST …/external-edits/:suggestionId/approve` / `…/reject` for an outside edit. Decide through those; this route changes nothing.
+- `needs_decision` counts pending items with `can_decide`, nothing else. It is the one answer to "what waits on this person in this nest": the Stream badge, the `needs` filter, the Home rail (`GET /me/work?sections=decisions`) and MCP read the same function. Reviews are counted over the newest 200 pending requests (the window `context_review_queue` uses); past that the count is a floor.
+- A pending item is also a deletion request (`"kind": "deletion"`, `id` `deletion:<request id>`) or an access request (`"kind": "access"`, `id` `access:<request id>`, `level`), each with `request_id` and `target_type` (`document_id` is then the target: a document id, a folder path or the nest id). They are listed only for someone who decides them (deletion: the nest's owner and admins; access: whoever `POST …/access-requests/:id/approve` lets through), so `can_decide` is always true on them; resolve one with `POST …/deletion-requests/:id/delete` | `decline` or `POST …/access-requests/:id/approve` | `deny`.
+- Every item names a document, and only documents the caller can read are listed, so nothing about an unreadable document reaches a list or a count. A caller who reads the nest only through its visibility gets their own review requests and no outside edits, as on `GET /review-queue` and `GET /external-edits`.
+- `activity` is the nest's document stream (what `GET /me/stream` serves, for this nest), on whether or not `EXPERIMENTAL_DOC_STREAM` is set; versions already shown as a review are not repeated. Documents only: a direct message, a group conversation or a channel is a node but never an activity item, for anyone.
+
+MCP twins: `context_nest_stream` (`filter`, `limit`, `offset`, `pending_limit`, `pending_offset`), and `context_external_edit_decide` (`id`, `suggestion_id`, `decision`: `accept` | `reject`, `reason` required to reject) for the outside edits; drafts are decided with `context_approve` / `context_reject`.
+
 ### GET `/nests/:nestId/external-edits`
 Query: `?refresh=true` to rescan the disk first; `?count=1` to get the total only. The rescan stages what it finds, so it runs only for a caller with write access (the tier `POST /nests/:nestId/external-edits/scan` takes); for anyone else the flag is ignored and the list is served as it stands.
 
@@ -2009,6 +2079,8 @@ Comment items on **resolved** threads are left out (and out of `counts.comments`
 ### Review rows (`GET /me/work` → `items`, `waiting`)
 A `type: "review"` row carries `up_to_date`: `false` when the document has a newer version than the one under review. The My Work page leaves those out of "Select all up-to-date". `context_my_work` returns the same field.
 
+Every `items` / `waiting` row (review, deletion, access) carries `requested_by_name`: the requester's display name, or `null` when they set none (show `requested_by`, the email). `GET /nests/:nestId/review-queue` sets `requestedByName` for people as well as agents, and leaves it out when the person set no name (PO-1640).
+
 ### Assigned rows (`GET /me/work` → `assigned`)
 
 Open board tasks and cards whose `assignee` is the caller, across every nest they can see. Each row carries `nest_id`, `nest_name`, `node_id`, `title`, `type`, `due`, `priority`, `assigned_at`, and `open_blockers` when non-zero. Completed cards (`completed_at` set, or sitting in a done column, as `done` or as `stage:done` on a board grouped by that namespace) drop out, and so does anything the caller can't read. The assignee match ignores case, so `Ann@Acme.com` written by a file sync or import still lists for `ann@acme.com`. Rows are sorted soonest-due first (no due date last), then most recently assigned, and capped at 100. With `assigned_done=1`, up to 50 finished tasks (`done: true`, most recently completed first) follow the open ones; they never count toward the 100.
@@ -2021,10 +2093,12 @@ Open comment threads — channel posts and document comments, the annotation thr
 
 ```json
 { "type": "mention", "kind": "channel", "nest_id": "…", "nest_name": "Team", "node_id": "nodes/channels/ops", "title": "#ops",
-  "channel": "ops", "thread_id": "…", "comment_id": "…", "excerpt": "@alice can you take the deploy tonight?",
+  "channel": "ops", "channel_private": false, "thread_id": "…", "comment_id": "…", "excerpt": "@alice can you take the deploy tonight?",
   "author": "bob@acme.com", "author_name": "Bob Builder", "author_label": "grok, on behalf of Bob Builder", "agent": "grok", "for_agent": null,
   "mentioned_at": "2026-11-08T10:00:00.123Z" }
 ```
+
+`channel_private` (channel rows only) is true when the channel is private: the UI names it without "#" and with its lock (PO-1639). Message search hits (`GET /nests/:id/channels/search`, `GET /me/chat/search`), saved rows (`GET /me/saved`) and `GET /me/chat/agents` threads carry the same `channel_private`.
 
 `kind` is `channel` (open `/nest/<id>/channels?channel=<channel>&thread=<thread_id>`), `conversation` (a direct or group message; `node_id` is the conversation node id, `title` is "Conversation") or `document` (open the document with `?doc=<node_id>&thread=<thread_id>`); `channel` is `null` for a document or a conversation, and every row is `document` while `TEAM_CHAT_ENABLED` is off. `excerpt` is the message as plain text, whitespace collapsed, capped at 280 characters. `author` is the writer's login (an email), `author_name` their display name, and `author_label` what to show: the display name, or `"<agent>, on behalf of <name>"` when the writer declared an agent (`agent`).
 
@@ -2034,7 +2108,9 @@ Who counts as mentioned is decided when the message is posted, by the rule menti
 
 **Mark done.** `POST /me/work/mentions/:threadId/done` (body optional: `{ "for_agent": "<handle>" }` to clear the mention of the agent the call acts as) → `{ "done": true, "thread_id", "for_agent" }`. The caller's mention in that thread leaves `mentions`, `mentions_pagination.total` and `waiting_on_me_total` at once and returns only if a **later** message in the thread names them again. It is the caller's own mark: the message, the thread's status and everyone else's My Work are untouched. `404` unless the caller has an open mention in that thread right now (the same answer for a thread that doesn't exist, one they can't open, and one that never named them). MCP: `context_resolve_comment { thread, mention_done: true }` (the caller's own mention first, else the acting agent's).
 
-**Sections and limit.** `?sections=` (comma-separated, any of `mentions`, `items`, `assigned`, `waiting`, `notifications`, and `saved` while `EXPERIMENTAL_AGENT_STREAM` is on — the caller's saved channel messages, see Channel messages) returns only those sections — and skips the work behind the others — each with its own paging key (`mentions_pagination`; `pagination` when `items` or `waiting` is asked); the cross-section totals (`waiting_on_me_total`) ride only on the full response. An explicit `?limit=` caps **every** section at that many rows (`assigned` and `notifications` included), not only the review page. An unknown section name → `400`.
+**Sections and limit.** `?sections=` (comma-separated, any of `mentions`, `items`, `assigned`, `waiting`, `notifications`, and `saved` while `EXPERIMENTAL_AGENT_STREAM` is on — the caller's saved channel messages, see Channel messages) returns only those sections — and skips the work behind the others — each with its own paging key (`mentions_pagination`; `pagination` when `items` or `waiting` is asked); the cross-section totals (`waiting_on_me_total`) ride only on the full response. An explicit `?limit=` caps **every** section at that many rows (`assigned` and `notifications` included), not only the review page. An unknown section name → `400`. `decisions` is returned only when named: what waits on the caller's decision in each nest they can read (drafts in review, edits made outside the app, deletion and access requests they decide), each a `pending` item of that nest's `GET /nests/:id/stream` plus `nest_id` and `nest_name`, newest first, at most 100. For each nest it is the same list that nest's Stream counts in `needs_decision` (one function). Beside it, `decisions_total` (everything that waits, however many rows came) and `decisions_by_nest` (`{ "<nestId>": n }`, each nest's `needs_decision`): show these as counts, never the length of `decisions`. The Home rail reads `?sections=assigned,decisions`.
+
+**Order of what waits** (the Stream's `pending`, `decisions` here, MCP): newest first; requests are stamped to the second, so inside one second by title, descending, numbers compared as numbers (a numbered batch reads 54, 53 … 01); then the item id.
 
 Paging: `?mentions_limit=` (1–100; defaults to `limit`, else 50) and `?mentions_offset=` page this list on its own; `mentions_pagination` is `{ total, limit, offset, has_more }` with `total` = every open mention. `waiting_on_me_total` includes that total. A comment's "mentioned you" notification is left out of `notifications` while this list shows an open mention on the same document, so the badge counts a mention once; a mention in a document's body always stays in `notifications`.
 
@@ -3527,7 +3603,7 @@ Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `eve
 `conversation` is the container's node id. Events about a conversation or a private channel reach its members only, and stop reaching someone who left. Reconnect with `Last-Event-ID: <n>` (or `?last_event_id=`) to get what the short in-process buffer (500 events per nest; `typing` and `presence` are never buffered) still holds, else `reset`. At most 5 open streams per person per nest and 60 connections per minute (`429`, `Retry-After`). The bus is in-process: on a scaled deployment a client sees the events of the instance it is connected to, so a client polls (`GET /channels`, `?since=`) as the fallback whenever the stream drops. There is no MCP tool for the stream: an agent polls `context_channel_read` / `context_conversation_read` with `since`, and `context_my_work`.
 
 #### App-wide unread — `GET /me/chat/unread`
-`{ "total", "mentions", "nests": [{ "nest_id", "nest_name", "unread", "mentions", "channels": [{ "id", "name", "unread" }], "conversations": [{ "id", "unread" }] }] }` — per nest the caller is a member of (with chat on there): the channels they can read and the conversations they are in, each with its unread (messages by others since their mark, the same number the lists show), and their open @mentions in chat containers. `GET /me/work?sections=chat` and the full `GET /me/work` carry the same object as `chat` while the switch is on; `context_my_work` includes it by default. The summary is served from a 5-second per-person cache and `GET /me/chat/unread` allows 60 reads per minute (`429`). The admin activity log (`GET /nests/:id/activity-log`) omits conversations and private channels the caller is not a member of.
+`{ "total", "mentions", "nests": [{ "nest_id", "nest_name", "unread", "mentions", "channels": [{ "id", "name", "unread", "private" }], "conversations": [{ "id", "unread" }] }] }` — `private` is true for a private channel (the UI draws its lock, never "#", PO-1639) — per nest the caller is a member of (with chat on there): the channels they can read and the conversations they are in, each with its unread (messages by others since their mark, the same number the lists show), and their open @mentions in chat containers. `GET /me/work?sections=chat` and the full `GET /me/work` carry the same object as `chat` while the switch is on; `context_my_work` includes it by default. The summary is served from a 5-second per-person cache and `GET /me/chat/unread` allows 60 reads per minute (`429`). The admin activity log (`GET /nests/:id/activity-log`) omits conversations and private channels the caller is not a member of.
 
 #### MCP twins
 `context_conversations` — `action: "list"` (default; the GET body), `"create"` / `"find"` (`members`), `"leave"` (`conversation`), `"add"` (`conversation`, `member`); `context_conversation_read` (`conversation`, plus `thread`, or `since`, or `limit`/`offset`; `structuredContent` is the REST body); `context_channel_members` — `"list"` (default), `"invite"` (`member`), `"join"`, `"leave"`, `"set_private"` (`private`), each with `channel`; `context_chat_preferences` — `"get"` (default; a nest-scoped key sees its nest), `"set"` (`nest_id` default this nest, `conversation?`, `level`); `context_presence` — `"list"` (default), `"set"` (`status?`). `context_channels { action: "create", private: true }` creates a private channel. Each is offered while `TEAM_CHAT_ENABLED` is on, answers not found while the nest's chat is off, and is offered to a read-only key as its read action only with read-only hints; any write such a key tries is told "This key is read-only…". The MCP schema baseline is 120 (five inline schemas; Community-only state the engine does not model).

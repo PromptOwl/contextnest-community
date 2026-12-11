@@ -16,7 +16,7 @@ import { listVisibleNests } from "../nests/service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { ARCHIVED_TAG, channelNameOf, hasTag, isChannelDoc, isChannelId } from "../channels/channel-node.js";
 import { channelStats, isNestMember } from "../channels/channel-service.js";
-import { isConversationId, memberContainers } from "./containers.js";
+import { isConversationId, isPrivateDoc, memberContainers } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
 
 export interface ChatUnread {
@@ -27,7 +27,8 @@ export interface ChatUnread {
     nest_name: string;
     unread: number;
     mentions: number;
-    channels: Array<{ id: string; name: string; unread: number }>;
+    /** `private`: only its members see it, so it is drawn with a lock, never "#" (PO-1639). */
+    channels: Array<{ id: string; name: string; unread: number; private: boolean }>;
     conversations: Array<{ id: string; unread: number }>;
   }>;
 }
@@ -102,16 +103,19 @@ async function build(
   const perNest = await Promise.all([...nestNames].map(async ([nestId, nestName]) => {
     const caller = { nestId, userId, userEmail: email };
     let channelIds: string[] = [];
+    const privateIds = new Set<string>();
     try {
       const { storage } = await engineCache.get(nestId);
       const docs = (await storage.discoverDocuments()).filter((d) => isChannelDoc(d) && !hasTag(d, ARCHIVED_TAG));
-      channelIds = (await filterAccessible(nestId, userId, email, docs)).map((d) => d.id);
+      const readable = await filterAccessible(nestId, userId, email, docs);
+      channelIds = readable.map((d) => d.id);
+      for (const d of readable) if (isPrivateDoc(d)) privateIds.add(d.id);
     } catch {
       channelIds = [];
     }
     const convIds = [...(await memberContainers(nestId, userId))].filter(isConversationId);
     const stats = await channelStats(caller, [...channelIds, ...convIds]);
-    const channels = channelIds.map((id) => ({ id, name: channelNameOf(id) ?? id, unread: stats.get(id)?.unread ?? 0 }));
+    const channels = channelIds.map((id) => ({ id, name: channelNameOf(id) ?? id, unread: stats.get(id)?.unread ?? 0, private: privateIds.has(id) }));
     const conversations = convIds.map((id) => ({ id, unread: stats.get(id)?.unread ?? 0 }));
     const unread = [...channels, ...conversations].reduce((s, c) => s + c.unread, 0);
     const mentions = mentionsByNest.get(nestId) ?? 0;

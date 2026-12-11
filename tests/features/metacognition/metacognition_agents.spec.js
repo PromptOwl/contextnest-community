@@ -98,8 +98,9 @@ test.describe('Metacognition agents', () => {
   test('CN-META-001 an owner turns an agent document into a metacognition agent @smoke', async ({ primary_user }) => {
     await primary_user.initialize();
     const page = primary_user.page;
-    await page.goto(`/nest/${seeded.nestId}/workflows`);
-    await page.getByTestId('workflows-agents-tab').click();
+    // Workflows → Agents moved to the nest's Setup page, section Agents (PO-1635).
+    await page.goto(`/nest/${seeded.nestId}?tab=setup&section=agents`);
+    await expect(page.getByTestId('metacognition-panel')).toBeVisible();
     await page.getByTestId('metacognition-add').click();
     // This suite runs against the deployed dev server, which gets a PR's UI
     // only after it merges and deploys. Until then the server under test can
@@ -145,8 +146,9 @@ test.describe('Metacognition agents', () => {
     await primary_user.initialize();
     const page = primary_user.page;
     const api = primary_user.dashboardApi;
-    await page.goto(`/nest/${seeded.nestId}/workflows`);
-    await page.getByTestId('workflows-agents-tab').click();
+    // Workflows → Agents moved to the nest's Setup page, section Agents (PO-1635).
+    await page.goto(`/nest/${seeded.nestId}?tab=setup&section=agents`);
+    await expect(page.getByTestId('metacognition-panel')).toBeVisible();
     await page.getByTestId('metacognition-run-now').click();
 
     // Claimed by the server at creation — never "queued" for a runner.
