@@ -223,13 +223,17 @@ export async function saveOrgDraft(userId: string, email: string, parts: OrgPart
 
 /** An admin publishes the waiting draft: it becomes the published version,
  *  under the number it was saved as, approved by them. A server admin's
- *  publish, so a one-admin server is never stuck. `seen`: the draft version
- *  the admin was shown; a newer one is refused (PO-1736's rule). */
-export async function publishOrg(email: string, baseUrl?: string, seen?: number): Promise<LayerState> {
+ *  publish, so a one-admin server is never stuck. `seen`: the draft the
+ *  admin was shown, its number and its text. A draft saved since — even
+ *  under the same number, by another admin — is refused (PO-1736's rule;
+ *  rollup 6 red team F-2). */
+export async function publishOrg(email: string, baseUrl: string | undefined, seen: { version: number; text: string }): Promise<LayerState> {
   const nestId = await systemNestId();
   const state = nestId ? await readLayer(ORG_NODE) : null;
   if (!nestId || !state?.draft) throw new NotFoundError("There is no draft to publish.");
-  const changed = versionChangedSince(seen, state.draft.version);
+  const changed =
+    versionChangedSince(seen.version, state.draft.version) ??
+    (seen.text.trim() === state.draft.text.trim() ? null : "This draft changed since you opened it. Read the new text, then publish.");
   if (changed) throw new CodedError(409, changed, "version_changed", { current_version: state.draft.version });
   await publishDraft(nestId, ORG_NODE, email, "Published from Settings → Hootie", baseUrl);
   return readLayer(ORG_NODE);

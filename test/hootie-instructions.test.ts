@@ -154,8 +154,11 @@ describe("Hootie's governed instructions", () => {
 
   it("EX-2: publishing makes it live, approved by the admin, and the next answer carries it", async () => {
     // Publishing a version the admin wasn't shown is refused (PO-1736's rule).
-    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 7 })).status).toBe(409);
-    const r = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 1 });
+    const shown = (await req(priya, "GET", "/hootie/instructions")).data.organization.draft;
+    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 7, text: shown.text })).status).toBe(409);
+    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 1, text: "not what was saved" })).status).toBe(409);
+    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", {})).status).toBe(400);
+    const r = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 1, text: shown.text });
     expect(r.status).toBe(200);
     // W-1: "Publish v1" makes v1 the published version — no second number.
     expect(r.data.organization.live).toMatchObject({ version: 1, approved_by: priya.email, approved_by_name: "Priya" });
@@ -178,7 +181,7 @@ describe("Hootie's governed instructions", () => {
     const two = await req(priya, "PUT", "/hootie/instructions/organization", { text: `${before.text}\n\nW1-B` });
     expect(one.data.organization.draft.version).toBe(before.version + 1);
     expect(two.data.organization.draft.version).toBe(before.version + 1);
-    const pub = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: before.version + 1 });
+    const pub = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: before.version + 1, text: two.data.organization.draft.text });
     expect(pub.data.organization.live.version).toBe(before.version + 1);
     expect(pub.data.organization.live.text).toContain("W1-B");
     const hist = await req(priya, "GET", "/hootie/instructions/history?layer=organization");
@@ -200,7 +203,7 @@ describe("Hootie's governed instructions", () => {
       expect(saved.status).toBe(200);
       expect(saved.data.organization.live.version).toBe(before.version);
       expect(saved.data.organization.draft?.text).toContain("D1-MARK");
-      const pub = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: saved.data.organization.draft.version });
+      const pub = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: saved.data.organization.draft.version, text: saved.data.organization.draft.text });
       expect(pub.data.organization.live.text).toContain("D1-MARK");
       expect(pub.data.organization.draft).toBeNull();
     } finally {

@@ -105,7 +105,7 @@ export function HootieInstructions({ layer }: { layer: api.InstructionLayerName 
           {layer === "me" ? "Save" : "Save draft"}
         </Button>
         {layer === "organization" && state.draft && !dirty && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => api.publishHootieInstructions(state.draft!.version), `Published v${state.draft!.version}. Hootie uses it now.`)} data-testid="hootie-instructions-organization-publish">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => api.publishHootieInstructions(state.draft!.version, state.draft!.text), `Published v${state.draft!.version}. Hootie uses it now.`)} data-testid="hootie-instructions-organization-publish">
             {PUBLISH} v{state.draft.version}
           </Button>
         )}

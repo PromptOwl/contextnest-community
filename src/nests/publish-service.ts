@@ -244,6 +244,8 @@ export async function publishDocumentLink(input: {
   request: PublishRequest;
 }): Promise<{ row: PublishRow; link: string }> {
   const { nestId } = input;
+  // No public link into Hootie's system nest (rollup 6 red team F-4).
+  await (await import("./system-nest-guard.js")).assertNotSystemNest(nestId, "share");
   await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // A JSON body of literal `null` must be a 400, not a TypeError 500.
   const body: PublishRequest = input.request ?? {};

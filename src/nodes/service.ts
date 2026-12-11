@@ -109,6 +109,7 @@ import {
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
 import { nestDoneTagSet, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
+import { isSystemNest } from "../nests/system-nest-guard.js";
 import { validateInstructions, writeInstructions } from "../nests/instructions-service.js";
 import {
   applyExclusiveNamespaces,
@@ -2180,7 +2181,9 @@ async function autoPublishReason(
   // Board work moves column many times a day; gating every drag behind a
   // reviewer would make a project board unusable. Prime still wins (above):
   // a steward who flags a task prime has asked for review on purpose.
-  if (doc.type === TASK_NODE_TYPE) return AUTO_PUBLISH_REASONS.task;
+  // Not in Hootie's system nest: there a document of any type is what Hootie
+  // is told, and only Publish makes it so (rollup 6 red team F-3).
+  if (doc.type === TASK_NODE_TYPE && !(await isSystemNest(nestId))) return AUTO_PUBLISH_REASONS.task;
   // Creator-reviews (a create, in a nest with the posture on): the author is
   // this document's reviewer, so v1 is theirs to publish. Only v1 — every
   // later edit, theirs included, is a change to a reviewed document and goes

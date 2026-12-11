@@ -5759,10 +5759,10 @@ export function saveHootieInstructions(layer: InstructionLayerName, text: string
   return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer === "me" ? "me" : "organization"}`, { method: "PUT", body: JSON.stringify({ text }) });
 }
 
-/** Publish the organization's draft — the version the admin was shown
- *  (`version`); a newer draft is refused with 409. */
-export function publishHootieInstructions(version: number) {
-  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST", body: JSON.stringify({ version }) });
+/** Publish the organization's draft the admin was shown (its `version` and
+ *  `text`); a draft saved since is refused with 409. */
+export function publishHootieInstructions(version: number, text: string) {
+  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST", body: JSON.stringify({ version, text }) });
 }
 
 export function hootieInstructionsHistory(layer: InstructionLayerName) {

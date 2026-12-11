@@ -7,7 +7,7 @@
  *   GET  /hootie/instructions                       what applies to me: the live organization
  *                                                   layer (an admin also gets its draft) and mine
  *   PUT  /hootie/instructions/organization          admin: save a draft { text, note }
- *   POST /hootie/instructions/organization/publish  admin: { version } the draft they saw is published, approved by them
+ *   POST /hootie/instructions/organization/publish  admin: { version, text } the draft they read is published, approved by them
  *   PUT  /hootie/instructions/me                    save mine { text } — live at once, mine only
  *   GET  /hootie/instructions/history?layer=organization|me   every version with its text
  *                                                   (the organization's: admins only)
@@ -22,7 +22,7 @@ import { Hono, type Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { isServerAdminUserId } from "../shared/access.js";
-import { ForbiddenError } from "../shared/errors.js";
+import { ForbiddenError, ValidationError } from "../shared/errors.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import {
   LIMITS,
@@ -93,9 +93,9 @@ instructionsRoutes.put("/instructions/organization", async (c) => {
 instructionsRoutes.post("/instructions/organization/publish", async (c) => {
   const { email, admin } = await caller(c);
   if (!admin) throw new ForbiddenError(ADMIN_ONLY);
-  const body = await c.req.json<{ version?: unknown }>().catch(() => ({}) as Record<string, unknown>);
-  const seen = typeof body.version === "number" ? body.version : undefined;
-  const state = await publishOrg(email, requestBaseUrl(c.req.url), seen);
+  const body = await c.req.json<{ version?: unknown; text?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+  if (typeof body.version !== "number" || typeof body.text !== "string") throw new ValidationError("Publish names the draft you read: { version, text }.");
+  const state = await publishOrg(email, requestBaseUrl(c.req.url), { version: body.version, text: body.text });
   return c.json({ organization: orgView(state, true) });
 });
 

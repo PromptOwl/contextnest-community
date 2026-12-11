@@ -9,7 +9,7 @@ import type {
 import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
 import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody } from "../nodes/readable-body.js";
+import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
@@ -2082,7 +2082,9 @@ async function resolveLlmBodyGated(
   if (!stewardship) {
     // A pending Surfaces edit is a chat-derived draft: below write, the
     // approved body only (security round 2, M1d).
-    if (await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) {
+    // So is an unapproved version a writer that always drafts left on top
+    // (an org contributor's suggestion; rollup 6 red team F-1).
+    if ((await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
       const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
       if (approvedV == null) return null;
       try {

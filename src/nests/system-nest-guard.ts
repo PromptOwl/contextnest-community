@@ -16,11 +16,13 @@ export async function isSystemNest(nestId: string): Promise<boolean> {
   return !!row?.value && row.value === nestId;
 }
 
+export const SYSTEM_NEST_NOT_SHARED = "Hootie's system nest can't be shared: it holds every person's own instructions to Hootie.";
+
 export async function assertNotSystemNest(nestId: string, what: "delete" | "share"): Promise<void> {
   if (!(await isSystemNest(nestId))) return;
   throw new ValidationError(
     what === "delete"
       ? "Hootie's system nest can't be deleted or archived: it holds what Hootie is told on this server."
-      : "Hootie's system nest can't be shared: it holds every person's own instructions to Hootie.",
+      : SYSTEM_NEST_NOT_SHARED,
   );
 }
