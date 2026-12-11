@@ -1035,15 +1035,22 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     );
   `);
 
+  // A migration that ran under an old id (RENUMBERED_MIGRATIONS) counts as
+  // run under its new one: its one-time backfill is not run again.
+  for (const [id, before] of Object.entries(RENUMBERED_MIGRATIONS)) {
+    for (const old of before) {
+      if (await db.get("SELECT id FROM schema_migrations WHERE id = ?", [old])) {
+        await db.run("INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING", [id]);
+        break;
+      }
+    }
+  }
+
   // One-time backfills run under their migration id. The ids are in
   // HISTORICAL_MIGRATIONS (seeded just below), so read what was pending first.
   const pendingOnce = new Set<string>();
   for (const id of ONE_TIME_BACKFILLS) {
-    // A renumbered id counts as run if it ran under its old id.
-    const ran = await Promise.all(
-      [id, ...(RENUMBERED_MIGRATIONS[id] ?? [])].map((known) => db.get("SELECT id FROM schema_migrations WHERE id = ?", [known])),
-    );
-    if (!ran.some(Boolean)) pendingOnce.add(id);
+    if (!(await db.get("SELECT id FROM schema_migrations WHERE id = ?", [id]))) pendingOnce.add(id);
   }
 
   // Seed historical migration ids as already-applied (idempotent).
