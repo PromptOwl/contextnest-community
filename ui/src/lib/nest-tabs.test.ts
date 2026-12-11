@@ -177,7 +177,7 @@ describe("EX-14: an owner opens Setup", () => {
     expect(SETUP_SECTIONS.map((s) => SETUP_SECTION_TITLES[s])).toEqual([
       "Template",
       "Sources: what fills this nest",
-      "Agents that keep it current",
+      "Metacognition agents",
       "Who can read it, and how changes are reviewed",
       "Where it opens",
     ]);

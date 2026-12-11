@@ -81,7 +81,7 @@ class CollaboratorsPage {
     this.removeConfirm = page.getByTestId('remove-collaborator-confirm');
     // Asked first when a change moves someone to a paid role (BillingConfirmDialog).
     this.billingDialog = page.getByRole('dialog').or(page.getByRole('alertdialog')).filter({ hasText: 'This gives someone a billed role' });
-    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save' });
+    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm', exact: true });
     this.errorAlert = this.main.locator('[role="alert"]');
 
     // Sonner toasts (mounted at the app root in ui/src/main.tsx)
