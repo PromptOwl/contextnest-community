@@ -28,6 +28,16 @@ describe("renumbered migrations", () => {
     db.close();
   });
 
+  it("records the new id too, so the status page's migration head is not left behind", () => {
+    const db = new Database(":memory:");
+    runMigrations(db);
+    db.prepare("DELETE FROM schema_migrations WHERE id = '117_nest_slack_link_access'").run();
+    db.prepare("INSERT INTO schema_migrations (id) VALUES ('114_nest_slack_link_access')").run();
+    runMigrations(db);
+    expect(ids(db)).toContain("117_nest_slack_link_access");
+    db.close();
+  });
+
   it("a fresh database runs it under the new id", () => {
     const db = new Database(":memory:");
     runMigrations(db);
@@ -38,6 +48,6 @@ describe("renumbered migrations", () => {
 
   it("Postgres treats a one-time backfill that ran under an old id as done", () => {
     const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
-    expect(pg).toMatch(/RENUMBERED_MIGRATIONS\[id\]/);
+    expect(pg).toMatch(/Object\.entries\(RENUMBERED_MIGRATIONS\)/);
   });
 });
