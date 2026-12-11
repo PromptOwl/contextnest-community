@@ -28,7 +28,7 @@ class NestDocumentsPage {
     // ── Toolbar ───────────────────────────────────────────────────────────
     this.search = this.main.getByPlaceholder('Search title, tags, content…');
     this.typeFilter = this.main.locator('button[title="Filter by type"]');
-    this.statusFilter = this.main.getByRole('combobox').filter({ hasText: /^(All Status|Draft|Pending|Published|Rejected)$/ });
+    this.statusFilter = this.main.getByRole('combobox').filter({ hasText: /^(All Status|Draft|In review|Published|Sent back)$/ });
     this.sortSelect = this.main.locator('button[title="Sort documents"]');
     // The list/grid switch lives in the header's ⋯ menu (po-1213). It offers
     // the other view: "Show as grid" in list view, "Show as list" in grid view.
