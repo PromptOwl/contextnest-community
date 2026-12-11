@@ -1102,7 +1102,7 @@ Write-tier (not read) so a public nest's read tier can't enumerate member emails
 - `permission` ∈ `read` / `write` / `admin`.
 - **Inviting no longer requires admin** — any **write+** collaborator can add people, but only **up to their own level** (escalation cap). A `write` collaborator can grant `read`/`write`; only an `admin`/owner can grant `admin`. Exceeding your level → `403`. Read-only collaborators can't invite.
 - Auto-creates placeholder user (`is_invited = 1`) if email unknown.
-- `{ "user_id": "…" }` in place of `email`: on a shared deployment (`SHARED_DEPLOYMENT=true`) an id is taken only for someone the caller already works with (the people `GET /people/suggest` offers them), a service identity, or from a server or license admin. Any other id answers `400 "User not found"`, the same as an id nobody has, so an id can't be turned into an email. The same rule applies to `POST /teams/:teamId/members`.
+- `{ "user_id": "…" }` (in place of `email`, or with it: the add uses the id): on a shared deployment (`SHARED_DEPLOYMENT=true`) an id is taken only for someone the caller already works with (the people `GET /people/suggest` offers them), a service identity, or from a server or license admin. Any other id answers `400 "User not found"`, the same as an id nobody has, so an id can't be turned into an email. The same rule applies to `POST /teams/:teamId/members`.
 
 ### PATCH `/nests/:nestId/collaborators/:collabId` (admin)
 ```json
