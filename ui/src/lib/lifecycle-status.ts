@@ -26,7 +26,9 @@ export const PUBLISH = "Publish";
 const STATUS_WORD: Record<string, string> = {
   draft: "Draft",
   pending_review: "In review",
-  approved: "Published",
+  // The legacy approved state keeps its own word: a Board groups both, and two
+  // columns may not share a heading.
+  approved: "Approved",
   published: "Published",
   rejected: "Sent back",
   external_edit_pending: "External Edit",
