@@ -11,8 +11,6 @@
 #   Fork PRs can run it.
 # - Every CN_EXPECT_* is 1: a spec that would skip because "the server under
 #   test does not ship this yet" fails instead. Here the server IS the PR.
-# - A docs-only PR (scripts/ci/docs-only.mjs) skips the run. The check still
-#   reports, as passed, so a required check does not wait for it.
 
 name: E2E (PR build)
 
@@ -30,28 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Is this a docs-only pull request? Fails open: the e2e job is skipped only
-  # when the answer is exactly `false`, never because this job failed.
-  changes:
-    name: Changed files
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      code: ${{ steps.scope.outputs.code }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 2 # the PR's merge commit and its base parent
-
-      - name: Docs only?
-        id: scope
-        run: node scripts/ci/docs-only.mjs >> "$GITHUB_OUTPUT"
-
   e2e-pr-build:
     name: e2e (PR build)
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     # About 8 minutes when healthy. A hung server or browser must not hold a runner.
     timeout-minutes: 30

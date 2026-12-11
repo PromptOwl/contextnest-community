@@ -629,7 +629,6 @@
         ".github/**",
         "tests/**",
         "scripts/regression/**",
-        "scripts/ci/**",
         "scripts/fetch-review-tasks.mjs",
         "vitest.config.ts",
         "vitest.load.config.ts",

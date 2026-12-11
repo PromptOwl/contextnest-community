@@ -179,11 +179,11 @@ describe("local run selection", () => {
   });
 
   it("a CI or tooling change runs the quality-rails unit tests, but adds no e2e selector", () => {
-    const p = plan({ changed: ["scripts/ci/docs-only.mjs"] });
+    const p = plan({ changed: ["scripts/regression/tag.mjs"] });
     expect(p.tier).toBe("affected");
     expect(p.areas).toEqual(["@area-quality-rails-e2e-and-ci"]);
     expect(p.unit.mode === "files" && p.unit.files).toEqual(
-      expect.arrayContaining(["test/ci-docs-only.test.ts", "test/regression-tags.test.ts", "test/fetch-review-tasks.test.ts"]),
+      expect.arrayContaining(["test/regression-tags.test.ts", "test/e2e-suite-discovery.test.ts", "test/fetch-review-tasks.test.ts"]),
     );
     // No e2e suite carries the quality-rails tag, so it would select nothing.
     expect(p.grep).toEqual(["@smoke"]);
@@ -211,14 +211,12 @@ describe("local run selection", () => {
   });
 
   describe("PO-1812", () => {
-    it("a change to the review's task parser runs the checklist and fetch tests", () => {
+    it("a change to the review's task parser runs the fetch tests", () => {
       // Given a change to scripts/fetch-review-tasks.mjs; When plan() runs.
       const p = plan({ changed: ["scripts/fetch-review-tasks.mjs"] });
-      // Then it selects the quality-rails area and both unit test files.
+      // Then it selects the quality-rails area and the parser's unit tests.
       expect(p.areas).toContain("@area-quality-rails-e2e-and-ci");
-      expect(p.unit.mode === "files" && p.unit.files).toEqual(
-        expect.arrayContaining(["test/fetch-review-tasks.test.ts", "test/ci-pr-checklist.test.ts"]),
-      );
+      expect(p.unit.mode === "files" && p.unit.files).toEqual(expect.arrayContaining(["test/fetch-review-tasks.test.ts"]));
     });
   });
 
