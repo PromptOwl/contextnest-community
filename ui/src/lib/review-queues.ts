@@ -1,5 +1,5 @@
 /** The four queues of the My Work review workspace. Pure. */
-import type { MyDraft, WorkItem } from "./api";
+import type { HomeDecision, MyDraft, WorkItem } from "./api";
 
 export type ReviewQueueKey = "review" | "sent_back" | "drafts" | "mine";
 
@@ -24,8 +24,34 @@ export function crumbFolders(nodeId: string): string[] {
   return parts.slice(0, -1);
 }
 
-/** The Review queue's count across every page: the server's waiting-on-me
+/** The Needs your decision queue's count across every page: the server's waiting-on-me
  *  total includes the open mentions, so they come off. */
 export function reviewQueueTotal(waitingOnMeTotal: number | undefined, pageTotal: number, mentions: number): number {
   return Math.max(0, (waitingOnMeTotal ?? pageTotal) - mentions);
+}
+
+export interface OutsideEditsInNest {
+  nest_id: string;
+  nest_name: string;
+  count: number;
+}
+
+/**
+ * Edits made outside the app that wait on the viewer, per nest, in the order
+ * their nests first appear (the server's newest-first). They are decided only
+ * in the nest's Stream, so My Work names them in one line under its queue
+ * rather than listing them: the queue plus this line is Home's count.
+ */
+export function outsideEditsByNest(
+  decisions: readonly HomeDecision[] | undefined,
+  inNest: (nestId: string) => boolean = () => true,
+): OutsideEditsInNest[] {
+  const byNest = new Map<string, OutsideEditsInNest>();
+  for (const d of decisions ?? []) {
+    if (d.kind !== "external_edit" || !inNest(d.nest_id)) continue;
+    const row = byNest.get(d.nest_id) ?? { nest_id: d.nest_id, nest_name: d.nest_name, count: 0 };
+    row.count += 1;
+    byNest.set(d.nest_id, row);
+  }
+  return [...byNest.values()];
 }

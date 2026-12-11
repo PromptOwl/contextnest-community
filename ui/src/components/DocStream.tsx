@@ -42,6 +42,7 @@ import {
   initialsOf,
   mergeStreamPages,
   postAction,
+  postDetail,
   postIdentity,
   toggleFacet,
   type StreamFacetKey,
@@ -518,6 +519,7 @@ export function StreamPost({
           >
             {item.title}
           </button>
+          {postDetail(item) && <span className="text-muted-foreground" data-testid="stream-post-detail"> {postDetail(item)}</span>}
           {item.changeNote && <span className="text-muted-foreground"> — {item.changeNote}</span>}
           {showNest && <span className="text-muted-foreground sm:hidden"> · {item.nestName}</span>}
         </div>

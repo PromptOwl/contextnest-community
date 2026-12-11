@@ -29,7 +29,7 @@ import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomePins } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -99,6 +99,7 @@ import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
+import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
@@ -759,6 +760,9 @@ export function createApp(): Hono<AuthEnv> {
       // Lets a client know this server can run the OAuth flow before it tries.
       mcp_oauth_enabled: config.MCP_OAUTH_ENABLED,
       logo_url: config.LOGO_URL,
+      // The server's display name (Settings → Community name), or null. Public
+      // like the logo: the All nests page is headed with it (PO-1642).
+      community_name: config.COMMUNITY_NAME,
       // Presence only, never the value: lets the UI stop prompting for a
       // runner key once runs have a credential (own key or PromptOwl's).
       runner_key_configured: !!resolveModelCredential(),
@@ -2744,8 +2748,8 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
-  // GET /me/apps — the caller's Home apps (PO-1613): their own pins on views
-  // that are apps, across every nest they still read (src/nodes/doc-pins.ts
+  // GET /me/apps — the caller's Home pins (PO-1613, PO-1634): their own pins
+  // (tiles in `apps`, documents in `documents`), across every nest they still read (src/nodes/doc-pins.ts
   // listHomeApps). Behind the document pins switch, like /nests/:id/pins:
   // off → 404. Pin and unpin are the existing POST/DELETE /nests/:id/pins
   // with scope "user".
@@ -2758,7 +2762,9 @@ export function createApp(): Hono<AuthEnv> {
       const denial = await readOnlyDenial(userId);
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
-    return c.json({ apps: await listHomeApps(userId) });
+    // PO-1634: `apps` are every tile kind (apps, views, tables, artifacts,
+    // boards); `documents` are the rows under Home's Pinned.
+    return c.json(await listHomePins(userId));
   });
 
   // Watcher notifications — read + mark-read (auth via the /me/* middleware).
@@ -2978,6 +2984,11 @@ export function createApp(): Hono<AuthEnv> {
   // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
   app.use("/recipes", flexAuthMiddleware);
   app.route("/recipes", recipeRoutes);
+
+  // Nest templates managed in the product (PO-1619): save a nest as a
+  // template into a library. Global like /recipes.
+  app.use("/templates/*", flexAuthMiddleware);
+  app.route("/templates", templateRoutes);
 
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);
@@ -3321,6 +3332,10 @@ export function createApp(): Hono<AuthEnv> {
         isCommentPath ||
         isActivityPath ||
         isFeedPath ||
+        // The nest's Stream (PO-1629) holds the review queue and the feed:
+        // licensed like both, even on GET. Exact segment, so a node slugged
+        // "stream" stays an ordinary node read.
+        (parts.length === 2 && parts[1] === "stream") ||
         isDeletionQueuePath ||
         isAgentActivityPath ||
         // Document pins (CU-wdqcq02crw) are a curation surface, licensed like

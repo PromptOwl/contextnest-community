@@ -7,14 +7,14 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, ChevronDown, Expand, Hash, Lock, PanelRightClose } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Expand, Hash, PanelRightClose } from "lucide-react";
 import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
 import type { ChannelPost } from "../../lib/api";
 import { channelThreadLink } from "../../lib/channel-deep-link";
-import { initialChannel } from "../../lib/channels";
+import { channelLabel, initialChannel } from "../../lib/channels";
 import { chatOn, orderConversations, railChatTarget } from "../../lib/chat-harness";
 import { launcherShown } from "../../lib/chat-layout";
 import { useChatSummary } from "./ChatEntry";
@@ -32,6 +32,7 @@ import { PromoteDialog } from "./PromoteDialog";
 import { ConversationSkeleton, EmptyState, ErrorState } from "./States";
 import { ThreadPane } from "./ThreadPane";
 import { useChannels } from "./useChannels";
+import { ChannelIcon } from "./ChannelIcon";
 
 const SLIDE_OVER_WIDTH = 480;
 
@@ -184,10 +185,8 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
               <button type="button" className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-sm font-semibold hover:bg-muted" aria-label="Switch channel" data-testid="slide-over-switcher">
                 {conv ? (
                   <ConversationIcon conversation={conv} me={me} online={data.live.online} />
-                ) : channel?.private ? (
-                  <Lock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                 ) : (
-                  <Hash className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <ChannelIcon private={channel?.private} className="h-4 w-4 shrink-0 text-muted-foreground" />
                 )}
                 <span className="truncate">{conv ? channel?.title : (channel?.name ?? selected ?? "Choose a channel")}</span>
                 {/* Unread elsewhere: a dot, so it never reads as this channel's count. */}
@@ -208,7 +207,7 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
                   }}
                   className="h-9 gap-2"
                 >
-                  {c.private ? <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <Hash className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+                  <ChannelIcon private={c.private} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   <span className={cn("truncate", c.unread > 0 && "font-semibold")}>{c.name}</span>
                   {c.name === selected ? <Check className="ml-auto h-3.5 w-3.5" aria-label="Open" /> : <UnreadBadge count={c.unread} className="ml-auto" />}
                 </DropdownMenuItem>
@@ -262,7 +261,7 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
           ) : list.data && list.live.length === 0 ? (
             <EmptyState icon={Hash} title="No channels yet" hint="Open the full page to create the first one." className="h-full" />
           ) : timeline.error ? (
-            <ErrorState title={conv ? "Couldn't load this conversation" : `Couldn't load #${selected}`} detail={timeline.error} onRetry={timeline.retry} className="m-4" />
+            <ErrorState title={conv ? "Couldn't load this conversation" : `Couldn't load ${channelLabel({ name: selected ?? "", private: channel?.private })}`} detail={timeline.error} onRetry={timeline.retry} className="m-4" />
           ) : !channel || !timeline.state ? (
             <ConversationSkeleton compact />
           ) : thread ? (

@@ -102,3 +102,23 @@ describe("Hootie answer text — every [[link]] renders", () => {
     );
   });
 });
+
+describe("opening Hootie with a question in the box (PO-1615 EX-3)", () => {
+  it("the open event carries the draft; a plain open carries none", async () => {
+    const { hootieOpenEvent, draftOfOpenEvent } = await import("./hootie-panel");
+    expect(draftOfOpenEvent(hootieOpenEvent("How do I build an app in this nest?"))).toBe("How do I build an app in this nest?");
+    expect(draftOfOpenEvent(hootieOpenEvent())).toBeNull();
+    expect(draftOfOpenEvent(new Event("hootie:open"))).toBeNull();
+    expect(hootieOpenEvent().type).toBe("hootie:open");
+  });
+});
+
+describe("an open event never overwrites what the person typed (#681 review)", () => {
+  it("the question goes in only when the box is empty", async () => {
+    const { draftAfterOpen } = await import("./hootie-panel");
+    expect(draftAfterOpen("", "How do I build an app?")).toBe("How do I build an app?");
+    expect(draftAfterOpen("   ", "How do I build an app?")).toBe("How do I build an app?");
+    expect(draftAfterOpen("half a sentence", "How do I build an app?")).toBe("half a sentence");
+    expect(draftAfterOpen("half a sentence", null)).toBe("half a sentence");
+  });
+});

@@ -5,8 +5,26 @@
 import type { HootieBrand } from "./api";
 import { WIKI_LINK, citationResolver, splitWikiLink, type CitableNode } from "../../../src/hootie/citations";
 
-/** Window event that opens the Hootie panel (no detail). */
+/** Window event that opens the Hootie panel. Its optional detail
+ *  `{ draft }` puts a question in the box, unsent (PO-1615). */
 export const HOOTIE_OPEN_EVENT = "hootie:open";
+
+/** The open event, with a question for the box when given. */
+export function hootieOpenEvent(draft?: string): Event {
+  return draft ? new CustomEvent(HOOTIE_OPEN_EVENT, { detail: { draft } }) : new Event(HOOTIE_OPEN_EVENT);
+}
+
+/** The question an open event carries, or null. */
+export function draftOfOpenEvent(e: Event): string | null {
+  const d = (e as CustomEvent<unknown>).detail as { draft?: unknown } | null | undefined;
+  return d && typeof d.draft === "string" && d.draft.trim() ? d.draft : null;
+}
+
+/** What the box holds after an open event: the event's question, but only
+ *  when the box is empty, so a half-typed message is never lost. */
+export function draftAfterOpen(current: string, question: string | null): string {
+  return question && !current.trim() ? question : current;
+}
 
 export const HOOTIE_PANEL_MIN = 340;
 export const HOOTIE_PANEL_MAX = 720;

@@ -499,3 +499,24 @@ export async function readableDeletionRequests<
     r.targetType === "document" ? readable.has(r.nodeId) : whole,
   );
 }
+
+/**
+ * Access requests about what this caller may read (red team R1-F1): a request
+ * on a DM or a private channel names it (title, id, the asker's note), so a
+ * nest owner outside it is not shown it, the same rule as deletion requests.
+ * Node targets are run past the guard; a folder or nest target needs a
+ * whole-nest read. Rows may span nests.
+ */
+export async function readableAccessRequests<
+  T extends { nest_id: string; target_type: string; target_id: string },
+>(userId: string, userEmail: string, requests: T[]): Promise<T[]> {
+  if (requests.length === 0) return requests;
+  const kept = new Set<T>();
+  for (const nestId of new Set(requests.map((r) => r.nest_id))) {
+    const rows = requests
+      .filter((r) => r.nest_id === nestId)
+      .map((r) => ({ r, nodeId: r.target_id, targetType: r.target_type === "node" ? "document" : r.target_type }));
+    for (const row of await readableDeletionRequests(nestId, userId, userEmail, rows)) kept.add(row.r);
+  }
+  return requests.filter((r) => kept.has(r));
+}

@@ -14,6 +14,7 @@
 
 import type { Recipe, RecipeApplied } from "./recipes";
 import { MENTION_INVITE_EVENT, mentionInviteFrom } from "./mention-invite";
+import type { RetireResult, TemplateAdminView } from "./templates";
 import { clearDraft } from "./draft";
 import type { LastEdit } from "./version-author";
 import { streamQueryString, type StreamQuery } from "./doc-stream";
@@ -267,6 +268,8 @@ export async function getHealth() {
     /** The server runs an OAuth authorization server for MCP clients. */
     mcp_oauth_enabled?: boolean;
     logo_url?: string | null;
+    /** Settings → Community name, or null when unset (PO-1642). */
+    community_name?: string | null;
     promptowl_sign_in_gate?: "open" | "admin-only" | "disabled";
     manual_sign_in?: "open" | "invite-only" | "disabled";
     /** True only when OIDC SSO is enabled AND fully configured server-side. */
@@ -1175,6 +1178,8 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** Which of the nest's three views it opens on (PO-1627). Default documents. */
+  opens_on?: "chat" | "documents" | "stream";
 }
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
@@ -1237,6 +1242,32 @@ export async function getNestSettings(nestId: string) {
   return request<NestSettings>(`/nests/${nestId}/settings`);
 }
 
+/** Who gets Setup and which sections: `setup` on the nest read (GET /nests/:id), null for no Setup. */
+export type NestSetupAccess = Pick<NestSetupView, "role" | "sections">;
+
+/** What the nest's Setup page shows (PO-1635), GET /nests/:id/setup; MCP twin context_nest_setup. */
+export interface NestSetupView {
+  nest_id: string;
+  role: "owner" | "editor";
+  sections: Array<"template" | "sources" | "agents" | "access" | "opens-on">;
+  template: { blank: boolean; applied: Array<{ id: string; name: string; purpose: string | null; version: number }> } | null;
+  sources: {
+    slack: { connected: boolean; can_connect: boolean; conversations: Array<{ name: string | null; kind: string; status: string }> } | null;
+    distills: Array<{ url: string; status: string; at: string; drafts: number; runs: number; mine: boolean }>;
+  };
+  agents: {
+    available: boolean;
+    can_manage: boolean;
+    list: Array<{ node_id: string; name: string; enabled: boolean; managed_by_slack: boolean }> | null;
+  };
+  access: { visibility: string; people: number; review_on: boolean; can_change: boolean };
+  opens_on: "chat" | "documents" | "stream" | null;
+}
+
+export async function getNestSetup(nestId: string) {
+  return request<NestSetupView>(`/nests/${nestId}/setup`);
+}
+
 export async function updateNestSettings(
   nestId: string,
   data: {
@@ -1255,6 +1286,8 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    /** Owner / nest admin: the view the nest opens on (PO-1627). */
+    opens_on?: "chat" | "documents" | "stream";
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {
@@ -1418,6 +1451,15 @@ export async function createNest(name: string, description?: string, recipe?: st
 /** The recipe catalog a new nest can start from, Blank last. */
 export const listRecipes = () => request<{ recipes: Recipe[] }>("/recipes");
 
+// ─── Templates admin (PO-1620), server admins ───────────────────────────────
+export const listTemplateLibraries = () => request<TemplateAdminView>("/templates/libraries");
+export const addTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>("/templates/libraries", { method: "POST", body: JSON.stringify({ nest_id: nestId }) });
+export const removeTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>(`/templates/libraries/${encodeURIComponent(nestId)}`, { method: "DELETE" });
+export const retireTemplate = (libraryNestId: string, templateId: string, retired: boolean) =>
+  request<RetireResult>("/templates/retire", { method: "POST", body: JSON.stringify({ library_nest_id: libraryNestId, template_id: templateId, retired }) });
+
 export async function deleteNest(nestId: string) {
   return request("/nests/" + nestId, { method: "DELETE" });
 }
@@ -1456,7 +1498,13 @@ export interface DocPin {
   pinned_at: string;
   /** A view that is an app (PO-1613): shown as a tile, opens as the app. */
   app?: boolean;
+  /** What it is (PO-1634). Absent from older servers: read it with pinKind(). */
+  kind?: PinKind;
+  /** A tile (everything but a document). */
+  tile?: boolean;
 }
+/** What a pin is (PO-1634): the first five are tiles, a document is a row. */
+export type PinKind = "app" | "view" | "table" | "artifact" | "board" | "document";
 export interface DocPins {
   /** Pinned for everyone, in the steward's order. */
   editorial: DocPin[];
@@ -1478,16 +1526,27 @@ export async function unpinDoc(nestId: string, nodeId: string, scope: DocPinScop
   const q = new URLSearchParams({ node_id: nodeId, scope });
   return request<{ unpinned: boolean }>(`/nests/${nestId}/pins?${q}`, { method: "DELETE" });
 }
-/** One app pinned to my Home (PO-1613). */
+/** One tile pinned to my Home (PO-1613; every kind since PO-1634). */
 export interface HomeApp {
   nest_id: string;
   nest_name: string;
   node_id: string;
   title: string;
   pinned_at: string;
+  kind?: Exclude<PinKind, "document">;
+}
+/** One document pinned to my Home (PO-1634): a row under Pinned. */
+export interface HomeDocument {
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  type: string;
+  pinned_at: string;
 }
 export async function getHomeApps() {
-  return request<{ apps: HomeApp[] }>("/me/apps");
+  const r = await request<{ apps: HomeApp[]; documents?: HomeDocument[] }>("/me/apps");
+  return { apps: r.apps, documents: r.documents ?? [] };
 }
 export async function reorderDocPins(nestId: string, nodeIds: string[]) {
   return request<DocPins>(`/nests/${nestId}/pins/order`, {
@@ -3365,6 +3424,8 @@ export interface ChannelOpenerDoc {
 export interface ChannelOpener {
   state: "found" | "empty" | "error";
   channel: string;
+  /** A private channel is named without a "#" (PO-1639). */
+  private?: boolean;
   nest: string;
   docs: ChannelOpenerDoc[];
   /** Tapped into the composer, never sent for the person. */
@@ -3705,6 +3766,8 @@ export interface SavedItem {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   message: ChannelNewMessage;
   saved_at: string;
@@ -3722,6 +3785,8 @@ export interface MessageSearchHit extends ChannelNewMessage {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   message_id: string;
   excerpt: string;
   highlights: Array<{ start: number; end: number }>;
@@ -3903,11 +3968,13 @@ export async function sendTyping(nestId: string, conversation: string) {
 export interface ChatUnread {
   total: number;
   mentions: number;
-  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number }>; conversations: Array<{ id: string; unread: number }> }>;
+  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number; /** PO-1639 */ private?: boolean }>; conversations: Array<{ id: string; unread: number }> }>;
 }
 
 export interface MyAgentThread {
   nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document"; thread_id: string; agents: string[];
   excerpt: string; at: string; answered: boolean;
 }
@@ -4083,16 +4150,91 @@ export interface ExternalEditVerdict {
   source?: string;
 }
 
-export async function listExternalEdits(nestId: string, refresh = false) {
-  const qs = refresh ? "?refresh=true" : "";
-  return request<{ entries: ExternalEditEntry[]; total: number }>(
-    `/nests/${nestId}/external-edits${qs}`,
-  );
+// ─── The nest's Stream (PO-1629) ─────────────────────────────────────────
+
+export interface NestStreamChange {
+  op: "+" | "-";
+  text: string;
 }
 
-/** Pending external edits, as a number — the badge read. */
-export async function countExternalEdits(nestId: string) {
-  return request<{ total: number }>(`/nests/${nestId}/external-edits?count=1`);
+/** A draft in review, an edit made outside the app, or a deletion or access
+ *  request the viewer decides (GET /nests/:id/stream). */
+export interface NestStreamDecision {
+  id: string;
+  kind: "review" | "external_edit" | "deletion" | "access";
+  /** The document; on a request, the target `target_type` names. */
+  document_id: string;
+  /** Requests only: "document" | "node", "folder", "nest" or "nest_archive". */
+  target_type?: string;
+  /** Requests only: the request to resolve. */
+  request_id?: string;
+  /** Access requests only. */
+  level?: "read" | "write";
+  title: string;
+  type: string;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  note: string | null;
+  source: string | null;
+  version: number | null;
+  suggestion_id: string | null;
+  changes: NestStreamChange[];
+  more_changes: number;
+  can_decide: boolean;
+  decided: null | { status: "approved" | "rejected"; by: string | null; by_name: string | null; at: string; note: string | null };
+}
+
+export interface NestStreamActivity {
+  id: string;
+  document_id: string;
+  title: string;
+  type: string;
+  kind: StreamKind;
+  status: string;
+  version: number;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  summary: string;
+  /** On a `fields` row (PO-1648): what a task field change set. */
+  fields?: StreamItem["fields"];
+}
+
+export interface NestStreamPage {
+  filter: string;
+  needs_decision: number;
+  pending: NestStreamDecision[];
+  /** Everything pending under the filter; `pending` is one page of it. */
+  pending_total: number;
+  pending_offset: number;
+  decided: NestStreamDecision[];
+  activity: NestStreamActivity[];
+  /** Where the next page of changes starts, or null when there is none. */
+  activity_next_offset: number | null;
+}
+
+/** Where a page of the Stream starts in each of its two lists; null: that
+ *  list is read to its end, ask for none of it. */
+export interface NestStreamCursor {
+  offset: number | null;
+  pendingOffset: number | null;
+}
+
+export async function getNestStream(nestId: string, filter: string, cursor: NestStreamCursor = { offset: 0, pendingOffset: 0 }) {
+  const qs = new URLSearchParams({ filter });
+  if (cursor.offset === null) qs.set("limit", "0");
+  else if (cursor.offset > 0) qs.set("offset", String(cursor.offset));
+  if (cursor.pendingOffset === null) qs.set("pending_limit", "0");
+  else if (cursor.pendingOffset > 0) qs.set("pending_offset", String(cursor.pendingOffset));
+  return request<NestStreamPage>(`/nests/${nestId}/stream?${qs}`);
+}
+
+/** What waits on the caller's decision in this nest: the Stream badge. */
+export async function countNestDecisions(nestId: string) {
+  return request<{ needs_decision: number }>(`/nests/${nestId}/stream?count=1`);
 }
 
 export async function scanExternalEdits(nestId: string) {
@@ -4630,6 +4772,8 @@ export interface WorkItem {
   node_id: string;
   title: string;
   requested_by: string;
+  /** The requester's display name; null when they set none (PO-1640). */
+  requested_by_name?: string | null;
   requested_at: string;
   priority?: string;
   /** Review items: the version under review. */
@@ -4708,6 +4852,8 @@ export interface MentionItem {
   node_id: string;
   title: string;
   channel: string | null;
+  /** A post in a private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   comment_id: string;
   excerpt: string;
@@ -4730,6 +4876,27 @@ export async function markMentionDone(threadId: string) {
     `/me/work/mentions/${encodeURIComponent(threadId)}/done`,
     { method: "POST", body: "{}" },
   );
+}
+
+/**
+ * The Home rail (PO-1628): My tasks (`assigned`) and Needs your decision
+ * (`decisions`: for each nest, exactly what its Stream counts as waiting on
+ * you). The same read as MCP context_my_work with those sections.
+ */
+export interface HomeDecision extends Omit<NestStreamDecision, "changes" | "more_changes"> {
+  nest_id: string;
+  nest_name: string;
+}
+export async function getHomeRail() {
+  return request<{
+    assigned: AssignedItem[];
+    /** The first rows (at most 100), newest first. */
+    decisions: HomeDecision[];
+    /** What waits, however many rows came: every count of it shows this. */
+    decisions_total?: number;
+    /** Per nest: that nest's Stream count. */
+    decisions_by_nest?: Record<string, number>;
+  }>("/me/work?sections=assigned,decisions&limit=100");
 }
 
 export async function getMyWork(opts?: {
@@ -4817,7 +4984,7 @@ export async function getMyDrafts(opts?: {
 
 // ── Experimental: cross-nest document stream (GET /me/stream) ──────────────
 
-export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
+export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
   /** Stable key: `${nestId}:${nodeId}@${version}`. */
@@ -4847,6 +5014,9 @@ export interface StreamItem {
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a `fields` post (PO-1648): what a task field change set, the assignee
+   *  by display name. */
+  fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
   rejection?: { by: string; note: string | null } | null;
 }
