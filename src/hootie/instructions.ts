@@ -6,13 +6,15 @@
  * Every layer is a governed nest document, so versions, review, diffs and
  * the access trail come from the nest's own machinery, not from a settings
  * string:
- *   - organization: `nodes/organization` in the server's one system nest,
- *     "Hootie instructions". Two parts — rules a nest or person may change,
- *     and REQUIRED rules nobody below can override. A server admin saves a
- *     draft (a review request); publishing approves it.
+ *   - organization: `nodes/instructions/organization` in the server's one
+ *     system nest, "Organization instructions". Two parts — rules a nest or
+ *     person may change, and REQUIRED rules nobody below can override. A
+ *     server admin saves a draft; Publish makes that draft the published
+ *     version, under the number it was saved as.
  *   - nest: the nest's always-include documents (always-include-service),
  *     unchanged. Approved text only, filtered to what the caller may read.
- *   - person: `nodes/people/<user id>` in the same system nest, readable and
+ *   - person: `nodes/instructions/people/<user id>` in the same system nest,
+ *     "Personal instructions · <their name>", readable and
  *     writable through these functions by that person only. A save publishes
  *     it at once, approved by its author: it changes only their answers.
  *   - skill: not stored here; a skill Hootie reads mid-turn comes last.
@@ -29,12 +31,17 @@
 import { getDb } from "../db/client.js";
 import { engineCache } from "../nodes/engine.js";
 import { getApprovedVersion, getVersions, getCurrentVersion } from "../governance/version-service.js";
-import { submitForReview, approve } from "../governance/review-service.js";
-import { NotFoundError, ValidationError } from "../shared/errors.js";
+import { versionChangedSince } from "../governance/review-service.js";
+import { displayNames } from "../channels/message-meta.js";
+import { CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { standingBlockFor, type StandingDocument } from "../governance/always-include-service.js";
-import { ensureSystemNest, pendingReview, publishAs, systemNestId, textAt, writeVersion, SEEDS } from "./system-nest.js";
+import { ensureSystemNest, publishAs, publishDraft, systemNestId, textAt, writeDraft, SEEDS } from "./system-nest.js";
 
 export const ORG_NODE = "nodes/instructions/organization";
+/** The two layers' names, one per layer on every surface (W-3; glossary:
+ *  "Organization instructions", "Personal instructions"). */
+export const ORG_TITLE = "Organization instructions for Hootie";
+export const PERSON_TITLE = "Personal instructions for Hootie";
 /** A person's layer: their user id is the node's only identity. */
 export const personNode = (userId: string): string => `nodes/instructions/people/${userId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`;
 
@@ -113,6 +120,8 @@ export function validatePerson(text: unknown): string {
 export interface LayerVersion {
   version: number;
   author: string;
+  /** The author's display name (W-4: names, never emails, on screen). */
+  author_name: string;
   at: string;
   /** live: the approved version Hootie applies; draft: saved, not live;
    *  earlier: a version that was live before. */
@@ -124,9 +133,9 @@ export interface LayerVersion {
 export interface LayerState {
   nest_id: string | null;
   node_id: string;
-  live: { version: number; text: string; approved_by: string; approved_at: string } | null;
+  live: { version: number; text: string; approved_by: string; approved_by_name: string; approved_at: string } | null;
   /** A saved version newer than the live one, waiting to be published. */
-  draft: { version: number; text: string; author: string; at: string } | null;
+  draft: { version: number; text: string; author: string; author_name: string; at: string } | null;
 }
 
 /** The working copy's body (a draft not yet sealed in the chain). */
@@ -155,14 +164,19 @@ export async function readLayer(nodeId: string): Promise<LayerState> {
   const current = await getCurrentVersion(nestId, nodeId);
   const history = await getVersions(nestId, nodeId);
   const newest = history[0];
-  const draft =
-    current != null && (approved == null || current > approved) && newest
-      ? { version: current, text: (await workingText(nestId, nodeId)) ?? "", author: newest.editedBy, at: newest.editedAt }
-      : null;
+  const isDraft = current != null && (approved == null || current > approved) && !!newest;
+  const names = await displayNames([row?.approved_by ?? "", isDraft ? newest.editedBy : ""]);
+  const name = (email: string) => names.get(email.toLowerCase()) ?? email;
+  const draft = isDraft
+    ? { version: current, text: (await workingText(nestId, nodeId)) ?? "", author: newest.editedBy, author_name: name(newest.editedBy), at: newest.editedAt }
+    : null;
   return {
     nest_id: nestId,
     node_id: nodeId,
-    live: approved != null && liveText != null ? { version: approved, text: liveText, approved_by: row?.approved_by ?? "", approved_at: row?.approved_at ?? "" } : null,
+    live:
+      approved != null && liveText != null
+        ? { version: approved, text: liveText, approved_by: row?.approved_by ?? "", approved_by_name: name(row?.approved_by ?? ""), approved_at: row?.approved_at ?? "" }
+        : null,
     draft,
   };
 }
@@ -175,18 +189,18 @@ export async function layerHistory(nodeId: string): Promise<LayerVersion[]> {
   const current = await getCurrentVersion(nestId, nodeId);
   const seen = new Set<number>();
   const out: LayerVersion[] = [];
-  for (const v of await getVersions(nestId, nodeId)) {
+  const all = await getVersions(nestId, nodeId);
+  const names = await displayNames(all.map((v) => v.editedBy));
+  for (const v of all) {
     // Auto-publish bump rows repeat a version's text under the server's name.
     if (seen.has(v.version) || v.editedBy.startsWith("system:")) continue;
     seen.add(v.version);
     const text = (await textAt(nestId, nodeId, v.version)) ?? (v.version === current ? await workingText(nestId, nodeId) : null);
     if (text == null) continue;
-    // Publishing seals the draft as a new version with the same text: one
-    // entry per change, the newest of the pair (the live one).
-    if (out.length && out[out.length - 1].text === text) continue;
     out.push({
       version: v.version,
       author: v.editedBy,
+      author_name: names.get(v.editedBy.toLowerCase()) ?? v.editedBy,
       at: v.editedAt,
       state: v.version === approved ? "live" : approved == null || v.version > approved ? "draft" : "earlier",
       text,
@@ -198,36 +212,42 @@ export async function layerHistory(nodeId: string): Promise<LayerVersion[]> {
 
 // ─── Writing a layer ─────────────────────────────────────────────────────
 
-async function submit(nestId: string, nodeId: string, version: number, email: string, note: string): Promise<void> {
-  if (await pendingReview(nestId, nodeId)) return;
-  await submitForReview({ nestId, nodeId, version, requestedBy: email, note });
-}
-
-/** An admin saves the organization's instructions as a draft for review.
- *  Live answers don't change until it is published. */
+/** An admin saves the organization's instructions as a draft. Live answers
+ *  don't change until it is published. Saving again replaces the waiting
+ *  draft, so the number it was saved as is the number that goes live (W-1). */
 export async function saveOrgDraft(userId: string, email: string, parts: OrgParts, note?: string): Promise<LayerState> {
   const nestId = await ensureSystemNest(userId);
-  const version = await writeVersion(nestId, ORG_NODE, "Organization instructions", serializeOrg(parts), email, note || "Organization instructions draft");
-  await submit(nestId, ORG_NODE, version, email, note || "Organization instructions for Hootie");
+  await writeDraft(nestId, ORG_NODE, ORG_TITLE, serializeOrg(parts), email, note || "Organization instructions draft");
   return readLayer(ORG_NODE);
 }
 
-/** An admin publishes the waiting draft: it becomes the live version,
- *  approved by them. A server admin's approval (override: the review
- *  service's super-admin path), so a one-admin server is never stuck. */
-export async function publishOrg(email: string, baseUrl?: string): Promise<LayerState> {
+/** An admin publishes the waiting draft: it becomes the published version,
+ *  under the number it was saved as, approved by them. A server admin's
+ *  publish, so a one-admin server is never stuck. `seen`: the draft version
+ *  the admin was shown; a newer one is refused (PO-1736's rule). */
+export async function publishOrg(email: string, baseUrl?: string, seen?: number): Promise<LayerState> {
   const nestId = await systemNestId();
-  if (!nestId || !(await pendingReview(nestId, ORG_NODE))) throw new NotFoundError("There is no draft to publish.");
-  await approve({ nestId, nodeId: ORG_NODE, approvedBy: email, override: true, note: "Published from Settings → Hootie", baseUrl });
+  const state = nestId ? await readLayer(ORG_NODE) : null;
+  if (!nestId || !state?.draft) throw new NotFoundError("There is no draft to publish.");
+  const changed = versionChangedSince(seen, state.draft.version);
+  if (changed) throw new CodedError(409, changed, "version_changed", { current_version: state.draft.version });
+  await publishDraft(nestId, ORG_NODE, email, "Published from Settings → Hootie", baseUrl);
   return readLayer(ORG_NODE);
 }
 
-/** A person saves their own instructions: a new version, live at once,
- *  approved by its author — it changes only their own answers. */
+/** The person's own document's title: their display name tells one
+ *  person's document from another's in the system nest (W-3). */
+export function personTitle(name: string | null | undefined, email: string): string {
+  return `${PERSON_TITLE} · ${name?.trim() || email}`;
+}
+
+/** A person saves their own instructions: ONE new version, published at
+ *  once, approved by its author — it changes only their own answers. */
 export async function savePerson(userId: string, email: string, text: string, note?: string): Promise<LayerState> {
   const nestId = await ensureSystemNest(userId);
   const nodeId = personNode(userId);
-  await publishAs(nestId, nodeId, "How Hootie works with me", text, email, note || "My instructions for Hootie: live on save");
+  const name = (await displayNames([email])).get(email.toLowerCase());
+  await publishAs(nestId, nodeId, personTitle(name, email), text, email, note || "Personal instructions: published on save");
   return readLayer(nodeId);
 }
 

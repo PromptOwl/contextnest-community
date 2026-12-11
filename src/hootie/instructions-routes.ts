@@ -7,7 +7,7 @@
  *   GET  /hootie/instructions                       what applies to me: the live organization
  *                                                   layer (an admin also gets its draft) and mine
  *   PUT  /hootie/instructions/organization          admin: save a draft { text, note }
- *   POST /hootie/instructions/organization/publish  admin: the draft goes live, approved by them
+ *   POST /hootie/instructions/organization/publish  admin: { version } the draft they saw is published, approved by them
  *   PUT  /hootie/instructions/me                    save mine { text } — live at once, mine only
  *   GET  /hootie/instructions/history?layer=organization|me   every version with its text
  *                                                   (the organization's: admins only)
@@ -75,7 +75,7 @@ export async function instructionsFor(userId: string, admin: boolean) {
 instructionsRoutes.get("/instructions", async (c) => {
   const { userId, admin } = await caller(c);
   // An admin opening Settings → Hootie gets the system nest (created and
-  // seeded once), so "Prompts and tools" is there before anyone saves
+  // seeded once), so "Hootie's prompts and tools" is there before anyone saves
   // instructions (PO-1673). A non-admin's read, and the MCP read, never create it.
   if (admin) await ensureSystemNest(userId).catch(() => null);
   return c.json(await instructionsFor(userId, admin));
@@ -93,7 +93,9 @@ instructionsRoutes.put("/instructions/organization", async (c) => {
 instructionsRoutes.post("/instructions/organization/publish", async (c) => {
   const { email, admin } = await caller(c);
   if (!admin) throw new ForbiddenError(ADMIN_ONLY);
-  const state = await publishOrg(email, requestBaseUrl(c.req.url));
+  const body = await c.req.json<{ version?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+  const seen = typeof body.version === "number" ? body.version : undefined;
+  const state = await publishOrg(email, requestBaseUrl(c.req.url), seen);
   return c.json({ organization: orgView(state, true) });
 });
 

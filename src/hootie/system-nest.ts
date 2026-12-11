@@ -22,8 +22,8 @@ import { nowExpr } from "../db/sql.js";
 import { engineCache } from "../nodes/engine.js";
 import { createEmptyFolder, createNode, parseVersionRaw } from "../nodes/service.js";
 import { createNest, getNest, setStewardshipEnabled, SYSTEM_NEST_SETTING as SETTING } from "../nests/service.js";
-import { getApprovedVersion, getCurrentVersion } from "../governance/version-service.js";
-import { approve, submitForReview } from "../governance/review-service.js";
+import { getApprovedVersion, getCurrentVersion, getVersions, setApprovedVersion } from "../governance/version-service.js";
+import { approve } from "../governance/review-service.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
 import { existsSync, readdirSync, readFileSync } from "fs";
@@ -31,7 +31,8 @@ import { join } from "path";
 import yaml from "js-yaml";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 
-export const SYSTEM_NEST_NAME = "Hootie";
+/** The link in Settings → Hootie says the same words (W-6). */
+export const SYSTEM_NEST_NAME = "Hootie's prompts and tools";
 export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
 /**
@@ -153,20 +154,68 @@ async function seed(nestId: string, ownerId: string): Promise<void> {
   }
 }
 
-/** Write a document's new version and make it live, approved by `email`. */
-export async function publishAs(nestId: string, nodeId: string, title: string, content: string, email: string, note: string): Promise<number> {
-  const version = await writeVersion(nestId, nodeId, title, content, email, note);
-  if ((await getApprovedVersion(nestId, nodeId)) !== version) {
-    if (!(await pendingReview(nestId, nodeId))) await submitForReview({ nestId, nodeId, version, requestedBy: email, note });
-    await approve({ nestId, nodeId, approvedBy: email, override: true, note });
+/**
+ * Write a document's new version and make it live: ONE version per call
+ * (rollup 6 walk-through W-1). The write publishes directly — submitting and
+ * then approving would seal the draft and publish the next number, two
+ * versions for one save. `email` writes it; `approvedBy` (default: the same
+ * person) is pinned as who made it live.
+ */
+export async function publishAs(nestId: string, nodeId: string, title: string, content: string, email: string, note: string, approvedBy: string = email): Promise<number> {
+  const { updateNode } = await import("../nodes/service.js");
+  if ((await getCurrentVersion(nestId, nodeId)) > 0) {
+    await updateNode(nestId, nodeId, { title, content, changeNote: note }, email, { publishReason: note });
+  } else {
+    await createNode(nestId, { id: nodeId, title, content, type: "document" }, email, { creatorReviews: false, publishReason: note });
   }
+  const version = await getCurrentVersion(nestId, nodeId);
+  if (approvedBy.toLowerCase() !== email.toLowerCase()) await setApprovedVersion(nestId, nodeId, version, approvedBy);
   return version;
+}
+
+/**
+ * Save a draft of a document: always the version after the published one,
+ * however many times it is saved, so the draft an admin publishes keeps its
+ * number (W-1). A draft already waiting is replaced, not stacked; one under
+ * someone's open review (made from the nest's own document page) is revised
+ * through that review instead.
+ */
+export async function writeDraft(nestId: string, nodeId: string, title: string, content: string, email: string, note: string): Promise<number> {
+  if (!(await pendingReview(nestId, nodeId)) && (await hasDraft(nestId, nodeId))) {
+    const { discardDraft } = await import("../nodes/service.js");
+    await discardDraft(nestId, nodeId, email);
+  }
+  return writeVersion(nestId, nodeId, title, content, email, note);
+}
+
+/**
+ * Make the waiting draft live, approved by `approvedBy`, as the number it
+ * was saved under (W-1: "Publish" on draft v2 makes v2 live). A draft under
+ * an open review is approved through it (a server admin's override).
+ */
+export async function publishDraft(nestId: string, nodeId: string, approvedBy: string, note: string, baseUrl?: string): Promise<void> {
+  if (await pendingReview(nestId, nodeId)) {
+    await approve({ nestId, nodeId, approvedBy, override: true, note, baseUrl });
+    return;
+  }
+  const { discardDraft } = await import("../nodes/service.js");
+  const draft = await (await engineCache.get(nestId)).storage.readDocument(nodeId);
+  const author = (await getVersions(nestId, nodeId))[0]?.editedBy || approvedBy;
+  await discardDraft(nestId, nodeId, author);
+  await publishAs(nestId, nodeId, String(draft.frontmatter.title || nodeId), draft.body ?? "", author, note, approvedBy);
+}
+
+/** Saved and not live: the newest version is past the approved one. */
+async function hasDraft(nestId: string, nodeId: string): Promise<boolean> {
+  const current = await getCurrentVersion(nestId, nodeId);
+  if (current <= 0) return false;
+  const approved = await getApprovedVersion(nestId, nodeId);
+  return approved == null || current > approved;
 }
 
 /** Write a new working version: always a draft, whatever the nest's posture.
  *  With self-approve on, an admin's edit would otherwise publish itself, and
- *  "Save draft" would change live answers (PO-1675). publishAs approves
- *  explicitly after this. */
+ *  "Save draft" would change live answers (PO-1675). */
 export async function writeVersion(nestId: string, nodeId: string, title: string, content: string, email: string, note: string): Promise<number> {
   const { updateNode } = await import("../nodes/service.js");
   if ((await getCurrentVersion(nestId, nodeId)) > 0) {

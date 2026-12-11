@@ -2077,6 +2077,16 @@ export interface WriteOptions {
    */
   publishOnly?: boolean;
   /**
+   * The caller's own rule has already approved this write — a person's own
+   * Hootie instructions, Hootie's first-run seed, a server admin publishing
+   * the organization's instructions (src/hootie/system-nest.ts): publish it
+   * as ONE version, whatever the nest's posture, and pin it approved. The
+   * value is the reason, stamped on the version like the posture's reasons.
+   * (Submitting and then approving would seal the draft and publish the
+   * next number: two versions for one save — rollup 6 walk-through W-1.)
+   */
+  publishReason?: string;
+  /**
    * A reviewer's edit to someone else's pending submission, made on the way
    * to approving it (POST …/approve-with-edits, CU-wdqcq04wnw). Lifts the
    * pending-review lock exactly as an author's own edit does: drafts a new
@@ -2537,7 +2547,7 @@ async function createNodeOnce(
     try {
       const publishReason = opts.alwaysDraft
         ? null
-        : await autoPublishReason(
+        : opts.publishReason ?? await autoPublishReason(
             nestId,
             userEmail,
             { tags, metadata, type: input.type },
@@ -3501,7 +3511,7 @@ export async function updateNode(
       // Resolved from the POST-patch tags and metadata — so an edit that adds
       // a prime tag gates itself, and one that clears the doc flag can't
       // un-gate a prime-tagged doc.
-      const publishReason = opts.alwaysDraft ? null : await autoPublishReason(nestId, userEmail, {
+      const publishReason = opts.alwaysDraft ? null : opts.publishReason ?? await autoPublishReason(nestId, userEmail, {
         tags: currentTags,
         metadata: node.frontmatter.metadata,
         // A task only if it is one before AND after this edit: converting a

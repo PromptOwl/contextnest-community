@@ -957,13 +957,20 @@ const LIVE_ONLY_N = "n.archived_at IS NULL";
 * action to take on an archived nest, and surfacing it to a collaborator would
 * be a card they can only look at.
 */
+/**
+ * Hootie's system nest is reached from Settings → Hootie only: never in a
+ * person's nest list, nor in the lists built on their visible nests — My
+ * Work, My Drafts, the chat list, the Stream, search (rollup 6 W-9).
+ */
+const NOT_SYSTEM_NEST = (col: string) =>
+  `${col} NOT IN (SELECT value FROM server_settings WHERE key = 'HOOTIE_SYSTEM_NEST' AND value IS NOT NULL)`;
+
 async function listNestsRaw(
  userId: string,
  opts: { archived?: boolean } = {},
 ): Promise<Nest[]> {
   const db = getDb();
-  // Hootie's system nest is reached from Settings → Hootie, never the list.
-  const scope = `${opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY} AND id NOT IN (SELECT value FROM server_settings WHERE key = 'HOOTIE_SYSTEM_NEST' AND value IS NOT NULL)`;
+  const scope = `${opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY} AND ${NOT_SYSTEM_NEST("id")}`;
   const orderBy = opts.archived ? "archived_at DESC" : "created_at DESC";
   // Own rows + (for admin/open) all anon-owned. Public discovery is
   // listPublicNests; route layer dedupes by id.
@@ -1234,6 +1241,7 @@ async function listVisibleNestsRaw(
         AND LOWER(s.user_email) = LOWER(u.email)
        ${opts.readable ? "LEFT JOIN grants g ON g.nest_id = n.id AND g.user_id = ?" : ""}
       WHERE ${LIVE_ONLY_N}
+        AND ${NOT_SYSTEM_NEST("n.id")}
         AND (n.user_id = ?
          OR nc.user_id IS NOT NULL
          OR s.id IS NOT NULL

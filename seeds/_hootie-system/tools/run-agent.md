@@ -1,4 +1,5 @@
 ---
+title: Run a keep-current agent
 name: context_metacognition_run
 binds_to: mcp:context_metacognition_run
 writes: true

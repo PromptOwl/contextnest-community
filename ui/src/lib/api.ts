@@ -5708,8 +5708,8 @@ export async function chatWithHootie(
 
 export interface InstructionLayerState {
   node_id: string;
-  live: { version: number; text: string; approved_by: string; approved_at: string } | null;
-  draft: { version: number; text: string; author: string; at: string } | null;
+  live: { version: number; text: string; approved_by: string; approved_by_name: string; approved_at: string } | null;
+  draft: { version: number; text: string; author: string; author_name: string; at: string } | null;
   can_edit?: boolean;
   /** Admins: Hootie's system nest (prompts, tools), kept out of the nest list. */
   system_nest?: string;
@@ -5718,6 +5718,8 @@ export interface InstructionLayerState {
 export interface InstructionVersion {
   version: number;
   author: string;
+  /** Shown on screen: the display name, never the email. */
+  author_name: string;
   at: string;
   state: "live" | "draft" | "earlier";
   text: string;
@@ -5735,8 +5737,10 @@ export function saveHootieInstructions(layer: InstructionLayerName, text: string
   return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer === "me" ? "me" : "organization"}`, { method: "PUT", body: JSON.stringify({ text }) });
 }
 
-export function publishHootieInstructions() {
-  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST" });
+/** Publish the organization's draft — the version the admin was shown
+ *  (`version`); a newer draft is refused with 409. */
+export function publishHootieInstructions(version: number) {
+  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST", body: JSON.stringify({ version }) });
 }
 
 export function hootieInstructionsHistory(layer: InstructionLayerName) {

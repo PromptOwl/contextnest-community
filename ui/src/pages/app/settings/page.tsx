@@ -593,7 +593,8 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
   // Controlled tab so a failed save can jump the admin to the tab holding the
   // rejected field — otherwise the error banner points at fields on a tab
   // they've navigated away from.
-  const [activeTab, setActiveTab] = useState<string>("basic");
+  // `?tab=` opens a tab directly (Back from Hootie's system nest → Hootie).
+  const [activeTab, setActiveTab] = useState<string>(() => new URLSearchParams(window.location.search).get("tab") || "basic");
   // SSO provider picked before an issuer is typed (enterprise with no issuer yet).
   const [oidcPick, setOidcPick] = useState<"google" | "enterprise" | null>(null);
   // Switching SSO off while on its tab hides that tab — fall back to Features.
