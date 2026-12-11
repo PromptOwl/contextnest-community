@@ -685,8 +685,11 @@ export async function listAccessRequests(params: {
     args.push(status);
   }
   if (params.requesterId) {
-    // "Mine" includes the invites this person asked an owner for (PO-1625).
-    where.push("(requester_id = ? OR invited_by = (SELECT LOWER(email) FROM users WHERE id = ?))");
+    // "Mine" is what this person asked for: their own asks, and the invites
+    // they asked an owner for (PO-1625). An invite ask is filed FOR someone
+    // (requester_id is the invitee's) who never asked: it is not theirs
+    // (walk-through W-3).
+    where.push("((requester_id = ? AND invited_by IS NULL) OR invited_by = (SELECT LOWER(email) FROM users WHERE id = ?))");
     args.push(params.requesterId, params.requesterId);
   }
   const rows = (await getDb().all(

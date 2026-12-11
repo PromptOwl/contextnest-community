@@ -1,14 +1,15 @@
 /**
- * Live My Work and chat counts (PO-1681): wires lib/work-events.ts (which
- * says when a tab re-reads its counts, and why) to the browser: the
- * `GET /me/events` stream, Web Locks, a BroadcastChannel to this person's
- * other tabs, a timer, and the query cache.
+ * Live My Work, chat counts and chat screens (PO-1681): wires
+ * lib/work-events.ts (which says when a tab re-reads its counts, and why) to
+ * the browser: the `GET /me/events` stream, Web Locks, a BroadcastChannel to
+ * this person's other tabs, a timer, the query cache, and `liveChat` (what
+ * the chat screens listen to: one stream per browser, never one per tab).
  */
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as api from "../lib/api";
 import { runEventStream } from "../lib/event-stream";
-import { coalesce, keysFor, startWorkSignals } from "../lib/work-events";
+import { coalesce, filtersFor, isLiveChatMessage, liveChat, startWorkSignals, type LiveChatMessage } from "../lib/work-events";
 
 /** At most one re-read per signal per this long, per tab. */
 const COALESCE_MS = 1_000;
@@ -22,16 +23,29 @@ export function useWorkEvents(active: boolean, me: string | null | undefined): v
   useEffect(() => {
     if (!active) return;
     const apply = coalesce((signal) => {
-      for (const queryKey of keysFor(signal)) void qc.invalidateQueries({ queryKey });
+      for (const filter of filtersFor(signal)) void qc.invalidateQueries(filter);
     }, COALESCE_MS);
     const channel = me && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`cn-work-events:${me.toLowerCase()}`) : null;
-    if (channel) channel.onmessage = (e) => typeof e.data === "string" && apply(e.data);
+    const chatHearers = new Set<(m: LiveChatMessage) => void>();
+    if (channel) {
+      channel.onmessage = (e) => {
+        if (typeof e.data === "string") return apply(e.data);
+        if (!isLiveChatMessage(e.data)) return;
+        liveChat.receive(e.data);
+        for (const h of chatHearers) h(e.data);
+      };
+    }
     const stop = startWorkSignals({
       me: me ?? null,
       apply,
-      openStream: (h) => runEventStream(api.meEventsUrl(), { onOpen: h.onOpen, onFrame: (f) => h.onFrame(f.event) }),
+      openStream: (h) => runEventStream(api.meEventsUrl(), { onOpen: h.onOpen, onClose: h.onClose, onFrame: (f) => h.onFrame(f.event, f.data) }),
       locks: typeof navigator !== "undefined" ? navigator.locks : undefined,
-      broadcast: (s) => channel?.postMessage(s),
+      broadcast: (m) => channel?.postMessage(m),
+      chat: (m) => liveChat.receive(m),
+      onChatMessage: (fn) => {
+        chatHearers.add(fn);
+        return () => void chatHearers.delete(fn);
+      },
       every: (fn, ms) => {
         const t = setInterval(fn, ms);
         return () => clearInterval(t);

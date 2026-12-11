@@ -25,6 +25,8 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import {
   MENTION_INVITE_EVENT,
+  DOCUMENT_SHARED_EVENT,
+  type DocumentShared,
   isNotNow,
   markNotNow,
   shortName,
@@ -55,8 +57,11 @@ const LABEL: Record<Choice, string> = {
 async function run(r: Row, choice: Choice): Promise<string> {
   const { nestId, nodeId, person } = r;
   const name = shortName(person);
+  // The billing confirm names them as this popup does (walk-through W-7).
+  const names = api.namesOf([{ email: person.email, name: person.display_name }]);
   if (choice === "document") {
-    await api.createGrant(nestId, { target_type: "document", target: nodeId, email: person.email, role: "write" });
+    await api.createGrant(nestId, { target_type: "document", target: nodeId, email: person.email, role: "write" }, names);
+    window.dispatchEvent(new CustomEvent<DocumentShared>(DOCUMENT_SHARED_EVENT, { detail: { nestId, nodeId, email: person.email } }));
     return `${name} can now edit this document`;
   }
   if (choice === "nest") {
@@ -67,8 +72,8 @@ async function run(r: Row, choice: Choice): Promise<string> {
           (c: { email?: string }) => (c.email || "").toLowerCase() === person.email.toLowerCase(),
         )
       : undefined;
-    if (row?.id) await api.updateCollaborator(nestId, row.id, level);
-    else await api.addCollaborator(nestId, { email: person.email, permission: level });
+    if (row?.id) await api.updateCollaborator(nestId, row.id, level, names);
+    else await api.addCollaborator(nestId, { email: person.email, permission: level }, names);
     return `${name} can now ${level === "write" ? "view and edit" : "view"} this nest`;
   }
   if (person.in_nest) await api.requestInvite(nestId, person.email, undefined, nodeId);
@@ -170,9 +175,11 @@ export function MentionInviteHost() {
             {rows.map((r) => (
               <li key={rowKey(r)} data-testid="mention-invite-row" data-email={r.person.email} className="space-y-1.5">
                 <p className="text-sm">{r.person.display_name}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {r.person.email} · {r.person.in_nest ? "In this nest, can't edit this document" : "Not in this nest"}
-                  {r.person.can_add.length === 0 ? " · You can't share, so an owner decides." : ""}
+                <p className="truncate text-xs text-muted-foreground">{r.person.email}</p>
+                {/* Its own line, never cut off: it is why only Ask an owner may be offered (walk-through W-5). */}
+                <p className="text-xs text-muted-foreground" data-testid="mention-invite-reason">
+                  {r.person.in_nest ? "In this nest, can't edit this document." : "Not in this nest."}
+                  {r.person.can_add.length === 0 ? " You can't share, so an owner decides." : ""}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   {choicesOf(r).map((c, i) => (

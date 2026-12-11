@@ -209,8 +209,10 @@ export const keys = {
   homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
+  /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
+  myDraftsAll: () => [...keys.me, "drafts"] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
-    [...keys.me, "drafts", limit ?? null, offset ?? null, q ?? null, sort ?? null] as const,
+    [...keys.myDraftsAll(), limit ?? null, offset ?? null, q ?? null, sort ?? null] as const,
 
   health: ["health"] as const,
 
@@ -1095,8 +1097,8 @@ export const reads = {
       queryKey: keys.nestDecisionCount(nestId),
       queryFn: async () => ((await isGrantOnly(nestId)) ? { needs_decision: 0 } : api.countNestDecisions(nestId)),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // No timer of its own: lib/work-events.ts re-reads it with My Work, so
+      // the badge here, Home and My Work move together (#767 W-2).
     }),
   /** With `nodeId`: that one document's request (a pane showing one change). */
   reviewQueue: (nestId: string, status = "pending", nodeId?: string) =>
@@ -1104,11 +1106,10 @@ export const reads = {
       queryKey: keys.reviewQueue(nestId, status, nodeId),
       queryFn: () => api.getReviewQueue(nestId, status, nodeId),
       staleTime: STALE.governance,
-      // Someone else approving (or an agent filing) changes this list without
-      // any action here, so it re-reads on focus and every half minute while
-      // the tab is in view.
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // Someone else deciding, withdrawing or filing changes this list with no
+      // action here: lib/work-events.ts re-reads it on the same signal as My
+      // Work (#767 W-1, a withdrawn change's pane loses Publish at once), and
+      // on focus.
       refetchOnWindowFocus: "always",
     }),
   deletionRequests: (nestId: string, status = "pending") =>
@@ -1353,8 +1354,7 @@ export const reads = {
       queryKey: keys.homeRail(),
       queryFn: () => api.getHomeRail(),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // Under myWorkAll: lib/work-events.ts says when to re-read it.
       refetchOnWindowFocus: "always",
     }),
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>

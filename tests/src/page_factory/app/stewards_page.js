@@ -52,7 +52,7 @@ class StewardsPage {
 
     // ── Billing confirmation (a free account moved to a paid role) ─────────
     this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This gives someone a billed role' });
-    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save', exact: true });
+    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm', exact: true });
     this.billingCancel = this.billingDialog.getByRole('button', { name: 'Cancel', exact: true });
 
     // ── Remove confirmation ────────────────────────────────────────────────
@@ -132,11 +132,13 @@ class StewardsPage {
     await this.ownerRow.or(this.emptyRoster).first().waitFor({ state: 'visible' });
   }
 
-  /** Open one document and wait for it to load. */
+  /** Open one document and wait for it to load, or for its "not found" page:
+   *  a steward scoped to another document can't read this one, and an
+   *  unreadable document answers like a missing one (PO-1722). */
   async gotoDocument(nestId, nodeId) {
     this._log(`Opening ${nodeId}`);
     await this.page.goto(`/nest/${nestId}?doc=${encodeURIComponent(nodeId)}`);
-    await this.documentMenu.waitFor({ state: 'visible' });
+    await this.documentMenu.or(this.page.getByTestId('document-not-found')).first().waitFor({ state: 'visible' });
     await this.page.getByText('Loading document...').waitFor({ state: 'hidden' }).catch(() => {});
   }
 
