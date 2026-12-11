@@ -137,9 +137,9 @@ test.describe('Nest documents', () => {
     await api.submitForReview(nest.id, docs['Draft One'].id);
 
     await page.gotoDocuments(nest.id);
-    await page.choose(page.statusFilter, 'Pending');
+    await page.choose(page.statusFilter, 'In review');
     await expect.poll(() => page.rowIds(), WRITE).toEqual(['nodes/draft-one']);
-    expect(await page.activeChips()).toContain('Status: Pending');
+    expect(await page.activeChips()).toContain('Status: In review');
 
     await page.clearAllButton.click();
     await page.choose(page.statusFilter, 'Draft');
