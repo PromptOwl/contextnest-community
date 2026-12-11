@@ -64,6 +64,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:playwright": "playwright test --project=test-suite",
+    "regression:tag": "node scripts/regression/tag.mjs",
+    "regression:check": "node scripts/regression/tag.mjs --check",
+    "regression:plan": "node scripts/regression/run-local.mjs --plan",
+    "regression:local": "node scripts/regression/run-local.mjs",
     "prepublishOnly": "npm run build",
     "version-packages": "changeset version && npm install --package-lock-only",
     "release": "npm run build && changeset publish"

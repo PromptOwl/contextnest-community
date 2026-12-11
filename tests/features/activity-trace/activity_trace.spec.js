@@ -50,7 +50,7 @@ async function expectRowsMatch(tr, events) {
   }
 }
 
-test.describe('Activity trace', () => {
+test.describe('Activity trace', { tag: ['@regression', '@area-retrieval-visibility', '@journey-server-admin'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // CN-TRACE-001 fails on dev since #582: the sidebar rail was removed (My Work / My Drafts in the header, settings pages under Workspace settings, Help in the account menu).

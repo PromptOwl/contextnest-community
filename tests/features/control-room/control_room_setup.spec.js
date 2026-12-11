@@ -64,7 +64,7 @@ async function firstNestId(page) {
   return body.nests?.[0]?.id ?? null;
 }
 
-test.describe('Control room: setup', () => {
+test.describe('Control room: setup', { tag: ['@regression', '@area-control-room-and-surfaces', '@journey-server-admin'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-CR-001: the Control room sits in the Workspace group of the rail while Surfaces is on', async ({ primary_user }) => {
@@ -263,7 +263,7 @@ test.describe('Control room: setup', () => {
   });
 });
 
-test.describe('Control room: superadmins only', () => {
+test.describe('Control room: superadmins only', { tag: ['@regression', '@area-control-room-and-surfaces', '@journey-server-admin'] }, () => {
   // CN-CR-015 fails on development in the e2e PR build (runs 44718607629 and 44710632066, 2026-11-20), not because of this branch.
   // test('CN-CR-015 (po-1406): a nest owner who is not a superadmin has no rail row, lands on Nests from /control-room, and the page-only reads refuse them', async ({ secondary_user }) => {
   //   test.skip(!secondaryRole, 'secondary_user is not configured. See tests/env.template.');
@@ -293,7 +293,7 @@ test.describe('Control room: superadmins only', () => {
   // });
 });
 
-test.describe('Control room: member page', () => {
+test.describe('Control room: member page', { tag: ['@regression', '@area-control-room-and-surfaces', '@journey-server-admin'] }, () => {
   test('CN-CR-007 / AC-CR-16: /about/surfaces opens without signing in, with the never list and how to skip, and no nest, channel or user names', async ({ browser }) => {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();

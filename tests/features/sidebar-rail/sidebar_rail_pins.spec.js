@@ -25,7 +25,7 @@ const idOf = (name) => `stub-pin-${name.toLowerCase()}`;
 const railNames = (sidebar) =>
   sidebar.locator('[data-relation]').evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()));
 
-test.describe('Sidebar rail — pinned nests', () => {
+test.describe('Sidebar rail — pinned nests', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@area-stream-and-pins'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-RAIL-011: pinned nests sit at the top of the rail; a rail pin moves at once and a refused one moves back', async ({ primary_user }) => {

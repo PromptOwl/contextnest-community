@@ -56,6 +56,13 @@ One folder per page under `ui/src/pages/app/<slug>/`: `meta.ts` (path, label, ic
 
 Scope resolution: document → tag → nest → owner
 
+## Development workflow
+
+Every code change follows the `dev-workflow` skill (`.claude/skills/dev-workflow/SKILL.md`): ticket and examples → design by the `architect` agent → failing regression tests from the examples by the `regression-test-writer` agent → implementation → local regression run → `qa-adversary` → PR. The agents work in separate contexts; do not hand one another's conclusions to the next.
+
+- E2E tests carry regression tags (`@area-*`, `@journey-*`, `@smoke`, `@po-<n>`) from `tests/regression/registry.json`. Never hand-edit them: run `npm run regression:tag` after adding a suite, spec or test. `npm run regression:check` (and `npm test`) fails when they are stale or a test title has no id.
+- `npm run regression:local` runs the static gates, the unit tests and the e2e suites for the areas your change touches, against a fresh build on a throwaway server. `npm run regression:plan` shows what it would run; `--tier full` runs everything. Details: `tests/regression/README.md`.
+
 ## Pull requests
 
 Every PR — human- or AI-authored — must have both of these, or the Claude review marks it 🔴 blocking (full rules in `REVIEW.md`):

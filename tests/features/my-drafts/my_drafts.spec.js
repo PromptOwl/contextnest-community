@@ -191,7 +191,7 @@ function escapeRegExp(text) {
 /** "edited just now" / "edited 3m ago" — a seed is never older than that. */
 const EDITED = '· edited (just now|\\d+m ago)';
 
-test.describe('My Drafts', () => {
+test.describe('My Drafts', { tag: ['@regression', '@area-review-and-approval', '@journey-invited-member'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test.afterEach(async () => {

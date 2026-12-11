@@ -22,7 +22,7 @@ import { cleanupStaleEntities, sweepOrphans } from '../../src/lib/cleanup_manage
 const availableRoles = Object.values(samples);
 const primaryRole = availableRoles[0] || null;
 
-test.describe('Orphan Sweeper', () => {
+test.describe('Orphan Sweeper', { tag: ['@always'] }, () => {
   // Extended timeout: large backlogs of orphan entities can take a while to sweep
   test.setTimeout(5 * 60 * 1000); // 5 minutes
 

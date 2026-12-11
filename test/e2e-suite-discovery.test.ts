@@ -73,6 +73,14 @@ describe("e2e suite discovery (adding a suite never edits playwright.config.js)"
     ]);
   });
 
+  it("accepts the suite's regression tags without changing how it runs", () => {
+    put("boards/boards.spec.js");
+    put("boards/suite.json", JSON.stringify({ tags: ["@area-boards-and-tasks"] }));
+    expect(discoverSuites(features, { order: [] })[0].runs).toEqual([
+      { file: "boards/boards.spec.js", mode: "serial", enabled: true, independent: true },
+    ]);
+  });
+
   it("enabled: false is carried on the run so the config leaves it out", () => {
     put("wip/wip.spec.js");
     put("wip/suite.json", JSON.stringify({ enabled: false }));
@@ -120,6 +128,12 @@ describe("e2e suite discovery (adding a suite never edits playwright.config.js)"
 
     put("bad/suite.json", JSON.stringify({ baseURL: "" }));
     expect(() => discoverSuites(features, { order: [] })).toThrow(/"baseURL" must be an http\(s\) URL/);
+
+    put("bad/suite.json", JSON.stringify({ tags: "@area-boards-and-tasks" }));
+    expect(() => discoverSuites(features, { order: [] })).toThrow(/"tags" must be a list of @tags/);
+
+    put("bad/suite.json", JSON.stringify({ tags: ["area-boards-and-tasks"] }));
+    expect(() => discoverSuites(features, { order: [] })).toThrow(/"tags" must be a list of @tags/);
 
     put("bad/suite.json", "[]");
     expect(() => discoverSuites(features, { order: [] })).toThrow(/must hold a JSON object/);

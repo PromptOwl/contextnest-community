@@ -40,7 +40,7 @@ const DOC_BODY = 'Readable body text.';
 const DRAFT_TITLE = 'Collaborators Draft';
 const ROLE_LABEL = { read: 'Viewer', write: 'Editor', admin: 'Admin' };
 
-test.describe('Collaborators', () => {
+test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-and-access', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

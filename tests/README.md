@@ -13,7 +13,9 @@ tests/
 ├── fixtures/                 Static test files (uploads etc.)
 ├── features/                 Spec files, one folder per functional area
 │   ├── auth/                 (optional suite.json per folder, see below)
+│   ├── journeys/             Whole-app journeys across areas (golden path)
 │   └── global-cleanup/       Orphan sweeper + always-run teardown
+├── regression/               Regression tag registry (areas, journeys)
 └── src/
     ├── lib/                  base_test (fixtures), roles, entity_registry,
     │                         cleanup_manager
@@ -50,6 +52,15 @@ tests/
 3. Start the server (for local runs): `npm run dev` or `npm start`.
 
 ## Running
+
+The quickest way to run what your change could break, against a fresh build of your checkout, is the local regression run (see [Regression tags](#regression-tags-and-the-local-run)):
+
+```bash
+npm run regression:local             # static gates, unit tests and e2e for the areas you touched
+npm run regression:local -- --tier full
+```
+
+The commands below run the suite against the server in your `tests/.env` file.
 
 ```bash
 # Full ordered suite (auth setup → orphan sweep → tests → teardown)
@@ -91,6 +102,7 @@ A suite runs serial and independent of the other suites. If yours differs, put a
 | `"enabled": false` | `true` | Leave the suite out of the full run. |
 | `"standalone": false` | `true` | No `--project=<area>` shortcut. |
 | `"baseURL": "https://…"` | the run's | Run against another server. |
+| `"tags": ["@area-…"]` | none | The suite's product areas, for the regression run. Required: `npm run regression:tag` fills it in. It does not change how the suite runs. |
 
 `global-cleanup/` is not a suite: it holds the orphan sweep and the teardown, which the config wires up by hand.
 
@@ -98,7 +110,8 @@ A suite runs serial and independent of the other suites. If yours differs, put a
 
 - Use the page-object model: locators and interactions live in `tests/src/page_factory/`, specs stay declarative.
 - Prefer `data-testid` selectors; add missing test IDs to the UI (kebab-case, `{area}-{component}-{element}`) and document them in `tests/TEST_IDS.md`.
-- Number test cases (`TC-0xx`) and keep titles behavior-focused.
+- Start every test title with its id, `CN-<AREA>-NNN` (the next free number in the suite), then the example id when the test proves one (`CN-FIELD-019 EX-3 a full column shows its limit`), and keep titles behavior-focused. `npm run regression:check` refuses a title without an id.
+- Tag the suite, do not hand-edit tags: run `npm run regression:tag` after adding a suite or a spec (below).
 - Never hardcode credentials — everything comes from `tests/.env/`.
 
 ## Running against your own build
@@ -129,6 +142,33 @@ What the launcher sets up:
 Every launch is a new server, so a session saved by an earlier run is no longer valid and every API call answers 401 "Your session has expired". Delete `tests/src/cookies_storage/*.json` before the next run.
 
 Set `E2E_SERVER_CMD="node --import tsx src/index.ts"` to run from source without building the server (the UI still needs `npm run build:ui`). `E2E_SERVER_PORT`, `E2E_LICENSE_PORT` and `E2E_DATA_ROOT` override the ports and the data folder.
+
+## Regression tags and the local run
+
+Every spec carries Playwright tags, so a run can pick the tests for one part of the product:
+
+```js
+test.describe('API keys', { tag: ['@regression', '@area-keys-connect-and-headless', '@journey-agent'] }, () => {
+```
+
+- `@area-*`: the product areas the suite covers, from its `suite.json` `tags`.
+- `@journey-*`: the personas whose journey crosses the suite, derived from its test ids (`CN-KEYS-…` is the agent's journey).
+- `@regression` on every suite; `@smoke` on a handful of critical-path tests; `@always` only on `global-cleanup`, so the teardown runs in every filtered run.
+- `@po-<n>` on the tests a ticket added (`npm run regression:tag -- --ticket PO-n`).
+
+`tests/regression/registry.json` holds the tags, the source paths of each area and the test-id prefixes of each journey. `npm run regression:tag` writes the describe tags from it, and `npm run regression:check` (in CI through `test/regression-tags.test.ts`) fails when they are out of date. The full rules are in [`tests/regression/README.md`](regression/README.md).
+
+`npm run regression:local` reads your changes, maps them to areas, and runs the static gates, the matching unit tests, the build, and the matching e2e tests on a fresh server (the launcher above), with the PR build's settings. `npm run regression:plan` shows what it would run without running it.
+
+```bash
+npm run regression:plan
+npm run regression:local -- --tier smoke                  # @smoke + the unit tests you changed
+npm run regression:local -- --area boards-and-tasks       # add an area
+npm run regression:local -- --journey reviewer            # add a journey
+npm run regression:local -- --grep CN-JRNY --repeat 3     # one test, three times
+```
+
+The report is `tests/test-results/regression-local/summary.md`.
 
 ## CI
 

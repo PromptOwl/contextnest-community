@@ -21,7 +21,7 @@ import { samples } from '../../src/lib/roles.js';
 const manualRole =
   Object.values(samples).find((r) => (r.method || 'manual') === 'manual') || null;
 
-test.describe('Email Login Flow', () => {
+test.describe('Email Login Flow', { tag: ['@regression', '@area-first-run-and-self-host'] }, () => {
   /**
    * Tests that require fresh login (no stored state)
    * These tests verify the actual login functionality

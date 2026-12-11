@@ -8,7 +8,11 @@
  *     session (tests/src/cookies_storage/<alias>.json) for reuse by all tests.
  *   - `orphan-sweep` project cleans AUTO_ entities left by previous runs.
  *   - The `test-suite` project orchestrates the ordered `testRun` chain below.
- *   - A teardown project always runs last (even on failure) to clean up.
+ *   - A teardown project always runs last (even on failure) to clean up. It
+ *     is the orphan sweep's teardown, so it waits for every suite.
+ *   - Tags (`@regression`, `@area-…`, `@journey-…`, `@smoke`) select tests with
+ *     --grep; see tests/regression/README.md. The teardown is `@always`, so a
+ *     filtered run keeps it.
  *
  * This repo is ESM ("type": "module"), so the config and all test sources use
  * import/export with relative paths instead of module-alias.
@@ -104,11 +108,6 @@ function buildTestSuiteProjects() {
         ...(config.baseURL ? { baseURL: config.baseURL } : {}),
       },
     };
-
-    // If this is the last regular test and there are teardown tests, link them
-    if (index === regularTests.length - 1 && teardownTests.length > 0) {
-      project.teardown = 'teardown-cleanup';
-    }
 
     projects.push(project);
     if (!config.independent) {
@@ -242,6 +241,12 @@ export default defineConfig({
       name: 'orphan-sweep',
       dependencies: ['setup-auth'],
       testMatch: 'tests/features/global-cleanup/orphan_sweeper.spec.js',
+      // The always-run teardown hangs off the sweep: every suite depends on it,
+      // directly or through the chain, so the teardown waits for all of them.
+      // Hung off the last suite instead, it ran as soon as that one suite was
+      // done, while independent suites were still running, and first of all
+      // in a filtered run (--grep) that left the last suite empty.
+      ...(testRun.some((t) => t.enabled && t.teardown) ? { teardown: 'teardown-cleanup' } : {}),
       use: {
         ...devices['Desktop Chrome'],
         screenshot: 'only-on-failure',

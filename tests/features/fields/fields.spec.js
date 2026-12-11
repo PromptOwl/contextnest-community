@@ -38,7 +38,7 @@ const WRITE = { timeout: 60_000 };
 
 const DOC_TITLE = 'Fields Doc';
 
-test.describe('Fields', () => {
+test.describe('Fields', { tag: ['@regression', '@area-boards-and-tasks', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

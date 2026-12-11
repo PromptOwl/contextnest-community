@@ -34,7 +34,7 @@ const WRITE = { timeout: 60_000 };
 const DOC_TITLE = 'Archive Doc';
 const DOC_BODY = 'Archived body text.';
 
-test.describe('Nest archive', () => {
+test.describe('Nest archive', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

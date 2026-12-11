@@ -48,7 +48,7 @@ function onlySave(patches) {
   return patches[0];
 }
 
-test.describe('Server settings', () => {
+test.describe('Server settings', { tag: ['@regression', '@area-first-run-and-self-host', '@journey-server-admin'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-SET-003: saving succeeds with a toast and field errors jump to the offending tab', async ({

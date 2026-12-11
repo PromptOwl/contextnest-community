@@ -20,7 +20,7 @@ import { cleanupAllRegistered, CLEANUP_ORDER } from '../../src/lib/cleanup_manag
 const availableRoles = Object.values(samples);
 const primaryRole = availableRoles[0] || null;
 
-test.describe('Global Cleanup', () => {
+test.describe('Global Cleanup', { tag: ['@always'] }, () => {
   test.describe.configure({ mode: 'serial' });
 
   test('TC-028: should delete all registered test entities', async ({ primary_user }) => {
