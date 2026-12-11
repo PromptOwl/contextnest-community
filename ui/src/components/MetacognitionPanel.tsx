@@ -267,7 +267,10 @@ export function MetacognitionPanel({
                       </div>
                     )}
                   </div>
-                  <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="metacognition-agent-actions">
+                  {/* max-w-full + flex-wrap: on a phone the five actions are
+                      wider than the row, so they wrap instead of running off
+                      the screen. */}
+                  <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-1" data-testid="metacognition-agent-actions">
                     <Button
                       variant="ghost"
                       size="sm"
