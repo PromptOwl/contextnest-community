@@ -109,12 +109,16 @@ test.describe('Live updates', () => {
     const page = secondary_user.page;
     await page.goto('/my-work');
     await page.getByTestId('my-work-tab-reviews').click();
-    await page.getByTestId('my-work-queue-sent_back').click();
-    await expect(page.getByTestId('my-work-queue-sent_back')).not.toContainText('1');
+    const tab = page.getByTestId('my-work-queue-sent_back');
+    await tab.click();
+    // The account may hold sent-back drafts from other suites: count from here.
+    await expect(tab).toHaveText(/^Sent back\d*$/, { timeout: 15_000 });
+    const count = async () => Number((await tab.innerText()).replace(/\D/g, '') || 0);
+    const before = await count();
 
     await owner.expectOk('POST', `/nests/${nest.id}/nodes/${node.id}/reject`, { note: 'Add the VAT line' });
 
-    await expect(page.getByTestId('my-work-queue-sent_back')).toContainText('1', LIVE);
+    await expect.poll(count, LIVE).toBe(before + 1);
     await expect(page.getByTestId('my-work').getByText(title, { exact: true }).first()).toBeVisible(LIVE);
   });
 
