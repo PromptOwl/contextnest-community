@@ -448,7 +448,7 @@ test.describe('Nest documents', () => {
     await expect(page.row(ALPHA)).toHaveCount(0, WRITE);
   });
 
-  test('CN-DOC-020: Verify that Submit on a draft in a governed nest moves it to Pending Review', async ({
+  test('CN-DOC-020: Verify that Submit on a draft in a governed nest moves it to In review', async ({
     primary_user,
     commonFunction,
   }) => {
@@ -466,7 +466,7 @@ test.describe('Nest documents', () => {
     await page.submitDialog.getByRole('button', { name: 'Submit for approval', exact: true }).click();
 
     await expect(page.toast('Submitted for review')).toBeVisible(WRITE);
-    await expect(row).toContainText('Pending Review', WRITE);
+    await expect(row).toContainText('In review', WRITE);
   });
 
   test('CN-DOC-021: Verify that an editor can request a document’s deletion, and the row shows “Deletion requested”', async ({

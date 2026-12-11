@@ -54,6 +54,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { statusWord } from "@/lib/lifecycle-status";
 
 interface ReviewPaneProps {
   nestId: string;
@@ -83,6 +84,8 @@ interface ReviewPaneProps {
    *  in a right rail. Default: the stacked pane of a nest's Review tab. */
   layout?: "stacked" | "workspace";
   nestName?: string;
+  /** Workspace: the breadcrumb's nest name opens the nest. */
+  onOpenNest?: () => void;
   /** Workspace: where this document stands. Default: in review. */
   state?: "review" | "draft" | "sent_back";
   /** Workspace: replaces the reviewer's decision (your own draft or submission). */
@@ -90,9 +93,9 @@ interface ReviewPaneProps {
 }
 
 const STATE = {
-  review: { label: "In review", cls: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300", dot: "bg-amber-500" },
-  draft: { label: "Draft", cls: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
-  sent_back: { label: "Sent back", cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
+  review: { label: statusWord("pending_review"), cls: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300", dot: "bg-amber-500" },
+  draft: { label: statusWord("draft"), cls: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
+  sent_back: { label: statusWord("rejected"), cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
 } as const;
 
 function since(dateStr: string) {
@@ -122,6 +125,7 @@ export function ReviewPane({
   onClose,
   layout = "stacked",
   nestName,
+  onOpenNest,
   state = "review",
   panel,
 }: ReviewPaneProps) {
@@ -299,7 +303,6 @@ export function ReviewPane({
     : [{ key: "preview", label: "Full draft", icon: Eye }];
   if (workspace) {
     for (const t of tabs) {
-      if (t.key === "preview") t.label = "Preview";
       if (t.key === "published") t.label = `Published v${approvedVersion}`;
     }
   }
@@ -330,7 +333,7 @@ export function ReviewPane({
       : null;
 
   const notInReviewBlock = (
-    <NotInReviewNotice status={node?.status} version={node?.version} onOpenDocument={() => onOpenDocument(nodeId)} />
+    <NotInReviewNotice title={workspace ? undefined : title} status={node?.status} version={node?.version} onOpenDocument={() => onOpenDocument(nodeId)} />
   );
 
   const decision = notInReview ? notInReviewBlock : lockedReason ? (
@@ -573,13 +576,34 @@ export function ReviewPane({
         <div>
           <div className="flex items-center gap-2">
             <nav aria-label="Location" className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              {[nestName, ...crumbFolders(nodeId)].filter(Boolean).map((c, i) => (
+              {/* Nest › folders › the document, by its title: the nest and the
+                  document are links (#768 walk-through W-5). */}
+              {nestName && (
+                <span className="flex items-center gap-1.5">
+                  {onOpenNest ? (
+                    <button type="button" className="hover:text-foreground hover:underline" onClick={onOpenNest}>
+                      {nestName}
+                    </button>
+                  ) : (
+                    nestName
+                  )}
+                  <ChevronRight className="h-3 w-3 opacity-50" aria-hidden />
+                </span>
+              )}
+              {crumbFolders(nodeId).map((c, i) => (
                 <span key={i} className="flex items-center gap-1.5">
                   {c}
                   <ChevronRight className="h-3 w-3 opacity-50" aria-hidden />
                 </span>
               ))}
-              <span className="font-medium text-foreground">{nodeId.split("/").pop()}</span>
+              <button
+                type="button"
+                className="font-medium text-foreground hover:underline"
+                onClick={() => onOpenDocument(nodeId)}
+                data-testid="review-pane-crumb-document"
+              >
+                {title}
+              </button>
             </nav>
             <Button variant="ghost" size="icon" className="h-8 w-8 lg:hidden" onClick={onClose} aria-label="Close review">
               <X className="h-4 w-4" />
@@ -819,11 +843,15 @@ function TableRowChanges({ before, after }: { before: string; after: string }) {
  * review the server no longer has.
  */
 export function NotInReviewNotice({
+  title,
   status,
   version,
   onOpenDocument,
   onClose,
 }: {
+  /** The document it is about, when the card stands on its own (My Work,
+   *  after the row has gone): without it the card named nothing (W-4). */
+  title?: string;
   status?: string | null;
   version?: number | null;
   onOpenDocument: () => void;
@@ -832,6 +860,7 @@ export function NotInReviewNotice({
   return (
     <div className="space-y-2" data-testid="review-pane-not-in-review">
       <p className="text-sm font-semibold">Not waiting for review</p>
+      {title && <p className="text-sm font-medium" data-testid="review-pane-not-in-review-title">{title}</p>}
       <p className="text-xs text-muted-foreground">{notInReviewText(status, version)}</p>
       <div className="flex flex-col gap-2">
         <Button variant="outline" size="sm" onClick={onOpenDocument} data-testid="review-pane-open-document">
@@ -850,10 +879,10 @@ export function NotInReviewNotice({
 /** What happened to a change that is no longer in review, in one sentence. */
 export function notInReviewText(status?: string | null, version?: number | null): string {
   if (status === "published" || status === "approved") {
-    return `Someone already approved it${version ? `: version ${version} is live` : ""}. Open the document to see it.`;
+    return `It was already published${version ? `: version ${version} is live` : ""}. Open the document to see it.`;
   }
   if (status === "rejected") {
     return "It was sent back to the author. They can revise it and submit it again.";
   }
-  return "It was withdrawn or changed, so there is nothing to approve right now. Open the document to see where it stands.";
+  return "It was withdrawn or changed, so there is nothing to publish right now. Open the document to see where it stands.";
 }

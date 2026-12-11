@@ -67,14 +67,15 @@ class StewardsPage {
     this.documentMenu = page.getByTestId('document-editor-more');
     this.editButton = page.getByTestId('document-editor-start-edit');
     this.editableBody = page.locator('[contenteditable="true"]');
-    this.approveButton = this.main.getByRole('button', { name: 'Approve', exact: true });
-    this.rejectButton = this.main.getByRole('button', { name: 'Reject', exact: true });
+    // The document page's decision bar says Publish / Request changes (#768 W-2).
+    this.approveButton = this.main.getByTestId('review-actions-publish');
+    this.rejectButton = this.main.getByTestId('review-actions-request-changes');
     this.saveDraftButton = page.getByRole('button', { name: 'Save draft', exact: true });
-    this.approveDialog = page.getByRole('dialog').filter({ hasText: 'Approve Document' });
-    this.rejectDialog = page.getByRole('dialog').filter({ hasText: 'Reject Document' });
+    this.approveDialog = page.getByRole('dialog').filter({ hasText: 'Publish document' });
+    this.rejectDialog = page.getByRole('dialog').filter({ hasText: 'Request changes' });
     this.cantApproveOwn = page.getByText(/can't approve your own changes/);
     this.publishedBadge = page.getByText('Published', { exact: true }).first();
-    this.rejectedBadge = page.getByText('Rejected', { exact: true }).first();
+    this.rejectedBadge = page.getByText('Sent back', { exact: true }).first();
 
     // Sonner toasts (mounted at the app root in ui/src/main.tsx)
     this.toasts = page.locator('[data-sonner-toast]');

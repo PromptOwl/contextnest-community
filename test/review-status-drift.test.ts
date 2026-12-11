@@ -57,7 +57,7 @@ async function markFileRejected(nestId: string, nodeId: string) {
 }
 
 describe("review status drift: file says rejected, review says pending", () => {
-  it("the agent's status write really does leave the file rejected and still submittable", async () => {
+  it("PO-1683 EX-1: the agent's status write really does leave the file rejected and still submittable", async () => {
     const { app, author, nestId, nodeId } = await setup();
     // The real write path: an edit that names status rejected (what the
     // engine turns "archived" into) keeps the document live in the DB.
@@ -76,7 +76,7 @@ describe("review status drift: file says rejected, review says pending", () => {
     expect(await fileStatus(nestId, nodeId)).not.toBe("rejected");
   });
 
-  it("a reviewer can approve a pending review whose file says rejected (heals existing stuck documents)", async () => {
+  it("PO-1683 EX-2, PO-1724 EX-3: a reviewer can approve a pending review whose file says rejected (heals existing stuck documents)", async () => {
     const { app, owner, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     // The stuck production state: submitted before this fix, file rejected.
@@ -90,7 +90,7 @@ describe("review status drift: file says rejected, review says pending", () => {
     expect(node.data.node.status).toBe("published");
   });
 
-  it("an archived document in review is refused in plain words, not the engine's", async () => {
+  it("PO-1683 EX-3: an archived document in review is refused in plain words, not the engine's", async () => {
     const { app, owner, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     const { engineCache } = await import("../src/nodes/engine.js");
@@ -107,7 +107,7 @@ describe("review status drift: file says rejected, review says pending", () => {
     expect(res.data.error).toMatch(/restore/i);
   });
 
-  it("approving something no longer in review says what happened and what to do", async () => {
+  it("PO-1683 EX-4: approving something no longer in review says what happened and what to do", async () => {
     const { app, owner, nestId, nodeId } = await setup();
     const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/approve`, {}, owner.apiKey);
     expect(res.status).toBeGreaterThanOrEqual(400);
@@ -116,7 +116,7 @@ describe("review status drift: file says rejected, review says pending", () => {
     expect(res.data.code).toBe("NOT_IN_REVIEW");
   });
 
-  it("rejecting something no longer in review says the same, not the raw refusal", async () => {
+  it("PO-1683 EX-4: rejecting something no longer in review says the same, not the raw refusal", async () => {
     const { app, owner, nestId, nodeId } = await setup();
     const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "no" }, owner.apiKey);
     expect(res.status).toBeGreaterThanOrEqual(400);
@@ -125,7 +125,7 @@ describe("review status drift: file says rejected, review says pending", () => {
 });
 
 describe("MCP context_approve / context_reject resolve the document by id", () => {
-  it("approves by id, and refuses a title two documents share instead of picking one", async () => {
+  it("PO-1683 EX-5: approves by id, and refuses a title two documents share instead of picking one", async () => {
     const { app, owner, author, nestId, nodeId } = await setup();
     // A second document with the same title in another folder (an archived copy).
     const copy = await jsonRequest(
@@ -165,7 +165,7 @@ async function callTool(app: any, nestId: string, apiKey: string, name: string, 
 }
 
 describe("scripts/review-consistency-check.mjs (local diagnostic, read-only)", () => {
-  it("finds a pending review whose file says rejected, and a version flagged pending with no review", async () => {
+  it("PO-1683 EX-8: finds a pending review whose file says rejected, and a version flagged pending with no review", async () => {
     const { app, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     await markFileRejected(nestId, nodeId);
@@ -210,21 +210,21 @@ describe("the file's status follows the review when it closes (PO-1723)", () => 
     return s;
   }
 
-  it("EX-1 a send-back takes the file out of review", async () => {
+  it("PO-1723 EX-1: a send-back takes the file out of review", async () => {
     const { app, owner, nestId, nodeId } = await inReviewAfterDrift();
     const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
     expect(res.status, JSON.stringify(res.data)).toBe(200);
     expect(await fileStatus(nestId, nodeId)).toBe("draft");
   });
 
-  it("EX-2 a withdraw takes the file out of review", async () => {
+  it("PO-1723 EX-2: a withdraw takes the file out of review", async () => {
     const { app, author, nestId, nodeId } = await inReviewAfterDrift();
     const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/cancel-review`, {}, author.apiKey);
     expect(res.status, JSON.stringify(res.data)).toBe(200);
     expect(await fileStatus(nestId, nodeId)).toBe("draft");
   });
 
-  it("EX-4 a sent-back document can be submitted and approved again", async () => {
+  it("PO-1723 EX-4: a sent-back document can be submitted and approved again", async () => {
     const { app, owner, author, nestId, nodeId } = await inReviewAfterDrift();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
     const again = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
@@ -233,10 +233,51 @@ describe("the file's status follows the review when it closes (PO-1723)", () => 
     expect(ok.status, JSON.stringify(ok.data)).toBe(200);
     expect(await fileStatus(nestId, nodeId)).toBe("published");
   });
+
+  it("PO-1723 EX-3: a file that says draft during review is not rewritten by a send-back", async () => {
+    const { app, owner, author, nestId, nodeId } = await setup();
+    const sub = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    expect(sub.status, JSON.stringify(sub.data)).toBe(201);
+    const before = await fileStatus(nestId, nodeId);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
+    expect(await fileStatus(nestId, nodeId)).toBe(before);
+  });
+
+  // #768 walk-through W-3: the document page called a send-back "Rejected"
+  // and the Stream named the reviewer by email. The file says draft (EX-1);
+  // the read says how the review ended, so the page can say "Sent back".
+  it("PO-1723 EX-1 / W-3: after a send-back the read says rejected with kind changes; a reject for good says kind reject", async () => {
+    const { app, owner, author, nestId, nodeId } = await setup();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
+    const back = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${nodeId}`, undefined, author.apiKey);
+    expect(back.data.node.status).toBe("rejected");
+    expect(back.data.node.resolutionKind).toBe("changes");
+    expect(await fileStatus(nestId, nodeId)).toBe("draft");
+
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${nodeId}`, { content: "# Seed sessions\n\nbody v2" }, author.apiKey);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "no", kind: "reject" }, owner.apiKey);
+    const gone = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${nodeId}`, undefined, author.apiKey);
+    expect(gone.data.node.resolutionKind).toBe("reject");
+  });
+
+  it("W-3: the Stream names who sent it back by display name, with how it ended", async () => {
+    const { app, owner, author, nestId, nodeId } = await setup();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
+    process.env.EXPERIMENTAL_DOC_STREAM = "true";
+    const stream = await jsonRequest(app, "GET", "/me/stream", undefined, author.apiKey).finally(() => {
+      delete process.env.EXPERIMENTAL_DOC_STREAM;
+    });
+    expect(stream.status, JSON.stringify(stream.data)).toBe(200);
+    const sentBack = stream.data.items.find((i: any) => i.nodeId === nodeId && i.rejection);
+    expect(sentBack?.rejection).toMatchObject({ by: "Reviewer", kind: "changes", note: "tighten it" });
+  });
 });
 
 describe("an author's own \"rejected\" withdraws the open review (PO-1724)", () => {
-  it("EX-1, EX-2 the review is withdrawn, and Approve publishes nothing", async () => {
+  it("PO-1724 EX-1, EX-2: the review is withdrawn, and Approve publishes nothing", async () => {
     const { app, owner, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     const upd = await jsonRequest(
@@ -258,7 +299,7 @@ describe("an author's own \"rejected\" withdraws the open review (PO-1724)", () 
     expect(await fileStatus(nestId, nodeId)).toBe("rejected");
   });
 
-  it("EX-4 the author can submit it again", async () => {
+  it("PO-1724 EX-4: the author can submit it again", async () => {
     const { app, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, { status: "rejected" }, author.apiKey);
@@ -274,7 +315,7 @@ describe("an author's own \"rejected\" withdraws the open review (PO-1724)", () 
 // on they cannot write at all (locked); with it off they can, so that is the
 // case pinned here.
 describe("a non-submitter's \"rejected\" does not withdraw someone else's review", () => {
-  it("the review stays pending for its reviewer", async () => {
+  it("PO-1724 (red team): the review stays pending for its reviewer", async () => {
     const { app, owner: editor, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     // The setup's reviewer becomes a plain editor: write access, no steward
