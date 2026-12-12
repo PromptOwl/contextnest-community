@@ -24,7 +24,7 @@ export async function getSettings(): Promise<SurfaceSettings> {
   for (const k of COLS) {
     if (row[k] === null || row[k] === undefined) continue;
     if (k === "timezone" || k === "default_seed") out[k] = String(row[k]);
-    else if (k === "dm_capture" || k === "signin_alerts") out[k] = !!Number(row[k]);
+    else if (k === "dm_capture" || k === "signin_alerts" || k === "approvals_dm") out[k] = !!Number(row[k]);
     else if (k === "seed_library_nests") out[k] = parseList(row[k]);
     else out[k] = Number(row[k]);
   }

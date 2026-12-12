@@ -19,7 +19,9 @@ import { config } from "../../../config.js";
 import { getDb } from "../../../db/client.js";
 import { track } from "../../services/work.js";
 import type { InstallRow } from "../../services/install-store.js";
-import { commit, authorizeDialog, editableItems, type Origin, type Responder } from "../../services/commit-service.js";
+import { commit, authorizeDialog, authorizeDm, decideFromDm, editableItems, DM_VERB, type DmAction, type Origin, type Responder } from "../../services/commit-service.js";
+import { getApprovalDm, reviewTitle } from "../../services/approval-dm-service.js";
+import { renderReviewNoteModal, NOTE_MAX } from "./approval-blocks.js";
 import { confirmFirstUse, activeLink, revokeLink } from "../../services/identity-service.js";
 import { bootBinding, consentToReturn, getBindingRow, isOrgAdmin, type BindingRow } from "../../services/binding-service.js";
 import { publishHome } from "../../services/home-service.js";
@@ -96,8 +98,11 @@ function originOf(p: Record<string, any>): Origin {
 // ─── signed modal metadata ───────────────────────────────────────────────────
 
 interface Meta {
-  k: "edit" | "reject" | "boot";
+  k: "edit" | "reject" | "boot" | "review";
   p?: string;
+  /** review: the approval DM the dialog is for, and which note it takes. */
+  d?: string;
+  rk?: "changes" | "reject";
   i?: string[];
   n?: string;
   f?: string;
@@ -216,6 +221,24 @@ async function openDialog(install: InstallRow, p: Record<string, any>, verb: "ed
   if (!(await openView(install, String(p.trigger_id ?? ""), view))) await responder(install, p).note(DIALOG_FAILED_NOTE);
 }
 
+/**
+ * Approvals in Slack (PO-1762 A4): Request changes / Reject on a review DM
+ * open a dialog for the required note, only after every check (as AC-CMT-06).
+ */
+async function openReviewNote(install: InstallRow, p: Record<string, any>, dmId: string, action: "changes" | "reject", confirmed = false): Promise<void> {
+  const user = String(p.user?.id ?? "");
+  const a = await authorizeDm({ installId: install.id, surfaceUserId: user, dmId, action, origin: originOf(p), responder: responder(install, p), confirmed });
+  if (!a.ok) return;
+  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, u: user, t: originOf(p).team_id, l: a.linkId, x: Date.now() + 60 * 60_000 });
+  if (!meta) {
+    await responder(install, p).note("Sending back or rejecting from Slack isn't available on this server right now. Open it in ContextNest.");
+    return;
+  }
+  if (!(await openView(install, String(p.trigger_id ?? ""), renderReviewNoteModal(meta, action, await reviewTitle(a.review))))) await responder(install, p).note(DIALOG_FAILED_NOTE);
+}
+
+const DM_ACTION_OF: Record<string, DmAction> = { [ACTION.reviewApprove]: "approve", [ACTION.reviewChanges]: "changes", [ACTION.reviewReject]: "reject" };
+
 async function generalRefusal(install: InstallRow): Promise<string> {
   const admins = (await getDb().all(
     "SELECT l.surface_user_id, l.community_user_id FROM surface_identity_links l WHERE l.install_id = ? AND l.status = 'active'",
@@ -279,9 +302,42 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
       if (typeof v.p !== "string") return;
       return openDialog(install, p, VERB_OF[id] as "edit" | "reject", v.p);
     }
+    case ACTION.reviewApprove:
+    case ACTION.reviewChanges:
+    case ACTION.reviewReject: {
+      if (typeof v.d !== "string") return;
+      const action = DM_ACTION_OF[id];
+      if (action === "approve") {
+        await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId });
+        return;
+      }
+      return openReviewNote(install, p, v.d, action);
+    }
+    case ACTION.reviewOpen:
+      return; // a link button: Slack opens the URL
     case ACTION.confirmYes:
     case ACTION.confirmNo: {
       const verb = String(v.v ?? "");
+      // A review DM's first-use confirm (PO-1762 B4): continue the original action.
+      if (typeof v.d === "string") {
+        const action = (Object.keys(DM_VERB) as DmAction[]).find((k) => DM_VERB[k] === verb);
+        if (!action || typeof v.l !== "string") return;
+        const link = await activeLink(install.id, user);
+        if (!link || link.id !== v.l) {
+          await r.note("This confirmation isn't yours.");
+          return;
+        }
+        const ans = await confirmFirstUse({ linkId: v.l, action: verb, answer: id === ACTION.confirmYes ? "yes" : "not_me" });
+        if (ans.status === "revoked") {
+          await r.note("Thanks. That link was removed and nothing was done. Your admins have been told.");
+          return;
+        }
+        if (action === "approve") {
+          await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, confirmed: true });
+          return;
+        }
+        return openReviewNote(install, p, v.d, action, true);
+      }
       if (typeof v.l !== "string" || typeof v.p !== "string" || !(COMMIT_VERBS as readonly string[]).includes(verb)) return;
       // The link must be this clicker's own.
       const link = await activeLink(install.id, user);
@@ -393,9 +449,26 @@ async function onViewSubmission(install: InstallRow, p: Record<string, any>): Pr
   const team = p.team?.id ? String(p.team.id) : null;
   const refuse: HandlerResult = { status: 403, body: { error: "This dialog can't be used." } };
   if (!meta || meta.u !== user || (meta.t ?? null) !== (team ?? null) || (install.team_id ?? null) !== (team ?? null)) return refuse;
-  const expected = view.callback_id === VIEW.edit ? "edit" : view.callback_id === VIEW.reject ? "reject" : view.callback_id === VIEW.boot ? "boot" : null;
+  const expected =
+    view.callback_id === VIEW.edit ? "edit" : view.callback_id === VIEW.reject ? "reject" : view.callback_id === VIEW.boot ? "boot" : view.callback_id === VIEW.reviewNote ? "review" : null;
   if (!expected || meta.k !== expected) return refuse;
   const values = (view.state?.values ?? {}) as Record<string, any>;
+  if (meta.k === "review") {
+    // Approvals in Slack (PO-1762 A4): the note for Request changes / Reject.
+    const dm = meta.d ? await getApprovalDm(meta.d) : null;
+    if (!dm || dm.install_id !== install.id || dm.surface_user_id !== user || !dm.channel_id || (meta.rk !== "changes" && meta.rk !== "reject")) return refuse;
+    const note = (inputValue(values, "note") ?? "").trim();
+    if (!note) return { status: 200, body: { response_action: "errors", errors: { note: "Write a note for the author." } } };
+    const origin: Origin = { source: "card", team_id: team, enterprise_id: p.enterprise?.id ? String(p.enterprise.id) : null, channel_id: dm.channel_id, clicker_home_team: p.user?.team_id ? String(p.user.team_id) : team };
+    const r = responder(install, { ...p, channel: { id: dm.channel_id } });
+    // As L3: a link changed since the dialog opened asks "Is this you?" again.
+    const sameLink = !!meta.l && (await activeLink(install.id, user))?.id === meta.l;
+    track(
+      decideFromDm({ installId: install.id, surfaceUserId: user, dmId: dm.id, action: meta.rk, note: note.slice(0, NOTE_MAX), origin, responder: r, interactionId: `view:${view.id ?? ""}`, confirmed: sameLink }),
+      "review dm decision",
+    );
+    return { status: 200, body: { response_action: "clear" } };
+  }
   if (meta.k === "boot") {
     const b = meta.b ? await getBindingRow(meta.b) : null;
     if (!b || b.install_id !== install.id) return refuse;

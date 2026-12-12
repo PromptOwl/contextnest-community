@@ -11,6 +11,22 @@ export class AppError extends Error {
 /** A review decision refused for a reason written for the person who asked; safe to show them. */
 export class ReviewRefusal extends Error {}
 
+/**
+ * A decision made for one review and version that has moved on (Approvals in
+ * Slack, PO-1762 B2/B3): `decided` when that review is no longer pending
+ * (decided, withdrawn, or replaced by a new submission), `version` when the
+ * author edited the submission since, so the pending review is now on `version`.
+ */
+export class ReviewMoved extends ReviewRefusal {
+  constructor(
+    public readonly reason: "decided" | "version",
+    public readonly version: number | null,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = "Not found") {
     super(404, message);

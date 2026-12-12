@@ -735,6 +735,9 @@ export async function revokeLink(input: { linkId: string; byUserId: string | nul
       [nowIso(), input.byUserId, input.reason ?? null, nowIso(), link.id],
     );
     await invalidateInstallGuards(link.install_id);
+    // Approvals in Slack (PO-1762 D8): review DMs sent under this link say
+    // "No longer connected" at once. Background; never fails the revoke.
+    track(import("./approval-dm-service.js").then((m) => m.disconnectLinkDms(link.id)), "approval dm disconnect");
   }
   return (await getDb().get("SELECT * FROM surface_identity_links WHERE id = ?", [link.id])) as LinkRow;
 }

@@ -5,6 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
+import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -3011,6 +3012,21 @@ export function runMigrations(db: Database.Database): void {
       if (t?.sql) ensureActiveLinkPerUserIndexSqlite(db);
     })();
     recordMigration("117_surface_connect_slack");
+  }
+
+  // 118: Approvals in Slack (PO-1762, PRD §A–C, E). One row per DM the Nest
+  //   app sends about a review (the request with its buttons, a burst
+  //   summary, the submitter's verdict), and the admin switch "Send approvals
+  //   to people in Slack" (on by default). Shared DDL with Postgres
+  //   (src/surfaces/schema-ddl-approvals.ts).
+  if (!hasMigration("118_surface_approval_dms")) {
+    db.transaction(() => {
+      db.exec(approvalDmsDdl("(datetime('now'))"));
+      const [table, column, type] = APPROVAL_DM_SETTINGS_COLUMN;
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    })();
+    recordMigration("118_surface_approval_dms");
   }
 }
 

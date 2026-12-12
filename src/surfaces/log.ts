@@ -7,7 +7,7 @@ import { slackErrorCode, SlackApiError } from "./adapters/slack/api.js";
 
 export type Step =
   | "oauth" | "events" | "interactions" | "commands" | "guard" | "ingest" | "judge" | "card" | "commit"
-  | "purge" | "notice" | "seed" | "identity" | "home" | "dm" | "lifecycle" | "alert" | "budget" | "routing" | "settings" | "channels" | "connect";
+  | "purge" | "notice" | "seed" | "identity" | "home" | "dm" | "lifecycle" | "alert" | "budget" | "routing" | "settings" | "channels" | "connect" | "approvals";
 
 /** Slack's code or the class, plus a Node/DB system code such as `SQLITE_BUSY` when there is one. */
 export function errorCode(err: unknown): string {

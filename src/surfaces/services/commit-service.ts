@@ -26,7 +26,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../../db/client.js";
 import { config } from "../../config.js";
 import { approve, reject } from "../../governance/review-service.js";
-import { canUserEdit } from "../../governance/stewardship-service.js";
+import { canUserApprove, canUserEdit } from "../../governance/stewardship-service.js";
 import { getApprovedVersion } from "../../governance/version-service.js";
 import { isPrimeDocument } from "../../governance/prime-service.js";
 import { updateNode } from "../../nodes/service.js";
@@ -42,13 +42,14 @@ import { renderConfirm } from "../adapters/slack/blockkit.js";
 import { getBindingRow, type BindingRow } from "./binding-service.js";
 import { adminFolderRefusal, ADMIN_FOLDER_REFUSAL } from "../admin-folders.js";
 import { getInstall, homeTenant, type InstallRow } from "./install-store.js";
-import { resolveActor } from "./identity-service.js";
+import { activeLink, resolveActor } from "./identity-service.js";
 import { listenerFolders, listenerFor } from "./listener-service.js";
 import { getItems, getProposal, mentionFor, nestName, updateCardOnce, type ItemRow, type ProposalRow } from "./card-service.js";
 import { canReviewAll, eligibleReviewers } from "./routing-service.js";
 import { guardKey } from "./window-guard-key.js";
 import { safeErrorMessage } from "./judge-failure.js";
-import { AppError, ReviewRefusal } from "../../shared/errors.js";
+import { AppError, ReviewMoved, ReviewRefusal } from "../../shared/errors.js";
+import { closeDm, decidedNote, disconnectLinkDms, getApprovalDm, getReview, moveDmTo, recordDmDecision, type ApprovalDmRow, type ReviewRow } from "./approval-dm-service.js";
 import { logCaught } from "../log.js";
 
 /** Edit rights for one item; a failed check counts as "no" and leaves a line (po-1447). */
@@ -729,3 +730,170 @@ export async function editableItems(items: ItemRow[]): Promise<Array<{ id: strin
   return out;
 }
 
+
+// ─── Approvals in Slack (PO-1762 B1–B5): a decision from a review DM ────────
+
+/** The three buttons on a review DM (A3). Edit & approve stays in the web app. */
+export type DmAction = "approve" | "changes" | "reject";
+/** The first-use confirm's verb for each (B4). */
+export const DM_VERB: Record<DmAction, CommitVerb> = { approve: "approve", changes: "request_changes", reject: "reject" };
+const DM_DONE: Record<DmAction, string> = { approve: "approved", changes: "sent back", reject: "rejected" };
+
+export interface DmRequest {
+  installId: string;
+  surfaceUserId: string;
+  dmId: string;
+  action: DmAction;
+  origin: Origin;
+  responder: Responder;
+  interactionId: string;
+  /** Set after a "Yes, that's me" so the confirm isn't asked again. */
+  confirmed?: boolean;
+  /** Request changes / Reject: the reviewer's note (A4, required). */
+  note?: string;
+}
+
+export type DmAuthorized =
+  | { ok: true; dm: ApprovalDmRow; review: ReviewRow; install: InstallRow; userId: string; email: string; linkId: string }
+  | { ok: false };
+
+/** B4: this install's workspace, the recipient's own DM with the bot, and a home-workspace clicker. */
+function dmOriginMatches(origin: Origin, install: InstallRow, dm: ApprovalDmRow): boolean {
+  if (origin.source !== "card" || !dm.channel_id) return false;
+  return checkInteraction(
+    { team_id: origin.team_id, enterprise_id: origin.enterprise_id, channel_id: origin.channel_id, clicker_home_team: origin.clicker_home_team },
+    { team_id: install.team_id, enterprise_id: install.enterprise_id, channel_id: dm.channel_id, install_home_team: homeTenant(install) },
+  ).ok;
+}
+
+export const NOT_CONNECTED_NOTE = "Your Slack account isn't connected to ContextNest any more, so nothing was done. Connect Slack from your Account page in ContextNest.";
+
+/**
+ * Every check before a DM decision, and before its note dialog opens (as
+ * AC-CMT-06 does for cards). Permission is checked again here, at click time
+ * (B1); approve and reject check it once more under the node lock.
+ */
+export async function authorizeDm(req: Omit<DmRequest, "interactionId"> & { interactionId?: string }): Promise<DmAuthorized> {
+  const dm = await getApprovalDm(req.dmId);
+  const install = dm ? await getInstall(dm.install_id) : null;
+  if (!dm || dm.kind !== "review" || !install || install.id !== req.installId || install.status !== "active" || !dmOriginMatches(req.origin, install, dm) || dm.surface_user_id !== req.surfaceUserId) {
+    await req.responder.note(ORG_ONLY(orgName()));
+    return { ok: false };
+  }
+  const review = dm.review_id ? await getReview(dm.review_id) : null;
+  if (!review) {
+    await req.responder.note("This review no longer exists. Nothing changed.");
+    return { ok: false };
+  }
+  // D8: the link the DM went to must still be this person's.
+  const link = await activeLink(install.id, req.surfaceUserId);
+  if (!link || link.community_user_id !== dm.community_user_id) {
+    await disconnectLinkDms(dm.link_id);
+    await req.responder.note(NOT_CONNECTED_NOTE);
+    return { ok: false };
+  }
+  // B3: decided or withdrawn already: say who and when, change nothing.
+  if (review.status !== "pending" || dm.state === "closed") {
+    if (review.status !== "pending") await closeDm(dm.id);
+    await req.responder.note(await decidedNote(review));
+    return { ok: false };
+  }
+  // B4: "Is this you?" for email-matched links; Connect Slack links skip it.
+  const actor = await resolveActor({ installId: install.id, surfaceUserId: req.surfaceUserId, action: DM_VERB[req.action], nestId: review.nest_id });
+  if (actor.status === "rate_limited" || actor.status === "needs_link") {
+    await req.responder.note(actor.status === "rate_limited" ? actor.message : NOT_CONNECTED_NOTE);
+    return { ok: false };
+  }
+  if (actor.status === "confirm" && !req.confirmed) {
+    const value = JSON.stringify({ d: dm.id, v: DM_VERB[req.action], l: actor.linkId });
+    await req.responder.note(actor.prompt.replace(/\*\*/g, "*"), renderConfirm(actor.prompt, value));
+    return { ok: false };
+  }
+  const u = await userRow(actor.userId);
+  if (!u || u.is_service) {
+    await req.responder.note("Only a person can decide a review. Nothing changed.");
+    return { ok: false };
+  }
+  // B1: the same gate as the web app, at click time. Rejecting publishes nothing, so admin-only folders don't apply to it.
+  const may = await canUserApprove(review.nest_id, review.node_id, u.email, { requestedBy: review.requested_by, ignoreAdminFolders: req.action !== "approve" }).catch((err) => {
+    logCaught("approvals", err, { nest: review.nest_id, call: "can_approve" }, "warn");
+    return { allowed: false, reason: REFUSED };
+  });
+  if (!may.allowed) {
+    await req.responder.note(`Nothing was ${DM_DONE[req.action]}: ${may.reason}`);
+    return { ok: false };
+  }
+  // B2: the buttons act only on the version they were sent for.
+  if (Number(review.version) !== Number(dm.version)) {
+    await moveDmTo(dm.id, Number(review.version));
+    await req.responder.note(`Nothing was ${DM_DONE[req.action]}: the author updated this to v${review.version} since. Review the new version.`);
+    return { ok: false };
+  }
+  return { ok: true, dm, review, install, userId: u.id, email: u.email, linkId: actor.linkId };
+}
+
+/**
+ * Approve, Request changes or Reject from a review DM (B1–B5), as the linked
+ * person, through review-service, bound to the review and version the DM was
+ * sent for. Every copy of the DM is then updated by the review's own
+ * "resolved" event (C1), from here or from anywhere else.
+ */
+export async function decideFromDm(req: DmRequest): Promise<{ status: "done" | "stopped" }> {
+  if (req.action !== "approve" && !req.note?.trim()) {
+    await req.responder.note("A note is required. Nothing changed.");
+    return { status: "stopped" };
+  }
+  const a = await authorizeDm(req);
+  if (!a.ok) return { status: "stopped" };
+  const expect = { reviewId: a.review.id, version: Number(a.dm.version) };
+  try {
+    if (req.action === "approve") {
+      await approve({
+        nestId: a.review.nest_id,
+        nodeId: a.review.node_id,
+        approvedBy: a.email,
+        note: "Approved from Slack",
+        baseUrl: config.PUBLIC_BASE_URL || undefined,
+        // B5: the version history records the client as Slack.
+        client: {
+          agent: "slack",
+          client: "slack",
+          surface: a.install.surface,
+          install_id: a.install.id,
+          surface_user_id: req.surfaceUserId,
+          conversation_id: a.dm.channel_id ?? "",
+          review_id: a.review.id,
+          interaction_id: req.interactionId.slice(0, 200),
+        },
+        expect,
+      });
+    } else {
+      await reject({
+        nestId: a.review.nest_id,
+        nodeId: a.review.node_id,
+        rejectedBy: a.email,
+        note: req.note!.trim(),
+        kind: req.action === "changes" ? "changes" : "reject",
+        baseUrl: config.PUBLIC_BASE_URL || undefined,
+        expect,
+      });
+    }
+  } catch (err) {
+    if (err instanceof ReviewMoved) {
+      if (err.reason === "version" && err.version != null) {
+        await moveDmTo(a.dm.id, err.version);
+        await req.responder.note(`Nothing was ${DM_DONE[req.action]}: the author updated this to v${err.version} since. Review the new version.`);
+      } else {
+        await closeDm(a.dm.id);
+        const now = await getReview(a.review.id);
+        await req.responder.note(now ? await decidedNote(now) : "This review was already decided. Nothing changed.");
+      }
+      return { status: "stopped" };
+    }
+    console.error(`[surfaces] review dm ${req.action} refused: ${err instanceof Error ? err.constructor.name : "error"} nest=${a.review.nest_id} review=${a.review.id}`);
+    await req.responder.note(`Nothing was ${DM_DONE[req.action]}: ${refusalText(err)}`);
+    return { status: "stopped" };
+  }
+  await recordDmDecision(a.dm.id, { userId: a.userId, surfaceUserId: req.surfaceUserId, action: req.action });
+  return { status: "done" };
+}

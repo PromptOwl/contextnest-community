@@ -40,6 +40,7 @@ import { dispatchEvent } from "../notify/dispatch.js";
 import { notifyNestEvent } from "../notify/notify.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import { insertNotification } from "../notify/inbox.js";
+import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 
 /** The last rung: the nest owner. Nothing escalates past it. */
 export const MAX_ESCALATION_LEVEL = 3;
@@ -273,6 +274,9 @@ export async function reviewSlaTick(
       );
       try {
         await notifyEscalation(r, next.level, next.recipients, hoursWaiting);
+        // Approvals in Slack (PO-1762 A6): an "Overdue" reply to people
+        // already DM'd, a new DM to anyone reached for the first time.
+        surfacesReviewEvent({ type: "escalated", reviewId: r.id, recipients: next.recipients });
       } catch (err) {
         // The rung stays claimed (at-most-once): this ping is lost, not retried.
         console.warn(

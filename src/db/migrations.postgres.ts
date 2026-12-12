@@ -5,6 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
+import { approvalDmsPostgres } from "../surfaces/schema-ddl-approvals.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -142,6 +143,7 @@ export const HISTORICAL_MIGRATIONS = [
   "111_access_request_invited_by",
   "115_nest_opens_on",
   "117_surface_connect_slack",
+  "118_surface_approval_dms",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1682,6 +1684,10 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
   // per-person DM switch, the sign-in state's purpose, nonce hash and PKCE
   // verifier, and the workspace name. Idempotent.
   await db.exec(connectSlackPostgres());
+
+  // Migration 118 parity: Approvals in Slack (PO-1762). The DM rows and the
+  // admin switch "Send approvals to people in Slack". Idempotent.
+  await db.exec(approvalDmsPostgres(NOW));
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

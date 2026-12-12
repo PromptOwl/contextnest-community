@@ -6156,6 +6156,8 @@ export interface SurfacesSettingsView {
   reviewer_daily_cards: number;
   conversation_daily_cards: number;
   dm_capture: boolean;
+  /** PO-1762 E1: review requests as Slack DMs (default on). */
+  approvals_dm?: boolean;
   [k: string]: unknown;
 }
 

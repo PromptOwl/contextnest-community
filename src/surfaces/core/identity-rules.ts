@@ -109,7 +109,7 @@ export function checkInteraction(
 }
 
 /** Commit-class actions that need the first-use confirm (§4.11). */
-export const COMMIT_VERBS = ["approve", "edit", "reject", "approve_selected", "update_record", "keep_record"] as const;
+export const COMMIT_VERBS = ["approve", "edit", "reject", "approve_selected", "update_record", "keep_record", "request_changes"] as const;
 export type CommitVerb = (typeof COMMIT_VERBS)[number];
 
 const VERB_WORDS: Record<CommitVerb, string> = {
@@ -119,6 +119,8 @@ const VERB_WORDS: Record<CommitVerb, string> = {
   approve_selected: "approve the selected items of",
   update_record: "update the record from",
   keep_record: "keep the record over",
+  // Approvals in Slack (PO-1762 A4): Request changes on a review DM.
+  request_changes: "send back for changes",
 };
 
 export function firstUsePrompt(verb: CommitVerb, identity: { name: string | null; email: string }): string {

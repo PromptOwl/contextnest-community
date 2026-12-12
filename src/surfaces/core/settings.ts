@@ -19,6 +19,8 @@ export interface SurfaceSettings {
   dm_capture: boolean;
   /** Round 8: sign-in alerts for sealed-nest owners, default ON. Turning it off notifies every owner. */
   signin_alerts: boolean;
+  /** PO-1762 E1: "Send approvals to people in Slack": review requests by DM, default ON. */
+  approvals_dm: boolean;
   /** §13: the seed a DM personal nest gets ("" = none). A bundled seed id, or "<library nest id>:<seed id>". */
   default_seed: string;
   /** §13: nests a server admin marks as seed libraries. */
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: SurfaceSettings = {
   timezone: "UTC",
   dm_capture: false,
   signin_alerts: true,
+  approvals_dm: true,
   default_seed: "generic-team",
   seed_library_nests: [],
 };
@@ -48,7 +51,7 @@ export const BUFFER_TTL_CEILING_HOURS = 24;
 
 export class SettingsError extends Error {}
 
-const RANGES: Record<Exclude<keyof SurfaceSettings, "timezone" | "dm_capture" | "signin_alerts" | "default_seed" | "seed_library_nests">, { min: number; max: number; integer: boolean }> = {
+const RANGES: Record<Exclude<keyof SurfaceSettings, "timezone" | "dm_capture" | "signin_alerts" | "approvals_dm" | "default_seed" | "seed_library_nests">, { min: number; max: number; integer: boolean }> = {
   quiet_minutes: { min: 5, max: 240, integer: true },
   window_max_age_hours: { min: 1, max: 12, integer: true },
   buffer_ttl_hours: { min: 1, max: BUFFER_TTL_CEILING_HOURS, integer: true },
@@ -89,6 +92,11 @@ export function applySettingsPatch(current: SurfaceSettings, patch: Record<strin
     if (k === "signin_alerts") {
       if (typeof v !== "boolean") throw new SettingsError("signin_alerts must be true or false");
       next.signin_alerts = v;
+      continue;
+    }
+    if (k === "approvals_dm") {
+      if (typeof v !== "boolean") throw new SettingsError("approvals_dm must be true or false");
+      next.approvals_dm = v;
       continue;
     }
     const r = RANGES[k as keyof typeof RANGES];

@@ -10,7 +10,8 @@ import { getDb } from "../db/client.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
-import { ConflictError, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { ConflictError, ReviewMoved, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 import { assertDeletionRequestable } from "../structure/writes.js";
 import {
   notifyReviewRequested,
@@ -232,6 +233,10 @@ export async function submitForReview(params: {
     );
   }
 
+  // Approvals in Slack (PO-1762 A1): each eligible reviewer with a linked
+  // Slack account gets a DM. Background; never fails the submission.
+  surfacesReviewEvent({ type: "requested", reviewId: id, baseUrl: params.baseUrl });
+
   return (await getReviewRequest(id))!;
 }
 
@@ -280,6 +285,33 @@ export async function repointPendingReview(params: {
       [params.nestId, params.nodeId, params.newVersion],
     );
   });
+
+  // Approvals in Slack (PO-1762 B2): reviewer DMs move to the new version.
+  surfacesReviewEvent({ type: "moved", reviewId: pending.id });
+}
+
+/**
+ * Approvals in Slack (PO-1762 B2/B3): a decision bound to one review and
+ * version refuses a review that has moved on. Runs inside the node lock, so
+ * an author edit can't land between this check and the decision.
+ */
+export interface ExpectedReview {
+  reviewId: string;
+  version: number;
+}
+function assertExpectedReview(
+  pending: { id: string; version: number } | undefined,
+  current: number,
+  expect: ExpectedReview | undefined,
+): void {
+  if (!expect) return;
+  if (!pending || pending.id !== expect.reviewId) {
+    throw new ReviewMoved("decided", null, "This review was already decided or withdrawn.");
+  }
+  const now = Number(current || pending.version);
+  if (Number(pending.version) !== expect.version || now !== expect.version) {
+    throw new ReviewMoved("version", now, `Updated to v${now}. Review again.`);
+  }
 }
 
 // ─── Approve ────────────────────────────────────────────────────────────
@@ -300,6 +332,8 @@ export async function approve(params: {
   withEdits?: boolean;
   /** The API key the decision came on (null: a session). Tells an agent's own key from its hirer's login. */
   deciderKeyId?: string | null;
+  /** Act only on this review at this version (Approvals in Slack, PO-1762 B2/B3); else ReviewMoved. */
+  expect?: ExpectedReview;
 }): Promise<ReviewRequest> {
   return withWriteStats(params.nestId, "approve", () => approveInner(params));
 }
@@ -320,6 +354,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
       [params.nestId, params.nodeId],
     )) as any;
 
+    assertExpectedReview(pending, version, params.expect);
     if (!pending) {
       throw new ReviewRefusal("No pending review for this node");
     }
@@ -687,6 +722,10 @@ async function notifyApproved(p: {
       note: p.note || null,
     }, { nestId: p.nestId });
   }
+
+  // Approvals in Slack (PO-1762 C1, C2): reviewer DMs update in place; the
+  // submitter, if linked, hears the verdict.
+  surfacesReviewEvent({ type: "resolved", reviewId: p.pending.id, baseUrl: p.baseUrl });
 }
 
 // ─── Reject ─────────────────────────────────────────────────────────────
@@ -704,6 +743,8 @@ export async function reject(params: {
   /** Request origin, for building the notification's document link. */
   baseUrl?: string;
   deciderKeyId?: string | null;
+  /** Act only on this review at this version (Approvals in Slack, PO-1762 B2/B3); else ReviewMoved. */
+  expect?: ExpectedReview;
 }): Promise<ReviewRequest> {
   const kind = params.kind === "reject" ? "reject" : "changes";
   // Same lock as approve: serialize against a concurrent author edit so the
@@ -717,6 +758,7 @@ export async function reject(params: {
       [params.nestId, params.nodeId],
     )) as any;
 
+    assertExpectedReview(pending, version, params.expect);
     if (!pending) {
       throw new ReviewRefusal("No pending review for this node");
     }
@@ -798,6 +840,9 @@ export async function reject(params: {
     label: rejectCtx.label,
   });
 
+  // Approvals in Slack (PO-1762 C1, C2).
+  surfacesReviewEvent({ type: "resolved", reviewId: pending.id, baseUrl: params.baseUrl });
+
   return (await getReviewRequest(pending.id))!;
 }
 
@@ -848,7 +893,7 @@ export async function cancelReview(params: {
 }): Promise<ReviewRequest | null> {
   // Same lock as approve/reject so a cancel can't interleave with an author
   // edit and release the lock while an edit is mid-write.
-  return withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), async () => {
+  const cancelled = await withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), async () => {
     const db = getDb();
 
     const pending = (await db.get(
@@ -892,6 +937,9 @@ export async function cancelReview(params: {
 
     return (await getReviewRequest(pending.id))!;
   });
+  // Approvals in Slack (PO-1762 C1): withdrawn, so reviewer DMs say so.
+  if (cancelled) surfacesReviewEvent({ type: "resolved", reviewId: cancelled.id });
+  return cancelled;
 }
 
 /**
@@ -917,7 +965,7 @@ export async function withdrawReviewAsSystem(params: {
     | { node_id: string }
     | undefined;
   if (!row) return null;
-  return withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
+  const withdrawn = await withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
     const pending = (await db.get("SELECT * FROM review_requests WHERE id = ? AND nest_id = ? AND status = 'pending'", [params.reviewId, params.nestId])) as any;
     if (!pending) return null;
     const r = await db.run(
@@ -930,6 +978,8 @@ export async function withdrawReviewAsSystem(params: {
     await db.run("UPDATE node_versions SET status = 'draft' WHERE nest_id = ? AND node_id = ? AND version = ?", [params.nestId, pending.node_id, pending.version]);
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
   });
+  if (withdrawn) surfacesReviewEvent({ type: "resolved", reviewId: params.reviewId });
+  return withdrawn;
 }
 
 // ─── Queue ──────────────────────────────────────────────────────────────
