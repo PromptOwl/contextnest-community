@@ -129,4 +129,12 @@ describe("R-2 a steward on one document is not shown the roster", () => {
     expect(known.needs_access).toBeUndefined();
     expect(JSON.stringify(known).replace(vic.email, "X")).toEqual(JSON.stringify(unknown).replace("nobody@nowhere.test", "X"));
   });
+
+  it("Steve is still listed as a steward, not a share holder: a channel's audience counts him (PO-1757)", async () => {
+    const { listNestPeople } = await import("../src/nests/people-service.js");
+    const people = await listNestPeople(commons);
+    expect(people.find((p) => p.email === steve.email)).toMatchObject({ source: "steward", partial: true });
+    expect(people.find((p) => p.email === sam.email)).toMatchObject({ source: "grant" });
+    expect(people.find((p) => p.email === vic.email)?.partial).toBeUndefined();
+  });
 });

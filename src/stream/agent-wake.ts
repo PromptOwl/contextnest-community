@@ -235,7 +235,7 @@ async function overLimit(nestId: string, threadId: string, handle: string): Prom
 // ─── In-house relays (Agents room, PO-1655) ────────────────────────────
 
 /** An in-house agent taking its turn in a crew task (agents/crew.ts). */
-export const AGENT_RELAY_EVENT = "agent.relay";
+const AGENT_RELAY_EVENT = "agent.relay";
 
 /**
  * May `handle` take another turn in this thread now? The same fence as a

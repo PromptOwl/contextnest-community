@@ -1,0 +1,40 @@
+/**
+ * The one rule for a person losing their place in a nest (rollup 4
+ * walk-throughs W-2 and B-1).
+ *
+ * Every path that can take a person's place away calls this after its own
+ * change has committed: removing a collaborator, leaving the nest, removing
+ * someone from a team shared onto it, replacing that team's roster,
+ * unsharing the team, deleting the team. For each person it
+ *   1. drops their chat membership rows (chat/orphan-memberships.ts), which
+ *      would otherwise keep the nest in their list as a share,
+ *   2. drops their personal pins once they reach the nest no other way,
+ *   3. tells their open screens that their chat changed,
+ * and then lets the nest's channel nests follow (PO-1555).
+ *
+ * Each step checks "still reaches the nest another way" itself, so calling
+ * this for someone who is still a member (a collaborator who also left a
+ * team) changes nothing for them.
+ */
+import { getDb } from "../db/client.js";
+import { dropOrphanChatMemberships } from "../chat/orphan-memberships.js";
+import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
+
+export async function settleLostAccess(nestId: string, userIds: Iterable<string>): Promise<void> {
+  const people = [...new Set(userIds)].filter(Boolean);
+  if (people.length === 0) return;
+  const { announceWork } = await import("../me/work-events.js");
+  for (const userId of people) {
+    await dropOrphanChatMemberships(getDb(), { nestId, userId });
+    await dropPersonalPinsIfGone(nestId, userId);
+    announceWork(userId, "chat");
+  }
+  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
+}
+
+/** The same rule for a team change: every nest in `nestIds` (the nests that
+ *  shared the team, read before the change) for every person in `userIds`. */
+export async function settleLostTeamAccess(nestIds: string[], userIds: Iterable<string>): Promise<void> {
+  const people = [...new Set(userIds)];
+  for (const nestId of nestIds) await settleLostAccess(nestId, people);
+}

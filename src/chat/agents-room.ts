@@ -34,13 +34,13 @@ import { isConversationId, privateFlags } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
 
 /** `agents` itself is reserved (nodes/channels/agents.md reads as an AGENTS.md). */
-export const AGENTS_ROOM = "agents-room";
+const AGENTS_ROOM = "agents-room";
 /** Newest agent messages scanned, and threads listed. */
 const SCAN = 1000;
 const MAX_THREADS = 40;
 const EXCERPT = 280;
 
-export interface RoomThread {
+interface RoomThread {
   nest_id: string;
   nest_name: string;
   node_id: string;
@@ -66,7 +66,7 @@ export interface RoomThread {
   last_at: string;
 }
 
-export interface RoomInfo {
+interface RoomInfo {
   nest_id: string;
   nest_name: string;
   /** The room exists: open it as the channel `agents`. */
@@ -75,7 +75,7 @@ export interface RoomInfo {
   can_create: boolean;
 }
 
-export interface AgentsRoomView {
+interface AgentsRoomView {
   rooms: RoomInfo[];
   threads: RoomThread[];
   /** My own runs with no thread (Hootie's subagents on Home), newest first. */

@@ -49,7 +49,7 @@ export const HOOTIE_APP_RECIPE = [
 
 export type AppFile = "data" | "page" | "view";
 export const APP_FILES: AppFile[] = ["data", "page", "view"];
-export const APP_ROOT = "apps";
+const APP_ROOT = "apps";
 
 /** "Customer follow-ups" → "customer-follow-ups" (the same slug rule as node ids). */
 export const appSlug = (name: string): string =>

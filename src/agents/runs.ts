@@ -44,7 +44,7 @@ import { deserializeClient, serializeClient } from "../shared/client-metadata.js
 import { emitChatEvent } from "../chat/events.js";
 import { containerReadVerdict } from "../chat/containers.js";
 
-export type RunStatus = "running" | "done" | "stopped" | "failed" | "paused";
+type RunStatus = "running" | "done" | "stopped" | "failed" | "paused";
 
 export interface RunStep {
   tool: string;
@@ -122,7 +122,7 @@ export interface RunHandle {
   stopped(): boolean;
 }
 
-export interface StartRun {
+interface StartRun {
   nestId: string;
   container: string | null;
   threadId: string | null;
@@ -183,7 +183,7 @@ function paused(p: StartRun): AgentRunView {
   return h.finish("paused");
 }
 
-export interface RunViewer {
+interface RunViewer {
   nestId: string;
   userId: string;
   userEmail: string;

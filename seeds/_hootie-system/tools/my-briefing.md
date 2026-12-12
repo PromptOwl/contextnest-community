@@ -1,5 +1,5 @@
 ---
-title: my_briefing
+title: Catch up on what changed
 name: my_briefing
 binds_to: mcp:context_my_work
 args: { sections: [briefing] }

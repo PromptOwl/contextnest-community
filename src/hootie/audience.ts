@@ -10,7 +10,8 @@
  *
  * Built in one place: prepareTurn() puts the audience on the turn's
  * principal, and every document the turn reads passes `narrow()` — the first
- * retrieval and each search (resolveContext), the standing documents. Reads
+ * retrieval and each search (resolveContext), the standing documents, a nest
+ * agent's own document (prepare.ts persona). Reads
  * that don't go through it are not offered in a channel turn (`allows`);
  * writes still become proposals on the asker's own card.
  *
@@ -22,7 +23,7 @@ import { getApprovedVersions } from "../governance/version-service.js";
 import { approvedBodyOrNull } from "../nodes/readable-body.js";
 import { channelNameOf, isChannelId } from "../channels/channel-node.js";
 import { isConversationId, isPrivateContainer, listPeople } from "../chat/containers.js";
-import { listNestPeople } from "../nests/people-service.js";
+import { addedToNest, listNestPeople } from "../nests/people-service.js";
 
 /** The reads a channel turn keeps: each reaches documents only through `narrow()`. */
 const AUDIENCE_READS = new Set(["context_search", "hand_off"]);
@@ -48,7 +49,7 @@ export class ChannelAudience {
     const people = (await isPrivateContainer(nestId, channelId))
       ? (await listPeople(nestId, channelId)).map((p) => ({ userId: p.user_id, email: p.email }))
       : [
-          ...(await listNestPeople(nestId)).filter((p) => p.source !== "grant" && p.userId).map((p) => ({ userId: p.userId!, email: p.email })),
+          ...(await listNestPeople(nestId)).filter((p) => addedToNest(p) && p.userId).map((p) => ({ userId: p.userId!, email: p.email })),
           ...(await listPeople(nestId, channelId)).map((p) => ({ userId: p.user_id, email: p.email })),
         ];
     const byId = new Map([asker, ...people].map((m) => [m.userId, { userId: m.userId, email: m.email.toLowerCase() }]));

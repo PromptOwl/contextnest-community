@@ -20,25 +20,31 @@ describe("PO-1633: the model-key sentence", () => {
     }
   });
 
-  it("EX-1 an admin's Hootie panel shows the server's sentence, without a doubled name", () => {
+  it("EX-1 / W-4 an admin's Hootie panel names the key state once, with the server's sentence and a button to Server settings", () => {
     const c = hootieNoKeyCopy("Hootie", true, BYOK);
-    expect(c.title).toBe("Hootie has no model key");
+    expect(c.title).toBe("Hootie isn't set up yet");
     expect(c.body).toBe(BYOK);
+    expect(`${c.title} ${c.body}`.match(/model key/gi)).toHaveLength(1);
+    expect(c.body).toContain("Server settings → Hootie → Model gateway");
     expect(`${c.title} ${c.body}`).not.toMatch(/Hootie and Hootie/);
     expect(c.showSettings).toBe(true);
+    expect(c.settingsLabel).toBe("Open Server settings");
   });
 
-  it("EX-6 (denied) someone else is told to ask an admin, with no Settings button", () => {
+  it("EX-6 / W-3 (denied) someone else gets one line saying who can fix it, with no Settings button", () => {
     const c = hootieNoKeyCopy("Hootie", false, BYOK);
-    expect(c.body).toContain(NO_MODEL_KEY);
-    expect(c.body).toMatch(/ask your server admin/i);
+    expect(c.title).toBe("");
+    expect(c.body).toBe("Hootie isn't set up yet; ask a server admin.");
     expect(c.showSettings).toBe(false);
   });
 
-  it("EX-2 Settings with no credential says the same sentence, never PromptOwl's virtual key", () => {
-    const line = modelSourceLine(null, BYOK);
-    expect(line).toBe(BYOK);
-    expect(line).not.toMatch(/virtual key/);
+  it("EX-2 / W-5 Settings with no credential says what is true and where on that page to fix it", () => {
+    expect(modelSourceLine(null, BYOK)).toBe(BYOK);
+    const here = modelSourceLine(null, BYOK, true);
+    expect(here.startsWith(NO_MODEL_KEY)).toBe(true);
+    expect(here).toContain("Model gateway on this page");
+    expect(here).not.toMatch(/A server admin|virtual key/);
+    expect(modelSourceLine(null, BYOK, false)).not.toMatch(/server admin/i);
   });
 
   it("EX-4 Settings on PromptOwl's gateway says it uses the virtual key on credits", () => {

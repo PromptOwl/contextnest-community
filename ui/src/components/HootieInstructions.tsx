@@ -3,7 +3,7 @@
  * organization's (Settings → Hootie, admins) or the person's own (Account).
  * Each layer is a governed document in Hootie's system nest: the editor
  * saves a version, History shows every version and its diff, and Try it
- * asks Hootie the same question with the live text and with the text in the
+ * asks Hootie the same question with the published text and with the text in the
  * editor, side by side — the model is called only when Try it is pressed.
  *
  * The organization's document has two parts, written as two headings in the
@@ -24,18 +24,21 @@ import { nestPath } from "@/lib/nest-url";
 import { DiffViewer } from "./governance/DiffViewer";
 import { unifiedDiff } from "./governance/diff-util";
 import { HootieAnswerMarkdown } from "./HootieAnswer";
+import { PUBLISH, statusWord } from "@/lib/lifecycle-status";
 
 const ORG_TEMPLATE = "## Required\n\n\n\n## Defaults\n\n";
 
+// One name per layer, the same as its document's title in Hootie's system
+// nest (src/hootie/instructions.ts ORG_TITLE / PERSON_TITLE; W-3).
 const COPY = {
   organization: {
-    title: "Instructions for your organization",
-    hint: "How Hootie works for everyone. Rules under Required can't be changed by a nest or a person. Saved as a draft; publish it to make it live.",
+    title: "Organization instructions for Hootie",
+    hint: "How Hootie works for everyone. Rules under Required can't be changed by a nest or a person. Saved as a draft, on its own (not with Save changes); publish it to make it the published version.",
     placeholder: "",
   },
   me: {
-    title: "How Hootie should work with me",
-    hint: "Only your answers change. Every save is a version you can go back to.",
+    title: "Personal instructions for Hootie",
+    hint: "Only your answers change. Server admins can read it. Every save is a version you can go back to.",
     placeholder: "For example: Call me Priya. Keep answers short.",
   },
 } as const;
@@ -58,6 +61,8 @@ export function HootieInstructions({ layer }: { layer: api.InstructionLayerName 
     try {
       await fn();
       setText(null);
+      // Try it compared the text before this save: its answers are stale (W-10).
+      setPanel((p) => (p === "try" ? "none" : p));
       await qc.invalidateQueries({ queryKey: key });
       toast.success(done);
     } catch (e: any) {
@@ -100,14 +105,14 @@ export function HootieInstructions({ layer }: { layer: api.InstructionLayerName 
           {layer === "me" ? "Save" : "Save draft"}
         </Button>
         {layer === "organization" && state.draft && !dirty && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(api.publishHootieInstructions, "Published. Hootie uses it now.")} data-testid="hootie-instructions-organization-publish">
-            Publish v{state.draft.version}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => api.publishHootieInstructions(state.draft!.version, state.draft!.text), `Published v${state.draft!.version}. Hootie uses it now.`)} data-testid="hootie-instructions-organization-publish">
+            {PUBLISH} v{state.draft.version}
           </Button>
         )}
         <span className="flex-1" />
         {layer === "organization" && state.system_nest && (
           <a href={nestPath(state.system_nest)} className="text-xs text-muted-foreground underline hover:text-foreground" data-testid="hootie-system-nest-link">
-            Prompts and tools
+            Hootie's prompts and tools
           </a>
         )}
         <Button size="sm" variant="ghost" onClick={() => setPanel(panel === "try" ? "none" : "try")} aria-pressed={panel === "try"} data-testid={`hootie-instructions-${layer}-try`}>
@@ -129,8 +134,8 @@ function LayerStatus({ state }: { state: api.InstructionLayerState }) {
   if (!state.live && !state.draft) return <span className="text-xs text-muted-foreground">Not set</span>;
   return (
     <span className="text-xs text-muted-foreground" data-testid="hootie-instructions-status">
-      {state.live ? `Live v${state.live.version} · ${relTime(state.live.approved_at)}` : "Not live yet"}
-      {state.draft ? ` · draft v${state.draft.version} waiting` : ""}
+      {state.live ? `${statusWord("published")} v${state.live.version} · ${relTime(state.live.approved_at)}` : "Not published yet"}
+      {state.draft ? ` · ${statusWord("draft")} v${state.draft.version} waiting` : ""}
     </span>
   );
 }
@@ -174,7 +179,7 @@ function TryIt({ layer, draft }: { layer: api.InstructionLayerName; draft: strin
       </form>
       {(live || next) && (
         <div className="grid gap-3 md:grid-cols-2">
-          <TryColumn label="Live" answer={live} />
+          <TryColumn label={statusWord("published")} answer={live} />
           <TryColumn label="With your changes" answer={next} accent />
         </div>
       )}
@@ -211,8 +216,12 @@ function LayerHistory({ layer }: { layer: api.InstructionLayerName }) {
         <li key={v.version}>
           <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-muted/50" onClick={() => setOpen(open === v.version ? null : v.version)} aria-expanded={open === v.version}>
             <span className="font-medium">v{v.version}</span>
-            <span className={cn("rounded px-1.5 py-0.5 text-[10px]", v.state === "live" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground")}>{v.state === "live" ? "Live" : v.state === "draft" ? "Draft" : "Earlier"}</span>
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{v.author}</span>
+            {v.state !== "earlier" && (
+              <span className={cn("rounded px-1.5 py-0.5 text-[10px]", v.state === "live" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground")}>
+                {statusWord(v.state === "live" ? "published" : "draft")}
+              </span>
+            )}
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">{v.author_name}</span>
             <span className="shrink-0 text-muted-foreground">{relTime(v.at)}</span>
           </button>
           {open === v.version && <DiffViewer className="mx-3 mb-3" patch={unifiedDiff(versions[i + 1]?.text ?? "", v.text)} />}

@@ -14,12 +14,15 @@
  * steward. Org and public nests are left alone: there the person may still
  * reach the nest (and its chat) through the visibility.
  *
- * Two callers. Removing a collaborator drops that person's rows on every
- * channel and conversation, in the same transaction as the removal: they keep
- * nothing. Migration 120 clears the rows removals left before this, on every
- * nest, once, but only on conversations and private channels. A share on a
- * public channel can also be an owner's deliberate share to a guest (POST
- * /grants allows it there), and nothing stored tells the two apart. Type
+ * Two callers. Every path that takes a person's place in a nest away
+ * (removing a collaborator, leaving, a team removal, unshare or delete; see
+ * nests/lost-access.ts) drops that person's rows on every channel and
+ * conversation once the change has committed: they keep nothing (walk-through
+ * W-2 and B-1). Migration 120 clears the rows removals left before this, on every
+ * nest, once, on conversations, private channels, and public channels the
+ * person joined themselves. Any other share on a public channel can be an
+ * owner's deliberate share to a guest (POST /grants allows it there), and
+ * nothing stored tells the two apart, so the backfill leaves it alone. Type
  * imports only: the migrations load it.
  */
 import type { Querier } from "../db/adapter.js";
@@ -42,18 +45,23 @@ const orphanIds = (targets: string) => `
 
 /** Every chat container: a removed person keeps none of them. */
 const ANY_CHAT = `(g.target LIKE 'nodes/channels/%' OR g.target LIKE 'nodes/conversations/%')`;
-/** Conversations and private channels (tagged #private, chat/containers.ts PRIVATE_TAG). */
-const PRIVATE_CHAT = `(g.target LIKE 'nodes/conversations/%' OR (g.target LIKE 'nodes/channels/%' AND EXISTS (
-       SELECT 1 FROM node_tag_index ti WHERE ti.nest_id = g.nest_id AND ti.node_id = g.target AND ti.tag_name = 'private')))`;
+/** The rows migration 120 may clear: conversations, private channels
+ *  (tagged #private, chat/containers.ts PRIVATE_TAG), and a public channel's
+ *  row the person made by joining it themselves (granted_by is their own
+ *  address: nobody shares a channel to themselves, so it is never an owner's
+ *  guest share). */
+const BACKFILL_CHAT = `(g.target LIKE 'nodes/conversations/%' OR (g.target LIKE 'nodes/channels/%' AND (EXISTS (
+       SELECT 1 FROM node_tag_index ti WHERE ti.nest_id = g.nest_id AND ti.node_id = g.target AND ti.tag_name = 'private')
+     OR EXISTS (SELECT 1 FROM users WHERE id = g.user_id AND LOWER(email) = LOWER(g.granted_by)))))`;
 
-/** Migration 120: every orphan on a conversation or private channel, on every nest. */
-export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${orphanIds(PRIVATE_CHAT)});`;
+/** Migration 120: every orphan in BACKFILL_CHAT, on every nest. */
+export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${orphanIds(BACKFILL_CHAT)});`;
 
 /** One person's orphans in one nest. Params: (nestId, userId). */
 const ORPHAN_CHAT_MEMBERSHIPS_OF = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT)} AND g.nest_id = ? AND g.user_id = ?)`;
 
-/** Drop one person's orphaned membership rows in a nest; run it with the
- *  transaction that removed their access. */
+/** Drop one person's orphaned membership rows in a nest. Called only by
+ *  settleLostAccess (nests/lost-access.ts), after the access change. */
 export async function dropOrphanChatMemberships(
   q: Pick<Querier, "run">,
   who: { nestId: string; userId: string },

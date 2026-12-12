@@ -48,7 +48,7 @@ import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 const defaultSections = (): MyWorkSection[] => availableMyWorkSections().filter((s) => s !== "notifications" && s !== "saved");
 /** What the tool reads of a call's context: nothing else is needed, so a
  *  caller with no engine (Hootie on Home) passes exactly this. */
-export type MyWorkContext = Pick<McpToolContext, "userId" | "userEmail" | "nestId" | "client" | "crossNest">;
+type MyWorkContext = Pick<McpToolContext, "userId" | "userEmail" | "nestId" | "client" | "crossNest">;
 
 /** The sections the totals are built from. */
 const CORE_SECTIONS: MyWorkSection[] = ["mentions", "items", "assigned", "waiting", "notifications"];
@@ -203,5 +203,5 @@ async function briefingSection(ctx: MyWorkContext): Promise<ToolResult> {
   const scoped = ctx.crossNest === true ? null : ctx.nestId;
   const b = await buildBriefing({ userId: ctx.userId, email: ctx.userEmail, since: await currentSince(ctx.userId), onlyNestId: scoped });
   const briefing = { ...b, summary: scoped || b.quiet ? null : await cachedSummary(ctx.userId, b.key) };
-  return { text: `# Briefing (since ${briefing.since ?? "the last 7 days"})\n${briefing.summary ? `${briefing.summary}\n\n` : ""}${briefingFacts(briefing)}`, data: { briefing } };
+  return { text: `# Briefing (${briefing.since ? `since ${briefing.since}` : "the last 7 days"})\n${briefing.summary ? `${briefing.summary}\n\n` : ""}${briefingFacts(briefing)}`, data: { briefing } };
 }

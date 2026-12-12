@@ -1,4 +1,5 @@
 ---
+title: Read an app
 name: app_read
 binds_to: primitive:app_read
 writes: false

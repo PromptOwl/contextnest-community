@@ -1,4 +1,5 @@
 ---
+title: Pin an app
 name: context_app_pin
 binds_to: mcp:context_app_pin
 writes: true

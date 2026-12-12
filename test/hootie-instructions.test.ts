@@ -135,7 +135,8 @@ describe("Hootie's governed instructions", () => {
     });
     expect(r.status).toBe(200);
     expect(r.data.organization.live).toBeNull();
-    expect(r.data.organization.draft.version).toBeGreaterThan(0);
+    // W-1: one Save, one version.
+    expect(r.data.organization.draft.version).toBe(1);
     expect(r.data.organization.draft.text).toContain("ORG-DEFAULT");
     expect(r.data.organization.draft.text).toContain("ORG-REQUIRED");
     const { system } = await ask(dana, "/hootie/chat", { message: "what is the refund policy?" });
@@ -145,22 +146,51 @@ describe("Hootie's governed instructions", () => {
   it("EX-10: History lists each version with who, when, live or draft, and its text", async () => {
     const r = await req(priya, "GET", "/hootie/instructions/history?layer=organization");
     expect(r.status).toBe(200);
-    expect(r.data.versions.length).toBeGreaterThanOrEqual(1);
-    expect(r.data.versions[0]).toMatchObject({ author: priya.email, state: "draft" });
+    expect(r.data.versions.length).toBe(1);
+    // W-4: the display name for the screen, beside the email.
+    expect(r.data.versions[0]).toMatchObject({ version: 1, author: priya.email, author_name: "Priya", state: "draft" });
     expect(r.data.versions[0].text).toContain("ORG-DEFAULT");
   });
 
   it("EX-2: publishing makes it live, approved by the admin, and the next answer carries it", async () => {
-    const r = await req(priya, "POST", "/hootie/instructions/organization/publish");
+    // Publishing a version the admin wasn't shown is refused (PO-1736's rule).
+    const shown = (await req(priya, "GET", "/hootie/instructions")).data.organization.draft;
+    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 7, text: shown.text })).status).toBe(409);
+    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 1, text: "not what was saved" })).status).toBe(409);
+    expect((await req(priya, "POST", "/hootie/instructions/organization/publish", {})).status).toBe(400);
+    const r = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: 1, text: shown.text });
     expect(r.status).toBe(200);
-    expect(r.data.organization.live).toMatchObject({ approved_by: priya.email });
+    // W-1: "Publish v1" makes v1 the published version — no second number.
+    expect(r.data.organization.live).toMatchObject({ version: 1, approved_by: priya.email, approved_by_name: "Priya" });
     expect(r.data.organization.draft).toBeNull();
     const home = await ask(dana, "/hootie/chat", { message: "what is the refund policy?" });
     expect(home.system).toContain("ORG-DEFAULT");
     const inNest = await ask(dana, `/nests/${nestId}/chat`, { message: "what is the refund policy?" });
     expect(inNest.system).toContain("ORG-DEFAULT");
     const hist = await req(priya, "GET", "/hootie/instructions/history?layer=organization");
-    expect(hist.data.versions[0].state).toBe("live");
+    expect(hist.data.versions.map((v: any) => [v.version, v.state])).toEqual([[1, "live"]]);
+    // No review request is left waiting in anyone's My Work (W-9).
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const { getDb } = await import("../src/db/client.js");
+    expect(await getDb().get("SELECT 1 FROM review_requests WHERE nest_id = ? AND status = 'pending'", [await systemNestId()])).toBeUndefined();
+  });
+
+  it("W-1: a draft saved twice is still the next version, and publishes under that number; card, History and the document agree", async () => {
+    const before = (await req(priya, "GET", "/hootie/instructions")).data.organization.live;
+    const one = await req(priya, "PUT", "/hootie/instructions/organization", { text: `${before.text}\n\nW1-A` });
+    const two = await req(priya, "PUT", "/hootie/instructions/organization", { text: `${before.text}\n\nW1-B` });
+    expect(one.data.organization.draft.version).toBe(before.version + 1);
+    expect(two.data.organization.draft.version).toBe(before.version + 1);
+    const pub = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: before.version + 1, text: two.data.organization.draft.text });
+    expect(pub.data.organization.live.version).toBe(before.version + 1);
+    expect(pub.data.organization.live.text).toContain("W1-B");
+    const hist = await req(priya, "GET", "/hootie/instructions/history?layer=organization");
+    expect(hist.data.versions.map((v: any) => v.version)).toEqual([before.version + 1, before.version]);
+    // The document in the system nest says the same number.
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const doc = await jsonRequest(app, "GET", `/nests/${await systemNestId()}/nodes/nodes/instructions/organization`, undefined, priya.apiKey);
+    expect(doc.data.node.approvedVersion ?? doc.data.node.version).toBe(before.version + 1);
+    expect(doc.data.node.title).toBe("Organization instructions for Hootie");
   });
 
   it("D-1/D-2 (PO-1675): with self-approve on in the Hootie nest, Save is still a draft and only Publish makes it live", async () => {
@@ -173,7 +203,7 @@ describe("Hootie's governed instructions", () => {
       expect(saved.status).toBe(200);
       expect(saved.data.organization.live.version).toBe(before.version);
       expect(saved.data.organization.draft?.text).toContain("D1-MARK");
-      const pub = await req(priya, "POST", "/hootie/instructions/organization/publish");
+      const pub = await req(priya, "POST", "/hootie/instructions/organization/publish", { version: saved.data.organization.draft.version, text: saved.data.organization.draft.text });
       expect(pub.data.organization.live.text).toContain("D1-MARK");
       expect(pub.data.organization.draft).toBeNull();
     } finally {
@@ -184,14 +214,27 @@ describe("Hootie's governed instructions", () => {
   it("EX-3: a person's instructions are live at once, for them only", async () => {
     const r = await req(dana, "PUT", "/hootie/instructions/me", { text: "PERSON-RULE: Call me Dana." });
     expect(r.status).toBe(200);
-    expect(r.data.person.live).toMatchObject({ approved_by: dana.email });
+    // W-1: a person's first save is v1.
+    expect(r.data.person.live).toMatchObject({ version: 1, approved_by: dana.email });
     expect((await ask(dana, "/hootie/chat", { message: "hello" })).system).toContain("PERSON-RULE");
     expect((await ask(vic, "/hootie/chat", { message: "hello" })).system).not.toContain("PERSON-RULE");
     expect((await ask(priya, "/hootie/chat", { message: "hello" })).system).not.toContain("PERSON-RULE");
     const again = await req(dana, "PUT", "/hootie/instructions/me", { text: "PERSON-RULE: Call me Dana, please." });
-    expect(again.data.person.live.version).toBeGreaterThan(r.data.person.live.version);
+    // W-1: the next save is v2 — one version per save.
+    expect(again.data.person.live.version).toBe(2);
     const hist = await req(dana, "GET", "/hootie/instructions/history?layer=me");
-    expect(hist.data.versions.map((v: any) => v.state)).toEqual(["live", "earlier"]);
+    expect(hist.data.versions.map((v: any) => [v.version, v.state, v.author_name])).toEqual([
+      [2, "live", "Dana"],
+      [1, "earlier", "Dana"],
+    ]);
+    // W-3: Dana's document in the system nest is titled with her name, so an
+    // admin can tell one person's document from another's.
+    const { systemNestId } = await import("../src/hootie/system-nest.js");
+    const { personNode } = await import("../src/hootie/instructions.js");
+    const doc = await jsonRequest(app, "GET", `/nests/${await systemNestId()}/nodes/${personNode(dana.userId)}`, undefined, priya.apiKey);
+    expect(doc.status).toBe(200);
+    expect(doc.data.node.title).toBe("Personal instructions for Hootie · Dana");
+    expect(doc.data.node.version).toBe(2);
   });
 
   it("EX-4 (denied): a member can't write, publish or read the history of the organization's; reads the live one", async () => {
@@ -320,5 +363,39 @@ describe("Hootie's governed instructions", () => {
     const { parseOrg, serializeOrg } = await import("../src/hootie/instructions.js");
     expect(parseOrg("just some rules")).toEqual({ defaults: "just some rules", required: "" });
     expect(parseOrg(serializeOrg({ defaults: "A", required: "B" }))).toEqual({ defaults: "A", required: "B" });
+  });
+
+  it("W-6/W-7/W-9: the system nest has no chat and refuses a wider visibility; its drafts and reviews stay out of a person's lists", async () => {
+    const { systemNestId, SYSTEM_NEST_NAME } = await import("../src/hootie/system-nest.js");
+    const sys = (await systemNestId())!;
+    // The link in Settings and the nest share one name.
+    expect(SYSTEM_NEST_NAME).toBe("Hootie's prompts and tools");
+    const meta = await jsonRequest(app, "GET", `/nests/${sys}`, undefined, priya.apiKey);
+    expect(meta.data.system).toBe(true);
+    expect(meta.data.chat).toBe(false);
+    // W-7: asked for on the rename route, a wider visibility is refused, not a silent 200.
+    const widen = await jsonRequest(app, "PATCH", `/nests/${sys}`, { visibility: "org" }, priya.apiKey);
+    expect(widen.status).toBe(400);
+    expect(JSON.stringify(widen.data)).toContain("can't be shared");
+    // W-9: an admin's draft of a prompt in the system nest is not in My Drafts,
+    // the nest is not in the chat list, and nothing waits in My Work.
+    const edit = await jsonRequest(app, "PATCH", `/nests/${sys}/nodes/nodes/prompts/answering`, { content: "W9-DRAFT" }, priya.apiKey);
+    expect(edit.status).toBe(200);
+    const drafts = await req(priya, "GET", "/me/drafts");
+    expect(JSON.stringify(drafts.data)).not.toContain(sys);
+    const unread = await req(priya, "GET", "/me/chat/unread");
+    expect(JSON.stringify(unread.data)).not.toContain(sys);
+    const work = await req(priya, "GET", "/me/work");
+    expect(JSON.stringify(work.data)).not.toContain(sys);
+  });
+
+  it("W-8: Hootie's tool documents have plain titles, never an op name", async () => {
+    const { SEEDS } = await import("../src/hootie/system-nest.js");
+    const tools = Object.entries(SEEDS).filter(([id]) => id.startsWith("nodes/tools/"));
+    expect(tools.length).toBeGreaterThan(10);
+    for (const [id, doc] of tools) {
+      expect(doc.title, id).not.toMatch(/[_]|^[a-z-]+$/);
+      expect(doc.content, id).toMatch(/binds_to:/);
+    }
   });
 });

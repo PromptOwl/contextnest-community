@@ -350,7 +350,7 @@ describe("launching", () => {
     ];
     const r = await chat(priya, "pin it for the team");
     const card = confirmCard(r.events);
-    expect(card.actions[0].title).toBe("Pin for the whole team");
+    expect(card.actions[0].title).toBe("Pin for everyone");
     const c = await confirmAll(priya, card);
     expect(c.data.results[0].ok, c.text).toBe(true);
   });

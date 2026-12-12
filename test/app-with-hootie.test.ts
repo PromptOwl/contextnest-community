@@ -197,6 +197,18 @@ describe("The app with Hootie beside it", () => {
     expect(modelRounds).toHaveLength(0);
   });
 
+  it("EX-7 (denied): someone removed from the nest gets the same 404, no model call", async () => {
+    const rex = (await registerUser(app, "rex@fernhill.test", "Rex")) as User;
+    await resetAuthRateLimit();
+    expect((await jsonRequest(app, "POST", `/nests/${fernhill}/collaborators`, { email: rex.email, permission: "write" }, priya.apiKey)).status).toBe(201);
+    expect((await withApp(rex, "What does this app track?")).status).toBe(200);
+    modelRounds = [];
+    const row = (await jsonRequest(app, "GET", `/nests/${fernhill}/collaborators`, undefined, priya.apiKey)).data.collaborators.find((c: any) => c.email === rex.email);
+    expect((await jsonRequest(app, "DELETE", `/nests/${fernhill}/collaborators/${row.id}`, undefined, priya.apiKey)).status).toBeLessThan(300);
+    expect((await withApp(rex, "What does this app track?")).status).toBe(404);
+    expect(modelRounds).toHaveLength(0);
+  });
+
   it("EX-7 (denied): sent to a nest's own Hootie, or for a document that isn't there: 404, no model call", async () => {
     expect((await withApp(priya, "x", VIEW, fernhill, `/nests/${fernhill}/chat`)).status).toBe(404);
     expect((await withApp(priya, "x", "nodes/apps/no-such-app/no-such-app")).status).toBe(404);

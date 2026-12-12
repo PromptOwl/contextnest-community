@@ -345,14 +345,14 @@ export function NestSettingsModal({
               <div className="space-y-1">
                 <Label className="flex items-center gap-2 text-sm font-medium">
                   <Shield className="h-4 w-4" />
-                  Stewardship & Approval Workflow
+                  Stewardship & review
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  Require steward approval before documents become AI-ready.
+                  A reviewer publishes documents before they become AI-ready.
                   New documents will start as <strong>drafts</strong>. This also
                   changes what &ldquo;publishing&rdquo; means in this nest:
                   with stewardship on, the document editor shows
-                  <em> Publish (requires approval)</em>; with it off,
+                  <em> Submit for review</em>; with it off,
                   saving auto-publishes and an <em>Auto-published</em> badge
                   appears next to the title.
                 </p>
@@ -365,7 +365,7 @@ export function NestSettingsModal({
                 <Info className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
                 <div>
                   <strong className="text-foreground">Currently off.</strong> New documents
-                  are auto-approved and immediately available to AI. Versioning is
+                  are published right away and available to AI. Versioning is
                   still on — every edit creates a new version.
                 </div>
               </div>
@@ -378,9 +378,9 @@ export function NestSettingsModal({
                   <div>
                     <strong>Disabling stewardship removes governance.</strong>{" "}
                     All steward assignments and pending review requests for this
-                    nest will be deleted, and new documents become auto-approved.
+                    nest will be deleted, and new documents publish right away.
                     Collaborator access is kept — manage it from Share.
-                    Approved/rejected review history is kept.
+                    Review history (published, sent back, rejected) is kept.
                   </div>
                   <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                     <input
@@ -402,9 +402,9 @@ export function NestSettingsModal({
                 <Info className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
                 <div>
                   <strong className="text-foreground">When enabled:</strong> New
-                  documents start as drafts. Assigned stewards must approve before
-                  they're available to AI queries. Existing approved documents stay
-                  approved.
+                  documents start as drafts. A reviewer must publish them before
+                  they're available to AI queries. Documents already published stay
+                  published.
                 </div>
               </div>
             )}
@@ -446,7 +446,7 @@ export function NestSettingsModal({
                   <strong className="text-foreground">No effect right now.</strong>{" "}
                   &ldquo;Review prime documents only&rdquo; is on, so every
                   non-prime document already self-publishes for everyone — and
-                  prime documents always need approval, including from owners
+                  prime documents always go to review, including from owners
                   and admins. Turn prime-only review off to use this bypass.
                 </div>
               </div>
@@ -477,8 +477,8 @@ export function NestSettingsModal({
                 <p className="text-xs text-muted-foreground">
                   Default off. When enabled, day-to-day content self-publishes
                   and only <strong>prime</strong> documents go through
-                  draft &rarr; pending &rarr; approved. Prime always wins: a
-                  prime document needs approval even from an owner or admin with
+                  draft &rarr; in review &rarr; published. Prime always wins: a
+                  prime document goes to review even from an owner or admin with
                   auto-publish on, and turning this on makes the auto-publish
                   bypass above redundant.
                 </p>
@@ -517,11 +517,11 @@ export function NestSettingsModal({
               data-testid="nest-settings-always-include-tags"
             />
             <p className="text-xs text-muted-foreground">
-              Comma-separated. The approved text of any document carrying one
+              Comma-separated. The published text of any document carrying one
               of these tags, with the nest instructions, goes to every agent
               and model that works in this nest — MCP connections, Hootie,
               agents and workflow runs. They are also prime: with stewardship
-              on, a change to them needs steward approval. A single document
+              on, a change to them goes to a reviewer. A single document
               can also be switched on or off from its editor.
             </p>
           </div>
@@ -540,7 +540,7 @@ export function NestSettingsModal({
                   Default off. When enabled, whoever creates a document becomes
                   its <strong>reviewer</strong> and the first version publishes
                   right away. Changes by anyone else go to the creator for
-                  approval; the creator&rsquo;s own later edits go to the
+                  review; the creator&rsquo;s own later edits go to the
                   nest&rsquo;s other reviewers. Applies to documents created
                   from now on — existing documents keep their stewards.
                 </p>
@@ -553,7 +553,7 @@ export function NestSettingsModal({
               <div>
                 <strong className="text-foreground">Prime wins.</strong> A
                 prime document still starts as a draft — its creator is made
-                its reviewer, but someone else has to approve the first
+                its reviewer, but someone else has to publish the first
                 version.
               </div>
             </div>
@@ -573,7 +573,7 @@ export function NestSettingsModal({
                 escalated one rung — to the document&rsquo;s tag reviewers,
                 then the nest&rsquo;s reviewers, then the nest owner — and
                 each rung gets the same window before the next. Escalation
-                only notifies; it never changes who can approve.
+                only notifies; it never changes who can publish.
               </p>
             </div>
             <Input

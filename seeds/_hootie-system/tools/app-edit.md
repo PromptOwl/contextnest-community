@@ -1,4 +1,5 @@
 ---
+title: Edit an app
 name: app_edit
 binds_to: primitive:app_edit
 writes: true

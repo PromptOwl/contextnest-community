@@ -31,7 +31,7 @@ export function alertSettingCopy(p: AlertPermission, on: boolean): { text: strin
       };
     case "granted":
       return on
-        ? { text: "On. You get an alert when someone mentions you, sends you a direct message, or an approval waits on you.", canTurnOn: false }
+        ? { text: "On. You get an alert when someone mentions you, sends you a direct message, or a review waits on you.", canTurnOn: false }
         : { text: "Off. Turn on to get an alert when someone mentions you or sends you a direct message.", canTurnOn: true };
     default:
       return { text: "Get an alert when someone mentions you or sends you a direct message, even when this tab is in the background.", canTurnOn: true };

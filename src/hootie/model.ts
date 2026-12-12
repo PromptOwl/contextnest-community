@@ -11,6 +11,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { config } from "../config.js";
 import { isBillingError } from "../shared/model-route.js";
+import { isScripted, scriptedRound } from "./scripted-model.js";
 
 export interface ModelTurn {
   role: "user" | "assistant";
@@ -35,7 +36,7 @@ interface AnswerParams {
  * cache even when the documents change. Without one, the whole prompt is one
  * block, as before.
  */
-export function systemBlocks(system: string, cacheBreak?: number): Array<{ type: "text"; text: string; cache_control: { type: "ephemeral" } }> {
+function systemBlocks(system: string, cacheBreak?: number): Array<{ type: "text"; text: string; cache_control: { type: "ephemeral" } }> {
   const cut = cacheBreak && cacheBreak > 0 && cacheBreak < system.length ? cacheBreak : 0;
   const parts = cut ? [system.slice(0, cut), system.slice(cut)] : [system];
   return parts.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } }));
@@ -120,6 +121,8 @@ export class ToolsRejectedError extends Error {
  * once a tool-less request to it then works.
  */
 export async function* streamRound(params: RoundParams): AsyncGenerator<string, RoundResult> {
+  // A test server's scripted model (scripted-model.ts) answers instead.
+  if (isScripted(params.baseUrl)) return yield* scriptedRound(params.messages);
   const client = clientFor(params.apiKey, params.baseUrl ?? null);
   const key = `${params.baseUrl ?? ""}|${params.model}`;
   const withTools = !!params.tools?.length;

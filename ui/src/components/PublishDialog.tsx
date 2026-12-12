@@ -249,9 +249,9 @@ export function PublishDialog({ nestId, nodeId, nodeTitle, initialTab = "new", o
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
             <AlertDescription>
-              This document has never been approved, so a published link would
-              show nothing to whoever opens it. Get it approved first — then
-              publish.
+              This document has no published version yet, so a web link would
+              show nothing to whoever opens it. Get it through review first,
+              then publish it to the web.
             </AlertDescription>
           </Alert>
         )}
@@ -260,9 +260,9 @@ export function PublishDialog({ nestId, nodeId, nodeTitle, initialTab = "new", o
           <Alert className="border-amber-300 bg-amber-50 text-amber-900">
             <AlertCircle className="h-4 w-4 text-amber-600" />
             <AlertDescription className="text-amber-900">
-              Readers get the approved version (v{approval!.approved}), not the
+              Readers get the published version (v{approval!.approved}), not the
               current draft (v{approval!.current}). Newer edits appear on the
-              link once they are approved.
+              link once they are published.
             </AlertDescription>
           </Alert>
         )}
@@ -405,7 +405,7 @@ export function PublishDialog({ nestId, nodeId, nodeTitle, initialTab = "new", o
               disabled={creating || blockedUnapproved}
               title={
                 blockedUnapproved
-                  ? "This document has no approved version to serve."
+                  ? "This document has no published version to serve."
                   : undefined
               }
               className="w-full"

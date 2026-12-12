@@ -31,7 +31,9 @@
 import { createHash } from "crypto";
 import { config } from "../config.js";
 import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, handleToolCall, type ToolResult } from "../mcp/tools.js";
+import { parseDocument } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
+import { hasUnsealedDraft } from "../governance/version-service.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
@@ -56,7 +58,7 @@ import { admitInNest, nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { effectOf, manages, ownerOnlyHere, propose, registerExecutor, type Proposals } from "./confirm.js";
 import { HOOTIE_CLIENT } from "./context.js";
-import { presentAction } from "./present.js";
+import { isNodeId, presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
 import { defuseFence, type Gathered } from "./retrieval.js";
@@ -128,7 +130,6 @@ export function mcpRegistry(): RegistryEntry[] {
 
 /** The node-id arguments the allowlist checks. */
 const NODE_ARGS = ["id", "node_id", "node", "ids", "parent", "target"];
-const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 /** The arguments a document may also be named in by its exact title. */
 const TITLE_ARGS = new Set(["id", "node_id", "node"]);
 const CHANNELS_FOLDER = "folder: channels is where channels live; put documents elsewhere.";
@@ -199,7 +200,8 @@ export const NOT_ALLOWED_NODE =
  *  id nothing handed over is still NOT_ALLOWED_NODE, and ends the looking. */
 export const SEARCH_FIRST =
   "Not read: a document is opened by a title only after a search or document in this conversation showed it. Search for it first, then open it by the id the result gives.";
-const MAX_RESULT_CHARS = 16_000;
+/** The most of one tool result the model reads: our tools, outside tools and skills alike. */
+export const MAX_RESULT_CHARS = 16_000;
 
 /** One node a server read handed this person, in `nest`: the model may name
  *  it from now on and the answer may cite it. */
@@ -235,10 +237,10 @@ function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null)
     const own =
       ctx.principal.nests.get(typeof o.nest?.id === "string" ? o.nest.id : typeof o.nest_id === "string" ? o.nest_id : "") ?? inNest;
     const title = typeof o.title === "string" ? o.title : typeof o.frontmatter?.title === "string" ? o.frontmatter.title : null;
-    const id = isNodeIdValue(o.id) ? o.id : isNodeIdValue(o.node_id) ? o.node_id : null;
+    const id = isNodeId(o.id) ? o.id : isNodeId(o.node_id) ? o.node_id : null;
     if (own && id && title) {
       remember(ctx, own, id, title, typeof o.type === "string" ? o.type : o.frontmatter?.type, Array.isArray(o.tags) ? o.tags : []);
-    } else if (typeof o.id === "string" && !isNodeIdValue(o.id) && (typeof o.name === "string" || title)) {
+    } else if (typeof o.id === "string" && !isNodeId(o.id) && (typeof o.name === "string" || title)) {
       // A board, view, channel or thread: its name, so a card never shows
       // its id.
       if (ctx.names && !ctx.names.has(o.id)) ctx.names.set(o.id, (typeof o.name === "string" ? o.name : title) as string);
@@ -318,13 +320,19 @@ export function admitCall(
       args.title = named.title;
     }
   }
+  // A write aimed by selector reaches documents this turn never showed (and
+  // the card's changed-since check can't see them): name them by id instead
+  // (#773 red team RT-F4).
+  if (entry.effect === "write" && typeof args.selector === "string" && args.selector.trim()) {
+    return { refused: "Not proposed: a change names its documents by id (ids), from what you were shown this turn, not by a selector." };
+  }
   for (const key of NODE_ARGS) {
     // A folder is a path, not a document the server hands over.
     if (key === "target" && args.target_type === "folder") continue;
     const v = args[key];
     // A document named by its exact title where an id goes, as a result
     // showed it: the one allowed node in that nest with that title.
-    if (TITLE_ARGS.has(key) && typeof v === "string" && v !== "" && !isNodeIdValue(v)) {
+    if (TITLE_ARGS.has(key) && typeof v === "string" && v !== "" && !isNodeId(v)) {
       const named = nest ? admitInNest(ctx.turn, nest.id, v) : null;
       if (!named) return { refused: SEARCH_FIRST, soft: true };
       args[key] = named.id;
@@ -332,7 +340,7 @@ export function admitCall(
     }
     const values = Array.isArray(v) ? v : [v];
     for (const one of values) {
-      if (!isNodeIdValue(one)) continue;
+      if (!isNodeId(one)) continue;
       if (!nest || !ctx.turn.allowedInNest(nest.id, one)) return { refused: NOT_ALLOWED_NODE };
     }
   }
@@ -391,7 +399,7 @@ export async function callAs(
 }
 
 /** Run one registry tool as the person, after `admitCall`. */
-export async function runEntry(
+async function runEntry(
   entry: RegistryEntry,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
@@ -401,7 +409,7 @@ export async function runEntry(
   // A page the call names is checked right before it is read (principal.ts).
   if (nest) {
     for (const key of PAGE_ARGS) {
-      if (isNodeIdValue(args[key]) && !(await ctx.principal.mayOpen(nest.id, args[key] as string))) return { content: UNAVAILABLE, isError: true };
+      if (isNodeId(args[key]) && !(await ctx.principal.mayOpen(nest.id, args[key] as string))) return { content: UNAVAILABLE, isError: true };
     }
   }
   const out = await callAs(entry.name, args, nest, ctx, capability);
@@ -413,10 +421,10 @@ export async function runEntry(
 }
 
 /** Tokens of documents one search hands the model. */
-export const SEARCH_BUDGET = 4000;
+const SEARCH_BUDGET = 4000;
 /** Hits one search reads in full. */
 /** A tool that reaches beyond one nest, asked in a nest's own turn. */
-export const NEST_ONLY = "Not here: this conversation is about this one nest, and that tool reaches every nest the person has.";
+const NEST_ONLY = "Not here: this conversation is about this one nest, and that tool reaches every nest the person has.";
 
 const SEARCH_READS = 8;
 
@@ -429,7 +437,7 @@ async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<strin
   const query = String(args.query ?? "");
   const ids = ((out.data as { results?: Array<{ id?: unknown }> } | undefined)?.results ?? [])
     .map((r) => r.id)
-    .filter(isNodeIdValue)
+    .filter(isNodeId)
     .slice(0, SEARCH_READS);
   const at = out.text.indexOf("\n\nChannel messages matching");
   // A channel answer reads no channel's messages: they are the asker's (audience.ts).
@@ -469,7 +477,7 @@ const refusedAsRead = (out: ToolOutput) =>
  * arguments, a document's text change shows before and after, and Confirm
  * runs the same op with the write capability. Nothing runs now.
  */
-export async function proposeEntry(
+async function proposeEntry(
   entry: RegistryEntry,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
@@ -486,10 +494,18 @@ export async function proposeEntry(
     const titled = [...ctx.seen.values()].filter((n) => n.nest_id === nest.id && citationKey(n.title) === key);
     return titled.length === 1 ? (titled[0].type ?? null) : null;
   };
+  // An unpublished draft lives only in the working file, and Hootie reads the
+  // approved text: a rewrite would replace the draft and nothing could bring
+  // it back (#776 walk 2 P-1). The same rule other agent writes follow.
+  if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string" && (await hasUnsealedDraft(nest.id, args.id))) {
+    return { content: UNPUBLISHED_DRAFT, isError: true };
+  }
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
-    const body = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
+    const read = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
+    // A governed read is the approved version whole: the card shows its body only (walk 1 W-8).
+    const body = typeof read === "string" && read.startsWith("---\n") ? parseDocument(`${args.id}.md`, read, args.id).body : read;
     if (typeof body === "string") diff = { before: body, after: args.mode === "append" ? `${body}\n\n${args.content}` : args.content };
   }
   const effect = effectOf(entry.name, args);
@@ -520,7 +536,7 @@ export async function proposeEntry(
 
 /** The documents a call names by id. */
 const namedNodes = (args: Record<string, unknown>): string[] => [
-  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeIdValue)),
+  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeId)),
 ];
 
 /**
@@ -540,6 +556,10 @@ export async function headsOf(nestId: string, ids: string[]): Promise<Record<str
   }
   return out;
 }
+
+/** What the model is told when a rewrite would replace someone's unpublished draft. */
+const UNPUBLISHED_DRAFT =
+  "Not proposed: this document has an unpublished draft, and you were shown only its approved text, so this change would replace that draft. Tell the person to publish or discard the draft first, or to make the change in the document.";
 
 /** Fixed copy for a card that went stale. */
 export const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";

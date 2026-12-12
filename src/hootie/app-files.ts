@@ -12,6 +12,7 @@
 import type { Primitive } from "./tool-docs.js";
 import type { ReadableNest } from "./principal.js";
 import { callAs, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
+import { isNodeId } from "./present.js";
 import { engineCache } from "../nodes/engine.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { APP_FILES, appFilesOfView, appFileTitle, tableRowsOf, type AppFile } from "../views/app-recipe.js";
@@ -78,7 +79,7 @@ export function appFiles(ctx: RegistryContext) {
 
   /** One app, by its name (the view's title) or a view id this turn was handed. */
   const resolve = async (nest: ReadableNest, ref: string): Promise<App> => {
-    const byId = ref.startsWith("nodes/") && ctx.turn.allowedInNest(nest.id, ref);
+    const byId = isNodeId(ref) && ctx.turn.allowedInNest(nest.id, ref);
     const view = byId ? await get(nest, { id: ref }) : await get(nest, { title: ref.trim() });
     if (view && view.type === "view") {
       // The files the view's own blocks bind, never a line in its text: a

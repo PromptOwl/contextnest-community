@@ -34,7 +34,7 @@ import { TurnContext, type Budget } from "./turn.js";
 import { helperAgent, tagSettings, TASK_TOOL, type HelperAgent } from "./helper-agent.js";
 import type { NestSkill } from "./skills-provider.js";
 
-export const SUBAGENT_TAG = "subagent";
+const SUBAGENT_TAG = "subagent";
 const MAX_SUBAGENTS = 20;
 const MAX_ANSWER = 24_000;
 const MAX_INSTRUCTIONS = 12_000;
@@ -72,7 +72,7 @@ export interface TaskKit {
 }
 
 /** A nest's helpers: its published skills tagged `subagent` (the skills list the turn already made). */
-export function nestHelpers(skills: NestSkill[]): HelperAgent[] {
+function nestHelpers(skills: NestSkill[]): HelperAgent[] {
   return skills
     .filter((s) => s.tags.some((t) => t.replace(/^#/, "") === SUBAGENT_TAG))
     .slice(0, MAX_SUBAGENTS)
@@ -80,7 +80,7 @@ export function nestHelpers(skills: NestSkill[]): HelperAgent[] {
 }
 
 /** Prompt lines naming the helpers. */
-export function subagentLines(subagents: HelperAgent[], nestName: (id: string) => string | undefined): string[] {
+function subagentLines(subagents: HelperAgent[], nestName: (id: string) => string | undefined): string[] {
   if (subagents.length === 0) return [];
   return [
     "Helpers: people in these nests set these up for one kind of work. Hand a self-contained piece of work to one with the task tool (say everything it needs in the prompt: it sees nothing of this conversation); it works with its own tools and gives you back its final answer. Anything it would change lands on the person's card like your own proposals.",

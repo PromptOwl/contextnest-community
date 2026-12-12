@@ -12,14 +12,15 @@ import { serverAdminAllowed } from "../shared/access.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { toolError, type ToolResult } from "./tools.js";
 import { parseOrg, publishOrg, saveOrgDraft, savePerson, validateOrg, validatePerson } from "../hootie/instructions.js";
-import { instructionsFor } from "../hootie/instructions-routes.js";
+import { ADMIN_ONLY, PUBLISH_NAMES_DRAFT, instructionsFor } from "../hootie/instructions-routes.js";
 
 export const HOOTIE_INSTRUCTIONS_TOOL = "context_hootie_instructions";
 
 const Input = z.object({
   action: z.string().describe('"read" (default): the layers that apply to you. "save": write `text` to `layer`. "publish" (server admin): the organization\'s draft goes live.'),
   layer: z.string().optional().describe('"me" (default) or "organization" (server admin; saved as a draft for review).'),
-  text: z.string().optional().describe('The layer\'s full text. For the organization, rules under a "## Required" heading can\'t be overridden by a nest or a person; rules under "## Defaults" can.'),
+  text: z.string().optional().describe('save: the layer\'s full text. For the organization, rules under a "## Required" heading can\'t be overridden by a nest or a person; rules under "## Defaults" can. publish: the draft text you read (from "read"); a draft that changed since is refused.'),
+  version: z.number().optional().describe("publish: the draft version you read."),
 });
 
 export const HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS = [
@@ -38,21 +39,23 @@ export async function handleHootieInstructionsTool(args: Record<string, any>, ct
   try {
     if (action === "read") {
       const data = await instructionsFor(ctx.userId, admin);
-      const live = (t: { live: { version: number; text: string } | null }) => (t.live ? `v${t.live.version}:\n${t.live.text}` : "(none)");
-      return { text: `## Organization\n${live(data.organization)}\n\n## Yours\n${live(data.person)}`, data };
+      const live = (t: { live: { version: number; text: string } | null }) => (t.live ? `Published v${t.live.version}:\n${t.live.text}` : "(none)");
+      const draft = data.organization.draft ? `\n\n## Organization draft v${data.organization.draft.version} (not published)\n${data.organization.draft.text}` : "";
+      return { text: `## Organization\n${live(data.organization)}${draft}\n\n## Yours\n${live(data.person)}`, data };
     }
     if (action === "save") {
       if (org) {
-        if (!admin) return toolError("Only a server admin can change the organization's instructions.", "UNAUTHORIZED_ACTION");
+        if (!admin) return toolError(ADMIN_ONLY, "UNAUTHORIZED_ACTION");
         const state = await saveOrgDraft(ctx.userId, ctx.userEmail, validateOrg(parseOrg(String(args.text ?? ""))));
         return { text: `Saved as draft v${state.draft?.version}. Publish it to make it live.`, data: state };
       }
       const state = await savePerson(ctx.userId, ctx.userEmail, validatePerson(args.text));
-      return { text: `Saved. Live as v${state.live?.version}; only your answers change.`, data: state };
+      return { text: `Saved. Published v${state.live?.version}; only your answers change.`, data: state };
     }
     if (action === "publish") {
-      if (!admin) return toolError("Only a server admin can publish the organization's instructions.", "UNAUTHORIZED_ACTION");
-      const state = await publishOrg(ctx.userEmail);
+      if (!admin) return toolError(ADMIN_ONLY, "UNAUTHORIZED_ACTION");
+      if (typeof args.version !== "number" || typeof args.text !== "string") return toolError(PUBLISH_NAMES_DRAFT, "VALIDATION_FAILED");
+      const state = await publishOrg(ctx.userEmail, undefined, { version: args.version, text: args.text });
       return { text: `Published v${state.live?.version}.`, data: state };
     }
   } catch (e) {

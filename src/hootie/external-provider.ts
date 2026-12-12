@@ -30,7 +30,7 @@ import { mcpTokenFrom } from "../metacognition/tools.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { resolveNestAccess, permissionLevel } from "../shared/access.js";
 import type { HootieTool, ToolOutput } from "./agent.js";
-import { nameOfPerson, type RegistryContext } from "./mcp-provider.js";
+import { MAX_RESULT_CHARS, nameOfPerson, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";
 import { humanLabel, presentAction } from "./present.js";
@@ -38,11 +38,10 @@ import { propose, registerExecutor } from "./confirm.js";
 import type { Provider } from "./providers/index.js";
 
 const MANAGES = new Set(["owner", "admin"]);
-const MAX_RESULT = 16_000;
 
 /** Fixed copy: the same for a server that isn't there and one this person
  *  may not use. */
-export const NO_SUCH_SERVER = "No connected tool by that name that you may use. external_tools lists them.";
+const NO_SUCH_SERVER = "No connected tool by that name that you may use. external_tools lists them.";
 
 interface Server {
   nest: ReadableNest;
@@ -95,7 +94,7 @@ async function toolsNow(server: Server, userId: string): Promise<string[]> {
  * card drawn earlier never runs what the owner has since taken away
  * (PO-1714).
  */
-export async function serverNow(nestId: string, name: string, tool: string): Promise<McpServerConfig | null> {
+async function serverNow(nestId: string, name: string, tool: string): Promise<McpServerConfig | null> {
   const agents = await listAgents(nestId).catch(() => []);
   const config = agents.flatMap((a) => a.config.mcp_servers ?? []).find((s) => s.name === name);
   return config && config.allowed_tools.includes(tool) ? config : null;
@@ -113,7 +112,7 @@ const described = (server: Server, t: McpTool) =>
 /** Our own words only: a transport error can name internal hosts. */
 const unreachable = (server: Server) => `${server.config.name} could not be reached.`;
 
-export function externalTools(ctx: RegistryContext): HootieTool[] {
+function externalTools(ctx: RegistryContext): HootieTool[] {
   let servers: Promise<Server[]> | null = null;
   const all = () => (servers ??= serversFor(ctx));
   const find = async (nestRef: unknown, name: unknown): Promise<Server | null> => {
@@ -155,7 +154,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
           parts.push(`## ${s.config.name} (nest ${s.nest.name})\n${unreachable(s)}`);
         }
       }
-      return { content: parts.join("\n\n").slice(0, MAX_RESULT) || "No outside tools this person may use are connected." };
+      return { content: parts.join("\n\n").slice(0, MAX_RESULT_CHARS) || "No outside tools this person may use are connected." };
     },
   };
 
@@ -208,7 +207,7 @@ export function externalTools(ctx: RegistryContext): HootieTool[] {
         try {
           if (isRead(server.config, c.tool)) {
             const out = await conn.callTool(c.tool, c.args);
-            return { content: out.text.slice(0, MAX_RESULT), ...(out.isError ? { isError: true } : {}) };
+            return { content: out.text.slice(0, MAX_RESULT_CHARS), ...(out.isError ? { isError: true } : {}) };
           }
           destructive = (await conn.listTools()).find((x) => x.name === c.tool)?.annotations?.destructiveHint === true;
         } finally {

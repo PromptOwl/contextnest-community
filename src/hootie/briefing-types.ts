@@ -9,8 +9,8 @@
  * paragraph above the lines (briefing.ts), from these lines and nothing else.
  */
 
-export type BriefKind = "decision" | "external" | "task" | "mention" | "reply" | "changed";
-export type BriefAction = "open" | "decide" | "reassign" | "snooze";
+type BriefKind = "decision" | "external" | "task" | "mention" | "reply" | "changed";
+type BriefAction = "open" | "decide" | "reassign" | "snooze";
 
 export interface BriefLine {
   /** Stable across reads: what a snooze and the summary cache key on. */

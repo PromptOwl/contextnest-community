@@ -11,16 +11,24 @@ import { ValidationError } from "../shared/errors.js";
 /** Where the Hootie system nest's id is kept. */
 export const SYSTEM_NEST_SETTING = "HOOTIE_SYSTEM_NEST";
 
-export async function isSystemNest(nestId: string): Promise<boolean> {
+/** The stored system nest id, or null: the one read of the setting. */
+export async function storedSystemNestId(): Promise<string | null> {
   const row = (await getDb().get("SELECT value FROM server_settings WHERE key = ?", [SYSTEM_NEST_SETTING])) as { value: string | null } | undefined;
-  return !!row?.value && row.value === nestId;
+  return row?.value || null;
 }
+
+export async function isSystemNest(nestId: string): Promise<boolean> {
+  const id = await storedSystemNestId();
+  return !!id && id === nestId;
+}
+
+export const SYSTEM_NEST_NOT_SHARED = "Hootie's system nest can't be shared: it holds every person's own instructions to Hootie.";
 
 export async function assertNotSystemNest(nestId: string, what: "delete" | "share"): Promise<void> {
   if (!(await isSystemNest(nestId))) return;
   throw new ValidationError(
     what === "delete"
       ? "Hootie's system nest can't be deleted or archived: it holds what Hootie is told on this server."
-      : "Hootie's system nest can't be shared: it holds every person's own instructions to Hootie.",
+      : SYSTEM_NEST_NOT_SHARED,
   );
 }

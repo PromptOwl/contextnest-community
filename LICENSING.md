@@ -113,7 +113,7 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 
 ## Confirming a price increase
 
-A change that gives someone a priced role asks first, even when the plan has room (and on unlimited plans). Making someone an **Editor** or a **User** opens a confirmation that names each person with the role this change starts from and the new one. Nothing is saved until you choose **Confirm and save**. Cancel leaves everything as it was.
+A change that gives someone a priced role asks first, even when the plan has room (and on unlimited plans). Making someone an **Editor** or a **User** opens a confirmation that names each person with the role this change starts from and the new one. Nothing is saved until you choose **Confirm**. Cancel leaves everything as it was.
 
 The confirmation is about this change, not about the person: it asks even when the person already holds that role somewhere else on the server, and it looks the same whether or not they have an account yet. A server can host several organizations, and a prompt that changed with someone's role elsewhere would tell one organization about another's people. Billing does not change: each person is billed once, at their highest role, so confirming a role someone already pays for costs nothing.
 

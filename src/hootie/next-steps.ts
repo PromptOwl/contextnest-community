@@ -20,7 +20,7 @@ import { STEP_ACTIONS, stepAsk, type NextStep, type NodeRef, type StepAction } f
 import type { Principal } from "./principal.js";
 import type { Colleague } from "./people.js";
 
-export interface NextStepInput {
+interface NextStepInput {
   /** What the answer cited, with its nest and kind. */
   cited: Array<{ id: string; title: string; type?: string; nest_id?: string }>;
   /** Colleagues the person's message named (people.ts namedIn). */
@@ -85,7 +85,7 @@ export function parseRef(v: unknown): NodeRef | null | undefined {
  *  and no id (an id is made from the title). The document is first below. */
 /** What the model is told when the person has a view's app open beside it
  *  (the app-with-Hootie link). Fixed copy, like REF_NOTE. */
-export const APP_NOTE =
+const APP_NOTE =
   'The person has this app open beside you: the view that is the first one in the documents below. "This app", "the app", "it" or "this" in their message means that app and no other. Read and change its files with the app tools, naming the app by its title; every change waits on the person\'s Confirm, and the app reloads once it is made.';
 
 /** The note for a reference: the app beside Hootie, or a step's document. */

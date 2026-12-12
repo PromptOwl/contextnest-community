@@ -17,7 +17,7 @@ import type { Provider } from "./providers/index.js";
 /** A document read for the turn before the first round (retrieval), by Home key. */
 export type GatheredLookup = (nestId: string, id: string) => { id: string; title: string; type?: string | null } | undefined;
 
-export function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = () => undefined): HootieTool {
+function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = () => undefined): HootieTool {
   const find = (input: unknown): { refused: string } | { nest: ReadableNest; node: { id: string; title: string; type?: string | null }; app: boolean } => {
     const i = (input ?? {}) as { nest?: unknown; id?: unknown; app?: unknown };
     const nest = ctx.principal.resolveNest(i.nest);

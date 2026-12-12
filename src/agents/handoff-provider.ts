@@ -15,10 +15,10 @@
 import type { ToolOutput } from "../hootie/agent.js";
 import type { Primitive } from "../hootie/tool-docs.js";
 
-export const HAND_OFF_TOOL = "hand_off";
-export const MAX_BRIEF = 1000;
+const HAND_OFF_TOOL = "hand_off";
+const MAX_BRIEF = 1000;
 
-export interface CrewTarget {
+interface CrewTarget {
   handle: string;
   name: string;
 }

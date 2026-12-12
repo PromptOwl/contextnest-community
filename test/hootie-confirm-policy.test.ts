@@ -152,7 +152,7 @@ describe("PO-1733: the card shows every argument that runs", () => {
   });
   it("an argument an op folds into its title is not repeated", () => {
     const p = presentAction({ tool: "context_app_pin", args: { node: "nodes/a", target: "nest", pinned: false }, ...none });
-    expect(p.title).toBe("Unpin for the whole team");
+    expect(p.title).toBe("Unpin for everyone");
     expect(p.fields.map((x) => x.key)).toEqual(["node"]);
   });
 });

@@ -80,7 +80,7 @@ describe("GET node ?approved_only=1 with no approved version", () => {
       app, "GET", `/nests/${nestId}/nodes/nodes/unreviewed?approved_only=1`, undefined, owner.apiKey,
     );
     expect(status).toBe(404);
-    expect(data.error).toMatch(/no approved version/i);
+    expect(data.error).toMatch(/no published version/i);
   });
 
   it("the approved-only listing does not offer it either", async () => {

@@ -246,12 +246,12 @@ describe("the file's status follows the review when it closes (PO-1723)", () => 
   // #768 walk-through W-3: the document page called a send-back "Rejected"
   // and the Stream named the reviewer by email. The file says draft (EX-1);
   // the read says how the review ended, so the page can say "Sent back".
-  it("PO-1723 EX-1 / W-3: after a send-back the read says rejected with kind changes; a reject for good says kind reject", async () => {
+  it("PO-1723 EX-1 / W-3: after a send-back the read says draft with kind changes; a reject for good says rejected with kind reject", async () => {
     const { app, owner, author, nestId, nodeId } = await setup();
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "tighten it" }, owner.apiKey);
     const back = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${nodeId}`, undefined, author.apiKey);
-    expect(back.data.node.status).toBe("rejected");
+    expect(back.data.node.status).toBe("draft");
     expect(back.data.node.resolutionKind).toBe("changes");
     expect(await fileStatus(nestId, nodeId)).toBe("draft");
 
@@ -259,6 +259,7 @@ describe("the file's status follows the review when it closes (PO-1723)", () => 
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, author.apiKey);
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/reject`, { note: "no", kind: "reject" }, owner.apiKey);
     const gone = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${nodeId}`, undefined, author.apiKey);
+    expect(gone.data.node.status).toBe("rejected");
     expect(gone.data.node.resolutionKind).toBe("reject");
   });
 

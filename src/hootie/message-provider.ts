@@ -36,7 +36,7 @@ interface SendInput {
 }
 
 /** Fixed copy: the same for a nest without chat and one the person isn't in. */
-export const CANT_MESSAGE_HERE = "You can message people only in a nest you were added to, where chat is on. list_nests shows your nests.";
+const CANT_MESSAGE_HERE = "You can message people only in a nest you were added to, where chat is on. list_nests shows your nests.";
 
 type Checked =
   | { refused: string }
@@ -77,7 +77,7 @@ export function keepFullNames(text: string, names: Array<string | null | undefin
 
 const mentionsIn = (body: string) => [...body.matchAll(MENTION)].map((m) => `@${m[2]}`);
 
-export function sendMessageTool(ctx: RegistryContext): HootieTool {
+function sendMessageTool(ctx: RegistryContext): HootieTool {
   return {
     name: "send_message",
     kind: "read",

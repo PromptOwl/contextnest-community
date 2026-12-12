@@ -54,7 +54,7 @@ const outside = (over: Partial<NestStreamDecision> = {}): NestStreamDecision =>
     ...over,
   });
 
-function render(filter: StreamFilter, page: Partial<NestStreamPage>) {
+function render(filter: StreamFilter, page: Partial<NestStreamPage>, permission?: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const full: NestStreamPage = {
     filter,
@@ -70,6 +70,7 @@ function render(filter: StreamFilter, page: Partial<NestStreamPage>) {
   // The Stream reads in pages (an infinite query): seed its first.
   qc.setQueryData(keys.nestStreamPage(NEST, filter), { pages: [full], pageParams: [{ offset: 0, pendingOffset: 0 }] });
   qc.setQueryData(keys.nestDecisionCount(NEST), { needs_decision: full.needs_decision });
+  if (permission) qc.setQueryData(keys.nest(NEST), { nest: { id: NEST }, permission, roles: [] });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <NestStream nestId={NEST} filter={filter} onFilterChange={noop} onOpenDocument={noop} onResolveDeletion={noop} />
@@ -129,9 +130,21 @@ describe("the nest's Stream", () => {
   });
 
   it("under Everything, what waits has its own heading; under Needs your decision the chip says it", () => {
-    const pending = [draft({ can_decide: false })];
-    expect(render("everything", { pending })).toContain("Waiting for a decision</h2>");
+    expect(render("everything", { pending: [draft()] })).toContain("Waiting for a decision</h2>");
+    // W2-8: nothing here waits on this viewer, so it is "In review".
+    const theirs = render("everything", { pending: [draft({ can_decide: false })] });
+    expect(theirs).toContain("In review</h2>");
+    expect(theirs).not.toContain("Waiting for a decision");
     expect(count(render("needs", { needs_decision: 1, pending: [draft()] }), "nest-stream-waiting-heading")).toBe(0);
+  });
+
+  it("W2-8: a reader gets no Needs your decision tab and no Waiting for a decision section", () => {
+    const html = render("everything", { pending: [draft({ can_decide: false })] }, "read");
+    expect(html).not.toContain('data-testid="nest-stream-filter-needs"');
+    expect(html).not.toContain("Waiting for a decision");
+    expect(html).toContain('data-testid="nest-stream-filter-everything"');
+    // A writer keeps the tab.
+    expect(render("everything", {}, "write")).toContain('data-testid="nest-stream-filter-needs"');
   });
 
   it("Given nothing waits under Needs your decision, then it says so", () => {

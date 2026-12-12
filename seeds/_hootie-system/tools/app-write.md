@@ -1,4 +1,5 @@
 ---
+title: "Write an app's files"
 name: app_write
 binds_to: primitive:app_write
 writes: true

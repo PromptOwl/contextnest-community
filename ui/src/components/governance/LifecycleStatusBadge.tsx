@@ -4,8 +4,8 @@
 import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { lifecycleStatusHint, statusWord, type ResolutionKind } from "@/lib/lifecycle-status";
-import { FileEdit, Clock, CheckCircle2, XCircle, FileWarning } from "lucide-react";
+import { isSentBack, lifecycleStatusHint, statusWord, type ResolutionKind } from "@/lib/lifecycle-status";
+import { FileEdit, Clock, CheckCircle2, XCircle, FileWarning, Undo2 } from "lucide-react";
 
 export type DocumentLifecycleStatus =
   | "draft"
@@ -22,7 +22,8 @@ interface LifecycleStatusBadgeProps {
   showIcon?: boolean;
   size?: "sm" | "default";
   className?: string;
-  /** How a closed review ended: "reject" reads Rejected, else Sent back. */
+  /** How the last review ended: a draft whose review was sent back
+   *  ("changes") reads Sent back, styled as a verdict. */
   resolutionKind?: ResolutionKind | null;
   /** Tooltip; defaults to the generic meaning of the status. */
   title?: string;
@@ -62,6 +63,10 @@ const statusConfig: Record<
   },
 };
 
+/** Sent back is a verdict, but not the final one: amber, as Request changes
+ *  is, never Rejected's red (glossary; #768 W3-7). */
+const SENT_BACK = { icon: Undo2, className: "bg-amber-50 text-amber-800 border-amber-300" };
+
 export function isDocumentLifecycleStatus(s: unknown): s is DocumentLifecycleStatus {
   return typeof s === "string" && s in statusConfig;
 }
@@ -77,7 +82,8 @@ export function LifecycleStatusBadge({
   resolutionKind,
   "data-testid": testId,
 }: LifecycleStatusBadgeProps) {
-  const config = statusConfig[status] || statusConfig.draft;
+  const sentBack = isSentBack(status, resolutionKind);
+  const config = sentBack ? SENT_BACK : statusConfig[status] || statusConfig.draft;
   const Icon = config.icon;
 
   const showVersionInfo =
@@ -89,7 +95,7 @@ export function LifecycleStatusBadge({
   return (
     <Badge
       variant="outline"
-      title={title ?? lifecycleStatusHint(status)}
+      title={title ?? lifecycleStatusHint(status, { sentBack })}
       data-testid={testId}
       className={cn(
         "!rounded-sm",

@@ -76,8 +76,8 @@ async function run(r: Row, choice: Choice): Promise<string> {
     else await api.addCollaborator(nestId, { email: person.email, permission: level }, names);
     return `${name} can now ${level === "write" ? "view and edit" : "view"} this nest`;
   }
-  if (person.in_nest) await api.requestInvite(nestId, person.email, undefined, nodeId);
-  else await api.requestInvite(nestId, person.email);
+  // Someone already in the nest: ask that they may edit this document (PO-1788).
+  await api.requestInvite(nestId, person.email, undefined, person.in_nest ? nodeId : undefined);
   return `Asked an owner about ${name}`;
 }
 

@@ -254,7 +254,7 @@ describe("W-2: someone removed from a nest keeps nothing", () => {
 });
 
 describe("W-2 migration 120: membership rows already left behind are cleared once", () => {
-  it("deletes a removed person's DM/private channel rows, keeps members' rows and real document shares", async () => {
+  it("B-1 deletes a removed person's DM/private channel rows and self-joined public channel rows, keeps members' rows and real document shares", async () => {
     const { runMigrations } = await import("../src/db/migrations.js");
     const db = new Database(":memory:");
     runMigrations(db);
@@ -273,6 +273,11 @@ describe("W-2 migration 120: membership rows already left behind are cleared onc
     // A public channel's share may be an owner's deliberate share to a guest
     // (POST /grants allows it there): the migration can't tell, so it stays.
     grant.run("g5", "nodes/channels/general", "r", now, now);
+    // B-1 (walk-through 2): the row r made by joining a public channel
+    // themselves (granted_by is r's own address) is never a guest share: cleared.
+    db.prepare(
+      "INSERT INTO grants (id, nest_id, target_type, target, user_id, role, granted_by, created_at, updated_at) VALUES ('g6', 'n', 'document', 'nodes/channels/builds', 'r', 'read', 'R@x.test', ?, ?)",
+    ).run(now, now);
     db.prepare("INSERT INTO node_tag_index (nest_id, node_id, tag_name) VALUES ('n', 'nodes/channels/leads', 'private')").run();
     runMigrations(db);
     const ids = (db.prepare("SELECT id FROM grants ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);

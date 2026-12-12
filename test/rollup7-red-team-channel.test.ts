@@ -136,13 +136,22 @@ describe("RT7 channel: crew / persona / hand_off", () => {
     expect((await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${enc(handbookId)}`, undefined, sam.apiKey)).status).toBe(200);
   });
 
-  // Not fixed in rollup 7 (low; see the PR): kept as the reproduction.
-  it.skip("RT7-C1 a nest agent's instructions (a document Sam can't read) must not frame an answer posted to #general", async () => {
+  // Walk 1 W-2: the agent's document passes the same audience rule as every other document (audience.ts narrow).
+  it("RT7-C1 a nest agent's instructions (a document Sam can't read) must not frame an answer posted to #general", async () => {
     scriptedAnswer = "A plan.";
-    const r = await postIn(dana, "@deal-desk draft a plan");
+    await postIn(dana, "@deal-desk draft a plan");
     await ask.settleNestAsks();
     expect(modelRounds.length).toBeGreaterThan(0);
     expect(handed()).not.toContain("PERSONA-SECRET-OSPREY");
+  });
+
+  it("RT7-C1 control: where everyone in the channel can read the agent's document, its instructions reach the model", async () => {
+    await must(jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "deskroom", private: true, purpose: "Dana's" }, dana.apiKey));
+    scriptedAnswer = "A plan.";
+    await postIn(dana, "@deal-desk draft a plan", "nodes/channels/deskroom");
+    await ask.settleNestAsks();
+    expect(modelRounds.length).toBeGreaterThan(0);
+    expect(handed()).toContain("PERSONA-SECRET-OSPREY");
   });
 
   it("RT7-C1b the posted answer must not name a nest-agent document Sam can't open (agent_name in Sam's view)", async () => {

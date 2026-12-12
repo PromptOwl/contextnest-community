@@ -1635,6 +1635,13 @@ export default function App() {
       : undefined;
 
   return (
+    // Every page, and Hootie and the chat launcher beside them, gets the app's
+    // navigation from this one provider: a Hootie card (What shaped this
+    // answer, a view) can be drawn on any page, a channel thread included
+    // (#776 walk 2 B-1: the Chat page had none, and a thread holding a Hootie
+    // answer replaced the page with an error). The dashboard adds its own
+    // Back and arrival state on top (dashboardNav).
+    <AppNavProvider value={appNav}>
     <div
       className={cn(
         withSidebar ? "flex min-h-screen items-stretch bg-background" : "min-h-screen bg-background",
@@ -2280,9 +2287,6 @@ export default function App() {
               ...opts,
             });
           return (
-            // The app full screen with Hootie beside it draws Hootie's cards,
-            // which open documents through the app's navigation.
-            <AppNavProvider value={appNav}>
             <DocumentEditor
               sidebarCollapsed={docSidebarCollapsed}
               onToggleSidebar={() => {
@@ -2425,7 +2429,6 @@ export default function App() {
               }
               initialTitle={doc.initialTitle}
             />
-            </AppNavProvider>
           );
         })()}
         {/* Nest views from the registry (Board, Graph, Definitions, Workflows):
@@ -2509,11 +2512,6 @@ export default function App() {
       )}
 
       </div>
-      {/* Hootie and the chat launcher sit outside every page, so they get the
-          app's navigation here: a card in an answer or a channel message (What
-          shaped this answer, a view) opens its document through it. Without
-          it, an answer in a nest's panel threw (no AppNavProvider). */}
-      <AppNavProvider value={appNav}>
       {/* Hootie: always mounted below the shell so the conversation outlives
           the page it started on. Hidden by the server flag inside. */}
       {(authenticated || authMode === "open") && (
@@ -2522,7 +2520,7 @@ export default function App() {
           onOpenChat={agentStreamEnabled ? () => setSidePanel("chat", "open") : undefined}
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
           onOpenSettings={
-            isAdmin ? () => setView({ page: "dashboard", tab: "settings" }) : undefined
+            isAdmin ? () => setView({ page: "dashboard", tab: "settings", section: "hootie" }) : undefined
           }
         />
       )}
@@ -2550,7 +2548,6 @@ export default function App() {
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
         />
       )}
-      </AppNavProvider>
       {showConnect && "nestId" in view && (
         <ConnectModal
           isOpen
@@ -2571,6 +2568,7 @@ export default function App() {
       )}
       {logoutChrome}
     </div>
+    </AppNavProvider>
   );
 }
 

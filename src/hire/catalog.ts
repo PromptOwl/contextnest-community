@@ -115,7 +115,7 @@ export function catalogEntry(kind: HireKind): CatalogEntry {
 export function serverUnavailableReason(kind: HireKind): string | null {
   switch (kind) {
     case "hootie":
-      if (!config.HOOTIE_ENABLED) return "Hootie is off on this server. A server admin turns it on under Settings → Hootie.";
+      if (!config.HOOTIE_ENABLED) return "Hootie is off on this server. A server admin turns it on under Server settings → Hootie.";
       if (!resolveModelCredential()) return noModelKeyReason(hasEntitlement("byok"));
       return null;
     case "watcher":

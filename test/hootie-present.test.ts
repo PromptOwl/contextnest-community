@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { presentAction } from "../src/hootie/present.js";
+import { PIN_WORDS, ROLE_WORDS } from "../src/shared/glossary-words.js";
 
 const known = {
   titleOf: (id: string) => ({ "nodes/views/launch-board": "Launch board", "nodes/tasks/sop": "Update the incident escalation SOP", "nodes/notes": "Ops notes" })[id] ?? null,
@@ -16,16 +17,25 @@ const show = (tool: string, args: Record<string, unknown>, nestName = "Fernhill"
 const pairs = (p: ReturnType<typeof show>) => p.fields.map((f) => `${f.label}: ${f.value}`);
 
 describe("FU-3: plain language on the card", () => {
-  it("a pin for everyone: 'Pin for the whole team', the app's title, no Node / Target / Pinned rows", () => {
+  it("a pin for everyone: 'Pin for everyone' (the pin menu's words), the app's title, no Node / Target / Pinned rows", () => {
     const p = show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "nest", pinned: true });
-    expect(p.title).toBe("Pin for the whole team");
+    expect(p.title).toBe(PIN_WORDS.everyone);
+    expect(p.title).toBe("Pin for everyone");
     expect(pairs(p)).toEqual(["App: Launch board"]);
     expect(JSON.stringify([p.title, pairs(p)])).not.toMatch(/Pinned|Target|true|nodes\//);
   });
 
-  it("a pin to Home and an unpin say so", () => {
-    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "home" }).title).toBe("Pin to your Home");
-    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "nest", pinned: false }).title).toBe("Unpin for the whole team");
+  it("W-1: a pin to Home and an unpin use the glossary's words, the same as the pin menus", () => {
+    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "home" }).title).toBe("Pin to my Home");
+    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "home", pinned: false }).title).toBe("Unpin from my Home");
+    expect(show("context_app_pin", { nest: "n1", node: "nodes/views/launch-board", target: "nest", pinned: false }).title).toBe("Unpin for everyone");
+  });
+
+  it("W-1: a share card names the role the way the Share dialog does (Viewer, Editor, Admin)", () => {
+    for (const [permission, word] of Object.entries(ROLE_WORDS)) {
+      expect(pairs(show("context_share_nest", { nest: "n1", email: "dana@fernhill.test", permission }))).toContain(`As: ${word}`);
+    }
+    expect(ROLE_WORDS.read).toBe("Viewer");
   });
 
   it("task fields: reassign, unassign, due, priority; the person's name, not their email", () => {

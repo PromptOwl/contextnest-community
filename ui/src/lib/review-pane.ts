@@ -99,7 +99,7 @@ export function readOnlyReason(
   if (currentUser && request.requestedBy.toLowerCase() === currentUser.toLowerCase()) {
     return "You submitted this change, so someone else has to review it (separation of duties).";
   }
-  return "This change is outside your steward scope, so you can read it but not approve it.";
+  return "This change is outside your steward scope, so you can read it but not publish it.";
 }
 
 /**
