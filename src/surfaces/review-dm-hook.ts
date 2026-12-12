@@ -1,8 +1,9 @@
 /**
- * Approvals in Slack (PO-1762): review-service and the SLA loop tell
+ * Approvals in a DM (PO-1762): review-service and the SLA loop tell
  * Surfaces when a review is requested, decided, withdrawn, moved to a new
- * version or escalated. Kept tiny so governance can import it statically:
- * the Slack code is loaded only when Surfaces is on, and the work runs in
+ * version or escalated. Surface-neutral: governance never names Slack or
+ * Teams. Kept tiny so governance can import it statically: the approval
+ * service is loaded only when Surfaces is on, and the work runs in
  * the background, tracked, so it never slows down or fails the action that
  * raised it (PRD E3).
  */

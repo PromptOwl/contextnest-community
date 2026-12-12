@@ -1,7 +1,14 @@
 /**
- * Approvals in Slack (PO-1762, PRD §A–C, E). A document submitted for review
- * reaches the people who can approve it as a Slack DM from the Nest app, and
- * every copy of that DM follows the review until it is decided.
+ * Approvals in a DM (PO-1762, PRD §A–C, E). A document submitted for review
+ * reaches the people who can approve it as a DM from the Nest app, and every
+ * copy of that DM follows the review until it is decided.
+ *
+ * Surface-neutral. This service decides who, when and what (the models in
+ * contract.ts); delivery goes through the install's connector
+ * (`getConnector(install.surface)`: sendApproval / updateApproval). A surface
+ * whose connector doesn't implement those is skipped, so a new surface (Teams)
+ * gets approvals by implementing them, a renderer, and a click handler that
+ * calls commit-service's decideFromDm. Slack's are in adapters/slack.
  *
  * Who (A2): every active reviewer steward resolved for the document
  * (document, tag and nest scope); the nest owner when none resolves. That
@@ -9,9 +16,9 @@
  * and the SLA steps are unchanged (PRD S3). The list is then filtered by
  * canUserApprove and by whether the person can open the document, and never
  * holds the submitter, an agent or a service user. A Surfaces private nest
- * reaches its owner only (E4). Each person needs an active Slack link, by any
- * method (D9), with their own switch on (E2), and the admin switch must be on
- * (E1). Drafts Nest captured from Slack are skipped: they have a card (A5).
+ * reaches its owner only (E4). Each person needs an active link, by any method
+ * (D9), with their own switch on (E2), and the admin switch must be on (E1).
+ * Drafts Nest captured from a conversation are skipped: they have a card (A5).
  *
  * Every DM is a `surface_approval_dms` row, claimed before it is sent: the
  * unique index makes a send happen once, and the burst rule (C3) counts the
@@ -31,25 +38,16 @@ import { canOpenNode } from "../../governance/mention-notify.js";
 import { buildDocContext, folderForNode } from "../../governance/title-resolver.js";
 import { isPrimeDocument } from "../../governance/prime-service.js";
 import { engineCache } from "../../nodes/engine.js";
-import { recordOutbound } from "../../notify/outbound-log.js";
+import { recordOutbound, type OutboundChannel } from "../../notify/outbound-log.js";
 import { surfacesPersonalOwner } from "../draft-visibility.js";
 import { surfacesEnabled } from "../flags.js";
 import { logCaught } from "../log.js";
+import { getConnector } from "../registry.js";
+import type { ApprovalMessage, ApprovalMessageRef, ApprovalOutcome, ReviewDmModel, Surface, SurfaceConnector, SurfaceInstallRef } from "../contract.js";
+import { approvalText, decidedText, parseIso, surfaceLabel } from "../core/approval-model.js";
+import { getInstall, installRef } from "./install-store.js";
 import { getSettings } from "./settings-service.js";
 import type { ReviewDmEvent } from "../review-dm-hook.js";
-import { botToken } from "../adapters/slack/connector.js";
-import { slackCall, slackErrorCode } from "../adapters/slack/api.js";
-import {
-  approvalBlocksValid,
-  overdueReply,
-  renderReviewDm,
-  renderSummaryDm,
-  renderVerdictDm,
-  reviewDmFallback,
-  slackDate,
-  type ReviewDmModel,
-  type ReviewDmOutcome,
-} from "../adapters/slack/approval-blocks.js";
 
 /** C3: more than this many requests to one person inside the window become one summary. */
 export const BURST_MAX = 5;
@@ -91,10 +89,11 @@ export interface ApprovalDmRow {
   community_user_id: string;
   surface_user_id: string;
   link_id: string;
-  channel_id: string | null;
-  message_ts: string | null;
+  /** The bot's 1:1 conversation with the person, and the message in it (Slack: channel and ts). */
+  conversation_id: string | null;
+  message_id: string | null;
   state: "sending" | "open" | "sent" | "batched" | "closed" | "failed";
-  outcome: ReviewDmOutcome | null;
+  outcome: ApprovalOutcome | null;
   decided_by_user_id: string | null;
   decided_by_surface_user_id: string | null;
   decided_action: string | null;
@@ -103,9 +102,10 @@ export interface ApprovalDmRow {
   created_at: string;
 }
 
-interface SlackLink {
+interface ApprovalLink {
   id: string;
   install_id: string;
+  surface: Surface;
   surface_user_id: string;
   community_user_id: string;
   approvals_dm: number;
@@ -119,10 +119,78 @@ export async function getApprovalDm(id: string): Promise<ApprovalDmRow | null> {
   return ((await getDb().get("SELECT * FROM surface_approval_dms WHERE id = ?", [id])) as ApprovalDmRow | undefined) ?? null;
 }
 
-/** E1: the admin switch "Send approvals to people in Slack". */
+/** E1: the admin switch "Send approvals to people in Slack" (and any other connected surface). */
 export async function approvalsEnabled(): Promise<boolean> {
   if (!surfacesEnabled()) return false;
   return (await getSettings()).approvals_dm !== false;
+}
+
+// ─── delivery: through the install's connector ──────────────────────────────
+
+type Approver = Required<Pick<SurfaceConnector, "sendApproval" | "updateApproval">> & SurfaceConnector;
+
+/** A surface takes approvals when its connector can both send and update them. */
+function approverFor(surface: Surface): Approver | null {
+  const c = getConnector(surface);
+  return c?.sendApproval && c.updateApproval ? (c as Approver) : null;
+}
+
+interface Transport {
+  install: SurfaceInstallRef;
+  connector: Approver;
+}
+
+async function transport(installId: string): Promise<Transport> {
+  const row = await getInstall(installId);
+  const connector = row ? approverFor(row.surface) : null;
+  if (!row || !connector) throw new Error("no_connector");
+  return { install: installRef(row), connector };
+}
+
+async function send(installId: string, surfaceUserId: string, msg: ApprovalMessage, replyTo?: ApprovalMessageRef | null): Promise<ApprovalMessageRef> {
+  const t = await transport(installId);
+  return t.connector.sendApproval(t.install, surfaceUserId, msg, replyTo ?? null);
+}
+
+async function update(installId: string, ref: ApprovalMessageRef, msg: ApprovalMessage): Promise<void> {
+  const t = await transport(installId);
+  await t.connector.updateApproval(t.install, ref, msg);
+}
+
+const refOf = (dm: Pick<ApprovalDmRow, "conversation_id" | "message_id">): ApprovalMessageRef | null =>
+  dm.conversation_id && dm.message_id ? { conversation_id: dm.conversation_id, message_id: dm.message_id } : null;
+
+function errorCode(surface: Surface, err: unknown): string {
+  const own = getConnector(surface)?.errorCode?.(err);
+  if (own) return own;
+  return err instanceof Error && /^[a-z0-9_]{1,60}$/i.test(err.message) ? err.message : "error";
+}
+
+const OUTBOUND: Record<Surface, OutboundChannel> = { slack: "slack", teams: "msteams", email: "email" };
+
+/** E3: every DM in the message log. Recipients are the person's ContextNest email. */
+async function logSend(p: {
+  surface: Surface;
+  email: string;
+  nestId: string | null;
+  nodeId: string | null;
+  what: string;
+  msg: ApprovalMessage;
+  ok: boolean;
+  error?: string | null;
+}): Promise<void> {
+  await recordOutbound({
+    channel: OUTBOUND[p.surface] ?? "slack",
+    senderKind: "system",
+    senderId: null,
+    recipients: [p.email],
+    subject: `${p.what} (${surfaceLabel(p.surface)} DM)`,
+    body: approvalText(p.msg),
+    status: p.ok ? "sent" : "failed",
+    error: p.ok ? null : (p.error ?? "error"),
+    nestId: p.nestId,
+    nodeId: p.nodeId,
+  });
 }
 
 // ─── A2: who gets the DM ────────────────────────────────────────────────────
@@ -171,8 +239,8 @@ export async function reviewRecipients(
   return out;
 }
 
-/** A5: a draft Nest captured from a Slack conversation already has its card. */
-async function capturedFromSlack(r: ReviewRow): Promise<boolean> {
+/** A5: a draft Nest captured from a conversation already has its card there. */
+async function capturedFromConversation(r: ReviewRow): Promise<boolean> {
   const hit = await getDb().get(
     `SELECT 1 AS hit FROM surface_proposal_items
       WHERE review_id = ? OR (nest_id = ? AND node_id = ? AND state IN ('creating', 'pending')) LIMIT 1`,
@@ -181,14 +249,15 @@ async function capturedFromSlack(r: ReviewRow): Promise<boolean> {
   return !!hit;
 }
 
-/** D9: every active link to a live Slack workspace, by any method. */
-async function slackLinks(userId: string): Promise<SlackLink[]> {
-  return (await getDb().all(
-    `SELECT l.id, l.install_id, l.surface_user_id, l.community_user_id, l.approvals_dm
+/** D9: every active link to a live install whose surface takes approvals, by any link method. */
+async function approvalLinks(userId: string): Promise<ApprovalLink[]> {
+  const links = (await getDb().all(
+    `SELECT l.id, l.install_id, i.surface, l.surface_user_id, l.community_user_id, l.approvals_dm
        FROM surface_identity_links l JOIN surface_installs i ON i.id = l.install_id
-      WHERE l.community_user_id = ? AND l.status = 'active' AND i.surface = 'slack' AND i.status = 'active'`,
+      WHERE l.community_user_id = ? AND l.status = 'active' AND i.status = 'active'`,
     [userId],
-  )) as SlackLink[];
+  )) as ApprovalLink[];
+  return links.filter((l) => approverFor(l.surface));
 }
 
 // ─── the message ────────────────────────────────────────────────────────────
@@ -212,7 +281,7 @@ async function isPrime(nestId: string, nodeId: string): Promise<boolean> {
   }
 }
 
-function outcomeOf(r: ReviewRow): ReviewDmOutcome | null {
+function outcomeOf(r: ReviewRow): ApprovalOutcome | null {
   if (r.status === "approved") return "approved";
   if (r.status === "rejected") return r.resolution_kind === "reject" ? "rejected" : "changes";
   if (r.status === "cancelled") return "withdrawn";
@@ -243,7 +312,7 @@ async function docFacts(r: ReviewRow, baseUrl?: string): Promise<DocFacts> {
 }
 
 /** The current message for one review DM row. */
-async function modelFor(dm: ApprovalDmRow, r: ReviewRow, facts: DocFacts, flags: { updatedTo?: boolean; overdue?: boolean } = {}): Promise<ReviewDmModel> {
+async function modelFor(dm: ApprovalDmRow, r: ReviewRow, facts: DocFacts, flags: { updatedTo?: boolean; overdue?: boolean } = {}): Promise<ApprovalMessage> {
   const base = {
     dmId: dm.id,
     nest: facts.nest,
@@ -256,9 +325,10 @@ async function modelFor(dm: ApprovalDmRow, r: ReviewRow, facts: DocFacts, flags:
     prime: facts.prime,
     link: facts.link,
   };
+  let model: ReviewDmModel;
   if (dm.state === "closed" && dm.outcome) {
     const decided = dm.outcome !== "disconnected" && dm.outcome !== "withdrawn";
-    return {
+    model = {
       ...base,
       state: {
         kind: "closed",
@@ -268,49 +338,8 @@ async function modelFor(dm: ApprovalDmRow, r: ReviewRow, facts: DocFacts, flags:
         note: decided ? r.resolution_note : null,
       },
     };
-  }
-  return { ...base, state: { kind: "open", ...flags } };
-}
-
-// ─── Slack transport ────────────────────────────────────────────────────────
-
-async function openIm(installId: string, slackUserId: string): Promise<{ token: string; channel: string }> {
-  const token = await botToken(installId);
-  const channel = String((await slackCall("conversations.open", { users: slackUserId }, { token })).channel?.id ?? "");
-  if (!channel) throw new Error("no_im_channel");
-  return { token, channel };
-}
-
-async function post(installId: string, slackUserId: string, text: string, blocks: unknown[], threadTs?: string | null, channelHint?: string | null): Promise<{ channel: string; ts: string }> {
-  if (!approvalBlocksValid(blocks as Array<Record<string, any>>)) throw new Error("blocks_over_limits");
-  const { token, channel } = channelHint ? { token: await botToken(installId), channel: channelHint } : await openIm(installId, slackUserId);
-  const r = await slackCall(
-    "chat.postMessage",
-    { channel, text, blocks: JSON.stringify(blocks), unfurl_links: false, unfurl_media: false, ...(threadTs ? { thread_ts: threadTs } : {}) },
-    { token },
-  );
-  return { channel: String(r.channel ?? channel), ts: String(r.ts ?? "") };
-}
-
-async function update(installId: string, channel: string, ts: string, text: string, blocks: unknown[]): Promise<void> {
-  if (!approvalBlocksValid(blocks as Array<Record<string, any>>)) throw new Error("blocks_over_limits");
-  await slackCall("chat.update", { channel, ts, text, blocks: JSON.stringify(blocks) }, { token: await botToken(installId) });
-}
-
-/** E3: every DM in the message log. Recipients are the person's ContextNest email. */
-async function logSend(p: { email: string; nestId: string | null; nodeId: string | null; subject: string; body: string; ok: boolean; error?: string | null }): Promise<void> {
-  await recordOutbound({
-    channel: "slack",
-    senderKind: "system",
-    senderId: null,
-    recipients: [p.email],
-    subject: p.subject,
-    body: p.body,
-    status: p.ok ? "sent" : "failed",
-    error: p.ok ? null : (p.error ?? "error"),
-    nestId: p.nestId,
-    nodeId: p.nodeId,
-  });
+  } else model = { ...base, state: { kind: "open", ...flags } };
+  return { kind: "review", model };
 }
 
 // ─── A1, A3, C3: send the requests ──────────────────────────────────────────
@@ -332,18 +361,18 @@ export async function handleReviewEvent(evt: ReviewDmEvent): Promise<void> {
   }
 }
 
-/** A1: DM each eligible reviewer. `only` limits the recipients (A6's first-time DMs). */
+/** A1: DM each eligible reviewer. `audience` names the recipients instead (A6's first-time DMs). */
 export async function sendReviewRequests(reviewId: string, opts: { baseUrl?: string; audience?: Set<string>; overdue?: boolean } = {}): Promise<number> {
   if (!(await approvalsEnabled())) return 0;
   const r = await getReview(reviewId);
   if (!r || r.status !== "pending") return 0;
-  if (await capturedFromSlack(r)) return 0;
+  if (await capturedFromConversation(r)) return 0;
   const people = await reviewRecipients(r, opts.audience);
   if (!people.length) return 0;
   let facts: DocFacts | null = null;
   let sent = 0;
   for (const person of people) {
-    for (const link of await slackLinks(person.userId)) {
+    for (const link of await approvalLinks(person.userId)) {
       if (!link.approvals_dm) continue;
       facts ??= await docFacts(r, opts.baseUrl);
       if (await sendOne(r, facts, person, link, !!opts.overdue)) sent++;
@@ -352,7 +381,7 @@ export async function sendReviewRequests(reviewId: string, opts: { baseUrl?: str
   return sent;
 }
 
-async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; email: string }, link: SlackLink, overdue: boolean): Promise<boolean> {
+async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; email: string }, link: ApprovalLink, overdue: boolean): Promise<boolean> {
   const db = getDb();
   const id = uuid();
   const now = Date.now();
@@ -375,35 +404,34 @@ async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; 
   }
 
   const dm = (await getApprovalDm(id))!;
-  const m = await modelFor(dm, r, facts, { overdue });
-  const blocks = renderReviewDm(m);
-  const text = reviewDmFallback(m);
+  const msg = await modelFor(dm, r, facts, { overdue });
+  const log = { surface: link.surface, email: person.email, nestId: r.nest_id, nodeId: r.node_id, what: "Review requested", msg };
   try {
-    const out = await post(link.install_id, link.surface_user_id, text, blocks);
-    const opened = await db.run("UPDATE surface_approval_dms SET state = 'open', channel_id = ?, message_ts = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [
-      out.channel,
-      out.ts,
+    const out = await send(link.install_id, link.surface_user_id, msg);
+    const opened = await db.run("UPDATE surface_approval_dms SET state = 'open', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [
+      out.conversation_id,
+      out.message_id,
       iso(),
       id,
     ]);
     if (opened.changes === 0) {
       // Decided or withdrawn while this was being sent: show that at once.
-      await db.run("UPDATE surface_approval_dms SET channel_id = ?, message_ts = ?, updated_at = ? WHERE id = ?", [out.channel, out.ts, iso(), id]);
+      await db.run("UPDATE surface_approval_dms SET conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ?", [out.conversation_id, out.message_id, iso(), id]);
       await refreshDm(id);
     }
-    await logSend({ email: person.email, nestId: r.nest_id, nodeId: r.node_id, subject: "Review requested (Slack DM)", body: text, ok: true });
+    await logSend({ ...log, ok: true });
     return true;
   } catch (err) {
-    const code = slackErrorCode(err);
+    const code = errorCode(link.surface, err);
     logCaught("approvals", err, { install: link.install_id, call: "review_dm" }, "warn");
     await db.run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ?", [code, iso(), id]);
-    await logSend({ email: person.email, nestId: r.nest_id, nodeId: r.node_id, subject: "Review requested (Slack DM)", body: text, ok: false, error: code });
+    await logSend({ ...log, ok: false, error: code });
     return false;
   }
 }
 
 /** C3: one summary DM per burst, its count kept current. */
-async function summarize(person: { userId: string; email: string }, link: SlackLink, now: number): Promise<void> {
+async function summarize(person: { userId: string; email: string }, link: ApprovalLink, now: number): Promise<void> {
   const db = getDb();
   const since = iso(now - BURST_WINDOW_MS);
   const existing = (await db.get(
@@ -419,10 +447,12 @@ async function summarize(person: { userId: string; email: string }, link: SlackL
     )) as { n: number | string }).n,
   );
   const base = (config.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  const { text, blocks } = renderSummaryDm(Math.max(count, 1), base ? `${base}/my-work` : null);
+  const msg: ApprovalMessage = { kind: "summary", count: Math.max(count, 1), myWorkUrl: base ? `${base}/my-work` : null };
+  const log = { surface: link.surface, email: person.email, nestId: null, nodeId: null, what: "Review requests summary", msg };
   try {
-    if (existing?.channel_id && existing.message_ts) {
-      await update(link.install_id, existing.channel_id, existing.message_ts, text, blocks);
+    const ref = existing ? refOf(existing) : null;
+    if (ref) {
+      await update(link.install_id, ref, msg);
       return;
     }
     if (existing) return; // another instance is posting it
@@ -432,12 +462,12 @@ async function summarize(person: { userId: string; email: string }, link: SlackL
        VALUES (?, ?, 'summary', ?, ?, ?, 'sending', ?, ?)`,
       [id, link.install_id, person.userId, link.surface_user_id, link.id, iso(now), iso(now)],
     );
-    const out = await post(link.install_id, link.surface_user_id, text, blocks);
-    await db.run("UPDATE surface_approval_dms SET state = 'sent', channel_id = ?, message_ts = ?, updated_at = ? WHERE id = ?", [out.channel, out.ts, iso(), id]);
-    await logSend({ email: person.email, nestId: null, nodeId: null, subject: "Review requests (Slack DM summary)", body: text, ok: true });
+    const out = await send(link.install_id, link.surface_user_id, msg);
+    await db.run("UPDATE surface_approval_dms SET state = 'sent', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ?", [out.conversation_id, out.message_id, iso(), id]);
+    await logSend({ ...log, ok: true });
   } catch (err) {
     logCaught("approvals", err, { install: link.install_id, call: "summary_dm" }, "warn");
-    await logSend({ email: person.email, nestId: null, nodeId: null, subject: "Review requests (Slack DM summary)", body: text, ok: false, error: slackErrorCode(err) });
+    await logSend({ ...log, ok: false, error: errorCode(link.surface, err) });
   }
 }
 
@@ -446,12 +476,12 @@ async function summarize(person: { userId: string; email: string }, link: SlackL
 /** Re-render one review DM from its row and the review, in place. */
 export async function refreshDm(dmId: string, flags: { updatedTo?: boolean } = {}): Promise<void> {
   const dm = await getApprovalDm(dmId);
-  if (!dm || dm.kind !== "review" || !dm.channel_id || !dm.message_ts || !dm.review_id) return;
+  const ref = dm ? refOf(dm) : null;
+  if (!dm || dm.kind !== "review" || !ref || !dm.review_id) return;
   const r = await getReview(dm.review_id);
   if (!r) return;
-  const m = await modelFor(dm, r, await docFacts(r), flags);
   try {
-    await update(dm.install_id, dm.channel_id, dm.message_ts, reviewDmFallback(m), renderReviewDm(m));
+    await update(dm.install_id, ref, await modelFor(dm, r, await docFacts(r), flags));
   } catch (err) {
     logCaught("approvals", err, { install: dm.install_id, call: "review_dm_update" }, "warn");
   }
@@ -467,11 +497,11 @@ export async function closeReviewDms(reviewId: string, baseUrl?: string): Promis
   let n = 0;
   for (const dm of rows) {
     const closed = await getDb().run("UPDATE surface_approval_dms SET state = 'closed', outcome = ?, updated_at = ? WHERE id = ? AND state = ?", [outcome, iso(), dm.id, dm.state]);
-    if (!closed.changes || dm.state !== "open" || !dm.channel_id || !dm.message_ts) continue;
+    const ref = refOf(dm);
+    if (!closed.changes || dm.state !== "open" || !ref) continue;
     facts ??= await docFacts(r, baseUrl);
-    const m = await modelFor({ ...dm, state: "closed", outcome }, r, facts);
     try {
-      await update(dm.install_id, dm.channel_id, dm.message_ts, reviewDmFallback(m), renderReviewDm(m));
+      await update(dm.install_id, ref, await modelFor({ ...dm, state: "closed", outcome }, r, facts));
       n++;
     } catch (err) {
       logCaught("approvals", err, { install: dm.install_id, call: "review_dm_close" }, "warn");
@@ -524,30 +554,33 @@ export async function disconnectLinkDms(linkId: string): Promise<number> {
 
 // ─── A6: overdue ────────────────────────────────────────────────────────────
 
-/** People already DM'd get an "Overdue" reply in the thread; anyone reached for the first time gets a new DM. */
+/** People already DM'd get an "Overdue" reply under their DM; anyone reached for the first time gets a new DM. */
 export async function escalateReviewDms(reviewId: string, recipientEmails: string[]): Promise<void> {
   const r = await getReview(reviewId);
   if (!r || r.status !== "pending") return;
-  const hours = Math.max(1, Math.floor((Date.now() - Date.parse(r.requested_at.includes("T") ? r.requested_at : `${r.requested_at.replace(" ", "T")}Z`)) / 3_600_000));
+  const waited = Math.floor((Date.now() - parseIso(r.requested_at)) / 3_600_000);
+  const msg: ApprovalMessage = { kind: "overdue", hours: Number.isFinite(waited) ? Math.max(1, waited) : null };
   const emails = new Set(recipientEmails.map((e) => e.toLowerCase()));
   const open = (await getDb().all(
-    `SELECT d.*, LOWER(u.email) AS email FROM surface_approval_dms d JOIN users u ON u.id = d.community_user_id
+    `SELECT d.*, LOWER(u.email) AS email, i.surface FROM surface_approval_dms d
+       JOIN users u ON u.id = d.community_user_id JOIN surface_installs i ON i.id = d.install_id
       WHERE d.review_id = ? AND d.kind = 'review' AND d.state = 'open'`,
     [reviewId],
-  )) as Array<ApprovalDmRow & { email: string }>;
+  )) as Array<ApprovalDmRow & { email: string; surface: Surface }>;
   const reached = new Set<string>();
   for (const dm of open) {
     if (!emails.has(dm.email)) continue;
     reached.add(dm.email);
     const claimed = await getDb().run("UPDATE surface_approval_dms SET escalated_at = ?, updated_at = ? WHERE id = ? AND escalated_at IS NULL", [iso(), iso(), dm.id]);
-    if (!claimed.changes || !dm.channel_id || !dm.message_ts) continue;
-    const text = overdueReply(Number.isFinite(hours) ? hours : null);
+    const ref = refOf(dm);
+    if (!claimed.changes || !ref) continue;
+    const log = { surface: dm.surface, email: dm.email, nestId: r.nest_id, nodeId: r.node_id, what: "Review overdue", msg };
     try {
-      await post(dm.install_id, dm.surface_user_id, text, [{ type: "section", text: { type: "mrkdwn", text } }], dm.message_ts, dm.channel_id);
-      await logSend({ email: dm.email, nestId: r.nest_id, nodeId: r.node_id, subject: "Review overdue (Slack DM reply)", body: text, ok: true });
+      await send(dm.install_id, dm.surface_user_id, msg, ref);
+      await logSend({ ...log, ok: true });
     } catch (err) {
       logCaught("approvals", err, { install: dm.install_id, call: "overdue_reply" }, "warn");
-      await logSend({ email: dm.email, nestId: r.nest_id, nodeId: r.node_id, subject: "Review overdue (Slack DM reply)", body: text, ok: false, error: slackErrorCode(err) });
+      await logSend({ ...log, ok: false, error: errorCode(dm.surface, err) });
     }
   }
   const fresh = new Set([...emails].filter((e) => !reached.has(e)));
@@ -568,18 +601,21 @@ export async function sendVerdict(reviewId: string, baseUrl?: string): Promise<n
     | { id: string; email: string; is_service: number | null }
     | undefined;
   if (!submitter || submitter.is_service) return 0;
-  const links = (await slackLinks(submitter.id)).filter((l) => l.approvals_dm);
+  const links = (await approvalLinks(submitter.id)).filter((l) => l.approvals_dm);
   if (!links.length) return 0;
   const facts = await docFacts(r, baseUrl);
-  const { text, blocks } = renderVerdictDm({
-    outcome,
-    title: facts.title,
-    nest: facts.nest,
-    version: Number(r.version),
-    by: (await personName(r.resolved_by)) ?? "a reviewer",
-    note: r.resolution_note,
-    link: facts.link,
-  });
+  const msg: ApprovalMessage = {
+    kind: "verdict",
+    model: {
+      outcome,
+      title: facts.title,
+      nest: facts.nest,
+      version: Number(r.version),
+      by: (await personName(r.resolved_by)) ?? "a reviewer",
+      note: r.resolution_note,
+      link: facts.link,
+    },
+  };
   let sent = 0;
   for (const link of links) {
     const id = uuid();
@@ -588,22 +624,23 @@ export async function sendVerdict(reviewId: string, baseUrl?: string): Promise<n
        VALUES (?, ?, 'verdict', ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?)`,
       [id, link.install_id, r.id, r.nest_id, r.node_id, r.version, submitter.id, link.surface_user_id, link.id, outcome, iso(), iso()],
     );
+    const log = { surface: link.surface, email: submitter.email.toLowerCase(), nestId: r.nest_id, nodeId: r.node_id, what: "Review verdict", msg };
     try {
-      const out = await post(link.install_id, link.surface_user_id, text, blocks);
-      await getDb().run("UPDATE surface_approval_dms SET state = 'sent', channel_id = ?, message_ts = ?, updated_at = ? WHERE id = ?", [out.channel, out.ts, iso(), id]);
-      await logSend({ email: submitter.email.toLowerCase(), nestId: r.nest_id, nodeId: r.node_id, subject: "Review verdict (Slack DM)", body: text, ok: true });
+      const out = await send(link.install_id, link.surface_user_id, msg);
+      await getDb().run("UPDATE surface_approval_dms SET state = 'sent', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ?", [out.conversation_id, out.message_id, iso(), id]);
+      await logSend({ ...log, ok: true });
       sent++;
     } catch (err) {
-      const code = slackErrorCode(err);
+      const code = errorCode(link.surface, err);
       logCaught("approvals", err, { install: link.install_id, call: "verdict_dm" }, "warn");
       await getDb().run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ?", [code, iso(), id]);
-      await logSend({ email: submitter.email.toLowerCase(), nestId: r.nest_id, nodeId: r.node_id, subject: "Review verdict (Slack DM)", body: text, ok: false, error: code });
+      await logSend({ ...log, ok: false, error: code });
     }
   }
   return sent;
 }
 
-/** B5: a decision made from a DM, recorded on its row with the Slack user id. */
+/** B5: a decision made from a DM, recorded on its row with the surface's user id. */
 export async function recordDmDecision(dmId: string, p: { userId: string; surfaceUserId: string; action: "approve" | "changes" | "reject" }): Promise<void> {
   await getDb().run("UPDATE surface_approval_dms SET decided_by_user_id = ?, decided_by_surface_user_id = ?, decided_action = ?, decided_at = ?, updated_at = ? WHERE id = ?", [
     p.userId,
@@ -615,24 +652,10 @@ export async function recordDmDecision(dmId: string, p: { userId: string; surfac
   ]);
 }
 
-/** B3: what a click on an already-decided review is told: who decided it and when. */
-export async function decidedNote(r: ReviewRow): Promise<string> {
-  const outcome = outcomeOf(r);
-  const by = await personName(r.resolved_by);
-  const who = by ? ` by ${by}` : "";
-  const when = r.resolved_at ? ` (${slackDate(r.resolved_at)})` : "";
-  switch (outcome) {
-    case "approved":
-      return `Already approved${who}${when}. Nothing changed.`;
-    case "changes":
-      return `Already sent back for changes${who}${when}. Nothing changed.`;
-    case "rejected":
-      return `Already rejected${who}${when}. Nothing changed.`;
-    case "withdrawn":
-      return `This review was withdrawn${when}. Nothing changed.`;
-    default:
-      return "This review was already decided. Nothing changed.";
-  }
+/** B3: what a click on an already-decided review is told: who decided it and when, in the surface's own date format. */
+export async function decidedNote(r: ReviewRow, surface: Surface): Promise<string> {
+  const fmt = getConnector(surface)?.formatDate;
+  return decidedText(outcomeOf(r), await personName(r.resolved_by), r.resolved_at, fmt ? (s) => fmt(s) : undefined);
 }
 
 /** The document's title, for the note dialog. */

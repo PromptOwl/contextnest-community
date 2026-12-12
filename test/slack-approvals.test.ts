@@ -267,7 +267,7 @@ describe("A1–A3: a submission DMs each eligible, linked reviewer", () => {
     expect(postsTo("U_FRANK")).toHaveLength(0);
     const rows = await dmRows(r.id);
     expect(rows.map((x) => x.email)).toEqual([dana.email, erin.email, gus.email]);
-    expect(rows.every((x) => x.state === "open" && x.version === r.version && x.message_ts)).toBe(true);
+    expect(rows.every((x) => x.state === "open" && x.version === r.version && x.message_id)).toBe(true);
   });
 
   it("A3: the DM names nest, title, version, submitter, note and priority, with the four buttons, and no document text", async () => {
@@ -610,7 +610,7 @@ describe("A6: SLA escalation", () => {
       const first = await S.sla.reviewSlaTick(Date.now() + 2 * 3_600_000);
       expect(first.find((e) => e.reviewId === r.id)?.level).toBe(2);
       await S.work.waitForSurfacesWork();
-      const reply = postsTo("U_DANA").find((p) => p.thread_ts === dm.message_ts)!;
+      const reply = postsTo("U_DANA").find((p) => p.thread_ts === dm.message_id)!;
       expect(reply.text).toMatch(/Overdue/);
       // Rung 3: the owner, never DM'd before, gets the request itself.
       const second = await S.sla.reviewSlaTick(Date.now() + 4 * 3_600_000);
@@ -643,6 +643,99 @@ describe("D8: Disconnect stops DMs at once", () => {
     await submitted();
     expect(postsTo("U_DANA")).toHaveLength(0);
     expect(postsTo("U_ERIN")).toHaveLength(1);
+  });
+});
+
+// ═══ the seam: a second surface ══════════════════════════════════════════════
+
+describe("another surface plugs in through its connector (Teams, faked)", () => {
+  it("gets its own review DM, in-place updates and decisions, with no Slack code involved", async () => {
+    const registry = await import("../src/surfaces/registry.js");
+    const commit = await import("../src/surfaces/services/commit-service.js");
+    const sent: Array<{ install: string; user: string; message: any; replyTo: any }> = [];
+    const updated: Array<{ ref: { conversation_id: string; message_id: string }; message: any }> = [];
+    let n = 0;
+    // Only the approval methods: a surface needs nothing else to take review DMs.
+    registry.registerConnector({
+      surface: "teams",
+      async sendApproval(install: { id: string }, user: string, message: unknown, replyTo: unknown) {
+        sent.push({ install: install.id, user, message, replyTo });
+        return { conversation_id: `a:${user}`, message_id: `activity-${++n}` };
+      },
+      async updateApproval(_install: unknown, ref: { conversation_id: string; message_id: string }, message: unknown) {
+        updated.push({ ref, message });
+      },
+    } as any);
+    const org = (await one("SELECT org_id FROM surface_installs WHERE id = ?", [installId])).org_id;
+    const teams = `install-teams-${Date.now()}`;
+    const now = new Date().toISOString();
+    await db().run(
+      `INSERT INTO surface_installs (id, org_id, surface, mode, tenant_key, team_id, status, created_at, updated_at)
+       VALUES (?, ?, 'teams', 'selfhosted', 'tenant-acme', NULL, 'active', ?, ?)`,
+      [teams, org, now, now],
+    );
+    // Frank isn't on Slack, but he is on Teams.
+    await db().run(
+      `INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'teams', '29:frank', ?, 'explicit', 'active', ?, ?)`,
+      [`link-teams-frank-${Date.now()}`, org, teams, frank.userId, now, now],
+    );
+    try {
+      const { review: r } = await submitted();
+      // Slack reviewers still get Slack DMs; Frank gets his through the Teams connector.
+      expect(postsTo("U_ERIN")).toHaveLength(1);
+      const mine = sent.filter((x) => x.user === "29:frank");
+      expect(mine).toHaveLength(1);
+      expect(mine[0].install).toBe(teams);
+      expect(mine[0].message.kind).toBe("review");
+      expect(mine[0].message.model).toMatchObject({ nest: "Revenue", submitter: "Bob Writer", priority: "high", state: { kind: "open" } });
+      expect(JSON.stringify(mine[0].message)).not.toContain("SECRET-BODY-TEXT");
+      const row = await dmFor(r.id, frank.userId);
+      expect(row).toMatchObject({ install_id: teams, conversation_id: "a:29:frank", message_id: "activity-1", state: "open" });
+      const logged = await one("SELECT * FROM outbound_messages WHERE channel = 'msteams' ORDER BY created_at DESC LIMIT 1");
+      expect(logged.subject).toBe("Review requested (Teams DM)");
+
+      // What a Teams click handler would pass: the shared checks and decision do the rest.
+      const told: string[] = [];
+      const done = await commit.decideFromDm({
+        installId: teams,
+        surfaceUserId: "29:frank",
+        dmId: row.id,
+        action: "changes",
+        note: "Fix the Q3 totals",
+        origin: { source: "card", team_id: null, enterprise_id: null, channel_id: "a:29:frank", clicker_home_team: "tenant-acme" },
+        responder: { note: async (t: string) => void told.push(t) },
+        interactionId: "teams-invoke-1",
+      });
+      await S.work.waitForSurfacesWork();
+      expect(told).toEqual([]);
+      expect(done.status).toBe("done");
+      const after = await review(r.id);
+      expect(after).toMatchObject({ status: "rejected", resolution_kind: "changes", resolved_by: frank.email, resolution_note: "Fix the Q3 totals" });
+      expect((await dmFor(r.id, frank.userId)).decided_by_surface_user_id).toBe("29:frank");
+      // Every copy follows: Frank's through the Teams connector, Erin's through Slack's.
+      const closed = updated.find((u) => u.ref.message_id === row.message_id)!;
+      expect(closed.message.model.state).toMatchObject({ kind: "closed", outcome: "changes", by: "Frank Reviewer" });
+      expect(JSON.stringify(blocks(updatesTo("U_ERIN").at(-1)!))).toContain("Sent back for changes by Frank Reviewer");
+
+      // B4 holds on any surface: another conversation is refused.
+      const { review: r2 } = await submitted();
+      const row2 = await dmFor(r2.id, frank.userId);
+      await commit.decideFromDm({
+        installId: teams,
+        surfaceUserId: "29:frank",
+        dmId: row2.id,
+        action: "approve",
+        origin: { source: "card", team_id: null, enterprise_id: null, channel_id: "19:general@thread", clicker_home_team: "tenant-acme" },
+        responder: { note: async (t: string) => void told.push(t) },
+        interactionId: "teams-invoke-2",
+      });
+      expect((await review(r2.id)).status).toBe("pending");
+      expect(told.at(-1)).toMatch(/members can act on this/);
+    } finally {
+      await db().run("UPDATE surface_identity_links SET status = 'revoked' WHERE install_id = ?", [teams]);
+      await db().run("UPDATE surface_installs SET status = 'revoked' WHERE id = ?", [teams]);
+    }
   });
 });
 

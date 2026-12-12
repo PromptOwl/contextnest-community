@@ -1,18 +1,19 @@
 /**
- * Approvals in Slack (PO-1762, PRD §A–C, E): one row per DM the Nest app
- * sends a person about a review.
+ * Approvals in a DM (PO-1762, PRD §A–C, E): one row per DM the Nest app
+ * sends a person about a review, on any surface (the install says which).
  *
  * - `review`: a review request with Approve / Request changes / Reject
- *   (A1). `version` is the version its buttons act on (B2); `channel_id` and
- *   `message_ts` let every copy be updated in place when the review is
- *   decided anywhere (C1). One per (review, workspace, person): the unique
+ *   (A1). `version` is the version its buttons act on (B2);
+ *   `conversation_id` and `message_id` (Slack: the IM channel and the
+ *   message ts; Teams: the conversation and activity id) let every copy be
+ *   updated in place when the review is decided anywhere (C1). One per (review, workspace, person): the unique
  *   index is the send's idempotency.
  * - `summary`: one DM instead of a burst of requests (C3).
  * - `verdict`: the submitter hears the decision (C2).
  *
  * The burst count reads these rows, not memory, so several server instances
  * count the same (C3). A decision made from a DM is recorded on its row with
- * the Slack user id (B5).
+ * the surface's user id (B5).
  *
  * `surface_settings.approvals_dm` is the admin switch "Send approvals to
  * people in Slack" (E1), on by default.
@@ -37,8 +38,8 @@ export function approvalDmsDdl(now: string): string {
       community_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       surface_user_id TEXT NOT NULL,
       link_id TEXT NOT NULL,
-      channel_id TEXT,
-      message_ts TEXT,
+      conversation_id TEXT,
+      message_id TEXT,
       state TEXT NOT NULL DEFAULT 'sending' CHECK(state IN (${list(APPROVAL_DM_STATES)})),
       outcome TEXT,
       decided_by_user_id TEXT,

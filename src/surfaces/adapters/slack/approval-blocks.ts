@@ -1,37 +1,17 @@
 /**
  * Approvals in Slack (PO-1762, PRD A3, A4, B2, B3, C1–C3, D8): the Block Kit
- * for a review request DM, its in-place updates, the note dialog, the burst
- * summary and the submitter's verdict. Pure: a model in, Block Kit out.
- *
- * No document text, ever (A3): the nest, title, folder, version, submitter,
- * their note, the priority and a Prime badge. Every nest- or person-derived
- * string is mrkdwn-escaped, so a title can't become a mention or a link.
+ * for the approval messages (contract.ts ApprovalMessage) and the note
+ * dialog. Pure: a model in, Block Kit out. The words come from
+ * core/approval-model.ts, so every surface says the same thing; this file adds
+ * layout, buttons, Slack dates and mrkdwn escaping, so a title can't become a
+ * mention or a link.
  */
+import type { ApprovalMessage, ReviewDmModel, VerdictModel } from "../../contract.js";
+import { NOTE_MAX, approvalText, overdueText, summaryText, verdictVerb } from "../../core/approval-model.js";
 import { ACTION, LIMITS, VIEW, clip, esc, validateBlocks } from "./blockkit.js";
 
 type Block = Record<string, any>;
 
-/** How a review ended, as a DM shows it. */
-export type ReviewDmOutcome = "approved" | "changes" | "rejected" | "withdrawn" | "disconnected";
-
-export interface ReviewDmModel {
-  dmId: string;
-  nest: string;
-  title: string;
-  folder: string | null;
-  version: number;
-  submitter: string;
-  note: string | null;
-  priority: string;
-  prime: boolean;
-  /** "Open in ContextNest"; omitted when the server has no public URL. */
-  link: string | null;
-  state:
-    | { kind: "open"; updatedTo?: boolean; overdue?: boolean }
-    | { kind: "closed"; outcome: ReviewDmOutcome; by: string | null; at: string | null; note?: string | null };
-}
-
-export const NOTE_MAX = 2000;
 const SUBMIT_NOTE_MAX = 500;
 
 const safeUrl = (u: string | null | undefined) => (u && /^https:\/\/[^\s<>|]+$/.test(u) ? u : null);
@@ -79,17 +59,6 @@ function outcomeLine(s: Extract<ReviewDmModel["state"], { kind: "closed" }>): st
   }
 }
 
-/** The text Slack shows in notifications and to screen readers. No document text. */
-export function reviewDmFallback(m: ReviewDmModel): string {
-  const t = clip(m.title, 150);
-  if (m.state.kind === "closed") {
-    const plain = outcomeLine(m.state).replace(/<!date\^[^|]+\|([^>]+)>/g, "$1");
-    return clip(`${t}: ${plain}`, 300);
-  }
-  if (m.state.updatedTo) return `${t} was updated to v${m.version}. Review again.`;
-  return `Review requested: ${t} (v${m.version}) in ${clip(m.nest, 100)}`;
-}
-
 /** A3 / B2 / B3 / C1 / D8: the request, or how it ended. */
 export function renderReviewDm(m: ReviewDmModel): Block[] {
   const v = JSON.stringify({ d: m.dmId });
@@ -121,13 +90,6 @@ export function renderReviewDm(m: ReviewDmModel): Block[] {
   return blocks;
 }
 
-/** A6: the reply in the request's thread when the review escalates. */
-export function overdueReply(hours: number | null): string {
-  return hours && hours > 0
-    ? `⏰ Overdue: this has waited ${hours} hour${hours === 1 ? "" : "s"} for review.`
-    : "⏰ Overdue: this review is past its time limit.";
-}
-
 /** A4: the required note for Request changes and Reject. */
 export function renderReviewNoteModal(meta: string, kind: "changes" | "reject", title: string): Block {
   const changes = kind === "changes";
@@ -156,41 +118,42 @@ export function renderReviewNoteModal(meta: string, kind: "changes" | "reject", 
 
 /** C3: one message instead of a burst of requests. */
 export function renderSummaryDm(count: number, myWorkUrl: string | null): { text: string; blocks: Block[] } {
-  const text = `${count} more review request${count === 1 ? "" : "s"} came in at once. They're waiting in My Work.`;
+  const text = summaryText(count);
   const blocks: Block[] = [section(text)];
   const url = safeUrl(myWorkUrl);
   if (url) blocks.push({ type: "actions", block_id: "review_summary", elements: [urlButton("Open My Work", ACTION.reviewOpen, url)] });
   return { text, blocks };
 }
 
-export interface VerdictModel {
-  outcome: "approved" | "changes" | "rejected";
-  title: string;
-  nest: string;
-  version: number;
-  by: string;
-  note: string | null;
-  link: string | null;
-}
-
 /** C2: the submitter's verdict, as their in-app and email verdicts say it. */
 export function renderVerdictDm(m: VerdictModel): { text: string; blocks: Block[] } {
   const what = `*${esc(m.title)}* (v${m.version}) in ${esc(m.nest)}`;
-  const line =
-    m.outcome === "approved"
-      ? `✅ ${what} was approved by ${esc(m.by)}.`
-      : m.outcome === "changes"
-        ? `↩️ ${what} was sent back for changes by ${esc(m.by)}.`
-        : `❌ ${what} was rejected by ${esc(m.by)}.`;
+  const icon = m.outcome === "approved" ? "✅" : m.outcome === "changes" ? "↩️" : "❌";
+  const line = `${icon} ${what} was ${verdictVerb(m.outcome)} by ${esc(m.by)}.`;
   const blocks: Block[] = [section(line)];
   if (m.note?.trim() && m.outcome !== "approved") blocks.push(section(`> ${esc(clip(m.note.trim(), 1000)).replace(/\n/g, "\n> ")}`));
   const url = safeUrl(m.link);
   if (url) blocks.push({ type: "actions", block_id: "verdict_open", elements: [urlButton("Open in ContextNest", ACTION.reviewOpen, url)] });
-  const verb = m.outcome === "approved" ? "approved" : m.outcome === "changes" ? "sent back for changes" : "rejected";
-  return { text: `${clip(m.title, 150)} was ${verb} by ${clip(m.by, 100)}`, blocks };
+  return { text: approvalText({ kind: "verdict", model: m }), blocks };
 }
 
 /** Every message here is checked against Slack's limits before it is sent. */
 export function approvalBlocksValid(blocks: Block[]): boolean {
   return validateBlocks(blocks, "message").length === 0;
+}
+
+/** Any approval message as Slack sends it: the notification text and the blocks. */
+export function renderApproval(msg: ApprovalMessage): { text: string; blocks: Block[] } {
+  switch (msg.kind) {
+    case "review":
+      return { text: approvalText(msg), blocks: renderReviewDm(msg.model) };
+    case "summary":
+      return renderSummaryDm(msg.count, msg.myWorkUrl);
+    case "verdict":
+      return renderVerdictDm(msg.model);
+    case "overdue": {
+      const text = overdueText(msg.hours);
+      return { text, blocks: [section(text)] };
+    }
+  }
 }

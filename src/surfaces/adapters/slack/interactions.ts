@@ -21,7 +21,8 @@ import { track } from "../../services/work.js";
 import type { InstallRow } from "../../services/install-store.js";
 import { commit, authorizeDialog, authorizeDm, decideFromDm, editableItems, DM_VERB, type DmAction, type Origin, type Responder } from "../../services/commit-service.js";
 import { getApprovalDm, reviewTitle } from "../../services/approval-dm-service.js";
-import { renderReviewNoteModal, NOTE_MAX } from "./approval-blocks.js";
+import { renderReviewNoteModal } from "./approval-blocks.js";
+import { NOTE_MAX } from "../../core/approval-model.js";
 import { confirmFirstUse, activeLink, revokeLink } from "../../services/identity-service.js";
 import { bootBinding, consentToReturn, getBindingRow, isOrgAdmin, type BindingRow } from "../../services/binding-service.js";
 import { publishHome } from "../../services/home-service.js";
@@ -456,11 +457,11 @@ async function onViewSubmission(install: InstallRow, p: Record<string, any>): Pr
   if (meta.k === "review") {
     // Approvals in Slack (PO-1762 A4): the note for Request changes / Reject.
     const dm = meta.d ? await getApprovalDm(meta.d) : null;
-    if (!dm || dm.install_id !== install.id || dm.surface_user_id !== user || !dm.channel_id || (meta.rk !== "changes" && meta.rk !== "reject")) return refuse;
+    if (!dm || dm.install_id !== install.id || dm.surface_user_id !== user || !dm.conversation_id || (meta.rk !== "changes" && meta.rk !== "reject")) return refuse;
     const note = (inputValue(values, "note") ?? "").trim();
     if (!note) return { status: 200, body: { response_action: "errors", errors: { note: "Write a note for the author." } } };
-    const origin: Origin = { source: "card", team_id: team, enterprise_id: p.enterprise?.id ? String(p.enterprise.id) : null, channel_id: dm.channel_id, clicker_home_team: p.user?.team_id ? String(p.user.team_id) : team };
-    const r = responder(install, { ...p, channel: { id: dm.channel_id } });
+    const origin: Origin = { source: "card", team_id: team, enterprise_id: p.enterprise?.id ? String(p.enterprise.id) : null, channel_id: dm.conversation_id, clicker_home_team: p.user?.team_id ? String(p.user.team_id) : team };
+    const r = responder(install, { ...p, channel: { id: dm.conversation_id } });
     // As L3: a link changed since the dialog opened asks "Is this you?" again.
     const sameLink = !!meta.l && (await activeLink(install.id, user))?.id === meta.l;
     track(

@@ -36,6 +36,8 @@ import { engineCache } from "../../nodes/engine.js";
 import { checkInteraction, type CommitVerb } from "../core/identity-rules.js";
 import { nodePath, REASON_LABELS, type CardOutcome, type RejectReason } from "../core/card-model.js";
 import { titleTokens } from "../core/dedup.js";
+import { surfaceLabel } from "../core/approval-model.js";
+import type { Surface } from "../contract.js";
 import { checkEdit, type EditedFields, type WindowGuard } from "./edit-guard.js";
 import { nameableReviewers } from "../core/reviewers.js";
 import { renderConfirm } from "../adapters/slack/blockkit.js";
@@ -731,7 +733,9 @@ export async function editableItems(items: ItemRow[]): Promise<Array<{ id: strin
 }
 
 
-// ─── Approvals in Slack (PO-1762 B1–B5): a decision from a review DM ────────
+// ─── Approvals in a DM (PO-1762 B1–B5): a decision from a review DM ─────────
+// Surface-neutral: a surface's click handler (Slack: adapters/slack/interactions.ts)
+// maps its payload to a DmRequest and calls authorizeDm / decideFromDm.
 
 /** The three buttons on a review DM (A3). Edit & approve stays in the web app. */
 export type DmAction = "approve" | "changes" | "reject";
@@ -759,14 +763,15 @@ export type DmAuthorized =
 
 /** B4: this install's workspace, the recipient's own DM with the bot, and a home-workspace clicker. */
 function dmOriginMatches(origin: Origin, install: InstallRow, dm: ApprovalDmRow): boolean {
-  if (origin.source !== "card" || !dm.channel_id) return false;
+  if (origin.source !== "card" || !dm.conversation_id) return false;
   return checkInteraction(
     { team_id: origin.team_id, enterprise_id: origin.enterprise_id, channel_id: origin.channel_id, clicker_home_team: origin.clicker_home_team },
-    { team_id: install.team_id, enterprise_id: install.enterprise_id, channel_id: dm.channel_id, install_home_team: homeTenant(install) },
+    { team_id: install.team_id, enterprise_id: install.enterprise_id, channel_id: dm.conversation_id, install_home_team: homeTenant(install) },
   ).ok;
 }
 
-export const NOT_CONNECTED_NOTE = "Your Slack account isn't connected to ContextNest any more, so nothing was done. Connect Slack from your Account page in ContextNest.";
+export const notConnectedNote = (surface: Surface): string =>
+  `Your ${surfaceLabel(surface)} account isn't connected to ContextNest any more, so nothing was done. Connect ${surfaceLabel(surface)} from your Account page in ContextNest.`;
 
 /**
  * Every check before a DM decision, and before its note dialog opens (as
@@ -789,19 +794,19 @@ export async function authorizeDm(req: Omit<DmRequest, "interactionId"> & { inte
   const link = await activeLink(install.id, req.surfaceUserId);
   if (!link || link.community_user_id !== dm.community_user_id) {
     await disconnectLinkDms(dm.link_id);
-    await req.responder.note(NOT_CONNECTED_NOTE);
+    await req.responder.note(notConnectedNote(install.surface));
     return { ok: false };
   }
   // B3: decided or withdrawn already: say who and when, change nothing.
   if (review.status !== "pending" || dm.state === "closed") {
     if (review.status !== "pending") await closeDm(dm.id);
-    await req.responder.note(await decidedNote(review));
+    await req.responder.note(await decidedNote(review, install.surface));
     return { ok: false };
   }
-  // B4: "Is this you?" for email-matched links; Connect Slack links skip it.
+  // B4: "Is this you?" for email-matched links; links made by signing in (Connect Slack) skip it.
   const actor = await resolveActor({ installId: install.id, surfaceUserId: req.surfaceUserId, action: DM_VERB[req.action], nestId: review.nest_id });
   if (actor.status === "rate_limited" || actor.status === "needs_link") {
-    await req.responder.note(actor.status === "rate_limited" ? actor.message : NOT_CONNECTED_NOTE);
+    await req.responder.note(actor.status === "rate_limited" ? actor.message : notConnectedNote(install.surface));
     return { ok: false };
   }
   if (actor.status === "confirm" && !req.confirmed) {
@@ -852,16 +857,16 @@ export async function decideFromDm(req: DmRequest): Promise<{ status: "done" | "
         nestId: a.review.nest_id,
         nodeId: a.review.node_id,
         approvedBy: a.email,
-        note: "Approved from Slack",
+        note: `Approved from ${surfaceLabel(a.install.surface)}`,
         baseUrl: config.PUBLIC_BASE_URL || undefined,
-        // B5: the version history records the client as Slack.
+        // B5: the version history records the client as the surface (slack, teams).
         client: {
-          agent: "slack",
-          client: "slack",
+          agent: a.install.surface,
+          client: a.install.surface,
           surface: a.install.surface,
           install_id: a.install.id,
           surface_user_id: req.surfaceUserId,
-          conversation_id: a.dm.channel_id ?? "",
+          conversation_id: a.dm.conversation_id ?? "",
           review_id: a.review.id,
           interaction_id: req.interactionId.slice(0, 200),
         },
@@ -886,7 +891,7 @@ export async function decideFromDm(req: DmRequest): Promise<{ status: "done" | "
       } else {
         await closeDm(a.dm.id);
         const now = await getReview(a.review.id);
-        await req.responder.note(now ? await decidedNote(now) : "This review was already decided. Nothing changed.");
+        await req.responder.note(now ? await decidedNote(now, a.install.surface) : "This review was already decided. Nothing changed.");
       }
       return { status: "stopped" };
     }
