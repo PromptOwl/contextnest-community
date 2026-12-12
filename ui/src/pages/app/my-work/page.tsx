@@ -474,7 +474,8 @@ export default function MyWorkPage() {
   const accessVerb = (w: api.WorkItem) => (w.level === "read" ? "view" : "edit");
   const accessTarget = (w: api.WorkItem) =>
     w.target_type === "nest" ? "this nest" : w.target_type === "folder" ? "this folder" : "this document";
-  const askerName = (w: api.WorkItem) => (w.invited_by ? w.invited_by_name?.trim() || w.invited_by : requesterName(w));
+  const askerName = (w: api.WorkItem) =>
+    requesterName(w.invited_by ? { requested_by: w.invited_by, requested_by_name: w.invited_by_name } : w);
   const approveAccessItem = async (w: api.WorkItem) => {
     setApprovingAccessId(w.request_id!);
     try {

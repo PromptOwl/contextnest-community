@@ -24,7 +24,7 @@
  */
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
-import { listNestPeople, type NestPerson } from "../nests/people-service.js";
+import { addedToNest, listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { extractMentions } from "../shared/mentions.js";
 import { retryAfterSeconds, tryConsume, type RateLimitConfig } from "../shared/rate-limit.js";
 import { isPrivateContainer, listPeople } from "../chat/containers.js";
@@ -34,13 +34,10 @@ export const BROADCAST_LIMIT: RateLimitConfig = { max: 10, windowMs: 10 * 60_000
 
 export const BROADCAST_NAMES = new Set(["channel", "here"]);
 
-/** People ADDED to the nest: owner, collaborators, stewards, team members —
- *  not someone whose only way in is a share on one document. */
-const isMemberSource = (p: NestPerson) => p.source !== "grant" && p.source !== "directory";
 /** Who a broadcast in this container reaches: the people added to the nest
  *  and, in a conversation or a private channel (C2), only its members. */
 async function audience(nestId: string, nodeId: string): Promise<NestPerson[]> {
-  const people = (await listNestPeople(nestId)).filter((p) => p.userId && isMemberSource(p));
+  const people = (await listNestPeople(nestId)).filter((p) => p.userId && addedToNest(p));
   if (!(await isPrivateContainer(nestId, nodeId))) return people;
   const members = new Set((await listPeople(nestId, nodeId)).map((m) => m.user_id));
   return people.filter((p) => members.has(p.userId!));
@@ -151,6 +148,6 @@ export async function indexBroadcast(params: {
 export async function broadcastReach(nestId: string, authorEmail: string): Promise<number> {
   const author = authorEmail.toLowerCase();
   const ids = new Set<string>();
-  for (const p of await listNestPeople(nestId)) if (p.userId && isMemberSource(p) && p.email.toLowerCase() !== author) ids.add(p.userId);
+  for (const p of await listNestPeople(nestId)) if (p.userId && addedToNest(p) && p.email.toLowerCase() !== author) ids.add(p.userId);
   return ids.size;
 }
