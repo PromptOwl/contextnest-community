@@ -236,3 +236,22 @@ describe("a task field change reads as what it is (PO-1648)", () => {
     expect(postAction(item({ kind: "published", version: 3 }))).toBe("published");
   });
 });
+
+import { reconcileReviews } from "./doc-stream";
+import type { StreamItem } from "./api";
+
+describe("#767 W-8 reconcileReviews: a decision elsewhere reaches a shown post", () => {
+  const post = (id: string, status: string, canReview: boolean | null): StreamItem =>
+    ({ id, nestId: "n", nestName: "N", nodeId: id, title: id, type: "document", tags: [], version: 2, status, author: "d@x", at: "2026-12-11", summary: "", commentCount: 0, kind: "updated", review: canReview === null ? null : { canReview } }) as StreamItem;
+  it("a withdrawn or sent-back post loses its review buttons; the order stays", () => {
+    const shown = [post("a", "pending_review", true), post("b", "pending_review", true), post("c", "published", null)];
+    const out = reconcileReviews(shown, [post("b", "draft", null), post("a", "pending_review", true)]);
+    expect(out.map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(out[0]).toBe(shown[0]);
+    expect(out[1]).toMatchObject({ status: "draft", review: null });
+  });
+  it("nothing changed: the same array, so nothing re-renders", () => {
+    const shown = [post("a", "pending_review", true)];
+    expect(reconcileReviews(shown, [post("a", "pending_review", true)])).toBe(shown);
+  });
+});

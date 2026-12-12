@@ -5,6 +5,7 @@
  * Permission checks use the stewardship resolution from stewardship-service.
  */
 
+import { announceReviewChange } from "../me/work-events.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
@@ -327,6 +328,7 @@ export async function submitForReview(params: {
     );
   }
 
+  void announceReviewChange(params.nestId, params.requestedBy);
   return (await getReviewRequest(id))!;
 }
 
@@ -848,6 +850,7 @@ async function notifyApproved(p: {
   withEdits?: boolean;
   deciderKeyId?: string | null;
 }): Promise<void> {
+  void announceReviewChange(p.nestId, p.pending.requested_by);
   const ctx = await buildDocContext(p.nestId, p.nodeId, p.baseUrl);
   const verdict = p.withEdits ? "edited and approved" : "approved";
   void dispatchEvent({
@@ -958,6 +961,7 @@ export async function reject(params: {
   });
 
   // Notifications run outside the lock, same as approve.
+  void announceReviewChange(params.nestId, pending.requested_by);
   const rejectCtx = await buildDocContext(params.nestId, params.nodeId, params.baseUrl);
   void dispatchEvent({
     kind: "review_rejected",
@@ -1063,7 +1067,7 @@ export async function cancelReview(params: {
   // Same lock as approve/reject so a cancel can't interleave with an author
   // edit and release the lock while an edit is mid-write.
   const locked = <T>(fn: () => Promise<T>) => (params.underNodeLock ? fn() : withNodeWriteLock(nodeWriteKey(params.nestId, params.nodeId), fn));
-  return locked(async () => {
+  const cancelled = await locked(async () => {
     const db = getDb();
 
     const pending = (await db.get(
@@ -1091,6 +1095,9 @@ export async function cancelReview(params: {
 
     return (await getReviewRequest(pending.id))!;
   });
+  // After every write, outside the lock, same as approve and reject.
+  if (cancelled) void announceReviewChange(params.nestId, cancelled.requestedBy);
+  return cancelled;
 }
 
 /**
@@ -1116,7 +1123,7 @@ export async function withdrawReviewAsSystem(params: {
     | { node_id: string }
     | undefined;
   if (!row) return null;
-  return withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
+  const withdrawn = await withNodeWriteLock(nodeWriteKey(params.nestId, row.node_id), async () => {
     const pending = (await db.get("SELECT * FROM review_requests WHERE id = ? AND nest_id = ? AND status = 'pending'", [params.reviewId, params.nestId])) as any;
     if (!pending) return null;
     const closed = await closeReview(
@@ -1129,6 +1136,9 @@ export async function withdrawReviewAsSystem(params: {
     if (!closed) return null;
     return { nodeId: String(pending.node_id), version: Number(pending.version), requestedBy: String(pending.requested_by) };
   });
+  // After every write, outside the lock, same as approve and reject.
+  if (withdrawn) void announceReviewChange(params.nestId, withdrawn.requestedBy);
+  return withdrawn;
 }
 
 // ─── Queue ──────────────────────────────────────────────────────────────
@@ -1245,17 +1255,19 @@ export async function getReviewQueue(params: {
   // Resolve human-facing document titles. The governance DB only stores
   // node ids like "nodes/api-rate-limits"; rendering those raw leaks the
   // storage path into the UI (CU bug — steward review queue showed
-  // "nodes/TitleA" instead of "TitleA"). Title lives in the on-disk
-  // frontmatter, so we pull it via storage. Build one title map per nest
-  // to avoid re-scanning when the queue spans multiple nests.
+  // "nodes/TitleA" instead of "TitleA"). One node_index lookup per nest on
+  // the page, for that page's ids only.
   const titleMapsByNest = new Map<string, Map<string, string>>();
   const nestIds = new Set(requests.map((r) => r.nestId));
   for (const nid of nestIds) {
-    titleMapsByNest.set(nid, await buildTitleMap(nid));
+    titleMapsByNest.set(
+      nid,
+      await buildTitleMap(nid, requests.filter((r) => r.nestId === nid).map((r) => r.nodeId)),
+    );
   }
   requests = requests.map((r) => ({
     ...r,
-    title: titleMapsByNest.get(r.nestId)?.get(r.nodeId),
+    title: titleMapsByNest.get(r.nestId)?.get(r.nodeId) || undefined,
   }));
 
   return { requests, total };
@@ -1336,7 +1348,7 @@ export async function deletionTargetTitle(
   if (request.targetType === "folder") return prettyFolderPath(request.nodeId);
   if (isNestTarget(request.targetType)) return await nestName(request.nestId);
   return (
-    titles?.get(request.nodeId) ??
+    titles?.get(request.nodeId) ||
     (await titleForNode(request.nestId, request.nodeId))
   );
 }

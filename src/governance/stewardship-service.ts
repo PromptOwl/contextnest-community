@@ -264,7 +264,7 @@ async function enrichWithTitles(
   const titleByNodeId = await buildTitleMap(nestId);
   for (const s of stewards) {
     if (s.scope === "document" && s.nodePattern) {
-      s.nodeTitle = titleByNodeId.get(s.nodePattern);
+      s.nodeTitle = titleByNodeId.get(s.nodePattern) || undefined;
     }
   }
   return stewards;

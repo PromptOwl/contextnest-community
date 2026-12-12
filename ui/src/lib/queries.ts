@@ -195,6 +195,9 @@ export const keys = {
 
   me: ["me"] as const,
   unreadNotifications: () => [...keys.me, "notifications", "unread"] as const,
+  /** What browser alerts watch (PO-1542), per person; re-read on a work event. */
+  alertFeedAll: () => [...keys.me, "alert-feed"] as const,
+  alertFeed: (me: string) => [...keys.me, "alert-feed", me] as const,
   myWorkAll: () => [...keys.me, "work"] as const,
   /** My open mentions on their own (the chat sidebar, PO-1200); under
    *  myWorkAll so a reply or Mark done refreshes it with the rest. */
@@ -204,8 +207,10 @@ export const keys = {
   homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
+  /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
+  myDraftsAll: () => [...keys.me, "drafts"] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
-    [...keys.me, "drafts", limit ?? null, offset ?? null, q ?? null, sort ?? null] as const,
+    [...keys.myDraftsAll(), limit ?? null, offset ?? null, q ?? null, sort ?? null] as const,
 
   health: ["health"] as const,
 
@@ -222,7 +227,7 @@ export const keys = {
  * wrong in both directions — a reviewer must never act on a stale queue, while
  * the nest list barely changes between sessions.
  */
-/** How often an open approvals list re-reads on its own. */
+/** How often an open nest Stream re-reads its "what changed" on its own. */
 const LIVE_QUEUE_MS = 30_000;
 
 const STALE = {
@@ -1074,7 +1079,8 @@ export const reads = {
       initialPageParam: FIRST_STREAM_CURSOR,
       getNextPageParam: (last, _all, sent) => nextStreamCursor(last, sent),
       staleTime: STALE.governance,
-      // Someone else deciding, or an agent filing, changes it with no action here.
+      // Its review rows move on the same signal as My Work (lib/work-events.ts).
+      // The timer is for "what changed": someone else's edit sends nobody a signal.
       refetchInterval: LIVE_QUEUE_MS,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: "always",
@@ -1084,8 +1090,8 @@ export const reads = {
       queryKey: keys.nestDecisionCount(nestId),
       queryFn: async () => ((await isGrantOnly(nestId)) ? { needs_decision: 0 } : api.countNestDecisions(nestId)),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // No timer of its own: lib/work-events.ts re-reads it with My Work, so
+      // the badge here, Home and My Work move together (#767 W-2).
     }),
   /** With `nodeId`: that one document's request (a pane showing one change). */
   reviewQueue: (nestId: string, status = "pending", nodeId?: string) =>
@@ -1093,11 +1099,10 @@ export const reads = {
       queryKey: keys.reviewQueue(nestId, status, nodeId),
       queryFn: () => api.getReviewQueue(nestId, status, nodeId),
       staleTime: STALE.governance,
-      // Someone else approving (or an agent filing) changes this list without
-      // any action here, so it re-reads on focus and every half minute while
-      // the tab is in view.
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // Someone else deciding, withdrawing or filing changes this list with no
+      // action here: lib/work-events.ts re-reads it on the same signal as My
+      // Work (#767 W-1, a withdrawn change's pane loses Publish at once), and
+      // on focus.
       refetchOnWindowFocus: "always",
     }),
   deletionRequests: (nestId: string, status = "pending") =>
@@ -1339,8 +1344,7 @@ export const reads = {
       queryKey: keys.homeRail(),
       queryFn: () => api.getHomeRail(),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // Under myWorkAll: lib/work-events.ts says when to re-read it.
       refetchOnWindowFocus: "always",
     }),
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
@@ -1348,8 +1352,8 @@ export const reads = {
       queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
       queryFn: () => api.getMyWork(opts),
       staleTime: STALE.governance,
-      refetchInterval: LIVE_QUEUE_MS,
-      refetchIntervalInBackground: false,
+      // No timer of its own: lib/work-events.ts says when to re-read it
+      // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
       refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {

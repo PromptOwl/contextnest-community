@@ -435,7 +435,7 @@ test.describe('My Work', () => {
       // the pending invites the dashboard suite is counting at the same time.
       await primary_user.initialize();
       const { page, myWorkPage: myWork } = primary_user;
-      await stubNotifications(page, [
+      const serveNotifications = await stubNotifications(page, [
         notificationRow({ message: 'Stub notification one' }),
         notificationRow({ message: 'Stub notification two' }),
         notificationRow({ message: 'Stub notification three' }),
@@ -448,6 +448,10 @@ test.describe('My Work', () => {
       await expect(myWork.notificationRows).toHaveCount(3);
 
       await myWork.markAllRead.click();
+      // What the server would now answer. The inbox re-reads on live signals
+      // (PO-1681), and in the full suite other suites' writes send them: a
+      // stub still serving the three would put them back.
+      serveNotifications([]);
 
       // One call for the lot, and the strip is gone — not left empty.
       await expect(myWork.notificationsStrip).toHaveCount(0);
@@ -1236,7 +1240,12 @@ test.describe('My Work', () => {
       }
 
       // ── One of two is refused: a warning that says how many and why ──
-      // From a freshly loaded inbox, as a second sitting would be.
+      // From a freshly loaded inbox, as a second sitting would be. The live
+      // stream (PO-1681) is held off here: with it, the withdrawal below
+      // reaches this inbox at once and the row is gone before the click, so
+      // the server-side refusal this step checks never happens. Without it
+      // the inbox is a snapshot, as on another instance or a dropped stream.
+      await myWork.page.route('**/me/events', (route) => route.abort());
       await myWork.goto();
       await myWork.rowCheckbox(rejected.title).click();
       await myWork.rowCheckbox(withdrawn.title).click();

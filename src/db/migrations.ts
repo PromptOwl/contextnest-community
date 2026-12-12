@@ -2993,6 +2993,24 @@ export function runMigrations(db: Database.Database): void {
     if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
     recordMigration("115_nest_opens_on");
   }
+
+  // 116: indexes for the review path (PO-1685). Every notifications query
+  //   matches the person with LOWER(user_email), which idx_notifications_user
+  //   (raw column) could not serve, so it is replaced; approve clears a
+  //   review's inbox rows by subject_id inside the node write lock; and the
+  //   document stream pages node_versions newest-first. Each was a full scan
+  //   that grew with the server's history. Renumbered from 113 when it was
+  //   stacked on development (115); ids are matched by their full string.
+  if (!hasMigration("116_review_path_indexes")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_notifications_user;
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+        ON notifications(LOWER(user_email), read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
+    `);
+    recordMigration("116_review_path_indexes");
+  }
 }
 
 /**
