@@ -115,10 +115,10 @@ const READER_WRITES = new Set([
 
 /** EX-35, said before anything is proposed: fixed copy, naming only a nest
  *  the person can read. */
-export const readOnlyHere = (nest: { name: string }) =>
+const readOnlyHere = (nest: { name: string }) =>
   `${nest.name} is read-only for this person: only its owner, an admin or an editor can change it. Say so, and offer to ask one for access (context_request_access, which you can propose).`;
 
-export const CARD_FULL = "Too many changes for one card. Propose the rest after the person confirms these.";
+const CARD_FULL = "Too many changes for one card. Propose the rest after the person confirms these.";
 
 export interface Proposal {
   /** The tool as the card and the policy know it (an MCP tool, send_message, an outside tool). */
@@ -181,7 +181,7 @@ interface Pending {
 export const GONE = "Not done: that nest is no longer one you can use.";
 
 export const BATCH_TTL_MS = 30 * 60_000;
-export const MAX_ACTIONS = 20;
+const MAX_ACTIONS = 20;
 const MAX_BATCHES_PER_USER = 20;
 
 /** One turn's proposals: added as the model calls write tools, stored and

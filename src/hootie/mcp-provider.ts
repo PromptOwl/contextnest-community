@@ -56,7 +56,7 @@ import { nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { effectOf, propose, registerExecutor, type Proposals } from "./confirm.js";
 import { HOOTIE_CLIENT } from "./context.js";
-import { presentAction } from "./present.js";
+import { isNodeId, presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
 
@@ -122,7 +122,6 @@ export function mcpRegistry(): RegistryEntry[] {
 
 /** The node-id arguments the allowlist checks. */
 const NODE_ARGS = ["id", "node_id", "node", "ids", "parent", "target"];
-const isNodeIdValue = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** What the provider acts with: the turn's principal, never more. */
 export interface RegistryContext {
@@ -155,7 +154,8 @@ export async function nameOfPerson(ctx: Pick<RegistryContext, "people" | "princi
 export const NO_SUCH_NEST = "No nest you can read has that name or id. list_nests shows them.";
 export const NOT_ALLOWED_NODE =
   "Not allowed: name a document only by an id a document or tool result gave you in this conversation, in the same nest.";
-const MAX_RESULT_CHARS = 16_000;
+/** The most of one tool result the model reads: our tools, outside tools and skills alike. */
+export const MAX_RESULT_CHARS = 16_000;
 
 /** One node a server read handed this person, in `nest`: the model may name
  *  it from now on and the answer may cite it. */
@@ -191,10 +191,10 @@ function harvest(ctx: RegistryContext, data: unknown, nest: ReadableNest | null)
     const own =
       ctx.principal.nests.get(typeof o.nest?.id === "string" ? o.nest.id : typeof o.nest_id === "string" ? o.nest_id : "") ?? inNest;
     const title = typeof o.title === "string" ? o.title : typeof o.frontmatter?.title === "string" ? o.frontmatter.title : null;
-    const id = isNodeIdValue(o.id) ? o.id : isNodeIdValue(o.node_id) ? o.node_id : null;
+    const id = isNodeId(o.id) ? o.id : isNodeId(o.node_id) ? o.node_id : null;
     if (own && id && title) {
       remember(ctx, own, id, title, typeof o.type === "string" ? o.type : o.frontmatter?.type, Array.isArray(o.tags) ? o.tags : []);
-    } else if (typeof o.id === "string" && !isNodeIdValue(o.id) && (typeof o.name === "string" || title)) {
+    } else if (typeof o.id === "string" && !isNodeId(o.id) && (typeof o.name === "string" || title)) {
       // A board, view, channel or thread: its name, so a card never shows
       // its id.
       if (ctx.names && !ctx.names.has(o.id)) ctx.names.set(o.id, (typeof o.name === "string" ? o.name : title) as string);
@@ -249,7 +249,7 @@ export function admitCall(
     const v = args[key];
     const values = Array.isArray(v) ? v : [v];
     for (const one of values) {
-      if (!isNodeIdValue(one)) continue;
+      if (!isNodeId(one)) continue;
       if (!nest || !ctx.turn.allowedInNest(nest.id, one)) return { refused: NOT_ALLOWED_NODE };
     }
   }
@@ -289,7 +289,7 @@ export async function callAs(
 }
 
 /** Run one registry tool as the person, after `admitCall`. */
-export async function runEntry(
+async function runEntry(
   entry: RegistryEntry,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
@@ -312,7 +312,7 @@ const refusedAsRead = (out: ToolOutput) =>
  * arguments, a document's text change shows before and after, and Confirm
  * runs the same op with the write capability. Nothing runs now.
  */
-export async function proposeEntry(
+async function proposeEntry(
   entry: RegistryEntry,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
@@ -363,7 +363,7 @@ export async function proposeEntry(
 
 /** The documents a call names by id. */
 const namedNodes = (args: Record<string, unknown>): string[] => [
-  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeIdValue)),
+  ...new Set(["id", "node_id", "node", "ids"].flatMap((k) => (Array.isArray(args[k]) ? (args[k] as unknown[]) : [args[k]])).filter(isNodeId)),
 ];
 
 /**
@@ -385,7 +385,7 @@ async function headsOf(nestId: string, ids: string[]): Promise<Record<string, st
 }
 
 /** Fixed copy for a card that went stale. */
-export const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";
+const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";
 
 /** Confirm runs an MCP proposal as the same op, with the write capability. */
 registerExecutor("mcp", async (args, at) => {
@@ -421,7 +421,7 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
 
 /** Runs without a card: a read by the server's allowlists, or a write-scoped
  *  op whose call the table calls a read and that stays inside the nest. */
-export const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
+const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
   entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name));
 
 /** The status line: server copy and names this person can read, nothing else. */
@@ -561,7 +561,7 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
 }
 
 /** The writes offered as tools of their own (each proposes, never runs). */
-export const CORE_WRITES = ["context_create", "context_update", "context_comment"];
+const CORE_WRITES = ["context_create", "context_update", "context_comment"];
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */

@@ -31,7 +31,7 @@ export interface ScriptedRound {
 }
 
 /** The base URL that marks the scripted credential; nothing is ever fetched from it. */
-export const SCRIPTED_BASE_URL = "scripted://hootie";
+const SCRIPTED_BASE_URL = "scripted://hootie";
 
 /** What a message with no script is answered with. */
 export const UNSCRIPTED_ANSWER = "Scripted model: no script for this message.";

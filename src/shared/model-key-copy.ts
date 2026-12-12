@@ -11,7 +11,7 @@ export const NO_MODEL_KEY = "No model key: this server has no PromptOwl model ga
 
 /** What an admin can do about it. With byok they connect a gateway; without
  *  it the PromptOwl gateway comes with the licence. */
-export function noModelKeyFix(byok: boolean): string {
+function noModelKeyFix(byok: boolean): string {
   return byok
     ? "A server admin connects one under Server settings → Hootie → Model gateway."
     : "PromptOwl models arrive with this server's next licence check. If this persists, ask your server admin.";

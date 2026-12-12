@@ -33,7 +33,7 @@ export interface Colleague {
 }
 
 /** Everyone the person can @mention in any nest of the principal, but themselves. */
-export async function peopleAcross(principal: Principal): Promise<Colleague[]> {
+async function peopleAcross(principal: Principal): Promise<Colleague[]> {
   const me = principal.email.toLowerCase();
   const lists = await acrossNests(principal, (nest) => mentionablePeople(nest.id, principal.userId, principal.email), { all: true, max: Infinity });
   const byEmail = new Map<string, Colleague>();
@@ -61,7 +61,7 @@ const local = (email: string) => email.toLowerCase().split("@")[0];
 
 /** People whose name or address matches what was typed: every typed word
  *  starts a word of their name, or it is (the start of) their address. */
-export function matchPeople(people: Colleague[], query: string): Colleague[] {
+function matchPeople(people: Colleague[], query: string): Colleague[] {
   const q = query.trim().replace(/^@/, "").toLowerCase();
   if (!q) return people;
   const typed = words(q);
@@ -105,7 +105,7 @@ export function namedLines(named: Colleague[], tagged: boolean): string[] {
 }
 
 /** find_people: a colleague by name, from the people the person can @mention. */
-export function peopleTool(people: () => Promise<Colleague[]>, principal: Principal): HootieTool {
+function peopleTool(people: () => Promise<Colleague[]>, principal: Principal): HootieTool {
   const MAX = 10;
   return {
     name: "find_people",

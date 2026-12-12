@@ -58,7 +58,8 @@ const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", 
 const HIDDEN = new Set(["nest", "client"]);
 const LONG = new Set(["content", "body", "description", "note", "text", "instructions", "append"]);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const isNodeId = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
+/** A value that names a node (`nodes/…`): shown as its title, fixed on the card. */
+export const isNodeId = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** "change_note" → "Change note". */
 export const humanLabel = (k: string): string =>

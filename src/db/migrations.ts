@@ -3072,6 +3072,7 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("118_hootie_batches");
   }
+
   // 120: chat membership rows left behind by people removed from a private
   //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
   //   person's list as a share; every removal path now drops them as it

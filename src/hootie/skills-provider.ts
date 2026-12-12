@@ -16,7 +16,7 @@
  */
 import { dataFenceTag } from "./agent.js";
 import type { HootieTool } from "./tools.js";
-import { callAs, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
+import { callAs, MAX_RESULT_CHARS, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";
 import type { Provider, ProviderContext } from "./providers/index.js";
@@ -30,10 +30,10 @@ export interface NestSkill {
 
 const MAX_SKILLS = 40;
 /** Skills named in the prompt as likely fits. */
-export const SHOWN = 5;
+const SHOWN = 5;
 
 /** The published skills in the person's nests, as the list op returns them. */
-export async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
+async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
   const lists = await acrossNests(ctx.principal, async (nest) => {
       const out = await callAs("context_list", { nest: nest.id, type: "skill", status: "published", limit: 50 }, nest, ctx, "read").catch(() => null);
       if (!out || typeof out === "string" || out.isError) return [];
@@ -48,7 +48,7 @@ export async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
 
 /** The skills whose title (and description) share the most words with the question. */
-export function matchSkills(skills: NestSkill[], question: string, n = SHOWN): NestSkill[] {
+function matchSkills(skills: NestSkill[], question: string, n = SHOWN): NestSkill[] {
   const q = words(question);
   return skills
     .map((s) => ({ s, score: [...words(`${s.title} ${s.description ?? ""}`)].filter((w) => q.has(w)).length }))
@@ -88,7 +88,7 @@ export function skillLines(skills: NestSkill[], question: string): string[] {
   ];
 }
 
-export function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieTool {
+function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieTool {
   // The listed skills may be named from the start: the list op handed them over.
   for (const s of skills) remember(ctx, s.nest, s.id, s.title, "skill");
   const find = (input: unknown): { refused: string } | { skill: NestSkill } => {
@@ -124,7 +124,7 @@ export function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieT
       if (out.isError) return { content: out.text, isError: true };
       // The skill's own text, fenced by the loop like any document; how to
       // treat it is said once, in the prompt (skillLines).
-      return { content: out.text.slice(0, 16_000) };
+      return { content: out.text.slice(0, MAX_RESULT_CHARS) };
     },
   };
 }

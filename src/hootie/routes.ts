@@ -41,14 +41,12 @@ import { config } from "../config.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
-import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
 import { gatheredKey, type GatheredNode } from "./retrieval.js";
 import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
 import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
-import { registerExecutor } from "./confirm.js";
-import type { RegistryContext } from "./mcp-provider.js";
+import { Proposals, propose, registerExecutor } from "./confirm.js";
 
 import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
 import { resolvePrincipal } from "./principal.js";
@@ -236,7 +234,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const colleagues = home && people ? people.colleaguesOf(home) : undefined;
   // Writes never run in the turn: each becomes a proposal, and the turn's
   // proposals reach the person as one card (confirm.ts).
-  const { Proposals, propose } = await import("./confirm.js");
   const proposals = home ? new Proposals(userId) : null;
   const providers = await import("./providers/index.js");
   const { tools, lines } = await providers.toolsFor({
