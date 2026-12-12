@@ -641,7 +641,7 @@ test.describe('My Work', () => {
       await expect(myWork.paneApprove).toHaveText('Post comment & publish');
       await myWork.paneApprove.click();
 
-      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      await expect(myWork.toast('Published')).toBeVisible(WRITE);
       await expect(myWork.workRow(noted.title)).toHaveCount(0);
       const verdict = await api.latestReview(nest.id, noted.id);
       expect(verdict.status).toBe('approved');
@@ -772,7 +772,7 @@ test.describe('My Work', () => {
 
       // Having been shown the new text, the reviewer can approve it.
       await myWork.paneApprove.click();
-      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      await expect(myWork.toast('Published')).toBeVisible(WRITE);
       expect((await api.latestReview(nest.id, doc.id)).status).toBe('approved');
     });
 
@@ -808,9 +808,14 @@ test.describe('My Work', () => {
       // Edit draft opens the document page for its author.
       await myWork.reviewPane.getByRole('button', { name: 'Edit draft' }).click();
       const page = secondary_user.page;
-      const badge = page.getByTestId('document-status-rejected');
+      // A send-back is a draft whose review ended "changes" (PO-1723 EX-1).
+      const badge = page.getByTestId('document-status-draft');
       await expect(badge).toHaveText(/Sent back/, WRITE);
       await expect(badge).not.toHaveText(/Rejected/);
+      const read = await author.request('GET', `/nests/${nest.id}/nodes/${doc.id}`);
+      const node = read.data?.node ?? read.data;
+      expect(node.status).toBe('draft');
+      expect(node.resolutionKind).toBe('changes');
       // W-6: Share and Prime are the owner's; they are absent, not refused.
       await expect(page.getByTestId('document-editor-share')).toHaveCount(0);
       await expect(page.getByRole('switch', { name: /Prime document/ })).toHaveCount(0);
@@ -850,6 +855,57 @@ test.describe('My Work', () => {
       // The open change was published: the pane left it.
       await expect(myWork.paneNotInReview).toHaveCount(0);
       await expect(myWork.reviewPane).not.toContainText('Someone already');
+    });
+
+    // #768 third walk-through W3-1, W3-7, W3-9: the author's document page
+    // names who submitted by name; the reviewer's bulk Reject says it closes
+    // the review for good (not "goes back to them"); on the author's My Drafts
+    // a send-back is amber and a reject is red.
+    test('CN-WORK-025: bulk Reject says for good; Sent back is amber and Rejected red on My Drafts; the in-review badge names the submitter', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
+      const { myWork, api, author, nest } = await withAuthor(primary_user, secondary_user, commonFunction);
+      const first = await seedReview(author, nest, commonFunction.generateEntityName('w3-reject-a'));
+      const second = await seedReview(author, nest, commonFunction.generateEntityName('w3-reject-b'));
+      const sent = await seedReview(author, nest, commonFunction.generateEntityName('w3-sent-back'));
+      await waitForReviews(api, [first, second, sent]);
+
+      // W3-9: the badge's hover names the submitter by display name, not the email.
+      const authorPage = secondary_user.page;
+      await authorPage.goto(`/nest/${nest.id}?doc=${encodeURIComponent(first.id)}`);
+      const badge = authorPage.getByTestId('document-status-pending_review');
+      await expect(badge).toBeVisible(WRITE);
+      const hover = await badge.getAttribute('title');
+      expect(hover).toMatch(/^Submitted for review by /);
+      expect(hover).not.toContain('@');
+
+      // W3-1: Reject in bulk closes the reviews for good.
+      await myWork.goto();
+      await myWork.rowCheckbox(first.title).click();
+      await myWork.rowCheckbox(second.title).click();
+      await myWork.bulkReject.click();
+      const dialog = myWork.reasonDialog('Reject 2 documents?');
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText('for good');
+      await expect(dialog).not.toContainText('goes back to them');
+      await myWork.reasonInput.fill(uniqueText('Not this quarter'));
+      await myWork.reasonConfirm.click();
+      await expect(myWork.toast('2 documents rejected')).toBeVisible(WRITE);
+
+      // A send-back of the third.
+      const back = await api.request('POST', `/nests/${nest.id}/nodes/${sent.id}/reject`, { note: 'Tighten the intro.' });
+      expect(back.status, JSON.stringify(back.data)).toBe(200);
+
+      // W3-7: on the author's My Drafts, Sent back is amber and Rejected is red.
+      const drafts = secondary_user.myDraftsPage;
+      await drafts.goto();
+      await expect(drafts.rowBadge(sent.title)).toHaveText(/Sent back/i, WRITE);
+      await expect(drafts.rowBadge(sent.title)).toHaveClass(/amber/);
+      await expect(drafts.rowBadge(first.title)).toHaveText(/Rejected/i, WRITE);
+      await expect(drafts.rowBadge(first.title)).toHaveClass(/red/);
     });
 
     test('CN-WORK-013: a deletion request opens in the pane with Delete/Reject and a reason dialog', async ({

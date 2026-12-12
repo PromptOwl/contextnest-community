@@ -31,10 +31,10 @@ const request = {
   canReview: true,
 } as any;
 
-function render(nodeStatus: string) {
+function render(nodeStatus: string, resolutionKind?: "changes" | "reject") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
   qc.setQueryData(keys.node(nestId, nodeId), {
-    node: { id: nodeId, title: "Seed sessions not demos", content: "# Seed", status: nodeStatus, version: 3 },
+    node: { id: nodeId, title: "Seed sessions not demos", content: "# Seed", status: nodeStatus, version: 3, resolutionKind },
   });
   qc.setQueryData(keys.nodeVersions(nestId, nodeId), { versions: [], approvedVersion: null });
   return renderToStaticMarkup(
@@ -64,6 +64,12 @@ describe("ReviewPane when the change is no longer in review", () => {
     expect(h).not.toContain('data-testid="review-pane-not-in-review"');
   });
 
+  it("#768 W3-3: Publish promises no version number (the history seals the publish as the next one)", () => {
+    const button = render("pending_review").match(/<button[^>]*data-testid="review-pane-approve"[^>]*>/)?.[0] ?? "";
+    expect(button).toMatch(/title="[^"]+"/);
+    expect(button).not.toMatch(/title="[^"]*\bv\d/);
+  });
+
   it("PO-1683 EX-6: a change the server reports as a draft offers no Publish, says so, and opens the document", () => {
     const h = render("draft");
     expect(h).not.toContain('data-testid="review-pane-approve"');
@@ -72,10 +78,19 @@ describe("ReviewPane when the change is no longer in review", () => {
     expect(h).toContain('data-testid="review-pane-open-document"');
   });
 
-  it("PO-1683 EX-6: a change that was sent back offers no Publish", () => {
-    const h = render("rejected");
+  // #768 W-3/W2-1: a send-back leaves the document a draft whose review ended
+  // "changes"; only a reject for good is `rejected`.
+  it("PO-1683 EX-6: a change that was sent back offers no Publish and says sent back", () => {
+    const h = render("draft", "changes");
     expect(h).not.toContain('data-testid="review-pane-approve"');
     expect(h).toContain("sent back to the author");
+  });
+
+  it("W2-1: a change rejected for good says rejected, not sent back", () => {
+    const h = render("rejected", "reject");
+    expect(h).not.toContain('data-testid="review-pane-approve"');
+    expect(h).toContain("rejected it for good");
+    expect(h).not.toContain("sent back");
   });
 
   it("PO-1683 EX-7: 'published' alone is not trusted: a public-visibility reviewer is served the live body under that label", () => {
@@ -85,7 +100,8 @@ describe("ReviewPane when the change is no longer in review", () => {
 
   it("PO-1683 EX-6 / W-1, W-4: explains each state in one sentence, in the decision bar's word, naming no one", () => {
     expect(notInReviewText("published", 5)).toMatch(/already published: version 5 is live/);
-    expect(notInReviewText("rejected")).toMatch(/sent back/);
+    expect(notInReviewText("draft", 5, "changes")).toMatch(/sent back/);
+    expect(notInReviewText("rejected")).toMatch(/rejected it for good/);
     expect(notInReviewText("draft")).toMatch(/withdrawn or changed, so there is nothing to publish/);
     for (const s of ["published", "rejected", "draft"]) {
       expect(notInReviewText(s, 5)).not.toMatch(/approve|Someone/i);

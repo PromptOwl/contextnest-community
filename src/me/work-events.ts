@@ -174,13 +174,13 @@ async function cached(who: string, key: string, ask: () => Promise<boolean>): Pr
 }
 
 /**
- * May this person hear this nest chat event? The nest chat stream's own
- * rules (chat/routes.ts GET /events): on the nest (chat on is asked once per
- * event, by the caller), and for an
- * event about a container, able to read it. A membership change re-asks, and
- * so does a chat announce for the person (added to or removed from the nest).
+ * May this person hear this nest chat event? The one rule for both live chat
+ * paths: the chat.event frames here, and a nest's own stream (chat/routes.ts
+ * GET /events). On the nest, and for an event about a container, able to read
+ * it. Chat on is the caller's question, never cached. A membership change of
+ * the container re-asks, and so does a chat announce for the person.
  */
-async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<boolean> {
+export async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<boolean> {
   if (ev.only && ev.only !== userId) return false;
   const { isNestMember } = await import("../channels/channel-service.js");
   const { containerReadVerdict } = await import("../chat/containers.js");
@@ -190,6 +190,12 @@ async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<boolean
   const key = `container:${ev.nestId}:${container}`;
   if (ev.event.type === "membership.changed") hearCache.get(userId)?.delete(key);
   return cached(userId, key, async () => (await containerReadVerdict(ev.nestId, container, userId)) !== false);
+}
+
+/** Drop one person's cached answers (they were added to or removed from a nest). */
+function forgetHearing(userId: string): void {
+  hearCache.delete(userId);
+  hearEpoch.set(userId, (hearEpoch.get(userId) ?? 0) + 1);
 }
 
 /** In order per nest: a message and the typing line after it arrive in the order they were emitted. */
@@ -221,17 +227,6 @@ function forwardChatEvent(ev: StoredChatEvent): void {
   });
 }
 onNestChatEvent(forwardChatEvent);
-
-/** Drop one person's cached "may hear" answers (a chat announce for them). */
-function forgetHearing(userId: string): void {
-  hearCache.delete(userId);
-  hearEpoch.set(userId, (hearEpoch.get(userId) ?? 0) + 1);
-}
-
-/** Tests only. */
-export function _forgetChatHearing(): void {
-  hearCache.clear();
-}
 
 /** GET /me/events: the caller's own stream. */
 export async function serveWorkEvents(c: Context): Promise<Response> {

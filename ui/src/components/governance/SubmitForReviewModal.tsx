@@ -74,22 +74,21 @@ export function SubmitForReviewModal({
         <DialogHeader>
           <DialogTitle>
             {currentVersion == null
-              ? `Publish ${documentTitle} (requires approval)`
-              : `Publish “${documentTitle}” (requires approval)`}
+              ? `Submit ${documentTitle} for review`
+              : `Submit “${documentTitle}” for review`}
           </DialogTitle>
           <DialogDescription>
             {currentVersion == null ? (
               <>
-                Publishing in this nest goes through stewardship. Each selected
-                draft moves to <strong>pending review</strong>; once a steward
-                approves one, that version becomes the AI-readable copy.
+                Changes in this nest are reviewed before they go live. Each
+                selected draft goes <strong>in review</strong>; once a reviewer
+                publishes one, that version is what readers and AI see.
               </>
             ) : (
               <>
-                Publishing in this nest goes through stewardship. Version{" "}
-                {currentVersion} will move to <strong>pending review</strong>;
-                once a steward approves it, this version becomes the AI-readable
-                copy.
+                Changes in this nest are reviewed before they go live. Version{" "}
+                {currentVersion} goes <strong>in review</strong>; once a reviewer
+                publishes it, this version is what readers and AI see.
               </>
             )}
           </DialogDescription>
@@ -123,7 +122,7 @@ export function SubmitForReviewModal({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="note">Note for Reviewer (optional)</Label>
+            <Label htmlFor="note">Note for the reviewer (optional)</Label>
             <Textarea
               id="note"
               placeholder="Add context or specific areas to review..."
@@ -145,7 +144,7 @@ export function SubmitForReviewModal({
             ) : (
               <Send className="h-4 w-4 mr-2" />
             )}
-            Submit for approval
+            Submit for review
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -36,7 +36,7 @@ class VersionHistoryPage {
     this.dialog = page.getByRole('dialog').filter({ hasText: 'Version History' });
     this.rows = this.dialog.locator('div[role="button"][tabindex="0"]').filter({ hasText: /^Version \d/ });
     this.discardButton = this.dialog.getByTestId('version-history-discard');
-    this.neverPublishedHint = this.dialog.getByText('Never published — no approved version exists yet.');
+    this.neverPublishedHint = this.dialog.getByText('Never published — no published version exists yet.');
 
     // The preview of one version.
     this.backButton = this.dialog.getByRole('button', { name: 'Back' });

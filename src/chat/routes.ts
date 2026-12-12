@@ -62,8 +62,7 @@ import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS, typing } from 
 import { canReadContainer, getPreferences, setPreference } from "./preferences.js";
 import { myAgents } from "./my-agents.js";
 import { chatUnreadSummary } from "./unread.js";
-import { containerReadVerdict } from "./containers.js";
-import type { StoredChatEvent } from "./events.js";
+import { mayHearChat } from "../me/work-events.js";
 import { serveEventStream } from "../shared/event-stream.js";
 import { tryConsume } from "../shared/rate-limit.js";
 
@@ -218,33 +217,14 @@ chatRoutes.post("/typing", async (c) => {
   return c.json({ ok: true });
 });
 
-/** How long a per-stream "may this user see this container" answer is kept. */
-const VISIBILITY_CACHE_MS = 5_000;
-
 chatRoutes.get("/events", async (c) => {
   const who = await member(c);
-  // May this subscriber see an event about this container? Public channels
-  // and nest-wide events: yes. A conversation or a private channel: members
-  // only, answered once per container per few seconds, and forgotten the
-  // moment the membership of that container changes.
-  const seen = new Map<string, { ok: boolean; exp: number }>();
-  const canSee = async (ev: StoredChatEvent): Promise<boolean> => {
-    const container = typeof ev.event.conversation === "string" ? ev.event.conversation : null;
-    if (!container) return true;
-    if (ev.event.type === "membership.changed") seen.delete(container);
-    const hit = seen.get(container);
-    const now = Date.now();
-    if (hit && hit.exp > now) return hit.ok;
-    const v = await containerReadVerdict(who.nestId, container, who.userId).catch(() => false);
-    const ok = v !== false;
-    seen.set(container, { ok, exp: now + VISIBILITY_CACHE_MS });
-    return ok;
-  };
   return serveEventStream(c, {
     topic: who.nestId,
     userId: who.userId,
     hello: { nest_id: who.nestId },
-    canSee,
+    // The same rule as the chat events /me/events carries (me/work-events.ts mayHearChat).
+    canSee: (ev) => mayHearChat(ev, who.userId),
     // Someone removed from the nest, or with chat switched off, stops hearing it.
     stillAllowed: async () => (await isNestMember(who.nestId, who.userId)) && (await nestChatEnabled(who.nestId)),
   });

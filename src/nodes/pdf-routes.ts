@@ -153,7 +153,7 @@ pdfNodeRoutes.get("/:nodeId{.+}/pdf", async (c, next) => {
   if (approvedOnly || (await isPublicReader(nestId, userId))) {
     const approved = await versions.getApprovedVersion(nestId, nodeId);
     if (approved == null) {
-      throw new NotFoundError("This document has no approved version yet.");
+      throw new NotFoundError("This document has no published version yet.");
     }
     version = approved;
   } else if (requested !== undefined) {

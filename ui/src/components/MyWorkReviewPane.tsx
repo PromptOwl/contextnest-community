@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../lib/api";
+import { statusWord } from "../lib/lifecycle-status";
 import { reads, useNestSettings } from "../lib/queries";
 import { NotInReviewNotice, ReviewPane, type ReviewRequest } from "./governance";
 
@@ -63,6 +64,7 @@ export function MyWorkReviewPane({
           title={node.data?.node?.title}
           status={node.data?.node?.status}
           version={node.data?.node?.version}
+          resolutionKind={(node.data?.node as any)?.resolutionKind}
           onOpenDocument={() => onOpenDocument(nodeId)}
           onClose={onClose}
         />
@@ -78,34 +80,20 @@ export function MyWorkReviewPane({
       canEditDocs={!!request.canReview}
       primeTags={s.prime_tags ?? []}
       alwaysIncludeTags={s.always_include_tags ?? ["always-include"]}
+      // A refusal propagates as the api's Error: its body carries the code
+      // (NOT_IN_REVIEW, version_changed) the pane branches on.
       onApprove={async (note, baseVersion) => {
-        try {
-          await api.approveNode(nestId, nodeId, note, baseVersion);
-        } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW,
-          // version_changed) the pane branches on.
-          throw err instanceof Error ? err : new Error("Approve failed");
-        }
-        toast.success("Approved and published");
+        await api.approveNode(nestId, nodeId, note, baseVersion);
+        toast.success(statusWord("published"));
         onDecided();
       }}
       onRequestChanges={async (note) => {
-        try {
-          await api.rejectNode(nestId, nodeId, note);
-        } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
-      throw err instanceof Error ? err : new Error("Request changes failed");
-        }
+        await api.rejectNode(nestId, nodeId, note);
         toast.success("Sent back to the author");
         onDecided();
       }}
       onReject={async (note) => {
-        try {
-          await api.rejectNode(nestId, nodeId, note, "reject");
-        } catch (err: any) {
-          // Keep the Error itself: its body carries the code (NOT_IN_REVIEW…).
-      throw err instanceof Error ? err : new Error("Reject failed");
-        }
+        await api.rejectNode(nestId, nodeId, note, "reject");
         toast.success("Rejected");
         onDecided();
       }}

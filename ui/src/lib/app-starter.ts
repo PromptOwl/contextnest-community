@@ -158,7 +158,7 @@ export function starterAppHtml(appName: string): string {
     say("Open this page through its view to see the data.");
   } else if (!entry || !entry.ok) {
     say(entry && entry.error === "withheld"
-      ? "This app shows its data once the view and this page are approved."
+      ? "This app shows its data once the view and this page are published."
       : "The data for this app is not available to you.");
   } else {
     var rows = entry.rows || [];
@@ -200,7 +200,7 @@ export function starterAppHtml(appName: string): string {
     titleEl.value = "";
     notesEl.value = "";
     if (m.state === "published") { addRow(row); say(""); }
-    else { say("Sent for review. It shows here once it is approved."); }
+    else { say("Sent for review. It shows here once it is published."); }
   });
 })();
 </script>

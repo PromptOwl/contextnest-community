@@ -13,7 +13,7 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&
 describe("StewardshipNote", () => {
   it("an owner or admin with stewardship off is pointed at Review settings, with the button that opens it", () => {
     const html = renderToStaticMarkup(<StewardshipNote stewardshipEnabled={false} canManageGovernance onOpenSettings={noop} />);
-    expect(text(html)).toContain("Turn on Stewardship & Approval Workflow in Review settings, under Who can read it, to use stewards.");
+    expect(text(html)).toContain("Turn on Stewardship & review in Review settings, under Who can read it, to use stewards.");
     expect(html).toMatch(/<button[^>]*data-testid="collaborators-open-review-settings"[^>]*>Review settings<\/button>/);
     expect(text(html)).not.toContain("Nest settings");
   });

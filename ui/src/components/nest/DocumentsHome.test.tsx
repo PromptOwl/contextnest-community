@@ -61,7 +61,7 @@ describe("AC-NH-02: DocumentsHome", () => {
       governance: { pending: 2, approved: 5, needsDecision: 2 },
       onOpenStream: () => {},
     });
-    expect(h).toMatch(/<button[^>]*>.*pending/s);
+    expect(h).toMatch(/<button[^>]*>.*2 in review/s);
   });
 });
 

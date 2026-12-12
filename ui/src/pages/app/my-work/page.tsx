@@ -31,6 +31,7 @@ import { MentionRows } from "../../../components/my-work/MentionRows";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { QueueRow } from "../../../components/my-work/QueueRow";
 import {
+  opensOnSentBack,
   outsideEditsByNest,
   reviewQueueTotal,
   splitDrafts,
@@ -303,7 +304,7 @@ export default function MyWorkPage() {
             : x,
         ),
       }));
-      void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
+      rereadWork();
     } catch (e: any) {
       toast.error(e?.message || "Could not mark the task done");
     } finally {
@@ -319,12 +320,17 @@ export default function MyWorkPage() {
     setWorkError(false);
     qc
       .fetchQuery(reads.myWork())
-      .then(setWork)
+      .then((w) => {
+        setWork(w);
+        setWorkLoading(false);
+      })
       .catch(() => {
+        // Error and end of loading in one update: in between, the inbox would
+        // read as loaded and empty (PO-1839).
         setWork({ items: [], waiting: [], notifications: [] });
         setWorkError(true);
-      })
-      .finally(() => setWorkLoading(false));
+        setWorkLoading(false);
+      });
   };
   useEffect(() => {
     loadWork();
@@ -595,10 +601,19 @@ export default function MyWorkPage() {
   // An author with nothing to decide and a change sent back to them opens on
   // Sent back, not on an empty "all caught up" (#768 walk-through W-10).
   useEffect(() => {
-    if (queueChosen || workLoading || !draftData || openRev) return;
-    if (queue === "review" && work.items.length === 0 && sentBack.length > 0) setQueue("sent_back");
+    const open = opensOnSentBack({
+      chosen: queueChosen,
+      loading: workLoading,
+      failed: workError,
+      draftsLoaded: !!draftData,
+      paneOpen: !!openRev,
+      queue,
+      waiting: work.items.length,
+      sentBack: sentBack.length,
+    });
+    if (open) setQueue("sent_back");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queueChosen, workLoading, draftData, work.items.length, sentBack.length]);
+  }, [queueChosen, workLoading, workError, draftData, work.items.length, sentBack.length]);
   const onePage = !work.pagination || work.pagination.total <= work.pagination.limit;
   const reviewCount =
     onePage || nestFilter !== "all"
@@ -668,7 +683,7 @@ export default function MyWorkPage() {
   };
   const discard = async (d: api.MyDraft) => {
     const res = await api.discardDraft(d.nest_id, d.node_id);
-    toast.success(res.deleted ? "Draft deleted" : "Restored to the approved version");
+    toast.success(res.deleted ? "Draft deleted" : "Restored to the published version");
     setOpenRev(null);
     void refreshDrafts();
   };
@@ -752,9 +767,15 @@ export default function MyWorkPage() {
 
   const draftPanel = (d: api.MyDraft) => (
     <>
-      <p className="text-sm font-semibold">{d.status === "rejected" ? "Sent back to you" : "Your draft"}</p>
+      <p className="text-sm font-semibold">
+        {d.sent_back ? "Sent back to you" : d.status === "rejected" ? "Rejected" : "Your draft"}
+      </p>
       <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
-        {d.status === "rejected" ? "Revise it, then submit it again." : "Nobody else has been asked to review this yet."}
+        {d.sent_back
+          ? "Revise it, then submit it again."
+          : d.status === "rejected"
+            ? "A reviewer declined it for good. Submitting it starts a new review."
+            : "Nobody else has been asked to review this yet."}
       </p>
       <div className="flex flex-col gap-2">
         <Button onClick={() => setSubmitDraft(d)} data-testid="my-work-draft-submit">
@@ -1127,7 +1148,7 @@ export default function MyWorkPage() {
                     layout="workspace"
                     nestId={openDraft.nest_id}
                     nestName={openDraft.nest_name}
-                    state={openDraft.status === "rejected" ? "sent_back" : "draft"}
+                    state={openDraft.sent_back ? "sent_back" : openDraft.status === "rejected" ? "rejected" : "draft"}
                     request={{
                       id: openDraft.node_id,
                       nodeId: openDraft.node_id,
@@ -1314,7 +1335,7 @@ export default function MyWorkPage() {
           open
           onOpenChange={(o) => !o && setDiscardTarget(null)}
           title={`Discard "${discardTarget.title}"?`}
-          description="A document that was approved before goes back to that version. One that never was is deleted."
+          description="A document that was published before goes back to that version. One that never was is deleted."
           confirmLabel="Discard draft"
           destructive
           onConfirm={() => discard(discardTarget)}
@@ -1339,7 +1360,7 @@ export default function MyWorkPage() {
           description={`${
             workBulkAction === "approve"
               ? "Each one goes live. Anything that changed since this list loaded is reported back and left alone."
-              : "Each author gets the same reason and the work goes back to them."
+              : "Each author gets the same reason. Each review closes for good; the author can start a new one."
           } ${(() => {
             const titles = reviewItems.filter((w) => workSelected.has(workKey(w))).map((w) => w.title);
             const shown = titles.slice(0, 6).join(", ");
