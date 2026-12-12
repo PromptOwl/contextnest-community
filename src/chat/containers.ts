@@ -36,7 +36,7 @@ import { createGrant } from "../governance/grants-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { hasTag, isChannelId, readChannelDoc, tagsOf } from "../channels/channel-node.js";
 import { knownAgents, normHandle } from "../channels/message-meta.js";
-import { listNestPeople, type NestPerson } from "../nests/people-service.js";
+import { addedToNest, listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { resolveMention } from "../shared/mentions.js";
 import { ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
@@ -329,7 +329,7 @@ export interface ResolvedMembers {
 
 /** A person added to the nest (never a share grantee or a directory match). */
 function onTheNest(p: NestPerson | undefined): p is NestPerson & { userId: string } {
-  return !!p && !!p.userId && p.source !== "grant" && p.source !== "directory";
+  return !!p && !!p.userId && addedToNest(p);
 }
 
 /**

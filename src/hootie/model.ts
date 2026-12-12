@@ -11,6 +11,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { config } from "../config.js";
 import { isBillingError } from "../shared/model-route.js";
+import { isScripted, scriptedRound } from "./scripted-model.js";
 
 export interface ModelTurn {
   role: "user" | "assistant";
@@ -120,6 +121,8 @@ export class ToolsRejectedError extends Error {
  * once a tool-less request to it then works.
  */
 export async function* streamRound(params: RoundParams): AsyncGenerator<string, RoundResult> {
+  // A test server's scripted model (scripted-model.ts) answers instead.
+  if (isScripted(params.baseUrl)) return yield* scriptedRound(params.messages);
   const client = clientFor(params.apiKey, params.baseUrl ?? null);
   const key = `${params.baseUrl ?? ""}|${params.model}`;
   const withTools = !!params.tools?.length;

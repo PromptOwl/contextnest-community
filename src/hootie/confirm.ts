@@ -31,7 +31,8 @@ import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 
 export type Policy = "run" | "confirm" | "confirm-strong";
 
-const REMOVAL = /(^|_)(delete|remove|revoke|reject|leave|let_go|archive|archived|unshare)(_|$)/;
+// rotate, disable and retire end something in place (a key, a headless switch, a template): asked twice too (#773 red team RT-F5).
+const REMOVAL = /(^|_)(delete|remove|revoke|reject|leave|let_go|archive|archived|unshare|rotate|disable|retire)(_|$)/;
 
 /**
  * Did the person ask to change who can see something? Hootie proposes an
@@ -51,7 +52,8 @@ export function confirmPolicy(name: string, args: Record<string, unknown> = {}):
   if (isReadCall(name, args)) return "run";
   // What a call does can sit in its action or in the status it sets
   // (`context_update { status: "archived" }` archives).
-  const says = (v: unknown) => typeof v === "string" && REMOVAL.test(v.toLowerCase());
+  // Trimmed as the handlers trim it: " archived" archives (#773 red team RT-F1).
+  const says = (v: unknown) => typeof v === "string" && REMOVAL.test(v.trim().toLowerCase());
   // …or in the decision it makes (`context_external_edit_decide { decision: "reject" }` throws the edit away).
   if (REMOVAL.test(name) || says(args.action) || says(args.status) || says(args.decision) || changesAccess(name, args)) return "confirm-strong";
   return "confirm";
@@ -191,7 +193,7 @@ interface Pending {
 export const GONE = "Not done: that nest is no longer one you can use.";
 
 export const BATCH_TTL_MS = 30 * 60_000;
-export const MAX_ACTIONS = 20;
+const MAX_ACTIONS = 20;
 const MAX_BATCHES_PER_USER = 20;
 
 /** One turn's proposals: added as the model calls write tools, stored and

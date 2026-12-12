@@ -39,7 +39,7 @@ const secondaryRole = samples.secondary_user ?? null;
 const WRITE = { timeout: 60_000 };
 
 // The rows of the Nest settings dialog, by their labels.
-const STEWARDSHIP = 'Stewardship & Approval Workflow';
+const STEWARDSHIP = 'Stewardship & review';
 const AUTO_PUBLISH = 'Auto-publish owner';
 const PRIME_ONLY = 'Review prime documents only';
 const CREATOR_REVIEW = 'Creators review their own documents';

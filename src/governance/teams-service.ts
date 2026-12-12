@@ -21,6 +21,7 @@ import { nestName, docLink } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
 import { teamRoleToPermission } from "./roles.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { settleLostTeamAccess } from "../nests/lost-access.js";
 
 /** Plan-limit check for team roles. A team only bills once it is shared onto
  *  a nest, so an unshared team's roster changes nothing. */
@@ -359,6 +360,7 @@ export async function deleteTeam(params: {
     throw new ForbiddenError("Only the team owner can delete this team.");
   }
   const db = getDb();
+  const nests = await nestsSharingTeam(params.teamId);
   // Delete + ref cleanup are one unit: shared_teams is a JSON blob with no FK,
   // so a crash between them would strand a {teamId, teamName} ref pointing at a
   // row that no longer exists, with nothing left to self-heal from.
@@ -366,6 +368,7 @@ export async function deleteTeam(params: {
     await tx.run("DELETE FROM teams WHERE id = ?", [params.teamId]);
     await removeTeamRefs(tx, params.teamId);
   });
+  await settleLostTeamAccess(nests, memberIds(row.members));
 }
 
 export async function addMember(params: {
@@ -474,13 +477,17 @@ export async function replaceTeamRoster(params: {
     );
   }
   await assertTeamRolesFit(params.teamId, params.members);
-  await mutateMembers(params.teamId, () =>
-    params.members.map((m) => ({
+  let dropped: string[] = [];
+  await mutateMembers(params.teamId, (before) => {
+    const kept = new Set(params.members.map((m) => m.userId));
+    dropped = before.map((m) => m.userId).filter((id) => !kept.has(id));
+    return params.members.map((m) => ({
       userId: m.userId,
       email: m.email,
       role: m.role,
-    })),
-  );
+    }));
+  });
+  await settleLostTeamAccess(await nestsSharingTeam(params.teamId), dropped);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -527,6 +534,7 @@ export async function removeMember(params: {
     }
     return next;
   });
+  await settleLostTeamAccess(await nestsSharingTeam(params.teamId), [params.userId]);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -759,7 +767,7 @@ export async function unshareTeamFromNest(params: {
   teamId: string;
 }): Promise<SharedTeamRef[]> {
   const db = getDb();
-  return db.transaction(async (tx) => {
+  const next = await db.transaction(async (tx) => {
     const nest = (await tx.get("SELECT shared_teams FROM nests WHERE id = ?", [
       params.nestId,
     ])) as { shared_teams?: string } | undefined;
@@ -775,7 +783,20 @@ export async function unshareTeamFromNest(params: {
     ]);
     return next;
   });
+  const team = (await db.get("SELECT members FROM teams WHERE id = ?", [params.teamId])) as { members?: string } | undefined;
+  await settleLostTeamAccess([params.nestId], memberIds(team?.members));
+  return next;
 }
+
+/** The nests a team is shared onto (read before a change that may end that). */
+async function nestsSharingTeam(teamId: string): Promise<string[]> {
+  const rows = (await getDb().all("SELECT id, shared_teams FROM nests WHERE shared_teams LIKE ?", [
+    `%${teamId}%`,
+  ])) as Array<{ id: string; shared_teams?: string }>;
+  return rows.filter((n) => parseSharedTeams(n.shared_teams).some((r) => r.teamId === teamId)).map((n) => n.id);
+}
+
+const memberIds = (json: string | null | undefined) => parseMembers(json).map((m) => m.userId);
 
 /** Refresh the cached teamName in every nest that shares this team. */
 async function refreshTeamNameRefs(

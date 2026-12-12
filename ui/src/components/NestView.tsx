@@ -2114,7 +2114,7 @@ export function NestView({
             <section className="space-y-2" aria-labelledby="settings-governance">
               <h2 id="settings-governance" className="text-base font-semibold">Review and access</h2>
               <p className="text-sm text-muted-foreground">
-                Stewardship, self-approval, prime tags, review deadlines and the access log.
+                Stewardship, auto-publish, prime tags, review deadlines and the access log.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => setShowSettings(true)} data-testid="nest-settings-governance">
@@ -2727,7 +2727,7 @@ export function NestView({
           open
           onOpenChange={(o) => !o && setRemoveStewardId(null)}
           title="Remove this steward?"
-          description="They lose approval rights immediately. The user account and any documents stay intact."
+          description="They lose reviewer rights immediately. The user account and any documents stay intact."
           confirmLabel="Remove steward"
           destructive
           onConfirm={handleRemoveSteward}

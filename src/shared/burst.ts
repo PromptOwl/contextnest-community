@@ -28,7 +28,3 @@ export function oncePerBurst(key: string, fn: () => void, ms: number = BURST_MS)
   fn();
 }
 
-/** Tests only. */
-export function _resetBursts(): void {
-  cooling.clear();
-}

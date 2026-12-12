@@ -73,7 +73,7 @@ class NestOverviewPage {
     return (await this.facts.locator(':scope > *').allInnerTexts()).map((t) => t.trim());
   }
 
-  /** A fact that is a link (e.g. "1 pending review"). */
+  /** A fact that is a link (e.g. "1 in review"). */
   factLink(text) {
     return this.facts.getByRole('button', { name: text, exact: true });
   }

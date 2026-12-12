@@ -440,7 +440,10 @@ describe("governance: rejection workflow", () => {
     );
     expect(status).toBe(200);
     expect(data.versions.length).toBeGreaterThanOrEqual(1);
-    expect(data.versions[0].status).toBe("rejected");
+    // A send-back (Request changes) leaves the version a draft; the review
+    // row says how it ended (#768 W-3, PO-1723 EX-1).
+    expect(data.versions[0].status).toBe("draft");
+    expect(data.versions[0].resolutionStatus).toBe("rejected");
     expect(data.approvedVersion).toBeNull();
     // The reviewer's reason rides along, so the history row can show it
     // instead of hiding it behind a click.

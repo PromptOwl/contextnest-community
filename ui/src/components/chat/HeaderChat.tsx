@@ -11,9 +11,10 @@ import { currentSidePanel, setSidePanel } from "../../lib/side-panel";
 import { ChatCount, useChatSummary } from "./ChatEntry";
 
 export function HeaderChat({ nestId, onChatPage, onOpenPage }: { nestId: string | null; onChatPage: boolean; onOpenPage: () => void }) {
-  const { hootieEnabled, runnerKeyConfigured, isAdmin, agentStreamEnabled, docStreamEnabled } = useAuth();
+  const { hootieEnabled, agentStreamEnabled, docStreamEnabled } = useAuth();
   const summary = useChatSummary();
-  const hootie = hootieEnabled && (runnerKeyConfigured || isAdmin);
+  // On without a model key, Hootie's panel says why (#773 W-3).
+  const hootie = hootieEnabled;
   const chatSomewhere = agentStreamEnabled && (summary.data?.nests.length ?? 0) > 0;
   if (!hootie && !chatSomewhere && !docStreamEnabled) return null;
   const total = (summary.data?.nests ?? []).reduce((t, n) => ({ unread: t.unread + n.unread, mentions: t.mentions + n.mentions }), { unread: 0, mentions: 0 });

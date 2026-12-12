@@ -24,6 +24,7 @@ import { parseServerDate } from "@/lib/dates";
 import { formatClient, type ClientAttribution } from "@/lib/client-attribution";
 import { versionAgent, clientTitle } from "@/lib/version-author";
 import { NEVER_PUBLISHED_HINT } from "./version-hints";
+import { verdictWord } from "@/lib/lifecycle-status";
 
 export interface Version {
   version: number;
@@ -35,14 +36,18 @@ export interface Version {
    */
   diff?: string;
   editedBy: string;
+  /** The writer's display name, when they set one (#768 W3-2). */
+  editedByName?: string;
   /** Display name when `editedBy` is a named system's generated address. */
   editedBySystem?: string;
   editedAt: string;
   changeNote?: string;
   status: "draft" | "pending_review" | "approved" | "published" | "rejected";
   /** Email of the steward who approved or rejected this version, when one
-   *  has resolved a review. Drives the "approved by …" hint in the row. */
+   *  has resolved a review. Drives the "Published by …" hint in the row. */
   resolvedBy?: string;
+  /** The reviewer's display name, when they set one. */
+  resolvedByName?: string;
   resolutionStatus?: "approved" | "rejected" | string;
   /** For a rejected version: "changes" (sent back) or "reject" (declined). */
   resolutionKind?: "changes" | "reject" | string;
@@ -125,8 +130,20 @@ interface VersionHistoryProps {
 type PreviewMode = "changes" | "content" | "vs-current";
 
 /** Who wrote a version: a system by its name and badge, anyone else by email. */
+/** A person as the history names them: display name, else the part of the
+ *  email before the @; the email itself on hover (#768 W3-2). */
+function Person({ email, name }: { email: string; name?: string }) {
+  return <span title={email}>{name || email.split("@")[0]}</span>;
+}
+
+/** How a review ended, as the row says it: "Published by", "Sent back by",
+ *  "Rejected by" (the Stream's words). */
+function resolutionLabel(v: Version): string {
+  return v.resolutionStatus === "rejected" ? `${verdictWord(v.resolutionKind)} by` : "Published by";
+}
+
 function EditedBy({ version }: { version: Version }) {
-  if (!version.editedBySystem) return <>{version.editedBy}</>;
+  if (!version.editedBySystem) return <Person email={version.editedBy} name={version.editedByName} />;
   return (
     <span title={version.editedBy}>
       {version.editedBySystem}{" "}
@@ -165,7 +182,7 @@ interface ParsedNote {
 // action + the bare request id so each can render on its own line. A
 // "Restored from version N" note is surfaced as its own labelled marker so
 // the row reads as a restore of version N, not just another edit.
-function parseChangeNote(changeNote?: string): ParsedNote {
+export function parseChangeNote(changeNote?: string): ParsedNote {
   if (!changeNote) return {};
   const restore = changeNote.match(/^Restored from version\s+(\d+)/i);
   if (restore) {
@@ -185,11 +202,18 @@ function parseChangeNote(changeNote?: string): ParsedNote {
       note: ext[2]?.trim() || undefined,
     };
   }
+  // The default note a publish from review writes (#768 W2-3): "Published by
+  // Rita" or "Published in a batch by Rita". Before #768 it was "Approved
+  // review request <id>" / "Approved in bulk review"; both read the same.
+  // Today's notes are the Stream's words already, so they read as written
+  // (W3-2); the old bulk note had no name to give.
+  if (/^Published (in a batch )?by \S/i.test(changeNote)) return { action: { label: changeNote, rejected: false } };
+  if (/^Approved in bulk review$/i.test(changeNote)) return { action: { label: "Published in a batch", rejected: false } };
   const m = changeNote.match(/^(Approved|Rejected)\s+review\s+request\s+(\S+)/i);
   if (m) {
     const rejected = m[1].toLowerCase() === "rejected";
     return {
-      action: { label: rejected ? "Review Rejected" : "Review Approved", rejected },
+      action: { label: rejected ? "Review Rejected" : "Published in review", rejected },
       requestId: m[2],
     };
   }
@@ -488,12 +512,8 @@ export function VersionHistory({
                       : "border-green-300 text-green-800"
                   }`}
                 >
-                  {previewVersion.resolutionStatus === "rejected"
-                    ? previewVersion.resolutionKind === "reject"
-                      ? "Rejected by"
-                      : "Changes requested by"
-                    : "Approved by"}{" "}
-                  {previewVersion.resolvedBy}: {previewVersion.resolutionNote}
+                  {resolutionLabel(previewVersion)}{" "}
+                  {previewVersion.resolvedBy && <Person email={previewVersion.resolvedBy} name={previewVersion.resolvedByName} />}: {previewVersion.resolutionNote}
                 </div>
               )}
             </div>
@@ -707,14 +727,10 @@ export function VersionHistory({
                       )}
                       {version.resolvedBy && (
                         <div className="text-xs text-muted-foreground break-words">
-                          {version.resolutionStatus === "rejected"
-                            ? version.resolutionKind === "reject"
-                              ? "Rejected by"
-                              : "Changes requested by"
-                            : "Approved by"}
+                          {resolutionLabel(version)}
                           :{" "}
                           <span className="font-medium text-foreground/80">
-                            {version.resolvedBy}
+                            <Person email={version.resolvedBy} name={version.resolvedByName} />
                           </span>
                         </div>
                       )}
@@ -796,7 +812,7 @@ export function VersionHistory({
             <DialogTitle>Discard the draft?</DialogTitle>
             <DialogDescription>
               The document goes back to version {approvedVersion} — the last
-              approved one. Every edit made since is thrown away and can't be
+              published one. Every edit made since is thrown away and can't be
               recovered. Unlike Restore, this adds no version to the history.
             </DialogDescription>
           </DialogHeader>

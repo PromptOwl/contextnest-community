@@ -29,6 +29,7 @@ import { ChatPage, useViewportWidth } from "../../../components/chat/ChatPage";
 import { ChatSheet, SheetClose } from "../../../components/chat/ChatSheet";
 import { DocStream } from "../../../components/DocStream";
 import { HootiePanel } from "../../../components/HootiePanel";
+import { hootieAvailable } from "../../../lib/app-pins";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { AddAgentDialog } from "../../../components/AddAgentDialog";
 import hootieIcon from "../../../assets/hootie.svg";
@@ -93,7 +94,7 @@ export default function ChatRoute() {
  * the rail's button.
  */
 export function ChatHome({ home = false, rail, railCount }: { home?: boolean; rail?: ReactNode; railCount?: ReactNode } = {}) {
-  const { openReview, openNest } = useAppNav();
+  const { openReview, openNest, openPage } = useAppNav();
   const { adminStatus, hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin, docStreamEnabled, agentStreamEnabled } = useAuth();
   const qc = useQueryClient();
   const summary = useChatSummary();
@@ -103,9 +104,13 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
     setScopeState(s);
     keep(SCOPE_KEY, s);
   };
-  const hootie = hootieEnabled && (runnerKeyConfigured || isAdmin);
+  // Hootie's row shows whenever it is on; with no model key its panel says
+  // why (#773 W-3). Home opens on it only when it can answer, or for an admin
+  // who can connect a model.
+  const hootie = hootieEnabled;
+  const hootieFirst = hootieAvailable({ hootieEnabled, runnerKeyConfigured, isAdmin });
   const [place, setPlaceState] = useState<ChatPlace | null>(() =>
-    home ? (hootie ? { kind: "hootie" } : null) : stored<ChatPlace | null>(PLACE_KEY, null),
+    home ? (hootieFirst ? { kind: "hootie" } : null) : stored<ChatPlace | null>(PLACE_KEY, null),
   );
   const layout = chatHomeLayout(useViewportWidth(), home);
   const [placesOpen, setPlacesOpen] = useState(false);
@@ -179,7 +184,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
     const all = nests.flatMap((n) => n.channels.map((c) => ({ n, c })));
     const pick = all.find((x) => x.c.unread > 0) ?? all[0];
     if (pick) setPlaceState({ kind: "channel", nestId: pick.n.nest_id, nestName: pick.n.nest_name, channel: pick.c.name, thread: null });
-    else if (hootie) setPlaceState({ kind: "hootie" });
+    else if (hootieFirst) setPlaceState({ kind: "hootie" });
     else if (docStreamEnabled) setPlaceState({ kind: "updates" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, summary.isLoading, summary.data]);
@@ -312,6 +317,8 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             page={scoped === "all" ? null : { nestId: scoped, nestName: nests.find((n) => n.nest_id === scoped)!.nest_name }}
             // A cited source opens to be read, not edited (PO-1649).
             onOpenNode={(nestId, nodeId) => openReview(nestId, nests.find((n) => n.nest_id === nestId)?.nest_name ?? "", nodeId, { read: true })}
+            // No model key: an admin goes straight to Server settings → Hootie (#773 W-4).
+            onOpenSettings={isAdmin && openPage ? () => openPage("settings", { section: "hootie" }) : undefined}
           />
         )}
         {at("updates") && (

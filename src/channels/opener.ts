@@ -28,7 +28,7 @@ import { createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { getPendingReview } from "../governance/review-service.js";
 import { getApprovedVersion } from "../governance/version-service.js";
-import { listNestPeople } from "../nests/people-service.js";
+import { addedToNest, listNestPeople } from "../nests/people-service.js";
 import { isPrivateChannel, listPeople } from "../chat/containers.js";
 import { emitChatEvent } from "../chat/events.js";
 import { justWritten } from "../mentions/mention-index.js";
@@ -170,7 +170,7 @@ async function channelReaders(nestId: string, channelId: string): Promise<Reader
     return (await listPeople(nestId, channelId)).map((p) => ({ userId: p.user_id, email: p.email }));
   }
   return (await listNestPeople(nestId))
-    .filter((p) => p.userId && p.source !== "directory" && p.source !== "grant" && !p.email.toLowerCase().endsWith(".invalid"))
+    .filter((p) => p.userId && addedToNest(p) && !p.email.toLowerCase().endsWith(".invalid"))
     .map((p) => ({ userId: p.userId!, email: p.email }));
 }
 

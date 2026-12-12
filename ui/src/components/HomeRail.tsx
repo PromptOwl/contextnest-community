@@ -46,7 +46,7 @@ export const DUE_TONE = {
   later: "bg-muted text-muted-foreground",
 } as const;
 
-export const KIND_ICON = { review: FileText, external_edit: GitBranch, deletion: Trash2, access: KeyRound } as const;
+const KIND_ICON = { review: FileText, external_edit: GitBranch, deletion: Trash2, access: KeyRound } as const;
 
 /** A nest's square in Pinned nests: its initial on one of a few calm colors. */
 const NEST_SWATCHES = ["bg-teal-700", "bg-violet-600", "bg-orange-700", "bg-sky-700", "bg-rose-700", "bg-emerald-700"];

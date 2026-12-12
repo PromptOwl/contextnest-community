@@ -25,7 +25,7 @@ const KIND_WORD: Record<PlateCard["decisions"][number]["kind"], string> = {
   access: "access request",
 };
 
-export function plateText(card: PlateCard): string {
+function plateText(card: PlateCard): string {
   const lines: string[] = [];
   lines.push(`## Tasks assigned to you, open (${card.assigned.length})`);
   for (const t of card.assigned) lines.push(`- ${t.title} (${t.node_id}) · nest ${t.nest_name}${t.due ? ` · due ${t.due}` : ""}${t.priority ? ` · ${t.priority}` : ""}`);
@@ -38,7 +38,7 @@ export function plateText(card: PlateCard): string {
   return lines.join("\n");
 }
 
-export function plateTool(ctx: RegistryContext): HootieTool {
+function plateTool(ctx: RegistryContext): HootieTool {
   return {
     name: "my_plate",
     kind: "read",

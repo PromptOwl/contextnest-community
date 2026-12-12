@@ -601,7 +601,7 @@ export function GovernedMoveDialog({
               <p>
                 {verb} <span className="font-medium text-foreground">“{title}”</span> edits
                 it, so the change is saved as a <span className="font-medium text-foreground">draft</span>.
-                A reviewer has to approve it before the published version changes.
+                A reviewer has to publish it before the published version changes.
               </p>
               <p>Tasks skip review. For project work, create tasks with “+ Add task”.</p>
             </div>

@@ -41,13 +41,12 @@ import { config } from "../config.js";
 import { hootieModel } from "../shared/model-credential.js";
 import type { ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
-import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { citedNodes } from "./citations.js";
 import { gatheredKey, oneNest, type GatheredNode } from "./retrieval.js";
 import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
 import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
-import { registerExecutor } from "./confirm.js";
+import { Proposals, propose, registerExecutor } from "./confirm.js";
 import { previewFrom } from "./instructions.js";
 import { isServerAdminUserId } from "../shared/access.js";
 import type { RegistryContext } from "./mcp-provider.js";
@@ -102,6 +101,18 @@ homeHootieRoutes.post("/chat", (c) => chat(c, null));
 homeHootieRoutes.post("/confirm", confirmRoute);
 // Home's @ picker: the people this person can mention across their nests.
 homeHootieRoutes.get("/people", async (c) => (await import("./people.js")).peopleRoute(c));
+// Test servers only (HOOTIE_SCRIPTED_MODEL): a server admin stores the
+// scripted model's turns for a message. 404 everywhere else.
+homeHootieRoutes.post("/script", async (c) => {
+  const { scriptedModelOn, parseScript, setScript } = await import("./scripted-model.js");
+  if (!scriptedModelOn()) return c.json({ error: "Not found" }, 404);
+  const { isServerAdminUserId } = await import("../shared/access.js");
+  if (!(await isServerAdminUserId(c.get("userId")).catch(() => false))) return c.json({ error: "Only a server admin can script the test model." }, 403);
+  const script = parseScript(await c.req.json().catch(() => null));
+  if (!script) return c.json({ error: "Send {message, rounds: [{text?, calls?: [{name, input}]}]}" }, 400);
+  setScript(script.message, script.rounds);
+  return c.json({ ok: true });
+});
 
 /**
  * One Hootie turn. `nestId` is the nest a nest's Hootie asks about; null is
@@ -221,7 +232,6 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const colleagues = home && people ? people.colleaguesOf(home) : undefined;
   // Writes never run in the turn: each becomes a proposal, and the turn's
   // proposals reach the person as one card (confirm.ts).
-  const { Proposals, propose } = await import("./confirm.js");
   const proposals = home ? new Proposals(userId) : null;
   const providers = await import("./providers/index.js");
   const { tools, lines } = await providers.toolsFor({

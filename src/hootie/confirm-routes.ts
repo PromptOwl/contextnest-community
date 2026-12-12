@@ -19,7 +19,7 @@ import { resolveCallerEmail } from "../governance/access-guard.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 
 /** Confirms one person may send per window: a click, not an API. */
-export const CONFIRM_BUDGET = { max: 60, windowMs: 5 * 60_000 };
+const CONFIRM_BUDGET = { max: 60, windowMs: 5 * 60_000 };
 
 export async function confirmRoute(c: Context<AuthEnv>) {
   if (!config.HOOTIE_ENABLED) return c.json({ error: "Not found" }, 404);

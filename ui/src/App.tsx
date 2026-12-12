@@ -2515,7 +2515,7 @@ export default function App() {
           onOpenChat={agentStreamEnabled ? () => setSidePanel("chat", "open") : undefined}
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
           onOpenSettings={
-            isAdmin ? () => setView({ page: "dashboard", tab: "settings" }) : undefined
+            isAdmin ? () => setView({ page: "dashboard", tab: "settings", section: "hootie" }) : undefined
           }
         />
       )}
