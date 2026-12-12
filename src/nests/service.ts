@@ -13,7 +13,7 @@ import { revokeAllHeadlessKeys } from "../auth/headless.js";
 import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
-import { assertNotSystemNest } from "./system-nest-guard.js";
+import { assertNotSystemNest, SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
 import { assertCanGrant, billingConfirmed } from "../auth/seats.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
@@ -963,7 +963,7 @@ const LIVE_ONLY_N = "n.archived_at IS NULL";
  * Work, My Drafts, the chat list, the Stream, search (rollup 6 W-9).
  */
 const NOT_SYSTEM_NEST = (col: string) =>
-  `${col} NOT IN (SELECT value FROM server_settings WHERE key = 'HOOTIE_SYSTEM_NEST' AND value IS NOT NULL)`;
+  `${col} NOT IN (SELECT value FROM server_settings WHERE key = '${SYSTEM_NEST_SETTING}' AND value IS NOT NULL)`;
 
 async function listNestsRaw(
  userId: string,
@@ -995,7 +995,6 @@ async function listNestsRaw(
   )) as Nest[];
 }
 
-export { SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
 
 /**
  * Put a nest away: hidden and read-only, nothing deleted. Idempotent.

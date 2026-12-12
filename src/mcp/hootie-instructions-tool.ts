@@ -12,7 +12,7 @@ import { serverAdminAllowed } from "../shared/access.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { toolError, type ToolResult } from "./tools.js";
 import { parseOrg, publishOrg, saveOrgDraft, savePerson, validateOrg, validatePerson } from "../hootie/instructions.js";
-import { instructionsFor } from "../hootie/instructions-routes.js";
+import { ADMIN_ONLY, PUBLISH_NAMES_DRAFT, instructionsFor } from "../hootie/instructions-routes.js";
 
 export const HOOTIE_INSTRUCTIONS_TOOL = "context_hootie_instructions";
 
@@ -45,7 +45,7 @@ export async function handleHootieInstructionsTool(args: Record<string, any>, ct
     }
     if (action === "save") {
       if (org) {
-        if (!admin) return toolError("Only a server admin can change the organization's instructions.", "UNAUTHORIZED_ACTION");
+        if (!admin) return toolError(ADMIN_ONLY, "UNAUTHORIZED_ACTION");
         const state = await saveOrgDraft(ctx.userId, ctx.userEmail, validateOrg(parseOrg(String(args.text ?? ""))));
         return { text: `Saved as draft v${state.draft?.version}. Publish it to make it live.`, data: state };
       }
@@ -53,8 +53,8 @@ export async function handleHootieInstructionsTool(args: Record<string, any>, ct
       return { text: `Saved. Published v${state.live?.version}; only your answers change.`, data: state };
     }
     if (action === "publish") {
-      if (!admin) return toolError("Only a server admin can publish the organization's instructions.", "UNAUTHORIZED_ACTION");
-      if (typeof args.version !== "number" || typeof args.text !== "string") return toolError('Publish names the draft you read: { version, text } from "read".', "VALIDATION_FAILED");
+      if (!admin) return toolError(ADMIN_ONLY, "UNAUTHORIZED_ACTION");
+      if (typeof args.version !== "number" || typeof args.text !== "string") return toolError(PUBLISH_NAMES_DRAFT, "VALIDATION_FAILED");
       const state = await publishOrg(ctx.userEmail, undefined, { version: args.version, text: args.text });
       return { text: `Published v${state.live?.version}.`, data: state };
     }

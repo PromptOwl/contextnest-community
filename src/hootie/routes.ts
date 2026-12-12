@@ -49,7 +49,6 @@ import { confirmRoute } from "./confirm-routes.js";
 import { Proposals, propose, registerExecutor } from "./confirm.js";
 import { previewFrom } from "./instructions.js";
 import { isServerAdminUserId } from "../shared/access.js";
-import type { RegistryContext } from "./mcp-provider.js";
 
 import { dataFenceTag, AccessLostError } from "./agent.js";
 import { HELPER_RESERVE_MS, hootieRoute, loop, runTurn } from "./runner.js";
@@ -106,7 +105,6 @@ homeHootieRoutes.get("/people", async (c) => (await import("./people.js")).peopl
 homeHootieRoutes.post("/script", async (c) => {
   const { scriptedModelOn, parseScript, setScript } = await import("./scripted-model.js");
   if (!scriptedModelOn()) return c.json({ error: "Not found" }, 404);
-  const { isServerAdminUserId } = await import("../shared/access.js");
   if (!(await isServerAdminUserId(c.get("userId")).catch(() => false))) return c.json({ error: "Only a server admin can script the test model." }, 403);
   const script = parseScript(await c.req.json().catch(() => null));
   if (!script) return c.json({ error: "Send {message, rounds: [{text?, calls?: [{name, input}]}]}" }, 400);

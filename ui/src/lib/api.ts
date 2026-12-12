@@ -5764,7 +5764,7 @@ export function getHootieInstructions() {
 
 /** Save a layer: the organization's becomes a draft (admins), mine goes live. */
 export function saveHootieInstructions(layer: InstructionLayerName, text: string) {
-  return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer === "me" ? "me" : "organization"}`, { method: "PUT", body: JSON.stringify({ text }) });
+  return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer}`, { method: "PUT", body: JSON.stringify({ text }) });
 }
 
 /** Publish the organization's draft the admin was shown (its `version` and

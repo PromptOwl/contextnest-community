@@ -21,7 +21,7 @@ import { propose as proposeWrite, readOnlyHere, registerExecutor } from "./confi
 import { resolvePrincipal } from "./principal.js";
 import { TurnContext } from "./turn.js";
 import { HOOTIE_CLIENT } from "./context.js";
-import { appFileTitle, appFolder, appPreviewHtml, appSlug, appViewLayout, exactReplace, tableRowsOf, APP_FILES, type AppFile } from "../views/app-recipe.js";
+import { appFileTitle, appFolder, appPreviewHtml, appSlug, appViewLayout, exactReplace, tableRowsOf, type AppFile } from "../views/app-recipe.js";
 import { parseTable } from "../tables/service.js";
 import { appFiles, FILE_WORD, isFile, NO_SUCH_APP, type App } from "./app-files.js";
 
@@ -32,7 +32,7 @@ const cardTitles = new WeakMap<object, Set<string>>();
 
 /** The app primitives for one turn, by the name their tool documents bind (`primitive:<name>`). */
 export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
-  const { get, resolve, nestOf, appArg, primitives: reads } = appFiles(ctx);
+  const { resolve, nestOf, appArg, primitives: reads } = appFiles(ctx);
   /** What this turn proposed, per app: a page preview uses the table drafted with it. */
   const drafted = new Map<string, { data?: string }>();
   const draftKey = (nest: ReadableNest, name: string) => `${nest.id}\u0000${appSlug(name)}`;

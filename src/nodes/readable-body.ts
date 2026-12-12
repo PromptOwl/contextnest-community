@@ -54,7 +54,7 @@ export async function approvedBodyOrNull(nestId: string, nodeId: string): Promis
 
 /** The approved version as a whole document (frontmatter and body), or null
  *  when there is none / it won't replay. */
-export async function approvedNodeOrNull(nestId: string, nodeId: string): Promise<ContextNode | null> {
+async function approvedNodeOrNull(nestId: string, nodeId: string): Promise<ContextNode | null> {
   const approved = await getApprovedVersion(nestId, nodeId);
   if (approved == null) return null;
   try {

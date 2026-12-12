@@ -126,7 +126,7 @@ export const ownerOnlyHere = (nest: { name: string }) =>
 
 export const manages = (nest: { permission: string }) => nest.permission === "owner" || nest.permission === "admin";
 
-export const CARD_FULL = "Too many changes for one card. Propose the rest after the person confirms these.";
+const CARD_FULL = "Too many changes for one card. Propose the rest after the person confirms these.";
 
 export interface Proposal {
   /** The tool as the card and the policy know it (an MCP tool, send_message, an outside tool). */

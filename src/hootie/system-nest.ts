@@ -21,7 +21,8 @@ import { getDb } from "../db/client.js";
 import { nowExpr } from "../db/sql.js";
 import { engineCache } from "../nodes/engine.js";
 import { createEmptyFolder, createNode, parseVersionRaw } from "../nodes/service.js";
-import { createNest, getNest, setStewardshipEnabled, SYSTEM_NEST_SETTING as SETTING } from "../nests/service.js";
+import { createNest, getNest, setStewardshipEnabled } from "../nests/service.js";
+import { storedSystemNestId, SYSTEM_NEST_SETTING as SETTING } from "../nests/system-nest-guard.js";
 import { getApprovedVersion, getCurrentVersion, getVersions, setApprovedVersion } from "../governance/version-service.js";
 import { approve } from "../governance/review-service.js";
 import { isServerAdminUserId } from "../shared/access.js";
@@ -33,7 +34,7 @@ import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 
 /** The link in Settings → Hootie says the same words (W-6). */
 export const SYSTEM_NEST_NAME = "Hootie's prompts and tools";
-export const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
+const SYSTEM_FOLDERS = ["instructions", "prompts", "tools", "agents", "skills", "cards"] as const;
 
 /**
  * The first-run seed: `seeds/_hootie-system/<folder>/<name>.md` in the repo, keyed
@@ -90,8 +91,8 @@ let known: string | null = null;
 export async function systemNestId(): Promise<string | null> {
   if (known && (await getNest(known).catch(() => null))) return known;
   known = null;
-  const row = (await getDb().get("SELECT value FROM server_settings WHERE key = ?", [SETTING])) as { value: string | null } | undefined;
-  if (row?.value && (await getNest(row.value).catch(() => null))) known = row.value;
+  const stored = await storedSystemNestId();
+  if (stored && (await getNest(stored).catch(() => null))) known = stored;
   return known;
 }
 
@@ -260,20 +261,9 @@ const docs = new Map<string, SystemDoc>();
 const nodeIdOf = (rel: string) => (rel.startsWith("nodes/") ? rel : `nodes/${rel}`);
 
 /**
- * THE way to read a Hootie document: its approved version in the system
- * nest, else the seed. `rel` is its path ("cards/briefing" or
- * "nodes/cards/briefing").
- */
-export async function systemDoc(rel: string): Promise<SystemDoc | null> {
-  const { text, version } = await rawDoc(nodeIdOf(rel));
-  if (!text && version == null) return null;
-  await systemPrompt(nodeIdOf(rel));
-  return docs.get(nodeIdOf(rel))!;
-}
-
-/**
- * The same, synchronously, for code that renders mid-turn: the version read
- * by the last `refreshSystemDocs()` (each turn calls it first), else the seed.
+ * THE way to read a Hootie document mid-turn: the approved version read by
+ * the last `refreshSystemDocs()` (each turn calls it first), else the seed.
+ * `rel` is its path ("cards/briefing" or "nodes/cards/briefing").
  */
 export function systemDocNow(rel: string): SystemDoc {
   const id = nodeIdOf(rel);

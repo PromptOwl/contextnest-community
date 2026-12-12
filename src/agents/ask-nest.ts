@@ -59,7 +59,7 @@ import { citedNodes } from "../hootie/citations.js";
 import { dataFenceTag, AccessLostError } from "../hootie/agent.js";
 import { resolvePrincipal } from "../hootie/principal.js";
 import { canStillAsk } from "../hootie/access.js";
-import { PROVIDERS, toolsFor, type ProviderContext } from "../hootie/providers/index.js";
+import { toolsFor, type ProviderContext } from "../hootie/providers/index.js";
 import { assemble } from "../hootie/context.js";
 import { oneNest } from "../hootie/retrieval.js";
 import { CHAT_BUDGET, TurnContext, stoppedLine, turnDeadline } from "../hootie/turn.js";

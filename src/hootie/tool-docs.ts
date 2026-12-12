@@ -57,7 +57,7 @@ export interface SystemDocs {
 type Doc = { meta: Record<string, unknown>; body: string; title?: string };
 
 /** The system documents, parsed: tools, helpers, prompt lines. */
-export function readSystemDocs(folders: { tools: Doc[]; agents: Doc[]; prompts: Doc[] }): SystemDocs {
+function readSystemDocs(folders: { tools: Doc[]; agents: Doc[]; prompts: Doc[] }): SystemDocs {
   const tools = folders.tools.flatMap(({ meta, body }) =>
     typeof meta.name === "string" && typeof meta.binds_to === "string" && (body || meta.binds_to.startsWith("mcp:"))
       ? [{ name: meta.name, binds_to: meta.binds_to, writes: meta.writes === true, description: body, ...(meta.input_schema && typeof meta.input_schema === "object" ? { input_schema: meta.input_schema as Record<string, unknown> } : {}) }]

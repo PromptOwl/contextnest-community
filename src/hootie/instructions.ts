@@ -241,7 +241,7 @@ export async function publishOrg(email: string, baseUrl: string | undefined, see
 
 /** The person's own document's title: their display name tells one
  *  person's document from another's in the system nest (W-3). */
-export function personTitle(name: string | null | undefined, email: string): string {
+function personTitle(name: string | null | undefined, email: string): string {
   return `${PERSON_TITLE} · ${name?.trim() || email}`;
 }
 

@@ -31,7 +31,7 @@ import { ConnectModal } from "./ConnectModal";
 import { prettyFolderPath } from "./FolderTree";
 
 /** Where Back leads from Hootie's system nest: the tab that links to it. */
-export const SYSTEM_NEST_BACK = "/settings?tab=hootie";
+const SYSTEM_NEST_BACK = "/settings?tab=hootie";
 
 /** One icon per node type — agent/skill/artifact/document each read distinctly. */
 // Kept as a re-export: WorkflowsView imports it from here.

@@ -416,10 +416,10 @@ async function runEntry(
 }
 
 /** Tokens of documents one search hands the model. */
-export const SEARCH_BUDGET = 4000;
+const SEARCH_BUDGET = 4000;
 /** Hits one search reads in full. */
 /** A tool that reaches beyond one nest, asked in a nest's own turn. */
-export const NEST_ONLY = "Not here: this conversation is about this one nest, and that tool reaches every nest the person has.";
+const NEST_ONLY = "Not here: this conversation is about this one nest, and that tool reaches every nest the person has.";
 
 const SEARCH_READS = 8;
 
