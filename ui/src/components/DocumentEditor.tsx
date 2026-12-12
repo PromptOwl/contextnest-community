@@ -143,7 +143,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { SubmitForReviewModal, ReasonDialog, ReviewActions, ExternalEditBanner, VersionHistoryModal, DiffViewer, LifecycleStatusBadge, isDocumentLifecycleStatus } from "./governance";
-import { lifecycleStatusHint } from "@/lib/lifecycle-status";
+import { isSentBack, lifecycleStatusHint, statusWord } from "@/lib/lifecycle-status";
 import { unifiedDiff } from "./governance/diff-util";
 import {
   DropdownMenu,
@@ -262,7 +262,7 @@ const TITLE_MAX = 200;
 
 /** Shown when nobody but the submitter could approve (CU-wdqcq02t1r). */
 const NO_APPROVER_COPY =
-  "No one else can approve this. Add a reviewer steward, or turn on “Auto-publish owner & admin edits” in Nest settings.";
+  "No one else can publish this. Add a reviewer steward, or turn on “Auto-publish owner & admin edits” in Nest settings.";
 
 export function DocumentEditor({
   nestId,
@@ -414,6 +414,8 @@ export function DocumentEditor({
   const [taskPriority, setTaskPriority] = useState<string | undefined>(undefined);
   const [taskDue, setTaskDue] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | null>(null);
+  // How the last review ended, for the badge: Sent back or Rejected (W-3).
+  const [resolutionKind, setResolutionKind] = useState<"changes" | "reject" | null>(null);
   // Creator + everyone else with a hand in the doc (version authors ∪
   // document-scope grantees) — server-resolved on GET /nodes/:id.
   const [author, setAuthor] = useState<string | null>(null);
@@ -1226,6 +1228,7 @@ export function DocumentEditor({
       setTaskPriority((node as any)?.priority ?? undefined);
       setTaskDue((node as any)?.due ?? undefined);
       setStatus(node?.status ?? null);
+      setResolutionKind(((node as any)?.resolutionKind as "changes" | "reject" | undefined) ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
       setAuthor(node?.author ?? null);
       setAgentAuthor((node as any)?.author_name ?? null);
@@ -1335,7 +1338,7 @@ export function DocumentEditor({
       // entry point gets that, not just this one.
       const res = await api.discardDraft(nestId, nodeId);
       if (res.deleted) {
-        toast.success("Never approved — document deleted");
+        toast.success("Never published — document deleted");
         onBack();
         return;
       }
@@ -1794,7 +1797,7 @@ export function DocumentEditor({
     // A plain save of someone else's pending submission is refused (locked);
     // the reviewer's edits only land through Save & approve.
     if (reviewerEditing) {
-      setError("Use Save & approve to publish your edits, or Cancel to drop them.");
+      setError("Use Save & publish to publish your edits, or Cancel to drop them.");
       return;
     }
     if (!canSave) {
@@ -1965,9 +1968,15 @@ export function DocumentEditor({
   // Inline reviewer actions; server still enforces permission.
   const handleApprove = async (note?: string) => {
     if (isNew) return;
-    await api.approveNode(nestId, nodeId, note);
+    try {
+      await api.approveNode(nestId, nodeId, note, baseVersion);
+    } catch (err: any) {
+      // The author saved since this loaded: show their text before a retry.
+      if (err?.body?.code === "version_changed" && !isDirty) await loadNode();
+      throw err;
+    }
     if (onReviewed) {
-      toast.success("Approved");
+      toast.success(statusWord("published"));
       onReviewed();
     } else await loadNode();
   };
@@ -1985,7 +1994,7 @@ export function DocumentEditor({
       clearDraft(nestId, nodeId);
       setTouched(false);
       setReviewerEditing(false);
-      toast.success("Edited and approved — the author is notified");
+      toast.success("Edited and published — the author is notified");
       // The edits are on the server; leaving must not ask about them.
       bypassNavGuard(() => (onReviewed ? onReviewed() : void loadNode()));
     } catch (err: any) {
@@ -2000,11 +2009,11 @@ export function DocumentEditor({
     setReviewerEditing(false);
     await loadNode();
   };
-  const handleReject = async (note: string) => {
+  const handleReject = async (note: string, kind: "changes" | "reject" = "changes") => {
     if (isNew) return;
-    await api.rejectNode(nestId, nodeId, note);
+    await api.rejectNode(nestId, nodeId, note, kind);
     if (onReviewed) {
-      toast.success("Rejected");
+      toast.success(kind === "reject" ? "Rejected" : "Sent back to the author");
       onReviewed();
     } else await loadNode();
   };
@@ -2111,10 +2120,20 @@ export function DocumentEditor({
   // straight into the live editor instead of view → click → edit, which
   // remounts DocumentViewer→MarkdownEditor and loses the caret/reflows.
   // Read-only sessions (view-only / locked / reviewer) keep the rendered view.
+  // Waits for this document's steward rows: before they load a reviewer-only
+  // steward with nest write access looked like an editor, and the editor
+  // opened with Save draft and Submit for review the server then refused.
   useEffect(() => {
-    if (loading || mode === "edit" || commentMode || isPdfNode) return;
-    if (!isViewOnly && !isLocked && !isReviewerOnly) setMode("edit");
-  }, [loading, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode]);
+    // canEditContent too: without it a reader the nest flags don't catch (a
+    // steward not shared on the nest) flipped edit -> view -> edit forever.
+    if (loading || !rolesLoaded || mode === "edit" || commentMode || isPdfNode) return;
+    if (!isViewOnly && !isLocked && !isReviewerOnly && canEditContent) setMode("edit");
+  }, [loading, rolesLoaded, isViewOnly, isLocked, isReviewerOnly, canEditContent, mode, commentMode, isPdfNode]);
+  // Someone who can't edit this document never stays in the editor: its
+  // controls are absent for them, not merely refused (#768 walk-through W-6).
+  useEffect(() => {
+    if (!isNew && rolesLoaded && mode === "edit" && !canEditContent) setMode("view");
+  }, [isNew, rolesLoaded, mode, canEditContent]);
 
   // A doc can become locked while already in edit mode (e.g. the user just
   // submitted it for review). Kick back to read-only view so the editor
@@ -2144,7 +2163,7 @@ export function DocumentEditor({
     !isNew &&
     stewardshipEnabled &&
     !isReviewerOnly &&
-    (isDirty ? outcome === "draft" : status === "draft");
+    (isDirty ? outcome === "draft" : status === "draft" || status === "rejected");
 
   // Own pending submission: edits save themselves to it once typing pauses.
   useEffect(() => {
@@ -2682,10 +2701,13 @@ export function DocumentEditor({
             {!isNew && isDocumentLifecycleStatus(status) && (
               <LifecycleStatusBadge
                 status={status}
+                resolutionKind={resolutionKind}
                 className="shrink-0 whitespace-nowrap cursor-help"
                 title={lifecycleStatusHint(status, {
-                  submittedBy: pendingReviewBy,
+                  // By name, as every other line names people (#768 W3-9).
+                  submittedBy: pendingReviewBy && displayNameFor(pendingReviewBy, roster?.people).split("@")[0],
                   stewardship: stewardshipEnabled,
+                  sentBack: isSentBack(status, resolutionKind),
                 })}
                 data-testid={`document-status-${status}`}
               />
@@ -2773,7 +2795,7 @@ export function DocumentEditor({
                     setCommentMode(false);
                     setReviewerEditing(true);
                   }}
-                  title="Fix it yourself, then approve — instead of sending it back"
+                  title="Fix it yourself, then publish — instead of sending it back"
                   data-testid="document-editor-review-edit"
                 >
                   <Pencil className="h-4 w-4 sm:mr-1.5" />
@@ -2964,7 +2986,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setShowSubmitModal(true)}
                   data-testid="document-editor-submit"
-                  title="Requires steward approval — with stewardship on, publishing in this nest submits the document for steward review."
+                  title="Changes in this nest are reviewed before they go live: a reviewer publishes it."
                 >
                   <Send className="h-4 w-4 sm:mr-1.5" />
                   <span className="hidden sm:inline">Submit for review</span>
@@ -2993,7 +3015,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setSuggestOpen(true)}
                   data-testid="document-editor-suggest-edit"
-                  title="Suggest a change. It goes to review; the document stays as it is until a reviewer approves it."
+                  title="Suggest a change. It goes to review; the document stays as it is until a reviewer publishes it."
                 >
                   <Pencil className="h-4 w-4 mr-1.5" />
                   Suggest an edit
@@ -3149,8 +3171,8 @@ export function DocumentEditor({
                   <Alert>
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
-                      This document is locked while it awaits steward review. Editing
-                      is disabled until the review is approved or rejected.
+                      This document is in review, so it can't be edited until a reviewer
+                      publishes it or sends it back.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -3159,7 +3181,7 @@ export function DocumentEditor({
                   <Alert data-testid="document-editor-review-edit-banner">
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
-                      You're editing a submission that's waiting for review. Save &amp; approve
+                      You're editing a submission that's waiting for review. Save &amp; publish
                       publishes your edits with the author's; the history shows your edit and
                       the author is notified. Cancel drops your edits.
                     </AlertDescription>
@@ -3173,8 +3195,8 @@ export function DocumentEditor({
                       <span className="flex-1 min-w-[16rem]">
                         {blockedOnOthers && (
                           <>
-                            <strong>You can't approve your own changes.</strong> A steward
-                            or admin on this nest must approve.{" "}
+                            <strong>You can't publish your own changes.</strong> A steward
+                            or admin on this nest must publish them.{" "}
                           </>
                         )}
                         This is still under review. Your edits update the same pending
@@ -3183,7 +3205,7 @@ export function DocumentEditor({
                         {blockedOnOthers && approvers && (
                           approvers.length > 0 ? (
                             <span className="mt-1 block" data-testid="document-editor-approvers">
-                              Can approve:{" "}
+                              Can publish:{" "}
                               {approvers.slice(0, 5).map((a) => a.name || a.email).join(", ")}
                               {approvers.length > 5 && ` and ${approvers.length - 5} more`}
                             </span>
@@ -3619,8 +3641,8 @@ export function DocumentEditor({
                         className="flex items-center gap-1.5 text-sm font-medium"
                         title={
                           primeByTag && prime === null
-                            ? "Inherited from a prime tag on this document — it always needs steward approval."
-                            : "Always require steward approval for this document, even from an owner or admin with auto-publish on."
+                            ? "Inherited from a prime tag on this document — every change to it goes to a reviewer."
+                            : "Every change to this document goes to a reviewer, even from an owner or admin with auto-publish on."
                         }
                       >
                         <Star className="h-4 w-4" />
@@ -3628,7 +3650,7 @@ export function DocumentEditor({
                         <span className="text-xs font-normal text-muted-foreground">
                           {primeByTag && prime === null
                             ? "Inherited from a prime tag"
-                            : "Every change needs steward approval"}
+                            : "Every change goes to a reviewer"}
                         </span>
                       </span>
                       {primeByTag && prime === false && !effectiveAlwaysInclude && (
@@ -3676,9 +3698,9 @@ export function DocumentEditor({
                         title={
                           (alwaysIncludeByTag && alwaysInclude === null
                             ? "Inherited from an always-include tag on this document."
-                            : "Send this document's approved text to every agent and model that works in this nest — MCP connections, Hootie, agents and workflow runs.") +
+                            : "Send this document's published text to every agent and model that works in this nest — MCP connections, Hootie, agents and workflow runs.") +
                           (stewardshipEnabled
-                            ? " It is also prime: every change to it needs steward approval."
+                            ? " It is also prime: every change to it goes to a reviewer."
                             : "")
                         }
                       >
@@ -4075,7 +4097,7 @@ export function DocumentEditor({
                       GET {runnablesUrl}
                     </code>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Returns every runnable node (approved agent/skill) with its
+                      Returns every runnable node (published agent/skill) with its
                       schedule + content, so an external scheduler can discover what to
                       run and when.
                     </p>
@@ -4636,7 +4658,7 @@ export function DocumentEditor({
                       >
                         Cancel
                       </Button>
-                      <span className="inline-flex" title={isDirty ? "Publishes your edits with theirs; the author is notified." : "No changes yet — use Approve if it's fine as is."}>
+                      <span className="inline-flex" title={isDirty ? "Publishes your edits with theirs; the author is notified." : "No changes yet — use Publish if it's fine as is."}>
                         <Button
                           size="sm"
                           className="h-8"
@@ -4646,7 +4668,7 @@ export function DocumentEditor({
                           data-testid="document-editor-save-approve"
                         >
                           {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Check className="h-4 w-4 mr-1.5" />}
-                          Save &amp; approve
+                          Save &amp; publish
                         </Button>
                       </span>
                     </>
@@ -4682,7 +4704,7 @@ export function DocumentEditor({
                         onClick={() => setShowSubmitModal(true)}
                         aria-label="Submit for review"
                         data-testid="document-editor-submit"
-                        title="Saves your changes and sends them to a steward for approval."
+                        title="Saves your changes and sends them to a reviewer."
                       >
                         <Send className="h-4 w-4 sm:mr-1.5" />
                         <span className="hidden sm:inline bar-max-xl:hidden">Submit for review</span>
@@ -5021,8 +5043,8 @@ export function DocumentEditor({
               Discard the draft of "{title || nodeId}"?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              The document goes back to its last approved version. If it was
-              never approved, it is deleted instead. This can't be undone.
+              The document goes back to its last published version. If it was
+              never published, it is deleted instead. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

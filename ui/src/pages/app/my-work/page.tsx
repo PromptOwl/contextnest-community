@@ -31,6 +31,7 @@ import { MentionRows } from "../../../components/my-work/MentionRows";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { QueueRow } from "../../../components/my-work/QueueRow";
 import {
+  opensOnSentBack,
   outsideEditsByNest,
   reviewQueueTotal,
   splitDrafts,
@@ -132,6 +133,8 @@ export default function MyWorkPage() {
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
   const qc = useQueryClient();
   const [queue, setQueue] = useState<ReviewQueueKey>("review");
+  // Set once the person picks a queue; until then the page opens where the work is.
+  const [queueChosen, setQueueChosen] = useState(false);
   const { data: draftData } = useQuery(reads.myDrafts({ limit: 100 }));
   const [submitDraft, setSubmitDraft] = useState<api.MyDraft | null>(null);
   const [discardTarget, setDiscardTarget] = useState<api.MyDraft | null>(null);
@@ -316,12 +319,17 @@ export default function MyWorkPage() {
     setWorkError(false);
     qc
       .fetchQuery(reads.myWork())
-      .then(setWork)
+      .then((w) => {
+        setWork(w);
+        setWorkLoading(false);
+      })
       .catch(() => {
+        // Error and end of loading in one update: in between, the inbox would
+        // read as loaded and empty (PO-1839).
         setWork({ items: [], waiting: [], notifications: [] });
         setWorkError(true);
-      })
-      .finally(() => setWorkLoading(false));
+        setWorkLoading(false);
+      });
   };
   useEffect(() => {
     loadWork();
@@ -380,13 +388,18 @@ export default function MyWorkPage() {
       return;
     }
     const byNest = new Map<string, string[]>();
+    // Approve carries the version each row showed (see api.approveNode).
+    const shown: Record<string, number> = {};
     for (const w of chosen) {
       byNest.set(w.nest_id, [...(byNest.get(w.nest_id) ?? []), w.node_id]);
+      if (action === "approve" && w.version != null) shown[`${w.nest_id}:${w.node_id}`] = w.version;
     }
+    const shownIn = (nestId: string, nodeIds: string[]) =>
+      Object.fromEntries(nodeIds.filter((id) => `${nestId}:${id}` in shown).map((id) => [id, shown[`${nestId}:${id}`]]));
     const outcomes = await Promise.all(
       [...byNest].map(([nestId, nodeIds]) =>
         api
-          .bulkReview(nestId, action, nodeIds, note || undefined)
+          .bulkReview(nestId, action, nodeIds, note || undefined, shownIn(nestId, nodeIds))
           .then((res) => ({ nestId, ...res }))
           // A whole nest's call failing (offline, 403) is reported like any
           // other failure rather than losing the nests that did go through.
@@ -415,18 +428,23 @@ export default function MyWorkPage() {
     } else {
       // Items fail for different reasons ("not a steward", "already
       // resolved"), so name each distinct one rather than whichever came first.
-      const reasons = [
-        ...new Set(
-          outcomes
-            .flatMap((o) => o.results)
-            .filter((r) => !r.ok)
-            .map((r) => r.error || "Unknown reason"),
-        ),
-      ];
+      const titleOf = new Map(chosen.map((w) => [workKey(w), w.title]));
+      const reasons = outcomes.flatMap((o) =>
+        o.results
+          .filter((r) => !r.ok)
+          .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
+      );
       toast.warning(`${succeeded} ${verb}, ${failed} could not be`, {
         description: reasons.join(" "),
         duration: 10000,
       });
+    }
+    // The open change was just decided in the batch: move the pane to the next
+    // change still waiting, as a decision in the pane does, instead of leaving
+    // it on a "Not waiting for review" card about a row that is gone (W-4).
+    if (openRev && chosen.some((w) => w.nest_id === openRev.nestId && w.node_id === openRev.nodeId) && !stillFailing.has(`${openRev.nestId}:${openRev.nodeId}`)) {
+      const next = reviewItems.find((w) => !workSelected.has(workKey(w)) || stillFailing.has(workKey(w)));
+      setOpenRev(next ? { nestId: next.nest_id, nodeId: next.node_id } : null);
     }
     // Keep the failures selected so a retry is one click, and let the inbox
     // reload decide what is actually left.
@@ -561,6 +579,22 @@ export default function MyWorkPage() {
   const mentionCount = work.mentions_pagination?.total ?? work.mentions?.length ?? 0;
   const { drafts: draftRows, sentBack } = splitDrafts((draftData?.drafts ?? []).filter((d) => inNest(d.nest_id)));
   const draftList = queue === "sent_back" ? sentBack : draftRows;
+  // An author with nothing to decide and a change sent back to them opens on
+  // Sent back, not on an empty "all caught up" (#768 walk-through W-10).
+  useEffect(() => {
+    const open = opensOnSentBack({
+      chosen: queueChosen,
+      loading: workLoading,
+      failed: workError,
+      draftsLoaded: !!draftData,
+      paneOpen: !!openRev,
+      queue,
+      waiting: work.items.length,
+      sentBack: sentBack.length,
+    });
+    if (open) setQueue("sent_back");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queueChosen, workLoading, workError, draftData, work.items.length, sentBack.length]);
   const onePage = !work.pagination || work.pagination.total <= work.pagination.limit;
   const reviewCount =
     onePage || nestFilter !== "all"
@@ -630,7 +664,7 @@ export default function MyWorkPage() {
   };
   const discard = async (d: api.MyDraft) => {
     const res = await api.discardDraft(d.nest_id, d.node_id);
-    toast.success(res.deleted ? "Draft deleted" : "Restored to the approved version");
+    toast.success(res.deleted ? "Draft deleted" : "Restored to the published version");
     setOpenRev(null);
     void refreshDrafts();
   };
@@ -639,15 +673,7 @@ export default function MyWorkPage() {
   // A deletion, archive or access request: no text to compare, just the ask.
   const requestPane = (w: api.WorkItem) => (
     <div className="max-w-2xl space-y-4" data-testid="my-work-request-pane">
-      <p className="text-xs text-muted-foreground">
-        {w.nest_name}
-        {!(w.type === "access" && w.node_id === w.nest_id) && (
-          <>
-            {" "}
-            · <span className="font-mono">{w.node_id}</span>
-          </>
-        )}
-      </p>
+      <p className="text-xs text-muted-foreground">{w.nest_name}</p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
         <span className="font-medium text-foreground/80" title={w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}>{w.type === "access" && w.invited_by ? w.invited_by : requesterName(w)}</span>{" "}
@@ -722,9 +748,15 @@ export default function MyWorkPage() {
 
   const draftPanel = (d: api.MyDraft) => (
     <>
-      <p className="text-sm font-semibold">{d.status === "rejected" ? "Sent back to you" : "Your draft"}</p>
+      <p className="text-sm font-semibold">
+        {d.sent_back ? "Sent back to you" : d.status === "rejected" ? "Rejected" : "Your draft"}
+      </p>
       <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
-        {d.status === "rejected" ? "Revise it, then submit it again." : "Nobody else has been asked to review this yet."}
+        {d.sent_back
+          ? "Revise it, then submit it again."
+          : d.status === "rejected"
+            ? "A reviewer declined it for good. Submitting it starts a new review."
+            : "Nobody else has been asked to review this yet."}
       </p>
       <div className="flex flex-col gap-2">
         <Button onClick={() => setSubmitDraft(d)} data-testid="my-work-draft-submit">
@@ -837,6 +869,7 @@ export default function MyWorkPage() {
                   aria-selected={queue === q.key}
                   onClick={() => {
                     setQueue(q.key);
+                    setQueueChosen(true);
                     setOpenRev(null);
                     setWorkSelected(new Set());
                   }}
@@ -892,7 +925,7 @@ export default function MyWorkPage() {
                     aria-label="Select every up-to-date review"
                     data-testid="work-select-all"
                   />
-                  {workSelected.size > 0 ? `${workSelected.size} selected` : `Select all up-to-date (${upToDate.length})`}
+                  {workSelected.size > 0 ? `${workSelected.size} selected` : `Select all up-to-date on this page (${upToDate.length})`}
                 </label>
                 {workSelectionOverflow > 0 && (
                   <p className="mt-1 text-destructive">
@@ -940,8 +973,7 @@ export default function MyWorkPage() {
                     <QueueRow
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
-                      // A nest-level access request's "path" is the nest's id.
-                      path={w.type === "access" && w.node_id === w.nest_id ? undefined : w.node_id}
+                      path={w.type !== "review" && w.node_id !== w.nest_id ? w.node_id : undefined}
                       who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${requesterName(w)}` : requesterName(w)}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
@@ -998,7 +1030,6 @@ export default function MyWorkPage() {
                   <QueueRow
                     key={`${d.nest_id}:${d.node_id}`}
                     title={d.title}
-                    path={d.node_id}
                     who={d.nest_name}
                     when={relTime(d.updated_at)}
                     selected={isOpen(d)}
@@ -1075,7 +1106,9 @@ export default function MyWorkPage() {
                 <p className="mt-1 text-sm text-muted-foreground">
                   {
                     {
-                      review: "Pick a change from the list to read it, compare it with the published version, and approve it or send it back.",
+                      review: reviewItems.length
+                        ? "Pick a change from the list to read it, compare it with the published version, and publish it or send it back."
+                        : "Nothing is waiting for your decision. Changes sent back to you are under Sent back.",
                       sent_back: "Pick a change to read the reviewer's reason, then edit it and submit it again.",
                       drafts: "Pick a draft to read it, then submit it for review or discard it.",
                       mine: "Pick a submission to see where it stands, or withdraw it.",
@@ -1096,7 +1129,7 @@ export default function MyWorkPage() {
                     layout="workspace"
                     nestId={openDraft.nest_id}
                     nestName={openDraft.nest_name}
-                    state={openDraft.status === "rejected" ? "sent_back" : "draft"}
+                    state={openDraft.sent_back ? "sent_back" : openDraft.status === "rejected" ? "rejected" : "draft"}
                     request={{
                       id: openDraft.node_id,
                       nodeId: openDraft.node_id,
@@ -1113,6 +1146,7 @@ export default function MyWorkPage() {
                     onRequestChanges={async () => {}}
                     onEditDraft={() => {}}
                     onOpenDocument={(id) => onOpenReview(openDraft.nest_id, openDraft.nest_name, id)}
+                    onOpenNest={openNestTab ? () => openNestTab(openDraft.nest_id, openDraft.nest_name, "documents") : undefined}
                     onClose={closePane}
                   />
                 ) : (
@@ -1130,6 +1164,7 @@ export default function MyWorkPage() {
                         : undefined
                     }
                     onOpenDocument={(id) => onOpenReview(openRev.nestId, openNestName, id)}
+                    onOpenNest={openNestTab ? () => openNestTab(openRev.nestId, openNestName, "documents") : undefined}
                     onClose={closePane}
                   />
                 )}
@@ -1281,7 +1316,7 @@ export default function MyWorkPage() {
           open
           onOpenChange={(o) => !o && setDiscardTarget(null)}
           title={`Discard "${discardTarget.title}"?`}
-          description="A document that was approved before goes back to that version. One that never was is deleted."
+          description="A document that was published before goes back to that version. One that never was is deleted."
           confirmLabel="Discard draft"
           destructive
           onConfirm={() => discard(discardTarget)}
@@ -1306,7 +1341,7 @@ export default function MyWorkPage() {
           description={`${
             workBulkAction === "approve"
               ? "Each one goes live. Anything that changed since this list loaded is reported back and left alone."
-              : "Each author gets the same reason and the work goes back to them."
+              : "Each author gets the same reason. Each review closes for good; the author can start a new one."
           } ${(() => {
             const titles = reviewItems.filter((w) => workSelected.has(workKey(w))).map((w) => w.title);
             const shown = titles.slice(0, 6).join(", ");

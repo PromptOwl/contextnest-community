@@ -827,7 +827,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     // through to their own draft — under a "this is what visitors see"
     // banner. The honest answer is the one a visitor gets: no such page.
     if (approvedOnly) {
-      throw new NotFoundError("This document has no approved version yet.");
+      throw new NotFoundError("This document has no published version yet.");
     }
   }
 
@@ -861,6 +861,13 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   if (response.status === "pending_review") {
     const pending = await reviews.getPendingReview(nestId, nodeId);
     (response as any).pendingReviewBy = pending?.requestedBy ?? null;
+  }
+  // How the last review ended, so a sent-back document (status draft) reads
+  // "Sent back" and one declined for good (status rejected) reads "Rejected"
+  // (glossary; #768 W-3, W2-1). Nothing while it is in review or published.
+  if (response.status === "draft" || response.status === "rejected") {
+    const verdict = await versions.getLastVerdict(nestId, nodeId);
+    if (verdict) (response as any).resolutionKind = verdict;
   }
   // Latest deletion flag, pending or declined. Pending hides the doc view's
   // "Request deletion" button; declined carries the resolver's note, which is

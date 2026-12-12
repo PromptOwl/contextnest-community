@@ -18,7 +18,7 @@
  * reads in pages; Show more reads the next (lib/nest-stream-pages).
  */
 import { fieldChangeDetail, fieldChangeVerb } from "../../../../src/governance/stream-phrase";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, GitBranch, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -29,8 +29,10 @@ import * as api from "../../lib/api";
 import { reads } from "../../lib/queries";
 import { refreshAfterDecision } from "../../lib/decision-refresh";
 import { relTime } from "../../lib/dates";
+import { PUBLISH, statusWord, verdictActivity, verdictWord } from "../../lib/lifecycle-status";
 import { STREAM_FILTERS, STREAM_FILTER_LABELS, type StreamFilter } from "../../lib/nest-tabs";
 import { mergeStreamPages } from "../../lib/nest-stream-pages";
+import { SEND_BACK_BUTTON_CLASS } from "../../lib/review-actions-style";
 
 interface Props {
   nestId: string;
@@ -132,7 +134,9 @@ const PENDING_KIND: Record<
   api.NestStreamDecision["kind"],
   { label: string; tone: LabelTone; accept: string; reject: string; reasonRequired: boolean; reasonPlaceholder: string }
 > = {
-  review: { label: "Draft", tone: "blue", accept: "Publish", reject: "Reject", reasonRequired: true, reasonPlaceholder: "What needs to change?" },
+  // One word per state and one verb, as everywhere (#768 W-2): a change in
+  // review is "In review" and is published; Reject declines it for good.
+  review: { label: statusWord("pending_review"), tone: "blue", accept: PUBLISH, reject: "Reject", reasonRequired: true, reasonPlaceholder: "Why is it declined for good?" },
   external_edit: {
     label: "Made outside the app",
     tone: "orange",
@@ -159,9 +163,12 @@ function PendingItem({
   onDecided: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState<"accept" | "reject" | null>(null);
-  const [rejecting, setRejecting] = useState(false);
+  // Which way it is being closed: sent back for changes (a change in review
+  // only), or rejected/declined.
+  const [rejecting, setRejecting] = useState<false | "changes" | "reject">(false);
   const [reason, setReason] = useState("");
   const kind = PENDING_KIND[item.kind];
+  const sendingBack = rejecting === "changes";
   const outside = item.kind === "external_edit";
   const deletion = item.kind === "deletion";
   const access = item.kind === "access";
@@ -175,7 +182,9 @@ function PendingItem({
     try {
       if (outside) await api.approveExternalEdit(nestId, item.document_id, item.suggestion_id!);
       else if (access) await api.approveAccessRequest(nestId, item.request_id!);
-      else await api.approveNode(nestId, item.document_id);
+      // The version this row showed: a save since it loaded is refused, not
+      // published unread (PO-1678).
+      else await api.approveNode(nestId, item.document_id, undefined, item.version ?? undefined);
       toast.success(outside ? `Accepted the edit to ${item.title}` : access ? `Gave ${by} access to ${item.title}` : `Published ${item.title}`);
       await onDecided();
     } catch (e) {
@@ -190,8 +199,14 @@ function PendingItem({
     try {
       if (outside) await api.rejectExternalEdit(nestId, item.document_id, item.suggestion_id!, reason.trim());
       else if (access) await api.denyAccessRequest(nestId, item.request_id!, reason.trim() || undefined);
-      else await api.rejectNode(nestId, item.document_id, reason.trim(), "reject");
-      toast.success(access ? `Declined ${by}'s request` : `Rejected ${outside ? "the edit to " : ""}${item.title}`);
+      else await api.rejectNode(nestId, item.document_id, reason.trim(), sendingBack ? "changes" : "reject");
+      toast.success(
+        access
+          ? `Declined ${by}'s request`
+          : sendingBack
+            ? `Sent ${item.title} back to ${by}`
+            : `Rejected ${outside ? "the edit to " : ""}${item.title}`,
+      );
       setRejecting(false);
       setReason("");
       await onDecided();
@@ -246,14 +261,25 @@ function PendingItem({
               {deletion && item.target_type === "nest_archive" ? "Archive" : kind.accept}
             </Button>
             {item.kind === "review" && (
-              <Button size="sm" variant="outline" onClick={() => onOpenDocument(item.document_id)} data-testid="nest-stream-edit">
-                Edit
-              </Button>
+              <>
+                <Button size="sm" variant="outline" onClick={() => onOpenDocument(item.document_id)} data-testid="nest-stream-edit">
+                  Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setRejecting("changes")}
+                  disabled={!!busy}
+                  data-testid="nest-stream-request-changes"
+                >
+                  Request changes
+                </Button>
+              </>
             )}
             <Button
               size="sm"
               variant="outline"
-              onClick={() => (deletion ? onResolveDeletion?.(item.request_id!, "decline") : setRejecting(true))}
+              onClick={() => (deletion ? onResolveDeletion?.(item.request_id!, "decline") : setRejecting("reject"))}
               disabled={!!busy}
               data-testid="nest-stream-reject"
             >
@@ -267,20 +293,21 @@ function PendingItem({
               autoFocus
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder={kind.reasonPlaceholder}
+              placeholder={sendingBack ? "What needs to change?" : kind.reasonPlaceholder}
               aria-label="Reason"
               className="min-h-[64px] text-sm"
             />
             <div className="flex gap-2">
               <Button
                 size="sm"
-                variant="destructive"
+                variant={sendingBack ? "outline" : "destructive"}
+                className={sendingBack ? SEND_BACK_BUTTON_CLASS : undefined}
                 onClick={() => void reject()}
                 disabled={(kind.reasonRequired && !reason.trim()) || !!busy}
                 data-testid="nest-stream-reject-confirm"
               >
                 {busy === "reject" && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                {kind.reject}
+                {sendingBack ? "Send back" : kind.reject}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setRejecting(false)}>
                 Cancel
@@ -305,13 +332,14 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
     const v = d.decided!;
     const decider = who(v.by_name, v.by);
     const outside = d.kind === "external_edit";
-    const verb = v.status === "rejected" ? "rejected" : outside ? "accepted" : "published";
+    const rejectedWord = verdictWord(outside ? "reject" : v.kind);
+    const verb = v.status === "rejected" ? rejectedWord.toLowerCase() : outside ? "accepted" : "published";
     return (
       <li className="flex gap-3 border-b py-3.5 last:border-b-0" data-testid="nest-stream-decided" data-kind={d.kind}>
         <Avatar label={decider} />
         <p className="min-w-0 flex-1 text-sm leading-6">
           {v.status === "rejected" ? (
-            <Label tone="red">Rejected</Label>
+            <Label tone="red">{rejectedWord}</Label>
           ) : outside ? (
             <Label tone="orange">Made outside the app</Label>
           ) : (
@@ -342,7 +370,7 @@ function EarlierItem({ row, onOpenDocument }: { row: EarlierRow; onOpenDocument:
           : a.kind === "approved" || a.kind === "published"
           ? "published"
           : a.kind === "rejected"
-            ? "got changes requested on"
+            ? verdictActivity(a.verdict_kind)
             : "updated";
   return (
     <li className="flex gap-3 border-b py-3.5 last:border-b-0" data-testid="nest-stream-activity">
@@ -378,6 +406,18 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
   const page = stream.data ? mergeStreamPages(stream.data.pages) : null;
   const needs = page?.needs_decision ?? count.data?.needs_decision ?? 0;
   const pending = page?.pending ?? [];
+  // A reader decides nothing here, so Needs your decision is not theirs to
+  // see, and what is open is "In review", not waiting on them (#768 W2-8).
+  const meta = useQuery(reads.nest(nestId));
+  const decidesNothing =
+    meta.data?.permission === "read" &&
+    !(meta.data?.roles ?? []).some((r) => r !== "viewer") &&
+    needs === 0 &&
+    !pending.some((p) => p.can_decide);
+  const filters = decidesNothing ? STREAM_FILTERS.filter((f) => f !== "needs") : STREAM_FILTERS;
+  useEffect(() => {
+    if (decidesNothing && filter === "needs") onFilterChange("everything" as StreamFilter);
+  }, [decidesNothing, filter, onFilterChange]);
   const earlier: EarlierRow[] = [
     ...(page?.decided ?? []).map((d) => ({ at: d.decided!.at, decision: d })),
     ...(page?.activity ?? []).map((a) => ({ at: a.at, activity: a })),
@@ -395,7 +435,7 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
       {/* One row, scrolled sideways on a narrow screen: never three wrapped
           rows of chips above the first item. */}
       <div role="tablist" aria-label="Stream filters" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
-        {STREAM_FILTERS.map((f) => {
+        {filters.map((f) => {
           const selected = filter === f;
           return (
             <button
@@ -440,11 +480,11 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
           {pending.length > 0 && filter !== "needs" && (
             // Under Needs your decision the chip already says what these are.
             <h2 id="nest-stream-waiting" className="text-xs font-medium text-muted-foreground" data-testid="nest-stream-waiting-heading">
-              Waiting for a decision
+              {pending.some((p) => p.can_decide) ? "Waiting for a decision" : statusWord("pending_review")}
             </h2>
           )}
           {pending.length > 0 && (
-            <ul aria-label="Waiting for a decision" className="border-b">
+            <ul aria-label={pending.some((p) => p.can_decide) ? "Waiting for a decision" : statusWord("pending_review")} className="border-b">
               {pending.map((item) => (
                 <PendingItem
                   key={item.id}

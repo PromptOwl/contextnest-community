@@ -17,6 +17,7 @@ import { PageTitle } from "@/components/ui/page-title";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SubmitForReviewModal } from "../../../components/governance";
+import { statusWord } from "../../../lib/lifecycle-status";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -186,7 +187,7 @@ export default function MyDraftsPage() {
     if (reverted || deleted) {
       toast.success(
         [
-          reverted ? `${reverted} restored to the approved version` : "",
+          reverted ? `${reverted} restored to the published version` : "",
           deleted ? `${deleted} deleted` : "",
         ]
           .filter(Boolean)
@@ -270,7 +271,7 @@ export default function MyDraftsPage() {
               <div className="rounded-lg border bg-muted/20 px-4 py-6 text-center text-sm text-muted-foreground">
                 {draftSearch
                   ? `No drafts match "${draftSearch}".`
-                  : "No unsubmitted drafts — everything you've written is in review or approved."}
+                  : "No unsubmitted drafts — everything you've written is in review or published."}
               </div>
             ) : (
               <div className="rounded-lg border divide-y overflow-hidden">
@@ -368,10 +369,12 @@ export default function MyDraftsPage() {
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${d.status === "rejected"
                             ? "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
-                            : "bg-muted text-muted-foreground"
+                            : d.sent_back
+                              ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                              : "bg-muted text-muted-foreground"
                           }`}
                       >
-                        {d.status === "rejected" ? "Rejected" : "Draft"}
+                        {statusWord(d.status, d.sent_back ? "changes" : null)}
                       </span>
                       {/* Two lines: the title gets the full width (these run
                           long), its location sits under it. Inline, both
@@ -408,7 +411,7 @@ export default function MyDraftsPage() {
                         variant="ghost"
                         disabled={draftsBusy}
                         className="shrink-0 text-muted-foreground hover:text-destructive"
-                        title="Discard this draft — back to the last approved version, or delete it if there isn't one"
+                        title="Discard this draft — back to the last published version, or delete it if there isn't one"
                         onClick={() => setDiscardTargets([d])}
                         data-testid="draft-discard"
                       >
@@ -489,8 +492,8 @@ export default function MyDraftsPage() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {discardTargets?.length === 1 ? "The document goes" : "Each document goes"}{" "}
-              back to its last approved version. A document that was never
-              approved is deleted instead. This can't be undone.
+              back to its last published version. A document that was never
+              published is deleted instead. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

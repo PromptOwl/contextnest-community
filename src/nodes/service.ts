@@ -67,7 +67,7 @@ import {
   documentPrimeFlag,
   documentAlwaysIncludeFlag,
 } from "../governance/prime-service.js";
-import { getPendingReview, repointPendingReview } from "../governance/review-service.js";
+import { getPendingReview, repointPendingReview, withdrawReviewForRejectedFile } from "../governance/review-service.js";
 import { notifyMentions as sendMentions } from "../governance/mention-notify.js";
 import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
 import { newMentions } from "../shared/mentions.js";
@@ -517,6 +517,62 @@ export function bodyOnly(nodeId: string, raw: string): string {
     return parseDocument(`${nodeId}.md`, raw, nodeId).body ?? "";
   } catch {
     return raw;
+  }
+}
+
+/**
+ * The reviewable properties of a document (PO-1678): what the review pane
+ * compares beside the body. Read through toNodeResponse so tags and titles are
+ * normalized exactly as every other read shows them.
+ */
+export type VersionProperties = Pick<NodeResponse, "title" | "type" | "tags" | "description" | "fields"> & {
+  /** Every other frontmatter key a person can change, by key. */
+  other?: Record<string, unknown>;
+};
+
+/** Frontmatter the server stamps on a save, or that `propertiesOfNode` names
+ *  itself: never a reviewable change. Anything not listed here is compared, so
+ *  a key added later shows up in review rather than reading as "unchanged". */
+const NOT_REVIEWED_FRONTMATTER = new Set([
+  "title", "type", "tags", "description", "metadata",
+  "status", "version", "author", "created_at", "updated_at", "checksum",
+]);
+const NOT_REVIEWED_METADATA = new Set(["fields", "assigned_at", "moved_at", "completed_at"]);
+
+function otherFrontmatter(fm: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const take = (source: unknown, skip: Set<string>) => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return;
+    for (const [k, v] of Object.entries(source as Record<string, unknown>)) {
+      if (skip.has(k) || v === undefined || v === null) continue;
+      // YAML reads a bare 2026-10-10 as a Date — the day is what was written.
+      out[k] = v instanceof Date ? v.toISOString().slice(0, 10) : v;
+    }
+  };
+  take(fm, NOT_REVIEWED_FRONTMATTER);
+  take(fm.metadata, NOT_REVIEWED_METADATA);
+  return out;
+}
+
+export function propertiesOfNode(node: ContextNode): VersionProperties {
+  const r = toNodeResponse(node);
+  const other = otherFrontmatter(node.frontmatter as unknown as Record<string, unknown>);
+  return {
+    title: r.title,
+    type: r.type,
+    tags: r.tags,
+    ...(r.description != null ? { description: r.description } : {}),
+    ...(r.fields ? { fields: r.fields } : {}),
+    ...(Object.keys(other).length > 0 ? { other } : {}),
+  };
+}
+
+/** propertiesOfNode for raw version bytes; unparseable → null. */
+export function propertiesOfRaw(nodeId: string, raw: string): VersionProperties | null {
+  try {
+    return propertiesOfNode(parseDocument(`${nodeId}.md`, raw, nodeId));
+  } catch {
+    return null;
   }
 }
 
@@ -3476,7 +3532,7 @@ export async function updateNode(
       }
       if (pendingReview && !isAuthorEditingOwnReview) {
         throw new LockedError(
-          "This document is awaiting steward review and is locked. Approve or reject the pending review before editing."
+          "This document is awaiting steward review and is locked. Publish, send back or reject the pending review before editing."
         );
       }
 
@@ -3488,6 +3544,7 @@ export async function updateNode(
         );
       }
 
+      const markedRejected = patch.status !== undefined && normalizeStatus(patch.status) === "rejected";
       let responseVersion: number;
       // Author editing their own pending review always drafts a new version
       // (never auto-publishes past the reviewer), then repoints the review.
@@ -3548,7 +3605,7 @@ export async function updateNode(
         });
         // Author revised their own pending submission: move the open review
         // onto this fresh version so the steward approves the edited content.
-        if (isAuthorEditingOwnReview) {
+        if (isAuthorEditingOwnReview && !markedRejected) {
           await repointPendingReview({ nestId, nodeId, newVersion });
         }
         // The working file keeps the last published frontmatter status; the
@@ -3612,6 +3669,11 @@ export async function updateNode(
         );
         responseVersion = publishedVersion;
       }
+
+      // The author marked it rejected: an open review is withdrawn with it,
+      // so Approve can't publish what they pulled (PO-1724). Under this
+      // node's lock, like the write above.
+      if (markedRejected) await withdrawReviewForRejectedFile({ nestId, nodeId, by: userEmail });
 
       const retagged = patch.tags ? tagChangeDetail(priorTags, currentTags) : null;
       if (retagged) {
@@ -3685,7 +3747,7 @@ async function assertNotReviewLocked(
   if (!(await getPendingReview(nestId, nodeId))) return;
   if (canApproveWith(await resolveUserRoles(nestId, userEmail, { nodeId }))) return;
   throw new LockedError(
-    `This document is awaiting steward review and is locked. Approve or reject the pending review before ${action}, or ask a reviewer to.`,
+    `This document is awaiting steward review and is locked. Publish, send back or reject the pending review before ${action}, or ask a reviewer to.`,
   );
 }
 
@@ -4187,7 +4249,7 @@ export function archiveNode(
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     // Refused for reviewers too: approving later could not publish it.
     if (await getPendingReview(nestId, nodeId)) {
-      throw new LockedError("This document is awaiting review. Approve or reject it before archiving.");
+      throw new LockedError("This document is awaiting review. Publish, send back or reject it before archiving.");
     }
     // One cap for REST and MCP alike; the engine stores whatever it is given.
     const reason = opts.reason?.trim().slice(0, ARCHIVE_REASON_MAX);

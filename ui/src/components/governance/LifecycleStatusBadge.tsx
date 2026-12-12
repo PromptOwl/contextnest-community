@@ -4,8 +4,8 @@
 import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { lifecycleStatusHint } from "@/lib/lifecycle-status";
-import { FileEdit, Clock, CheckCircle2, XCircle, FileWarning } from "lucide-react";
+import { isSentBack, lifecycleStatusHint, statusWord, type ResolutionKind } from "@/lib/lifecycle-status";
+import { FileEdit, Clock, CheckCircle2, XCircle, FileWarning, Undo2 } from "lucide-react";
 
 export type DocumentLifecycleStatus =
   | "draft"
@@ -22,6 +22,9 @@ interface LifecycleStatusBadgeProps {
   showIcon?: boolean;
   size?: "sm" | "default";
   className?: string;
+  /** How the last review ended: a draft whose review was sent back
+   *  ("changes") reads Sent back, styled as a verdict. */
+  resolutionKind?: ResolutionKind | null;
   /** Tooltip; defaults to the generic meaning of the status. */
   title?: string;
   "data-testid"?: string;
@@ -30,42 +33,39 @@ interface LifecycleStatusBadgeProps {
 const statusConfig: Record<
   DocumentLifecycleStatus,
   {
-    label: string;
     icon: React.ComponentType<{ className?: string }>;
     className: string;
   }
 > = {
   draft: {
-    label: "Draft",
     icon: FileEdit,
     className: "bg-gray-100 text-gray-700 border-gray-200",
   },
   pending_review: {
-    label: "Pending Review",
     icon: Clock,
     className: "bg-amber-100 text-amber-700 border-amber-200",
   },
   approved: {
-    label: "Approved",
     icon: CheckCircle2,
     className: "bg-green-100 text-green-700 border-green-200",
   },
   published: {
-    label: "Published",
     icon: CheckCircle2,
     className: "bg-green-100 text-green-700 border-green-200",
   },
   rejected: {
-    label: "Rejected",
     icon: XCircle,
     className: "bg-red-100 text-red-700 border-red-200",
   },
   external_edit_pending: {
-    label: "External Edit",
     icon: FileWarning,
     className: "bg-orange-100 text-orange-700 border-orange-200",
   },
 };
+
+/** Sent back is a verdict, but not the final one: amber, as Request changes
+ *  is, never Rejected's red (glossary; #768 W3-7). */
+const SENT_BACK = { icon: Undo2, className: "bg-amber-50 text-amber-800 border-amber-300" };
 
 export function isDocumentLifecycleStatus(s: unknown): s is DocumentLifecycleStatus {
   return typeof s === "string" && s in statusConfig;
@@ -79,9 +79,11 @@ export function LifecycleStatusBadge({
   size = "default",
   className,
   title,
+  resolutionKind,
   "data-testid": testId,
 }: LifecycleStatusBadgeProps) {
-  const config = statusConfig[status] || statusConfig.draft;
+  const sentBack = isSentBack(status, resolutionKind);
+  const config = sentBack ? SENT_BACK : statusConfig[status] || statusConfig.draft;
   const Icon = config.icon;
 
   const showVersionInfo =
@@ -93,7 +95,7 @@ export function LifecycleStatusBadge({
   return (
     <Badge
       variant="outline"
-      title={title ?? lifecycleStatusHint(status)}
+      title={title ?? lifecycleStatusHint(status, { sentBack })}
       data-testid={testId}
       className={cn(
         "!rounded-sm",
@@ -105,7 +107,7 @@ export function LifecycleStatusBadge({
       {showIcon && (
         <Icon className={cn("mr-1", size === "sm" ? "h-3 w-3" : "h-3.5 w-3.5")} />
       )}
-      {config.label}
+      {statusWord(status, resolutionKind)}
       {showVersionInfo && (
         <span className="ml-1 text-[10px] opacity-75">(v{approvedVersion})</span>
       )}

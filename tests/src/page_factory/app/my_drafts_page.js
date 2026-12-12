@@ -74,12 +74,12 @@ class MyDraftsPage {
     this.pageIndicator = this.root.getByText(/^Page \d+ of \d+$/);
 
     // ── SubmitForReviewModal (ui/src/components/governance/SubmitForReviewModal.tsx)
-    this.submitDialog = page.getByRole('dialog', { name: /^Publish .* \(requires approval\)$/ });
+    this.submitDialog = page.getByRole('dialog', { name: /^Submit .* for review$/ });
     this.submitPriority = page.locator('#priority');
     this.submitNote = page.locator('#note');
     this.submitError = this.submitDialog.getByRole('alert');
     this.submitConfirm = this.submitDialog.getByRole('button', {
-      name: 'Submit for approval',
+      name: 'Submit for review',
       exact: true,
     });
     this.submitCancel = this.submitDialog.getByRole('button', { name: 'Cancel', exact: true });
@@ -194,7 +194,7 @@ class MyDraftsPage {
 
   /**
    * The submit dialog, located by its exact title.
-   * @param {string} title - e.g. `Publish “Doc” (requires approval)`
+   * @param {string} title - e.g. `Submit “Doc” for review`
    */
   submitDialogTitled(title) {
     return this.page.getByRole('dialog', { name: new RegExp(`^${escapeRegExp(title)}$`) });

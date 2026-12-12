@@ -128,6 +128,8 @@ export interface DecisionItem {
   can_decide: boolean;
   decided: null | {
     status: "approved" | "rejected";
+    /** A rejected review: sent back for changes, or declined for good. */
+    kind?: "changes" | "reject";
     by: string | null;
     by_name: string | null;
     at: string;
@@ -150,6 +152,8 @@ export interface ActivityItem {
   summary: string;
   /** On a `fields` row: what a task field change set (PO-1648). */
   fields?: StreamItem["fields"];
+  /** On a `rejected` row: sent back for changes or declined for good. */
+  verdict_kind?: "changes" | "reject";
 }
 
 export interface NestDecisions {
@@ -805,6 +809,7 @@ export async function nestDecisions(opts: {
       can_decide: false,
       decided: {
         status: r.status === "rejected" ? "rejected" : "approved",
+        ...(r.status === "rejected" ? { kind: r.resolutionKind ?? "changes" } : {}),
         by: publicOnly ? null : r.resolvedBy ?? null,
         by_name: publicOnly ? null : nameOf(r.resolvedBy),
         at: r.resolvedAt ?? r.requestedAt,
@@ -903,6 +908,7 @@ export async function nestDecisions(opts: {
         by_agent: !!s.client?.agent || isAgent(s.author),
         summary: s.summary,
         ...(s.kind === "fields" ? { fields: s.fields ?? [] } : {}),
+        ...(s.kind === "rejected" && s.rejection ? { verdict_kind: s.rejection.kind } : {}),
       });
       if (activity.length === activityLimit) break;
     }

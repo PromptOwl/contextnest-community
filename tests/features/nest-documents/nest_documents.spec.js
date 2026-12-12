@@ -137,9 +137,9 @@ test.describe('Nest documents', () => {
     await api.submitForReview(nest.id, docs['Draft One'].id);
 
     await page.gotoDocuments(nest.id);
-    await page.choose(page.statusFilter, 'Pending');
+    await page.choose(page.statusFilter, 'In review');
     await expect.poll(() => page.rowIds(), WRITE).toEqual(['nodes/draft-one']);
-    expect(await page.activeChips()).toContain('Status: Pending');
+    expect(await page.activeChips()).toContain('Status: In review');
 
     await page.clearAllButton.click();
     await page.choose(page.statusFilter, 'Draft');
@@ -293,7 +293,10 @@ test.describe('Nest documents', () => {
     const history = page.historyDialog('Alpha Plan');
     await expect(history).toBeVisible(WRITE);
     await expect(history).toContainText('Version 1');
-    await expect(history).toContainText(primaryRole.email, { ignoreCase: true });
+    // The writer by display name, the email on hover (#768 W3-2).
+    const writer = history.locator(`[title="${primaryRole.email.toLowerCase()}" i]`).first();
+    await expect(writer).toBeVisible();
+    await expect(writer).not.toHaveText(/@/);
   });
 
   test('CN-DOC-012: Verify that “Move to folder” moves a document to the chosen folder', async ({ primary_user, commonFunction }) => {
@@ -448,7 +451,7 @@ test.describe('Nest documents', () => {
     await expect(page.row(ALPHA)).toHaveCount(0, WRITE);
   });
 
-  test('CN-DOC-020: Verify that Submit on a draft in a governed nest moves it to Pending Review', async ({
+  test('CN-DOC-020: Verify that Submit on a draft in a governed nest moves it to In review', async ({
     primary_user,
     commonFunction,
   }) => {
@@ -463,10 +466,10 @@ test.describe('Nest documents', () => {
 
     await row.getByRole('button', { name: 'Submit', exact: true }).click();
     await expect(page.submitDialog).toBeVisible();
-    await page.submitDialog.getByRole('button', { name: 'Submit for approval', exact: true }).click();
+    await page.submitDialog.getByRole('button', { name: 'Submit for review', exact: true }).click();
 
     await expect(page.toast('Submitted for review')).toBeVisible(WRITE);
-    await expect(row).toContainText('Pending Review', WRITE);
+    await expect(row).toContainText('In review', WRITE);
   });
 
   test('CN-DOC-021: Verify that an editor can request a document’s deletion, and the row shows “Deletion requested”', async ({

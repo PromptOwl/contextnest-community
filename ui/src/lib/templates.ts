@@ -54,7 +54,7 @@ export function statusLabel(t: Pick<TemplateRow, "status">): { text: string; ton
     case "published":
       return { text: "Published", tone: "ok" };
     case "draft":
-      return { text: "Draft, not approved", tone: "muted" };
+      return { text: "Draft, not published", tone: "muted" };
     case "retired":
       return { text: "Retired", tone: "muted" };
     case "marketplace":
@@ -78,6 +78,6 @@ export const canRetire = (t: Pick<TemplateRow, "source" | "status">): boolean =>
 export function retireMessage(r: RetireResult): string {
   if (r.status === "unchanged") return `${r.template_id} is already ${r.retired ? "retired" : "offered"}.`;
   return r.retired
-    ? `Retiring ${r.template_id} is in the library's review queue. Approve it there to take it off the New nest picker.`
-    : `Bringing back ${r.template_id} is in the library's review queue. Approve it there to offer it again.`;
+    ? `Retiring ${r.template_id} is in the library's review queue. Publish it there to take it off the New nest picker.`
+    : `Bringing back ${r.template_id} is in the library's review queue. Publish it there to offer it again.`;
 }

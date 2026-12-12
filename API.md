@@ -1740,17 +1740,23 @@ Who besides the caller could approve the caller's submission of this document �
 ```json
 { "note": "ready for review", "priority": "low" | "normal" | "high" | "urgent" }
 ```
-Sets node status → `pending_review`. UI locks editing. A caller who reaches the nest only through its visibility (`org` or `public`, an org contributor included) may submit only their **own** draft; anything else is `404`.
+Sets node status → `pending_review`. UI locks editing. Submitting is an edit-level action, asked before anything is written and the same over MCP (`context_submit_review`): the caller can edit the document, or is one of its reviewers, or is an org contributor sending their **own** draft. Anyone else, a viewer included, is `403` and nothing changes. A document the caller can't read answers `400` like one that doesn't exist.
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve`
 ```json
-{ "note": "lgtm", "override": false }
+{ "note": "lgtm", "override": false, "baseVersion": 4 }
 ```
+- **`baseVersion` (the version the reviewer was shown).** Approve publishes the document's *current* version, and an author may revise a pending submission, so the current version can be newer than the one the reviewer read. Send the version you were shown (`version` of the node read or of the review-queue row). If the document has moved on, nothing is published, the review stays pending and the answer is **`409`** `{ "error": "This document changed since you opened it (you were shown v4, it is now v5). Read the new changes, then approve.", "code": "version_changed", "current_version": 5 }`. Read the document again and approve with the new version. The check runs under the document's write lock and after the permission checks, so a caller who may not approve gets the `403` and learns nothing about versions. A non-integer → `400`. **Without `baseVersion`** the current version is approved, as before; `review.version` in the response is the version that was approved. The app always sends it (review pane, Review tab, Stream card, editor). `approve-with-edits` and `PATCH` use the same name for the same thing.
+- MCP `context_approve` takes `base_version` with the same check (`Cannot approve: This document changed since you opened it …`). Without it the current version is approved and the answer names it (`Approved "<title>" v5`), so an agent can compare it with what it read; an agent that read a version should pass it.
 - Server checks caller has a steward row covering this node with `role = 'reviewer'`. **403 `Insufficient permissions`** otherwise.
 - Nest middleware allows `read`-perm collaborators through this path; per-row stewardship enforces real authorization.
 - `override: true` only honored for the super-admin license owner.
+- A document the caller can't read (and whose open review they neither submitted nor may decide) answers exactly like one with no review waiting (`403`, `code: "NOT_IN_REVIEW"`), on `approve`, `reject`, `approve-with-edits` (`409`) and `cancel-review` (`{ "review": null }`); MCP `context_approve` / `context_reject` answer `Node not found`.
+- The file's `status` follows the review: a send-back or a withdraw takes a file that says `pending_review` back to `draft`, and an author who saves the document with `status: rejected` withdraws its open review.
 
 Response: `{ "review": { "id": "...", "status": "approved", ... } }`.
+
+A document has one pending review at a time (`submit-review` refuses a second). If two exist anyway (two server instances racing, or rows from an older build), a decision — approve, bulk approve, reject, `cancel-review` — resolves the newest and closes every other pending request of that document as `cancelled`, `resolved_by: "system:superseded"`, with a `resolution_note` naming the request that was decided, so none is left in the queue.
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve-with-edits`
 ```json
@@ -1824,7 +1830,9 @@ A pending external edit is text nobody approved, so it is served only for docume
 ```
 
 ### GET `/nests/:nestId/review-queue`
-Query: `?status=pending&limit=50&offset=0`
+Query: `?status=pending&limit=50&offset=0&node=<node id>`
+
+`node` (optional) narrows the answer to that one document's requests, with the same access rules and `canReview` annotation; an empty `node=` is no filter. A caller who reaches the nest only through its visibility still gets only their own requests, so naming someone else's document returns nothing. The My Work review pane reads the change it shows this way: a page in priority order may not hold it once more than 50 are pending.
 
 Returns ALL reviews for the nest (server does not gate by reviewer scope) — except to a caller who reaches the nest only through its visibility (`org` or `public`, an org contributor included): they get their **own** requests only, since a request names an unapproved draft. Each row carries `requestedByOrgContributor: true` when the requester reaches the nest only as an org contributor — the UI labels it "org contributor (not a collaborator)".
 ```json
@@ -1852,7 +1860,9 @@ Returns ALL reviews for the nest (server does not gate by reviewer scope) — ex
 So Postman will see more rows than the UI; that's expected.
 
 ### POST `/nests/:nestId/review-queue/bulk`
-Body: `{ "nodeIds": ["nodes/a", "nodes/b"], "action": "approve" | "reject", "note": "..." }`
+Body: `{ "nodeIds": ["nodes/a", "nodes/b"], "action": "approve" | "reject", "note": "...", "baseVersions": { "nodes/a": 4, "nodes/b": 2 } }`
+
+`baseVersions` (approve only, optional): the version of each document the reviewer's list showed. A document whose current version differs fails on its own (`ok: false`, `error: "This document changed since you opened it …"`) and stays pending; the others are approved. A document left out of the map is approved at its current version. Same rule as `baseVersion` on the per-document route.
 
 One decision applied to several pending documents. Each item runs through the same `approve` / `reject` as the per-document routes, so permission resolution, state validation, history and notifications are identical — this is a wrapper, not a second governance path. A rejection still requires `note`, and there is no override: forcing past a refusal stays a per-document decision.
 
@@ -2121,7 +2131,9 @@ MCP twin: `context_my_work` (read tier; `sections`, `limit`, `offset`, `mentions
 
 ### Notification rows (`GET /me/work` → `notifications`, `GET /me/notifications`)
 
-Each row carries `nest_id`, `nest_name` (resolved in the same read, so the inbox navigates without fetching the nest list), `kind`, `message`, `created_at`, `read_at`, and `node_id` when the row is about a document (review requests, verdicts and SLA escalations, document deletion flags, mentions, `comment_reply` thread replies, `comment` notes to a document's watchers and reviewers); nest-level rows have `node_id: null`.
+**The count.** The My Work badge is `waiting_on_me_total + assigned_open_total + notifications_unread_total` from the full `/me/work` answer (they are worked out before `limit` caps the lists, so a `limit=1` read carries the true numbers). One function defines what counts (`src/me/my-work-count.ts`): a review or request the caller can decide and an open mention count once each in `waiting_on_me_total`; an open task assigned to the caller counts once in `assigned_open_total`, and stops counting when it is finished or handed to someone else; every other unread notice counts once in `notifications_unread_total`, all of them (up to 2000), not the 50 the list shows. An `assigned` notice never counts (the task does), and a notice whose `open_request` the caller can decide never counts (the request does), so a reviewer who also watches the document sees one, not two.
+
+Each row carries `nest_id`, `nest_name` (resolved in the same read, so the inbox navigates without fetching the nest list), `kind`, `message`, `created_at`, `read_at`, `open_request` (`"review"`, `"deletion"` or `"access"` while the row is about a request that is still pending, else `null`), and `node_id` when the row is about a document (review requests, verdicts and SLA escalations, document deletion flags, mentions, `comment_reply` thread replies, `comment` notes to a document's watchers and reviewers); nest-level rows have `node_id: null`.
 
 `review_requested` and `review_escalated` rows are marked read for every recipient when their review is approved (singly or in bulk), rejected or withdrawn (`cancel-review`), so an answered request stops looking open; the rows remain in the history.
 
@@ -2289,8 +2301,14 @@ One version's full body, reconstructed on demand from the nearest keyframe plus 
 
 Same node-level read check as the list above: `403` when the caller can't read the node. A visibility-only reader can open only a version the list above shows them; any other version number answers `404` `{ "error": "Version not found" }`, as for one that does not exist. `GET .../hosted?v=N` pins a snapshot under the same rule.
 
+`properties` is that version's title, type, tags, description and custom fields, read from its frontmatter (the review pane lists what changed in them beside the body diff). It is left out when `content` is `null`. `fields` holds the stored values only: a computed field (`time_in_status`) is not a property of a version and is never in it. `other` holds every remaining frontmatter key a person can change, by key (task `priority`, `assignee`, `due`, `parent`; `schedule`, `model`, `prime`, `always_include`; `archived`, `skill`, `source` and so on), so a change to any of them shows in review. It leaves out what the server stamps on a save (`status`, `version`, `author`, `created_at`, `updated_at`, `checksum`, `assigned_at`, `moved_at`, `completed_at`).
+
 ```json
-{ "version": 2, "content": "# Heading\n\nbody as of v2\n" }
+{
+  "version": 2,
+  "content": "# Heading\n\nbody as of v2\n",
+  "properties": { "title": "Heading", "type": "document", "tags": ["#gtm"], "fields": { "owner": "dana" }, "other": { "priority": "high" } }
+}
 ```
 
 ---

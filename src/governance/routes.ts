@@ -18,9 +18,11 @@ import { config } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import {
   orgContributorRequesters,
-  ownsWorkingDraft,
+  submitReviewVerdict,
+  credentialMayContribute,
 } from "./org-contribution.js";
 import {
+  CodedError,
   ValidationError,
   ConflictError,
   ForbiddenError,
@@ -46,6 +48,8 @@ import { adminFolderRefusal } from "../surfaces/admin-folders.js";
 import {
   updateNode,
   bodyOnly,
+  propertiesOfNode,
+  propertiesOfRaw,
   deleteNode,
   deleteFolder,
   isIdUnderFolder,
@@ -58,6 +62,7 @@ import { trackEvent } from "../telemetry/tracker.js";
 import { deleteNest, archiveNest } from "../nests/service.js";
 import {
   canReadNode,
+  canSeeToDecide,
   callerCanReadNode,
   filterAccessible,
   resolveCallerEmail,
@@ -216,7 +221,7 @@ governanceRoutes.post("/stewards/sync", async (c) => {
   return c.json({ synced: count });
 });
 
-// GET /nests/:nestId/review-queue
+// GET /nests/:nestId/review-queue[?status=&limit=&offset=&node=]
 governanceRoutes.get("/review-queue", async (c) => {
   const nestId = c.req.param("nestId")!;
   const status = c.req.query("status") || "pending";
@@ -229,10 +234,17 @@ governanceRoutes.get("/review-queue", async (c) => {
   // requests here, not everyone's: a request names an unapproved draft, and
   // drafts are private to the people who work on the nest (CU-wdqcq05rz6).
   const ownOnly = await isPublicReader(nestId, c.get("userId"));
+  // ?node= — one document's request: the review pane reads the request it
+  // shows, which a page in priority order may not hold (PO-1686).
+  const node = c.req.query("node") ? assertSafeNodeId(c.req.query("node")!) : undefined;
+  // A document the caller can't read answers like one with no request, so
+  // naming an id is no existence or title oracle (red team R2-F2).
+  if (node && (await cannotRead(c, nestId, node, email))) return c.json({ requests: [], total: 0 });
   const result = await reviews.getReviewQueue({
     nestId,
     status: status as any,
     ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
+    ...(node ? { nodeId: node } : {}),
     limit,
     offset,
   });
@@ -295,8 +307,20 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
     nodeIds?: string[];
     action?: "approve" | "reject";
     note?: string;
+    /** Reject only: "reject" declines for good; absent or "changes" sends
+     *  back for changes (the single route's default). */
+    kind?: "changes" | "reject";
+    /** Approve only: the version of each document the reviewer was shown. */
+    baseVersions?: Record<string, number>;
     client?: unknown;
   }>();
+  const baseVersions = body.baseVersions;
+  if (
+    baseVersions !== undefined &&
+    (typeof baseVersions !== "object" || baseVersions === null || Array.isArray(baseVersions) || !Object.values(baseVersions).every(Number.isInteger))
+  ) {
+    throw new ValidationError("baseVersions must map a document id to the integer version you were shown");
+  }
   // Every route that turns a caller-supplied id into a storage read goes
   // through this chokepoint. The pending-review row lookup would refuse a
   // traversal id anyway, but that is an implicit guard the next refactor could
@@ -319,24 +343,34 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
   }
 
   const userEmail = await getUserEmail(c);
+  // Same answer as the single routes: a document the caller can't read is
+  // "not in review", never decided (red team R2-F1, R2-F3).
+  const unreadable = new Set<string>();
+  for (const id of nodeIds) if (await cannotRead(c, nestId, id, userEmail)) unreadable.add(id);
+  const decidable = nodeIds.filter((id) => !unreadable.has(id));
+  // Keyed by the same decoded id the documents are (red team R2-F5).
+  const seen = baseVersions && Object.fromEntries(Object.entries(baseVersions).map(([k, v]) => [assertSafeNodeId(k), v]));
   const baseUrl = requestBaseUrl(c.req.url);
   // One batch is one call: validated once, recorded on the batch's trace row,
   // and carried onto every version the approvals seal (§9.4).
   const client = attributeRequest(c, body.client);
   let results: Array<{ nodeId: string; ok: boolean; error?: string }> = [];
-  if (body.action === "approve") {
+  if (decidable.length === 0) {
+    // nothing this caller may decide
+  } else if (body.action === "approve") {
     // One engine publish for the whole batch — one checkpoint, one index rebuild.
     results = await reviews.approveMany({
       nestId,
-      nodeIds,
+      nodeIds: decidable,
       approvedBy: userEmail,
       deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
+      baseVersions: seen,
       baseUrl,
       client,
     });
   } else {
-    for (const nodeId of nodeIds) {
+    for (const nodeId of decidable) {
       try {
         await reviews.reject({
           nestId,
@@ -344,6 +378,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
           rejectedBy: userEmail,
           deciderKeyId: c.get("apiKeyId") ?? null,
           note: body.note!,
+          kind: body.kind === "reject" ? "reject" : "changes",
           baseUrl,
         });
         results.push({ nodeId, ok: true });
@@ -352,6 +387,9 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
       }
     }
   }
+  // In the order asked, the unreadable ones answered like missing ones.
+  const byId = new Map(results.map((r) => [r.nodeId, r]));
+  results = nodeIds.map((id) => byId.get(id) ?? { nodeId: id, ok: false, error: reviews.NOT_IN_REVIEW });
   // No override path here: forcing past a refusal is a per-document decision.
   return c.json({
     action: body.action,
@@ -868,14 +906,19 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
   // Who approved/rejected each version, and why — the row's "approved by X"
   // hint and the reviewer's reason render from this.
   const byVersion = await reviews.versionResolutions(nestId, nodeId);
+  // People by display name, the email only on hover (#768 W3-2).
+  const names = scope.identities
+    ? await displayNames([...allVersions.map((v) => v.editedBy), ...[...byVersion.values()].map((r) => r.resolvedBy)].filter(Boolean))
+    : new Map<string, string>();
+  const nameOf = (email: string | null | undefined) => (email ? names.get(email.toLowerCase()) : undefined);
 
   const enriched = await Promise.all(
     allVersions.map(async (version) => {
       const r = byVersion.get(version.version);
-      const v = scope.identities ? version : withoutEditor(version);
+      const v = scope.identities ? { ...version, editedByName: nameOf(version.editedBy) } : withoutEditor(version);
       const resolution = r
         ? {
-            ...(scope.identities ? { resolvedBy: r.resolvedBy } : {}),
+            ...(scope.identities ? { resolvedBy: r.resolvedBy, resolvedByName: nameOf(r.resolvedBy) } : {}),
             resolutionStatus: r.status,
             // Reviewer notes are the team's discussion, not approved content.
             ...(scope.approvedOnly ? {} : { resolutionNote: r.resolutionNote }),
@@ -955,7 +998,9 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions/:version{[0-9]+}", async (c) => 
   try {
     const raw = await versionManager.reconstructVersion(nodeId, version);
     recordVersionRead();
-    return c.json({ version, content: bodyOnly(nodeId, raw) });
+    // The version's properties ride along (PO-1678): the review pane lists
+    // what changed in title, tags and fields beside the body diff.
+    return c.json({ version, content: bodyOnly(nodeId, raw), properties: propertiesOfRaw(nodeId, raw) });
   } catch (err) {
     // The unreviewed draft on top is never in the chain (see the draft branch
     // of updateNode) — its bytes are the live file, so serve those. This is the
@@ -964,7 +1009,7 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions/:version{[0-9]+}", async (c) => 
       const node = await storage.readDocument(nodeId);
       if ((node.frontmatter.version ?? 1) === version) {
         recordVersionRead();
-        return c.json({ version, content: node.body ?? "" });
+        return c.json({ version, content: node.body ?? "", properties: propertiesOfNode(node) });
       }
     } catch {
       /* fall through to the no-content answer below */
@@ -1187,16 +1232,22 @@ governanceNodeRoutes.post("/:nodeId{.+}/submit-review", async (c) => {
 
   const userEmail = await getUserEmail(c);
 
-  // A visibility-only reader — an org contributor (CU-wdqcq05rz6), or anyone
-  // else reaching the nest only because it is 'org'/'public' — may send only
-  // their OWN draft to review. This route is admitted at read tier (reviewers
-  // need it), so without this a reader could push anyone's draft into the
-  // queue under their own name.
-  if (
-    (await isPublicReader(nestId, c.get("userId"))) &&
-    !(await ownsWorkingDraft(nestId, nodeId, userEmail))
-  ) {
-    throw new NotFoundError(`Node not found: ${nodeId}`);
+  // This route is admitted at read tier, so the edit question is asked here,
+  // before submitForReview writes anything: the same one context_submit_review
+  // asks (PO-1721). A reader could otherwise push anyone's draft into the
+  // queue under their own name, and flip a rejected file back to "in review".
+  // A document the caller can't read answers as one with nothing to review,
+  // which is what a document that doesn't exist answers above.
+  const verdict = await submitReviewVerdict({
+    nestId,
+    nodeId,
+    userId: c.get("userId"),
+    userEmail,
+    contributorCredential: credentialMayContribute(c),
+  });
+  if (!verdict.allowed) {
+    if (verdict.hidden) throw new ValidationError("Node has no versions to review");
+    throw new ForbiddenError(`You don't have permission to submit this document for review: ${verdict.reason}`);
   }
 
   let request;
@@ -1404,11 +1455,17 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve", async (c) => {
   const body = await c.req.json<{
     note?: string;
     override?: boolean;
+    /** The version the reviewer was shown: a newer one is refused with 409. */
+    baseVersion?: number;
     client?: unknown;
   }>();
+  if (body.baseVersion !== undefined && !Number.isInteger(body.baseVersion)) {
+    throw new ValidationError("baseVersion must be an integer");
+  }
 
   const userEmail = await getUserEmail(c);
   const isAdmin = isSuperAdmin(userEmail);
+  if (await cannotRead(c, nestId, nodeId, userEmail)) return c.json(notInReview, 403);
 
   try {
     const request = await reviews.approve({
@@ -1418,12 +1475,15 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve", async (c) => {
       deciderKeyId: c.get("apiKeyId") ?? null,
       note: body.note,
       override: body.override && isAdmin,
+      baseVersion: body.baseVersion,
       baseUrl: requestBaseUrl(c.req.url),
       client: attributeRequest(c, body.client),
     });
     return c.json({ review: request });
   } catch (err: any) {
-    return c.json({ error: err.message }, 403);
+    // The document changed since the reviewer opened it: 409, with its code.
+    if (err instanceof CodedError) throw err;
+    return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });
 
@@ -1472,7 +1532,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
   if (personal && personal.email.toLowerCase() !== userEmail.toLowerCase()) throw new ForbiddenError(personalNestRefusal(personal));
   const adminOnly = await adminFolderRefusal(nestId, nodeId, userEmail);
   if (adminOnly) throw new ForbiddenError(adminOnly);
-  const pending = await reviews.getPendingReview(nestId, nodeId);
+  const pending = (await cannotRead(c, nestId, nodeId, userEmail)) ? null : await reviews.getPendingReview(nestId, nodeId);
   if (!pending) throw new ConflictError("No pending review for this document");
   if (pending.requestedBy.toLowerCase() === userEmail.toLowerCase()) {
     throw new ForbiddenError("This is your own submission — save your edits instead");
@@ -1482,7 +1542,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     stewardship.canUserApprove(nestId, nodeId, userEmail, { requestedBy: pending.requestedBy }),
   ]);
   if (!edit.allowed || !approval.allowed) {
-    throw new ForbiddenError("Edit & approve needs both edit and approve rights on this document");
+    throw new ForbiddenError("Edit and publish needs both edit and reviewer rights on this document");
   }
   const { storage } = await engineCache.get(nestId);
   const before = await storage.readDocument(nodeId);
@@ -1493,7 +1553,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     (body.tags !== undefined && (await isPrimeDocument(nestId, body.tags, metadata)))
   ) {
     throw new ForbiddenError(
-      "Prime documents can't be edited and approved in one step — approve or reject it, and leave edits to the author",
+      "Prime documents can't be edited and published in one step — publish, send back or reject it, and leave edits to the author",
     );
   }
 
@@ -1515,7 +1575,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
       ...(body.title !== undefined ? { title: body.title } : {}),
       ...(body.content !== undefined ? { content: body.content } : {}),
       ...(body.tags !== undefined ? { tags: body.tags } : {}),
-      changeNote: body.changeNote || "Reviewer edit before approval",
+      changeNote: body.changeNote || "Reviewer edit before publishing",
       client,
     },
     userEmail,
@@ -1526,7 +1586,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     nodeId,
     approvedBy: userEmail,
     deciderKeyId: c.get("apiKeyId") ?? null,
-    note: body.note || "Approved with reviewer edits",
+    note: body.note || "Published with reviewer edits",
     baseUrl: requestBaseUrl(c.req.url),
     client,
     withEdits: true,
@@ -1554,6 +1614,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/reject", async (c) => {
   // is exactly the question the trace exists to answer. Validated here too, so
   // an out-of-bounds `client` is refused on this route like every other.
   attributeRequest(c, body.client);
+  if (await cannotRead(c, nestId, nodeId, userEmail)) return c.json(notInReview, 403);
 
   try {
     const request = await reviews.reject({
@@ -1567,7 +1628,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/reject", async (c) => {
     });
     return c.json({ review: request });
   } catch (err: any) {
-    return c.json({ error: err.message }, 403);
+    return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });
 
@@ -1604,7 +1665,7 @@ governanceNodeRoutes.get("/:nodeId{.+}/approvers", async (c) => {
   const me = (await resolveCallerEmail(userId)).toLowerCase();
   const people = await listNestPeople(nestId);
   if (!(await canSeeRoster(nestId, userId, me, people))) {
-    throw new ForbiddenError("Only people on this nest can see who approves");
+    throw new ForbiddenError("Only people on this nest can see who can publish");
   }
   if (!(await canReadNode(nestId, nodeId, userId, me))) {
     throw new NotFoundError("Document not found");
@@ -1672,6 +1733,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/cancel-review", async (c) => {
   const nodeId = c.req.param("nodeId")!;
 
   const userEmail = await getUserEmail(c);
+  if (await cannotRead(c, nestId, nodeId, userEmail)) return c.json({ review: null });
   try {
     const request = await reviews.cancelReview({
       nestId,
@@ -1680,11 +1742,28 @@ governanceNodeRoutes.post("/:nodeId{.+}/cancel-review", async (c) => {
     });
     return c.json({ review: request });
   } catch (err: any) {
-    return c.json({ error: err.message }, 403);
+    return c.json({ error: err.message, ...(err?.code ? { code: err.code } : {}) }, 403);
   }
 });
 
 // ─── Helpers ────────────────────────────────────────────────────────────
+
+/**
+ * A review decision (approve, reject, edit and approve, withdraw) on a
+ * document the caller can't read is answered exactly as one on a document
+ * with no review waiting, which is what a document that doesn't exist
+ * answers. Otherwise the refusal ("you're a viewer…", "only the submitter…")
+ * told the caller that a private channel, a DM or someone's unpublished
+ * draft exists and has a review open (PO-1722).
+ */
+async function cannotRead(c: any, nestId: string, nodeId: string, userEmail: string): Promise<boolean> {
+  return !(await canSeeToDecide(nestId, nodeId, c.get("userId"), userEmail).catch((err) => {
+    // Fail closed, but never silently: an outage must show in the logs.
+    console.error("[review] read gate failed", nestId, nodeId, err);
+    return false;
+  }));
+}
+const notInReview = { error: reviews.NOT_IN_REVIEW, code: "NOT_IN_REVIEW" };
 
 /**
  * Open mode (sign-in off) with no credential: the one local user, who has
