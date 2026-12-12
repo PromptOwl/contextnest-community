@@ -310,10 +310,13 @@ export async function listApproveAlways(caller: Caller): Promise<{ approve_alway
   return { approve_always: visible.map((r) => ({ ...r, can_turn_off: true })), all: admin };
 }
 
-/** A person left a channel: their Approve always there ends (the ticket's scope). */
-export async function endOnLeave(nestId: string, channelId: string, userId: string): Promise<void> {
-  const c = (await consentRows(nestId, channelId)).find((r) => r.user_id === userId);
-  if (c) await endWithReason(nestId, c, "you left the channel.");
+/** A person left a channel, or lost the nest (nests/lost-access.ts): their
+ *  Approve always ends in every channel they are no longer a member of, and
+ *  they are told why. */
+export async function endWhereGone(nestId: string, userId: string, why: string): Promise<void> {
+  for (const c of (await consentRows(nestId)).filter((r) => r.user_id === userId)) {
+    if (!(await isContainerMember(nestId, c.channel_id, userId))) await endWithReason(nestId, c, why);
+  }
 }
 
 // ─── The save ──────────────────────────────────────────────────────────

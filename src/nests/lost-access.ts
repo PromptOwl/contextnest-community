@@ -9,7 +9,9 @@
  *   1. drops their chat membership rows (chat/orphan-memberships.ts), which
  *      would otherwise keep the nest in their list as a share,
  *   2. drops their personal pins once they reach the nest no other way,
- *   3. tells their open screens that their chat changed,
+ *   3. ends their Approve always in the channels they are no longer in
+ *      (channels/approve-always.ts), telling them why,
+ *   4. tells their open screens that their chat changed,
  * and then lets the nest's channel nests follow (PO-1555).
  *
  * Each step checks "still reaches the nest another way" itself, so calling
@@ -24,9 +26,11 @@ export async function settleLostAccess(nestId: string, userIds: Iterable<string>
   const people = [...new Set(userIds)].filter(Boolean);
   if (people.length === 0) return;
   const { announceWork } = await import("../me/work-events.js");
+  const { endWhereGone } = await import("../channels/approve-always.js");
   for (const userId of people) {
     await dropOrphanChatMemberships(getDb(), { nestId, userId });
     await dropPersonalPinsIfGone(nestId, userId);
+    await endWhereGone(nestId, userId, "you no longer have access to the nest.").catch(() => {});
     announceWork(userId, "chat");
   }
   await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);

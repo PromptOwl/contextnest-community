@@ -439,6 +439,23 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/leave`, {}, alex.apiKey)).status).toBeLessThan(300);
     expect((await jsonRequest(app, "GET", aaPath(), undefined, priya.apiKey)).data.approve_always.on).toBe(false);
   });
+
+  it("losing the nest ends it at once (settleLostAccess), and the holder is told", async () => {
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/join`, {}, alex.apiKey)).status).toBeLessThan(300);
+    expect((await turnOn(alex)).status).toBe(200);
+    const before = await notes(alex.email, "approve_always_stopped");
+    // Alex is also a nest-wide reviewer, which alone keeps him in the nest: that goes first.
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE stewards SET is_active = 0 WHERE nest_id = ? AND LOWER(user_email) = LOWER(?)", [nestId, alex.email]);
+    const list = await jsonRequest(app, "GET", `/nests/${nestId}/collaborators`, undefined, priya.apiKey);
+    const row = (list.data.collaborators as Array<{ id: string; email?: string; user_email?: string }>).find((c) => (c.email ?? c.user_email) === alex.email);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/collaborators/${row!.id}`, undefined, priya.apiKey)).status).toBeLessThan(300);
+    expect((await jsonRequest(app, "GET", aaPath(), undefined, priya.apiKey)).data.approve_always.on).toBe(false);
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}/approve-always`, undefined, priya.apiKey)).data.approve_always).toEqual([]);
+    expect(await notes(alex.email, "approve_always_stopped")).toBe(before + 1);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: alex.email, permission: "write" }, priya.apiKey)).status).toBeLessThan(300);
+    await getDb().run("UPDATE stewards SET is_active = 1 WHERE nest_id = ? AND LOWER(user_email) = LOWER(?)", [nestId, alex.email]);
+  });
 });
 
 describe("PO-1552 security review: talk is data", () => {
