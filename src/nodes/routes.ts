@@ -827,7 +827,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     // through to their own draft — under a "this is what visitors see"
     // banner. The honest answer is the one a visitor gets: no such page.
     if (approvedOnly) {
-      throw new NotFoundError("This document has no approved version yet.");
+      throw new NotFoundError("This document has no published version yet.");
     }
   }
 

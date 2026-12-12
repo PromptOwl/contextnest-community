@@ -143,7 +143,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { SubmitForReviewModal, ReasonDialog, ReviewActions, ExternalEditBanner, VersionHistoryModal, DiffViewer, LifecycleStatusBadge, isDocumentLifecycleStatus } from "./governance";
-import { isSentBack, lifecycleStatusHint } from "@/lib/lifecycle-status";
+import { isSentBack, lifecycleStatusHint, statusWord } from "@/lib/lifecycle-status";
 import { unifiedDiff } from "./governance/diff-util";
 import {
   DropdownMenu,
@@ -262,7 +262,7 @@ const TITLE_MAX = 200;
 
 /** Shown when nobody but the submitter could approve (CU-wdqcq02t1r). */
 const NO_APPROVER_COPY =
-  "No one else can approve this. Add a reviewer steward, or turn on “Auto-publish owner & admin edits” in Nest settings.";
+  "No one else can publish this. Add a reviewer steward, or turn on “Auto-publish owner & admin edits” in Nest settings.";
 
 export function DocumentEditor({
   nestId,
@@ -1338,7 +1338,7 @@ export function DocumentEditor({
       // entry point gets that, not just this one.
       const res = await api.discardDraft(nestId, nodeId);
       if (res.deleted) {
-        toast.success("Never approved — document deleted");
+        toast.success("Never published — document deleted");
         onBack();
         return;
       }
@@ -1976,7 +1976,7 @@ export function DocumentEditor({
       throw err;
     }
     if (onReviewed) {
-      toast.success("Approved");
+      toast.success(statusWord("published"));
       onReviewed();
     } else await loadNode();
   };
@@ -1994,7 +1994,7 @@ export function DocumentEditor({
       clearDraft(nestId, nodeId);
       setTouched(false);
       setReviewerEditing(false);
-      toast.success("Edited and approved — the author is notified");
+      toast.success("Edited and published — the author is notified");
       // The edits are on the server; leaving must not ask about them.
       bypassNavGuard(() => (onReviewed ? onReviewed() : void loadNode()));
     } catch (err: any) {
@@ -3015,7 +3015,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setSuggestOpen(true)}
                   data-testid="document-editor-suggest-edit"
-                  title="Suggest a change. It goes to review; the document stays as it is until a reviewer approves it."
+                  title="Suggest a change. It goes to review; the document stays as it is until a reviewer publishes it."
                 >
                   <Pencil className="h-4 w-4 mr-1.5" />
                   Suggest an edit
@@ -3195,8 +3195,8 @@ export function DocumentEditor({
                       <span className="flex-1 min-w-[16rem]">
                         {blockedOnOthers && (
                           <>
-                            <strong>You can't approve your own changes.</strong> A steward
-                            or admin on this nest must approve.{" "}
+                            <strong>You can't publish your own changes.</strong> A steward
+                            or admin on this nest must publish them.{" "}
                           </>
                         )}
                         This is still under review. Your edits update the same pending
@@ -3205,7 +3205,7 @@ export function DocumentEditor({
                         {blockedOnOthers && approvers && (
                           approvers.length > 0 ? (
                             <span className="mt-1 block" data-testid="document-editor-approvers">
-                              Can approve:{" "}
+                              Can publish:{" "}
                               {approvers.slice(0, 5).map((a) => a.name || a.email).join(", ")}
                               {approvers.length > 5 && ` and ${approvers.length - 5} more`}
                             </span>
@@ -3641,8 +3641,8 @@ export function DocumentEditor({
                         className="flex items-center gap-1.5 text-sm font-medium"
                         title={
                           primeByTag && prime === null
-                            ? "Inherited from a prime tag on this document — it always needs steward approval."
-                            : "Always require steward approval for this document, even from an owner or admin with auto-publish on."
+                            ? "Inherited from a prime tag on this document — every change to it goes to a reviewer."
+                            : "Every change to this document goes to a reviewer, even from an owner or admin with auto-publish on."
                         }
                       >
                         <Star className="h-4 w-4" />
@@ -3650,7 +3650,7 @@ export function DocumentEditor({
                         <span className="text-xs font-normal text-muted-foreground">
                           {primeByTag && prime === null
                             ? "Inherited from a prime tag"
-                            : "Every change needs steward approval"}
+                            : "Every change goes to a reviewer"}
                         </span>
                       </span>
                       {primeByTag && prime === false && !effectiveAlwaysInclude && (
@@ -3698,9 +3698,9 @@ export function DocumentEditor({
                         title={
                           (alwaysIncludeByTag && alwaysInclude === null
                             ? "Inherited from an always-include tag on this document."
-                            : "Send this document's approved text to every agent and model that works in this nest — MCP connections, Hootie, agents and workflow runs.") +
+                            : "Send this document's published text to every agent and model that works in this nest — MCP connections, Hootie, agents and workflow runs.") +
                           (stewardshipEnabled
-                            ? " It is also prime: every change to it needs steward approval."
+                            ? " It is also prime: every change to it goes to a reviewer."
                             : "")
                         }
                       >
@@ -4097,7 +4097,7 @@ export function DocumentEditor({
                       GET {runnablesUrl}
                     </code>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Returns every runnable node (approved agent/skill) with its
+                      Returns every runnable node (published agent/skill) with its
                       schedule + content, so an external scheduler can discover what to
                       run and when.
                     </p>
@@ -4704,7 +4704,7 @@ export function DocumentEditor({
                         onClick={() => setShowSubmitModal(true)}
                         aria-label="Submit for review"
                         data-testid="document-editor-submit"
-                        title="Saves your changes and sends them to a steward for approval."
+                        title="Saves your changes and sends them to a reviewer."
                       >
                         <Send className="h-4 w-4 sm:mr-1.5" />
                         <span className="hidden sm:inline bar-max-xl:hidden">Submit for review</span>
@@ -5043,8 +5043,8 @@ export function DocumentEditor({
               Discard the draft of "{title || nodeId}"?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              The document goes back to its last approved version. If it was
-              never approved, it is deleted instead. This can't be undone.
+              The document goes back to its last published version. If it was
+              never published, it is deleted instead. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -519,7 +519,7 @@ export function MetacognitionForm({
               className="h-7 px-1.5 text-xs"
               disabled={suggesting || !form.node_id}
               onClick={() => void suggest(form.node_id)}
-              title="Fill the form in again from what the agent document's approved instructions say"
+              title="Fill the form in again from what the agent document's published instructions say"
               data-testid="metacognition-resuggest"
             >
               {suggesting ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Wand2 className="h-3.5 w-3.5 mr-1" />}
@@ -528,7 +528,7 @@ export function MetacognitionForm({
           </div>
           {noInstructions && (
             <p className="text-[11px] text-amber-600">
-              This document has no approved instructions yet, so there was little to go on. Approve it to get a better
+              This document has no published instructions yet, so there was little to go on. Publish it to get a better
               suggestion.
             </p>
           )}

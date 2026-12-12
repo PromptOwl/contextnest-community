@@ -160,7 +160,7 @@ class NestSettingsPage {
       await this.openNestMenu();
       await this.nestSettingsItem.click();
       await this.dialog.waitFor({ state: 'visible' });
-      if ((await this.switchFor('Stewardship & Approval Workflow').getAttribute('aria-checked')) === savedOn) return;
+      if ((await this.switchFor('Stewardship & review').getAttribute('aria-checked')) === savedOn) return;
       await this.cancelButton.click();
       await this.dialog.waitFor({ state: 'hidden' });
       await this.page.waitForTimeout(1000);

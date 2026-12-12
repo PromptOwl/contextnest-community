@@ -187,7 +187,7 @@ export default function MyDraftsPage() {
     if (reverted || deleted) {
       toast.success(
         [
-          reverted ? `${reverted} restored to the approved version` : "",
+          reverted ? `${reverted} restored to the published version` : "",
           deleted ? `${deleted} deleted` : "",
         ]
           .filter(Boolean)
@@ -411,7 +411,7 @@ export default function MyDraftsPage() {
                         variant="ghost"
                         disabled={draftsBusy}
                         className="shrink-0 text-muted-foreground hover:text-destructive"
-                        title="Discard this draft — back to the last approved version, or delete it if there isn't one"
+                        title="Discard this draft — back to the last published version, or delete it if there isn't one"
                         onClick={() => setDiscardTargets([d])}
                         data-testid="draft-discard"
                       >
@@ -492,8 +492,8 @@ export default function MyDraftsPage() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {discardTargets?.length === 1 ? "The document goes" : "Each document goes"}{" "}
-              back to its last approved version. A document that was never
-              approved is deleted instead. This can't be undone.
+              back to its last published version. A document that was never
+              published is deleted instead. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

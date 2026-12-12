@@ -432,7 +432,7 @@ export function ReviewPane({
               {mode !== "approve" && mode !== "reject" && (
                 <Button
                   variant="outline"
-                  className={workspace ? undefined : SEND_BACK_BUTTON_CLASS}
+                  className={SEND_BACK_BUTTON_CLASS}
                   disabled={processing}
                   onClick={() => (mode === "changes" ? decide("changes") : setMode("changes"))}
                   data-testid="review-pane-request-changes"
@@ -557,7 +557,7 @@ export function ReviewPane({
               ) : (
                 <p className="p-4 text-sm text-muted-foreground" data-testid="review-pane-empty-body">
                   This {typeLabel ? typeLabel.toLowerCase() : "document"} has no written description. What you are
-                  approving is in the details above.
+                  publishing is in the details above.
                 </p>
               )
             )}

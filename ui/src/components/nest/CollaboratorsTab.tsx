@@ -109,14 +109,14 @@ export function StewardshipNote({
       does not make anyone a steward.
       {stewardshipEnabled ? (
         canManageGovernance
-          ? " Use the Reviewer switch to let someone approve documents across the nest; narrower stewards (a tag or one document) are under Stewards, below."
+          ? " Use the Reviewer switch to let someone publish documents across the nest; narrower stewards (a tag or one document) are under Stewards, below."
           : " Nest owners and admins assign stewards."
       ) : canManageGovernance ? (
         // Naming the setting without a way to reach it left the reader
         // hunting through a menu (CU-wdqcq01e75).
         <>
           {" "}
-          Turn on Stewardship &amp; Approval Workflow in{" "}
+          Turn on Stewardship &amp; review in{" "}
           <button
             type="button"
             onClick={onOpenSettings}
@@ -128,7 +128,7 @@ export function StewardshipNote({
           , under Who can read it, to use stewards.
         </>
       ) : (
-        " Stewardship & Approval Workflow is off for this nest — an owner or admin can turn it on in Setup → Who can read it → Review settings."
+        " Stewardship & review is off for this nest — an owner or admin can turn it on in Setup → Who can read it → Review settings."
       )}
     </span>
   );

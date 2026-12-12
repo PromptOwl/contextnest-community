@@ -73,7 +73,7 @@ class StewardsPage {
     this.saveDraftButton = page.getByRole('button', { name: 'Save draft', exact: true });
     this.approveDialog = page.getByRole('dialog').filter({ hasText: 'Publish document' });
     this.rejectDialog = page.getByRole('dialog').filter({ hasText: 'Request changes' });
-    this.cantApproveOwn = page.getByText(/can't approve your own changes/);
+    this.cantApproveOwn = page.getByText(/can't publish your own changes/);
     this.publishedBadge = page.getByText('Published', { exact: true }).first();
     this.rejectedBadge = page.getByText(/^(Sent back|Rejected)$/).first();
 
@@ -182,7 +182,7 @@ class StewardsPage {
 
   /** The Role dropdown of a dialog. */
   roleSelect(dialog = this.assignDialog) {
-    return dialog.getByRole('combobox').filter({ hasText: /can approve|can edit|read-only/ });
+    return dialog.getByRole('combobox').filter({ hasText: /can publish|can edit|read-only/ });
   }
 
   /** The error shown at the top of a dialog. */

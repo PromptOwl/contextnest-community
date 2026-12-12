@@ -537,7 +537,7 @@ test.describe('My Drafts', () => {
       const restorable = await seedDraftOverApproved(api, nest, `Draft ${tok} Restorable`, editMark);
       const fresh = await seedDraft(api, nest, `Draft ${tok} Never approved`);
       const description =
-        "The document goes back to its last approved version. A document that was never approved is deleted instead. This can't be undone.";
+        "The document goes back to its last published version. A document that was never published is deleted instead. This can't be undone.";
 
       await drafts.goto();
       await drafts.searchFor(tok);
@@ -572,7 +572,7 @@ test.describe('My Drafts', () => {
       await outlastListCache(page);
       await drafts.discardConfirm.click();
 
-      const restored = drafts.toast('1 restored to the approved version');
+      const restored = drafts.toast('1 restored to the published version');
       await expect(restored).toBeVisible(WRITE);
       await expect(restored).toHaveAttribute('data-type', 'success');
       await expect(drafts.row(restorable.title)).toHaveCount(0);
@@ -728,13 +728,13 @@ test.describe('My Drafts', () => {
       // One confirmation for the lot, naming both outcomes.
       await expect(drafts.discardDialog).toContainText('Discard 2 drafts?');
       await expect(drafts.discardDialog).toContainText(
-        'Each document goes back to its last approved version. A document that was never approved is deleted instead.'
+        'Each document goes back to its last published version. A document that was never published is deleted instead.'
       );
       await outlastListCache(page);
       await drafts.discardConfirm.click();
 
       // One line for the batch: what went back, and what went.
-      const combined = drafts.toast('1 restored to the approved version · 1 deleted');
+      const combined = drafts.toast('1 restored to the published version · 1 deleted');
       await expect(combined).toBeVisible(WRITE);
       await expect(combined).toHaveAttribute('data-type', 'success');
       await expect(drafts.rows).toHaveCount(0);

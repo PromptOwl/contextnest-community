@@ -153,7 +153,7 @@ export function InstructionsTab({ nestId, canEdit }: InstructionsTabProps) {
               >
                 Plus {alwaysIncluded} always-included document
                 {alwaysIncluded === 1 ? "" : "s"}, sent with these instructions to
-                every agent (approved versions only).
+                every agent (published versions only).
               </p>
             )}
             {revision && (

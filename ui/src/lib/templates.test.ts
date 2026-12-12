@@ -4,7 +4,7 @@ import { canRetire, retireMessage, reviewQueueLink, statusLabel, templateDocLink
 describe("templates admin (PO-1620)", () => {
   it("labels each status", () => {
     expect(statusLabel({ status: "published" })).toEqual({ text: "Published", tone: "ok" });
-    expect(statusLabel({ status: "draft" }).text).toBe("Draft, not approved");
+    expect(statusLabel({ status: "draft" }).text).toBe("Draft, not published");
     expect(statusLabel({ status: "retired" }).text).toBe("Retired");
     expect(statusLabel({ status: "marketplace" }).text).toBe("Marketplace (not served)");
     expect(statusLabel({ status: "invalid" }).tone).toBe("warn");

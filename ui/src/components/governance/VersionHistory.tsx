@@ -812,7 +812,7 @@ export function VersionHistory({
             <DialogTitle>Discard the draft?</DialogTitle>
             <DialogDescription>
               The document goes back to version {approvedVersion} — the last
-              approved one. Every edit made since is thrown away and can't be
+              published one. Every edit made since is thrown away and can't be
               recovered. Unlike Restore, this adds no version to the history.
             </DialogDescription>
           </DialogHeader>
