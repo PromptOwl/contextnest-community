@@ -243,7 +243,7 @@ export async function textAt(nestId: string, nodeId: string, version: number): P
 
 /** A Hootie document as a turn reads it: the approved version (`version`),
  *  else the seed (null); `text` is the whole body, settings and all. */
-export type LiveDoc = SystemDoc & { version: number | null; text: string };
+type LiveDoc = SystemDoc & { version: number | null; text: string };
 
 /** A tool document (tool-docs.ts binds it). */
 export interface ToolDoc {

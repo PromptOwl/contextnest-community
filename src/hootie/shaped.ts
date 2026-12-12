@@ -19,7 +19,7 @@ import type { ShapedCard } from "./cards.js";
 import { presentToolUse } from "./present.js";
 import { nestNodeKey, type TurnContext } from "./turn.js";
 
-export const PERMISSION_NOTE = "Answered only from what you can read.";
+const PERMISSION_NOTE = "Answered only from what you can read.";
 
 interface CitedNode {
   id: string;

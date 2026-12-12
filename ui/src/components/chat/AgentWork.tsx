@@ -14,7 +14,7 @@ import { ChevronRight, Loader2, PauseCircle, Square } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import * as api from "../../lib/api";
-import type { AgentStep, AgentWork, ChannelMessage } from "../../lib/api";
+import type { AgentStep, AgentWork } from "../../lib/api";
 
 export function stepsLabel(n: number): string {
   return `${n} step${n === 1 ? "" : "s"}`;

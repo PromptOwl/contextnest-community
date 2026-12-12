@@ -35,13 +35,13 @@ import { systemSnapshot, words } from "./system-nest.js";
 const why = (key: string, vars?: Record<string, string | null | undefined>) => words("cards/briefing", "why", key, vars);
 
 /** Two opens closer than this are one visit: "since your last visit" stays put. */
-export const VISIT_GAP_MS = 30 * 60_000;
+const VISIT_GAP_MS = 30 * 60_000;
 /** A first visit looks back this far. */
-export const FIRST_VISIT_LOOKBACK_MS = 7 * 24 * 3600_000;
+const FIRST_VISIT_LOOKBACK_MS = 7 * 24 * 3600_000;
 /** Changed documents shown as lines; the rest are a count. */
-export const CHANGED_SHOWN = 6;
+const CHANGED_SHOWN = 6;
 /** How long a snooze lasts. */
-export const SNOOZE_MS = 24 * 3600_000;
+const SNOOZE_MS = 24 * 3600_000;
 const SNOOZE_KIND = "hootie_snooze";
 
 const NO_ZONE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
@@ -55,7 +55,7 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 // ─── The person's Home state ────────────────────────────────────────────
 
-export interface HomeState {
+interface HomeState {
   seen_at: string | null;
   prev_seen_at: string | null;
   /** null: the server default (HOOTIE_PROACTIVE). */
@@ -72,7 +72,7 @@ async function ensureRow(userId: string): Promise<void> {
   );
 }
 
-export async function readHomeState(userId: string): Promise<HomeState> {
+async function readHomeState(userId: string): Promise<HomeState> {
   const r = (await getDb().get(
     "SELECT home_seen_at, home_prev_seen_at, hootie_proactive, brief_key, brief_text FROM user_onboarding WHERE user_id = ?",
     [userId],
@@ -121,7 +121,7 @@ export async function cachedSummary(userId: string, key: string): Promise<string
   return s.brief_key === key && s.brief_text ? s.brief_text : null;
 }
 
-export async function storeSummary(userId: string, key: string, text: string): Promise<void> {
+async function storeSummary(userId: string, key: string, text: string): Promise<void> {
   await ensureRow(userId);
   await getDb().run("UPDATE user_onboarding SET brief_key = ?, brief_text = ? WHERE user_id = ?", [key, text, userId]);
 }
@@ -380,14 +380,14 @@ export async function ownersOf(docs: Array<{ nest: string; node: string }>): Pro
 }
 
 /** The facts' fingerprint: what the summary paragraph was written from. */
-export function briefingKey(since: string | null, waiting: BriefLine[], changed: BriefLine[], changedTotal: number): string {
+function briefingKey(since: string | null, waiting: BriefLine[], changed: BriefLine[], changedTotal: number): string {
   const h = createHash("sha256");
   h.update(JSON.stringify([since, changedTotal, ...[...waiting, ...changed].map((l) => [l.id, l.new, l.title, l.why])]));
   return h.digest("hex").slice(0, 32);
 }
 
 /** EX-22 and the quiet case: one line, no model. */
-export function quietLine(b: Pick<Briefing, "waiting" | "since">): string {
+function quietLine(b: Pick<Briefing, "waiting" | "since">): string {
   const n = b.waiting.length;
   const head = words("cards/briefing", "quiet", b.since ? "since" : "first");
   return words("cards/briefing", "quiet", n === 0 ? "none_waiting" : n === 1 ? "one_waiting" : "many_waiting", { head, n });

@@ -34,7 +34,7 @@ export const briefingCitations = (b: Pick<Briefing, "waiting" | "changed">): Hoo
   [...b.waiting, ...b.changed].map((l) => ({ id: l.node_id, title: l.title, nest_id: l.nest_id, nest_name: l.nest_name, type: l.kind === "task" ? "task" : "document", tags: [] }));
 
 /** A decision line as the rail's row, so it opens where the rail opens it. */
-export const decisionRowOf = (l: BriefLine): DecisionRow => ({
+const decisionRowOf = (l: BriefLine): DecisionRow => ({
   key: l.id,
   kind: (l.ref?.decision ?? "review") as DecisionRow["kind"],
   nest_id: l.nest_id,
@@ -56,7 +56,7 @@ export const reassignAsk = (l: BriefLine, to: Colleague): { text: string; about:
   about: { ref: { action: "reassign", nest_id: l.nest_id, node_id: l.node_id }, title: l.title },
 });
 
-export interface BriefingViewProps {
+interface BriefingViewProps {
   name: string;
   logo: string;
   briefing: Briefing;

@@ -17,9 +17,9 @@
 import { getDb } from "../db/client.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 
-export type AgentState = "running" | "paused" | "failing" | "idle";
+type AgentState = "running" | "paused" | "failing" | "idle";
 
-export interface KeepCurrentRun {
+interface KeepCurrentRun {
   id: string;
   outcome: string;
   started_at: string;

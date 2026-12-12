@@ -289,7 +289,7 @@ export async function writesAllowedIn(nestId: string, nodeId: string): Promise<b
  * after the standing ones. `crew` gives a crew's lead its hand_off;
  * `onStep` hears each tool call as its status line.
  */
-export interface TurnOptions {
+interface TurnOptions {
   persona?: (HelperAgent & { instructions: string }) | null;
   crew?: Crew;
   /** The channel the answer is posted in (audience.ts): set by answerAndMaybePost. */

@@ -17,11 +17,8 @@ import { useAuth } from "../../../auth/AuthContext";
 import { useAppNav } from "../../../lib/app-nav";
 import { chatHomeLayout } from "../../../lib/chat-layout";
 import { keyOfConversationId } from "../../../lib/chat-live";
-import { channelLabel } from "../../../lib/channels";
-import { relTime } from "../../../lib/dates";
 import { chatRows, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
 import { addableNests } from "../../../lib/register-agent";
-import { plainExcerpt } from "../../../lib/plain-excerpt";
 import { keys, reads } from "../../../lib/queries";
 import { useChatSummary } from "../../../components/chat/ChatEntry";
 import { UnreadBadge } from "../../../components/chat/ChatSidebar";
@@ -95,7 +92,7 @@ export default function ChatRoute() {
  * the rail's button.
  */
 export function ChatHome({ home = false, rail, railCount }: { home?: boolean; rail?: ReactNode; railCount?: ReactNode } = {}) {
-  const { openReview, openNest, openPage } = useAppNav();
+  const { openReview, openPage } = useAppNav();
   const { adminStatus, hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin, docStreamEnabled, agentStreamEnabled } = useAuth();
   const qc = useQueryClient();
   const summary = useChatSummary();
@@ -179,7 +176,6 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   const nestList = useQuery({ ...reads.nestList(), enabled: agentStreamEnabled });
   const canRegisterIn = useMemo(() => addableNests(nestList.data?.nests ?? [], agentStreamEnabled), [nestList.data, agentStreamEnabled]);
   const [registering, setRegistering] = useState(false);
-  const noAgentsYet = "No agent has written in chat or comments under your name yet. Connect one to a nest and it shows here when it speaks.";
 
   // Where to land: the channel with something new, else the first, else Hootie, else Stream.
   const current: ChatPlace | null = place && (place.kind !== "channel" || nests.some((n) => n.nest_id === place.nestId)) ? place : null;

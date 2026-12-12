@@ -48,7 +48,7 @@ import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 const defaultSections = (): MyWorkSection[] => availableMyWorkSections().filter((s) => s !== "notifications" && s !== "saved");
 /** What the tool reads of a call's context: nothing else is needed, so a
  *  caller with no engine (Hootie on Home) passes exactly this. */
-export type MyWorkContext = Pick<McpToolContext, "userId" | "userEmail" | "nestId" | "client" | "crossNest">;
+type MyWorkContext = Pick<McpToolContext, "userId" | "userEmail" | "nestId" | "client" | "crossNest">;
 
 /** The sections the totals are built from. */
 const CORE_SECTIONS: MyWorkSection[] = ["mentions", "items", "assigned", "waiting", "notifications"];

@@ -36,9 +36,9 @@ import type { HelperAgent } from "../hootie/helper-agent.js";
 import { answerAndMaybePost, couldNotAnswer, crewBudget, postHootieMessage, type AskCaller, type Place } from "./ask-nest.js";
 
 /** Most in-house agents one message runs. */
-export const MAX_CREW = 4;
+const MAX_CREW = 4;
 
-export interface CrewMember {
+interface CrewMember {
   handle: string;
   name: string;
   kind: "hootie" | "nest";

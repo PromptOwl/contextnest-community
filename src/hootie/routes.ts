@@ -64,7 +64,6 @@ import { trackEvent } from "../telemetry/tracker.js";
 import type { ModelTurn } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { recordOutbound } from "../notify/outbound-log.js";
-import { noModelKeyReason } from "../shared/model-key-copy.js";
 
 /** A nest's Hootie: POST /nests/:nestId/chat. */
 export const hootieRoutes = new Hono<AuthEnv>();

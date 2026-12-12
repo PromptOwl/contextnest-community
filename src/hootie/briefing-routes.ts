@@ -31,7 +31,7 @@ import { buildBriefing, cachedSummary, currentSince, isProactive, markVisit, set
 import { notifyDueTasks } from "./nudges.js";
 
 /** Model rounds one person's Home may cost per window (reopens are free). */
-export const BRIEFING_BUDGET = { max: 10, windowMs: 10 * 60_000 };
+const BRIEFING_BUDGET = { max: 10, windowMs: 10 * 60_000 };
 
 /** Laters one person may press per window: a click, not an API. */
 export const SNOOZE_BUDGET = { max: 60, windowMs: 5 * 60_000 };

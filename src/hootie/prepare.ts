@@ -71,7 +71,7 @@ export interface TurnRequest {
   extraNotes?: string[];
 }
 
-export interface PreparedTurn {
+interface PreparedTurn {
   principal: Principal;
   assembled: Assembled;
   turn: TurnContext;

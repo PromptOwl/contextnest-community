@@ -809,7 +809,7 @@ export function HootieLiveRegion({ line }: { line: string }) {
 }
 
 /** A chip's document: its reference, and its title from what the answer cited. */
-export const stepAbout = (s: NextStep, cited: HootieNode[] = []): StepAbout | undefined =>
+const stepAbout = (s: NextStep, cited: HootieNode[] = []): StepAbout | undefined =>
   s.ref && { ref: s.ref, title: cited.find((n) => n.id === s.ref!.node_id && n.nest_id === s.ref!.nest_id)?.title ?? "" };
 
 export function AnswerBubble({
