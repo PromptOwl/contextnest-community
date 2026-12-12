@@ -1346,7 +1346,7 @@ export default function MyWorkPage() {
           description={`${
             workBulkAction === "approve"
               ? "Each one goes live. Anything that changed since this list loaded is reported back and left alone."
-              : "Each author gets the same reason and the work goes back to them."
+              : "Each author gets the same reason. Each review closes for good; the author can start a new one."
           } ${(() => {
             const titles = reviewItems.filter((w) => workSelected.has(workKey(w))).map((w) => w.title);
             const shown = titles.slice(0, 6).join(", ");

@@ -906,14 +906,19 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
   // Who approved/rejected each version, and why — the row's "approved by X"
   // hint and the reviewer's reason render from this.
   const byVersion = await reviews.versionResolutions(nestId, nodeId);
+  // People by display name, the email only on hover (#768 W3-2).
+  const names = scope.identities
+    ? await displayNames([...allVersions.map((v) => v.editedBy), ...[...byVersion.values()].map((r) => r.resolvedBy)].filter(Boolean))
+    : new Map<string, string>();
+  const nameOf = (email: string | null | undefined) => (email ? names.get(email.toLowerCase()) : undefined);
 
   const enriched = await Promise.all(
     allVersions.map(async (version) => {
       const r = byVersion.get(version.version);
-      const v = scope.identities ? version : withoutEditor(version);
+      const v = scope.identities ? { ...version, editedByName: nameOf(version.editedBy) } : withoutEditor(version);
       const resolution = r
         ? {
-            ...(scope.identities ? { resolvedBy: r.resolvedBy } : {}),
+            ...(scope.identities ? { resolvedBy: r.resolvedBy, resolvedByName: nameOf(r.resolvedBy) } : {}),
             resolutionStatus: r.status,
             // Reviewer notes are the team's discussion, not approved content.
             ...(scope.approvedOnly ? {} : { resolutionNote: r.resolutionNote }),

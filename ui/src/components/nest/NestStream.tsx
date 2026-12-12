@@ -32,6 +32,7 @@ import { relTime } from "../../lib/dates";
 import { PUBLISH, statusWord, verdictActivity, verdictWord } from "../../lib/lifecycle-status";
 import { STREAM_FILTERS, STREAM_FILTER_LABELS, type StreamFilter } from "../../lib/nest-tabs";
 import { mergeStreamPages } from "../../lib/nest-stream-pages";
+import { SEND_BACK_BUTTON_CLASS } from "../../lib/review-actions-style";
 
 interface Props {
   nestId: string;
@@ -299,7 +300,8 @@ function PendingItem({
             <div className="flex gap-2">
               <Button
                 size="sm"
-                variant="destructive"
+                variant={sendingBack ? "outline" : "destructive"}
+                className={sendingBack ? SEND_BACK_BUTTON_CLASS : undefined}
                 onClick={() => void reject()}
                 disabled={(kind.reasonRequired && !reason.trim()) || !!busy}
                 data-testid="nest-stream-reject-confirm"

@@ -78,6 +78,12 @@ export function verdictActivity(kind: ResolutionKind | null | undefined): string
   return `had a change ${verdictWord(kind).toLowerCase()} on`;
 }
 
+/** "Published by Rita": how the history and the Stream name a publish, the
+ *  same words the publish writes into the history (#768 W3-2). */
+export function publishedLine(by: string): string {
+  return `Published by ${by}`;
+}
+
 /** "Sent back by Rita" / "Rejected by Rita": the same words as the badges. */
 export function verdictLine(kind: ResolutionKind | null | undefined, by: string): string {
   return `${verdictWord(kind)} by ${by}`;
