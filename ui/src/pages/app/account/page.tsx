@@ -9,6 +9,7 @@ import { useAuth } from "../../../auth/AuthContext";
 import { updateProfile } from "../../../lib/api";
 import { ChangePasswordDialog } from "../../../components/ChangePasswordDialog";
 import { BrowserAlertsSetting } from "../../../components/BrowserAlertsSetting";
+import { HootieInstructions } from "../../../components/HootieInstructions";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { PageTitle } from "@/components/ui/page-title";
 
 export default function AccountPage() {
-  const { adminStatus, isAdmin, refresh } = useAuth();
+  const { adminStatus, isAdmin, refresh, hootieEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
@@ -118,6 +119,12 @@ export default function AccountPage() {
       </Row>
 
       <BrowserAlertsSetting />
+
+      {hootieEnabled && (
+        <div className="border-b border-border py-5">
+          <HootieInstructions layer="me" />
+        </div>
+      )}
 
       <ChangePasswordDialog open={showPassword} onClose={() => setShowPassword(false)} />
     </div>

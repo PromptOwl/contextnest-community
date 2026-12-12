@@ -24,7 +24,22 @@ interface AnswerParams {
   /** A gateway (LiteLLM, PromptOwl) speaking /v1/messages; null = Anthropic. */
   baseUrl?: string | null;
   system: string;
+  /** Where the stable prefix ends (PO-1656): cached as its own block. */
+  cacheBreak?: number;
   signal?: AbortSignal;
+}
+
+/**
+ * The system prompt as cache blocks. With a break, the stable prefix (rules
+ * and instruction layers, the same across a person's questions) is one block
+ * and what changes per question another, each marked — the prefix hits the
+ * cache even when the documents change. Without one, the whole prompt is one
+ * block, as before.
+ */
+function systemBlocks(system: string, cacheBreak?: number): Array<{ type: "text"; text: string; cache_control: { type: "ephemeral" } }> {
+  const cut = cacheBreak && cacheBreak > 0 && cacheBreak < system.length ? cacheBreak : 0;
+  const parts = cut ? [system.slice(0, cut), system.slice(cut)] : [system];
+  return parts.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } }));
 }
 
 /** A tool the model may call — declaration only; running it is the caller's
@@ -186,9 +201,7 @@ async function* answer(
           max_tokens: 4096,
           // The system prompt carries the retrieved context — the bulk of the
           // request, identical across a conversation's turns — so cache it.
-          system: [
-            { type: "text", text: params.system, cache_control: { type: "ephemeral" } },
-          ],
+          system: systemBlocks(params.system, params.cacheBreak),
           messages,
           thinking: { type: "adaptive" },
           output_config: { effort: "medium" },

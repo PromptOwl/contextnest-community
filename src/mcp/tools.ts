@@ -9,7 +9,7 @@ import type {
 import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
 import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody } from "../nodes/readable-body.js";
+import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
@@ -187,7 +187,7 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
-import { APP_RECIPE, APP_RECIPE_UPDATE_HINT } from "../views/app-recipe.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, appFilesOfView } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
@@ -2084,7 +2084,9 @@ async function resolveLlmBodyGated(
   if (!stewardship) {
     // A pending Surfaces edit is a chat-derived draft: below write, the
     // approved body only (security round 2, M1d).
-    if (await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) {
+    // So is an unapproved version a writer that always drafts left on top
+    // (an org contributor's suggestion; rollup 6 red team F-1).
+    if ((await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
       const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
       if (approvedV == null) return null;
       try {
@@ -3524,6 +3526,16 @@ async function runTool(
         fieldDefs,
       );
       const webUrl = documentWebUrl(ctx.baseUrl, nestId, node.id);
+      // A view's app files (PO-1653): the table and page its blocks bind, so
+      // an agent can read and edit an app file by file. Prose only, like the
+      // lines below; an id this caller can't read is never named.
+      let appFilesLine: string | null = null;
+      if (node.frontmatter.type === "view") {
+        const f = appFilesOfView(node.frontmatter.view);
+        const readable = async (id: string | null) => (id && (await canReadNode(nestId, id, ctx.userId, userEmail).catch(() => false)) ? id : null);
+        const [table, page] = [await readable(f.data), await readable(f.page)];
+        if (table || page) appFilesLine = `**App files:** ${[table ? `table ${table}` : null, page ? `page ${page}` : null].filter(Boolean).join(" · ")}`;
+      }
       const meta = [
         `**Title:** ${node.frontmatter.title}`,
         `**Type:** ${node.frontmatter.type || "document"}`,
@@ -3541,6 +3553,7 @@ async function runTool(
         // App mode (prose only, like the lines above): whether the view has
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
+        appFilesLine,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,

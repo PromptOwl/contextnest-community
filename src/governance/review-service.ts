@@ -410,7 +410,7 @@ export async function approve(params: {
  * is current, so approving an older version would publish text the reviewer
  * never read. One message for approve, bulk approve and MCP (PO-1736).
  */
-function versionChangedSince(seen: number | undefined, current: number): string | null {
+export function versionChangedSince(seen: number | undefined, current: number): string | null {
   if (seen === undefined || seen === current) return null;
   return `This document changed since you opened it (you were shown v${seen}, it is now v${current}). Read the new changes, then publish.`;
 }

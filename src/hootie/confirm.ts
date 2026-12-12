@@ -23,8 +23,9 @@
  */
 import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
+import { MCP_ADMIN_TOOLS } from "../mcp/tools.js";
 import type { ReadableNest } from "./principal.js";
-import type { ToolOutput } from "./tools.js";
+import type { ToolOutput } from "./agent.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../mcp/annotations.js";
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 
@@ -88,7 +89,7 @@ export type Executor = (
     /** What this Confirm's earlier actions changed (an executor's own keys). */
     touched: Set<string>;
   },
-) => Promise<ConfirmResult["text"] | { text: string; isError: true }>;
+) => Promise<ConfirmResult["text"] | { text: string; isError: true } | { text: string; card: NonNullable<ConfirmResult["card"]> }>;
 
 const executors = new Map<string, Executor>();
 
@@ -115,8 +116,15 @@ const READER_WRITES = new Set([
 
 /** EX-35, said before anything is proposed: fixed copy, naming only a nest
  *  the person can read. */
-const readOnlyHere = (nest: { name: string }) =>
+export const readOnlyHere = (nest: { name: string }) =>
   `${nest.name} is read-only for this person: only its owner, an admin or an editor can change it. Say so, and offer to ask one for access (context_request_access, which you can propose).`;
+
+/** Owner/admin-only tools (MCP_ADMIN_TOOLS), said before anything is
+ *  proposed to someone who doesn't run the nest: fixed copy. */
+export const ownerOnlyHere = (nest: { name: string }) =>
+  `In ${nest.name} only its owner or an admin can do that. Say so, and offer to ask one (a message, which you can propose).`;
+
+export const manages = (nest: { permission: string }) => nest.permission === "owner" || nest.permission === "admin";
 
 const CARD_FULL = "Too many changes for one card. Propose the rest after the person confirms these.";
 
@@ -129,6 +137,8 @@ export interface Proposal {
   fields: ConfirmAction["fields"];
   recipients?: string[];
   diff?: ConfirmAction["diff"];
+  /** A page as it would open (the app tools). */
+  preview?: ConfirmAction["preview"];
   caution?: string;
   /** Overrides the policy's effect (an outside tool's own annotations). */
   effect?: ConfirmAction["effect"];
@@ -149,6 +159,7 @@ export function propose(
 ): ToolOutput {
   if (!ctx.proposals) return { content: `${p.tool} writes; writing is not available here. Tell the person what you would change.`, isError: true };
   if (p.nest && p.nest.permission === "read" && !p.readerMay && !READER_WRITES.has(p.tool)) return { content: readOnlyHere(p.nest), isError: true };
+  if (p.nest && MCP_ADMIN_TOOLS.has(p.tool) && !manages(p.nest)) return { content: ownerOnlyHere(p.nest), isError: true };
   if (changesAccess(p.tool, p.args) && !askedForAccess(ctx.request ?? ctx.turn.userText)) return { content: ACCESS_NOT_ASKED, isError: true };
   const line = ctx.proposals.add(
     {
@@ -161,6 +172,7 @@ export function propose(
       ...(p.caution ? { caution: p.caution } : {}),
       ...(p.recipients ? { recipients: p.recipients } : {}),
       ...(p.diff ? { diff: p.diff } : {}),
+      ...(p.preview ? { preview: p.preview } : {}),
     },
     p.args,
     { run: p.run ?? "mcp", ref: p.ref ?? {} },
@@ -192,6 +204,11 @@ export class Proposals {
 
   get size(): number {
     return this.items.length;
+  }
+
+  /** What was proposed so far, as the card will list it. */
+  get actions(): ConfirmAction[] {
+    return this.items.map((p) => p.action);
   }
 
   /** Returns the line the model sees, or null when the batch is full. */
@@ -273,13 +290,28 @@ export async function confirmBatch(params: {
     try {
       if (!execute) throw new Error(`no executor ${p.run}`);
       const out = await execute(args, { who: params.who, tool: p.action.tool, nestId: p.action.nest_id, ref: p.ref, batch: params.batch, touched });
-      results.push(typeof out === "string" ? { id: p.action.id, ok: true, text: out } : { id: p.action.id, ok: false, text: out.text });
+      results.push(
+        typeof out === "string"
+          ? { id: p.action.id, ok: true, text: out }
+          : "card" in out
+            ? { id: p.action.id, ok: true, text: out.text, card: out.card }
+            : { id: p.action.id, ok: false, text: out.text },
+      );
     } catch (err) {
       console.error("[hootie] a confirmed action failed", err);
       results.push({ id: p.action.id, ok: false, text: "That didn't go through. Nothing else was changed by it." });
     }
   }
   return { status: "done", results };
+}
+
+/** The batches among `ids` still open (not confirmed, cancelled or
+ *  expired): batch id → the person it is bound to. */
+export async function openBatches(ids: string[], now = Date.now()): Promise<Map<string, string>> {
+  const unique = [...new Set(ids.filter(Boolean))].slice(0, 500);
+  if (unique.length === 0) return new Map();
+  const rows = (await getDb().all(`SELECT id, user_id FROM hootie_batches WHERE expires_at > ? AND id IN (${unique.map(() => "?").join(", ")})`, [now, ...unique])) as Array<{ id: string; user_id: string }>;
+  return new Map(rows.map((r) => [r.id, r.user_id]));
 }
 
 /** Tests: forget every stored batch. */

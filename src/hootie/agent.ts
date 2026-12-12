@@ -22,9 +22,48 @@
 import { randomBytes } from "node:crypto";
 import { streamRound, type ModelMessage, type ModelTurn, type ToolSpec } from "./model.js";
 import type { ModelRoute } from "../shared/model-route.js";
-import type { HootieTool, StatusLine } from "./tools.js";
-import { callCap, spend, type TurnContext } from "./turn.js";
+import { callCap, spend, type ToolKind, type TurnContext } from "./turn.js";
 import type { HootieCard } from "./cards.js";
+
+/** What a tool hands back: what the model reads, and maybe a card. */
+export interface ToolOutput {
+  /** What the model reads back. */
+  content: string;
+  isError?: boolean;
+  /** Something for the panel to draw beside the answer (cards.ts). */
+  card?: HootieCard;
+}
+
+/** A status line: server template text, and the node it names (a chip). */
+export interface StatusLine {
+  text: string;
+  node?: { id: string; title: string };
+}
+
+/**
+ * One tool, from any provider (providers/index.ts). The loop knows only
+ * this shape: it validates, spends the tool's budget bucket, shows its
+ * status, runs it as the person and fences the result as data.
+ */
+export interface HootieTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  /** Which budget a call spends (§3.12). */
+  kind: ToolKind;
+  /** What the model hears when that budget is spent (default: no more reads). */
+  budgetRefusal?: string;
+  /** The server's check before anything runs: input shape and every id it
+   *  names against the turn's allowlist. Fixed-copy error, or null. */
+  validate?(input: unknown): string | null;
+  /** The panel's line while it runs: server copy and names the person can read. */
+  status(input: unknown): string | StatusLine | Promise<string | StatusLine>;
+  /** Run as the person. Invalid input is an error result, never a throw. */
+  run(input: unknown, signal: AbortSignal): Promise<ToolOutput>;
+}
+
+/** What the model hears when its searches are spent. */
+export const SEARCHES_SPENT = "No more searches for this question. Answer with the documents you have.";
 
 export type AgentEvent =
   | { type: "text"; text: string }
@@ -67,6 +106,9 @@ export interface AgentParams {
    */
   route?: ModelRoute;
   system: string;
+  /** Where the system prompt's stable prefix ends (prompt.ts parts): the
+   *  model call caches up to here as well as the whole. */
+  cacheBreak?: number;
   turns: ModelTurn[];
   tools: HootieTool[];
   /** The turn's allowlist and budget (its call cap included). */
@@ -95,7 +137,7 @@ export async function* runAgent(params: AgentParams): AsyncGenerator<AgentEvent>
     await gate();
     if (signal.aborted) return;
     const spent = calls >= maxCalls || turn.answerOnly;
-    const ask = { system: params.system, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
+    const ask = { system: params.system, cacheBreak: params.cacheBreak, messages, signal, ...(specs.length ? { tools: specs, toolChoice: spent ? ("none" as const) : ("auto" as const) } : {}) };
     const round = params.route
       ? params.route.stream((c, model) => streamRound({ ...ask, apiKey: c.apiKey, model, baseUrl: c.baseUrl }), signal)
       : streamRound({ ...ask, apiKey: params.apiKey, model: params.model, baseUrl: params.baseUrl });

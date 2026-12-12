@@ -31,6 +31,8 @@ async function column(nestId: string): Promise<boolean> {
 /** Is chat on for this nest: the server switch, and the nest hasn't turned it off. */
 export async function nestChatEnabled(nestId: string): Promise<boolean> {
   if (!config.TEAM_CHAT_ENABLED) return false;
+  // Hootie's system nest has no chat: nobody can find it in a chat list (rollup 6 W-9).
+  if (await (await import("../nests/system-nest-guard.js")).isSystemNest(nestId)) return false;
   return column(nestId);
 }
 

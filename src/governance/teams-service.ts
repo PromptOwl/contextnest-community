@@ -640,6 +640,7 @@ export async function shareTeamWithNest(params: {
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
 }): Promise<SharedTeamRef[]> {
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const db = getDb();
   let sharedMembers: TeamMember[] = [];
   let sharedTeamName = "";

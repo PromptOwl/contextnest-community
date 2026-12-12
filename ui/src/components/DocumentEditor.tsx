@@ -1,5 +1,6 @@
 /** DocumentEditor — create/edit view; `nodeId === "new"` → POST, else PATCH. Server enforces 403. */
 import { opensInEditor, showsEditingControls } from "../lib/document-mode";
+import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
 import {
   useCallback,
   useDeferredValue,
@@ -163,7 +164,6 @@ import { versionAuthorShort, clientTitle, lastEditParts, type LastEdit } from ".
 import { TaskActivityTimeline } from "./TaskActivityTimeline";
 import { relatedDocs } from "../lib/related";
 import { copyTextWithToast } from "../lib/clipboard";
-import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
 import { ViewAppFullScreen, ViewAppPanel, ViewModeControls, ViewNodePage, useViewAppMode } from "./ViewNodePage";
 import { hasAppDefaultTag, toggleAppDefaultTag } from "../lib/view-app-mode";
@@ -604,11 +604,8 @@ export function DocumentEditor({
   const isRunnable = isNew
     ? newType === "agent" || newType === "skill"
     : nodeType === "agent" || nodeType === "skill";
-  // Orchestrator fetch URL for this nest's runnable nodes — shown inline on
-  // agent/skill nodes so the user sees how an external scheduler pulls them.
-  const serverOrigin =
-    typeof window !== "undefined" ? window.location.origin : "";
-  const runnablesUrl = `${serverOrigin}/nests/${nestId}/runnables`;
+  // No orchestrator URL on the page (PO-1652): the runnables API is
+  // developer API, documented in API.md §9, not something every reader sees.
   // Inline anchored comments (annotations) parked beside the doc. commentMode
   // forces the rendered read view + highlight overlay even for editors, so
   // select-to-comment and painted highlights are reachable without TipTap
@@ -4120,34 +4117,6 @@ export function DocumentEditor({
                   </div>
                 )}
 
-                {/* Runnable-node discovery hint: where an orchestrator fetches this
-              node (+ every other agent/skill in the nest). Shown for agent/skill
-              nodes, including read-only viewers, so the API surface is
-              discoverable from the doc itself. */}
-                {isRunnable && (
-                  <div className="w-full rounded-md border border-dashed bg-muted/40 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-xs font-medium text-muted-foreground">
-                        Orchestrator fetch — this {nodeType === "skill" || newType === "skill" ? "skill" : "agent"} appears here
-                      </span>
-                      <CopyButton
-                        text={runnablesUrl}
-                        variant="ghost"
-                        className="h-6 px-2 shrink-0"
-                        title="Copy URL"
-                      />
-                    </div>
-                    <code className="block text-[11px] font-mono break-all text-foreground/80">
-                      GET {runnablesUrl}
-                    </code>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      Returns every runnable node (published agent/skill) with its
-                      schedule + content, so an external scheduler can discover what to
-                      run and when.
-                    </p>
-                  </div>
-                )}
-
                 {/* Document + ever-present comments rail (Notion/Docs-style):
               editor left, comments a sticky panel on the right. */}
                 <div className="flex flex-col lg:flex-row gap-6 items-start">
@@ -4416,14 +4385,11 @@ export function DocumentEditor({
                               Preview
                             </div>
                             {artifactPreview.trim() ? (
-                              <iframe
-                                srcDoc={artifactPreview}
+                              <ArtifactPreviewFrame
+                                html={artifactPreview}
                                 title="Artifact preview"
-                                // Same isolation as the hosted viewer: no
-                                // allow-same-origin → opaque origin, no host storage.
-                                sandbox="allow-scripts allow-popups allow-modals"
                                 className="w-full flex-1 bg-white"
-                                data-testid="artifact-draft-preview"
+                                testId="artifact-draft-preview"
                               />
                             ) : (
                               <p className="flex-1 flex items-center justify-center text-xs text-muted-foreground">

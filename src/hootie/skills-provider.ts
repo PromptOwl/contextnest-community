@@ -14,8 +14,7 @@
  * reach the model fenced like any document, it can't widen what Hootie may
  * read, and any change it leads to still goes to the person's confirm card.
  */
-import { dataFenceTag } from "./agent.js";
-import type { HootieTool } from "./tools.js";
+import { dataFenceTag, type HootieTool } from "./agent.js";
 import { callAs, MAX_RESULT_CHARS, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";
@@ -26,6 +25,8 @@ export interface NestSkill {
   id: string;
   title: string;
   description: string | null;
+  /** Its tags, as listed (a `subagent` tag makes it a helper too, task-provider.ts). */
+  tags: string[];
 }
 
 const MAX_SKILLS = 40;
@@ -33,14 +34,20 @@ const MAX_SKILLS = 40;
 const SHOWN = 5;
 
 /** The published skills in the person's nests, as the list op returns them. */
-async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
+export async function findSkills(ctx: RegistryContext): Promise<NestSkill[]> {
   const lists = await acrossNests(ctx.principal, async (nest) => {
       const out = await callAs("context_list", { nest: nest.id, type: "skill", status: "published", limit: 50 }, nest, ctx, "read").catch(() => null);
       if (!out || typeof out === "string" || out.isError) return [];
-      const docs = ((out.data as { documents?: unknown[] })?.documents ?? []) as Array<{ id?: unknown; title?: unknown; description?: unknown; type?: unknown; status?: unknown }>;
+      const docs = ((out.data as { documents?: unknown[] })?.documents ?? []) as Array<{ id?: unknown; title?: unknown; description?: unknown; type?: unknown; status?: unknown; tags?: unknown }>;
       return docs
         .filter((d) => d.type === "skill" && d.status === "published" && typeof d.id === "string" && typeof d.title === "string")
-        .map((d) => ({ nest, id: d.id as string, title: d.title as string, description: typeof d.description === "string" ? d.description : null }));
+        .map((d) => ({
+          nest,
+          id: d.id as string,
+          title: d.title as string,
+          description: typeof d.description === "string" ? d.description : null,
+          tags: Array.isArray(d.tags) ? d.tags.filter((t): t is string => typeof t === "string") : [],
+        }));
   });
   return lists.flatMap((l) => l.value).slice(0, MAX_SKILLS);
 }

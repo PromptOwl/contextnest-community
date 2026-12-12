@@ -13,6 +13,7 @@ import { revokeAllHeadlessKeys } from "../auth/headless.js";
 import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
+import { assertNotSystemNest, SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
 import { assertCanGrant, billingConfirmed } from "../auth/seats.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
@@ -956,12 +957,20 @@ const LIVE_ONLY_N = "n.archived_at IS NULL";
 * action to take on an archived nest, and surfacing it to a collaborator would
 * be a card they can only look at.
 */
+/**
+ * Hootie's system nest is reached from Settings → Hootie only: never in a
+ * person's nest list, nor in the lists built on their visible nests — My
+ * Work, My Drafts, the chat list, the Stream, search (rollup 6 W-9).
+ */
+const NOT_SYSTEM_NEST = (col: string) =>
+  `${col} NOT IN (SELECT value FROM server_settings WHERE key = '${SYSTEM_NEST_SETTING}' AND value IS NOT NULL)`;
+
 async function listNestsRaw(
  userId: string,
  opts: { archived?: boolean } = {},
 ): Promise<Nest[]> {
   const db = getDb();
-  const scope = opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY;
+  const scope = `${opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY} AND ${NOT_SYSTEM_NEST("id")}`;
   const orderBy = opts.archived ? "archived_at DESC" : "created_at DESC";
   // Own rows + (for admin/open) all anon-owned. Public discovery is
   // listPublicNests; route layer dedupes by id.
@@ -986,6 +995,7 @@ async function listNestsRaw(
   )) as Nest[];
 }
 
+
 /**
  * Put a nest away: hidden and read-only, nothing deleted. Idempotent.
  *
@@ -999,6 +1009,7 @@ async function listNestsRaw(
  * to prevent.
  */
 export async function archiveNest(nestId: string): Promise<void> {
+  await assertNotSystemNest(nestId, "delete");
   await getDb().transaction(async (tx) => {
     await tx.run(
       "UPDATE nests SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
@@ -1229,6 +1240,7 @@ async function listVisibleNestsRaw(
         AND LOWER(s.user_email) = LOWER(u.email)
        ${opts.readable ? "LEFT JOIN grants g ON g.nest_id = n.id AND g.user_id = ?" : ""}
       WHERE ${LIVE_ONLY_N}
+        AND ${NOT_SYSTEM_NEST("n.id")}
         AND (n.user_id = ?
          OR nc.user_id IS NOT NULL
          OR s.id IS NOT NULL
@@ -1287,6 +1299,7 @@ export async function getNest(nestId: string): Promise<Nest | null> {
 
 export async function deleteNest(nestId: string): Promise<void> {
   const db = getDb();
+  await assertNotSystemNest(nestId, "delete");
 
   // Queued seals would write the nest's files back after the folder is gone:
   // drop them, and let a seal already running finish first.
