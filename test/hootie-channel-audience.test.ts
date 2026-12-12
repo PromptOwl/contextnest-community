@@ -190,6 +190,15 @@ describe("PO-1757: a channel answer draws only on what every member of the chann
     expectDeclined(answer, "Kestrel", "Board memo");
   });
 
+  it("denied: an ask posted from REST or MCP (post: true) follows the same rule", async () => {
+    scriptedAnswer = "The target is Kestrel Labs [[Board memo]].";
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/ask`, { channel: "general", question: "what does the board memo say about the acquisition target?", post: true }, dana.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(handed()).not.toContain("Kestrel");
+    expect(r.data.answer).toMatch(/everyone in #general can read/);
+    expect(r.data.answer).not.toContain("Kestrel");
+  });
+
   it("denied: a document only some members can read is not offered by a search either", async () => {
     scriptedRounds = [{ calls: [{ name: "context_search", input: { query: "acquisition target" } }] }];
     scriptedAnswer = "Kestrel Labs.";
@@ -222,6 +231,8 @@ describe("PO-1757: a channel answer draws only on what every member of the chann
     const theirs = await must(jsonRequest(app, "GET", `/nests/${nestId}/channels/general?thread=${threadId}`, undefined, rita.apiKey));
     const card = (v: any) => [v.thread.post, ...v.thread.replies].find((m: any) => m.confirm)?.confirm;
     expect(card(mine)?.card?.actions?.[0]?.tool).toBe("context_update");
+    // walk 1 W-8: the card's "before" is the body people read, no frontmatter.
+    expect(card(mine)?.card?.actions?.[0]?.diff?.before?.trim()).toBe("Vacation policy: everyone gets 25 days a year.");
     expect(card(theirs)).toEqual({ open: true, count: 1, card: null });
   });
 

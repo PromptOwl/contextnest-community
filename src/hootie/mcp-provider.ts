@@ -31,6 +31,7 @@
 import { createHash } from "crypto";
 import { config } from "../config.js";
 import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, handleToolCall, type ToolResult } from "../mcp/tools.js";
+import { parseDocument } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
@@ -495,7 +496,9 @@ async function proposeEntry(
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
-    const body = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
+    const read = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
+    // A governed read is the approved version whole: the card shows its body only (walk 1 W-8).
+    const body = typeof read === "string" && read.startsWith("---\n") ? parseDocument(`${args.id}.md`, read, args.id).body : read;
     if (typeof body === "string") diff = { before: body, after: args.mode === "append" ? `${body}\n\n${args.content}` : args.content };
   }
   const effect = effectOf(entry.name, args);

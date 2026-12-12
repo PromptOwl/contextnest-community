@@ -208,6 +208,17 @@ describe("EX-21: Home opens with what changed and what waits", () => {
   });
 });
 
+describe("walk 1 W-5: a line Hootie wrote names Hootie, not its handle", () => {
+  it("'Hootie (for Dana Ortiz) created it'", async () => {
+    const { createNode } = await import("../src/nodes/service.js");
+    const r = await createNode(fernhill, { title: "Hootie follow-up page", content: "# Follow-up", client: { agent: "hootie" } }, dana.email);
+    await resetVisits();
+    const { data } = await briefing(priya);
+    const line = data.changed.find((l: any) => l.node_id === r.node.id);
+    expect(line?.why).toMatch(/^Hootie \(for Dana Ortiz\) /);
+  });
+});
+
 describe("EX-21.3 (denied): nobody learns of what they can't read", () => {
   it("Sam's edit to a Juniper document never reaches Vic, not as a line, a count or a word", async () => {
     await must(as(sam).patch(`/nests/${juniper}/nodes/${boardPayId}`, { content: "# Pay\n\nBands, revised." }));
@@ -220,6 +231,17 @@ describe("EX-21.3 (denied): nobody learns of what they can't read", () => {
     for (const needle of [BOARD_PAY, boardPayId, juniper, "Juniper\""]) expect(text).not.toContain(needle);
     // Nor is it in what the model was given for him.
     for (const c of modelCalls) expect(c.facts).not.toContain(BOARD_PAY);
+  });
+
+  it("the server admin who is not on a nest learns nothing of it either", async () => {
+    const pelican = (await must(as(dana).post("/nests", { name: "Pelican" }))).nest.id;
+    await must(as(dana).post(`/nests/${pelican}/collaborators`, { email: sam.email, permission: "write" }));
+    await must(as(sam).post(`/nests/${pelican}/nodes`, { title: "Pelican offsite plan", content: "# Offsite" }), 201);
+    await resetVisits();
+    // Control: Dana, on the nest, is told.
+    expect(JSON.stringify((await briefing(dana)).data)).toContain("Pelican offsite plan");
+    const { data } = await briefing(priya);
+    expect(JSON.stringify(data)).not.toContain("Pelican");
   });
 
   it("EX-21.3b: a cached paragraph is served only for the facts it was written from", async () => {
@@ -303,6 +325,8 @@ describe("EX-21.11: MCP parity", () => {
     expect(b.waiting.map((l: any) => l.id)).toEqual(home.waiting.map((l: any) => l.id));
     expect(b.key).toBe(home.key);
     expect(r.result.content[0].text).toContain("Juniper notes");
+    // walk 1 W-11: "(since <date>)" or "(the last 7 days)", never "since the last 7 days".
+    expect(r.result.content[0].text).toMatch(/^# Briefing \((since \S+|the last 7 days)\)/);
     expect(modelCalls).toHaveLength(0);
   });
 });

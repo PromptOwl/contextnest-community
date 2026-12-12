@@ -10,7 +10,8 @@
  *
  * Built in one place: prepareTurn() puts the audience on the turn's
  * principal, and every document the turn reads passes `narrow()` — the first
- * retrieval and each search (resolveContext), the standing documents. Reads
+ * retrieval and each search (resolveContext), the standing documents, a nest
+ * agent's own document (prepare.ts persona). Reads
  * that don't go through it are not offered in a channel turn (`allows`);
  * writes still become proposals on the asker's own card.
  *

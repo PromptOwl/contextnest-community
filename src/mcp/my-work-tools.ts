@@ -203,5 +203,5 @@ async function briefingSection(ctx: MyWorkContext): Promise<ToolResult> {
   const scoped = ctx.crossNest === true ? null : ctx.nestId;
   const b = await buildBriefing({ userId: ctx.userId, email: ctx.userEmail, since: await currentSince(ctx.userId), onlyNestId: scoped });
   const briefing = { ...b, summary: scoped || b.quiet ? null : await cachedSummary(ctx.userId, b.key) };
-  return { text: `# Briefing (since ${briefing.since ?? "the last 7 days"})\n${briefing.summary ? `${briefing.summary}\n\n` : ""}${briefingFacts(briefing)}`, data: { briefing } };
+  return { text: `# Briefing (${briefing.since ? `since ${briefing.since}` : "the last 7 days"})\n${briefing.summary ? `${briefing.summary}\n\n` : ""}${briefingFacts(briefing)}`, data: { briefing } };
 }

@@ -30,6 +30,8 @@ import { displayNames } from "../channels/message-meta.js";
 import { licensedReadsAllowed } from "../auth/free-tier.js";
 import type { BriefLine, Briefing } from "./briefing-types.js";
 import { systemSnapshot, words } from "./system-nest.js";
+import { effectiveHootieBrand } from "./brand.js";
+import { HOOTIE_HANDLE } from "../agents/reserved.js";
 
 /** The card's wording is a document in the Hootie system nest (cards/briefing). */
 const why = (key: string, vars?: Record<string, string | null | undefined>) => words("cards/briefing", "why", key, vars);
@@ -329,7 +331,9 @@ async function changedSince(p: { userId: string; email: string; me: string; sinc
   const owners = await ownersOf(items.map((i) => ({ nest: i.nestId, node: i.nodeId })));
   const lines = items.map((it): BriefLine & { mine?: boolean } => {
     const verb = it.kind === "created" ? "created" : it.kind === "approved" || it.kind === "published" ? "published" : it.kind === "rejected" ? "sent back" : "edited";
-    const who = it.client?.agent ? `${it.client.agent} (for ${it.authorName ?? it.author ?? "someone"})` : (it.authorName ?? it.author);
+    // Hootie's writes carry its handle; the line shows its name (walk 1 W-5).
+    const agent = it.client?.agent === HOOTIE_HANDLE ? effectiveHootieBrand().name : it.client?.agent;
+    const who = agent ? `${agent} (for ${it.authorName ?? it.author ?? "someone"})` : (it.authorName ?? it.author);
     const mine = owners.get(`${it.nestId}\u0000${it.nodeId}`) === p.me;
     return {
       id: `changed:${it.nestId}:${it.nodeId}@${it.version}`,

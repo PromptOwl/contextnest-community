@@ -152,7 +152,10 @@ export async function prepareTurn(r: TurnRequest): Promise<PreparedTurn | null> 
   const notes = people && colleagues && mayNameSomeone(message) ? people.namedLines(people.namedIn(message, await colleagues()), extractMentions(message).length > 0) : [];
   // A nest agent's instructions: an approved (published) document, like the
   // standing ones, and like them guidance on HOW to answer, never more access.
-  const persona = r.persona
+  // In a channel its document passes the audience rule like any other
+  // (audience.ts): if someone there can't read it, its instructions stay out.
+  const personaReadable = !r.persona?.id || !audience || (await audience.narrow([{ id: r.persona.id, frontmatter: { status: "published" } }])).length > 0;
+  const persona = r.persona && personaReadable
     ? `You are answering as the nest agent "${r.persona.title}" (@${r.persona.handle}), for this person, with only what they can read. Its instructions, from its published document:\n<documents>\n${r.persona.instructions.replace(/<\/?documents/gi, "< documents")}\n</documents>`
     : "";
   const prompt = (canSearch: boolean) =>
