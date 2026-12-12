@@ -182,7 +182,7 @@ class StewardsPage {
 
   /** The Role dropdown of a dialog. */
   roleSelect(dialog = this.assignDialog) {
-    return dialog.getByRole('combobox').filter({ hasText: /can approve|can edit|read-only/ });
+    return dialog.getByRole('combobox').filter({ hasText: /can publish|can edit|read-only/ });
   }
 
   /** The error shown at the top of a dialog. */
