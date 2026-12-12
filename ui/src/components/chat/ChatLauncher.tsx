@@ -91,9 +91,9 @@ const fail = (fallback: string) => (e: unknown) => {
 
 /** The slide-over's way to Hootie on this page (one side panel at a time). */
 function AskHootie() {
-  const { hootieEnabled, hootieBrand, runnerKeyConfigured, isAdmin } = useAuth();
+  const { hootieEnabled, hootieBrand } = useAuth();
   const [, openHootie] = useSidePanel("hootie");
-  if (!hootieEnabled || (!runnerKeyConfigured && !isAdmin)) return null;
+  if (!hootieEnabled) return null;
   return (
     <button type="button" onClick={() => openHootie(true)} className="order-last h-8 shrink-0 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted" data-testid="slide-over-hootie">
       Ask {hootieBrand.name}

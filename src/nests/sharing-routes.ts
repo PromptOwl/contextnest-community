@@ -16,7 +16,7 @@ import {
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { addCollaborator } from "./sharing-service.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { canSeeRoster, listNestPeople, mayNameByUserId } from "./people-service.js";
+import { listNestPeople, mentionablePeople, mayNameByUserId } from "./people-service.js";
 import { setReaderMode } from "./service.js";
 import { setNestVisibility } from "./visibility-service.js";
 import {
@@ -190,12 +190,10 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
 sharingRoutes.get("/mentionable", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
-  const people = await listNestPeople(nestId);
   // A server admin (and any write-tier caller) is not necessarily a listed
   // person — canSeeRoster doesn't lock them out of their own nest's picker.
-  if (!(await canSeeRoster(nestId, userId, await resolveCallerEmail(userId), people))) {
-    throw new ForbiddenError("Only people on this nest can see its roster");
-  }
+  const people = await mentionablePeople(nestId, userId, await resolveCallerEmail(userId));
+  if (!people) throw new ForbiddenError("Only people on this nest can see its roster");
   // Name + email only: the picker shows a person and inserts their address.
   // `source` (owner/collaborator/team/steward/grant) stays out — how someone
   // got access is not the mention picker's business. Nest people only, never

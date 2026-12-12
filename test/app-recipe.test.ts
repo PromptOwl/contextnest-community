@@ -67,7 +67,7 @@ describe("EX-3 (agent): the server-level endpoint carries the same recipe", () =
 
 describe("EX-4: Hootie knows the recipe and that it cannot build the app itself", () => {
   it("the system prompt holds the recipe and the limit", async () => {
-    const { buildSystemPrompt } = await import("../src/hootie/routes.js");
+    const { buildSystemPrompt } = await import("../src/hootie/prompt.js");
     const p = buildSystemPrompt({ nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] });
     for (const re of STEPS) expect(p).toMatch(re);
     expect(p).toMatch(/cannot (create|make)/i);

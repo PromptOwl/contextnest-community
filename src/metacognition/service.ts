@@ -45,6 +45,8 @@ import { runTool, toolsFor, mcpTokenFrom, defang, type ToolContext } from "./too
 import { notifyOn } from "./config.js";
 import { McpPool } from "./mcp-client.js";
 import { classifyRunFailure } from "../surfaces/services/judge-failure.js";
+import { noModelKeyReason } from "../shared/model-key-copy.js";
+import { hasEntitlement } from "../auth/entitlements.js";
 
 /** Runs in flight, so shutdown and tests can wait for them. */
 const inFlight = new Set<Promise<void>>();
@@ -312,7 +314,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   const env = await storedEnvValues(nestId);
   const credential = credentialOverride !== undefined ? credentialOverride : resolveModelCredential(env);
   if (!credential) {
-    await skip("No model key: this server has no PromptOwl model gateway and no own Anthropic key. Add one under Settings, or the nest's runner key.");
+    await skip(noModelKeyReason(hasEntitlement("byok")));
     return;
   }
 

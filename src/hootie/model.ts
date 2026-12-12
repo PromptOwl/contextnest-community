@@ -11,6 +11,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { config } from "../config.js";
 import { isBillingError } from "../shared/model-route.js";
+import { isScripted, scriptedRound } from "./scripted-model.js";
 
 export interface ModelTurn {
   role: "user" | "assistant";
@@ -23,7 +24,6 @@ interface AnswerParams {
   /** A gateway (LiteLLM, PromptOwl) speaking /v1/messages; null = Anthropic. */
   baseUrl?: string | null;
   system: string;
-  turns: ModelTurn[];
   signal?: AbortSignal;
 }
 
@@ -56,7 +56,7 @@ export interface RoundResult {
   assistant: unknown[];
 }
 
-export interface RoundParams extends Omit<AnswerParams, "turns"> {
+export interface RoundParams extends AnswerParams {
   messages: ModelMessage[];
   /** Offered to the model; none → a plain request. */
   tools?: ToolSpec[];
@@ -88,13 +88,6 @@ export class ToolsRejectedError extends Error {
 }
 
 /**
- * Stream the assistant's answer as text chunks — one plain round, no tools.
- */
-export async function* streamAnswer(params: AnswerParams): AsyncGenerator<string> {
-  yield* streamRound({ ...params, messages: params.turns });
-}
-
-/**
  * One model round: stream its text, return the tool calls it ended on.
  *
  * Adaptive thinking at `medium` effort: a grounded Q&A over a few documents
@@ -113,6 +106,8 @@ export async function* streamAnswer(params: AnswerParams): AsyncGenerator<string
  * once a tool-less request to it then works.
  */
 export async function* streamRound(params: RoundParams): AsyncGenerator<string, RoundResult> {
+  // A test server's scripted model (scripted-model.ts) answers instead.
+  if (isScripted(params.baseUrl)) return yield* scriptedRound(params.messages);
   const client = clientFor(params.apiKey, params.baseUrl ?? null);
   const key = `${params.baseUrl ?? ""}|${params.model}`;
   const withTools = !!params.tools?.length;

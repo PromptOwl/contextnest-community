@@ -29,12 +29,16 @@ import type { RelationsResult } from "../nodes/relations.js";
 import { defuseFence, type Gathered } from "./retrieval.js";
 import { artifactText, isHtmlBody, trimToTokens } from "./artifact-text.js";
 import { STATUS } from "./status.js";
+import type { HootieCard } from "./cards.js";
 import { admitBoard, admitNodeRef, type ToolKind, type TurnContext } from "./turn.js";
+import type { Provider } from "./providers/index.js";
 
 export interface ToolOutput {
   /** What the model reads back. */
   content: string;
   isError?: boolean;
+  /** Something for the panel to draw beside the answer (cards.ts). */
+  card?: HootieCard;
 }
 
 /** A status line: server template text, and the node it names (a chip). */
@@ -49,6 +53,8 @@ export interface HootieTool {
   input_schema: Record<string, unknown>;
   /** Which budget a call spends (§3.12). */
   kind: ToolKind;
+  /** What the model hears when that budget is spent (default: no more reads). */
+  budgetRefusal?: string;
   /**
    * The server's check before anything runs: input shape, allowed values,
    * and every id/title/board against the turn's allowlist. An error message
@@ -81,6 +87,9 @@ export interface ToolContext {
   grantOnly?: boolean;
 }
 
+/** What the model hears when its searches are spent. */
+export const SEARCHES_SPENT = "No more searches for this question. Answer with the documents you have.";
+
 /** Tokens per search: two searches stay well under one anchor's budget. */
 export const SEARCH_BUDGET = 4000;
 /** Tokens of one document body a read hands the model. */
@@ -107,6 +116,7 @@ export function searchNestTool(ctx: ToolContext): HootieTool {
   return {
     name: "search_nest",
     kind: "search",
+    budgetRefusal: SEARCHES_SPENT,
     description:
       "Search this nest for documents. Use it when the documents you have don't answer the question: " +
       "try other words — synonyms, the likely title of the document, the names involved. " +
@@ -519,3 +529,36 @@ export function hootieTools(ctx: ToolContext): HootieTool[] {
     nodeRelationsTool(ctx),
   ];
 }
+
+/** A nest's own panel and its conversations: the eight reads in one nest. */
+export const provider: Provider = {
+  id: "nest",
+  enabled: (ctx) => ctx.principal.nestId !== null,
+  tools: (ctx) => {
+    const nestId = ctx.principal.nestId!;
+    return hootieTools({
+      nestId,
+      userId: ctx.principal.userId,
+      userEmail: ctx.principal.email,
+      baseUrl: ctx.principal.baseUrl,
+      client: ctx.client,
+      gathered: ctx.gathered,
+      turn: ctx.turn,
+      seen: ctx.seen as unknown as ToolContext["seen"],
+      // Someone who reaches the nest only through document or folder shares
+      // has no board surface over REST or MCP, so none here (security r1 F4).
+      grantOnly: ctx.principal.nests.get(nestId)?.permission === "none",
+    });
+  },
+  promptLines: (ctx) => {
+    const { searches, reads } = ctx.turn.budget;
+    return [
+      `If the documents below do not answer the question, search the nest with the search_nest tool before you answer — other words, synonyms, the likely title — up to ${searches} times. Search before writing anything. Documents a search returns count like the ones below and are cited the same way.`,
+      ...(reads > 0
+        ? [
+            `You can also read the nest directly, up to ${reads} times: get_node opens one document in full, list_nodes lists documents and tasks, list_boards then board_items reads a board, review_queue shows what this person can review, node_fields the custom fields, node_relations a task's relations. Name documents and boards only by an id, title or name a document or tool result gave you.`,
+          ]
+        : []),
+    ];
+  },
+};

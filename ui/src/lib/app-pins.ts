@@ -75,14 +75,8 @@ export function pinTileProps(type: string | null | undefined): { isApp?: boolean
  * to my Home. A tile and a document used to say it differently ("Pin to nest
  * front" / "Pin for me") for the same two pins.
  */
-export const PIN_WORDS = {
-  everyone: "Pin for everyone",
-  me: "Pin to my Home",
-  unpinEveryone: "Unpin for everyone",
-  unpinMe: "Unpin from my Home",
-  pinnedEveryone: "Pinned for everyone",
-  pinnedMe: "Pinned to your Home",
-} as const;
+export { PIN_WORDS } from "../../../src/shared/glossary-words";
+import { PIN_WORDS } from "../../../src/shared/glossary-words";
 
 export function pinMenuLabels(): { everyone: string; me: string } {
   return { everyone: PIN_WORDS.everyone, me: PIN_WORDS.me };
@@ -119,9 +113,10 @@ export function appsEmptyActions(i: {
 }
 
 /**
- * Whether the Hootie panel would open for this person: the server switch is
- * on, and there is a model key (or they are an admin, who sees the panel to
- * fix the key). The same rule HootiePanel applies before it draws anything.
+ * Whether Hootie is worth offering this person (the Apps row's "ask Hootie",
+ * Home opening on it): the server switch is on, and there is a model key (or
+ * they are an admin, who can connect one). Hootie itself shows whenever the
+ * switch is on; without a key its panel says who can fix it (#773 W-3).
  */
 export function hootieAvailable(i: { hootieEnabled: boolean; runnerKeyConfigured: boolean; isAdmin: boolean }): boolean {
   return i.hootieEnabled && (i.runnerKeyConfigured || i.isAdmin);

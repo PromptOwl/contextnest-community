@@ -17,6 +17,7 @@
  */
 import type { HootieTool } from "../hootie/tools.js";
 import { admitNodeRef, type TurnContext } from "../hootie/turn.js";
+import type { Provider } from "../hootie/providers/index.js";
 
 export type ProposalKind = "create_node" | "edit_node";
 
@@ -163,4 +164,13 @@ export function proposalTools(ctx: { turn: TurnContext; proposals: PendingPropos
     },
   };
   return [createTool, editTool];
+}
+
+/** The conversation's write tools, as a provider (ask-nest.ts adds it). */
+export function proposalProvider(proposals: PendingProposal[], max: number): Provider {
+  return {
+    id: "conversation-proposals",
+    tools: (ctx) => proposalTools({ turn: ctx.turn, proposals, max }),
+    promptLines: () => PROPOSAL_PROMPT_LINES,
+  };
 }

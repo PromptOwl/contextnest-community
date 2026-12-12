@@ -19,6 +19,8 @@ export interface McpTool {
   name: string;
   description?: string;
   inputSchema?: unknown;
+  /** The server's own hints (MCP tool annotations), when it sends them. */
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; title?: string };
 }
 
 export interface McpConnection {
@@ -50,7 +52,7 @@ const realConnector: McpConnector = async (server, token) => {
   return {
     async listTools() {
       const res = await client.listTools(undefined, { timeout: TIMEOUT_MS });
-      return res.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
+      return res.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }));
     },
     async callTool(name, args) {
       const res = (await client.callTool({ name, arguments: args }, undefined, { timeout: TIMEOUT_MS })) as {
@@ -75,6 +77,12 @@ let connector: McpConnector = realConnector;
 /** Tests only: replace how connections are made (null restores the real one). */
 export function setMcpConnector(fn: McpConnector | null): void {
   connector = fn ?? realConnector;
+}
+
+/** One connection, through the same connector (and test seam) the pool
+ *  uses; the caller closes it. */
+export function connectMcp(server: McpServerConfig, token: string | null): Promise<McpConnection> {
+  return connector(server, token);
 }
 
 /** Per-run pool: one connection per server, all closed by `closeAll`. */

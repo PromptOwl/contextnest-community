@@ -8,6 +8,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ModelCredential } from "../shared/model-credential.js";
 import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
+import { isScripted, scriptedTurn } from "../hootie/scripted-model.js";
 
 export interface TurnRequest {
   model: string;
@@ -73,6 +74,8 @@ export async function createTurn(params: {
 
 /** One call on one credential: the tuned request, with its one-step retries. */
 async function turnOn(credential: ModelCredential, request: TurnRequest, signal?: AbortSignal): Promise<TurnResult> {
+  // A test server's scripted model (src/hootie/scripted-model.ts) ends the turn at once.
+  if (isScripted(credential.baseUrl)) return scriptedTurn();
   const client = clientFor(credential.apiKey, credential.baseUrl);
   const key = `${credential.baseUrl ?? ""}|${request.model}`;
   const base = {

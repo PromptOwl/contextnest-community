@@ -40,7 +40,7 @@ import { useChatSummary } from "./chat/ChatEntry";
 import { HomeApps } from "./HomeApps";
 import { PinnedDocList } from "./nest/DocPins";
 
-const DUE_TONE = {
+export const DUE_TONE = {
   late: "bg-red-50 text-red-700",
   soon: "bg-amber-50 text-amber-700",
   later: "bg-muted text-muted-foreground",
@@ -231,12 +231,25 @@ export function HomeRailCount() {
   );
 }
 
+/** Where a task or a decision opens — the rail's rows and Hootie's plate
+ *  card (HootieCard.tsx) open the same places. */
+export function useHomeOpeners() {
+  const nav = useAppNav();
+  return {
+    openTask: (t: Pick<api.AssignedItem, "nest_id" | "nest_name" | "node_id">) =>
+      nav.openTask ? nav.openTask(t.nest_id, t.nest_name, t.node_id) : nav.openReview(t.nest_id, t.nest_name, t.node_id),
+    // Every decision is made in its nest's Stream, on every server.
+    openDecision: (d: DecisionRow) => nav.openNestTab?.(d.nest_id, d.nest_name, "stream"),
+  };
+}
+
 export function HomeRail() {
   const nav = useAppNav();
   const qc = useQueryClient();
   const { docPinsEnabled } = useAuth();
   const { work, tasks, decisions, decisionTotal, decisionsByNest } = useRailWork();
   const homePins = useQuery({ ...reads.homeApps(), enabled: docPinsEnabled });
+  const open = useHomeOpeners();
   const nests = useQuery(reads.nestList());
   const chat = useChatSummary();
   const pinned = pinnedNestRows(nests.data?.nests ?? [], chat.data, decisionsByNest);
@@ -263,9 +276,6 @@ export function HomeRail() {
     }
   };
 
-  // Every decision is made in its nest's Stream, on every server.
-  const openDecision = (d: DecisionRow) => nav.openNestTab?.(d.nest_id, d.nest_name, "stream");
-
   return (
     <HomeRailView
       today={localToday()}
@@ -282,9 +292,9 @@ export function HomeRail() {
         api.unpinDoc(d.nest_id, d.node_id, "user").catch((e: any) => toast.error(e?.message || "Couldn't unpin"));
       }}
       markingDone={markingDone}
-      onOpenTask={(t) => (nav.openTask ? nav.openTask(t.nest_id, t.nest_name, t.node_id) : nav.openReview(t.nest_id, t.nest_name, t.node_id))}
+      onOpenTask={open.openTask}
       onMarkDone={(t) => void markDone(t)}
-      onOpenDecision={openDecision}
+      onOpenDecision={open.openDecision}
       onOpenNest={(n) => {
         const row = nestRow(n.id);
         nav.openNest(n.id, n.name, !!(row?.is_owner ?? row?.permission === "owner"), false);

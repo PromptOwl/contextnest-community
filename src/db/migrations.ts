@@ -3054,6 +3054,25 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("117_nest_slack_link_access");
   }
 
+  // 118: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  //   Was 108, 111, then 116_hootie_batches on preview builds; renumbered
+  //   after rollups 3 and 4 (116, 117) when the rollups were stacked. The
+  //   DDL is IF NOT EXISTS, so a database that ran it under an old id
+  //   re-runs it harmlessly.
+  if (!hasMigration("118_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("118_hootie_batches");
+  }
+
   // 120: chat membership rows left behind by people removed from a private
   //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
   //   person's list as a share; every removal path now drops them as it
