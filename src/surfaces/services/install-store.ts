@@ -16,6 +16,8 @@ export interface InstallRow {
   team_id: string | null;
   enterprise_id: string | null;
   bot_user_id: string | null;
+  /** The workspace's name, saved at install and refreshed by Connect Slack (PO-1762). */
+  team_name?: string | null;
   home_nest_id: string | null;
   installed_by_user_id: string | null;
   status: "pending" | "active" | "revoked" | "disconnected";

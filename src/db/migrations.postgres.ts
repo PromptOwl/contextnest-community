@@ -4,6 +4,7 @@ import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
+import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -140,6 +141,7 @@ export const HISTORICAL_MIGRATIONS = [
   "110_seed_item_carried_kinds",
   "111_access_request_invited_by",
   "115_nest_opens_on",
+  "117_surface_connect_slack",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1675,6 +1677,11 @@ export async function runPostgresMigrations(db: DatabaseAdapter): Promise<void> 
 
   // Migration 115 parity: the view a nest opens on (PO-1627).
   await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS opens_on TEXT;");
+
+  // Migration 117 parity: Connect Slack (PO-1762). Link method `oauth` and the
+  // per-person DM switch, the sign-in state's purpose, nonce hash and PKCE
+  // verifier, and the workspace name. Idempotent.
+  await db.exec(connectSlackPostgres());
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

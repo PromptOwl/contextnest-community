@@ -530,11 +530,14 @@ linkPageRoutes.post("/:token", async (c) => {
 // ─── S2a: Slack install routes, settings, verdict log ──────────────────────
 
 import { slackAdminRoutes } from "./adapters/slack/routes.js";
+import { slackConnectRoutes } from "./adapters/slack/connect.js";
 import { getSettings } from "./services/settings-service.js";
 import { SettingsError } from "./core/settings.js";
 import { listWindows } from "./services/report-service.js";
 
 surfacesRoutes.route("/slack", slackAdminRoutes);
+// Connect Slack (PO-1762): a person links their own Slack account from the Account page.
+surfacesRoutes.route("/slack", slackConnectRoutes);
 
 surfacesRoutes.get("/settings", async (c) => {
   try {

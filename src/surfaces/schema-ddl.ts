@@ -1,3 +1,5 @@
+import { identityLinksTableSql, IDENTITY_LINK_INDEXES_SQL } from "./schema-ddl-connect.js";
+
 /**
  * Surfaces S1 tables (PRD §5.3; binding states per §12 R3). One DDL string for
  * both drivers so SQLite (migrations.ts 079) and Postgres
@@ -116,27 +118,8 @@ export function surfacesS1Ddl(now: string): string {
       PRIMARY KEY (install_id, surface_user_id)
     );
 
-    CREATE TABLE IF NOT EXISTS surface_identity_links (
-      id TEXT PRIMARY KEY,
-      org_id TEXT NOT NULL,
-      install_id TEXT NOT NULL REFERENCES surface_installs(id) ON DELETE CASCADE,
-      surface TEXT NOT NULL,
-      surface_user_id TEXT NOT NULL,
-      community_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      method TEXT NOT NULL CHECK(method IN ('explicit', 'auto_email', 'one_time', 'admin_review')),
-      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
-      first_use_confirmed_at TEXT,
-      surface_email_at_link TEXT,
-      auto_match_blocked INTEGER NOT NULL DEFAULT 0,
-      revoked_at TEXT,
-      revoked_by TEXT,
-      revoke_reason TEXT,
-      created_at TEXT NOT NULL DEFAULT ${now},
-      updated_at TEXT NOT NULL DEFAULT ${now}
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_links_active
-      ON surface_identity_links(install_id, surface_user_id) WHERE status = 'active';
-    CREATE INDEX IF NOT EXISTS idx_surface_links_user ON surface_identity_links(community_user_id);
+    ${identityLinksTableSql(now)}
+    ${IDENTITY_LINK_INDEXES_SQL}
 
     CREATE TABLE IF NOT EXISTS surface_link_tokens (
       token_hash TEXT PRIMARY KEY,

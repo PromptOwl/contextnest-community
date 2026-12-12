@@ -1,9 +1,9 @@
 data/
 dist/
-node_modules/
+node_modules
 coverage/
 .env
-ui/node_modules/
+ui/node_modules
 .claude/*
 !.claude/agents/
 # Playwright e2e

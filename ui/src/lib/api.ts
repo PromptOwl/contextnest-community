@@ -6187,6 +6187,36 @@ export const disconnectSurfacesInstall = (id: string) =>
 /** Browser navigations (the server answers with a redirect to Slack). */
 export const slackOAuthStartUrl = (installId: string) => `/surfaces/slack/installs/${encodeURIComponent(installId)}/oauth/start`;
 export const slackHostedOAuthStartUrl = (homeNestId: string) => `/surfaces/slack/hosted/oauth/start?home_nest_id=${encodeURIComponent(homeNestId)}`;
+/** Connect Slack (PO-1762): the person's own Slack link, per connected workspace. */
+export type SlackConnectionState = "connected" | "not_connected" | "needs_reconnect";
+export interface SlackWorkspaceConnection {
+  install_id: string;
+  team_id: string | null;
+  team_name: string | null;
+  state: SlackConnectionState;
+  connection: {
+    link_id: string;
+    slack_user_id: string;
+    slack_name: string;
+    method: string;
+    approvals_dm: boolean;
+    since: string;
+  } | null;
+}
+export interface SlackConnection {
+  available: boolean;
+  workspaces: SlackWorkspaceConnection[];
+}
+export const getSlackConnection = () => request<SlackConnection>("/surfaces/slack/connection");
+export const setSlackApprovalsDm = (installId: string, on: boolean) =>
+  request<{ link_id: string; approvals_dm: boolean }>("/surfaces/slack/connection", {
+    method: "PATCH",
+    body: JSON.stringify({ install_id: installId, approvals_dm: on }),
+  });
+export const disconnectSlack = (installId: string) =>
+  request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
+/** A browser navigation: the server answers with a redirect to Sign in with Slack. */
+export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
 export const listSlackChannels = (installId: string) =>
   request<{ channels: SurfacesChannel[]; truncated: boolean }>(`/surfaces/slack/installs/${encodeURIComponent(installId)}/channels`);
 export const previewSurfacesBinding = (b: { install_id: string; conversation_id: string; nest_id: string; ext_capture_enabled?: boolean }) =>
