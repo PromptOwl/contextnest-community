@@ -514,7 +514,7 @@ describe("governed content", () => {
       owner.apiKey,
     );
     expect(refused.status).toBe(400);
-    expect(String(refused.data.error)).toMatch(/approved/i);
+    expect(String(refused.data.error)).toMatch(/published version/i);
 
     // ...and the refusal is the approval gate, not the document: approve it and
     // the same request mints a link that serves.
