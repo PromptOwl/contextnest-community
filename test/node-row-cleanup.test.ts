@@ -118,6 +118,10 @@ describe("node row cleanup", () => {
       ["surface_seed_items.target", "seed provenance (seed_origin/seed_hash); stale rows are harmless by design"],
       ["surface_seed_mirror.node_id", "org-mirror claim: keeps a person or area from being proposed twice"],
       ["surface_commits.node_id", "Surfaces commit audit; survives the node (life of the nest)"],
+      // Approvals in Slack (PO-1762): the record of each review DM and who decided it from Slack.
+      // Keyed by review_id, and every click or update re-reads the review; node_id is never read
+      // back. A node under open review can't be deleted (423), so its DMs are closed by then.
+      ["surface_approval_dms.node_id", "Slack approval DM record; keyed by review_id, node_id is never read back"],
     ]);
     const NODE_ID_COLUMNS = new Set([
       "node_id",
