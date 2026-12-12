@@ -64,6 +64,12 @@ describe("ReviewPane when the change is no longer in review", () => {
     expect(h).not.toContain('data-testid="review-pane-not-in-review"');
   });
 
+  it("#768 W3-3: Publish promises no version number (the history seals the publish as the next one)", () => {
+    const button = render("pending_review").match(/<button[^>]*data-testid="review-pane-approve"[^>]*>/)?.[0] ?? "";
+    expect(button).toMatch(/title="[^"]+"/);
+    expect(button).not.toMatch(/title="[^"]*\bv\d/);
+  });
+
   it("PO-1683 EX-6: a change the server reports as a draft offers no Publish, says so, and opens the document", () => {
     const h = render("draft");
     expect(h).not.toContain('data-testid="review-pane-approve"');

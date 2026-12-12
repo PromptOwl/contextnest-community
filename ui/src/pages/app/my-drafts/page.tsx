@@ -271,7 +271,7 @@ export default function MyDraftsPage() {
               <div className="rounded-lg border bg-muted/20 px-4 py-6 text-center text-sm text-muted-foreground">
                 {draftSearch
                   ? `No drafts match "${draftSearch}".`
-                  : "No unsubmitted drafts — everything you've written is in review or approved."}
+                  : "No unsubmitted drafts — everything you've written is in review or published."}
               </div>
             ) : (
               <div className="rounded-lg border divide-y overflow-hidden">
@@ -367,9 +367,11 @@ export default function MyDraftsPage() {
                         />
                       )}
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${d.status === "rejected" || d.sent_back
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${d.status === "rejected"
                             ? "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
-                            : "bg-muted text-muted-foreground"
+                            : d.sent_back
+                              ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                              : "bg-muted text-muted-foreground"
                           }`}
                       >
                         {statusWord(d.status, d.sent_back ? "changes" : null)}

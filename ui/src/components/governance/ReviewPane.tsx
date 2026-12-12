@@ -55,6 +55,7 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { isSentBack, statusWord } from "@/lib/lifecycle-status";
+import { SEND_BACK_BUTTON_CLASS } from "@/lib/review-actions-style";
 
 interface ReviewPaneProps {
   nestId: string;
@@ -431,7 +432,7 @@ export function ReviewPane({
               {mode !== "approve" && mode !== "reject" && (
                 <Button
                   variant="outline"
-                  className={workspace ? undefined : "border-amber-300 text-amber-800 hover:bg-amber-50 hover:text-amber-900"}
+                  className={workspace ? undefined : SEND_BACK_BUTTON_CLASS}
                   disabled={processing}
                   onClick={() => (mode === "changes" ? decide("changes") : setMode("changes"))}
                   data-testid="review-pane-request-changes"
@@ -451,7 +452,7 @@ export function ReviewPane({
                   disabled={processing || bodyLoading || !versions}
                   onClick={() => decide("approve")}
                   data-testid="review-pane-approve"
-                  title={`Publishes v${pendingVersion} as the live version.`}
+                  title="Publishes the change you are reading as the live version."
                 >
                   {processing ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />

@@ -317,7 +317,7 @@ test.describe('Document version history', () => {
     expect(await api.versionCount(nest.id, html.id)).toBe(htmlVersions);
   });
 
-  test('CN-VER-005: Verify that in a nest with review on, a never-approved draft shows “Never published — no approved version exists yet.”; rows show “Rejected by” with the reason, “Approved by” with the reviewer’s note, and “Published in review”; a restore is saved as a draft while “AI-active” stays on the approved version; and “Discard draft” goes back to it without adding a version', async ({
+  test('CN-VER-005: Verify that in a nest with review on, a never-approved draft shows “Never published — no approved version exists yet.”; rows show “Rejected by” with the reason, “Published by” with the reviewer’s note, and the publish as “Published by <name>”; a restore is saved as a draft while “AI-active” stays on the approved version; and “Discard draft” goes back to it without adding a version', async ({
     primary_user,
     secondary_user,
     commonFunction,
@@ -351,10 +351,13 @@ test.describe('Document version history', () => {
     const text = await page.dialogText();
     expect(text).toMatch(/Rejected by:\s*\S+/);
     expect(text).toMatch(/Reason: Needs more detail/);
-    expect(text).toMatch(/Approved by:\s*\S+/);
+    expect(text).toMatch(/Published by:\s*\S+/);
     expect(text).toMatch(/Reviewer note: Looks good to me/);
-    expect(text).toMatch(/Published in review/);
-    // The history names the person, never a review id (#768 W2-3).
+    // The history names the person, never a review id (#768 W2-3); one verb
+    // for a publish, the Stream's, and display names, not emails (W3-2).
+    expect(text).toMatch(/Published by \S+/);
+    expect(text).not.toMatch(/Approved by/);
+    expect(text).not.toMatch(/By:\s*\S+@/i);
     expect(text).not.toMatch(/review request [0-9a-f-]{8,}/i);
     await expect(page.versionRow(before.approvedVersion)).toContainText('AI-active');
     await expect(page.discardButton).toHaveCount(0);

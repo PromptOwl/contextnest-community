@@ -12,12 +12,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { APPROVE_BUTTON_CLASS, REJECT_BUTTON_CLASS } from "@/lib/review-actions-style";
+import { APPROVE_BUTTON_CLASS, SEND_BACK_BUTTON_CLASS } from "@/lib/review-actions-style";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
   CheckCircle2,
   XCircle,
+  Undo2,
   Loader2,
   AlertCircle,
   MessageSquare,
@@ -89,11 +90,11 @@ export function ReviewActions({
           </Button>
           <Button
             variant="outline"
-            className={REJECT_BUTTON_CLASS}
+            className={SEND_BACK_BUTTON_CLASS}
             onClick={() => setActionType("changes")}
             data-testid="review-actions-request-changes"
           >
-            <XCircle className="h-4 w-4 mr-2" /> Request changes
+            <Undo2 className="h-4 w-4 mr-2" /> Request changes
           </Button>
           <Button
             variant="ghost"
@@ -163,7 +164,9 @@ export function ReviewActions({
               className={
                 actionType === "approve"
                   ? "bg-green-600 hover:bg-green-700"
-                  : "bg-red-600 hover:bg-red-700"
+                  : actionType === "changes"
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : "bg-red-600 hover:bg-red-700"
               }
             >
               {processing ? (

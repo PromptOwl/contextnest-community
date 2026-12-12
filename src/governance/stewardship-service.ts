@@ -1205,8 +1205,10 @@ function decideApproval(
   return {
     allowed: false,
     reason: held
-      ? `You're a "${held}" on this document — only reviewers (or admins) can approve. Ask the nest owner to grant you the reviewer steward role.`
-      : "You're not a steward on this document, so you can't approve it. Ask the nest owner to add you as a reviewer.",
+      // Answers publish, send back and reject alike, so it names the decision
+      // rather than one verb (#768 W3-15: a refused reject said "approve").
+      ? `You're a "${held}" on this document — only reviewers (or admins) can publish, send back or reject it. Ask the nest owner to grant you the reviewer steward role.`
+      : "You're not a steward on this document, so you can't publish, send back or reject it. Ask the nest owner to add you as a reviewer.",
     role: held,
   };
 }

@@ -2704,7 +2704,8 @@ export function DocumentEditor({
                 resolutionKind={resolutionKind}
                 className="shrink-0 whitespace-nowrap cursor-help"
                 title={lifecycleStatusHint(status, {
-                  submittedBy: pendingReviewBy,
+                  // By name, as every other line names people (#768 W3-9).
+                  submittedBy: pendingReviewBy && displayNameFor(pendingReviewBy, roster?.people).split("@")[0],
                   stewardship: stewardshipEnabled,
                   sentBack: isSentBack(status, resolutionKind),
                 })}

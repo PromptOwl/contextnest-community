@@ -5025,6 +5025,8 @@ export interface StreamItem {
   fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
   rejection?: { by: string; note: string | null; kind: "changes" | "reject" } | null;
+  /** On an `approved` version: who published it, by display name. */
+  publishedBy?: string | null;
 }
 
 export interface StreamFacet {

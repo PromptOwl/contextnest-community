@@ -6,7 +6,7 @@
 import type { StreamItem } from "./api";
 import { versionAgent } from "./version-author";
 import { parseServerDate } from "./dates";
-import { verdictActivity } from "./lifecycle-status";
+import { statusWord, verdictActivity } from "./lifecycle-status";
 import { fieldChangeDetail, fieldChangeVerb } from "../../../src/governance/stream-phrase";
 
 export type StreamFacetKey = "nest" | "tag" | "type" | "author";
@@ -110,6 +110,13 @@ export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields"> 
     default:
       return item.kind;
   }
+}
+
+/** The status chip on a post: Draft, In review, Sent back or Rejected; none
+ *  for a published version (#768 W3-5: Rejected had none). */
+export function postChip(item: Pick<StreamItem, "status" | "rejection">): string | null {
+  if (item.status !== "draft" && item.status !== "pending_review" && item.status !== "rejected") return null;
+  return statusWord(item.status, item.rejection?.kind);
 }
 
 /** What follows the title on a task field change ("to Dana Okafor"), else

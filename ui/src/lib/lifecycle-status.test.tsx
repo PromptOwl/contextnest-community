@@ -57,3 +57,40 @@ describe("surfaces", () => {
     expect(statusWord(rej.status, rej.sent_back ? "changes" : null)).toBe("Rejected");
   });
 });
+
+// #768 third walk-through.
+import { publishedLine } from "./lifecycle-status";
+import { postChip } from "./doc-stream";
+import { SEND_BACK_BUTTON_CLASS, REJECT_BUTTON_CLASS } from "./review-actions-style";
+import { ReviewActions } from "@/components/governance/ReviewActions";
+
+describe("#768 walk 3", () => {
+  it("W3-2: a publish reads Published by <name>, the Stream's words", () => {
+    expect(publishedLine("Rita Reviewer")).toBe("Published by Rita Reviewer");
+  });
+  it("W3-5: a Rejected post carries its chip like Sent back, In review and Draft do", () => {
+    expect(postChip({ status: "rejected", rejection: { by: "Rita", note: null, kind: "reject" } } as any)).toBe("Rejected");
+    expect(postChip({ status: "draft", rejection: { by: "Rita", note: null, kind: "changes" } } as any)).toBe("Sent back");
+    expect(postChip({ status: "pending_review", rejection: null } as any)).toBe("In review");
+    expect(postChip({ status: "draft", rejection: null } as any)).toBe("Draft");
+    expect(postChip({ status: "published", rejection: null } as any)).toBeNull();
+  });
+  it("W3-7: Sent back is amber, Rejected is red; Request changes is an amber button", () => {
+    const sent = renderToStaticMarkup(<LifecycleStatusBadge status="draft" resolutionKind="changes" />);
+    expect(sent).toMatch(/amber/);
+    expect(sent).not.toMatch(/red-/);
+    const rej = renderToStaticMarkup(<LifecycleStatusBadge status="rejected" resolutionKind="reject" />);
+    expect(rej).toMatch(/red-/);
+    expect(SEND_BACK_BUTTON_CLASS).toMatch(/amber/);
+    expect(SEND_BACK_BUTTON_CLASS).not.toBe(REJECT_BUTTON_CLASS);
+    const html = renderToStaticMarkup(
+      <ReviewActions documentTitle="Refund policy" version={2} onApprove={async () => {}} onReject={async () => {}} />,
+    );
+    const button = html.match(/<button[^>]*data-testid="review-actions-request-changes"[^>]*>/)?.[0] ?? "";
+    expect(button).toMatch(/amber/);
+    expect(button).not.toMatch(/red-/);
+  });
+  it("W3-9: the in-review hint names the submitter as given (the page passes a display name)", () => {
+    expect(lifecycleStatusHint("pending_review", { submittedBy: "Dana Editor" })).toMatch(/by Dana Editor/);
+  });
+});
