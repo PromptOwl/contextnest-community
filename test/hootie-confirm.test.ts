@@ -535,6 +535,34 @@ describe("H-B9: a change to a document's text shows before and after", () => {
   });
 });
 
+describe("#776 walk 2 P-1: an unpublished draft is never replaced through Hootie", () => {
+  it("Dana has a draft of a reviewed document: Hootie's rewrite is not proposed, and her draft stays", async () => {
+    const oak = (await jsonRequest(app, "POST", "/nests", { name: "Oakridge handbook" }, priya.apiKey)).data.nest.id as string;
+    expect((await jsonRequest(app, "POST", `/nests/${oak}/collaborators`, { email: dana.email, permission: "write" }, priya.apiKey)).status).toBe(201);
+    expect((await jsonRequest(app, "POST", `/nests/${oak}/stewards`, { scope: "nest", email: sam.email, role: "reviewer" }, priya.apiKey)).status).toBeLessThan(300);
+    const id = (await jsonRequest(app, "POST", `/nests/${oak}/nodes`, { title: "Oakridge vacation", content: "Vacation policy: 25 days." }, priya.apiKey)).data.node.id as string;
+    const at = `/nests/${oak}/nodes/${encodeURIComponent(id)}`;
+    await jsonRequest(app, "POST", `${at}/submit-review`, { note: "first" }, priya.apiKey);
+    expect((await jsonRequest(app, "POST", `${at}/approve`, { note: "ok" }, sam.apiKey)).status).toBe(200);
+    expect((await jsonRequest(app, "PATCH", at, { content: "Vacation policy: 25 days. Carry over 5." }, dana.apiKey)).status).toBe(200);
+    const read = async () => (await jsonRequest(app, "GET", at, undefined, dana.apiKey)).data.node;
+    expect(await read()).toMatchObject({ status: "draft", content: expect.stringContaining("Carry over 5") });
+
+    scriptedRounds = [
+      { calls: [{ name: "context_search", input: { nest: oak, query: "Oakridge vacation" } }] },
+      { calls: [{ name: "context_update", input: { nest: oak, id, content: "Vacation policy: 26 days." } }] },
+      { text: "Done." },
+    ];
+    const { events } = await chat(dana, "make it 26 days in the Oakridge handbook");
+    // No card: Confirm would have replaced the draft with text written from the approved version.
+    expect(confirmCard(events)).toEqual([]);
+    const told = JSON.stringify(resultsAfter(1));
+    expect(told).toMatch(/unpublished draft/);
+    expect(mcpCalls.filter((c) => c.tool === "context_update" && c.ctx.capability === "write")).toEqual([]);
+    expect(await read()).toMatchObject({ status: "draft", content: expect.stringContaining("Carry over 5") });
+  });
+});
+
 describe("M4 (PO-1739): a card that went stale doesn't overwrite", () => {
   const body = async (id: string) => JSON.stringify((await jsonRequest(app, "GET", `/nests/${juniper}/nodes/${encodeURIComponent(id)}`, undefined, priya.apiKey)).data);
   async function proposeOn(title: string, calls: (id: string) => Array<{ name: string; input: unknown }>) {

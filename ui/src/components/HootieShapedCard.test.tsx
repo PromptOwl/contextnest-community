@@ -45,19 +45,22 @@ describe("what shaped this answer", () => {
 // FIX-1657 (e2e 2026-12-06): every Hootie answer now carries this card, and its
 // view calls useAppNav(). The nest's Hootie panel and the chat slide-over are
 // mounted in App.tsx outside every page, so an answer there threw "useAppNav:
-// no AppNavProvider above this page" and blanked the screen. Both must sit
-// inside an AppNavProvider.
+// no AppNavProvider above this page" and blanked the screen. #776 walk 2 B-1:
+// the Chat page's channel threads draw the same card and threw the same way.
+// One provider wraps the whole shell, so every page and both panels sit inside it.
 describe("what shaped this answer: mounted where it can open things", () => {
   const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
-  for (const tag of ["<HootiePanel", "<ChatLauncher"]) {
-    it(`${tag.slice(1)} renders inside an AppNavProvider`, () => {
+  const open = app.indexOf("<AppNavProvider value={appNav}>");
+  const close = app.lastIndexOf("</AppNavProvider>");
+  it("the app's navigation is provided once, around the whole shell", () => {
+    expect(open).toBeGreaterThan(0);
+    expect(app.indexOf("<AppNavProvider value={appNav}>", open + 1)).toBe(-1);
+  });
+  for (const tag of ["<HootiePanel", "<ChatLauncher", "<page.Component", "<DocumentEditor", "<NestView"]) {
+    it(`${tag.slice(1)} renders inside it`, () => {
       const at = app.indexOf(tag);
-      expect(at).toBeGreaterThan(0);
-      const opened = app.lastIndexOf("<AppNavProvider", at);
-      const closedBefore = app.lastIndexOf("</AppNavProvider>", at);
-      expect(opened).toBeGreaterThan(closedBefore);
-      const closedAfter = app.indexOf("</AppNavProvider>", at);
-      expect(closedAfter).toBeGreaterThan(at);
+      expect(at).toBeGreaterThan(open);
+      expect(close).toBeGreaterThan(at);
     });
   }
 });

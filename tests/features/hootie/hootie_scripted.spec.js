@@ -28,6 +28,9 @@
  *                 the card was drawn: Confirm is refused, nothing changes;
  *                 asked again, nothing is proposed
  *   CN-HOOTIE-004 (#773 W-1) a pin card uses the pin menu's words
+ *   CN-HOOTIE-005 (#776 walk 2 B-1) a channel thread holding a Hootie answer
+ *                 with "What shaped this answer" opens: the thread, the
+ *                 shaped panel and the asker's Confirm card, no error page
  */
 
 import { test, expect } from '../../src/lib/base_test.js';
@@ -189,5 +192,40 @@ test.describe('Hootie on Home (scripted model)', () => {
     expect(titles.some((t) => t.startsWith('Pin for everyone'))).toBe(true);
     expect(titles.join(' ')).not.toMatch(/whole team|your Home/);
     await card.getByTestId('hootie-confirm-cancel').click();
+  });
+
+  test('CN-HOOTIE-005 (B-1): a channel thread with a Hootie answer opens, with What shaped this answer and the Confirm card', async ({ primary_user, commonFunction }) => {
+    const w = await arrange(primary_user, commonFunction);
+    const line = `Send it by post too ${w.nonce}.`;
+    const question = `add the post rule to the renewal notice ${w.nonce}`;
+    // In a channel the model is asked the message without its @names.
+    await w.script(question, [{ calls: [{ name: 'context_update', input: { nest: w.juniper.id, id: w.notice.id, append: line } }] }, { text: 'Proposed; confirm it on the card.' }]);
+    const made = await w.api.request('POST', `/nests/${w.juniper.id}/channels`, { name: 'general', purpose: 'Team talk' });
+    expect(made.ok || made.status === 409, `channel: HTTP ${made.status}`).toBe(true);
+    const posted = await w.api.request('POST', `/nests/${w.juniper.id}/nodes/${encodeURIComponent('nodes/channels/general')}/annotations`, { body: `@hootie ${question}` });
+    expect(posted.ok, `post: HTTP ${posted.status}`).toBe(true);
+    const tid = posted.data?.thread?.id;
+    expect(tid).toBeTruthy();
+    // Hootie answers in the thread: an answer with its shaped record and an open card.
+    await expect
+      .poll(async () => {
+        const v = await w.api.request('GET', `/nests/${w.juniper.id}/channels/general?thread=${tid}`);
+        const msgs = [v.data?.thread?.post, ...(v.data?.thread?.replies ?? [])].filter(Boolean);
+        return msgs.some((m) => m.shaped && m.confirm?.card);
+      }, { timeout: 45_000 })
+      .toBe(true);
+
+    const page = primary_user.page;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/nest/${w.juniper.id}/chat?channel=general&thread=${tid}`);
+    const card = page.getByTestId('hootie-card-confirm');
+    await expect(card).toBeVisible(SLOW);
+    await expect(page.getByText('Something broke while rendering this page')).toHaveCount(0);
+    await expect(page.getByTestId('hootie-shaped').first()).toBeVisible();
+    await page.getByTestId('hootie-shaped-toggle').first().click();
+    await expect(page.getByTestId('hootie-shaped-panel').first()).toBeVisible();
+    await expect(card.getByTestId('hootie-confirm-action')).toContainText(w.juniper.name);
+    await card.getByTestId('hootie-confirm-cancel').click();
+    await expect(card).toContainText('Cancelled. Nothing changed.');
   });
 });

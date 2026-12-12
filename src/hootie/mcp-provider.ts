@@ -33,6 +33,7 @@ import { config } from "../config.js";
 import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, handleToolCall, type ToolResult } from "../mcp/tools.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
+import { hasUnsealedDraft } from "../governance/version-service.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
@@ -493,6 +494,12 @@ async function proposeEntry(
     const titled = [...ctx.seen.values()].filter((n) => n.nest_id === nest.id && citationKey(n.title) === key);
     return titled.length === 1 ? (titled[0].type ?? null) : null;
   };
+  // An unpublished draft lives only in the working file, and Hootie reads the
+  // approved text: a rewrite would replace the draft and nothing could bring
+  // it back (#776 walk 2 P-1). The same rule other agent writes follow.
+  if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string" && (await hasUnsealedDraft(nest.id, args.id))) {
+    return { content: UNPUBLISHED_DRAFT, isError: true };
+  }
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
@@ -549,6 +556,10 @@ export async function headsOf(nestId: string, ids: string[]): Promise<Record<str
   }
   return out;
 }
+
+/** What the model is told when a rewrite would replace someone's unpublished draft. */
+const UNPUBLISHED_DRAFT =
+  "Not proposed: this document has an unpublished draft, and you were shown only its approved text, so this change would replace that draft. Tell the person to publish or discard the draft first, or to make the change in the document.";
 
 /** Fixed copy for a card that went stale. */
 export const CHANGED_SINCE = "Not done: this was changed after this card was drawn, so the card no longer shows what it would replace. Ask again to see it as it is now.";
