@@ -79,7 +79,7 @@ export async function postEnableNotice(bindingId: string): Promise<NoticeOutcome
  * handling the same event send it once. Best effort: a failure is logged
  * with a code only and the claim is released.
  */
-export const joinNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null) =>
+const joinNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null) =>
   `${botMention(botUserId) ?? "This app"} listens in this channel for ${escapeMrkdwn(capName(nest))}. It stays quiet unless something looks worth keeping, and then proposes it for a named person to approve. ` +
   `What it keeps: only summaries a named person approves; messages are cleared within ${ttlHours} hours. ` +
   `To leave yourself out, mention ${botMention(botUserId) ?? "this app"} and say "skip me". To stop it in this channel, type /nest leave. ${SERVER_ADMIN_DISCLOSURE}` +

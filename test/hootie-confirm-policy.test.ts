@@ -5,7 +5,8 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import "../src/app.js";
-import { askedForAccess, callSeat, confirmPolicy, effectOf, Proposals, confirmBatch, registerExecutor, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
+import { askedForAccess, confirmPolicy, effectOf, Proposals, confirmBatch, registerExecutor, resetProposalsForTests, BATCH_TTL_MS, GONE } from "../src/hootie/confirm.js";
+import { callSeat } from "../src/hootie/turn.js";
 import { presentAction } from "../src/hootie/present.js";
 import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../src/mcp/annotations.js";
 

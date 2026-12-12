@@ -30,8 +30,6 @@ import { TOOL_CLASSIFICATION, changesAccess, isReadCall } from "../mcp/annotatio
 import type { ConfirmAction, ConfirmCard, ConfirmResult } from "./cards.js";
 import { callSeat } from "./turn.js";
 
-export { callSeat };
-
 export type Policy = "run" | "confirm" | "confirm-strong";
 
 // rotate, disable and retire end something in place (a key, a headless switch, a template): asked twice too (#773 red team RT-F5).

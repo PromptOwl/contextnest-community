@@ -44,7 +44,7 @@ import type { MetacognitionAgent } from "../metacognition/store.js";
 import type { ChannelWatchConfig } from "../metacognition/config.js";
 
 /** How many messages one check reads at most (the newest). */
-export const CHECK_MAX_MESSAGES = 20;
+const CHECK_MAX_MESSAGES = 20;
 const CHECK_MAX_CHARS = 1_000;
 const GAP_MS = 60_000;
 const CLAIM = "server:channel-check";

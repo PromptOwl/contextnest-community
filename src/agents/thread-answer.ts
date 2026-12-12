@@ -34,9 +34,8 @@ import { justWritten } from "../mentions/mention-index.js";
 import { inertAnswer } from "../hootie/inert.js";
 import { settlePartialMarkdown, WORKING_LINE } from "../hootie/partial-markdown.js";
 
-export { WORKING_LINE };
 /** The most often the stored body follows the stream. */
-export const FLUSH_MS = 250;
+const FLUSH_MS = 250;
 
 export interface ThreadAnswerPlace {
   nestId: string;

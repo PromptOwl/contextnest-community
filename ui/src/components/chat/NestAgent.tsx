@@ -203,7 +203,7 @@ export function AgentOffNotice({ name, channel, offBy, offAt }: { name: string; 
 }
 
 /** Story 5 (PO-1553, EX-5): checks paused for the day, and when they start again. */
-export function checksPausedText(name: string, perDay: number, resetsAt: string): string {
+function checksPausedText(name: string, perDay: number, resetsAt: string): string {
   return `${name} has used today's ${perDay} checks in this nest, so it is not checking as you talk. It starts again at ${clockTime(resetsAt)}. Asking it to remember still works.`;
 }
 

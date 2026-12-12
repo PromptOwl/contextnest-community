@@ -206,7 +206,7 @@ async function evaluate(input: {
  * Cold start story 6 (PO-1554, EX-6): a Slack Connect channel is refused by
  * default, and the refusal names the real reason.
  */
-export const SHARED_REFUSED =
+const SHARED_REFUSED =
   "This channel is shared with another organization (Slack Connect). Nest does not save notes from shared channels unless a nest admin turns on external capture for this channel, and even then its cards never show nest text there.";
 
 /** Settings that can never apply to this conversation → 422. */

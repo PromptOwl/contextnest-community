@@ -45,7 +45,7 @@ import { getCurrentVersion } from "../governance/version-service.js";
 import { isPrimeDocument } from "../governance/prime-service.js";
 import { insertNotification } from "../notify/inbox.js";
 import { agentPrincipalOf } from "../agents/principals.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { permissionLevel, resolveNestAccess } from "../shared/access.js";
 import { CodedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { isContainerMember, isPrivateContainer, addPersonMember } from "../chat/containers.js";
 import { channelNameOf } from "./channel-node.js";
@@ -55,14 +55,14 @@ import { lineDiff, locateCard, refreshCard, rememberDismissal, saveMark, suggest
 
 const KIND = "approve_always";
 /** It ends by itself after this many days (PROPOSED in the ticket). */
-export const APPROVE_ALWAYS_DAYS = 90;
+const APPROVE_ALWAYS_DAYS = 90;
 /** At most this many saves an hour per consent; past it, it asks (EX-16, PROPOSED). `CHANNEL_APPROVE_ALWAYS_PER_HOUR`, default 5. */
 export function approveAlwaysPerHour(): number {
   const n = Number(process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR);
   return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 5;
 }
 /** Undo is offered for one day after a save (EX-9). */
-export const UNDO_HOURS = 24;
+const UNDO_HOURS = 24;
 
 /** Tests only: run something just before the save approves (EX-15). */
 export const approveAlwaysTestHooks: { beforeSave?: () => Promise<void> } = {};
@@ -110,7 +110,7 @@ async function consentRows(nestId: string, channelId?: string): Promise<Consent[
 }
 
 /** The consent on this channel, if any (one per channel and agent; the earliest wins). */
-export async function consentFor(nestId: string, channelId: string, agentNode = NEST_AGENT_NODE): Promise<Consent | null> {
+async function consentFor(nestId: string, channelId: string, agentNode = NEST_AGENT_NODE): Promise<Consent | null> {
   return (await consentRows(nestId, channelId)).find((c) => c.agent_node === agentNode) ?? null;
 }
 
@@ -136,16 +136,21 @@ async function endWithReason(nestId: string, c: Consent, why: string): Promise<v
   }).catch(() => {});
 }
 
+/** Can edit this nest (write, admin or owner): one rule for the holder and for the speakers. */
+async function editsNest(nestId: string, userId: string): Promise<boolean> {
+  const a = await resolveNestAccess(nestId, userId).catch(() => null);
+  return !!a && permissionLevel(a.permission) >= permissionLevel("write");
+}
+
 async function isOwnerOrAdmin(nestId: string, userId: string): Promise<boolean> {
   const a = await resolveNestAccess(nestId, userId).catch(() => null);
-  return !!a && (a.permission === "owner" || a.permission === "admin");
+  return !!a && permissionLevel(a.permission) >= permissionLevel("admin");
 }
 
 /** May this person approve the nest agent's new documents here (the rights of a tap on Approve)? */
 async function mayApproveHere(nestId: string, userId: string, email: string, nodeId?: string): Promise<{ ok: boolean; reason: string | null }> {
   if (await agentPrincipalOf(userId)) return { ok: false, reason: ONLY_SIGNED_IN };
-  const access = await resolveNestAccess(nestId, userId).catch(() => null);
-  if (!access || !["write", "admin", "owner"].includes(access.permission)) return { ok: false, reason: NOT_FOR_YOU };
+  if (!(await editsNest(nestId, userId))) return { ok: false, reason: NOT_FOR_YOU };
   const persona = (await getNestAgent(nestId))?.persona.email ?? "";
   const probe = nodeId ?? `nodes/${NEST_AGENT_FOLDER}/approve-always`;
   const v = await canUserApprove(nestId, probe, email, { requestedBy: persona });
@@ -400,8 +405,7 @@ export async function maybeApproveAlways(opts: {
     // published under someone else's approval: it asks.
     for (const author of opts.sourceAuthors ?? []) {
       const row = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [author])) as { id: string } | undefined;
-      const access = row ? await resolveNestAccess(nestId, row.id).catch(() => null) : null;
-      if (!row || (await agentPrincipalOf(row.id)) || !access || !["write", "admin", "owner"].includes(access.permission)) {
+      if (!row || (await agentPrincipalOf(row.id)) || !(await editsNest(nestId, row.id))) {
         return await ask("Approve always saves only what people who can edit this nest said. A person decides this one.");
       }
     }
@@ -469,7 +473,7 @@ export async function maybeApproveAlways(opts: {
 // ─── Undo ──────────────────────────────────────────────────────────────
 
 /** Per reader: may they Undo this saved card (the holder or an owner or admin, within a day, not undone). */
-export async function mayUndo(caller: Caller, mark: SuggestionMark): Promise<boolean> {
+async function mayUndo(caller: Caller, mark: SuggestionMark): Promise<boolean> {
   if (!mark.auto || mark.undone) return false;
   if (Date.now() - Date.parse(mark.auto.at) > UNDO_HOURS * 3600_000) return false;
   if (await agentPrincipalOf(caller.userId)) return false;
