@@ -293,7 +293,10 @@ test.describe('Nest documents', () => {
     const history = page.historyDialog('Alpha Plan');
     await expect(history).toBeVisible(WRITE);
     await expect(history).toContainText('Version 1');
-    await expect(history).toContainText(primaryRole.email, { ignoreCase: true });
+    // The writer by display name, the email on hover (#768 W3-2).
+    const writer = history.locator(`[title="${primaryRole.email.toLowerCase()}" i]`).first();
+    await expect(writer).toBeVisible();
+    await expect(writer).not.toHaveText(/@/);
   });
 
   test('CN-DOC-012: Verify that “Move to folder” moves a document to the chosen folder', async ({ primary_user, commonFunction }) => {
