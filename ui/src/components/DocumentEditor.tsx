@@ -10,6 +10,7 @@ import {
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../lib/api";
+import { DOCUMENT_SHARED_EVENT, type DocumentShared } from "../lib/mention-invite";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
@@ -1297,6 +1298,18 @@ export function DocumentEditor({
     if (isNew) return;
     loadNode();
   }, [isNew, loadNode]);
+
+  // The add-person popup shared this document with someone: they join its
+  // people now, without a reload (walk-through W-6).
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<DocumentShared>).detail;
+      if (!d || d.nestId !== nestId || d.nodeId !== nodeId) return;
+      setCollaborators((prev) => (prev.some((c) => c.toLowerCase() === d.email.toLowerCase()) ? prev : [...prev, d.email]));
+    };
+    window.addEventListener(DOCUMENT_SHARED_EVENT, on);
+    return () => window.removeEventListener(DOCUMENT_SHARED_EVENT, on);
+  }, [nestId, nodeId]);
 
   useEffect(() => {
     if (isNew || !updatedAt || updatedAt === loadedUpdatedAtRef.current) return;
@@ -3731,8 +3744,10 @@ export function DocumentEditor({
                   </div>
                 )}
 
-                {/* Collaborator chips (version authors ∪ document grantees,
-              server-resolved). Created by and Last edited by sit under the title. */}
+                {/* People chips (version authors ∪ document grantees,
+              server-resolved). Not "Collaborators": in the glossary that is
+              nest-wide access, and these are mostly document shares
+              (walk-through W-6). Created by and Last edited by sit under the title. */}
                 {!isNew && collaborators.length > 0 && (
                   <div className="flex flex-col items-start gap-1 text-xs text-muted-foreground">
                     {collaborators.length > 0 && (
@@ -3740,7 +3755,7 @@ export function DocumentEditor({
                         className="inline-flex items-center gap-1.5"
                         title={collaborators.join(", ")}
                       >
-                        Collaborators:
+                        People:
                         <AuthorshipChips
                           collaborators={collaborators}
                           max={5}

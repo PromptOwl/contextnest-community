@@ -34,6 +34,7 @@ import {
 import * as api from "../lib/api";
 import { SystemsPanel } from "./nest/SystemsPanel";
 import { AgentWebhooksPanel } from "./nest/AgentWebhooksPanel";
+import { SlackLinkAccessPanel } from "./nest/SlackLinkAccessPanel";
 
 interface NestSettingsModalProps {
   nestId: string;
@@ -105,6 +106,26 @@ export function NestSettingsModal({
     reviewSlaHours ? String(reviewSlaHours) : "",
   );
   const [accessLog, setAccessLog] = useState(accessLogEnabled);
+  // Slack account links (PO-1624): read here and saved by Save Settings with
+  // the rest, so a pick is not saved before Save and Cancel drops it (walk-through W-8).
+  const [slackAccess, setSlackAccess] = useState<api.SlackLinkAccess | null>(null);
+  const [slackAccessLoaded, setSlackAccessLoaded] = useState<api.SlackLinkAccess | null>(null);
+  useEffect(() => {
+    if (!canManageStewardship) return;
+    let cancelled = false;
+    api
+      .getNestSettings(nestId)
+      .then((s) => s.slack_link_access ?? "ask_owner")
+      .catch(() => "ask_owner" as const)
+      .then((v) => {
+        if (cancelled) return;
+        setSlackAccess(v);
+        setSlackAccessLoaded(v);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nestId, canManageStewardship]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Shown under the SLA field: it's the last control, so the top banner is off-screen.
@@ -205,6 +226,7 @@ export function NestSettingsModal({
     }
     const slaChanged = nextSla !== (reviewSlaHours ?? null);
     const accessLogChanged = accessLog !== accessLogEnabled;
+    const slackAccessChanged = slackAccess !== null && slackAccess !== slackAccessLoaded;
     if (
       !stewardshipChanged &&
       !selfApproveChanged &&
@@ -214,7 +236,8 @@ export function NestSettingsModal({
       !pushConfirmChanged &&
       !creatorReviewsChanged &&
       !slaChanged &&
-      !accessLogChanged
+      !accessLogChanged &&
+      !slackAccessChanged
     ) {
       onClose();
       return;
@@ -232,6 +255,7 @@ export function NestSettingsModal({
         ...(creatorReviewsChanged ? { creator_is_reviewer: creatorReviews } : {}),
         ...(slaChanged ? { review_sla_hours: nextSla } : {}),
         ...(accessLogChanged ? { access_log_enabled: accessLog } : {}),
+        ...(slackAccessChanged && slackAccess ? { slack_link_access: slackAccess } : {}),
       });
       // Trust the server's response, not our optimistic local state, in
       // case the permission check rejected silently or the DB rejected.
@@ -242,7 +266,8 @@ export function NestSettingsModal({
         (pushConfirmChanged && result.require_push_confirmation !== pushConfirm) ||
         result.creator_is_reviewer !== creatorReviews ||
         (slaChanged && (result.review_sla_hours ?? null) !== nextSla) ||
-        (accessLogChanged && result.access_log_enabled !== accessLog)
+        (accessLogChanged && result.access_log_enabled !== accessLog) ||
+        (slackAccessChanged && result.slack_link_access !== slackAccess)
       ) {
         setError(
           "Server did not accept the change. You may not have permission to change these settings.",
@@ -278,7 +303,7 @@ export function NestSettingsModal({
         <DialogHeader>
           <DialogTitle>Settings: {nestName}</DialogTitle>
           <DialogDescription>
-            Admin controls for this nest. Changes apply to all future documents.
+            Admin controls for this nest. Systems and agent webhooks save as you change them; everything else saves with Save Settings.
           </DialogDescription>
         </DialogHeader>
 
@@ -712,7 +737,8 @@ export function NestSettingsModal({
           </div>
           )}
 
-          {/* Acts on its own (each change saves immediately), not via Save. */}
+          {canManageStewardship && <SlackLinkAccessPanel value={slackAccess} onChange={setSlackAccess} disabled={loading} />}
+          {/* Act on their own (each change saves immediately), not via Save. */}
           {canManageStewardship && <SystemsPanel nestId={nestId} />}
           {canManageStewardship && <AgentWebhooksPanel nestId={nestId} />}
         </div>

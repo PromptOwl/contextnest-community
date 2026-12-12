@@ -8,7 +8,8 @@ import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from ".
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
+import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -142,10 +143,18 @@ export const HISTORICAL_MIGRATIONS = [
   "111_access_request_invited_by",
   "115_nest_opens_on",
   "116_review_path_indexes",
+  "117_nest_slack_link_access",
+  "120_orphan_chat_memberships",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
-const ONE_TIME_BACKFILLS = ["086_control_room_ledger", "090_control_room_run_totals", "105_hired_agent_owner_id"];
+const ONE_TIME_BACKFILLS = [
+  "086_control_room_ledger",
+  "090_control_room_run_totals",
+  "105_hired_agent_owner_id",
+  "117_nest_slack_link_access",
+  "120_orphan_chat_memberships",
+];
 
 /**
  * Indexes added to a table that can already hold millions of rows.
@@ -1032,6 +1041,17 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     );
   `);
 
+  // A migration that ran under an old id (RENUMBERED_MIGRATIONS) counts as
+  // run under its new one: its one-time backfill is not run again.
+  for (const [id, before] of Object.entries(RENUMBERED_MIGRATIONS)) {
+    for (const old of before) {
+      if (await db.get("SELECT id FROM schema_migrations WHERE id = ?", [old])) {
+        await db.run("INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING", [id]);
+        break;
+      }
+    }
+  }
+
   // One-time backfills run under their migration id. The ids are in
   // HISTORICAL_MIGRATIONS (seeded just below), so read what was pending first.
   const pendingOnce = new Set<string>();
@@ -1788,6 +1808,16 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
 
   // Migration 115 parity: the view a nest opens on (PO-1627).
   await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS opens_on TEXT;");
+
+  // Migration 117 parity: what a Slack account link does to nest access
+  // (PO-1624). The backfill runs once: a nest an owner later sets to
+  // ask_owner must not flip back to automatic on the next boot.
+  await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS slack_link_access TEXT NOT NULL DEFAULT 'ask_owner';");
+  if (pendingOnce.has("117_nest_slack_link_access")) await db.exec(SLACK_LINK_ACCESS_BACKFILL);
+
+  // Migration 120 parity: chat membership rows left behind by people removed
+  // from a private nest (rollup 4 walk-through W-2). Once.
+  if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

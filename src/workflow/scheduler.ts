@@ -77,7 +77,11 @@ export async function schedulerTick(now: number = Date.now()): Promise<string[]>
       // already claimed (so no poll-mode runner takes it) and started below.
       // One at a time per agent — a run still going skips this firing.
       const agent = config.FEATURE_METACOGNITION ? await getAgent(s.nest_id, s.agent_node) : null;
-      const serverRun = !!agent?.enabled;
+      // A paused agent does not fire (PO-1731): the run would be created
+      // unclaimed, nothing would ever run it, and fifty of them fill the
+      // nest's cap above. The schedule's clock and count stay where they are.
+      if (agent && !agent.enabled) continue;
+      const serverRun = !!agent;
       const nowIso = new Date(now).toISOString();
       if (agent && serverRun) {
         const busy = await db.get(

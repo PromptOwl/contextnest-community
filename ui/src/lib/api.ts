@@ -53,9 +53,21 @@ export function clearLegacyLocalStorage() {
   }
 }
 
+/** A request, plus the names the caller already shows for the people it may
+ *  raise (lowercased email → display name), so a billing confirm names them
+ *  as the screen did. Never sent: the server answers with addresses only (PO-1637). */
+type RequestOptions = RequestInit & { names?: Record<string, string> };
+
+/** The display names a screen already shows, keyed for RequestOptions.names. */
+export function namesOf(people: Array<{ email: string; name?: string | null }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of people) if (p.name?.trim()) out[p.email.toLowerCase()] = p.name.trim();
+  return out;
+}
+
 async function request<T = any>(
   path: string,
-  options: RequestInit = {},
+  { names, ...options }: RequestOptions = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -90,13 +102,14 @@ async function request<T = any>(
     // (BillingConfirmHost) asks, and a yes resends with the confirm header.
     if (res.status === 409 && data.code === "billing_confirm" && !headers["X-Confirm-Billing"] && typeof window !== "undefined") {
       const ok = await new Promise<boolean>((resolve) => {
+        const changes = ((data.changes ?? []) as BillingChange[]).map((c) => ({ ...c, name: (c.email && names?.[c.email.toLowerCase()]) || undefined }));
         const ev = new CustomEvent<BillingConfirmRequest>(BILLING_CONFIRM_EVENT, {
-          detail: { changes: data.changes ?? [], resolve },
+          detail: { changes, resolve },
           cancelable: true,
         });
         if (window.dispatchEvent(ev)) resolve(false); // no host mounted
       });
-      if (ok) return request<T>(path, { ...options, headers: { ...headers, "X-Confirm-Billing": "true" } });
+      if (ok) return request<T>(path, { ...options, names, headers: { ...headers, "X-Confirm-Billing": "true" } });
       data.error = "Cancelled. Nothing was saved and no one's billing changed.";
     }
     // 401 = the server says we're not logged in. Drop any legacy
@@ -138,8 +151,8 @@ async function request<T = any>(
   // query layer owns the path-to-key mapping (see invalidateForPath there).
   const method = (options.method ?? "GET").toUpperCase();
   if (method !== "GET") readCacheHooks?.invalidatePath(path);
-  // A write that @mentioned someone who can't open the nest (PO-1625): one
-  // listener (MentionInviteHost) asks "Invite Sal?" right after it. The
+  // A write that named someone who lacks access (PO-1625, PO-1788): one
+  // listener (MentionInviteHost) asks right after it whether to add them. The
   // caller's own handling of the response is unchanged.
   const invite = mentionInviteFrom(path, method, data);
   if (invite && typeof window !== "undefined") {
@@ -183,10 +196,12 @@ export function invalidateNestReads(nestId?: string): void {
 }
 
 /** Error thrown by `request` on a non-2xx response, with the parsed body. */
-/** A role change the server says raises someone's billed class (409 billing_confirm). */
+/** A grant the server says gives a billed role (409 billing_confirm). The
+ *  change is this grant's own: no user id, never a seat held elsewhere. */
 export interface BillingChange {
-  userId: string | null;
   email: string | null;
+  /** The name the screen showed for them (RequestOptions.names); client side only. */
+  name?: string;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";
 }
@@ -1178,9 +1193,14 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** What a Slack account link from a card in this nest does to nest access
+   *  (PO-1624). Owner / admin to set. */
+  slack_link_access?: SlackLinkAccess;
   /** Which of the nest's three views it opens on (PO-1627). Default documents. */
   opens_on?: "chat" | "documents" | "stream";
 }
+
+export type SlackLinkAccess = "ask_owner" | "automatic" | "off";
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
 
@@ -1286,6 +1306,7 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    slack_link_access?: SlackLinkAccess;
     /** Owner / nest admin: the view the nest opens on (PO-1627). */
     opens_on?: "chat" | "documents" | "stream";
   },
@@ -2667,12 +2688,14 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 // ─── Access requests (CU-wdqcq041jn) ─────────────────────────────────────
 
 /** PO-1625: ask the nest's owners to invite someone a mention named who is
- *  not in the nest. Read access; nothing changes until an owner approves. */
-export async function requestInvite(nestId: string, email: string, note?: string) {
+ *  not in the nest (read access). PO-1788: with `nodeId`, for someone already
+ *  in the nest, ask that they may edit that document. Nothing changes until an
+ *  owner approves. */
+export async function requestInvite(nestId: string, email: string, note?: string, nodeId?: string) {
   // The same receipt whether or not the address has an account: no id, no "created".
   return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
     method: "POST",
-    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}) }),
+    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}), ...(nodeId ? { node_id: nodeId } : {}) }),
   });
 }
 
@@ -2704,10 +2727,10 @@ export async function getMyAccessRequest(nestId: string, target: AccessTarget) {
   );
 }
 
-export async function approveAccessRequest(nestId: string, id: string, note?: string) {
+export async function approveAccessRequest(nestId: string, id: string, note?: string, names?: Record<string, string>) {
   return request<{ request: AccessRequest }>(
     `/nests/${nestId}/access-requests/${id}/approve`,
-    { method: "POST", body: JSON.stringify(note ? { note } : {}) },
+    { method: "POST", body: JSON.stringify(note ? { note } : {}), names },
   );
 }
 
@@ -4413,10 +4436,12 @@ export async function suggestPeople(q = "") {
 export async function addCollaborator(
   nestId: string,
   data: { email?: string; user_id?: string; permission: string },
+  names?: Record<string, string>,
 ) {
   return request(`/nests/${nestId}/collaborators`, {
     method: "POST",
     body: JSON.stringify(data),
+    names,
   });
 }
 
@@ -4424,10 +4449,11 @@ export async function updateCollaborator(
   nestId: string,
   collabId: string,
   permission: string,
+  names?: Record<string, string>,
 ) {
   return request<{ updated: boolean }>(
     `/nests/${nestId}/collaborators/${collabId}`,
-    { method: "PATCH", body: JSON.stringify({ permission }) },
+    { method: "PATCH", body: JSON.stringify({ permission }), names },
   );
 }
 
@@ -4467,10 +4493,12 @@ export async function createGrant(
     email: string;
     role: "read" | "write";
   },
+  names?: Record<string, string>,
 ) {
   return request<{ grant: Grant }>(`/nests/${nestId}/grants`, {
     method: "POST",
     body: JSON.stringify(data),
+    names,
   });
 }
 
@@ -4491,7 +4519,8 @@ export interface TeamMember {
   userId: string;
   email: string;
   role: TeamRole;
-  /** True = real registered account; false = invited placeholder (from API). */
+  /** True = real registered account; false = invited placeholder. Sent to
+   *  server admins only (PO-1638); absent for everyone else. */
   registered?: boolean;
 }
 
@@ -4796,6 +4825,8 @@ export interface WorkItem {
   /** Access items only (PO-1625): the member who asked an owner to invite
    *  `requested_by` after mentioning them. Absent when they asked themselves. */
   invited_by?: string | null;
+  /** The asker's display name; null when they set none (walk-through W-3). */
+  invited_by_name?: string | null;
   /** Review and access items: the agent run that filed it, if one did. */
   run_id?: string | null;
 }
