@@ -6,6 +6,7 @@
 import type { StreamItem } from "./api";
 import { versionAgent } from "./version-author";
 import { parseServerDate } from "./dates";
+import { statusWord, verdictActivity } from "./lifecycle-status";
 import { fieldChangeDetail, fieldChangeVerb } from "../../../src/governance/stream-phrase";
 
 export type StreamFacetKey = "nest" | "tag" | "type" | "author";
@@ -94,20 +95,28 @@ export function postIdentity(item: Pick<StreamItem, "author" | "authorName" | "c
 }
 
 /** What happened, as the verb before the title. */
-export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields">): string {
+export function postAction(item: Pick<StreamItem, "kind" | "status" | "fields"> & { rejection?: StreamItem["rejection"] }): string {
   if (item.status === "pending_review") return "submitted for review";
   switch (item.kind) {
     case "fields":
       return fieldChangeVerb(item.fields);
+    // The glossary's words: Publish, Sent back, Rejected (#768 W2-1, W2-3).
     case "approved":
-      return "got approval on";
+      return "had a change published on";
     case "rejected":
-      return "got changes requested on";
+      return verdictActivity(item.rejection?.kind);
     case "updated":
       return "edited";
     default:
       return item.kind;
   }
+}
+
+/** The status chip on a post: Draft, In review, Sent back or Rejected; none
+ *  for a published version (#768 W3-5: Rejected had none). */
+export function postChip(item: Pick<StreamItem, "status" | "rejection">): string | null {
+  if (item.status !== "draft" && item.status !== "pending_review" && item.status !== "rejected") return null;
+  return statusWord(item.status, item.rejection?.kind);
 }
 
 /** What follows the title on a task field change ("to Dana Okafor"), else
@@ -217,11 +226,18 @@ export function startNewPostsPoll(o: NewPostsPollOptions): () => void {
 
 /** A post just reviewed in place, as the server will say on the next read:
  *  an approve stores `published` (review-service) and reads as kind
- *  `approved`; a request for changes stores and reads `rejected`. */
+ *  `approved`; a request for changes stores a draft (#768 W-3) and reads as
+ *  kind `rejected` with a "changes" verdict, so it says Sent back. */
 export function reviewedPatch(item: StreamItem, verdict: "approved" | "rejected"): StreamItem {
   return verdict === "approved"
     ? { ...item, status: "published", kind: "approved", review: null }
-    : { ...item, status: "rejected", kind: "rejected", review: null };
+    : {
+        ...item,
+        status: "draft",
+        kind: "rejected",
+        review: null,
+        rejection: { by: item.rejection?.by ?? "you", note: item.rejection?.note ?? null, kind: "changes" },
+      };
 }
 
 /**

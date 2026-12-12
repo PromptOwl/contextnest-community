@@ -89,6 +89,32 @@ describe("a document the caller cannot read answers like a missing one (PO-1722)
     same(hidden, "Layoff plan", gone, "No such plan");
   });
 
+  it("PO-1722 EX-3 two documents share a title and the caller can read one: that one resolves, the other id is never listed", async () => {
+    const app = await createTestApp("key");
+    const owner = await registerUser(app, "priya@fernhill.test", "Priya");
+    const outsider = await registerUser(app, "mallory@outside.test", "Mallory");
+    const nestId = (await jsonRequest(app, "POST", "/nests", { name: "Fernhill" }, owner.apiKey)).data.nest.id as string;
+    // Published before review is on, so a reader of the public nest reads it.
+    const open = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Layoff plan", content: "public text", folder: "public" }, owner.apiKey);
+    expect(open.status, JSON.stringify(open.data)).toBe(201);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner.apiKey);
+    const hidden = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Layoff plan", content: "secret", status: "draft", folder: "board" }, owner.apiKey);
+    expect(hidden.status, JSON.stringify(hidden.data)).toBe(201);
+    const hiddenId = hidden.data.node.id as string;
+    expect(hiddenId).not.toBe(open.data.node.id);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${hiddenId}/submit-review`, {}, owner.apiKey)).status).toBe(201);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey);
+
+    const out = await callTool(app, nestId, outsider.apiKey, "context_approve", { title: "Layoff plan" });
+    expect(out).not.toMatch(/^Node not found/); // the readable one resolved
+    expect(out).not.toMatch(/share the title/); // no ambiguity listing
+    expect(out).not.toContain(hiddenId);
+    // Nothing was decided on the hidden one.
+    const { getDb } = await import("../src/db/client.js");
+    const row = (await getDb().get("SELECT status FROM review_requests WHERE nest_id = ? AND node_id = ?", [nestId, hiddenId])) as { status: string };
+    expect(row.status).toBe("pending");
+  });
+
   it("EX-4 REST approve, reject and cancel-review: unreadable answers exactly like missing", async () => {
     const { app, outsider, nestId, nodeId } = await publicNestWithHiddenDraft();
     const missing = "nodes/no-such-plan";

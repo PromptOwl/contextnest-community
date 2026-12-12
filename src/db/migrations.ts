@@ -3074,8 +3074,9 @@ export function runMigrations(db: Database.Database): void {
   }
   // 120: chat membership rows left behind by people removed from a private
   //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
-  //   person's list as a share; removal now drops them as it happens
-  //   (chat/orphan-memberships.ts), and this clears the ones already there.
+  //   person's list as a share; every removal path now drops them as it
+  //   happens (nests/lost-access.ts), and this clears the ones already there
+  //   (walk-through 2 B-1: public-channel rows the person joined themselves too).
   //   Numbered after the stack's 118 (rollup 5) and 119 (rollup 7).
   if (!hasMigration("120_orphan_chat_memberships")) {
     db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);

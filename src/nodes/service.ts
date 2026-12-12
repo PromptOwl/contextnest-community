@@ -3533,7 +3533,7 @@ export async function updateNode(
       }
       if (pendingReview && !isAuthorEditingOwnReview) {
         throw new LockedError(
-          "This document is awaiting steward review and is locked. Approve or reject the pending review before editing."
+          "This document is awaiting steward review and is locked. Publish, send back or reject the pending review before editing."
         );
       }
 
@@ -3750,7 +3750,7 @@ async function assertNotReviewLocked(
   if (!(await getPendingReview(nestId, nodeId))) return;
   if (canApproveWith(await resolveUserRoles(nestId, userEmail, { nodeId }))) return;
   throw new LockedError(
-    `This document is awaiting steward review and is locked. Approve or reject the pending review before ${action}, or ask a reviewer to.`,
+    `This document is awaiting steward review and is locked. Publish, send back or reject the pending review before ${action}, or ask a reviewer to.`,
   );
 }
 
@@ -4252,7 +4252,7 @@ export function archiveNode(
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     // Refused for reviewers too: approving later could not publish it.
     if (await getPendingReview(nestId, nodeId)) {
-      throw new LockedError("This document is awaiting review. Approve or reject it before archiving.");
+      throw new LockedError("This document is awaiting review. Publish, send back or reject it before archiving.");
     }
     // One cap for REST and MCP alike; the engine stores whatever it is given.
     const reason = opts.reason?.trim().slice(0, ARCHIVE_REASON_MAX);

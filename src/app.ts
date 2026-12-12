@@ -30,7 +30,7 @@ import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomePins } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -2682,6 +2682,7 @@ export function createApp(): Hono<AuthEnv> {
         // Where it actually lives — the thing that was impossible to find.
         folder: folderForNode(d.nodeId),
         status: d.status,
+        sent_back: d.sentBack,
         version: d.version,
         updated_at: d.updatedAt,
       })),
@@ -2813,12 +2814,10 @@ export function createApp(): Hono<AuthEnv> {
       `UPDATE notifications SET read_at = ? WHERE LOWER(user_email) = LOWER(?) AND nest_id = ? AND kind = 'nest_invite' AND read_at IS NULL`,
       [new Date().toISOString(), me, nestId],
     );
-    // Leaving takes the leaver's personal document pins here with them
-    // (CU-wdqcq02crw) — unless they still reach the nest another way (a team,
-    // a share grant). One rule with collaborator removal.
-    if (info.changes > 0) await dropPersonalPinsIfGone(nestId, c.get("userId"));
-    // Leaving a nest is leaving its channels' own nests too (PO-1555).
-    if (info.changes > 0) await (await import("./chat/chat-nests.js")).syncChatNestsOfParent(nestId);
+    // Leaving keeps nothing here unless they still reach the nest another way
+    // (a team, a share grant): the one rule every removal path runs
+    // (nests/lost-access.ts), walk-through B-1.
+    if (info.changes > 0) await (await import("./nests/lost-access.js")).settleLostAccess(nestId, [c.get("userId")]);
     return c.json({ left: info.changes > 0 });
   });
 
@@ -3532,6 +3531,19 @@ export function createApp(): Hono<AuthEnv> {
         // write most often stops. Filing and reading back their OWN request is
         // all this opens; the service 404s a target they can't see, and
         // deciding stays owner/admin-only in the handler.
+        grantNestVisible = access.hasGrant;
+      } else if (
+        parts[1] === "review-queue" &&
+        ((parts.length === 2 && c.req.method === "GET") ||
+          (parts.length === 3 && parts[2] === "bulk" && c.req.method === "POST"))
+      ) {
+        // The review queue (walk-through 2, B-2), for a document or tag steward
+        // and anyone else who reaches this nest only through a share: My Work
+        // opens their review there. The handler narrows it to what they may
+        // decide or asked for themselves, so it shows nothing of the nest past
+        // their own rows (the roster stays closed: canSeeRoster). The row's
+        // Publish goes through the batch route, which decides each document
+        // through the same approve/reject, so it decides only theirs.
         grantNestVisible = access.hasGrant;
       } else if (parts[1] === "pins") {
         // Document pins (CU-wdqcq02crw), for someone who reaches this nest only

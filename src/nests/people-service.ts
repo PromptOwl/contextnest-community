@@ -13,6 +13,7 @@ import {
   listTeamsForUser,
 } from "../governance/teams-service.js";
 import { isServerAdminUserId, resolveNestAccess, permissionLevel } from "../shared/access.js";
+import { isLicenseAdminUserId } from "../auth/license.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { config } from "../config.js";
 import { resolveMention } from "../shared/mentions.js";
@@ -125,6 +126,18 @@ export async function listNestPeople(nestId: string): Promise<NestPerson[]> {
 }
 
 /**
+ * Was the nest itself given to this person: its owner, a collaborator, a
+ * shared team's member or a steward (of any scope)? THE membership rule: who
+ * a public channel, a broadcast and a channel answer's audience count. Not
+ * someone in only through a document share, and not a directory match.
+ * canSeeRoster narrows it (no partial stewards); nothing else re-spells it
+ * (PO-1757: a second spelling drifted and a steward fell out of an audience).
+ */
+export function addedToNest(p: NestPerson): boolean {
+  return p.source !== "grant" && p.source !== "directory";
+}
+
+/**
  * May this caller see who is on the nest? The ONE rule every roster answer
  * uses: GET /mentionable, what a comment or a save says it reached
  * (channels/post-message.ts, REST and MCP alike), the invite offer
@@ -151,7 +164,7 @@ export async function canSeeRoster(
   if (level >= permissionLevel("write")) return true;
   if (level < permissionLevel("read") || access.isPublicReader) return false;
   const me = callerEmail.toLowerCase();
-  return people.some((p) => p.email.toLowerCase() === me && p.source !== "grant" && !p.partial);
+  return people.some((p) => p.email.toLowerCase() === me && addedToNest(p) && !p.partial);
 }
 
 /**
@@ -398,14 +411,10 @@ interface SuggestionRow {
  * for someone the caller already works with, the same people the add-a-person
  * directory offers them (suggestPeopleForUser), for a service identity (whose
  * reserved address belongs to no person), and from a server or license admin,
- * who administers the accounts. Anyone else is named by email. The routes
+ * who administers the accounts (checked here, so both routes ask one thing). Anyone else is named by email. The routes
  * answer an id that fails this exactly as an id that belongs to nobody.
  */
-export async function mayNameByUserId(
-  callerUserId: string,
-  targetUserId: string,
-  isAdmin: boolean,
-): Promise<boolean> {
+export async function mayNameByUserId(callerUserId: string, targetUserId: string): Promise<boolean> {
   // One organization per server: the people on it are colleagues, and the
   // id contract is unchanged. Several organizations share the server: gate.
   if (!config.SHARED_DEPLOYMENT) return true;
@@ -413,7 +422,8 @@ export async function mayNameByUserId(
     | { email?: string | null; is_service?: number | null }
     | undefined;
   if (!target) return false;
-  if (isAdmin || targetUserId === callerUserId || Number(target.is_service ?? 0) === 1) return true;
+  if (targetUserId === callerUserId || Number(target.is_service ?? 0) === 1) return true;
+  if ((await isServerAdminUserId(callerUserId)) || (await isLicenseAdminUserId(callerUserId))) return true;
   const email = (target.email || "").toLowerCase();
   if (!email) return false;
   const offered = await suggestPeopleForUser(callerUserId, email);

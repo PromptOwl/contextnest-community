@@ -13,7 +13,7 @@ import { isChannelId, isChannelNode } from "../channels/channel-node.js";
 import { Hono } from "hono";
 import { recordNodeAccess } from "./access-log.js";
 import type { AuthEnv } from "../auth/middleware.js";
-import { isPublicReader } from "../shared/access.js";
+import { isPublicReader, resolveNestAccess } from "../shared/access.js";
 import { config } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import {
@@ -35,6 +35,7 @@ import { attributeRequest, readClient } from "../shared/client-metadata.js";
 import { getDb } from "../db/client.js";
 import * as stewardship from "./stewardship-service.js";
 import * as reviews from "./review-service.js";
+import { scopedReviewQueue } from "./scoped-review-queue.js";
 import * as feed from "./feed-service.js";
 import * as comments from "./comment-service.js";
 import * as versions from "./version-service.js";
@@ -221,6 +222,12 @@ governanceRoutes.post("/stewards/sync", async (c) => {
   return c.json({ synced: count });
 });
 
+/** One page of a share holder's or document steward's narrowed queue (B-2). */
+async function scopedPage(params: Parameters<typeof scopedReviewQueue>[0], limit: number, offset: number) {
+  const { requests } = await scopedReviewQueue(params);
+  return { requests: requests.slice(offset, offset + limit), total: requests.length };
+}
+
 // GET /nests/:nestId/review-queue[?status=&limit=&offset=&node=]
 governanceRoutes.get("/review-queue", async (c) => {
   const nestId = c.req.param("nestId")!;
@@ -240,14 +247,20 @@ governanceRoutes.get("/review-queue", async (c) => {
   // A document the caller can't read answers like one with no request, so
   // naming an id is no existence or title oracle (red team R2-F2).
   if (node && (await cannotRead(c, nestId, node, email))) return c.json({ requests: [], total: 0 });
-  const result = await reviews.getReviewQueue({
-    nestId,
-    status: status as any,
-    ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
-    ...(node ? { nodeId: node } : {}),
-    limit,
-    offset,
-  });
+  // Someone who reaches the nest only through a share or a document/tag
+  // steward row (walk-through 2, B-2) sees the requests they may decide and
+  // their own, never the nest's whole queue (scopedReviewQueue, one rule with
+  // My Work). Paged after the narrowing, so the total is theirs.
+  const result = (await resolveNestAccess(nestId, c.get("userId"))).permission === "none"
+    ? await scopedPage({ nestId, email, status: status as any, nodeId: node }, limit, offset)
+    : await reviews.getReviewQueue({
+        nestId,
+        status: status as any,
+        ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
+        ...(node ? { nodeId: node } : {}),
+        limit,
+        offset,
+      });
 
   // Annotate each request with the caller's authoritative review capability
   // (the SAME check approve/reject enforce — handles admin/owner/steward scope
@@ -307,6 +320,9 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
     nodeIds?: string[];
     action?: "approve" | "reject";
     note?: string;
+    /** Reject only: "reject" declines for good; absent or "changes" sends
+     *  back for changes (the single route's default). */
+    kind?: "changes" | "reject";
     /** Approve only: the version of each document the reviewer was shown. */
     baseVersions?: Record<string, number>;
     client?: unknown;
@@ -375,6 +391,7 @@ governanceRoutes.post("/review-queue/bulk", async (c) => {
           rejectedBy: userEmail,
           deciderKeyId: c.get("apiKeyId") ?? null,
           note: body.note!,
+          kind: body.kind === "reject" ? "reject" : "changes",
           baseUrl,
         });
         results.push({ nodeId, ok: true });
@@ -902,14 +919,19 @@ governanceNodeRoutes.get("/:nodeId{.+}/versions", async (c) => {
   // Who approved/rejected each version, and why — the row's "approved by X"
   // hint and the reviewer's reason render from this.
   const byVersion = await reviews.versionResolutions(nestId, nodeId);
+  // People by display name, the email only on hover (#768 W3-2).
+  const names = scope.identities
+    ? await displayNames([...allVersions.map((v) => v.editedBy), ...[...byVersion.values()].map((r) => r.resolvedBy)].filter(Boolean))
+    : new Map<string, string>();
+  const nameOf = (email: string | null | undefined) => (email ? names.get(email.toLowerCase()) : undefined);
 
   const enriched = await Promise.all(
     allVersions.map(async (version) => {
       const r = byVersion.get(version.version);
-      const v = scope.identities ? version : withoutEditor(version);
+      const v = scope.identities ? { ...version, editedByName: nameOf(version.editedBy) } : withoutEditor(version);
       const resolution = r
         ? {
-            ...(scope.identities ? { resolvedBy: r.resolvedBy } : {}),
+            ...(scope.identities ? { resolvedBy: r.resolvedBy, resolvedByName: nameOf(r.resolvedBy) } : {}),
             resolutionStatus: r.status,
             // Reviewer notes are the team's discussion, not approved content.
             ...(scope.approvedOnly ? {} : { resolutionNote: r.resolutionNote }),
@@ -1533,7 +1555,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     stewardship.canUserApprove(nestId, nodeId, userEmail, { requestedBy: pending.requestedBy }),
   ]);
   if (!edit.allowed || !approval.allowed) {
-    throw new ForbiddenError("Edit & approve needs both edit and approve rights on this document");
+    throw new ForbiddenError("Edit and publish needs both edit and reviewer rights on this document");
   }
   const { storage } = await engineCache.get(nestId);
   const before = await storage.readDocument(nodeId);
@@ -1544,7 +1566,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     (body.tags !== undefined && (await isPrimeDocument(nestId, body.tags, metadata)))
   ) {
     throw new ForbiddenError(
-      "Prime documents can't be edited and approved in one step — approve or reject it, and leave edits to the author",
+      "Prime documents can't be edited and published in one step — publish, send back or reject it, and leave edits to the author",
     );
   }
 
@@ -1566,7 +1588,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
       ...(body.title !== undefined ? { title: body.title } : {}),
       ...(body.content !== undefined ? { content: body.content } : {}),
       ...(body.tags !== undefined ? { tags: body.tags } : {}),
-      changeNote: body.changeNote || "Reviewer edit before approval",
+      changeNote: body.changeNote || "Reviewer edit before publishing",
       client,
     },
     userEmail,
@@ -1577,7 +1599,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     nodeId,
     approvedBy: userEmail,
     deciderKeyId: c.get("apiKeyId") ?? null,
-    note: body.note || "Approved with reviewer edits",
+    note: body.note || "Published with reviewer edits",
     baseUrl: requestBaseUrl(c.req.url),
     client,
     withEdits: true,
@@ -1656,7 +1678,7 @@ governanceNodeRoutes.get("/:nodeId{.+}/approvers", async (c) => {
   const me = (await resolveCallerEmail(userId)).toLowerCase();
   const people = await listNestPeople(nestId);
   if (!(await canSeeRoster(nestId, userId, me, people))) {
-    throw new ForbiddenError("Only people on this nest can see who approves");
+    throw new ForbiddenError("Only people on this nest can see who can publish");
   }
   if (!(await canReadNode(nestId, nodeId, userId, me))) {
     throw new NotFoundError("Document not found");

@@ -338,6 +338,19 @@ describe("org contributors — drafts without being added", () => {
     expect(await approvedVersion(nestId, bobDoc)).toBeNull();
   });
 
+  it("PO-1721 EX-3: an org contributor submits their own working draft over REST (201, as before)", async () => {
+    const made = await create(bob.apiKey, { title: "Bob Resubmit", content: "First try." });
+    expect(made.status).toBe(201);
+    const id = made.data.node.id as string;
+    // A reviewer sends it back; the working draft is still Bob's.
+    const back = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${id}/reject`, { note: "Tighten it.", kind: "changes" }, owner.apiKey);
+    expect(back.status, JSON.stringify(back.data)).toBeLessThan(300);
+    expect(await pendingReview(nestId, id)).toBeUndefined();
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${id}/submit-review`, {}, bob.apiKey);
+    expect(res.status, JSON.stringify(res.data)).toBe(201);
+    expect((await pendingReview(nestId, id))?.requested_by).toBe(bob.email);
+  });
+
   it("another contributor can't propose over a document someone else has under review (423)", async () => {
     const res = await jsonRequest(
       app,
