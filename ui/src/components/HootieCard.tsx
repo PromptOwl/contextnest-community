@@ -7,20 +7,20 @@
  * (lib/home-rail.ts) and opened where the rail opens them (useHomeOpeners),
  * so Hootie and the rail never disagree about what is on someone's plate.
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Pencil, X } from "lucide-react";
+import { BookOpen, Building2, Check, ChevronRight, ExternalLink, FileText, FolderOpen, Layers, Pencil, ShieldCheck, User, Wrench, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { confirmHootie, viewPageUrl, type ConfirmCard, type ConfirmResult, type HootieCard as Card, type ViewCard } from "@/lib/api";
+import { hootieChanged } from "@/lib/hootie-changes";
+import { confirmHootie, viewPageUrl, type ConfirmCard, type ConfirmResult, type HootieCard as Card, type ShapedCard, type ViewCard } from "@/lib/api";
 import { useAppNav } from "@/lib/app-nav";
 import { decisionRows, dueLabel, railTasks, RAIL_EMPTY, RAIL_TASKS_SHOWN, RAIL_DECISIONS_SHOWN } from "@/lib/home-rail";
 import { localToday } from "@/lib/board-tasks";
 import { DUE_TONE, useHomeOpeners } from "./HomeRail";
 import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
-import type { ReactNode } from "react";
 
 export function HootieCard({ card }: { card: Card }) {
   const open = useHomeOpeners();
@@ -28,9 +28,150 @@ export function HootieCard({ card }: { card: Card }) {
   if (card.kind === "plate") return <PlateCardView card={card} today={localToday()} onOpenTask={open.openTask} onOpenDecision={open.openDecision} />;
   // What was confirmed changed the nests: every list re-reads.
   if (card.kind === "confirm")
-    return <ConfirmCardView card={card} send={confirmHootie} onChanged={() => void qc.invalidateQueries()} renderAfter={(c) => <ViewCardOpen card={c} />} />;
+    return (
+      <ConfirmCardView
+        card={card}
+        send={confirmHootie}
+        onChanged={() => {
+          void qc.invalidateQueries();
+          hootieChanged();
+        }}
+        renderAfter={(c) => <ViewCardOpen card={c} />}
+      />
+    );
   if (card.kind === "view") return <ViewCardOpen card={card} />;
+  if (card.kind === "shaped") return <ShapedCardOpen card={card} />;
   return null;
+}
+
+function ShapedCardOpen({ card }: { card: ShapedCard }) {
+  const nav = useAppNav();
+  return (
+    <ShapedCardView
+      card={card}
+      onOpenNode={(nestId, nestName, nodeId) => nav.openReview(nestId, nestName ?? "", nodeId)}
+      onOpenPage={(page) => nav.openPage?.(page)}
+    />
+  );
+}
+
+const LAYER_ICON = { organization: Building2, nest: FolderOpen, person: User } as const;
+const LAYER_LABEL = { organization: "Organization", nest: "Nest", person: "Yours" } as const;
+
+/**
+ * "What shaped this answer" (PO-1657): the governed layer under an answer —
+ * instruction layers and their versions, the skill it followed, the sources
+ * with version, status and approver, what Hootie did, and that it answered
+ * only from what the person can read. One quiet line, closed until clicked.
+ */
+export function ShapedCardView({
+  card,
+  onOpenNode,
+  onOpenPage,
+  defaultOpen = false,
+}: {
+  card: ShapedCard;
+  onOpenNode: (nestId: string, nestName: string | null, nodeId: string) => void;
+  onOpenPage: (page: "settings" | "account") => void;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const link = "min-w-0 truncate text-left text-foreground underline-offset-2 hover:underline";
+  return (
+    <div className="mt-1.5" data-testid="hootie-shaped">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        data-testid="hootie-shaped-toggle"
+      >
+        <Layers className="h-3 w-3" aria-hidden />
+        What shaped this answer
+        <ChevronRight className={cn("h-3 w-3 transition-transform", open && "rotate-90")} aria-hidden />
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-3 rounded-lg border bg-muted/20 p-3 text-xs" data-testid="hootie-shaped-panel">
+          {card.layers.length > 0 && (
+            <ShapedSection title="Instructions">
+              {card.layers.map((l) => {
+                const Icon = LAYER_ICON[l.layer];
+                const open = () => (l.opens === "node" ? onOpenNode(l.nest_id, null, l.node_id) : onOpenPage(l.opens));
+                return (
+                  <li key={`${l.layer}:${l.node_id}`} className="flex min-w-0 items-center gap-1.5">
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                    <button type="button" className={link} onClick={open}>
+                      {l.layer === "nest" ? l.title : LAYER_LABEL[l.layer]}
+                    </button>
+                    <span className="shrink-0 text-muted-foreground">{l.version == null ? "draft (trying)" : `v${l.version}`}</span>
+                  </li>
+                );
+              })}
+            </ShapedSection>
+          )}
+          {card.skills.length > 0 && (
+            <ShapedSection title="Skill">
+              {card.skills.map((k) => (
+                <li key={`${k.nest_id}:${k.node_id}`} className="flex min-w-0 items-center gap-1.5">
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  <button type="button" className={link} onClick={() => onOpenNode(k.nest_id, k.nest_name, k.node_id)}>
+                    {k.title}
+                  </button>
+                  <span className="shrink-0 text-muted-foreground">
+                    {k.nest_name ? `${k.nest_name} · ` : ""}
+                    {k.version != null ? `v${k.version}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ShapedSection>
+          )}
+          {card.sources.length > 0 && (
+            <ShapedSection title="Sources">
+              {card.sources.map((n) => (
+                <li key={`${n.nest_id}:${n.node_id}`} className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  <button type="button" className={cn(link, "max-w-[60%]")} onClick={() => onOpenNode(n.nest_id, n.nest_name, n.node_id)}>
+                    {n.title}
+                  </button>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded px-1 py-px text-[10px]",
+                      n.status === "published" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+                    )}
+                  >
+                    {n.status === "published" ? "Published" : "Draft"}
+                    {n.version != null ? ` v${n.version}` : ""}
+                  </span>
+                  {n.approved_by && <span className="shrink-0 text-muted-foreground">approved by {n.approved_by}</span>}
+                </li>
+              ))}
+            </ShapedSection>
+          )}
+          {card.tools.length > 0 && (
+            <ShapedSection title="What it did">
+              <li className="flex items-start gap-1.5 text-muted-foreground">
+                <Wrench className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span>{card.tools.join(" · ")}</span>
+              </li>
+            </ShapedSection>
+          )}
+          <p className="flex items-center gap-1.5 border-t pt-2 text-muted-foreground" data-testid="hootie-shaped-note">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            {card.note}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ShapedSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section>
+      <h4 className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{title}</h4>
+      <ul className="space-y-1">{children}</ul>
+    </section>
+  );
 }
 
 function ViewCardOpen({ card }: { card: ViewCard }) {

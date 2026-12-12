@@ -5,15 +5,21 @@
  * layout below) or just the App, edge to edge under the top bar — remembered
  * per user, nest and view; the author's `#view:app` tag sets the default. The
  * app also opens full screen with no Community chrome, and full screen puts
- * `app=1` in the address so the link opens straight into it. */
+ * `app=1` in the address so the link opens straight into it. `app=hootie`
+ * opens it with Hootie beside it: Hootie asks about the view, its writes wait
+ * on the Confirm card, and the app's frame reloads once one goes through. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AppWindow, ArrowLeft, Check, Link2, Maximize2, X } from "lucide-react";
+import { AppWindow, ArrowLeft, Check, Link2, Maximize2, MessageSquareText, X } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
+import { HootiePanel } from "./HootiePanel";
+import { onHootieChanged } from "../lib/hootie-changes";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import * as api from "../lib/api";
 import {
+  appParam,
   appParamOn,
   browserViewStore,
   initialViewMode,
@@ -21,6 +27,7 @@ import {
   saveViewMode,
   viewModeKey,
   withAppParam,
+  type AppLink,
   type ViewMode,
 } from "../lib/view-app-mode";
 
@@ -33,7 +40,9 @@ export interface ViewAppMode {
   showApp: boolean;
   choose: (m: ViewMode) => void;
   fullScreen: boolean;
-  openFullScreen: () => void;
+  /** Full screen with Hootie beside the app (`app=hootie`). */
+  withHootie: boolean;
+  openFullScreen: (link?: AppLink) => void;
   closeFullScreen: () => void;
 }
 
@@ -68,18 +77,18 @@ export function useViewAppMode(r: {
     [key],
   );
 
-  const [fullScreen, setFullScreen] = useState(false);
+  const [fullScreen, setFullScreen] = useState<AppLink | null>(null);
   const pushed = useRef(false);
-  const openFullScreen = useCallback(() => {
-    setFullScreen(true);
-    const next = withAppParam(here(), true);
+  const openFullScreen = useCallback((link: AppLink = "app") => {
+    setFullScreen(link);
+    const next = withAppParam(here(), link);
     if (next !== here()) {
       window.history.pushState(window.history.state, "", next);
       pushed.current = true;
     }
   }, []);
   const closeFullScreen = useCallback(() => {
-    setFullScreen(false);
+    setFullScreen(null);
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     if (pushed.current) {
       pushed.current = false;
@@ -91,11 +100,11 @@ export function useViewAppMode(r: {
 
   // A link carrying app=1 opens straight into full screen; Back leaves it.
   useEffect(() => {
-    if (available && appParamOn(window.location.search)) setFullScreen(true);
+    if (available) setFullScreen(appParam(window.location.search));
     const onPop = () => {
       if (!appParamOn(window.location.search)) {
         pushed.current = false;
-        setFullScreen(false);
+        setFullScreen(null);
         if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
       }
     };
@@ -103,11 +112,13 @@ export function useViewAppMode(r: {
     return () => window.removeEventListener("popstate", onPop);
   }, [available]);
 
-  return { available, mode, showApp: available && mode === "app", choose, fullScreen: available && fullScreen, openFullScreen, closeFullScreen };
+  return { available, mode, showApp: available && mode === "app", choose, fullScreen: available && !!fullScreen, withHootie: available && fullScreen === "hootie", openFullScreen, closeFullScreen };
 }
 
 /** Page | App and Full screen, for the document top bar. Nothing without an app. */
 export function ViewModeControls({ vm }: { vm: ViewAppMode }) {
+  // With Hootie only where Hootie answers (on, and a model key to answer with).
+  const { hootieEnabled, runnerKeyConfigured, hootieBrand } = useAuth();
   if (!vm.available) return null;
   return (
     <>
@@ -136,9 +147,22 @@ export function ViewModeControls({ vm }: { vm: ViewAppMode }) {
           </button>
         ))}
       </div>
-      <Button variant="ghost" size="sm" className="h-8" onClick={vm.openFullScreen} title="Open the app full screen" data-testid="view-full-screen">
+      <Button variant="ghost" size="sm" className="h-8" onClick={() => vm.openFullScreen()} title="Open the app full screen" data-testid="view-full-screen">
         <Maximize2 className="h-4 w-4" />
       </Button>
+      {hootieEnabled && runnerKeyConfigured && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8"
+          onClick={() => vm.openFullScreen("hootie")}
+          title={`Open the app full screen with ${hootieBrand.name} beside it`}
+          data-testid="view-open-with-hootie"
+        >
+          <MessageSquareText className="h-4 w-4 sm:mr-1.5" />
+          <span className="hidden text-xs sm:inline">With {hootieBrand.name}</span>
+        </Button>
+      )}
     </>
   );
 }
@@ -211,12 +235,33 @@ export function ViewNodePage({ nestId, nodeId, title, onBack, version, reloadKey
   );
 }
 
+/** A document Hootie cites, from beside the app: a new tab, so the app stays open. */
+const openBeside = (nestId: string, nodeId: string) => void window.open(`/nest/${encodeURIComponent(nestId)}?doc=${encodeURIComponent(nodeId)}`, "_blank", "noopener");
+
 /** The app on the whole screen: a full-viewport layer, and the browser's own
  *  full screen where it is allowed. Esc or Exit leaves; the browser leaving
  *  its full screen leaves too. The two buttons fade out while the app is in
  *  use and come back when the pointer moves. */
-export function ViewAppFullScreen({ nestId, nodeId, title, version, onClose }: { nestId: string; nodeId: string; title: string; version?: number | null; onClose: () => void }) {
+export function ViewAppFullScreen({
+  nestId,
+  nodeId,
+  title,
+  version,
+  onClose,
+  withHootie = false,
+}: {
+  nestId: string;
+  nodeId: string;
+  title: string;
+  version?: number | null;
+  onClose: () => void;
+  /** Hootie beside the app (`app=hootie`): its confirmed writes reload the frame. */
+  withHootie?: boolean;
+}) {
   const layer = useRef<HTMLDivElement>(null);
+  // A Confirm that changed something reloads the app, so it shows the change.
+  const [reload, setReload] = useState(0);
+  useEffect(() => (withHootie ? onHootieChanged(() => setReload((n) => n + 1)) : undefined), [withHootie]);
   const entered = useRef(false);
   const [copied, setCopied] = useState(false);
   const [chrome, setChrome] = useState(true);
@@ -266,16 +311,23 @@ export function ViewAppFullScreen({ nestId, nodeId, title, version, onClose }: {
   };
 
   return createPortal(
-    <div ref={layer} className="fixed inset-0 z-[200] bg-white" role="dialog" aria-label={title || nodeId} data-testid="view-app-full-screen">
+    <div ref={layer} className={cn("fixed inset-0 z-[200] bg-white", withHootie && "flex")} role="dialog" aria-label={title || nodeId} data-testid="view-app-full-screen">
       <iframe
+        key={reload}
         src={api.viewPageUrl(nestId, nodeId, version ?? null, "app")}
         title={title || nodeId}
-        className="block h-full w-full border-0"
+        className={cn("block h-full border-0", withHootie ? "min-w-0 flex-1" : "w-full")}
         data-testid="view-app-full-screen-frame"
+        data-reload={reload}
       />
+      {withHootie && (
+        <div className="flex h-full w-[min(26rem,40vw)] shrink-0 flex-col border-l bg-background pt-12" data-testid="view-app-with-hootie">
+          <HootiePanel inline home page={null} subject={{ nestId, nodeId, title: title || nodeId }} onOpenNode={openBeside} />
+        </div>
+      )}
       {/* A strip along the top wakes the buttons: the frame swallows pointer
           moves over the app itself. */}
-      <div className="absolute inset-x-0 top-0 h-12" onMouseMove={wake} aria-hidden="true" />
+      <div className={cn("absolute top-0 h-12", withHootie ? "left-0 right-[min(26rem,40vw)]" : "inset-x-0")} onMouseMove={wake} aria-hidden="true" />
       <div
         onMouseMove={wake}
         onFocus={wake}

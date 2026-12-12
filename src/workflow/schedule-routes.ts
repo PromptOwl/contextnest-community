@@ -104,6 +104,44 @@ function parseEvery(v: unknown): number {
   return n;
 }
 
+/**
+ * One agent's schedule, read or set by the agent's id (the MCP twin of these
+ * routes for a metacognition agent, PO-1666). The caller has already passed
+ * the owner/admin gate. Setting creates the row (every_minutes needed) or
+ * patches it, with the same bounds and the same "re-enabling restarts the
+ * count" rule as PATCH.
+ */
+export async function agentSchedule(nestId: string, agentNode: string): Promise<ReturnType<typeof toResponse> | null> {
+  const row = (await getDb().get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
+  return row ? toResponse(row) : null;
+}
+
+export async function setAgentSchedule(
+  nestId: string,
+  agentNode: string,
+  patch: { every_minutes?: unknown; enabled?: unknown },
+  by: string,
+): Promise<ReturnType<typeof toResponse>> {
+  if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw new ValidationError("enabled must be true or false");
+  const db = getDb();
+  const row = (await db.get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
+  const now = new Date().toISOString();
+  if (!row) {
+    if (patch.every_minutes === undefined) throw new ValidationError("This agent has no schedule yet: give every_minutes to make one.");
+    await db.run(
+      `INSERT INTO schedules (id, nest_id, agent_node, every_minutes, enabled, last_run_at, max_runs, runs_created, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)`,
+      [`sch_${uuid()}`, nestId, agentNode, parseEvery(patch.every_minutes), patch.enabled === false ? 0 : 1, by, now, now],
+    );
+  } else {
+    const every = patch.every_minutes === undefined ? row.every_minutes : parseEvery(patch.every_minutes);
+    const enabled = patch.enabled === undefined ? row.enabled : patch.enabled ? 1 : 0;
+    const runsCreated = patch.enabled === true && !row.enabled ? 0 : row.runs_created;
+    await db.run("UPDATE schedules SET every_minutes = ?, enabled = ?, runs_created = ?, updated_at = ? WHERE id = ?", [every, enabled, runsCreated, now, row.id]);
+  }
+  return (await agentSchedule(nestId, agentNode))!;
+}
+
 export const scheduleRoutes = new Hono<AuthEnv>();
 // Per-route gating (not use("*")) — see the LinearRouter note in edge-routes.
 

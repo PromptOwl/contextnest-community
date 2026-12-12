@@ -136,6 +136,7 @@ const DESTRUCTIVE = [
   "context_systems",
   "context_metacognition_configure",
   "context_metacognition_run",
+  "context_metacognition_schedule",
   "context_metacognition_remove",
   "workflow_run_close",
   "workflow_edge_delete",

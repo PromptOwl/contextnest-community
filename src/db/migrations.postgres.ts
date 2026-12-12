@@ -145,6 +145,7 @@ export const HISTORICAL_MIGRATIONS = [
   "116_review_path_indexes",
   "117_nest_slack_link_access",
   "118_hootie_batches",
+  "119_hootie_home",
   "120_orphan_chat_memberships",
 ];
 
@@ -1829,6 +1830,11 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 120 parity: chat membership rows left behind by people removed
   // from a private nest (rollup 4 walk-through W-2). Once.
   if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+
+  // Migration 119 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
+  await db.exec(
+    "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
+  );
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

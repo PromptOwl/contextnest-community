@@ -325,7 +325,7 @@ export async function listNotifications(
               -- A mention, a reply on a thread you're in, or a comment on a
               -- document you follow names the document directly; there's no
               -- request row.
-              CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment') THEN n.subject_id END
+              CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment', 'external_edit', 'task_due') THEN n.subject_id END
             ) AS node_id,
             CASE WHEN rr.status = 'pending' THEN 'review'
                  WHEN dr.status = 'pending' THEN 'deletion'
@@ -345,7 +345,7 @@ export async function listNotifications(
 }
 
 /** Kinds whose row is about a live document the person must still be able to open. */
-const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned"]);
+const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned", "external_edit", "task_due"]);
 
 /**
  * Inbox rows are written only for people who could read the node then, but

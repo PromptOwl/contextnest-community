@@ -6,6 +6,7 @@ import {
   saveViewMode,
   viewModeKey,
   appParamOn,
+  appParam,
   withAppParam,
   hasAppDefaultTag,
   toggleAppDefaultTag,
@@ -89,5 +90,22 @@ describe("the author default is the #view:app tag", () => {
     expect(toggleAppDefaultTag(["a", "b"], true)).toEqual(["a", "b", "view:app"]);
     expect(toggleAppDefaultTag(["a", "view:app", "b"], false)).toEqual(["a", "b"]);
     expect(toggleAppDefaultTag(["a", "#view:app"], true)).toEqual(["a", "#view:app"]);
+  });
+});
+
+describe("the app-with-Hootie link (rollup 7, PROPOSED EX-1)", () => {
+  it("app=hootie opens the app with Hootie beside it; app=1 the app alone; anything else neither", () => {
+    expect(appParam("?doc=a&app=hootie")).toBe("hootie");
+    expect(appParam("?doc=a&app=1")).toBe("app");
+    expect(appParam("?doc=a")).toBeNull();
+    expect(appParam("?app=hootie2")).toBeNull();
+    // Both are full screen: the old check still says so.
+    expect(appParamOn("?app=hootie")).toBe(true);
+  });
+  it("is written in place of app=1, keeping the rest", () => {
+    expect(withAppParam("/nest/n1?doc=nodes%2Fv", "hootie")).toBe("/nest/n1?doc=nodes%2Fv&app=hootie");
+    expect(withAppParam("/nest/n1?doc=nodes%2Fv&app=1", "hootie")).toBe("/nest/n1?doc=nodes%2Fv&app=hootie");
+    expect(withAppParam("/nest/n1?doc=nodes%2Fv&app=hootie", "app")).toBe("/nest/n1?doc=nodes%2Fv&app=1");
+    expect(withAppParam("/nest/n1?doc=nodes%2Fv&app=hootie", false)).toBe("/nest/n1?doc=nodes%2Fv");
   });
 });

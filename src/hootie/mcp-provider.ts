@@ -31,6 +31,7 @@
 import { createHash } from "crypto";
 import { config } from "../config.js";
 import { MCP_ADMIN_TOOLS, MCP_READ_TOOLS, handleToolCall, type ToolResult } from "../mcp/tools.js";
+import { parseDocument } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
@@ -49,7 +50,7 @@ import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
 import { TOOL_CLASSIFICATION, isReadCall, reachesOutside, toolTitle } from "../mcp/annotations.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
-import { SEARCHES_SPENT, type HootieTool, type ToolOutput } from "./agent.js";
+import { kindOf, type HootieTool, type ToolOutput } from "./agent.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { admitInNest, nestNodeKey, type TurnContext } from "./turn.js";
@@ -60,6 +61,7 @@ import { isNodeId, presentAction } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
 import { defuseFence, type Gathered } from "./retrieval.js";
+import { ChannelAudience } from "./audience.js";
 import { resolveContext } from "../nodes/context-service.js";
 
 /** One MCP tool as Hootie sees it. */
@@ -145,10 +147,12 @@ const UNAVAILABLE = "That isn't available to this person.";
  *  shares, as over REST (security r1 F4). */
 const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
 
-/** Whether this turn offers a registry tool at all. */
+/** Whether this turn offers a registry tool at all. A channel answer keeps
+ *  only the reads its audience narrows (audience.ts). */
 export function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
   // A nest's own turn is not offered the tools that reach every nest (F1).
   if (entry.nest === "none" && ctx.principal.nestId !== null) return false;
+  if (!ChannelAudience.allows(ctx.principal.audience, entry.name, entry.effect === "write")) return false;
   return !(BOARD_OPS.has(entry.name) && ctx.principal.nestId !== null && ctx.principal.grantOnly(ctx.principal.nestId));
 }
 
@@ -372,7 +376,7 @@ export async function callAs(
   }
   if (isMyWorkTool(name) && !nest) {
     // Across every nest, as GET /me/work answers it.
-    return runMyWorkTool(name, args, { userId: ctx.principal.userId, nestId: "", crossNest: true, client });
+    return runMyWorkTool(name, args, { userId: ctx.principal.userId, userEmail: ctx.principal.email, nestId: "", crossNest: true, client });
   }
   return handleServerToolCall(
       name,
@@ -435,18 +439,23 @@ async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<strin
     .filter(isNodeId)
     .slice(0, SEARCH_READS);
   const at = out.text.indexOf("\n\nChannel messages matching");
-  // Messages the asker can read are not all readable by the people an answer
-  // is posted to (a private channel's words in #general): a shared turn gets
-  // documents only (rollup 6 red team, F3).
-  const messages = at < 0 || ctx.shared ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
-  if (ids.length === 0) return { content: `No documents in ${nest.name} match "${query}".${messages}`.slice(0, MAX_RESULT_CHARS) };
+  // A channel answer reads no channel's messages: they are the asker's (audience.ts).
+  const audience = ctx.principal.audience;
+  if (audience && at >= 0) audience.withheld();
+  // Nor does any shared turn (channel or conversation): messages the asker can
+  // read are not all readable by the people it is posted to (rollup 6 red team, F3).
+  const messages = at < 0 || audience || ctx.shared ? "" : out.text.slice(at).split("\n\nTo link a person")[0];
+  const none = { content: `No documents in ${nest.name} match "${query}".${messages}`.slice(0, MAX_RESULT_CHARS) };
+  if (ids.length === 0) return none;
   const r = await resolveContext({
     nestId: nest.id,
     userId: ctx.principal.userId,
     baseUrl: ctx.principal.baseUrl,
     client: { ...ctx.client, turn_id: ctx.turn.turnId },
     body: { selector: ids.map((id) => `[[${id}]]`).join(" | "), hops: 0, max_tokens: SEARCH_BUDGET },
+    audience: audience ?? undefined,
   });
+  if (audience && r.nodes.length === 0) return none;
   const { added, repeated } = gathered.take(r, ctx.principal.nestId ? undefined : nest);
   const lines: string[] = [];
   if (added.length === 0) {
@@ -487,7 +496,9 @@ async function proposeEntry(
   let diff: { before: string; after: string } | undefined;
   if (entry.name === "context_update" && typeof args.content === "string" && nest && typeof args.id === "string") {
     const now = await callAs("context_get", { nest: nest.id, id: args.id }, nest, ctx, "read");
-    const body = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
+    const read = typeof now === "object" && !now.isError ? (now.data as { body?: unknown })?.body : undefined;
+    // A governed read is the approved version whole: the card shows its body only (walk 1 W-8).
+    const body = typeof read === "string" && read.startsWith("---\n") ? parseDocument(`${args.id}.md`, read, args.id).body : read;
     if (typeof body === "string") diff = { before: body, after: args.mode === "append" ? `${body}\n\n${args.content}` : args.content };
   }
   const effect = effectOf(entry.name, args);
@@ -555,7 +566,8 @@ registerExecutor("mcp", async (args, at) => {
   }
   for (const id of namedNodes(args)) at.touched.add(mine(id));
   const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
-  if (typeof out === "string") return out.startsWith("This API key") ? { text: out, isError: true } : out;
+  // A refusal comes back as plain text too: never reported as done (W3).
+  if (typeof out === "string") return /^(This API key|Nest not found or not accessible)/.test(out) ? { text: out, isError: true } : out;
   return out.isError ? { text: out.text, isError: true } : out.text;
 });
 
@@ -570,7 +582,8 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
   // person's full credential, so it runs as their own call. An argument
   // alone never decides it (H1); every other call of a writing tool is a
   // proposal.
-  if (entry.effect === "write") return runsNow(entry, args) ? runEntry(entry, args, nest, ctx, "write") : proposeEntry(entry, args, nest, ctx);
+  // In a channel answer a write's read actions don't run either: they would read past the audience.
+  if (entry.effect === "write") return runsNow(entry, args) && !ctx.principal.audience ? runEntry(entry, args, nest, ctx, "write") : proposeEntry(entry, args, nest, ctx);
   const out = await runEntry(entry, args, nest, ctx);
   if (entry.write_schema && refusedAsRead(out)) return proposeEntry(entry, args, nest, ctx);
   return out;
@@ -591,7 +604,7 @@ function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<
 export function mcpEntryTool(entry: RegistryEntry, ctx: RegistryContext): HootieTool {
   return {
     name: entry.name,
-    ...(entry.name === "context_search" || entry.name === "context_query" ? { kind: "search", budgetRefusal: SEARCHES_SPENT } : { kind: "read" }),
+    kind: entry.name === "context_search" || entry.name === "context_query" ? "search" : "read",
     description: entry.description,
     input_schema: entry.input_schema,
     validate: (input) => {
@@ -668,22 +681,23 @@ function findToolsTool(entries: RegistryEntry[], canPropose: boolean): HootieToo
   };
 }
 
+/**
+ * call_tool: any registry op by name, on the same path as a tool of its own
+ * (`mcpEntryTool`): the same admission, the same budget (a search through
+ * it spends a search), the same read-or-propose.
+ */
 function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieTool {
-  const byName = new Map(entries.map((e) => [e.name, e]));
-  const parse = (input: unknown) => {
+  const byName = new Map(entries.map((e) => [e.name, { entry: e, tool: mcpEntryTool(e, ctx) }]));
+  const pick = (input: unknown) => {
     const i = (input ?? {}) as { tool?: unknown; arguments?: unknown };
-    const entry = typeof i.tool === "string" ? byName.get(i.tool) : undefined;
-    return { entry, args: i.arguments ?? {} };
-  };
-  const check = (input: unknown) => {
-    const { entry, args } = parse(input);
-    if (!entry) return { refused: "No such tool. find_tools lists them." };
-    if (entry.effect !== "read" && !ctx.proposals) return { refused: `${entry.name} writes; writing is not available here. Tell the person what you would change.` };
-    return { entry, ...admitCall(entry, args, ctx) };
+    return { op: typeof i.tool === "string" ? byName.get(i.tool) : undefined, args: i.arguments ?? {} };
   };
   return {
     name: "call_tool",
-    kind: "read",
+    kind: (input) => {
+      const { op, args } = pick(input);
+      return op ? kindOf(op.tool, args) : "read";
+    },
     description: "Run one of the tools find_tools returned, by name, with its arguments.",
     input_schema: {
       type: "object",
@@ -694,33 +708,34 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
       required: ["tool"],
     },
     validate: (input) => {
-      const c = check(input);
-      // As for a tool of its own: a soft refusal is a result the model can
-      // act on, in run().
-      return "refused" in c && !("soft" in c && c.soft) ? c.refused! : null;
+      const { op, args } = pick(input);
+      return op ? (op.tool.validate?.(args) ?? null) : "No such tool. find_tools lists them.";
     },
     status: (input) => {
-      const c = check(input);
-      return "refused" in c ? "Looked through the tools" : statusOf(c.entry!, c.nest, c.args);
+      const { op, args } = pick(input);
+      return op && !("refused" in admitCall(op.entry, args, ctx)) ? op.tool.status(args) : "Looked through the tools";
     },
-    run: async (input) => {
-      const c = check(input);
-      if ("refused" in c) return { content: c.refused!, isError: true };
-      return readOrPropose(c.entry!, c.args, c.nest, ctx);
+    run: async (input, signal) => {
+      const { op, args } = pick(input);
+      return op ? op.tool.run(args, signal) : { content: "No such tool. find_tools lists them.", isError: true };
     },
   };
 }
+
+/** Whether a turn admits a registry op as a tool: offered here, and either it
+ *  runs without a card or the turn can propose. One rule for tool documents
+ *  (tool-docs.ts) and call_tool. */
+export const admitted = (entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "proposals">): boolean => offered(entry, ctx) && (!!ctx.proposals || runsNow(entry));
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
 export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
   // The ops offered as tools of their own are tool documents (tool-docs.ts).
-  const callable = (ctx.proposals ? entries : entries.filter((e) => e.effect === "read")).filter((e) => offered(e, ctx));
-  return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(callable, ctx)];
+  return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(entries.filter((e) => admitted(e, ctx)), ctx)];
 }
 
 /** Home's MCP reads and writes. */
 export const provider: Provider = {
   id: "mcp",
-  tools: (ctx) => mcpTools(ctx),
+  load: (ctx) => ({ tools: mcpTools(ctx) }),
 };

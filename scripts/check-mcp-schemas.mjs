@@ -152,7 +152,10 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twins of the slack_link_access field on GET/PATCH /nests/:id/settings: what a Slack account link does to nest
 //   access is Community-only Surfaces state the engine does not model, so no engine op exists. Same maintainer
 //   decision 2026-10-24 (Community-only MCP tools ship inline).
-const BASELINE = 139;
+//   139->140 context_metacognition_schedule (PO-1666, src/mcp/metacognition-tools.ts) — twin of /nests/:id/schedules
+//   for a metacognition agent (read or set every_minutes/enabled); the schedules table is this repo's workflow plane,
+//   not an engine op. Same maintainer decision 2026-10-24.
+const BASELINE = 140;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

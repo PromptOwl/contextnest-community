@@ -3073,6 +3073,22 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("118_hootie_batches");
   }
 
+  // 119: Home's per-person state for Hootie's briefing (PO-1654), on the
+  //   person's existing Home row (user_onboarding): the last two Home visits
+  //   (the "since your last visit" window), whether Hootie speaks first
+  //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
+  //   one cached summary paragraph with the key of the facts it was written
+  //   from (served only while the facts hash to the same key).
+  //   Was 107, then 119_hootie_home on preview builds; renumbered after
+  //   118 when the rollups were stacked. A column a preview database already
+  //   has (it ran an old id) is skipped, so it migrates again cleanly.
+  if (!hasMigration("119_hootie_home")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    for (const col of ["home_seen_at", "home_prev_seen_at", "hootie_proactive", "brief_key", "brief_text"]) {
+      if (!have.has(col)) db.exec(`ALTER TABLE user_onboarding ADD COLUMN ${col} TEXT`);
+    }
+    recordMigration("119_hootie_home");
+  }
   // 120: chat membership rows left behind by people removed from a private
   //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
   //   person's list as a share; every removal path now drops them as it

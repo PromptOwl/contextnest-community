@@ -28,7 +28,7 @@ import { listNestPeople, findDirectoryPerson, type NestPerson } from "../nests/p
 import { extractMentions, resolveMention } from "../shared/mentions.js";
 import { deserializeClient, parseClientMetadata, type ClientMetadata } from "../shared/client-metadata.js";
 import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
-import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
+import { HOOTIE_ALIASES, HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
 import { hiredAgentHandles } from "../agents/principals.js";
@@ -68,6 +68,13 @@ export async function namedActor(
     if ((client as Record<string, unknown>).nest_agent === true) {
       const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
       return { actor: { human: askerName, agent: agentName, label: `${agentName}, for ${askerName}` }, name: agentName };
+    }
+    // A nest agent document answering in-house (Agents room, PO-1655): its own
+    // name, never Hootie's. Only the server writes `agent_name` (SERVER_CLIENT_KEYS).
+    const own = (client as Record<string, unknown>).agent_name;
+    const handle = normHandle((client as Record<string, unknown>).agent);
+    if (typeof own === "string" && own && handle && handle !== HOOTIE_HANDLE) {
+      return { actor: { human: askerName, agent: handle, label: `${own}, for ${askerName}` }, name: own };
     }
     const brand = effectiveHootieBrand().name;
     return {
@@ -169,6 +176,9 @@ export interface KnownAgent {
   name?: string;
   aliases?: string[];
   nest_agent?: true;
+  /** "nest": answers in-house: Hootie, or a published agent document (Agents
+   *  room, PO-1655; agents/nest-agents.ts). Absent: an outside agent. */
+  kind?: "nest";
 }
 
 /**
@@ -176,7 +186,7 @@ export interface KnownAgent {
  * every declared agent label seen on a message in the nest's channels. Never
  * a target, never a key label.
  */
-export async function knownAgents(nestId: string, only?: Set<string>): Promise<KnownAgent[]> {
+export async function knownAgents(nestId: string, only?: Set<string>, viewer?: { userId: string; email: string }): Promise<KnownAgent[]> {
   const db = getDb();
   const hooks = (await db.all("SELECT handle FROM agent_webhooks WHERE nest_id = ? ORDER BY handle", [nestId])) as Array<{
     handle: string;
@@ -210,7 +220,24 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   const own = nestAgent ? nestAgentHandles(nestAgent) : null;
   if (own) for (const h of [own.handle, ...own.previous]) handles.delete(h);
   const list = [...handles].filter((h) => h && (!only || only.has(h))).slice(0, MAX_KNOWN_AGENTS).sort();
-  const out: KnownAgent[] = await Promise.all(list.map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })));
+  // Nest agents (published agent documents) answer in-house. With a viewer,
+  // only the ones they may open. A handle with a runner (a webhook or a hired
+  // key) stays the runner's; a label seen on a message (a nest agent's own
+  // answers carry its handle) does not make a document an outside agent.
+  const { nestAgentDocs, readableNestAgents } = await import("../agents/nest-agents.js");
+  const everyDoc = await nestAgentDocs(nestId);
+  const allDocs = new Set(everyDoc.map((d) => d.handle));
+  const runners = new Set([...hooks.map((h) => normHandle(h.handle)), ...(await hiredAgentHandles(nestId)).map(normHandle)]);
+  const outside = await Promise.all(
+    list.filter((h) => runners.has(h) || !allDocs.has(h)).map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })),
+  );
+  const docs = viewer ? await readableNestAgents(nestId, viewer.userId, viewer.email, everyDoc) : everyDoc;
+  const taken = new Set([...outside.map((a) => a.handle), ...(own ? [own.handle, ...own.previous] : [])]);
+  const nest = docs
+    .filter((d) => !taken.has(d.handle) && (!only || only.has(d.handle)))
+    .slice(0, MAX_KNOWN_AGENTS)
+    .map((d): KnownAgent => ({ handle: d.handle, wakeable: true, kind: "nest" }));
+  const out: KnownAgent[] = [...outside, ...nest];
   if (own && nestAgent && (!only || [own.handle, ...own.previous].some((h) => only.has(h)))) {
     // Woken by a mention where it answers one (PO-1550 follow-up): a question
     // to it runs the same turn as @hootie, posted as the agent.
@@ -250,7 +277,7 @@ export interface ResolvedMention {
 export async function resolveBodyMentions(
   nestId: string,
   bodies: string[],
-  opts: { broadcast?: boolean } = {},
+  opts: { broadcast?: boolean; viewer?: { userId: string; email: string } } = {},
 ): Promise<ResolvedMention[][]> {
   // Each name costs a lookup; nobody tags this many people in one message.
   const names = bodies.map((b) => extractMentions(b || "").slice(0, MAX_NAMES_PER_BODY));
@@ -274,8 +301,13 @@ export async function resolveBodyMentions(
         row.push({ name, person });
         continue;
       }
+      // Hootie answers in-house, like a nest agent (agents/crew.ts, the wake path).
+      if (HOOTIE_ALIASES.has(normHandle(name))) {
+        row.push({ name, agent: { handle: HOOTIE_HANDLE, wakeable: true, kind: "nest" } });
+        continue;
+      }
       agents ??= new Map(
-        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)))).flatMap(
+        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)), opts.viewer)).flatMap(
           (a) => [[a.handle, a] as const, ...(a.aliases ?? []).map((h) => [h, a] as const)],
         ),
       );

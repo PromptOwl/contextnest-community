@@ -3100,6 +3100,7 @@ export function DocumentEditor({
           title={title}
           version={viewMeta ? baseVersion : null}
           onClose={viewApp_.closeFullScreen}
+          withHootie={viewApp_.withHootie}
         />
       )}
       {/* Body: a reading-width column (the document) with the comments rail

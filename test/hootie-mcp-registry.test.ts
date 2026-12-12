@@ -44,8 +44,8 @@ describe("mcpRegistry", () => {
   });
 
   it("every tool document binds an op the registry has", async () => {
-    const { systemDocs } = await import("../src/hootie/tool-docs.js");
-    const ops = (await systemDocs()).tools.flatMap((d) => (d.binds_to.startsWith("mcp:") ? [d.binds_to.slice(4)] : []));
+    const { systemSnapshot } = await import("../src/hootie/system-nest.js");
+    const ops = (await systemSnapshot()).tools.flatMap((d) => (d.binds_to.startsWith("mcp:") ? [d.binds_to.slice(4)] : []));
     expect(ops).toEqual(expect.arrayContaining(["context_search", "context_update"]));
     // The stream and the keep-current agents are behind their switches.
     for (const n of ops) if (!/^context_(stream|metacognition_)/.test(n)) expect(byName.get(n), n).toBeTruthy();

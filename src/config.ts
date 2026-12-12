@@ -814,6 +814,15 @@ export const config = {
   get HOOTIE_ENABLED(): boolean {
     return process.env.HOOTIE_ENABLED === "true";
   },
+  /**
+   * Hootie speaks first on Home (PO-1654): a briefing of what changed and
+   * what waits, and event cards. Default on; "false" makes it wait to be
+   * asked. Superadmin-editable (hootie_proactive); each person can turn it
+   * off for themselves from the briefing card.
+   */
+  get HOOTIE_PROACTIVE(): boolean {
+    return process.env.HOOTIE_PROACTIVE !== "false";
+  },
   /** Model Hootie answers with. Superadmin-editable at runtime via
    *  /admin/settings (hootie_model): a plain name from the model list. */
   get HOOTIE_MODEL(): string {

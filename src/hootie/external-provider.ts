@@ -268,5 +268,5 @@ registerExecutor("external", async (confirmed, at) => {
 
 export const provider: Provider = {
   id: "external",
-  tools: (ctx) => externalTools(ctx),
+  load: (ctx) => ({ tools: externalTools(ctx) }),
 };
