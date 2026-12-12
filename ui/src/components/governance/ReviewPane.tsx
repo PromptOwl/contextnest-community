@@ -54,7 +54,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { statusWord } from "@/lib/lifecycle-status";
+import { isSentBack, statusWord } from "@/lib/lifecycle-status";
+import { SEND_BACK_BUTTON_CLASS } from "@/lib/review-actions-style";
 
 interface ReviewPaneProps {
   nestId: string;
@@ -87,7 +88,7 @@ interface ReviewPaneProps {
   /** Workspace: the breadcrumb's nest name opens the nest. */
   onOpenNest?: () => void;
   /** Workspace: where this document stands. Default: in review. */
-  state?: "review" | "draft" | "sent_back";
+  state?: "review" | "draft" | "sent_back" | "rejected";
   /** Workspace: replaces the reviewer's decision (your own draft or submission). */
   panel?: ReactNode;
 }
@@ -95,7 +96,8 @@ interface ReviewPaneProps {
 const STATE = {
   review: { label: statusWord("pending_review"), cls: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300", dot: "bg-amber-500" },
   draft: { label: statusWord("draft"), cls: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
-  sent_back: { label: statusWord("rejected"), cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
+  sent_back: { label: statusWord("draft", "changes"), cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
+  rejected: { label: statusWord("rejected"), cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
 } as const;
 
 function since(dateStr: string) {
@@ -242,22 +244,17 @@ export function ReviewPane({
       else await onRequestChanges(note.trim());
     } catch (e) {
       const code = (e as api.ApiError)?.body?.code;
-      if (code === "NOT_IN_REVIEW") {
-        setGoneByServer(true);
-        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
+      if (code === "NOT_IN_REVIEW") setGoneByServer(true);
+      else setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      // Gone from review, or the author saved since this pane loaded
+      // (PO-1736): re-read the document and its request, so the pane shows
+      // where it stands and the next Publish carries the new version. Any
+      // other refusal leaves the pane as it is, with the server's words.
+      if (code === "NOT_IN_REVIEW" || code === "version_changed") {
         void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
-        void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
-      } else {
-        setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
-        // The author saved since this pane loaded (PO-1736): re-read the
-        // document and its request, so the pane shows the new changes and the
-        // next Approve carries the new version. Any other refusal leaves the
-        // pane as it is, with the server's words beside the button.
-        if (code === "version_changed") {
-          void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
-          void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
-        }
+        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
       }
+      if (code === "NOT_IN_REVIEW") void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
     } finally {
       setProcessing(false);
     }
@@ -325,7 +322,7 @@ export function ReviewPane({
     runId: request.runId,
     lastEdit: (node as { last_edit?: any } | undefined)?.last_edit ?? null,
   });
-  const verdict: any = state === "sent_back" ? latestSendBack(versions?.versions ?? []) : null;
+  const verdict: any = state === "sent_back" || state === "rejected" ? latestSendBack(versions?.versions ?? []) : null;
   const callout = verdict?.resolutionNote
     ? { tone: "back" as const, title: `${displayNameFor(verdict.resolvedBy, roster)} ${verdict.resolutionKind === "reject" ? "rejected this" : "asked for changes"}`, text: verdict.resolutionNote as string }
     : request.requestNote
@@ -333,7 +330,7 @@ export function ReviewPane({
       : null;
 
   const notInReviewBlock = (
-    <NotInReviewNotice title={workspace ? undefined : title} status={node?.status} version={node?.version} onOpenDocument={() => onOpenDocument(nodeId)} />
+    <NotInReviewNotice title={workspace ? undefined : title} status={node?.status} version={node?.version} resolutionKind={(node as any)?.resolutionKind} onOpenDocument={() => onOpenDocument(nodeId)} />
   );
 
   const decision = notInReview ? notInReviewBlock : lockedReason ? (
@@ -435,7 +432,7 @@ export function ReviewPane({
               {mode !== "approve" && mode !== "reject" && (
                 <Button
                   variant="outline"
-                  className={workspace ? undefined : "border-amber-300 text-amber-800 hover:bg-amber-50 hover:text-amber-900"}
+                  className={SEND_BACK_BUTTON_CLASS}
                   disabled={processing}
                   onClick={() => (mode === "changes" ? decide("changes") : setMode("changes"))}
                   data-testid="review-pane-request-changes"
@@ -455,7 +452,7 @@ export function ReviewPane({
                   disabled={processing || bodyLoading || !versions}
                   onClick={() => decide("approve")}
                   data-testid="review-pane-approve"
-                  title={`Publishes v${pendingVersion} as the live version.`}
+                  title="Publishes the change you are reading as the live version."
                 >
                   {processing ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -560,7 +557,7 @@ export function ReviewPane({
               ) : (
                 <p className="p-4 text-sm text-muted-foreground" data-testid="review-pane-empty-body">
                   This {typeLabel ? typeLabel.toLowerCase() : "document"} has no written description. What you are
-                  approving is in the details above.
+                  publishing is in the details above.
                 </p>
               )
             )}
@@ -846,6 +843,7 @@ export function NotInReviewNotice({
   title,
   status,
   version,
+  resolutionKind,
   onOpenDocument,
   onClose,
 }: {
@@ -854,6 +852,8 @@ export function NotInReviewNotice({
   title?: string;
   status?: string | null;
   version?: number | null;
+  /** How its review ended (GET /nodes/:id `resolutionKind`). */
+  resolutionKind?: string | null;
   onOpenDocument: () => void;
   onClose?: () => void;
 }) {
@@ -861,7 +861,7 @@ export function NotInReviewNotice({
     <div className="space-y-2" data-testid="review-pane-not-in-review">
       <p className="text-sm font-semibold">Not waiting for review</p>
       {title && <p className="text-sm font-medium" data-testid="review-pane-not-in-review-title">{title}</p>}
-      <p className="text-xs text-muted-foreground">{notInReviewText(status, version)}</p>
+      <p className="text-xs text-muted-foreground">{notInReviewText(status, version, resolutionKind)}</p>
       <div className="flex flex-col gap-2">
         <Button variant="outline" size="sm" onClick={onOpenDocument} data-testid="review-pane-open-document">
           <FileText className="mr-2 h-4 w-4" aria-hidden /> Open document
@@ -877,12 +877,15 @@ export function NotInReviewNotice({
 }
 
 /** What happened to a change that is no longer in review, in one sentence. */
-export function notInReviewText(status?: string | null, version?: number | null): string {
+export function notInReviewText(status?: string | null, version?: number | null, resolutionKind?: string | null): string {
+  if (isSentBack(status, resolutionKind)) {
+    return "It was sent back to the author. They can revise it and submit it again.";
+  }
   if (status === "published" || status === "approved") {
     return `It was already published${version ? `: version ${version} is live` : ""}. Open the document to see it.`;
   }
   if (status === "rejected") {
-    return "It was sent back to the author. They can revise it and submit it again.";
+    return "A reviewer rejected it for good. The author can start a new review.";
   }
   return "It was withdrawn or changed, so there is nothing to publish right now. Open the document to see where it stands.";
 }

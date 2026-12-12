@@ -27,7 +27,7 @@ import { config } from "../config.js";
 import { resolveNestAccess } from "../shared/access.js";
 import { canCreateInNest } from "../governance/stewardship-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
-import { listNestPeople } from "../nests/people-service.js";
+import { addedToNest, listNestPeople } from "../nests/people-service.js";
 import { updateNode } from "../nodes/service.js";
 import { CodedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { insertNotification } from "../notify/inbox.js";
@@ -92,7 +92,7 @@ export async function listChannelMembers(caller: Caller, rawName: unknown): Prom
   const audience = priv
     ? []
     : (await listNestPeople(caller.nestId))
-        .filter((p) => p.source !== "grant" && p.userId && !joined.has(p.email.toLowerCase()))
+        .filter((p) => addedToNest(p) && p.userId && !joined.has(p.email.toLowerCase()))
         .map((p) => ({ email: p.email, name: p.name?.trim() || p.email }));
   return { channel: node.id, private: priv, members, audience };
 }

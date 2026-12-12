@@ -586,7 +586,8 @@ describe("agent activity: a rejected agent draft can be undone", () => {
 
     const list = await jsonRequest(app, "GET", `/nests/${nestId}/agent-activity`, undefined, owner.apiKey);
     const row = list.data.items.find((i: any) => i.nodeId === id && i.agent === "scribe");
-    expect(row.status).toBe("rejected");
+    // A send-back leaves the agent's version a draft (#768 W-3); still undoable.
+    expect(row.status).toBe("draft");
     expect(row.undo).toEqual(expect.objectContaining({ available: true, effect: "discard" }));
 
     const res = await jsonRequest(app, "POST", `/nests/${nestId}/agent-activity/undo`, { nodeId: id, version: row.version }, owner.apiKey);

@@ -349,6 +349,6 @@ export function saveBlocked(f: FormState, state: { saving: boolean; suggesting: 
  *  suggestion — gets said out loud next to the choice; null otherwise. */
 export function wideScopeWarning(f: FormState): string | null {
   return f.readAll && f.proposeMode === "reads"
-    ? "That is every document in the nest. A reviewer still approves each change, but you can narrow it to some folders."
+    ? "That is every document in the nest. A reviewer still reviews each change, but you can narrow it to some folders."
     : null;
 }

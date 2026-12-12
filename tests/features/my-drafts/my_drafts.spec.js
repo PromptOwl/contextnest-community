@@ -284,10 +284,10 @@ test.describe('My Drafts', () => {
       await expect(drafts.rowBadge(atRoot.title)).toHaveClass(/bg-muted/);
       await expect(drafts.rowBadge(atRoot.title)).not.toHaveClass(/bg-red-100/);
 
-      // One sent back with changes requested says so, in red (#768 W-2: one
-      // word for the state everywhere).
+      // One sent back with changes requested says so (#768 W-2: one word for
+      // the state everywhere), in amber, never Rejected's red (#768 W3-7).
       await expect(drafts.rowBadge(rejected.title)).toHaveText(/^sent back$/i);
-      await expect(drafts.rowBadge(rejected.title)).toHaveClass(/bg-red-100/);
+      await expect(drafts.rowBadge(rejected.title)).toHaveClass(/bg-amber-100/);
 
       // Title on the first line, where it lives and when on the second.
       await expect(drafts.rowOpen(atRoot.title).locator('span.font-medium')).toHaveText(
@@ -498,12 +498,12 @@ test.describe('My Drafts', () => {
       await drafts.rowSubmit(doc.title).click();
 
       // The same dialog the editor uses, naming the document and its version.
-      const dialog = drafts.submitDialogTitled(`Publish “${doc.title}” (requires approval)`);
+      const dialog = drafts.submitDialogTitled(`Submit “${doc.title}” for review`);
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText('Version 1 will move to pending review');
+      await expect(dialog).toContainText('Version 1 goes in review');
       await expect(drafts.submitPriority).toContainText('Normal');
       await expect(drafts.submitNote).toHaveValue('');
-      await expect(dialog.locator('label[for="note"]')).toHaveText('Note for Reviewer (optional)');
+      await expect(dialog.locator('label[for="note"]')).toHaveText('Note for the reviewer (optional)');
 
       await drafts.choosePriority('High');
       await expect(drafts.submitPriority).toContainText('High');
@@ -537,7 +537,7 @@ test.describe('My Drafts', () => {
       const restorable = await seedDraftOverApproved(api, nest, `Draft ${tok} Restorable`, editMark);
       const fresh = await seedDraft(api, nest, `Draft ${tok} Never approved`);
       const description =
-        "The document goes back to its last approved version. A document that was never approved is deleted instead. This can't be undone.";
+        "The document goes back to its last published version. A document that was never published is deleted instead. This can't be undone.";
 
       await drafts.goto();
       await drafts.searchFor(tok);
@@ -572,7 +572,7 @@ test.describe('My Drafts', () => {
       await outlastListCache(page);
       await drafts.discardConfirm.click();
 
-      const restored = drafts.toast('1 restored to the approved version');
+      const restored = drafts.toast('1 restored to the published version');
       await expect(restored).toBeVisible(WRITE);
       await expect(restored).toHaveAttribute('data-type', 'success');
       await expect(drafts.row(restorable.title)).toHaveCount(0);
@@ -632,9 +632,9 @@ test.describe('My Drafts', () => {
       await drafts.bulkSubmit.click();
 
       // One dialog for the lot — it names no single version.
-      const dialog = drafts.submitDialogTitled('Publish 2 drafts (requires approval)');
+      const dialog = drafts.submitDialogTitled('Submit 2 drafts for review');
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText('Each selected draft moves to pending review');
+      await expect(dialog).toContainText('Each selected draft goes in review');
       await expect(dialog).not.toContainText('Version');
       await drafts.choosePriority('Urgent');
       await drafts.submitNote.fill(note);
@@ -676,7 +676,7 @@ test.describe('My Drafts', () => {
       await drafts.selectAll.click();
       await expect(drafts.selectedLabel).toHaveText('2 selected');
       await drafts.bulkSubmit.click();
-      await expect(drafts.submitDialogTitled('Publish 2 drafts (requires approval)')).toBeVisible();
+      await expect(drafts.submitDialogTitled('Submit 2 drafts for review')).toBeVisible();
 
       // Submitted elsewhere after the list loaded, so the server refuses it
       // here (a review is already pending) while the other one goes through.
@@ -691,9 +691,9 @@ test.describe('My Drafts', () => {
         `1 submitted. Couldn't submit 1: ${refused.title}`,
         WRITE
       );
-      const narrowed = drafts.submitDialogTitled(`Publish “${refused.title}” (requires approval)`);
+      const narrowed = drafts.submitDialogTitled(`Submit “${refused.title}” for review`);
       await expect(narrowed).toBeVisible();
-      await expect(narrowed).toContainText('Version 1 will move to pending review');
+      await expect(narrowed).toContainText('Version 1 goes in review');
       await expect(drafts.toast('submitted for review')).toHaveCount(0);
 
       // The one that landed is under review with the dialog's note; the
@@ -728,13 +728,13 @@ test.describe('My Drafts', () => {
       // One confirmation for the lot, naming both outcomes.
       await expect(drafts.discardDialog).toContainText('Discard 2 drafts?');
       await expect(drafts.discardDialog).toContainText(
-        'Each document goes back to its last approved version. A document that was never approved is deleted instead.'
+        'Each document goes back to its last published version. A document that was never published is deleted instead.'
       );
       await outlastListCache(page);
       await drafts.discardConfirm.click();
 
       // One line for the batch: what went back, and what went.
-      const combined = drafts.toast('1 restored to the approved version · 1 deleted');
+      const combined = drafts.toast('1 restored to the published version · 1 deleted');
       await expect(combined).toBeVisible(WRITE);
       await expect(combined).toHaveAttribute('data-type', 'success');
       await expect(drafts.rows).toHaveCount(0);

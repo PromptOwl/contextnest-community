@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { playRound, type ScriptedRound } from "../src/hootie/scripted-model.js";
 import {
   describeModelError as realDescribeModelError,
   ModelRefusedError as RealModelRefusedError,
@@ -34,7 +35,7 @@ function parseSse(text: string): SseEvent[] {
     });
 }
 
-let scriptedRounds: Array<{ text?: string; calls?: Array<{ name: string; input: unknown }> }> = [];
+let scriptedRounds: ScriptedRound[] = [];
 let modelRounds: Array<{ system: string; messages: any[]; tools: string[] }> = [];
 let mcpCalls: Array<{ tool: string; args: any; ctx: any }> = [];
 /** Every op the Hootie provider ran through the server-level dispatcher. */
@@ -50,13 +51,7 @@ beforeAll(() => {
         messages: JSON.parse(JSON.stringify(params.messages)),
         tools: (params.tools ?? []).map((t) => t.name),
       });
-      const round = scriptedRounds.shift() ?? { text: "Hoot." };
-      if (round.text) yield round.text;
-      const toolCalls = (round.calls ?? []).map((c, i) => ({ id: `call_${n}_${i}`, name: c.name, input: c.input }));
-      return {
-        toolCalls,
-        assistant: [...(round.text ? [{ type: "text", text: round.text }] : []), ...toolCalls.map((c) => ({ type: "tool_use", ...c }))],
-      };
+      return yield* playRound(scriptedRounds.shift() ?? { text: "Hoot." }, n);
     },
     streamAnswer: async function* () {
       yield "Hoot.";

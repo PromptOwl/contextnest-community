@@ -1,4 +1,5 @@
 ---
+title: "List an app's files"
 name: app_files
 binds_to: primitive:app_files
 writes: false

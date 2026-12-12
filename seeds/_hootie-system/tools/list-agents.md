@@ -1,4 +1,5 @@
 ---
+title: List keep-current agents
 name: context_metacognition_list
 binds_to: mcp:context_metacognition_list
 writes: false

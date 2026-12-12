@@ -1,4 +1,5 @@
 ---
+title: Hand work to another agent
 name: hand_off
 binds_to: primitive:hand_off
 writes: false

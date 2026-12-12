@@ -42,6 +42,7 @@ import {
   initialsOf,
   mergeStreamPages,
   postAction,
+  postChip,
   postDetail,
   postIdentity,
   toggleFacet,
@@ -52,7 +53,7 @@ import {
   reviewedPatch,
   startNewPostsPoll,
 } from "../lib/doc-stream";
-import { PUBLISH, statusWord, verdictLine } from "../lib/lifecycle-status";
+import { PUBLISH, publishedLine, verdictLine } from "../lib/lifecycle-status";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
@@ -520,9 +521,9 @@ export function StreamPost({
           >
             {compactTime(item.at)}
           </time>
-          {(item.status === "draft" || inReview) && (
+          {postChip(item) && (
             <span className="ml-1 shrink-0 self-center rounded border px-1 text-[10px] leading-4 text-muted-foreground">
-              {statusWord(item.status).toLowerCase()}
+              {postChip(item)}
             </span>
           )}
         </div>
@@ -544,6 +545,11 @@ export function StreamPost({
           <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-rejection">
             {verdictLine(item.rejection.kind, item.rejection.by)}
             {item.rejection.note && <>: “{item.rejection.note}”</>}
+          </p>
+        )}
+        {item.kind === "approved" && item.publishedBy && (
+          <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-published-by">
+            {publishedLine(item.publishedBy)}
           </p>
         )}
         {item.summary && (

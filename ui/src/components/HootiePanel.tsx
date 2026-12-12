@@ -399,11 +399,9 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     }
   }, [draft, busy, scope, across, override, page, messages, name, subject]);
 
+  // On without a key, the panel says why (NoKeyNotice): an admin gets the way
+  // to the setting, everyone else a line saying who can fix it (#773 W-3).
   if (!hootieEnabled) return null;
-  // On without a key answers nothing. An admin still gets the launcher —
-  // that's the route to the setting that fixes it — but for everyone else a
-  // dead owl is worse than none, so they see nothing until the key is there.
-  if (!runnerKeyConfigured && !isAdmin) return null;
 
   const scopeLabel = subject ? `About ${subject.title}` : hootieScopeLabel({
     nestName: scope?.nestName ?? null,
@@ -690,11 +688,11 @@ function NoKeyNotice({
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/10 ring-8 ring-amber-500/5">
         <KeyRound className="h-6 w-6 text-amber-600 dark:text-amber-400" />
       </span>
-      <p className="text-base font-semibold">{copy.title}</p>
+      {copy.title && <p className="text-base font-semibold">{copy.title}</p>}
       <p className="text-muted-foreground" data-testid="hootie-no-key-reason">{copy.body}</p>
       {copy.showSettings && onOpenSettings && (
-        <Button size="sm" variant="outline" onClick={onOpenSettings}>
-          Open Settings
+        <Button size="sm" variant="outline" onClick={onOpenSettings} data-testid="hootie-open-settings">
+          {copy.settingsLabel}
         </Button>
       )}
     </div>

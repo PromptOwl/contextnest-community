@@ -1,4 +1,5 @@
 ---
+title: Schedule an agent
 name: context_metacognition_schedule
 binds_to: mcp:context_metacognition_schedule
 writes: true

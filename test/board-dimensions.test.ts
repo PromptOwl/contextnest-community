@@ -285,7 +285,7 @@ describe("status columns", () => {
       "In review",
       "Approved",
       "Published",
-      "Sent back",
+      "Rejected",
       "External Edit",
     ]);
   });

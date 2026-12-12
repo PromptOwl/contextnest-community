@@ -3060,7 +3060,8 @@ export async function bulkReview(
 }> {
   return request(`/nests/${nestId}/review-queue/bulk`, {
     method: "POST",
-    body: JSON.stringify({ action, nodeIds, note, baseVersions }),
+    // The bulk bar's Reject is a reject for good, as its words say (#768 W2-6).
+    body: JSON.stringify({ action, nodeIds, note, baseVersions, ...(action === "reject" ? { kind: "reject" } : {}) }),
   });
 }
 
@@ -4333,6 +4334,8 @@ export interface NestStreamActivity {
   summary: string;
   /** On a `fields` row (PO-1648): what a task field change set. */
   fields?: StreamItem["fields"];
+  /** On a rejected row: sent back for changes or declined for good. */
+  verdict_kind?: "changes" | "reject";
 }
 
 export interface NestStreamPage {
@@ -5105,7 +5108,10 @@ export interface MyDraft {
   title: string;
   /** Folder path inside the nest ("" for a root-level doc). */
   folder: string;
+  /** "rejected" only when declined for good; a send-back is a draft. */
   status: "draft" | "rejected";
+  /** Sent back for changes and not submitted since (My Work's Sent back). */
+  sent_back?: boolean;
   /** Version that would go to review — shown in the submit dialog. */
   version: number;
   updated_at: string;
@@ -5166,6 +5172,8 @@ export interface StreamItem {
   fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
   rejection?: { by: string; note: string | null; kind: "changes" | "reject" } | null;
+  /** On an `approved` version: who published it, by display name. */
+  publishedBy?: string | null;
 }
 
 export interface StreamFacet {
@@ -5847,8 +5855,8 @@ export async function chatWithHootie(
 
 export interface InstructionLayerState {
   node_id: string;
-  live: { version: number; text: string; approved_by: string; approved_at: string } | null;
-  draft: { version: number; text: string; author: string; at: string } | null;
+  live: { version: number; text: string; approved_by: string; approved_by_name: string; approved_at: string } | null;
+  draft: { version: number; text: string; author: string; author_name: string; at: string } | null;
   can_edit?: boolean;
   /** Admins: Hootie's system nest (prompts, tools), kept out of the nest list. */
   system_nest?: string;
@@ -5857,6 +5865,8 @@ export interface InstructionLayerState {
 export interface InstructionVersion {
   version: number;
   author: string;
+  /** Shown on screen: the display name, never the email. */
+  author_name: string;
   at: string;
   state: "live" | "draft" | "earlier";
   text: string;
@@ -5871,11 +5881,13 @@ export function getHootieInstructions() {
 
 /** Save a layer: the organization's becomes a draft (admins), mine goes live. */
 export function saveHootieInstructions(layer: InstructionLayerName, text: string) {
-  return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer === "me" ? "me" : "organization"}`, { method: "PUT", body: JSON.stringify({ text }) });
+  return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer}`, { method: "PUT", body: JSON.stringify({ text }) });
 }
 
-export function publishHootieInstructions() {
-  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST" });
+/** Publish the organization's draft the admin was shown (its `version` and
+ *  `text`); a draft saved since is refused with 409. */
+export function publishHootieInstructions(version: number, text: string) {
+  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST", body: JSON.stringify({ version, text }) });
 }
 
 export function hootieInstructionsHistory(layer: InstructionLayerName) {

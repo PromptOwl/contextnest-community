@@ -33,3 +33,42 @@ describe("the instructions save button is named for what it saves", () => {
     expect(tag).not.toContain("aria-label");
   });
 });
+
+// Rollup 6 walk-through: one word per state (W-2, the glossary's "Published
+// vN", never "Live"), one name per layer, the same as its document's title
+// (W-3), and a truthful privacy line (W-5).
+function render(which: "me" | "organization", state: object) {
+  const qc = new QueryClient();
+  qc.setQueryData(["hootie-instructions"], { organization: state, person: state, limits: { organization: 4000, required: 2000, person: 2000 } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <HootieInstructions layer={which} />
+    </QueryClientProvider>,
+  );
+}
+
+const published = {
+  node_id: "n",
+  live: { version: 2, text: "A", approved_by: "priya@x.test", approved_by_name: "Priya Raman", approved_at: new Date().toISOString() },
+  draft: { version: 3, text: "B", author: "priya@x.test", author_name: "Priya Raman", at: new Date().toISOString() },
+};
+
+describe("the instructions card's words", () => {
+  it("W-2: Published vN and Draft vN, never Live; the button publishes the draft's number", () => {
+    const html = render("organization", published);
+    expect(html).toContain("Published v2");
+    expect(html).toContain("Draft v3 waiting");
+    expect(html).not.toMatch(/\bLive\b/);
+    const button = html.match(/<button[^>]*data-testid="hootie-instructions-organization-publish"[^>]*>(.*?)<\/button>/)!;
+    expect(button[1].replace(/<!-- -->/g, "")).toBe("Publish v3");
+  });
+
+  it("W-3: each layer has one name, its document's title", () => {
+    expect(render("me", published)).toContain("Personal instructions for Hootie");
+    expect(render("organization", published)).toContain("Organization instructions for Hootie");
+  });
+
+  it("W-5: the personal card says server admins can read it", () => {
+    expect(render("me", published)).toContain("Server admins can read it.");
+  });
+});

@@ -1,4 +1,5 @@
 ---
+title: Pause or resume an agent
 name: pause_agent
 binds_to: mcp:context_metacognition_configure
 writes: true

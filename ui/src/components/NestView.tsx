@@ -30,6 +30,9 @@ import type { AccessOffer } from "../lib/access-requests";
 import { ConnectModal } from "./ConnectModal";
 import { prettyFolderPath } from "./FolderTree";
 
+/** Where Back leads from Hootie's system nest: the tab that links to it. */
+const SYSTEM_NEST_BACK = "/settings?tab=hootie";
+
 /** One icon per node type — agent/skill/artifact/document each read distinctly. */
 // Kept as a re-export: WorkflowsView imports it from here.
 export { NodeTypeIcon } from "./nest/NodeTypeIcon";
@@ -320,6 +323,9 @@ export function NestView({
   // this caller has the nest's Chat (`chat`: a member, chat on) — PO-1627.
   const [opensOn, setOpensOn] = useState<string | null>(null);
   const [chatOn, setChatOn] = useState(false);
+  // Hootie's system nest (rollup 6 W-6/W-7): it can't be shared, so no
+  // Invite or visibility menu, no Add with AI, and Back goes to Settings → Hootie.
+  const [systemNest, setSystemNest] = useState(false);
   const [stewardshipEnabled, setStewardshipEnabled] = useState(false);
   const [allowSelfApprove, setAllowSelfApprove] = useState(false);
   const [primeOnlyReview, setPrimeOnlyReview] = useState(false);
@@ -801,6 +807,7 @@ export function NestView({
     // Which view the nest opens on, and whether this caller has its Chat (PO-1627).
     setOpensOn(((nestMeta?.nest as any)?.opens_on as string | undefined) ?? null);
     setChatOn((nestMeta as any)?.chat === true);
+    setSystemNest((nestMeta as any)?.system === true);
     setShellReady(true);
     const [queueData, deletionData] = await Promise.all([queueRead, deletionRead]);
     setReviewQueue(queueData.requests);
@@ -1515,7 +1522,7 @@ export function NestView({
           passed as children differ from Board/Graph/Definitions/Workflows. */}
       <NestPageHeader
         nestName={nestName}
-        onBack={onBack}
+        onBack={systemNest ? () => window.location.assign(SYSTEM_NEST_BACK) : onBack}
         concealed={activeTab === "setup" && canSeeSetup}
         title={
           canManage ? (
@@ -1593,7 +1600,7 @@ export function NestView({
               background refetch) so the "private" default never flashes. */}
             <NestHeaderVisibility
               ready={!initialLoad}
-              canManage={canManage}
+              canManage={canManage && !systemNest}
               visibility={visibility}
               menu={
                 <NestVisibilityControl
@@ -1701,7 +1708,7 @@ export function NestView({
             <span className="max-sm:sr-only">Connect</span>
           </Button>
         )}
-        {!isReadOnly && (
+        {!isReadOnly && !systemNest && (
           <Button variant="outline" size="sm" onClick={() => setShowGenerate(true)}>
             <Sparkles className="h-3.5 w-3.5 sm:mr-1.5" />
             <span className="max-sm:sr-only">Add with AI</span>
@@ -1729,7 +1736,7 @@ export function NestView({
             Request edit access
           </Button>
         )}
-        {canManage && (
+        {canManage && !systemNest && (
           // Inside the nest, Invite opens the Collaborators tab — one surface
           // for visibility, people and teams (CU-wdqcpzzzy6). On a phone it
           // is the ⋮ menu's first item instead.
@@ -2107,7 +2114,7 @@ export function NestView({
             <section className="space-y-2" aria-labelledby="settings-governance">
               <h2 id="settings-governance" className="text-base font-semibold">Review and access</h2>
               <p className="text-sm text-muted-foreground">
-                Stewardship, self-approval, prime tags, review deadlines and the access log.
+                Stewardship, auto-publish, prime tags, review deadlines and the access log.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => setShowSettings(true)} data-testid="nest-settings-governance">
@@ -2720,7 +2727,7 @@ export function NestView({
           open
           onOpenChange={(o) => !o && setRemoveStewardId(null)}
           title="Remove this steward?"
-          description="They lose approval rights immediately. The user account and any documents stay intact."
+          description="They lose reviewer rights immediately. The user account and any documents stay intact."
           confirmLabel="Remove steward"
           destructive
           onConfirm={handleRemoveSteward}

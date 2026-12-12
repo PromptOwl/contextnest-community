@@ -84,7 +84,10 @@ describe("What shaped this answer", () => {
     const save = (u: U, path: string, body: unknown) =>
       app.request(path, { method: "PUT", headers: { "Content-Type": "application/json", Cookie: u.cookie }, body: JSON.stringify(body) });
     await save(priya, "/hootie/instructions/organization", { text: "## Required\n\nNo legal advice.\n\n## Defaults\n\nTwo sentences, then sources." });
-    await app.request("/hootie/instructions/organization/publish", { method: "POST", headers: { Cookie: priya.cookie } });
+    // Publish names the draft it publishes (rollup 6 W-10/F-2).
+    const { draft } = (await (await app.request("/hootie/instructions", { headers: { Cookie: priya.cookie } })).json()).organization;
+    const pub = await app.request("/hootie/instructions/organization/publish", { method: "POST", headers: { "Content-Type": "application/json", Cookie: priya.cookie }, body: JSON.stringify({ version: draft.version, text: draft.text }) });
+    expect(pub.status).toBe(200);
     await save(dana, "/hootie/instructions/me", { text: "Call me Dana." });
   }, 120_000);
 

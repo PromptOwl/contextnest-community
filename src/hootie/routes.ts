@@ -94,6 +94,17 @@ homeHootieRoutes.post("/chat", (c) => chat(c, null));
 homeHootieRoutes.post("/confirm", confirmRoute);
 // Home's @ picker: the people this person can mention across their nests.
 homeHootieRoutes.get("/people", async (c) => (await import("./people.js")).peopleRoute(c));
+// Test servers only (HOOTIE_SCRIPTED_MODEL): a server admin stores the
+// scripted model's turns for a message. 404 everywhere else.
+homeHootieRoutes.post("/script", async (c) => {
+  const { scriptedModelOn, parseScript, setScript } = await import("./scripted-model.js");
+  if (!scriptedModelOn()) return c.json({ error: "Not found" }, 404);
+  if (!(await isServerAdminUserId(c.get("userId")).catch(() => false))) return c.json({ error: "Only a server admin can script the test model." }, 403);
+  const script = parseScript(await c.req.json().catch(() => null));
+  if (!script) return c.json({ error: "Send {message, rounds: [{text?, calls?: [{name, input}]}]}" }, 400);
+  setScript(script.message, script.rounds);
+  return c.json({ ok: true });
+});
 
 /**
  * One Hootie turn. `nestId` is the nest a nest's Hootie asks about; null is

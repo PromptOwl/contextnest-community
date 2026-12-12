@@ -29,10 +29,10 @@ import { promptRules, type PromptRules } from "./prompt.js";
 export const HOOTIE_CLIENT: ClientMetadata = { agent: "hootie" };
 
 /** Nests a fan-out reaches up front (pinned first, then the fuller ones). */
-export const MAX_NESTS = 12;
+const MAX_NESTS = 12;
 /** The pre-first-token budget of one fan-out: a nest slower than this is
  *  left out of the first look (the model can still search it). */
-export const PRELOAD_MS = 4000;
+const PRELOAD_MS = 4000;
 /** Retrieval budget per source (anchor document, question) — tokens. */
 const CONTEXT_BUDGET = 6000;
 /** The open document's own budget: over it, it is cut (and says so). */
@@ -40,7 +40,7 @@ const ANCHOR_BUDGET = 6000;
 /** Room its neighbours always get, however much the open document took. */
 const NEIGHBOUR_FLOOR = 1500;
 /** Tokens for the whole first retrieval across nests, and per nest. */
-export const ACROSS_BUDGET = 8000;
+const ACROSS_BUDGET = 8000;
 const PER_NEST = 3000;
 
 /**

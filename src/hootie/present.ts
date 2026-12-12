@@ -2,7 +2,7 @@
  * What a confirm card says (FU-3): one presentation layer between a proposed
  * action and the one card renderer (HootieCard.tsx), so the person reads
  * "Reassign task · Assign to Dana Okafor", not "Update document · Assignee
- * dana@…", and "Pin for the whole team · App Launch board", not "Pin app ·
+ * dana@…", and "Pin for everyone · App Launch board", not "Pin app ·
  * Node · Target nest · Pinned true".
  *
  * Generic first: the title is the tool's own title from the MCP annotations
@@ -20,6 +20,7 @@
  */
 import { changesAccess, toolTitle, TOOL_CLASSIFICATION } from "../mcp/annotations.js";
 import type { ConfirmAction } from "./cards.js";
+import { PIN_WORDS, ROLE_WORDS } from "../shared/glossary-words.js";
 
 type Field = ConfirmAction["fields"][number];
 type Args = Record<string, unknown>;
@@ -49,14 +50,16 @@ export interface Presented {
 }
 
 /** Arguments that pick the target or steer the op: never free text. */
-const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility", "decision"]);
+// What a change is aimed at: never editable on the card (selector, system_id, template_id: #773 red team RT-F4).
+const FIXED = new Set(["mode", "scope", "nest", "id", "node_id", "node", "ids", "parent", "thread", "channel", "action", "members", "to", "conversation", "message", "target", "assignee", "email", "user", "visibility", "decision", "selector", "system_id", "template_id"]);
 /** Not rows of their own: the nest is the card's nest line, and the client
  *  stamp is Hootie's, not the model's. Every other argument that runs is
  *  shown, so nobody confirms something the card did not say. */
 const HIDDEN = new Set(["nest", "client"]);
 const LONG = new Set(["content", "body", "description", "note", "text", "instructions", "append"]);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const isNodeId = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
+/** A value that names a node (`nodes/…`): shown as its title, fixed on the card. */
+export const isNodeId = (v: unknown): v is string => typeof v === "string" && v.startsWith("nodes/");
 
 /** "change_note" → "Change note". */
 export const humanLabel = (k: string): string =>
@@ -105,7 +108,7 @@ const OPS: Record<string, OpPresentation> = {
       if (c.length === 1 && c[0] === "due") return a.due ? "Change due date" : "Clear due date";
       if (c.length === 1 && c[0] === "priority") return "Change priority";
       if (c.length === 1 && c[0] === "tags") return "Change tags";
-      if (c.length === 1 && c[0] === "status") return a.status === "archived" ? `Archive ${kind}` : `Move ${kind} to ${String(a.status).replace(/_/g, " ")}`;
+      if (c.length === 1 && c[0] === "status") return String(a.status).trim().toLowerCase() === "archived" ? `Archive ${kind}` : `Move ${kind} to ${String(a.status).trim().replace(/_/g, " ")}`;
       if (c.every((k) => k === "content" || k === "append")) return `Edit ${kind}`;
       return `Update ${kind}`;
     },
@@ -121,7 +124,13 @@ const OPS: Record<string, OpPresentation> = {
     labels: { id: "On", body: "Comment" },
   },
   context_app_pin: {
-    title: (a) => `${a.pinned === false ? "Unpin" : "Pin"} ${a.target === "nest" ? "for the whole team" : a.target === "home" ? (a.pinned === false ? "from your Home" : "to your Home") : ""}`.trim(),
+    // The pin menus' words (glossary-words.ts), never a second set.
+    title: (a) => {
+      const off = a.pinned === false;
+      if (a.target === "nest") return off ? PIN_WORDS.unpinEveryone : PIN_WORDS.everyone;
+      if (a.target === "home") return off ? PIN_WORDS.unpinMe : PIN_WORDS.me;
+      return off ? "Unpin" : "Pin";
+    },
     labels: { node: "App" },
     hide: ["target", "pinned"],
   },
@@ -152,7 +161,7 @@ const OPS: Record<string, OpPresentation> = {
 /** Values worth words of their own, by argument name. */
 const OPS_VALUES: Record<string, Record<string, string>> = {
   visibility: { private: "Only the people added to it", org: "Anyone signed in to this server", public: "Anyone on the internet" },
-  permission: { read: "Reader", write: "Editor", admin: "Admin" },
+  permission: ROLE_WORDS,
 };
 
 /** Generic access line for an access change no op above describes. */

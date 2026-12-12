@@ -229,7 +229,7 @@ export const keys = {
  * wrong in both directions — a reviewer must never act on a stale queue, while
  * the nest list barely changes between sessions.
  */
-/** How often an open approvals list re-reads on its own. */
+/** How often an open nest Stream re-reads its "what changed" on its own. */
 const LIVE_QUEUE_MS = 30_000;
 
 const STALE = {
@@ -1087,7 +1087,8 @@ export const reads = {
       initialPageParam: FIRST_STREAM_CURSOR,
       getNextPageParam: (last, _all, sent) => nextStreamCursor(last, sent),
       staleTime: STALE.governance,
-      // Someone else deciding, or an agent filing, changes it with no action here.
+      // Its review rows move on the same signal as My Work (lib/work-events.ts).
+      // The timer is for "what changed": someone else's edit sends nobody a signal.
       refetchInterval: LIVE_QUEUE_MS,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: "always",

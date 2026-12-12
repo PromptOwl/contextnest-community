@@ -135,7 +135,7 @@ describe("shareDocumentLink", () => {
     expect(copyText).toHaveBeenCalledWith("https://nest.example/p/new");
     const [title, opts] = last("success");
     expect(title).toBe("“Handbook” is now public");
-    expect(opts.description).toMatch(/anyone with the link can read the approved version/i);
+    expect(opts.description).toMatch(/anyone with the link can read the published version/i);
     expect(opts.description).toMatch(/copied/i);
     expect(opts.action.label).toBe("Manage");
     expect(opts.cancel.label).toBe("Undo");
@@ -156,14 +156,14 @@ describe("shareDocumentLink", () => {
 
   it("explains a refusal instead of failing silently, and publishes nothing", async () => {
     api.createPublication.mockRejectedValue(
-      new Error("This document has no approved version, so a link to it would show nothing. Get it approved first, then publish."),
+      new Error("This document has no published version, so a link to it would show nothing. Get it through review first, then publish it to the web."),
     );
     const out = await share();
     expect(out.kind).toBe("refused");
     expect(copyText).not.toHaveBeenCalled();
     const [title, opts] = last("error");
     expect(title).toBe("This document can’t be shared yet");
-    expect(opts.description).toMatch(/no approved version/);
+    expect(opts.description).toMatch(/no published version/);
   });
 
   it("explains when the caller may not publish", async () => {
@@ -237,7 +237,7 @@ describe("PO-1631: making a document public asks first", () => {
     const copy = publicLinkConfirmCopy("Handbook");
     expect(copy.title).toBe("Make “Handbook” public?");
     expect(copy.body).toMatch(/anyone with the link/i);
-    expect(copy.body).toMatch(/approved version/i);
+    expect(copy.body).toMatch(/published version/i);
     expect(copy.body).toMatch(/without signing in/i);
     expect(copy.body).toMatch(/remove the link/i);
     expect(copy.confirm).toBe("Make public");
