@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../lib/api";
+import { statusWord } from "../lib/lifecycle-status";
 import { reads, useNestSettings } from "../lib/queries";
 import { NotInReviewNotice, ReviewPane, type ReviewRequest } from "./governance";
 
@@ -83,7 +84,7 @@ export function MyWorkReviewPane({
       // (NOT_IN_REVIEW, version_changed) the pane branches on.
       onApprove={async (note, baseVersion) => {
         await api.approveNode(nestId, nodeId, note, baseVersion);
-        toast.success("Approved and published");
+        toast.success(statusWord("published"));
         onDecided();
       }}
       onRequestChanges={async (note) => {

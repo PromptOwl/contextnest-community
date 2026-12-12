@@ -184,18 +184,18 @@ describe("po-1558 statusLines", () => {
 
   it("EX-2: instructions not approved yet: runs are skipped, and it says who approves", () => {
     const l = statusLines({ ...base, instructions: "in_review", hasApproved: false }).join("\n");
-    expect(l).toMatch(/Waiting for approval by alex@fernhill\.test/);
+    expect(l).toMatch(/Waiting for alex@fernhill\.test to publish the instructions/);
     expect(l).toMatch(/runs are skipped until then/i);
   });
 
   it("EX-6: new instructions in review: the approved text runs until then", () => {
     const l = statusLines({ ...base, instructions: "in_review", hasApproved: true }).join("\n");
-    expect(l).toMatch(/new instructions wait for approval by alex@fernhill\.test/i);
-    expect(l).toMatch(/approved instructions run until then/i);
+    expect(l).toMatch(/new instructions wait for alex@fernhill\.test to publish them/i);
+    expect(l).toMatch(/published instructions run until then/i);
   });
 
   it("EX-2: with no reviewer named, the nest owner approves", () => {
-    expect(statusLines({ ...base, instructions: "in_review", hasApproved: false, reviewers: [] }).join("\n")).toMatch(/approval by the nest owner/);
+    expect(statusLines({ ...base, instructions: "in_review", hasApproved: false, reviewers: [] }).join("\n")).toMatch(/Waiting for the nest owner to publish/);
   });
 
   it("EX-5: the last run was skipped, with the reason", () => {
@@ -215,7 +215,7 @@ describe("po-1558 statusLines", () => {
 
   it("a draft is not called waiting for approval: nothing was submitted", () => {
     const l = statusLines({ ...base, instructions: "draft", hasApproved: false }).join("\n");
-    expect(l).not.toMatch(/Waiting for approval/);
+    expect(l).not.toMatch(/to publish the instructions/);
     expect(l).toMatch(/not sent for review yet/);
     expect(l).toMatch(/runs are skipped until then/i);
   });
@@ -223,7 +223,7 @@ describe("po-1558 statusLines", () => {
   it("rejected instructions say so; the approved text keeps running", () => {
     const l = statusLines({ ...base, instructions: "rejected", hasApproved: true }).join("\n");
     expect(l).toMatch(/A reviewer rejected the latest instructions/);
-    expect(l).toMatch(/approved instructions run until then/i);
+    expect(l).toMatch(/published instructions run until then/i);
   });
 
   it("maps each document status to what the screen says", () => {

@@ -441,7 +441,7 @@ test.describe('Collaborators', () => {
 
     await owner.page.goto(owner.nest.id);
     await owner.page.rowReviewer(person.email).click();
-    await expect(owner.page.toasts.filter({ hasText: 'can now approve documents in this nest' })).toBeVisible(WRITE);
+    await expect(owner.page.toasts.filter({ hasText: 'can now publish documents in this nest' })).toBeVisible(WRITE);
     await expect.poll(() => owner.api.isNestReviewer(owner.nest.id, person.email), WRITE).toBe(true);
     // The switch follows the steward list, which reloads after the toast;
     // clicking before it shows "on" would ask to add the reviewer again.

@@ -637,7 +637,7 @@ test.describe('My Work', () => {
       await expect(myWork.paneApprove).toHaveText('Post comment & publish');
       await myWork.paneApprove.click();
 
-      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      await expect(myWork.toast('Published')).toBeVisible(WRITE);
       await expect(myWork.workRow(noted.title)).toHaveCount(0);
       const verdict = await api.latestReview(nest.id, noted.id);
       expect(verdict.status).toBe('approved');
@@ -768,7 +768,7 @@ test.describe('My Work', () => {
 
       // Having been shown the new text, the reviewer can approve it.
       await myWork.paneApprove.click();
-      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      await expect(myWork.toast('Published')).toBeVisible(WRITE);
       expect((await api.latestReview(nest.id, doc.id)).status).toBe('approved');
     });
 

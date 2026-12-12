@@ -121,7 +121,7 @@ test.describe('Share a document', () => {
 
     await shareAndConfirm(page, share);
     await expect(page.getByText(`“${DOC_TITLE}” is now public`)).toBeVisible(WRITE);
-    await expect(page.getByText(/Anyone with the link can read the approved version/)).toBeVisible();
+    await expect(page.getByText(/Anyone with the link can read the published version/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Manage', exact: true })).toBeVisible();
 
@@ -145,7 +145,7 @@ test.describe('Share a document', () => {
     await share.click();
     const dialog = page.getByTestId('share-link-confirm-dialog');
     await expect(dialog).toBeVisible(WRITE);
-    await expect(dialog.getByText(/Anyone with the link will be able to read the approved version/)).toBeVisible();
+    await expect(dialog.getByText(/Anyone with the link will be able to read the published version/)).toBeVisible();
     expect(await links(api, nest.id)).toHaveLength(0);
     await dialog.getByTestId('share-link-cancel').click();
     await expect(dialog).toHaveCount(0);

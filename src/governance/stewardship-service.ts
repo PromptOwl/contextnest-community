@@ -338,7 +338,7 @@ export async function createStewardRecord(params: {
     // Owner check first: an owner adding themselves gets the owner message.
     if (ownerEmail && email === ownerEmail) {
       throw new ValidationError(
-        "The nest owner already holds full stewardship and approval authority over all documents. Steward roles are for delegating authority to other team members.",
+        "The nest owner already holds full stewardship and review authority over all documents. Steward roles are for delegating authority to other team members.",
       );
     }
     if (email === actor) {
@@ -963,7 +963,7 @@ export async function getPendingReviewRequester(
  *  is a person's, so an agent can never approve its own card. */
 const AGENT_DECIDES_NOTHING: PermissionResult = {
   allowed: false,
-  reason: "An agent can't approve or reject a review. A person decides.",
+  reason: "An agent can't publish, send back or reject a review. A person decides.",
   role: "viewer",
 };
 
@@ -1153,7 +1153,7 @@ function decideApproval(
       return {
         allowed: false,
         reason:
-          "You submitted this version for review, so you can't approve it yourself. Ask another reviewer to approve it (separation of duties).",
+          "You submitted this version for review, so you can't publish it yourself. Ask another reviewer to publish it (separation of duties).",
         role: roles.includes("admin") ? "admin" : "reviewer",
       };
     }
@@ -1175,7 +1175,7 @@ function decideApproval(
       return {
         allowed: false,
         reason:
-          "You submitted this version for review, so you can't approve it yourself while self-approve is off. Ask a reviewer or admin to approve it, or enable self-approve in nest settings (e.g. while seeding).",
+          "You submitted this version for review, so you can't publish it yourself while auto-publish is off. Ask a reviewer or admin to publish it, or turn on “Auto-publish owner & admin edits” in nest settings (e.g. while seeding).",
         role: "owner",
       };
     }
@@ -1195,7 +1195,7 @@ function decideApproval(
     return {
       allowed: false,
       reason:
-        "Approvals go to assigned reviewers while self-approve is off. Enable self-approve in nest settings to approve directly (e.g. while seeding), or add a reviewer steward.",
+        "Reviews go to assigned reviewers while auto-publish is off. Turn on “Auto-publish owner & admin edits” in nest settings to publish directly (e.g. while seeding), or add a reviewer steward.",
       role: "super_admin",
     };
   }

@@ -664,7 +664,7 @@ export default function MyWorkPage() {
   };
   const discard = async (d: api.MyDraft) => {
     const res = await api.discardDraft(d.nest_id, d.node_id);
-    toast.success(res.deleted ? "Draft deleted" : "Restored to the approved version");
+    toast.success(res.deleted ? "Draft deleted" : "Restored to the published version");
     setOpenRev(null);
     void refreshDrafts();
   };
@@ -1316,7 +1316,7 @@ export default function MyWorkPage() {
           open
           onOpenChange={(o) => !o && setDiscardTarget(null)}
           title={`Discard "${discardTarget.title}"?`}
-          description="A document that was approved before goes back to that version. One that never was is deleted."
+          description="A document that was published before goes back to that version. One that never was is deleted."
           confirmLabel="Discard draft"
           destructive
           onConfirm={() => discard(discardTarget)}

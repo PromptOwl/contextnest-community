@@ -56,7 +56,7 @@ import { withWriteStats } from "../nodes/io-stats.js";
  * says what happened and what to do (PO-drift, 2026-12-07).
  */
 export const NOT_IN_REVIEW =
-  "This document isn't waiting for review any more: it was already approved, sent back or withdrawn. Reload it to see where it stands.";
+  "This document isn't waiting for review any more: it was already published, sent back or withdrawn. Reload it to see where it stands.";
 
 /**
  * The file's own status follows the review: the one place it is aligned, in
@@ -135,7 +135,7 @@ function publishFailure(err: any): Error {
   }
   if (code === "SUPERSEDED_DOCUMENT") {
     return new ReviewRefusal(
-      "This document was replaced by a newer one, so it can't be published. Approve the newer document instead.",
+      "This document was replaced by a newer one, so it can't be published. Publish the newer document instead.",
       "SUPERSEDED_DOCUMENT",
     );
   }
