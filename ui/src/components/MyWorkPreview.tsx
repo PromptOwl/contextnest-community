@@ -53,8 +53,10 @@ export function MyWorkPreview({
                 go(() => {
                   // Opening marks it read, as on My Work.
                   markNotificationsRead([n.id]).catch(() => {});
-                  if (n.node_id) onOpenDoc(n.nest_id, n.nest_name, n.node_id);
-                  else onOpenNest(n.nest_id, n.nest_name);
+                  // An account-level notice (W-1) has no nest to open.
+                  if (!n.nest_id) return;
+                  if (n.node_id) onOpenDoc(n.nest_id, n.nest_name ?? "", n.node_id);
+                  else onOpenNest(n.nest_id, n.nest_name ?? "");
                 })
               }
             >

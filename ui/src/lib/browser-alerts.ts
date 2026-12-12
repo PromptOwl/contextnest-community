@@ -169,19 +169,20 @@ export function mentionAlert(m: MentionItem): Alert {
  *  direct-message path, so one event never alerts twice. */
 export function inboxAlert(n: WatcherNotification): Alert | null {
   const title = ALERT_TITLES[n.kind];
-  if (!title) return null;
+  if (!title || !n.nest_id) return null;
   if (n.kind === "mention" && isChatNode(n.node_id)) return null;
   if (n.kind === "comment" && isConversationNode(n.node_id)) return null;
   const node = n.node_id ?? null;
+  const nestName = n.nest_name ?? "";
   const target: AlertTarget =
     node && isChatNode(node)
-      ? { kind: "channel", nestId: n.nest_id, nestName: n.nest_name, channel: keyOfConversationId(node) ?? channelName(node), thread: null }
+      ? { kind: "channel", nestId: n.nest_id, nestName, channel: keyOfConversationId(node) ?? channelName(node), thread: null }
       : node && REVIEW_KINDS.has(n.kind)
-        ? { kind: "review", nestId: n.nest_id, nestName: n.nest_name, nodeId: node }
+        ? { kind: "review", nestId: n.nest_id, nestName, nodeId: node }
         : node
-        ? { kind: "document", nestId: n.nest_id, nestName: n.nest_name, nodeId: node, thread: null }
-        : { kind: "nest", nestId: n.nest_id, nestName: n.nest_name };
-  return { key: `inbox:${n.id}`, title, body: n.nest_name, target, nodeId: node };
+        ? { kind: "document", nestId: n.nest_id, nestName, nodeId: node, thread: null }
+        : { kind: "nest", nestId: n.nest_id, nestName };
+  return { key: `inbox:${n.id}`, title, body: nestName, target, nodeId: node };
 }
 
 /** A direct or group message → an alert, from the conversation list read

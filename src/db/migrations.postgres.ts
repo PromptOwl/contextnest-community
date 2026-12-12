@@ -147,6 +147,7 @@ export const HISTORICAL_MIGRATIONS = [
   "118_hootie_batches",
   "119_hootie_home",
   "120_orphan_chat_memberships",
+  "121_account_notices",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -156,6 +157,7 @@ const ONE_TIME_BACKFILLS = [
   "105_hired_agent_owner_id",
   "117_nest_slack_link_access",
   "120_orphan_chat_memberships",
+  "121_account_notices",
 ];
 
 /**
@@ -729,7 +731,7 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
       ON watchers(nest_id, node_id, user_email);
     CREATE TABLE IF NOT EXISTS notifications (
       id TEXT PRIMARY KEY,
-      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      nest_id TEXT REFERENCES nests(id) ON DELETE CASCADE,
       user_email TEXT NOT NULL,
       kind TEXT NOT NULL,
       subject_id TEXT,
@@ -1830,6 +1832,8 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 120 parity: chat membership rows left behind by people removed
   // from a private nest (rollup 4 walk-through W-2). Once.
   if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+  // Migration 121 parity: account-level inbox notices have no nest (W-1). Once.
+  if (pendingOnce.has("121_account_notices")) await db.exec("ALTER TABLE notifications ALTER COLUMN nest_id DROP NOT NULL");
 
   // Migration 119 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
   await db.exec(

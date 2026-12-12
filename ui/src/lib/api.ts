@@ -5024,7 +5024,8 @@ export interface WorkItem {
 
 export interface WatcherNotification {
   id: string;
-  nest_id: string;
+  /** Null for an account-level notice: about the person, in no nest (W-1). */
+  nest_id: string | null;
   kind: string;
   subject_id: string | null;
   message: string;
@@ -5032,8 +5033,8 @@ export interface WatcherNotification {
   read_at: string | null;
   /** Document the row is about, when there is one — null for nest-level rows. */
   node_id?: string | null;
-  /** Resolved server-side; the inbox navigates on it without a nest list. */
-  nest_name: string;
+  /** Resolved server-side; the inbox navigates on it without a nest list. Null with nest_id. */
+  nest_name: string | null;
 }
 
 export interface WorkPagination {

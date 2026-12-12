@@ -440,7 +440,7 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
     expect((await jsonRequest(app, "GET", aaPath(), undefined, priya.apiKey)).data.approve_always.on).toBe(false);
   });
 
-  it("losing the nest ends it at once (settleLostAccess), and the holder is told", async () => {
+  it("W-1: losing the nest ends it at once (settleLostAccess), and the holder is told", async () => {
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/join`, {}, alex.apiKey)).status).toBeLessThan(300);
     expect((await turnOn(alex)).status).toBe(200);
     const before = await notes(alex.email, "approve_always_stopped");
@@ -455,6 +455,83 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
     expect(await notes(alex.email, "approve_always_stopped")).toBe(before + 1);
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: alex.email, permission: "write" }, priya.apiKey)).status).toBeLessThan(300);
     await getDb().run("UPDATE stewards SET is_active = 1 WHERE nest_id = ? AND LOWER(user_email) = LOWER(?)", [nestId, alex.email]);
+  });
+});
+
+describe("W-1 (walk 1 of PR #774): a holder who loses the nest is told, in an account-level notice", () => {
+  const TOLD = "You no longer have access to Fernhill. Your Approve always in #launch has ended.";
+  let ownNest = "";
+  /** The notice as each surface shows it to the holder: REST My Work, REST inbox, and MCP context_my_work
+   *  (an unscoped key reads across nests, here through the holder's own nest, as he has no access to Fernhill). */
+  async function told(u: User) {
+    if (!ownNest) ownNest = (await jsonRequest(app, "POST", "/nests", { name: "Alex notes" }, u.apiKey)).data.nest.id;
+    const work = await jsonRequest(app, "GET", "/me/work?sections=notifications", undefined, u.apiKey);
+    expect(work.status, JSON.stringify(work.data)).toBe(200);
+    const inbox = await jsonRequest(app, "GET", "/me/notifications", undefined, u.apiKey);
+    expect(inbox.status).toBe(200);
+    const res = await app.request(`/nests/${ownNest}/mcp`, {
+      method: "POST",
+      headers: { ...MCP_HEADERS, Authorization: `Bearer ${u.apiKey}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "context_my_work", arguments: { sections: ["notifications"] } } }),
+    });
+    const ct = res.headers.get("content-type") || "";
+    const body = ct.includes("application/json") ? await res.json() : JSON.parse((await res.text()).split("\n").find((l: string) => l.startsWith("data: "))!.slice(6));
+    const mcp = (body?.result?.structuredContent?.notifications ?? []) as any[];
+    const pick = (rows: any[]) => rows.filter((n) => n.kind === "approve_always_stopped" && n.message === TOLD).map((n) => ({ nest_id: n.nest_id, message: n.message }));
+    return { rest: pick(work.data.notifications ?? []), inbox: pick(inbox.data.notifications ?? []), mcp: pick(mcp) };
+  }
+  async function holdLaunch(u: User) {
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("DELETE FROM notifications WHERE user_email = ? AND kind = 'approve_always_stopped'", [u.email]);
+    await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/join`, {}, u.apiKey);
+    expect((await turnOn(u)).status).toBe(200);
+    // Alex is also a nest-wide reviewer, which alone keeps him in the nest: that goes first.
+    await getDb().run("UPDATE stewards SET is_active = 0 WHERE nest_id = ? AND LOWER(user_email) = LOWER(?)", [nestId, u.email]);
+  }
+  async function restore(u: User) {
+    // Re-added (still a collaborator after only leaving the channel: nothing to add).
+    await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission: "write" }, priya.apiKey);
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, u.apiKey)).status).toBe(200);
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE stewards SET is_active = 1 WHERE nest_id = ? AND LOWER(user_email) = LOWER(?)", [nestId, u.email]);
+    await getDb().run("DELETE FROM notifications WHERE user_email = ? AND kind = 'approve_always_stopped'", [u.email]);
+  }
+
+  it("W-1: removed by the owner → My Work, the inbox and MCP each show one notice, by nest and channel name, filed under no nest", async () => {
+    await holdLaunch(alex);
+    try {
+      const list = await jsonRequest(app, "GET", `/nests/${nestId}/collaborators`, undefined, priya.apiKey);
+      const row = (list.data.collaborators as Array<{ id: string; email?: string; user_email?: string }>).find((c) => (c.email ?? c.user_email) === alex.email);
+      expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/collaborators/${row!.id}`, undefined, priya.apiKey)).status).toBeLessThan(300);
+      expect((await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, alex.apiKey)).status).toBe(404);
+      const one = [{ nest_id: null, message: TOLD }];
+      expect(await told(alex)).toEqual({ rest: one, inbox: one, mcp: one });
+    } finally {
+      await restore(alex);
+    }
+  });
+
+  it("W-1: leaving the nest yourself → the same notice", async () => {
+    await holdLaunch(alex);
+    try {
+      expect((await jsonRequest(app, "POST", `/me/nests/${nestId}/leave`, {}, alex.apiKey)).data.left).toBe(true);
+      const one = [{ nest_id: null, message: TOLD }];
+      expect(await told(alex)).toEqual({ rest: one, inbox: one, mcp: one });
+    } finally {
+      await restore(alex);
+    }
+  });
+
+  it("W-1: leaving only the channel (still in the nest) → the nest-scoped notice, not the account one", async () => {
+    await holdLaunch(alex);
+    try {
+      expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/leave`, {}, alex.apiKey)).status).toBeLessThan(300);
+      expect(await told(alex)).toEqual({ rest: [], inbox: [], mcp: [] });
+      const work = await jsonRequest(app, "GET", "/me/work?sections=notifications", undefined, alex.apiKey);
+      expect((work.data.notifications as any[]).filter((n) => n.kind === "approve_always_stopped").map((n) => n.nest_id)).toEqual([nestId]);
+    } finally {
+      await restore(alex);
+    }
   });
 });
 

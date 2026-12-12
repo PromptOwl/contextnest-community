@@ -315,12 +315,34 @@ export async function listApproveAlways(caller: Caller): Promise<{ approve_alway
   return { approve_always: visible.map((r) => ({ ...r, can_turn_off: true })), all: admin };
 }
 
-/** A person left a channel, or lost the nest (nests/lost-access.ts): their
- *  Approve always ends in every channel they are no longer a member of, and
- *  they are told why. */
-export async function endWhereGone(nestId: string, userId: string, why: string): Promise<void> {
-  for (const c of (await consentRows(nestId)).filter((r) => r.user_id === userId)) {
-    if (!(await isContainerMember(nestId, c.channel_id, userId))) await endWithReason(nestId, c, why);
+/** A person left a channel, or lost the nest (nests/lost-access.ts, every
+ *  way of losing it): their Approve always ends in every channel they are no
+ *  longer a member of, and they are told why. Someone who lost the nest
+ *  itself is told in an account-level notice (no nest), because their inbox
+ *  rightly hides rows from a nest they can no longer open (W-1, Misha
+ *  2026-12-12): "You no longer have access to Juniper. Your Approve always in
+ *  #ops has ended." */
+export async function endWhereGone(nestId: string, userId: string): Promise<void> {
+  const held = (await consentRows(nestId)).filter((r) => r.user_id === userId);
+  if (held.length === 0) return;
+  const a = await resolveNestAccess(nestId, userId).catch(() => null);
+  // The same test the inbox hides a nest's rows by (readableNotifications).
+  const lostNest = !a || (a.permission === "none" && !a.hasGrant);
+  for (const c of held) {
+    if (await isContainerMember(nestId, c.channel_id, userId)) continue;
+    if (!lostNest) {
+      await endWithReason(nestId, c, a?.permission === "none" ? "you no longer have access to the nest." : "you left the channel.");
+      continue;
+    }
+    if (!(await endConsent(nestId, c))) continue;
+    const nest = ((await getDb().get("SELECT name FROM nests WHERE id = ?", [nestId])) as { name: string } | undefined)?.name ?? "a nest";
+    await insertNotification({
+      nestId: null,
+      userEmail: c.user_email,
+      kind: "approve_always_stopped",
+      subjectId: c.channel_id,
+      message: `You no longer have access to ${nest}. Your Approve always in #${c.channel} has ended.`,
+    }).catch(() => {});
   }
 }
 

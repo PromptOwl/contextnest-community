@@ -3099,6 +3099,36 @@ export function runMigrations(db: Database.Database): void {
     db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
     recordMigration("120_orphan_chat_memberships");
   }
+
+  // 121: account-level inbox notices (PR #774 walk 1, W-1). A notice that is
+  //   about the person, not about a nest they can still open ("You no longer
+  //   have access to Juniper…"), is a notifications row with no nest. SQLite
+  //   cannot drop NOT NULL in place, so the table is rebuilt; nothing
+  //   references notifications, and its indexes are recreated as 116 left them.
+  if (!hasMigration("121_account_notices")) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE notifications_new (
+          id TEXT PRIMARY KEY,
+          nest_id TEXT REFERENCES nests(id) ON DELETE CASCADE,
+          user_email TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          subject_id TEXT,
+          message TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          read_at TEXT
+        );
+        INSERT INTO notifications_new (id, nest_id, user_email, kind, subject_id, message, created_at, read_at)
+          SELECT id, nest_id, user_email, kind, subject_id, message, created_at, read_at FROM notifications;
+        DROP TABLE notifications;
+        ALTER TABLE notifications_new RENAME TO notifications;
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+          ON notifications(LOWER(user_email), read_at, created_at);
+        CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      `);
+    })();
+    recordMigration("121_account_notices");
+  }
 }
 
 /**

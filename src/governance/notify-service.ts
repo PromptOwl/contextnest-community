@@ -281,7 +281,8 @@ export async function notifyNestInvite(params: {
 
 export interface Notification {
   id: string;
-  nest_id: string;
+  /** Null for an account-level notice: about the person, not a nest. */
+  nest_id: string | null;
   kind: string;
   subject_id: string | null;
   message: string;
@@ -290,7 +291,7 @@ export interface Notification {
   /** Document the row is about, when there is one — the inbox links to it. */
   node_id: string | null;
   /** The nest's display name, so the inbox can navigate without a nest list. */
-  nest_name: string;
+  nest_name: string | null;
   /** Set while the row is about a review, deletion or access request that is
    *  still pending: My Work counts that request, not this row. */
   open_request: "review" | "deletion" | "access" | null;
@@ -352,7 +353,8 @@ const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned", "
  * access can be lost afterwards (removed from the nest, a share revoked, a
  * server admin's chat cut off). At read time, keep a row only while its nest
  * — and its document, when it names one — is still open to this person, so
- * an inbox never repeats what a nest they can't read said.
+ * an inbox never repeats what a nest they can't read said. An account-level
+ * row (no nest) is about the person alone, so there is no nest to check.
  */
 // One batch access check per nest for the page's documents (filterAccessible,
 // the list form of canReadNode), not one canOpenNode per document: that loop
@@ -371,6 +373,7 @@ async function readableNotifications(userEmail: string, rows: Notification[]): P
   const aboutNode = (r: Notification) => !!r.node_id && NODE_KINDS.has(r.kind);
   const nodesByNest = new Map<string, Set<string>>();
   for (const r of rows) {
+    if (!r.nest_id) continue;
     const ids = nodesByNest.get(r.nest_id) ?? new Set<string>();
     if (aboutNode(r)) ids.add(r.node_id!);
     nodesByNest.set(r.nest_id, ids);
@@ -397,7 +400,7 @@ async function readableNotifications(userEmail: string, rows: Notification[]): P
       if (await canOpenNode(nestId, id, user.id, userEmail).catch(() => false)) readable.add(key(nestId, id));
     }
   }
-  return rows.filter((r) => readable.has(key(r.nest_id, "")) && (!aboutNode(r) || readable.has(key(r.nest_id, r.node_id!))));
+  return rows.filter((r) => !r.nest_id || (readable.has(key(r.nest_id, "")) && (!aboutNode(r) || readable.has(key(r.nest_id, r.node_id!)))));
 }
 
 export async function markNotificationsRead(

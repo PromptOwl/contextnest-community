@@ -93,7 +93,7 @@ export default function MyWorkPage() {
     const m = new Map<string, string>();
     for (const w of [...rawWork.items, ...rawWork.waiting]) m.set(w.nest_id, w.nest_name);
     for (const a of rawWork.assigned ?? []) m.set(a.nest_id, a.nest_name);
-    for (const n of rawWork.notifications ?? []) m.set(n.nest_id, n.nest_name);
+    for (const n of rawWork.notifications ?? []) if (n.nest_id) m.set(n.nest_id, n.nest_name ?? n.nest_id);
     for (const x of rawWork.mentions ?? []) m.set(x.nest_id, x.nest_name);
     return [...m].sort((a, b) => a[1].localeCompare(b[1]));
   })();
@@ -103,7 +103,8 @@ export default function MyWorkPage() {
     items: rawWork.items.filter((w) => inNest(w.nest_id)),
     waiting: rawWork.waiting.filter((w) => inNest(w.nest_id)),
     assigned: (rawWork.assigned ?? []).filter((a) => inNest(a.nest_id)),
-    notifications: (rawWork.notifications ?? []).filter((n) => inNest(n.nest_id)),
+    // An account-level notice (no nest) shows under every filter: it is about the person.
+    notifications: (rawWork.notifications ?? []).filter((n) => !n.nest_id || inNest(n.nest_id)),
     mentions: rawWork.mentions?.filter((m) => inNest(m.nest_id)),
   };
   // Gates the "My Work" empty state — without it, the empty message flashes
@@ -561,9 +562,11 @@ export default function MyWorkPage() {
       ...prev,
       notifications: dismissNotification(prev.notifications ?? [], n.id),
     }));
+    // An account-level notice has no nest to open: reading it is the whole action.
+    if (!n.nest_id) return;
     const target = notificationTarget(n);
-    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name, target.nodeId);
-    else onSelectNest(n.nest_id, n.nest_name, false, false, undefined, target.tab);
+    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name ?? "", target.nodeId);
+    else onSelectNest(n.nest_id, n.nest_name ?? "", false, false, undefined, target.tab);
   };
 
   // After a write here: re-read the page on screen from the server. The live

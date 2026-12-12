@@ -449,7 +449,7 @@ export async function buildMyWork(params: {
   // (up to UNREAD_COUNT_MAX, 2000, in listNotifications; the badge says 99+
   // long before that).
   const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
-    (n: { nest_id: string; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
+    (n: { nest_id: string | null; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
       !(isCommentMentionNotice(n) && mentionNodes.has(`${n.nest_id}\u0000${n.node_id ?? n.subject_id ?? ""}`)),
   );
