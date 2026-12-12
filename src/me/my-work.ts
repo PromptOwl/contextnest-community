@@ -23,6 +23,8 @@ import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
 import { readableAccessRequests, resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
+import { scopedReviewQueue } from "../governance/scoped-review-queue.js";
+import { resolveNestAccess } from "../shared/access.js";
 import { NOTIFICATIONS_PAGE, listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
 import { listAssignedTo } from "../nodes/assigned-service.js";
@@ -280,9 +282,7 @@ export async function buildMyWork(params: {
   // anywhere on the nest, or the owner with self-approve), so resolve it ONCE
   // per distinct nest — not per request — in parallel. Bounded by nest count,
   // not queue length, so no per-item latency blowup.
-  // ponytail: nest-granularity check. A reviewer scoped to only one doc/tag
-  // will see that whole nest's pending items, not just their scoped docs.
-  // Tighten to per-node canUserApprove if that over-inclusion ever matters.
+  // A document or tag steward is the exception: see scopedReviews below.
   // Resolved for every nest the caller can SEE, not just nests that happen
   // to appear in this page of `requests` — pagination.total below needs
   // the full picture (a nest with pending reviews from someone else, on a
@@ -298,9 +298,23 @@ export async function buildMyWork(params: {
       ),
     ),
   );
-  const items: WorkItem[] = others
-    .filter((r) => nestApprove.get(r.nestId))
-    .map(toItem);
+  // A document or tag steward (walk-through 2, B-2): canApproveInNest says
+  // yes for the whole nest, but they decide only the documents their rows
+  // cover, and the nest itself was not given to them (permission none). Their
+  // rows in such a nest are scopedReviewQueue's (one rule with the nest's
+  // queue route), and the nest-wide bucket leaves the nest out.
+  const scopedReviews = new Map<string, typeof requests>();
+  for (const [nestId, ok] of nestApprove) {
+    if (!ok || (await resolveNestAccess(nestId, userId)).permission !== "none") continue;
+    nestApprove.set(nestId, false);
+    scopedReviews.set(nestId, (await scopedReviewQueue({ nestId, email: me, othersOnly: true })).requests);
+  }
+  const scoped = [...scopedReviews.values()].flat();
+  const items: WorkItem[] = [
+    ...others.filter((r) => nestApprove.get(r.nestId)),
+    // Not paged with the nest-wide queue: they ride the first page.
+    ...(offset === 0 ? scoped : []),
+  ].map(toItem);
   const waiting: WorkItem[] = requests
     .filter((r) => r.requestedBy === me)
     .map(toItem);
@@ -388,7 +402,7 @@ export async function buildMyWork(params: {
       limit: 1,
     }),
   ]);
-  const reviewTotal = approvableReviewTotal + myReviewsElsewhereTotal;
+  const reviewTotal = approvableReviewTotal + myReviewsElsewhereTotal + scoped.length;
   // Deletion flags and access requests ride the same two buckets (above)
   // but aren't paginated (both lists fetch every pending one), so folding in
   // however many are actually shown keeps the total exact regardless of
@@ -465,13 +479,13 @@ export async function buildMyWork(params: {
         getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", limit: 1 }),
         getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", requestedByEmail: me, limit: 1 }),
       ]);
-  const urgentReviewsTotal = urgentApprovable - urgentMine;
+  const urgentReviewsTotal = urgentApprovable - urgentMine + scoped.filter((r) => r.priority === "urgent").length;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
   // The count (PO-1679), from everything rather than from the capped lists:
   // the badge reads a limit=1 answer. What counts is defined in myWorkTotals.
   const deciderNestSet = new Set(deciderNestIds);
   const deciders: Record<OpenRequest, (nestId: string) => boolean> = {
-    review: (id) => !!nestApprove.get(id),
+    review: (id) => !!nestApprove.get(id) || scopedReviews.has(id),
     deletion: (id) => !!nestManage.get(id),
     access: (id) => deciderNestSet.has(id),
   };

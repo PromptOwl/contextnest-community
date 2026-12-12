@@ -1,5 +1,5 @@
 /**
- * My Work Test Suite — CN-WORK-001 … CN-WORK-024
+ * My Work Test Suite — CN-WORK-001 … CN-WORK-026
  *
  * Page under test: ui/src/pages/app/my-work/page.tsx (route `/my-work`): the
  * queues, the pane that opens a row (ReviewPane's decision rail, or the
@@ -647,6 +647,59 @@ test.describe('My Work', () => {
       expect(verdict.status).toBe('approved');
       expect(verdict.resolvedBy).toBe(primaryRole.email);
       expect(verdict.resolutionNote).toBe(note);
+    });
+
+    test('CN-WORK-026: a steward of one document decides it from My Work, and sees only that one (walk-through 2 B-2)', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
+      // The secondary is a reviewer on ONE document of a nest it is not added
+      // to: it reaches the nest like a share holder (red team R-2). The pane
+      // used to read the nest's queue, which answered it 404, so the row said
+      // Publish and the pane said "Not waiting for review".
+      await primary_user.initialize();
+      await secondary_user.initialize();
+      const owner = primary_user.myWorkApi;
+      const nest = await owner.createNest(commonFunction.generateEntityName('doc-steward'), 'B-2');
+      const mine = await owner.createDocument(nest.id, { title: commonFunction.generateEntityName('stewarded') });
+      const other = await owner.createDocument(nest.id, { title: commonFunction.generateEntityName('not-stewarded') });
+      await owner.expectOk('POST', `/nests/${nest.id}/stewards`, {
+        email: secondaryRole.email,
+        role: 'reviewer',
+        scope: 'document',
+        nodePattern: mine.id,
+      });
+      await owner.submitForReview(nest.id, mine.id);
+      await owner.submitForReview(nest.id, other.id);
+      cleanups.push(() => owner.cancelReview(nest.id, other.id));
+      cleanups.push(() => owner.settleNotificationsFor(nest.id));
+      const steward = secondary_user.myWorkApi;
+      cleanups.push(() => steward.settleNotificationsFor(nest.id));
+      await steward.waitForWork((w) => w.items.some((i) => i.type === 'review' && i.node_id === mine.id), {
+        what: `the review row for ${mine.title}`,
+      });
+
+      const myWork = secondary_user.myWorkPage;
+      await myWork.goto();
+      await expect(myWork.workRow(mine.title)).toBeVisible();
+      await expect(myWork.workRow(other.title)).toHaveCount(0);
+
+      await myWork.openRow(mine.title);
+      await expect(myWork.paneApprove).toBeEnabled(WRITE);
+      await expect(myWork.paneNotInReview).toHaveCount(0);
+
+      // The row's Publish goes through the batch route: it decides this one.
+      await myWork.rowApprove(mine.title).click();
+      await expect(myWork.reasonDialog('Publish 1 document?')).toBeVisible();
+      await myWork.reasonConfirm.click();
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
+      await expect
+        .poll(async () => (await owner.latestReview(nest.id, mine.id))?.status ?? null, WRITE)
+        .toBe('approved');
+      // The other document is still waiting for the owner.
+      expect((await owner.latestReview(nest.id, other.id))?.status).toBe('pending');
     });
 
     test('CN-WORK-011: rejecting a review requires feedback', async ({

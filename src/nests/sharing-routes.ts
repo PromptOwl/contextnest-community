@@ -1,7 +1,6 @@
 import { Hono } from "hono";
 import { agentPrincipalOf } from "../agents/principals.js";
-import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
-import { dropOrphanChatMemberships } from "../chat/orphan-memberships.js";
+import { settleLostAccess } from "./lost-access.js";
 import { isSystemUser } from "../auth/systems.js";
 import { getDb } from "../db/client.js";
 import type { AuthEnv } from "../auth/middleware.js";
@@ -165,30 +164,17 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
     [c.req.param("collabId")!, nestId],
   )) as { user_id: string } | undefined;
   // Scope to the nest in the URL (see PATCH above) — never delete a row that
-  // belongs to a different nest just because the UUID matches. Their chat
-  // membership rows go in the same transaction, unless they still reach the
-  // nest another way: left behind, they kept the nest in the person's list
-  // as a share (walk-through W-2).
-  const removed = await db.transaction(async (tx) => {
-    const info = await tx.run(
-      "DELETE FROM nest_collaborators WHERE id = ? AND nest_id = ?",
-      [c.req.param("collabId")!, nestId],
-    );
-    if (info.changes === 0) return false;
-    if (target) await dropOrphanChatMemberships(tx, { nestId, userId: target.user_id });
-    return true;
-  });
-  if (!removed) {
+  // belongs to a different nest just because the UUID matches.
+  const info = await db.run(
+    "DELETE FROM nest_collaborators WHERE id = ? AND nest_id = ?",
+    [c.req.param("collabId")!, nestId],
+  );
+  if (info.changes === 0) {
     throw new NotFoundError("Collaborator not found");
   }
-  // The nest's chat is no longer theirs (PO-1681).
-  if (target) (await import("../me/work-events.js")).announceWork(target.user_id, "chat");
-  // Removed from the nest → their personal document pins in it go too
-  // (CU-wdqcq02crw) — unless they still reach it another way. Same rule as
-  // leaving it themselves (dropPersonalPinsIfGone).
-  if (target?.user_id) await dropPersonalPinsIfGone(nestId, target.user_id);
-  // Its channels' own nests drop them too (PO-1555). Access already did, live.
-  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
+  // They keep nothing here unless they still reach the nest another way: the
+  // one rule every removal path runs (nests/lost-access.ts).
+  if (target?.user_id) await settleLostAccess(nestId, [target.user_id]);
   return c.json({ removed: true });
 });
 
