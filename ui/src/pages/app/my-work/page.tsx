@@ -303,7 +303,7 @@ export default function MyWorkPage() {
             : x,
         ),
       }));
-      void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
+      rereadWork();
     } catch (e: any) {
       toast.error(e?.message || "Could not mark the task done");
     } finally {
