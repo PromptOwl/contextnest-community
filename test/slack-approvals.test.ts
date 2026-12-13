@@ -85,7 +85,7 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
 type User = { apiKey: string; userId: string; email: string };
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
-let root: User, alice: User, bob: User, dana: User, erin: User, gus: User, frank: User;
+let root: User, alice: User, bob: User, dana: User, erin: User, gus: User, frank: User, vic: User;
 let N: string; // "Revenue": nest-scope reviewers dana, erin, gus, frank
 let SOLO: string; // "Solo": governed, no reviewer steward (owner fallback)
 let installId: string;
@@ -189,6 +189,7 @@ beforeAll(async () => {
   erin = await reg("erin@appr.test", "Erin Reviewer");
   gus = await reg("gus@appr.test", "Gus Reviewer");
   frank = await reg("frank@appr.test", "Frank Reviewer");
+  vic = await reg("vic@appr.test", "Vic Viewer");
   await resetAuthRateLimit();
   S = {
     db: await import("../src/db/client.js"),
@@ -200,7 +201,7 @@ beforeAll(async () => {
   };
   N = (await jsonRequest(app, "POST", "/nests", { name: "Revenue" }, alice.apiKey)).data.nest.id;
   SOLO = (await jsonRequest(app, "POST", "/nests", { name: "Solo" }, alice.apiKey)).data.nest.id;
-  for (const u of [dana, erin, gus, frank]) await jsonRequest(app, "POST", `/nests/${N}/collaborators`, { email: u.email, permission: "read" }, alice.apiKey);
+  for (const u of [dana, erin, gus, frank, vic]) await jsonRequest(app, "POST", `/nests/${N}/collaborators`, { email: u.email, permission: "read" }, alice.apiKey);
   for (const n of [N, SOLO]) await jsonRequest(app, "POST", `/nests/${n}/collaborators`, { email: bob.email, permission: "write" }, alice.apiKey);
   const st = await jsonRequest(app, "POST", `/nests/${N}/stewards`, { scope: "nest", users: [dana, erin, gus, frank].map((u) => ({ email: u.email, role: "reviewer" })) }, alice.apiKey);
   expect(st.status).toBe(201);
@@ -208,7 +209,7 @@ beforeAll(async () => {
   const st2 = await jsonRequest(app, "POST", `/nests/${SOLO}/stewards`, { scope: "nest", users: [{ email: bob.email, role: "editor" }] }, alice.apiKey);
   expect(st2.status).toBe(201);
 
-  for (const [id, u] of [["U_ROOT", root], ["U_ALICE", alice], ["U_BOB", bob], ["U_DANA", dana], ["U_ERIN", erin], ["U_GUS", gus], ["U_FRANK", frank]] as const) {
+  for (const [id, u] of [["U_ROOT", root], ["U_ALICE", alice], ["U_BOB", bob], ["U_DANA", dana], ["U_ERIN", erin], ["U_GUS", gus], ["U_FRANK", frank], ["U_VIC", vic]] as const) {
     slack.users.set(id, { id, team_id: "T1", email: u.email, name: id.slice(2).toLowerCase() });
   }
   // Install T1 through the real OAuth flow.
@@ -225,7 +226,7 @@ beforeAll(async () => {
   expect(cb.status).toBe(200);
 
   await S.identity.linkByOAuth({ installId, surfaceUserId: "U_DANA", communityUserId: dana.userId, surfaceEmail: dana.email });
-  for (const [s, u] of [["U_ALICE", alice], ["U_BOB", bob], ["U_ERIN", erin]] as const) await S.identity.linkExplicit({ installId, surfaceUserId: s, communityUserId: u.userId });
+  for (const [s, u] of [["U_ALICE", alice], ["U_BOB", bob], ["U_ERIN", erin], ["U_VIC", vic]] as const) await S.identity.linkExplicit({ installId, surfaceUserId: s, communityUserId: u.userId });
   // Gus was matched by email and hasn't answered "Is this you?" yet.
   const now = new Date().toISOString();
   await db().run(
@@ -265,6 +266,7 @@ describe("A1–A3: a submission DMs each eligible, linked reviewer", () => {
     expect(postsTo("U_BOB")).toHaveLength(0);
     expect(postsTo("U_ALICE")).toHaveLength(0);
     expect(postsTo("U_FRANK")).toHaveLength(0);
+    expect(postsTo("U_VIC")).toHaveLength(0); // EX-2: a viewer with a Slack link
     const rows = await dmRows(r.id);
     expect(rows.map((x) => x.email)).toEqual([dana.email, erin.email, gus.email]);
     expect(rows.every((x) => x.state === "open" && x.version === r.version && x.message_id)).toBe(true);
@@ -302,6 +304,29 @@ describe("A1–A3: a submission DMs each eligible, linked reviewer", () => {
     } finally {
       await db().run("UPDATE stewards SET is_active = 1 WHERE nest_id = ? AND LOWER(user_email) = ?", [N, gus.email]);
     }
+  });
+
+  it("EX-4: the submitter and an agent are never DM'd, even as reviewer stewards with Slack links", async () => {
+    const atlas = (await jsonRequest(app, "POST", "/nests", { name: "Atlas" }, alice.apiKey)).data.nest.id;
+    await jsonRequest(app, "POST", `/nests/${atlas}/collaborators`, { email: dana.email, permission: "read" }, alice.apiKey);
+    await jsonRequest(app, "POST", `/nests/${atlas}/collaborators`, { email: erin.email, permission: "write" }, alice.apiKey);
+    const st = await jsonRequest(app, "POST", `/nests/${atlas}/stewards`, { scope: "nest", users: [dana, erin].map((u) => ({ email: u.email, role: "reviewer" })) }, alice.apiKey);
+    expect(st.status).toBe(201);
+    // An agent: a service user under a .invalid address, made a reviewer steward and linked to Slack.
+    const botId = `svc-${Date.now()}`;
+    const botEmail = "atlas-bot@agents.contextnest.invalid";
+    await db().run("INSERT INTO users (id, email, name, password_hash, is_service) VALUES (?, ?, 'atlas-bot', 'x', 1)", [botId, botEmail]);
+    await db().run(
+      "INSERT INTO stewards (id, nest_id, scope, user_email, user_id, role, assigned_by, is_active) VALUES (?, ?, 'nest', ?, ?, 'reviewer', ?, 1)",
+      [`st-${botId}`, atlas, botEmail, botId, alice.email],
+    );
+    await S.identity.linkExplicit({ installId, surfaceUserId: "U_ATLASBOT", communityUserId: botId });
+    // Erin, a reviewer steward herself, submits.
+    const nodeId = await draft(atlas, () => erin.apiKey, "Pricing FAQ");
+    const r = await submit(nodeId, atlas, () => erin.apiKey, { note: "New tiers" });
+    expect((await dmRows(r.id)).map((x) => x.email)).toEqual([dana.email]);
+    expect(postsTo("U_ERIN")).toHaveLength(0);
+    expect(postsTo("U_ATLASBOT")).toHaveLength(0);
   });
 
   it("every DM goes to a DM channel with the bot, never a channel, and is in the message log", async () => {
@@ -389,13 +414,20 @@ describe("B1, B5: Approve from the DM", () => {
     expect(JSON.stringify(blocks(verdict))).toContain("was approved by Dana Reviewer");
   });
 
-  it("B3: a click on a review someone already decided changes nothing and says who decided it", async () => {
-    const { review: r } = await submitted();
-    await dmClick("U_DANA", "review_approve", { d: (await dmFor(r.id, dana.userId)).id });
+  it("B3 (EX-10): a click on a review already decided in the web app changes nothing and says who decided it, and when", async () => {
+    const { nodeId, review: r } = await submitted();
+    const dm = await dmFor(r.id, dana.userId);
+    expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
+    // Dana's copy as it was before the update reached it: still open.
+    await db().run("UPDATE surface_approval_dms SET state = 'open', outcome = NULL WHERE id = ?", [dm.id]);
     slack.responses.length = 0;
-    await dmClick("U_ERIN", "review_approve", { d: (await dmFor(r.id, erin.userId)).id });
-    expect((await review(r.id)).resolved_by).toBe(dana.email);
-    expect(notes()).toMatch(/Already approved by Dana Reviewer/);
+    await dmClick("U_DANA", "review_reject", { d: dm.id });
+    expect(slack.views).toHaveLength(0); // no note dialog for a decided review
+    const after = await review(r.id);
+    expect(after.status).toBe("approved");
+    expect(after.resolved_by).toBe(erin.email);
+    expect(notes()).toMatch(/Already approved by Erin Reviewer \(<!date\^\d+\^/);
+    expect((await S.dms.getApprovalDm(dm.id))!.state).toBe("closed");
   });
 
   it("B1: a reviewer who may no longer approve is refused at click time, and nothing changes", async () => {
