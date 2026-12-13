@@ -61,7 +61,9 @@ function outcomeLine(s: Extract<ReviewDmModel["state"], { kind: "closed" }>): st
 
 /** A3 / B2 / B3 / C1 / D8: the request, or how it ended. */
 export function renderReviewDm(m: ReviewDmModel): Block[] {
-  const v = JSON.stringify({ d: m.dmId });
+  // B2: every button names the version it was shown for, so a click on a copy
+  // that hasn't refreshed yet can't act on a newer version.
+  const v = JSON.stringify({ d: m.dmId, rv: m.version });
   const blocks: Block[] = [];
   const open = m.state.kind === "open";
   if (open && m.state.kind === "open" && m.state.updatedTo) blocks.push(section(`*Updated to v${m.version}. Review again.*`));

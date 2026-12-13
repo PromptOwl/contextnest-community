@@ -414,6 +414,18 @@ describe("B1, B5: Approve from the DM", () => {
     expect(JSON.stringify(blocks(verdict))).toContain("was approved by Dana Reviewer");
   });
 
+  it("C2: a repeated \"resolved\" event sends the submitter one verdict, not two", async () => {
+    const { nodeId, review: r } = await submitted();
+    expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
+    await S.work.waitForSurfacesWork();
+    const verdicts = () => postsTo("U_BOB").filter((x) => /was approved by/.test(JSON.stringify(blocks(x))));
+    expect(verdicts()).toHaveLength(1);
+    // The event again (a retry, or a second server instance).
+    await Promise.all([S.dms.sendVerdict(r.id), S.dms.sendVerdict(r.id)]);
+    expect(verdicts()).toHaveLength(1);
+    expect(await all("SELECT id FROM surface_approval_dms WHERE review_id = ? AND kind = 'verdict'", [r.id])).toHaveLength(1);
+  });
+
   it("B3 (EX-10): a click on a review already decided in the web app changes nothing and says who decided it, and when", async () => {
     const { nodeId, review: r } = await submitted();
     const dm = await dmFor(r.id, dana.userId);
@@ -505,6 +517,44 @@ describe("B2: buttons act only on the version they were sent for", () => {
     const up = updatesTo("U_DANA").at(-1)!;
     expect(JSON.stringify(blocks(up))).toContain(`Updated to v${now.version}. Review again.`);
     expect(actionIds(up)).toContain("review_approve");
+    // Every button names the version it was shown for.
+    const approveBtn = blocks(up).flatMap((b: any) => b.elements ?? []).find((e: any) => e.action_id === "review_approve");
+    expect(JSON.parse(approveBtn.value)).toMatchObject({ rv: now.version });
+  });
+
+  it("an Approve button shown for v1 doesn't approve v2, even when the row already moved", async () => {
+    const { nodeId, review: r } = await submitted();
+    const dm = await dmFor(r.id, dana.userId);
+    // The edit lands, but Dana's Slack still shows the v1 message (its update failed or hasn't arrived).
+    await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Revised while Dana was reading." }, bob.apiKey);
+    await S.work.waitForSurfacesWork();
+    const current = (await review(r.id)).version;
+    expect((await dmFor(r.id, dana.userId)).version).toBe(current);
+    slack.responses.length = 0;
+    await dmClick("U_DANA", "review_approve", { d: dm.id, rv: r.version });
+    expect((await review(r.id)).status).toBe("pending");
+    expect(notes()).toMatch(new RegExp(`updated this to v${current}`));
+  });
+
+  it("a note dialog opened for v1 is refused if the author edits before it is submitted", async () => {
+    const { nodeId, review: r } = await submitted();
+    const dm = await dmFor(r.id, dana.userId);
+    await dmClick("U_DANA", "review_changes", { d: dm.id, rv: r.version });
+    const view = lastView();
+    // The author edits while Dana types her note.
+    await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Revised while Dana was typing." }, bob.apiKey);
+    await S.work.waitForSurfacesWork();
+    const current = (await review(r.id)).version;
+    expect(current).toBeGreaterThan(r.version);
+    slack.responses.length = 0;
+    slack.ephemerals.length = 0;
+    const res = await submitNote("U_DANA", view, "The v1 figures are wrong");
+    expect(res.body.response_action).toBe("clear");
+    await S.work.waitForSurfacesWork();
+    const after = await review(r.id);
+    expect(after.status).toBe("pending");
+    expect(after.version).toBe(current);
+    expect(notes()).toMatch(new RegExp(`Nothing was sent back: the author updated this to v${current}`));
   });
 
   it("a click sent for an older version is refused, and the DM moves to the current one", async () => {

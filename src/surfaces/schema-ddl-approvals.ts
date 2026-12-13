@@ -9,7 +9,8 @@
  *   updated in place when the review is decided anywhere (C1). One per (review, workspace, person): the unique
  *   index is the send's idempotency.
  * - `summary`: one DM instead of a burst of requests (C3).
- * - `verdict`: the submitter hears the decision (C2).
+ * - `verdict`: the submitter hears the decision (C2). One per (review, link):
+ *   a review is decided once, and a repeated event finds the claim taken.
  *
  * The burst count reads these rows, not memory, so several server instances
  * count the same (C3). A decision made from a DM is recorded on its row with
@@ -53,6 +54,8 @@ export function approvalDmsDdl(now: string): string {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_approval_dms_once
       ON surface_approval_dms(review_id, install_id, community_user_id) WHERE kind = 'review';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_approval_dms_verdict_once
+      ON surface_approval_dms(review_id, link_id) WHERE kind = 'verdict';
     CREATE INDEX IF NOT EXISTS idx_surface_approval_dms_review ON surface_approval_dms(review_id, state);
     CREATE INDEX IF NOT EXISTS idx_surface_approval_dms_user ON surface_approval_dms(community_user_id, kind, created_at);
     CREATE INDEX IF NOT EXISTS idx_surface_approval_dms_link ON surface_approval_dms(link_id, state);

@@ -760,6 +760,12 @@ export interface DmRequest {
   confirmed?: boolean;
   /** Request changes / Reject: the reviewer's note (A4, required). */
   note?: string;
+  /**
+   * B2: the version the person was shown: the button's, or the one the note
+   * dialog was opened for. A decision never lands on any other version.
+   * Omitted, the DM row's version is used.
+   */
+  version?: number;
 }
 
 export type DmAuthorized =
@@ -820,7 +826,7 @@ export async function authorizeDm(req: Omit<DmRequest, "interactionId"> & { inte
     return { ok: false };
   }
   if (actor.status === "confirm" && !req.confirmed) {
-    const value = JSON.stringify({ d: dm.id, v: DM_VERB[req.action], l: actor.linkId });
+    const value = JSON.stringify({ d: dm.id, v: DM_VERB[req.action], l: actor.linkId, rv: req.version });
     await req.responder.note(actor.prompt.replace(/\*\*/g, "*"), renderConfirm(actor.prompt, value));
     return { ok: false };
   }
@@ -838,8 +844,8 @@ export async function authorizeDm(req: Omit<DmRequest, "interactionId"> & { inte
     await req.responder.note(`Nothing was ${DM_DONE[req.action]}: ${may.reason}`);
     return { ok: false };
   }
-  // B2: the buttons act only on the version they were sent for.
-  if (Number(review.version) !== Number(dm.version)) {
+  // B2: the buttons act only on the version they were sent for, and the one the person saw.
+  if (Number(review.version) !== Number(dm.version) || (req.version != null && req.version !== Number(review.version))) {
     await moveDmTo(dm.id, Number(review.version));
     await req.responder.note(`Nothing was ${DM_DONE[req.action]}: the author updated this to v${review.version} since. Review the new version.`);
     return { ok: false };
@@ -860,7 +866,8 @@ export async function decideFromDm(req: DmRequest): Promise<{ status: "done" | "
   }
   const a = await authorizeDm(req);
   if (!a.ok) return { status: "stopped" };
-  const expect = { reviewId: a.review.id, version: Number(a.dm.version) };
+  // Checked again under the document's write lock: an edit that lands first refuses this.
+  const expect = { reviewId: a.review.id, version: req.version ?? Number(a.dm.version) };
   try {
     if (req.action === "approve") {
       await approve({
@@ -909,6 +916,9 @@ export async function decideFromDm(req: DmRequest): Promise<{ status: "done" | "
     await req.responder.note(`Nothing was ${DM_DONE[req.action]}: ${refusalText(err)}`);
     return { status: "stopped" };
   }
-  await recordDmDecision(a.dm.id, { userId: a.userId, surfaceUserId: req.surfaceUserId, action: req.action });
+  // The decision is made; recording who made it here must not turn it into an error.
+  await recordDmDecision(a.dm.id, { userId: a.userId, surfaceUserId: req.surfaceUserId, action: req.action }).catch((err) =>
+    logCaught("approvals", err, { review: a.review.id, call: "record_dm_decision" }, "warn"),
+  );
   return { status: "done" };
 }

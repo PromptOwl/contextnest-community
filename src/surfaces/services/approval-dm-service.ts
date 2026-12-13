@@ -623,11 +623,14 @@ export async function sendVerdict(reviewId: string, baseUrl?: string): Promise<n
   let sent = 0;
   for (const link of links) {
     const id = uuid();
-    await getDb().run(
+    // Claimed before sending, as review DMs are: a repeated "resolved" event
+    // (a retry, a second instance) finds it taken and sends nothing.
+    const claimed = await getDb().run(
       `INSERT INTO surface_approval_dms (id, install_id, kind, review_id, nest_id, node_id, version, community_user_id, surface_user_id, link_id, state, outcome, created_at, updated_at)
-       VALUES (?, ?, 'verdict', ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?)`,
+       VALUES (?, ?, 'verdict', ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?) ON CONFLICT DO NOTHING`,
       [id, link.install_id, r.id, r.nest_id, r.node_id, r.version, submitter.id, link.surface_user_id, link.id, outcome, iso(), iso()],
     );
+    if (!claimed.changes) continue;
     const log = { surface: link.surface, email: submitter.email.toLowerCase(), nestId: r.nest_id, nodeId: r.node_id, what: "Review verdict", msg };
     try {
       const out = await send(link.install_id, link.surface_user_id, msg);

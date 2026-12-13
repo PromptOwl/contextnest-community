@@ -104,6 +104,8 @@ interface Meta {
   /** review: the approval DM the dialog is for, and which note it takes. */
   d?: string;
   rk?: "changes" | "reject";
+  /** review: the version the dialog was opened for (B2). */
+  rv?: number;
   i?: string[];
   n?: string;
   f?: string;
@@ -114,6 +116,11 @@ interface Meta {
   /** Security L3: the identity link the dialog was authorised under. */
   l?: string;
   x: number;
+}
+
+/** B2: the version a review DM button or dialog names, if it is a real one. */
+function shownVersion(x: unknown): number | undefined {
+  return typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined;
 }
 
 export function signMeta(m: Meta): string | null {
@@ -226,11 +233,13 @@ async function openDialog(install: InstallRow, p: Record<string, any>, verb: "ed
  * Approvals in Slack (PO-1762 A4): Request changes / Reject on a review DM
  * open a dialog for the required note, only after every check (as AC-CMT-06).
  */
-async function openReviewNote(install: InstallRow, p: Record<string, any>, dmId: string, action: "changes" | "reject", confirmed = false): Promise<void> {
+async function openReviewNote(install: InstallRow, p: Record<string, any>, dmId: string, action: "changes" | "reject", confirmed = false, version?: number): Promise<void> {
   const user = String(p.user?.id ?? "");
-  const a = await authorizeDm({ installId: install.id, surfaceUserId: user, dmId, action, origin: originOf(p), responder: responder(install, p), confirmed });
+  const a = await authorizeDm({ installId: install.id, surfaceUserId: user, dmId, action, origin: originOf(p), responder: responder(install, p), confirmed, version });
   if (!a.ok) return;
-  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, u: user, t: originOf(p).team_id, l: a.linkId, x: Date.now() + 60 * 60_000 });
+  // B2: the dialog is pinned to the version it was opened for; an edit while the note is typed refuses the submit.
+  const rv = version ?? Number(a.dm.version);
+  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, rv, u: user, t: originOf(p).team_id, l: a.linkId, x: Date.now() + 60 * 60_000 });
   if (!meta) {
     await responder(install, p).note("Sending back or rejecting from Slack isn't available on this server right now. Open it in ContextNest.");
     return;
@@ -308,11 +317,12 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
     case ACTION.reviewReject: {
       if (typeof v.d !== "string") return;
       const action = DM_ACTION_OF[id];
+      const version = shownVersion(v.rv);
       if (action === "approve") {
-        await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId });
+        await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, version });
         return;
       }
-      return openReviewNote(install, p, v.d, action);
+      return openReviewNote(install, p, v.d, action, false, version);
     }
     case ACTION.reviewOpen:
       return; // a link button: Slack opens the URL
@@ -334,10 +344,10 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
           return;
         }
         if (action === "approve") {
-          await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, confirmed: true });
+          await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, confirmed: true, version: shownVersion(v.rv) });
           return;
         }
-        return openReviewNote(install, p, v.d, action, true);
+        return openReviewNote(install, p, v.d, action, true, shownVersion(v.rv));
       }
       if (typeof v.l !== "string" || typeof v.p !== "string" || !isCardVerb(verb)) return;
       // The link must be this clicker's own.
@@ -466,7 +476,7 @@ async function onViewSubmission(install: InstallRow, p: Record<string, any>): Pr
     // As L3: a link changed since the dialog opened asks "Is this you?" again.
     const sameLink = !!meta.l && (await activeLink(install.id, user))?.id === meta.l;
     track(
-      decideFromDm({ installId: install.id, surfaceUserId: user, dmId: dm.id, action: meta.rk, note: note.slice(0, NOTE_MAX), origin, responder: r, interactionId: `view:${view.id ?? ""}`, confirmed: sameLink }),
+      decideFromDm({ installId: install.id, surfaceUserId: user, dmId: dm.id, action: meta.rk, note: note.slice(0, NOTE_MAX), origin, responder: r, interactionId: `view:${view.id ?? ""}`, confirmed: sameLink, version: shownVersion(meta.rv) }),
       "review dm decision",
     );
     return { status: 200, body: { response_action: "clear" } };
