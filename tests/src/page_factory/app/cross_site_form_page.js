@@ -6,7 +6,7 @@
  * form posting to the server under test, the way a forged-request attack
  * does. Route: http://attacker.test/po1811-form.html by default.
  *
- * Used by the PO-1811 CSRF spec (tests/features/auth/csrf_form_post.spec.js).
+ * Used by the PO-1811 CSRF spec (tests/features/self-host-security/csrf_form_post.spec.js).
  */
 
 import logger from '../../helper/logger/logger.js';

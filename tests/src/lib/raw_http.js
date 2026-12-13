@@ -5,7 +5,7 @@
  * it ("/a/%2e%2e/b" becomes "/b"), so a path-traversal probe through them
  * never reaches the server as the attacker writes it. This helper writes the
  * request target byte for byte on a socket. Used by the PO-1811 static-serving
- * spec (tests/features/auth/static_serving.spec.js); the unit-level twin is
+ * spec (tests/features/self-host-security/static_serving.spec.js); the unit-level twin is
  * test/self-host-static-serving.test.ts.
  */
 
