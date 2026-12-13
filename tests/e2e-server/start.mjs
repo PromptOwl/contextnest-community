@@ -21,7 +21,9 @@
  *      qa-…@example.com people in the directory, and one standing nest that
  *      gives each of them a paid seat. The welcome screen is closed for both
  *      accounts.
- *   4. Reports ready on GET http://127.0.0.1:<license port>/ready.
+ *   4. Reports ready on GET http://127.0.0.1:<license port>/ready, and serves
+ *      the mail the sink accepted on GET /mail (`?to=<address>` narrows it to
+ *      one recipient), so a spec can open the link a person was emailed.
  *
  * Test-only. Never point a real server's PROMPTOWL_API_URL at this.
  */
@@ -64,6 +66,8 @@ if (process.argv[2] === 'wait') {
 /** @type {'starting' | 'ready' | 'failed'} */
 let state = 'starting';
 let failure = '';
+/** The mail sink, once it listens (below). @type {import('./smtp-sink.mjs').SmtpSink | null} */
+let smtpSink = null;
 
 const licenseServer = http.createServer((req, res) => {
   const send = (status, body) => {
@@ -75,6 +79,11 @@ const licenseServer = http.createServer((req, res) => {
     if (state === 'ready') return send(200, { status: 'ready' });
     if (state === 'failed') return send(500, { status: 'failed', error: failure });
     return send(503, { status: 'starting' });
+  }
+  if (req.method === 'GET' && /^\/mail(\?|$)/.test(req.url || '')) {
+    const to = new URL(req.url || '/mail', 'http://127.0.0.1').searchParams.get('to')?.toLowerCase();
+    const messages = (smtpSink?.messages ?? []).filter((m) => !to || m.to.some((a) => a.toLowerCase() === to));
+    return send(200, { messages });
   }
   if (req.method === 'POST' && req.url === '/api/license/validate') {
     return send(200, licenseAnswer(settings.accounts[0].email));
@@ -88,8 +97,9 @@ await new Promise((resolve, reject) => {
   licenseServer.listen(settings.licensePort, '127.0.0.1', () => resolve(undefined));
 });
 
-// A mail sink, so the server has somewhere to send mail (all of it discarded).
-const smtpSink = await startSmtpSink(settings.smtpPort);
+// A mail sink, so the server has somewhere to send mail. Nothing is
+// delivered; the last messages are kept for GET /mail.
+smtpSink = await startSmtpSink(settings.smtpPort);
 
 // ── 2. The server under test ─────────────────────────────────────────────────
 const ownsDataRoot = !settings.dataRoot;
@@ -108,7 +118,7 @@ function stop(code) {
   if (stopping) return;
   stopping = true;
   licenseServer.close();
-  smtpSink.close();
+  smtpSink?.close();
   if (server.exitCode === null) server.kill('SIGTERM');
   if (ownsDataRoot) {
     try {
