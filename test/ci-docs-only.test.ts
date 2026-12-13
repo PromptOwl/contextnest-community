@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -321,6 +321,189 @@ describe("the detector on a pull request's merge commit", () => {
         expect(run(dir).trim()).toBe("code=false");
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("PO-1815 QA round 2: a symlink or a submodule entry is never a document", () => {
+    type Repo = { dir: string; git: (...args: string[]) => string };
+    const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+    /** Writes `text` to the repo-relative `path` and stages it. */
+    const write = ({ dir, git }: Repo, path: string, text = "changed\n") => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+      git("add", "--", path);
+    };
+    /** `ln -s <target> <path>` (replacing whatever is at `path`), staged. */
+    const link = ({ dir, git }: Repo, target: string, path: string) => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      rmSync(join(dir, path), { recursive: true, force: true });
+      symlinkSync(target, join(dir, path));
+      git("add", "--", path);
+    };
+    /**
+     * Stages a submodule entry (a gitlink, mode 160000) at `path` that points at a new commit,
+     * and leaves the empty folder a checkout without submodules has there.
+     */
+    const gitlink = ({ dir, git }: Repo, path: string, label: string) => {
+      const commit = git("commit-tree", EMPTY_TREE, "-m", label).trim();
+      git("update-index", "--add", "--cacheinfo", `160000,${commit},${path}`);
+      mkdirSync(join(dir, path), { recursive: true });
+    };
+
+    /**
+     * Like prCheckout, but `onBase` and `onBranch` stage their own changes, so a test can commit
+     * a symlink or a gitlink exactly. HEAD merges the branch into a main that moved on meanwhile.
+     */
+    function prMerge(onBase: (repo: Repo) => void, onBranch: (repo: Repo) => void): Repo {
+      const dir = mkdtempSync(join(tmpdir(), "ci-docs-only-links-"));
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } });
+      const repo = { dir, git };
+      git("init", "-q", "-b", "main");
+      write(repo, "README.md", "base\n");
+      onBase(repo);
+      git("commit", "-q", "-m", "base");
+      git("checkout", "-q", "-b", "feature");
+      onBranch(repo);
+      git("commit", "-q", "-m", "change");
+      git("checkout", "-q", "main");
+      write(repo, "CHANGELOG.md", "main moved on\n");
+      git("commit", "-q", "-m", "main moves");
+      git("merge", "-q", "--no-ff", "-m", "merge", "feature");
+      return repo;
+    }
+
+    /** What the merge commit changes, read back from git: the new mode, the status and the path of each entry. */
+    const changesInMerge = ({ git }: Repo) => {
+      const fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD^1", "HEAD").split("\0");
+      const entries: { mode: string; status: string; path: string }[] = [];
+      for (let i = 0; i + 1 < fields.length; i += 2) {
+        const [, mode, , , status] = fields[i].split(" ");
+        entries.push({ mode, status, path: fields[i + 1] });
+      }
+      return entries;
+    };
+
+    const SYMLINKS = [
+      {
+        change: "adds docs/loop.md as a symlink to the test folder",
+        entry: { mode: "120000", status: "A", path: "docs/loop.md" },
+        onBase: (r: Repo) => write(r, "test/example.test.ts", "it('runs', () => {});\n"),
+        onBranch: (r: Repo) => link(r, "../test", "docs/loop.md"),
+      },
+      {
+        change: "adds docs/setup.md as a symlink to a file (package.json)",
+        entry: { mode: "120000", status: "A", path: "docs/setup.md" },
+        onBase: (r: Repo) => write(r, "package.json", "{}\n"),
+        onBranch: (r: Repo) => link(r, "../package.json", "docs/setup.md"),
+      },
+      {
+        change: "adds docs/alias.md as a symlink to another Markdown file",
+        entry: { mode: "120000", status: "A", path: "docs/alias.md" },
+        onBase: (r: Repo) => write(r, "docs/guide.md", "base\n"),
+        onBranch: (r: Repo) => link(r, "guide.md", "docs/alias.md"),
+      },
+      {
+        change: "turns docs/guide.md into a symlink to the test folder",
+        entry: { mode: "120000", status: "T", path: "docs/guide.md" },
+        onBase: (r: Repo) => {
+          write(r, "docs/guide.md", "base\n");
+          write(r, "test/example.test.ts", "it('runs', () => {});\n");
+        },
+        onBranch: (r: Repo) => link(r, "../test", "docs/guide.md"),
+      },
+      {
+        change: "points the existing symlink docs/loop.md at the test folder",
+        entry: { mode: "120000", status: "M", path: "docs/loop.md" },
+        onBase: (r: Repo) => {
+          write(r, "docs/guide.md", "base\n");
+          write(r, "test/example.test.ts", "it('runs', () => {});\n");
+          link(r, "guide.md", "docs/loop.md");
+        },
+        onBranch: (r: Repo) => link(r, "../test", "docs/loop.md"),
+      },
+    ];
+
+    it.each(SYMLINKS.map((c) => [c.change, c] as const))("EX-13 a PR that only %s is code, not docs-only", (_change, { entry, onBase, onBranch }) => {
+      // Given a PR merge commit whose only change is a symlink at a .md path.
+      const repo = prMerge(onBase, onBranch);
+      try {
+        expect(changesInMerge(repo), "the PR's only change").toEqual([entry]);
+        // When the docs-only check classifies it from the merge commit;
+        // Then it is code, so every test job runs.
+        expect(run(repo.dir).trim(), `${entry.path} is a symlink, not a document`).toBe("code=true");
+      } finally {
+        rmSync(repo.dir, { recursive: true, force: true });
+      }
+    });
+
+    const SUBMODULES = [
+      {
+        change: "adds a submodule entry at docs/vendor.md",
+        entry: { mode: "160000", status: "A", path: "docs/vendor.md" },
+        onBase: (_r: Repo) => {},
+        onBranch: (r: Repo) => gitlink(r, "docs/vendor.md", "vendor v1"),
+      },
+      {
+        change: "moves the submodule entry handbook.md to another commit",
+        entry: { mode: "160000", status: "M", path: "handbook.md" },
+        onBase: (r: Repo) => gitlink(r, "handbook.md", "handbook v1"),
+        onBranch: (r: Repo) => gitlink(r, "handbook.md", "handbook v2"),
+      },
+    ];
+
+    it.each(SUBMODULES.map((c) => [c.change, c] as const))("EX-13b a PR that only %s is code, not docs-only", (_change, { entry, onBase, onBranch }) => {
+      // Given a PR merge commit whose only change is a submodule entry at a .md path.
+      const repo = prMerge(onBase, onBranch);
+      try {
+        expect(changesInMerge(repo), "the PR's only change").toEqual([entry]);
+        // When the docs-only check classifies it;
+        // Then it is code, so every test job runs.
+        expect(run(repo.dir).trim(), `${entry.path} is a submodule entry, not a document`).toBe("code=true");
+      } finally {
+        rmSync(repo.dir, { recursive: true, force: true });
+      }
+    });
+
+    it("EX-13c a PR that changes only ordinary Markdown files in the docs folders stays docs-only", () => {
+      // Given a PR merge commit that adds and edits regular Markdown files only. One of them
+      // holds the text "../test": a regular file whose text looks like a link target is still a document.
+      const repo = prMerge(
+        (r) => {
+          write(r, "docs/guide.md", "base\n");
+          write(r, "tests/README.md", "base\n");
+          write(r, "test/example.test.ts", "it('runs', () => {});\n");
+        },
+        (r) => {
+          write(r, "README.md");
+          write(r, "docs/guide.md");
+          write(r, "docs/how-to/setup.md");
+          write(r, "docs/pointer.md", "../test");
+          write(r, ".changeset/brave-owl.md");
+          write(r, ".claude/agents/architect.md");
+          write(r, "tests/README.md");
+          write(r, "deploy/compose/README.md");
+        },
+      );
+      try {
+        const changes = changesInMerge(repo);
+        expect(changes.map((c) => c.path).sort()).toEqual([
+          ".changeset/brave-owl.md",
+          ".claude/agents/architect.md",
+          "README.md",
+          "deploy/compose/README.md",
+          "docs/guide.md",
+          "docs/how-to/setup.md",
+          "docs/pointer.md",
+          "tests/README.md",
+        ]);
+        for (const c of changes) expect(c.mode, `${c.path} is a regular file`).toBe("100644");
+        // When the check classifies it; Then it stays docs-only.
+        expect(run(repo.dir).trim()).toBe("code=false");
+      } finally {
+        rmSync(repo.dir, { recursive: true, force: true });
       }
     });
   });

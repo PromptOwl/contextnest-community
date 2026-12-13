@@ -43,14 +43,23 @@ export function isDocsFile(path) {
   return DOCS.some((re) => re.test(path));
 }
 
+/** Git modes of entries that are not files: a symlink (120000) and a submodule (160000). */
+const NOT_A_FILE = new Set(["120000", "160000"]);
+
 /**
  * `files` changed by the PR → `{ code, codeFiles, reason }`. No list (or an empty one) means code.
  * `deleted` lists the files the PR removes: a deletion is always code, because a test or a
  * regression-registry glob can depend on a file existing, whatever kind of file it is.
+ * `links` lists the changed entries that are symlinks or submodules, before or after: they are
+ * always code, whatever their name, because what they point at can be anything (a test folder).
  */
-export function classify(files, deleted = []) {
+export function classify(files, deleted = [], links = []) {
   if (!files || files.length === 0) {
     return { code: true, codeFiles: [], reason: "No changed files found, so every job runs." };
+  }
+  if (links.length > 0) {
+    const shown = links.slice(0, 10).join(", ");
+    return { code: true, codeFiles: [...links], reason: `The pull request changes ${links.length} symlink or submodule entr${links.length === 1 ? "y" : "ies"} (${shown}${links.length > 10 ? ", …" : ""}), so every job runs.` };
   }
   if (deleted.length > 0) {
     const shown = deleted.slice(0, 10).join(", ");
@@ -65,24 +74,29 @@ export function classify(files, deleted = []) {
 }
 
 /**
- * What the checked-out PR merge commit changes → `{ files, deleted }` (repo-relative paths,
+ * What the checked-out PR merge commit changes → `{ files, deleted, links }` (repo-relative paths,
  * unquoted, so non-ASCII names read as written), or null when HEAD is not a merge commit.
+ * `links` holds the entries that are a symlink or a submodule on either side of the change.
  */
 export function changedFilesInMergeCommit(cwd = process.cwd()) {
   const git = (...args) => execFileSync("git", ["-c", "core.quotePath=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const parents = git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/).slice(1);
   if (parents.length !== 2) return null;
-  // -z: NUL-separated "status, path" pairs, with paths byte for byte.
-  const fields = git("diff", "--name-status", "-z", "--no-renames", "HEAD^1", "HEAD").split("\0");
+  // --raw -z: NUL-separated pairs of ":<old mode> <new mode> <old sha> <new sha> <status>" and
+  // the path, byte for byte. The modes say whether an entry is a file, a symlink or a submodule.
+  const fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD^1", "HEAD").split("\0");
   const files = [];
   const deleted = [];
+  const links = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [status, path] = [fields[i], fields[i + 1]];
+    const [meta, path] = [fields[i], fields[i + 1]];
     if (!path) continue;
+    const [oldMode, newMode, , , status = ""] = meta.replace(/^:/, "").split(" ");
     files.push(path);
     if (status.startsWith("D")) deleted.push(path);
+    if (NOT_A_FILE.has(oldMode) || NOT_A_FILE.has(newMode)) links.push(path);
   }
-  return { files, deleted };
+  return { files, deleted, links };
 }
 
 function main() {
@@ -92,7 +106,7 @@ function main() {
       result = { code: true, reason: `Not a pull request (${process.env.GITHUB_EVENT_NAME || "no event"}), so every job runs.` };
     } else {
       const changes = changedFilesInMergeCommit();
-      result = changes ? classify(changes.files, changes.deleted) : { code: true, reason: "HEAD is not the PR's merge commit, so every job runs." };
+      result = changes ? classify(changes.files, changes.deleted, changes.links) : { code: true, reason: "HEAD is not the PR's merge commit, so every job runs." };
     }
   } catch (err) {
     result = { code: true, reason: `Could not read the changed files (${String(err?.message ?? err).split("\n")[0]}), so every job runs.` };
