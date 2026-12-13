@@ -435,7 +435,7 @@ async function summarize(person: { userId: string; email: string }, link: Approv
   const db = getDb();
   const since = iso(now - BURST_WINDOW_MS);
   const existing = (await db.get(
-    "SELECT * FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND created_at > ? ORDER BY created_at DESC LIMIT 1",
+    "SELECT * FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND state <> 'failed' AND created_at > ? ORDER BY created_at DESC LIMIT 1",
     [person.userId, link.install_id, since],
   )) as ApprovalDmRow | undefined;
   // The batched requests this summary stands for: those since its burst began.
@@ -449,6 +449,7 @@ async function summarize(person: { userId: string; email: string }, link: Approv
   const base = (config.PUBLIC_BASE_URL || "").replace(/\/$/, "");
   const msg: ApprovalMessage = { kind: "summary", count: Math.max(count, 1), myWorkUrl: base ? `${base}/my-work` : null };
   const log = { surface: link.surface, email: person.email, nestId: null, nodeId: null, what: "Review requests summary", msg };
+  let posting: string | null = null;
   try {
     const ref = existing ? refOf(existing) : null;
     if (ref) {
@@ -456,7 +457,7 @@ async function summarize(person: { userId: string; email: string }, link: Approv
       return;
     }
     if (existing) return; // another instance is posting it
-    const id = uuid();
+    const id = (posting = uuid());
     await db.run(
       `INSERT INTO surface_approval_dms (id, install_id, kind, community_user_id, surface_user_id, link_id, state, created_at, updated_at)
        VALUES (?, ?, 'summary', ?, ?, ?, 'sending', ?, ?)`,
@@ -466,8 +467,11 @@ async function summarize(person: { userId: string; email: string }, link: Approv
     await db.run("UPDATE surface_approval_dms SET state = 'sent', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ?", [out.conversation_id, out.message_id, iso(), id]);
     await logSend({ ...log, ok: true });
   } catch (err) {
+    const code = errorCode(link.surface, err);
     logCaught("approvals", err, { install: link.install_id, call: "summary_dm" }, "warn");
-    await logSend({ ...log, ok: false, error: errorCode(link.surface, err) });
+    // A first summary that never went out must not hold back the next one.
+    if (posting) await db.run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [code, iso(), posting]);
+    await logSend({ ...log, ok: false, error: code });
   }
 }
 

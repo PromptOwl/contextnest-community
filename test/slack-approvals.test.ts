@@ -626,6 +626,19 @@ describe("C3: bursts become one summary", () => {
     await S.work.waitForSurfacesWork();
     expect((await S.dms.getApprovalDm(batched.id))!.state).toBe("closed");
   });
+
+  it("a summary that fails to send doesn't hold back the next one", async () => {
+    for (let i = 0; i < 5; i++) await submitted();
+    slack.fail.set("chat.postMessage", "service_unavailable");
+    await submitted(); // the 6th: batched, and its summary fails
+    slack.fail.clear();
+    const failed = await all("SELECT * FROM surface_approval_dms WHERE community_user_id = ? AND kind = 'summary' AND state = 'failed'", [dana.userId]);
+    expect(failed).toHaveLength(1);
+    await submitted(); // the 7th: a new summary goes out, counting both
+    const summaries = postsTo("U_DANA").filter((p) => /came in at once/.test(p.text));
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].text).toMatch(/^2 more review requests/);
+  });
 });
 
 // ═══ A6: overdue ═════════════════════════════════════════════════════════════
@@ -675,6 +688,35 @@ describe("D8: Disconnect stops DMs at once", () => {
     await submitted();
     expect(postsTo("U_DANA")).toHaveLength(0);
     expect(postsTo("U_ERIN")).toHaveLength(1);
+    // Reconnected, the old DM still can't be used, and it isn't called "already decided".
+    await S.identity.linkByOAuth({ installId, surfaceUserId: "U_DANA", communityUserId: dana.userId, surfaceEmail: dana.email });
+    slack.responses.length = 0;
+    await dmClick("U_DANA", "review_approve", { d: dm.id });
+    expect((await review(r.id)).status).toBe("pending");
+    expect(notes()).toMatch(/from before Slack was disconnected/);
+    expect(notes()).not.toMatch(/already decided/i);
+  });
+
+  it("a channel card never commits Request changes, a review DM's verb", async () => {
+    const commit = await import("../src/surfaces/services/commit-service.js");
+    const told: string[] = [];
+    const res = await commit.commit({
+      installId,
+      surfaceUserId: "U_ERIN",
+      proposalId: "no-such-proposal",
+      verb: "request_changes" as any,
+      interactionId: "forged-1",
+      origin: { source: "card", team_id: "T1", enterprise_id: null, channel_id: "C_ANY", clicker_home_team: "T1" },
+      responder: { note: async (t: string) => void told.push(t) },
+    });
+    expect(res.status).toBe("stopped");
+    expect(told[0]).toMatch(/isn't available on this card/);
+    // A forged card confirm carrying it is dropped before anything runs.
+    const link = await one("SELECT id FROM surface_identity_links WHERE install_id = ? AND surface_user_id = 'U_ERIN' AND status = 'active'", [installId]);
+    slack.responses.length = 0;
+    await dmClick("U_ERIN", "nest_confirm_yes", { v: "request_changes", p: "no-such-proposal", l: link.id }, { channel: "C_ANY" });
+    expect(slack.responses).toHaveLength(0);
+    expect(slack.ephemerals).toHaveLength(0);
   });
 });
 

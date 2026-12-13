@@ -111,6 +111,10 @@ export function checkInteraction(
 /** Commit-class actions that need the first-use confirm (§4.11). */
 export const COMMIT_VERBS = ["approve", "edit", "reject", "approve_selected", "update_record", "keep_record", "request_changes"] as const;
 export type CommitVerb = (typeof COMMIT_VERBS)[number];
+/** The verbs a channel card can commit. `request_changes` is a review DM's only (PO-1762 A4). */
+export const CARD_COMMIT_VERBS = ["approve", "edit", "reject", "approve_selected", "update_record", "keep_record"] as const satisfies readonly CommitVerb[];
+export type CardCommitVerb = (typeof CARD_COMMIT_VERBS)[number];
+export const isCardVerb = (v: string): v is CardCommitVerb => (CARD_COMMIT_VERBS as readonly string[]).includes(v);
 
 const VERB_WORDS: Record<CommitVerb, string> = {
   approve: "approve",

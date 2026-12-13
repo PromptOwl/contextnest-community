@@ -31,7 +31,7 @@ import { completePendingInvite, inviteBack } from "../../services/invite-service
 import { modalKey } from "../../services/window-guard-key.js";
 import { getItems, getProposal, nestName } from "../../services/card-service.js";
 import { PICKABLE_REASONS, type RejectReason } from "../../core/card-model.js";
-import { COMMIT_VERBS, type CommitVerb } from "../../core/identity-rules.js";
+import { isCardVerb, type CardCommitVerb, type CommitVerb } from "../../core/identity-rules.js";
 import { ACTION, VIEW, renderBootModal, renderEditModal, renderRejectModal, validateView } from "./blockkit.js";
 import { botToken } from "./connector.js";
 import { slackCall, slackErrorCode } from "./api.js";
@@ -158,7 +158,7 @@ async function openView(install: InstallRow, triggerId: string, view: Record<str
 
 // ─── block actions ───────────────────────────────────────────────────────────
 
-const VERB_OF: Record<string, CommitVerb> = {
+const VERB_OF: Record<string, CardCommitVerb> = {
   [ACTION.approve]: "approve",
   [ACTION.approveSelected]: "approve_selected",
   [ACTION.updateRecord]: "update_record",
@@ -339,7 +339,7 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
         }
         return openReviewNote(install, p, v.d, action, true);
       }
-      if (typeof v.l !== "string" || typeof v.p !== "string" || !(COMMIT_VERBS as readonly string[]).includes(verb)) return;
+      if (typeof v.l !== "string" || typeof v.p !== "string" || !isCardVerb(verb)) return;
       // The link must be this clicker's own.
       const link = await activeLink(install.id, user);
       if (!link || link.id !== v.l) {
@@ -351,7 +351,8 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
         await r.note("Thanks. That link was removed and nothing was done. Your admins have been told.");
         return after();
       }
-      // Continue the ORIGINAL action (N3).
+      // Continue the ORIGINAL action (N3), and only a card's own verbs.
+      if (!isCardVerb(ans.action)) return;
       if (ans.action === "edit" || ans.action === "reject") return openDialog(install, p, ans.action, v.p, { confirmed: true, itemIds: Array.isArray(v.i) ? v.i : undefined });
       await commit({
         installId: install.id,

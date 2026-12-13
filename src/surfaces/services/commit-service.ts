@@ -33,7 +33,7 @@ import { updateNode } from "../../nodes/service.js";
 import { purgeSurfaceDraft } from "./draft-purge.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../draft-visibility.js";
 import { engineCache } from "../../nodes/engine.js";
-import { checkInteraction, type CommitVerb } from "../core/identity-rules.js";
+import { checkInteraction, isCardVerb, type CardCommitVerb, type CommitVerb } from "../core/identity-rules.js";
 import { nodePath, REASON_LABELS, type CardOutcome, type RejectReason } from "../core/card-model.js";
 import { titleTokens } from "../core/dedup.js";
 import { surfaceLabel } from "../core/approval-model.js";
@@ -87,7 +87,7 @@ export interface CommitRequest {
   installId: string;
   surfaceUserId: string;
   proposalId: string;
-  verb: CommitVerb;
+  verb: CardCommitVerb;
   /** approve_selected / edit on a merged card: the ticked items. */
   itemIds?: string[];
   reason?: RejectReason | null;
@@ -578,6 +578,11 @@ export type CommitResult =
  * the record / Edit → approve. Updates the card in place when done.
  */
 export async function commit(req: CommitRequest): Promise<CommitResult> {
+  // A card commits only its own verbs; a review DM's Request changes is never one (PO-1762).
+  if (!isCardVerb(req.verb)) {
+    await req.responder.note("That action isn't available on this card. Nothing changed.");
+    return { status: "stopped" };
+  }
   // Security L5: "Approve selected" with nothing selected is a no-op. It
   // never turns into a reject — rejecting is always its own explicit action.
   if (req.verb === "approve_selected" && !(req.itemIds?.length)) {
@@ -798,9 +803,14 @@ export async function authorizeDm(req: Omit<DmRequest, "interactionId"> & { inte
     return { ok: false };
   }
   // B3: decided or withdrawn already: say who and when, change nothing.
-  if (review.status !== "pending" || dm.state === "closed") {
-    if (review.status !== "pending") await closeDm(dm.id);
+  if (review.status !== "pending") {
+    await closeDm(dm.id);
     await req.responder.note(await decidedNote(review, install.surface));
+    return { ok: false };
+  }
+  // D8: a DM closed by a disconnect stays closed, even after the person reconnects.
+  if (dm.state === "closed") {
+    await req.responder.note(`This message is from before ${surfaceLabel(install.surface)} was disconnected, so it can't be used. Nothing changed. Open the review in ContextNest.`);
     return { ok: false };
   }
   // B4: "Is this you?" for email-matched links; links made by signing in (Connect Slack) skip it.
