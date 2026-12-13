@@ -274,9 +274,6 @@ export async function reviewSlaTick(
       );
       try {
         await notifyEscalation(r, next.level, next.recipients, hoursWaiting);
-        // Approvals in Slack (PO-1762 A6): an "Overdue" reply to people
-        // already DM'd, a new DM to anyone reached for the first time.
-        surfacesReviewEvent({ type: "escalated", reviewId: r.id, recipients: next.recipients });
       } catch (err) {
         // The rung stays claimed (at-most-once): this ping is lost, not retried.
         console.warn(
@@ -284,6 +281,11 @@ export async function reviewSlaTick(
           err,
         );
       }
+      // Approvals in Slack (PO-1762 A6): an "Overdue" reply to people already
+      // DM'd, a new DM to anyone reached for the first time. Outside the try
+      // above: the rung is claimed either way, so a failed inbox or email step
+      // must not cost the DMs too. Fire and forget; it never throws.
+      surfacesReviewEvent({ type: "escalated", reviewId: r.id, recipients: next.recipients });
       escalated.push({ reviewId: r.id, level: next.level, recipients: next.recipients });
     } catch (err) {
       console.error("[review-sla] failed to escalate review", r.id, err);

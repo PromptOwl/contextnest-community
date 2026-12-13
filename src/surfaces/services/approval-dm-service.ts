@@ -477,8 +477,14 @@ async function summarize(person: { userId: string; email: string }, link: Approv
 
 // ─── C1, B2, B3, D8: keep every copy current ────────────────────────────────
 
-/** Re-render one review DM from its row and the review, in place. */
-export async function refreshDm(dmId: string, flags: { updatedTo?: boolean } = {}): Promise<void> {
+/**
+ * Re-render one review DM from its row and the review, in place. Always
+ * from fresh reads, never an event's snapshot. Events run after the node
+ * lock, so a decision can close the DM while an "open" render (say "Updated
+ * to vN. Review again.") is on its way: the row is read again after the
+ * edit, and if it closed meanwhile the closed copy is sent last.
+ */
+export async function refreshDm(dmId: string, flags: { updatedTo?: boolean } = {}, recheck = true): Promise<void> {
   const dm = await getApprovalDm(dmId);
   const ref = dm ? refOf(dm) : null;
   if (!dm || dm.kind !== "review" || !ref || !dm.review_id) return;
@@ -488,7 +494,9 @@ export async function refreshDm(dmId: string, flags: { updatedTo?: boolean } = {
     await update(dm.install_id, ref, await modelFor(dm, r, await docFacts(r), flags));
   } catch (err) {
     logCaught("approvals", err, { install: dm.install_id, call: "review_dm_update" }, "warn");
+    return;
   }
+  if (recheck && dm.state === "open" && (await getApprovalDm(dmId))?.state !== "open") await refreshDm(dmId, {}, false);
 }
 
 /** C1: decided or withdrawn, from anywhere: every DM for it loses its buttons and shows the outcome. */
@@ -520,8 +528,8 @@ export async function moveReviewDms(reviewId: string): Promise<number> {
   if (!r || r.status !== "pending") return 0;
   const rows = (await getDb().all("SELECT * FROM surface_approval_dms WHERE review_id = ? AND kind = 'review' AND state = 'open' AND version <> ?", [reviewId, r.version])) as ApprovalDmRow[];
   for (const dm of rows) {
-    await getDb().run("UPDATE surface_approval_dms SET version = ?, updated_at = ? WHERE id = ? AND state = 'open'", [r.version, iso(), dm.id]);
-    await refreshDm(dm.id, { updatedTo: true });
+    const moved = await getDb().run("UPDATE surface_approval_dms SET version = ?, updated_at = ? WHERE id = ? AND state = 'open'", [r.version, iso(), dm.id]);
+    if (moved.changes) await refreshDm(dm.id, { updatedTo: true });
   }
   return rows.length;
 }

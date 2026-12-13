@@ -34,6 +34,8 @@ const slack = {
   responses: [] as Array<{ url: string; body: any }>,
   fail: new Map<string, string>(),
   oauth: null as null | Record<string, unknown>,
+  /** Runs once, inside the next chat.update, before Slack "receives" it: stages a race. */
+  duringUpdate: null as null | (() => Promise<void>),
 };
 const realFetch = globalThis.fetch;
 let tsCounter = 1_900_000_000;
@@ -66,9 +68,13 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
     case "chat.postMessage":
       slack.posted.push(params);
       return json({ ok: true, channel: params.channel, ts: `${++tsCounter}.000300` });
-    case "chat.update":
+    case "chat.update": {
+      const during = slack.duringUpdate;
+      slack.duringUpdate = null;
+      if (during) await during();
       slack.updates.push(params);
       return json({ ok: true });
+    }
     case "chat.postEphemeral":
       slack.ephemerals.push(params);
       return json({ ok: true, message_ts: "1.1" });
@@ -557,6 +563,25 @@ describe("B2: buttons act only on the version they were sent for", () => {
     expect(notes()).toMatch(new RegExp(`Nothing was sent back: the author updated this to v${current}`));
   });
 
+  it("a \"Review again\" edit still on its way when the review is approved doesn't land last", async () => {
+    const { nodeId, review: r } = await submitted();
+    const dm = await dmFor(r.id, dana.userId);
+    // While the "Updated to vN" edit is in flight, Erin approves in the web app
+    // and her "Approved" edit reaches Slack first.
+    slack.duringUpdate = async () => {
+      expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
+      await S.work.waitForSurfacesWork();
+    };
+    slack.updates.length = 0;
+    await S.dms.refreshDm(dm.id, { updatedTo: true });
+    await S.work.waitForSurfacesWork();
+    const mine = updatesTo("U_DANA");
+    expect(mine.length).toBeGreaterThanOrEqual(3); // Approved, the stale open copy, Approved again
+    const last = mine.at(-1)!;
+    expect(JSON.stringify(blocks(last))).toContain("Approved by Erin Reviewer");
+    expect(actionIds(last)).not.toContain("review_approve");
+  });
+
   it("a click sent for an older version is refused, and the DM moves to the current one", async () => {
     const { nodeId, review: r } = await submitted();
     await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Revised again." }, bob.apiKey);
@@ -714,6 +739,24 @@ describe("A6: SLA escalation", () => {
       const owner = postsTo("U_ALICE").find((p) => actionIds(p).includes("review_approve"))!;
       expect(JSON.stringify(blocks(owner))).toContain("Overdue");
     } finally {
+      await db().run("UPDATE nests SET review_sla_hours = NULL WHERE id = ?", [N]);
+    }
+  });
+
+  it("the Overdue DMs still go when the inbox step of the escalation fails", async () => {
+    await db().run("UPDATE nests SET review_sla_hours = 1 WHERE id = ?", [N]);
+    await db().run("CREATE TEMP TRIGGER fail_escalation_inbox BEFORE INSERT ON notifications WHEN NEW.kind = 'review_escalated' BEGIN SELECT RAISE(ABORT, 'inbox down'); END");
+    try {
+      const { review: r } = await submitted();
+      await db().run("UPDATE review_requests SET escalation_level = 3 WHERE nest_id = ? AND status = 'pending' AND id <> ?", [N, r.id]);
+      const dm = await dmFor(r.id, dana.userId);
+      const ran = await S.sla.reviewSlaTick(Date.now() + 2 * 3_600_000);
+      expect(ran.find((e) => e.reviewId === r.id)?.level).toBe(2);
+      expect(await all("SELECT id FROM notifications WHERE subject_id = ? AND kind = 'review_escalated'", [r.id])).toHaveLength(0);
+      await S.work.waitForSurfacesWork();
+      expect(postsTo("U_DANA").find((p) => p.thread_ts === dm.message_id)?.text).toMatch(/Overdue/);
+    } finally {
+      await db().run("DROP TRIGGER IF EXISTS fail_escalation_inbox");
       await db().run("UPDATE nests SET review_sla_hours = NULL WHERE id = ?", [N]);
     }
   });
