@@ -84,7 +84,9 @@ export function changedFilesInMergeCommit(cwd = process.cwd()) {
   if (parents.length !== 2) return null;
   // --raw -z: NUL-separated pairs of ":<old mode> <new mode> <old sha> <new sha> <status>" and
   // the path, byte for byte. The modes say whether an entry is a file, a symlink or a submodule.
-  const fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD^1", "HEAD").split("\0");
+  // --ignore-submodules=none: a .gitmodules entry with `ignore = all` must not hide a submodule
+  // change from this list.
+  const fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "HEAD^1", "HEAD").split("\0");
   const files = [];
   const deleted = [];
   const links = [];
