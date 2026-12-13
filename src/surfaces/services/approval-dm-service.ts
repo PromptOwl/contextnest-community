@@ -349,10 +349,12 @@ export async function handleReviewEvent(evt: ReviewDmEvent): Promise<void> {
     case "requested":
       await sendReviewRequests(evt.reviewId, { baseUrl: evt.baseUrl });
       return;
-    case "resolved":
-      await closeReviewDms(evt.reviewId, evt.baseUrl);
-      await sendVerdict(evt.reviewId, evt.baseUrl);
+    case "resolved": {
+      // Independent: a failure updating the reviewers' copies must not cost the submitter the verdict.
+      const done = await Promise.allSettled([closeReviewDms(evt.reviewId, evt.baseUrl), sendVerdict(evt.reviewId, evt.baseUrl)]);
+      for (const d of done) if (d.status === "rejected") logCaught("approvals", d.reason, { review: evt.reviewId, call: "review_resolved" }, "warn");
       return;
+    }
     case "moved":
       await moveReviewDms(evt.reviewId);
       return;

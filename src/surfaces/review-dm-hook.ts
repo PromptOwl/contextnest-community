@@ -20,11 +20,19 @@ export type ReviewDmEvent =
   /** The SLA escalated the review to these people (A6). */
   | { type: "escalated"; reviewId: string; recipients: string[] };
 
-/** Fire and forget. Called after the node lock is released. */
+/**
+ * Fire and forget. Called after the node lock is released. Never throws:
+ * the review action that raised it has already happened, and nothing here
+ * may turn it into an error (async failures are caught by `track`).
+ */
 export function surfacesReviewEvent(evt: ReviewDmEvent): void {
-  if (!surfacesEnabled()) return;
-  track(
-    import("./services/approval-dm-service.js").then((m) => m.handleReviewEvent(evt)),
-    `approval dm ${evt.type}`,
-  );
+  try {
+    if (!surfacesEnabled()) return;
+    track(
+      import("./services/approval-dm-service.js").then((m) => m.handleReviewEvent(evt)),
+      `approval dm ${evt.type}`,
+    );
+  } catch (err) {
+    console.error(`[surfaces] approval dm ${evt.type} not started: ${err instanceof Error ? err.name : "error"}`);
+  }
 }

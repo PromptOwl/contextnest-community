@@ -420,6 +420,21 @@ describe("B1, B5: Approve from the DM", () => {
     expect(JSON.stringify(blocks(verdict))).toContain("was approved by Dana Reviewer");
   });
 
+  it("a failure inside the DM work never fails the decision, and the verdict still goes", async () => {
+    const { nodeId, review: r } = await submitted();
+    // Closing the reviewers' copies fails (a database error inside the event's work).
+    await db().run("CREATE TEMP TRIGGER fail_dm_close BEFORE UPDATE ON surface_approval_dms WHEN NEW.state = 'closed' BEGIN SELECT RAISE(ABORT, 'dm store down'); END");
+    try {
+      expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
+      await S.work.waitForSurfacesWork();
+      expect((await review(r.id)).status).toBe("approved");
+      expect((await dmRows(r.id)).some((x) => x.state === "closed")).toBe(false);
+      expect(postsTo("U_BOB").some((x) => /was approved by Erin Reviewer/.test(JSON.stringify(blocks(x))))).toBe(true);
+    } finally {
+      await db().run("DROP TRIGGER IF EXISTS fail_dm_close");
+    }
+  });
+
   it("C2: a repeated \"resolved\" event sends the submitter one verdict, not two", async () => {
     const { nodeId, review: r } = await submitted();
     expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
