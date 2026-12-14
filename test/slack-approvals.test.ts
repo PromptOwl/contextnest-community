@@ -597,6 +597,25 @@ describe("B2: buttons act only on the version they were sent for", () => {
     expect(actionIds(last)).not.toContain("review_approve");
   });
 
+  it("a review row that lags the document can still be decided once the DM shows the current version", async () => {
+    const { nodeId, review: r } = await submitted();
+    await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Revised before the review caught up." }, bob.apiKey);
+    await S.work.waitForSurfacesWork();
+    const current = (await review(r.id)).version;
+    // The review row and Dana's DM still say v1 (a repoint that never happened).
+    const dm = await dmFor(r.id, dana.userId);
+    await db().run("UPDATE review_requests SET version = ? WHERE id = ?", [r.version, r.id]);
+    await db().run("UPDATE surface_approval_dms SET version = ? WHERE id = ?", [r.version, dm.id]);
+    slack.responses.length = 0;
+    await dmClick("U_DANA", "review_approve", { d: dm.id, rv: r.version });
+    expect((await review(r.id)).status).toBe("pending");
+    expect(notes()).toMatch(new RegExp(`updated this to v${current}`));
+    expect((await dmFor(r.id, dana.userId)).version).toBe(current);
+    // Dana now sees the current version, and her click goes through: no back and forth.
+    await dmClick("U_DANA", "review_approve", { d: dm.id, rv: current });
+    expect((await review(r.id)).status).toBe("approved");
+  });
+
   it("a click sent for an older version is refused, and the DM moves to the current one", async () => {
     const { nodeId, review: r } = await submitted();
     await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Revised again." }, bob.apiKey);

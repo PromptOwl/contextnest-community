@@ -405,8 +405,12 @@ function assertExpectedReview(
   if (!pending || pending.id !== expect.reviewId) {
     throw new ReviewMoved("decided", null, "This review was already decided or withdrawn.");
   }
+  // A decision acts on the document's current version (approve publishes it).
+  // The review row follows it: author and reviewer edits repoint it under this
+  // lock. Checked against the current version alone, so a row that ever lagged
+  // could still be decided once the person has seen the current version.
   const now = Number(current || pending.version);
-  if (Number(pending.version) !== expect.version || now !== expect.version) {
+  if (now !== expect.version) {
     throw new ReviewMoved("version", now, `Updated to v${now}. Review again.`);
   }
 }

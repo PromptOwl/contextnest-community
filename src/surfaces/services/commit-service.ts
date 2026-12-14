@@ -26,6 +26,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../../db/client.js";
 import { config } from "../../config.js";
 import { approve, reject } from "../../governance/review-service.js";
+import { getCurrentVersion } from "../../governance/version-service.js";
 import { canUserApprove, canUserEdit } from "../../governance/stewardship-service.js";
 import { getApprovedVersion } from "../../governance/version-service.js";
 import { isPrimeDocument } from "../../governance/prime-service.js";
@@ -844,10 +845,12 @@ export async function authorizeDm(req: Omit<DmRequest, "interactionId"> & { inte
     await req.responder.note(`Nothing was ${DM_DONE[req.action]}: ${may.reason}`);
     return { ok: false };
   }
-  // B2: the buttons act only on the version they were sent for, and the one the person saw.
-  if (Number(review.version) !== Number(dm.version) || (req.version != null && req.version !== Number(review.version))) {
-    await moveDmTo(dm.id, Number(review.version));
-    await req.responder.note(`Nothing was ${DM_DONE[req.action]}: the author updated this to v${review.version} since. Review the new version.`);
+  // B2: the buttons act only on the version they were sent for, and the one the person saw. That is the
+  // document's current version, the one a decision acts on (the same target as the check under the lock).
+  const target = Number((await getCurrentVersion(review.nest_id, review.node_id)) || review.version);
+  if (target !== Number(dm.version) || (req.version != null && req.version !== target)) {
+    await moveDmTo(dm.id, target);
+    await req.responder.note(`Nothing was ${DM_DONE[req.action]}: the author updated this to v${target} since. Review the new version.`);
     return { ok: false };
   }
   return { ok: true, dm, review, install, userId: u.id, email: u.email, linkId: actor.linkId };
