@@ -234,7 +234,12 @@ export async function reviewRecipients(
       return { allowed: false };
     });
     if (!may.allowed) continue;
-    if (!(await canOpenNode(r.nest_id, r.node_id, u.id, u.email).catch(() => false))) continue;
+    // Fails closed, and says so: a permission outage must not look like "nobody gets a DM".
+    const opens = await canOpenNode(r.nest_id, r.node_id, u.id, u.email).catch((err) => {
+      logCaught("approvals", err, { nest: r.nest_id, call: "can_open" }, "warn");
+      return false;
+    });
+    if (!opens) continue;
     out.push({ userId: u.id, email: u.email.toLowerCase() });
   }
   return out;
