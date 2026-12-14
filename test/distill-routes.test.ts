@@ -86,6 +86,17 @@ describe("/distill/jobs", () => {
     expect((await app.request("/distill/jobs")).status).toBe(401);
   });
 
+  it("A4 POST /distill/jobs refuses a reader of the nest with 403 and a person with no access with 404, and starts no job", async () => {
+    await resetAuthRateLimit();
+    const reader = await registerUser(app, "rita@jobs.test", "Rita");
+    const shared = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: reader.email, permission: "read" }, owner.apiKey);
+    expect(shared.status, JSON.stringify(shared.data)).toBeLessThan(300);
+    const body = { nest_id: nestId, source: { kind: "site", url: "https://acme.test/" } };
+    expect((await jsonRequest(app, "POST", "/distill/jobs", body, reader.apiKey)).status).toBe(403);
+    expect((await jsonRequest(app, "POST", "/distill/jobs", body, other.apiKey)).status).toBe(404);
+    for (const who of [reader, other]) expect((await jsonRequest(app, "GET", "/distill/jobs", undefined, who.apiKey)).data.jobs).toEqual([]);
+  });
+
   it("gives the agent prompt for an MCP source, even with a server model, and starts no job", async () => {
     const before = (await jsonRequest(app, "GET", "/distill/jobs", undefined, owner.apiKey)).data.jobs.length;
     const what = 'the Notion page "Roadmap"';

@@ -1,6 +1,6 @@
 /**
  * Saved distills with a schedule (src/distill/schedules.ts). Each example
- * S1 … S19, N1 … N6, R1, R2 and E1 is one test with the same id.
+ * S1 … S19, N1 … N6, R1, R2, E1 and A1 is one test with the same id.
  *
  * The app is real. The sites are a fake behind guardedFetch, the model is a
  * fake behind createTurn, and the check runs with a fake `now`
@@ -399,6 +399,37 @@ describe("distill schedules", () => {
     expect(row.failures).toBe(1);
     expect(row.last_error).toMatch(/no longer exists/);
     expect(row.last_run_at).toBe(new Date(T0).toISOString());
+    // Access lost: the row pauses at once, not after 3 failures.
+    expect(Number(row.enabled)).toBe(0);
+  });
+
+  it.each<[string, (owner: Person, collabId: string) => Promise<{ status: number; data: any }>]>([
+    ["demoted to read", (owner, id) => jsonRequest(app, "PATCH", `/nests/${owner.nestId}/collaborators/${id}`, { permission: "read" }, owner.apiKey)],
+    ["removed from the nest", (owner, id) => jsonRequest(app, "DELETE", `/nests/${owner.nestId}/collaborators/${id}`, undefined, owner.apiKey)],
+  ])("A1 an editor who is %s: the next check starts no job and pauses the schedule at once, and Run now is refused", async (_name, lose) => {
+    const owner = await person();
+    const editor = await person();
+    await share(owner, editor, "write");
+    const s = await schedule({ ...editor, nestId: owner.nestId });
+    const [collab] = await all("SELECT id FROM nest_collaborators WHERE nest_id = ? AND user_id = ?", [owner.nestId, editor.userId]);
+    const r = await lose(owner, collab!.id);
+    expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+
+    expect(await tick(T0)).toEqual([]);
+    expect(await jobsOf(editor)).toEqual([]);
+    const row = await rowOf(s.id);
+    expect(Number(row.enabled)).toBe(0);
+    expect(row.failures).toBe(1);
+    expect(row.last_error).toMatch(/can no longer edit its nest/);
+    expect((await listOf(editor))[0]).toMatchObject({ enabled: false, next_due_at: null });
+    // Paused: a later check skips it.
+    expect(await tick(T0 + 2 * 3_600_000)).toEqual([]);
+
+    await resetAuthRateLimit();
+    const now = await jsonRequest(app, "POST", `/distill/schedules/${s.id}/run`, {}, editor.apiKey);
+    expect(now.status).toBe(403);
+    expect(now.data.error).toMatch(/can no longer edit its nest/);
+    expect(await jobsOf(editor)).toEqual([]);
   });
 
   it("S11 the owner runs a schedule now (202); another person gets 404 for run, PATCH and DELETE, and does not see it", async () => {

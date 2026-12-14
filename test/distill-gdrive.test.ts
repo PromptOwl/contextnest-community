@@ -266,6 +266,49 @@ describe("Google Drive", () => {
     expect(await getConnectionSecret(p.userId, "google")).toBe("1//refresh-good");
   });
 
+  it("A3 the kept Google refresh token and its secret_enc text are in no answer of the callback, /connections or /connections/google/files", async () => {
+    const p = await person();
+    const REFRESH = "1//refresh-kept-A3";
+    google.codes.set("a3", { access_token: "ya29.first-A3", refresh_token: REFRESH, scope: DRIVE_SCOPE, token_type: "Bearer", expires_in: 3599 });
+    google.refreshTokens.add(REFRESH);
+    driveFolder();
+    const text = async (res: Response) => `${res.status} ${JSON.stringify([...res.headers])} ${await res.text()}`;
+    const out = [await text(await connectWith(p, "a3"))];
+    const secret = (await connectionOf(p))!.secret_enc as string;
+    expect(secret).toEqual(expect.any(String));
+    for (const path of ["/connections", "/connections/google/files", "/connections/google/files?q=notes"]) {
+      for (const headers of [asBrowser(p), authed(p.apiKey)]) {
+        const res = await get(path, headers);
+        expect(res.status, path).toBe(200);
+        out.push(await text(res));
+      }
+    }
+    for (const t of out) for (const s of [REFRESH, secret, "ya29."]) expect(t.includes(s), `${s} in: ${t.slice(0, 200)}`).toBe(false);
+  });
+
+  it("A4 GET /connections/google/files refuses a nest-scoped key (read and write) and a read-only personal key with 403, and calls no Google", async () => {
+    const p = await person();
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    driveFolder();
+    const files = (key: string) => jsonRequest(app, "GET", "/connections/google/files", undefined, key);
+    for (const capability of ["read", "write"]) {
+      const k = await jsonRequest(app, "POST", "/auth/keys", { label: `k-${capability}`, nest_id: p.nestId, capability }, p.apiKey);
+      const r = await files(k.data.api_key ?? k.data.key);
+      expect(r.status, capability).toBe(403);
+      expect(JSON.stringify(r.data)).not.toContain("Team notes");
+    }
+    // The key route makes no read-only personal key now. A row in the database can hold one.
+    const ro = await jsonRequest(app, "POST", "/auth/keys", { label: "ro" }, p.apiKey);
+    await (await db()).run("UPDATE api_keys SET capability = 'read' WHERE id = ?", [ro.data.id]);
+    const r = await files(ro.data.api_key);
+    expect(r.status).toBe(403);
+    expect(JSON.stringify(r.data)).not.toContain("Team notes");
+    expect(google.calls).toEqual([]);
+    // The personal read-write key still lists.
+    expect((await files(p.apiKey)).status).toBe(200);
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["no refresh_token", { access_token: "ya29.first", scope: DRIVE_SCOPE, token_type: "Bearer" }],
     ["no drive.readonly scope", { access_token: "ya29.first", refresh_token: "1//refresh-good", scope: "openid https://www.googleapis.com/auth/drive.file", token_type: "Bearer" }],
@@ -524,5 +567,20 @@ describe("Google Drive", () => {
     expect(drive).toContain(`${BASE}/distill in a browser to connect or refresh GitHub or Google Drive.`);
     expect(drive).not.toMatch(/Distill started/);
     expect((await jsonRequest(app, "GET", "/distill/jobs", undefined, p.apiKey)).data.jobs).toHaveLength(1);
+  });
+
+  it("EX-7 MCP context_distill with a Drive link and a connection starts a gdrive job, listed in GET /distill/jobs with its drafts", async () => {
+    const p = await person();
+    Object.assign(process.env, MODEL_ENV);
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    driveFolder();
+    const text = await mcp(p.apiKey, "context_distill", { nest: p.nestId, url: FOLDER_LINK });
+    expect(text).toMatch(/Distill started \(job [0-9a-f-]{36}\)/);
+    const id = /job ([0-9a-f-]{36})/.exec(text)![1];
+    await settle();
+    const jobs = (await jsonRequest(app, "GET", "/distill/jobs", undefined, p.apiKey)).data.jobs as any[];
+    expect(jobs.find((j) => j.id === id)).toMatchObject({ source_kind: "gdrive", url: `Google Drive: ${FOLDER_LINK}`, nest_id: p.nestId, status: "done" });
+    expect(jobs.find((j) => j.id === id).nodes).toHaveLength(2);
   });
 });

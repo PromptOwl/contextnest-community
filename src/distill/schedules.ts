@@ -12,6 +12,8 @@
  * A busy refusal (a distill of the owner still runs, the hourly limit, the
  * server cap) gives the row back, and the next check tries again. Any other
  * failure waits for the next time; the third failure in a row pauses the row.
+ * An owner who can no longer edit the nest (or whose account is gone) pauses
+ * the row at once: each run checks that again, not only the save.
  * Two server processes cannot start the same row: a conditional UPDATE claims it.
  *
  * Status: active (on), inactive (paused, by its owner or after 3 failures),
@@ -347,11 +349,17 @@ async function recordFailure(id: string, error: string): Promise<void> {
   );
 }
 
+/** The owner of a schedule can no longer run it: the row pauses at once, not after 3 failures. */
+class AccessLostError extends AppError {}
+
 /** Starts one run of a row as its owner. Throws as startDistill does. */
 async function fire(r: Row, now: number): Promise<StartDistillResult> {
   const db = getDb();
   const user = (await db.get("SELECT email FROM users WHERE id = ?", [r.user_id])) as { email: string } | undefined;
-  if (!user) throw new AppError(404, "The owner of this schedule no longer exists.");
+  if (!user) throw new AccessLostError(404, "The owner of this schedule no longer exists.");
+  // Checked on each run, not only on save: an owner who lost edit access must not keep writing drafts.
+  const perm = await resolveNestPermission(r.nest_id, r.user_id).catch(() => null);
+  if (!perm || perm === "none" || perm === "read") throw new AccessLostError(403, "The owner of this schedule can no longer edit its nest.");
   const { seen_json } = (await db.get("SELECT seen_json FROM distill_schedules WHERE id = ?", [r.id])) as { seen_json: string };
   const out = await startDistill({
     nestId: r.nest_id,
@@ -405,6 +413,12 @@ export async function distillScheduleTick(now: number = Date.now()): Promise<str
       if (err instanceof TooManyRequestsError) {
         // Busy, not broken: give the row back for the next check.
         await db.run("UPDATE distill_schedules SET last_run_at = ?, updated_at = ? WHERE id = ? AND updated_at = ?", [r.last_run_at, r.updated_at, r.id, claimed]);
+        continue;
+      }
+      if (err instanceof AccessLostError) {
+        await db
+          .run("UPDATE distill_schedules SET enabled = 0, last_error = ?, failures = failures + 1 WHERE id = ?", [err.message, r.id])
+          .catch((e) => console.error(`[distill-schedule] ${r.id}: could not pause`, e));
         continue;
       }
       if (!(err instanceof AppError)) console.error(`[distill-schedule] ${r.id} failed to start`, err);

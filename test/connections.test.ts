@@ -816,6 +816,37 @@ describe("connections", () => {
       expect(here(await callback(asBrowser(leaver), { code: "c1", state }))).toBe("/distill?connect_error=session");
       expect(await connectionOf(leaver)).toBeUndefined();
     });
+
+    it("A2 the removal of a user by an admin deletes their distill schedules and each of their connections, also one with a kept token", async () => {
+      const root = { Cookie: await rootCookie() };
+      const leaver = await person("leaver");
+      github.accounts.set("c2", { id: 10, login: "leaver2", installations: [{ id: 7, account: "acme", repos: many(1) }] });
+      github.override = (x) => (x.url.includes("access_token") ? json({ access_token: "ghu_c2", refresh_token: "ghr_kept-refresh-A2", token_type: "bearer" }) : undefined);
+      await connect(leaver, "c2");
+      const { saveConnection } = await import("../src/connections/store.js");
+      await saveConnection(leaver.userId, "google", { accountId: "perm-1", accountLabel: "leaver@gmail.test", data: {}, secret: "1//google-refresh-A2" });
+      const rows = () => all("SELECT provider, secret_enc FROM source_connections WHERE user_id = ? ORDER BY provider", [leaver.userId]);
+      expect((await rows()).map((r) => [r.provider, typeof r.secret_enc])).toEqual([["github", "string"], ["google", "string"]]);
+      // A person who owns a nest cannot be removed: the leaver edits the nest of the owner.
+      const shared = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: leaver.email, permission: "write" }, owner.apiKey);
+      expect(shared.status, JSON.stringify(shared.data)).toBeLessThan(300);
+      const now = new Date().toISOString();
+      const addSchedule = (id: string, userId: string, nest: string) =>
+        db().then((d) =>
+          d.run("INSERT INTO distill_schedules (id, user_id, nest_id, name, source_json, every_minutes, created_at, updated_at) VALUES (?, ?, ?, 'Notes', ?, 60, ?, ?)", [id, userId, nest, JSON.stringify({ kind: "site", url: "https://acme.test/" }), now, now]),
+        );
+      await addSchedule("dsch_leaver_a2", leaver.userId, nestId);
+      await addSchedule("dsch_owner_a2", owner.userId, nestId);
+
+      const r = await app.request(`/auth/users/${leaver.userId}`, { method: "DELETE", headers: root });
+      expect(r.status, await r.text()).toBe(200);
+      expect(await rows()).toEqual([]);
+      expect(await all("SELECT id FROM distill_schedules WHERE user_id = ?", [leaver.userId])).toEqual([]);
+      // The rows of other people stay.
+      expect(await all("SELECT id FROM distill_schedules WHERE id = 'dsch_owner_a2'")).toHaveLength(1);
+      expect(await connectionOf(owner)).toBeDefined();
+      await (await db()).run("DELETE FROM distill_schedules WHERE id = 'dsch_owner_a2'", []);
+    });
   });
 
   // ─── secrets ──────────────────────────────────────────────────────────────
@@ -851,6 +882,32 @@ describe("connections", () => {
         const tables = (await all("SELECT name FROM sqlite_master WHERE type = 'table'")).map((t) => t.name as string);
         for (const t of tables) clean([JSON.stringify(await all(`SELECT * FROM "${t}"`).catch(() => []))]);
       }
+    });
+
+    it("A3 the kept GitHub token (the plain refresh token and its secret_enc text) is in no answer of /connections, /connections/github/repos or the callback", async () => {
+      const p = await person();
+      const REFRESH = "ghr_kept-refresh-token-A3";
+      github.accounts.set(CODE, { id: 1, login: "octo", installations: [{ id: 7, account: "acme", repos: many(2) }] });
+      github.override = (x) => (x.url.includes("access_token") ? json({ access_token: TOKEN, refresh_token: REFRESH, token_type: "bearer", expires_in: 28800 }) : undefined);
+      const cb = await connect(p, CODE);
+      expect(here(cb)).toMatch(/^\/distill\?connected=github/);
+      const row = (await connectionOf(p))!;
+      expect(row.secret_enc).toEqual(expect.any(String));
+      expect(row.secret_enc).not.toContain(REFRESH);
+      const out = [await textOf(cb)];
+      for (const path of ["/connections", "/connections/github/repos"]) {
+        for (const headers of [asBrowser(p), authed(p.apiKey)]) {
+          const res = await get(path, headers);
+          expect(res.status, path).toBe(200);
+          out.push(await textOf(res));
+        }
+      }
+      for (const t of out) {
+        expect(t).not.toContain(REFRESH);
+        expect(t).not.toContain(row.secret_enc);
+      }
+      clean(out);
+      for (const line of logged) expect(line).not.toContain(REFRESH);
     });
 
     it.each<[string, (x: Call) => Response | undefined]>([
