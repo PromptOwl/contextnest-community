@@ -197,6 +197,15 @@ describe("a batch", () => {
     expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: edited, strong: true, stillInScope: all })).status).toBe("done");
   });
 
+  it("two Confirms sent at once run the batch once", async () => {
+    const ran: string[] = [];
+    const card = await propose("u1", "add", ran);
+    const send = () => confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all });
+    const out = await Promise.all([send(), send()]);
+    expect(out.map((o) => o.status).sort()).toEqual(["done", "expired"]);
+    expect(ran).toHaveLength(1);
+  });
+
   it("L1 (PO-1730): a repeated id runs once", async () => {
     const ran: string[] = [];
     const card = await propose("u1", "add", ran);
