@@ -149,6 +149,7 @@ export const HISTORICAL_MIGRATIONS = [
   "117_surface_connect_slack",
   "117_nest_slack_link_access",
   "118_hootie_batches",
+  "119_hootie_home",
   "120_orphan_chat_memberships",
   "110_distill_sources",
   "111_source_connections",
@@ -1865,6 +1866,11 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     await db.exec(`ALTER TABLE distill_jobs ADD COLUMN IF NOT EXISTS ${name} ${type}`);
   }
   await db.exec(DISTILL_JOB_SCHEDULE_INDEX);
+
+  // Migration 119 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
+  await db.exec(
+    "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
+  );
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

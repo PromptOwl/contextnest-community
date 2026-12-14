@@ -9,10 +9,10 @@ const tool = (name: string) => ({ name, description: name, parameters: { type: "
 
 describe("PO-1664 EX-1: a provider added to the list reaches the turn", () => {
   it("its tools and prompt lines come through; a disabled one adds nothing", async () => {
-    const added: Provider = { id: "new", tools: () => [tool("new_tool")], promptLines: () => ["new line"] };
-    const off: Provider = { id: "off", enabled: () => false, tools: () => [tool("off_tool")], promptLines: () => ["off line"] };
-    // toolsFor fills the prompt documents with the turn budget (rollup 6).
-    const ctx = { turn: { budget: { searches: 3, reads: 3 } } } as unknown as ProviderContext;
+    const added: Provider = { id: "new", load: () => ({ tools: [tool("new_tool")], lines: ["new line"] }) };
+    const off: Provider = { id: "off", enabled: () => false, load: () => ({ tools: [tool("off_tool")], lines: ["off line"] }) };
+    // toolsFor fills the turn's prompt documents with its budget.
+    const ctx = { turn: { budget: { searches: 3, reads: 3 } }, system: { prompts: [] } } as unknown as ProviderContext;
     const out = await toolsFor(ctx, [added, off]);
     expect(out.tools.map((t) => t.name)).toEqual(["new_tool"]);
     expect(out.lines).toEqual(["new line"]);

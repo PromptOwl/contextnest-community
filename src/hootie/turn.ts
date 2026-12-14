@@ -16,6 +16,7 @@
  *   allowlist. The turn is answer-only from then on.
  */
 import { citationKey } from "./citations.js";
+import type { InstructionLayer } from "./instructions.js";
 
 export type EffortPreset = "quick" | "standard" | "thorough";
 
@@ -71,6 +72,10 @@ export class TurnContext {
   /** `nestNodeKey(nest, id)` → the title as this caller read it. */
   readonly allowNestNodes = new Map<string, string>();
   readonly used: Record<ToolKind, number> = { search: 0, read: 0, lookup: 0 };
+  /** The turn record "What shaped this answer" is built from (PO-1657):
+   *  the instruction layers it was framed by, and every tool call that ran. */
+  layers: InstructionLayer[] = [];
+  readonly calls: Array<{ tool: string; input: unknown }> = [];
   rejectedCall = false;
   /** A call was refused for budget or time: no more looking this turn. */
   exhausted = false;
@@ -165,8 +170,7 @@ export const CHAT_BUDGET = { max: 30, windowMs: 5 * 60_000 };
 export const ANSWER_GRACE_MS = 30_000;
 
 /**
- * When the whole turn is cut off — looking and answering, the broadened
- * re-answer included. A route-level deadline, not only a check when a tool
+ * When the whole turn is cut off — looking and answering. A route-level deadline, not only a check when a tool
  * call is admitted (security r1 F8). An object so a test can shorten it.
  */
 export const turnDeadline = {

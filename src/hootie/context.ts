@@ -8,25 +8,21 @@
  * - Home: the question in every nest of the principal, merged round-robin
  *   under one budget so no nest crowds out the rest, each block naming its
  *   nest.
- * - `broaden`: the deterministic second look in one nest, when the first was
- *   thin and the model didn't (or couldn't) look further.
  * - `acrossNests`: the one fan-out over the principal's nests — bounded in
  *   nests and in time, so a slow nest never holds the first token.
  *
  * Everything runs through `resolveContext` or an MCP op AS THE PERSON;
  * nothing here decides what is readable.
  */
-import { resolveContext, approxTokens, type ContextNodeSummary, type ContextResult } from "../nodes/context-service.js";
+import { resolveContext, approxTokens, type ContextNodeSummary } from "../nodes/context-service.js";
 import { standingBlockFor } from "../governance/always-include-service.js";
 import { extractMentions, stripMentions } from "../shared/mentions.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
-import { tokenizePrompt } from "../nodes/prompt-compiler.js";
-import { AccessLostError } from "./agent.js";
 import { Gathered, modelBlock, nestBlock, type GatheredNode } from "./retrieval.js";
-export { nestBlock } from "./retrieval.js";
 import type { Principal, ReadableNest } from "./principal.js";
 import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
-import { refreshSystemDocs, systemPrompt } from "./system-nest.js";
+import type { SystemSnapshot } from "./system-nest.js";
+import type { ChannelAudience } from "./audience.js";
 import { promptRules, type PromptRules } from "./prompt.js";
 
 /** How Hootie's own reads are attributed in the activity log. */
@@ -46,8 +42,6 @@ const NEIGHBOUR_FLOOR = 1500;
 /** Tokens for the whole first retrieval across nests, and per nest. */
 const ACROSS_BUDGET = 8000;
 const PER_NEST = 3000;
-/** Tokens per broadening retrieval. */
-const BROADEN_BUDGET = 4000;
 
 /**
  * Run `f` in the principal's nests (pinned first, at most `max`, empty ones
@@ -88,8 +82,6 @@ export interface Assembled {
   gathered: Gathered;
   /** The open document (one nest only). */
   anchor: ContextNodeSummary | null;
-  /** The question's own retrieval in one nest, for `broaden`. */
-  first: ContextResult | null;
   /** The message without its @names. */
   question: string;
   /** The instruction layers (instructionLayers): the cached part and the person's own. */
@@ -108,8 +100,13 @@ export async function assemble(params: {
   /** The document the panel has open (one nest only), id-shaped already. */
   nodeId?: string | null;
   client?: ClientMetadata;
+  /** Home: the document a step is about (next-steps.ts NodeRef), read as
+   *  the person and handed over as a document like any other. */
+  subject?: { nestId: string; nodeId: string } | null;
   /** "Try it" (PO-1656): a draft layer instead of the live one. */
   preview?: LayerPreview | null;
+  /** This turn's system documents (system-nest.ts). */
+  system: SystemSnapshot;
 }): Promise<Assembled | null> {
   const { principal, message } = params;
   const client = params.client ?? HOOTIE_CLIENT;
@@ -118,9 +115,9 @@ export async function assemble(params: {
   // @names are colleagues, not search terms: a mention mustn't drag in every
   // document that quotes an email.
   const question = stripMentions(message);
-  const base = { userId: principal.userId, baseUrl: principal.baseUrl, client };
+  // A channel answer reads only what everyone there can (audience.ts).
+  const base = { userId: principal.userId, baseUrl: principal.baseUrl, client, audience: principal.audience ?? undefined };
   let anchor: ContextNodeSummary | null = null;
-  let first: ContextResult | null = null;
 
   if (nestId && params.nodeId) {
     // By id, never by title (titles aren't unique). Drafts too: the person
@@ -141,20 +138,29 @@ export async function assemble(params: {
       body: { selector, hops: 1, max_tokens: room + approxTokens(own.blocks[at].markdown), include_drafts: true },
     });
     gathered.take(near);
+  } else if (!nestId && params.subject) {
+    // By id, as the open document is; a document this person can't open is
+    // a missing one.
+    const { nestId: inNest, nodeId } = params.subject;
+    const nest = principal.nests.get(inNest);
+    if (!nest || !(await principal.mayOpen(inNest, nodeId))) return null;
+    const own = await resolveContext({ ...base, nestId: inNest, body: { selector: `[[${nodeId}]]`, hops: 0, max_tokens: ANCHOR_BUDGET, include_drafts: true } });
+    const at = own.nodes.findIndex((n) => n.id === nodeId);
+    if (at < 0) return null;
+    // Its id rides with it, inside the block: data, like the title.
+    gathered.add({ ...own.nodes[at], nest_id: nest.id, nest_name: nest.name }, nestBlock(nest, `Id: ${nodeId}\n${modelBlock(own.blocks[at], ANCHOR_BUDGET)}`));
   }
 
   if (question && nestId) {
-    first = await resolveContext({ ...base, nestId, body: { prompt: question, max_tokens: CONTEXT_BUDGET } });
-    gathered.take(first);
+    gathered.take(await resolveContext({ ...base, nestId, body: { prompt: question, max_tokens: CONTEXT_BUDGET } }));
   } else if (question) {
     await questionAcrossNests(principal, question, client, gathered);
   }
 
-  // The organization's, the nest's (always-include) and the person's layers.
-  // Every Hootie document read once per turn (system-nest.ts), then the rules.
-  const [instructions] = await Promise.all([instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview }), refreshSystemDocs()]);
-  const rules = promptRules();
-  return { gathered, anchor, first, question, instructions, rules };
+  // The organization's, the nest's (always-include) and the person's layers,
+  // then the rules: both from the turn's one read of the system documents.
+  const instructions = await instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview, system: params.system, audience: principal.audience });
+  return { gathered, anchor, question, instructions, rules: promptRules(params.system) };
 }
 
 /**
@@ -170,15 +176,18 @@ export async function instructionLayers(params: {
   userEmail: string;
   nestId: string | null;
   preview?: LayerPreview | null;
+  system: SystemSnapshot;
+  audience?: ChannelAudience | null;
 }): Promise<InstructionLayersOut> {
   try {
-    const [{ layers, standing }, preamble] = await Promise.all([resolveLayers(params), systemPrompt("nodes/prompts/instruction-layers")]);
-    const { shared, personal } = renderLayers(layers, standing, preamble.text);
+    const { layers, standing } = await resolveLayers(params);
+    const preamble = params.system.doc("prompts/instruction-layers") ?? { body: "", version: null };
+    const { shared, personal } = renderLayers(layers, standing, preamble.body);
     return { layers, text: shared, personal, cacheKey: cacheKeyOf(layers, preamble.version) };
   } catch (err) {
     console.error("[hootie] instruction layers unavailable", err);
     if (!params.nestId) return { layers: [], text: "", personal: "", cacheKey: "none" };
-    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail });
+    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail, audience: params.audience ?? undefined });
     return { layers: [], text: renderLayers([], text).shared, personal: "", cacheKey: "standing-only" };
   }
 }
@@ -230,59 +239,4 @@ export function mayNameSomeone(message: string): boolean {
     .split(/\s+/)
     .slice(1)
     .some((w) => /^\p{Lu}/u.test(w));
-}
-
-// ─── Broadening ─────────────────────────────────────────────────────────
-
-/** Weak = the question compiled to no tag or title, or fewer than two hits. */
-export function isWeakRetrieval(r: ContextResult | null): boolean {
-  if (!r) return true;
-  const compiled = r.trace.compiled;
-  const matched = compiled ? compiled.matched_tags.length + compiled.matched_titles.length : 0;
-  return matched === 0 || r.nodes.length < 2;
-}
-
-/** Strip a common English ending, keeping a stem of at least 4 letters. */
-export function stem(word: string): string {
-  const m = /^(.{4,}?)(?:ations?|ments?|ings?|ers?|ies|es|ed|ly|s)$/.exec(word);
-  return m ? m[1] : word;
-}
-
-/** The question's keywords, stemmed — null when stemming changes nothing. */
-function relaxedQuery(question: string): string | null {
-  const tokens = tokenizePrompt(question);
-  const stems = Array.from(new Set(tokens.map(stem)));
-  return stems.length && stems.join(" ") !== tokens.join(" ") ? stems.join(" ") : null;
-}
-
-/**
- * The deterministic second look in one nest: the question's keywords relaxed
- * to their stems (the scorer matches word prefixes), then the link-graph
- * neighbours of the best two hits. Gated retrievals as the person, with
- * `stillAllowed` before each.
- */
-export async function broaden(params: {
-  principal: Principal;
-  question: string;
-  first: ContextResult | null;
-  gathered: Gathered;
-  client?: ClientMetadata;
-}): Promise<void> {
-  const { principal, question, first, gathered } = params;
-  const base = { nestId: principal.nestId!, userId: principal.userId, baseUrl: principal.baseUrl, client: params.client ?? HOOTIE_CLIENT };
-  const gate = async () => {
-    if (!(await principal.stillAllowed())) throw new AccessLostError();
-  };
-  const hits: ContextNodeSummary[] = [...(first?.nodes ?? [])];
-  const relaxed = relaxedQuery(question);
-  if (relaxed) {
-    await gate();
-    const r = await resolveContext({ ...base, body: { prompt: relaxed, max_tokens: BROADEN_BUDGET } });
-    gathered.take(r);
-    hits.push(...r.nodes);
-  }
-  const top = [...new Set(hits.filter((n) => n.via !== "hop").map((n) => n.id))].slice(0, 2);
-  if (top.length === 0) return;
-  await gate();
-  gathered.take(await resolveContext({ ...base, body: { selector: top.map((id) => `[[${id}]]`).join(" | "), hops: 1, max_tokens: BROADEN_BUDGET } }));
 }

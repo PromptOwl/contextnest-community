@@ -61,6 +61,8 @@ import { getNestChatSettings, nestChatEnabled, setNestChat } from "./settings.js
 import { activePresence, heartbeat, parseStatus, PRESENCE_TTL_MS, typing } from "./presence.js";
 import { canReadContainer, getPreferences, setPreference } from "./preferences.js";
 import { myAgents } from "./my-agents.js";
+import { agentsRoom } from "./agents-room.js";
+import { agentRuns } from "../agents/runs.js";
 import { chatUnreadSummary } from "./unread.js";
 import { mayHearChat } from "../me/work-events.js";
 import { serveEventStream } from "../shared/event-stream.js";
@@ -230,6 +232,17 @@ chatRoutes.get("/events", async (c) => {
   });
 });
 
+// ─── Stop an agent's work in a thread (Agents room, PO-1655; agents/runs.ts) ──
+//   POST /nests/:id/chat/stop { thread } → { stopped }   (its asker, or anyone who may post there)
+
+chatRoutes.post("/stop", async (c) => {
+  const who = await caller(c);
+  const body = await jsonObject(c);
+  if (typeof body.thread !== "string" || !body.thread) throw new ValidationError("thread is required");
+  const name = (await displayNames([who.userEmail])).get(who.userEmail.toLowerCase()) ?? who.userEmail;
+  return c.json({ stopped: await agentRuns.stopThread(who, body.thread, name) });
+});
+
 // ─── /me/chat ───────────────────────────────────────────────────────────
 
 meChatRoutes.use("*", async (c, next) => {
@@ -252,7 +265,10 @@ meChatRoutes.get("/agents", async (c) => {
   if (!tryConsume(`chat-agents:${userId}`, UNREAD_BUDGET)) {
     return c.json({ error: "Too many reads — every 30 s is plenty." }, 429, { "Retry-After": "10" });
   }
-  return c.json(await myAgents({ userId, email: await resolveCallerEmail(userId) }));
+  const email = await resolveCallerEmail(userId);
+  // The Agents room (PO-1655): every agent thread I can read, live work included; `?nest=` narrows it.
+  const [mine, room] = await Promise.all([myAgents({ userId, email }), agentsRoom({ userId, email, nestId: c.req.query("nest") || null })]);
+  return c.json({ ...mine, room });
 });
 
 meChatRoutes.get("/unread", async (c) => {

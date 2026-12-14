@@ -25,7 +25,8 @@
  */
 import { config } from "../config.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
-import { askNest, askText, NoModelKeyError } from "../agents/ask-nest.js";
+import { askNest, askText } from "../agents/ask-nest.js";
+import { NoModelKeyError } from "../hootie/runner.js";
 import { agentsText, agentText, getAgent, listAgents, setAgentDescription } from "../agents/profiles.js";
 import { createHandoff, handoffText, updateHandoff } from "../agents/handoffs.js";
 import { mentionsLine } from "../channels/post-message.js";

@@ -18,7 +18,7 @@ import { dataFenceTag, type HootieTool } from "./agent.js";
 import { callAs, MAX_RESULT_CHARS, NOT_ALLOWED_NODE, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
 import type { ReadableNest } from "./principal.js";
 import { acrossNests } from "./context.js";
-import type { Provider, ProviderContext } from "./providers/index.js";
+import type { Provider } from "./providers/index.js";
 
 export interface NestSkill {
   nest: ReadableNest;
@@ -136,19 +136,10 @@ function useSkillTool(ctx: RegistryContext, skills: NestSkill[]): HootieTool {
   };
 }
 
-/** One listing per turn, shared by the tool and the prompt lines. */
-const listed = new WeakMap<ProviderContext, Promise<NestSkill[]>>();
-const skillsOf = (ctx: ProviderContext) => {
-  let p = listed.get(ctx);
-  if (!p) listed.set(ctx, (p = findSkills(ctx)));
-  return p;
-};
-
 export const provider: Provider = {
   id: "skills",
-  tools: async (ctx) => {
-    const skills = await skillsOf(ctx);
-    return skills.length ? [useSkillTool(ctx, skills)] : [];
+  load: async (ctx) => {
+    const skills = await findSkills(ctx);
+    return { tools: skills.length ? [useSkillTool(ctx, skills)] : [], lines: skillLines(skills, ctx.question) };
   },
-  promptLines: async (ctx) => skillLines(await skillsOf(ctx), ctx.question),
 };

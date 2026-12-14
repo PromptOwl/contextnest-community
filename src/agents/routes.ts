@@ -30,7 +30,8 @@ import { attributeRequest } from "../shared/client-metadata.js";
 import { messageClient } from "../channels/message-meta.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { ValidationError } from "../shared/errors.js";
-import { askNest, NoModelKeyError } from "./ask-nest.js";
+import { askNest } from "./ask-nest.js";
+import { NoModelKeyError } from "../hootie/runner.js";
 import { getAgent, listAgents, setAgentDescription } from "./profiles.js";
 import { createHandoff, updateHandoff } from "./handoffs.js";
 
