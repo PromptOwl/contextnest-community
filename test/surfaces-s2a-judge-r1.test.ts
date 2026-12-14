@@ -540,6 +540,41 @@ describe.each(["app_uninstalled", "tokens_revoked"])("a stale %s (a late Slack r
   });
 });
 
+describe("tokens_revoked for user tokens only (PO-1762: Connect Slack signs its user token out)", () => {
+  it("keeps the install, its secrets, bindings and links; a bot token in the event still tears it down", async () => {
+    const team = "TU3";
+    const bot = `UBOT_${team}`;
+    slack.users.set(`UA_${team}`, { id: `UA_${team}`, team_id: team, email: "alice@surf.test", name: "Alice" });
+    slack.users.set(`UB_${team}`, { id: `UB_${team}`, team_id: team, email: "bob@surf.test", name: "Bob" });
+    slack.users.set(bot, { id: bot, team_id: team, name: "nest", is_bot: true });
+    const inst = await installWorkspace(team, N, { botUserId: bot, authedUser: `UR_${team}` });
+    expect(inst.status).toBe(200);
+    await S.identity.linkExplicit({ installId: inst.id, surfaceUserId: `UA_${team}`, communityUserId: alice.userId });
+    await S.identity.linkExplicit({ installId: inst.id, surfaceUserId: `UB_${team}`, communityUserId: bob.userId });
+    const ch = `CU_${team}`;
+    setChannel(ch, [`UA_${team}`, `UB_${team}`, bot]);
+    const b = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: inst.id, conversation_id: ch, nest_id: N }, alice.apiKey);
+    expect(b.status, JSON.stringify(b.data)).toBe(201);
+    const path = `/surfaces/slack/${inst.id}/events`;
+    const secrets = (await all("SELECT * FROM surface_secrets WHERE install_id = ?", [inst.id])).length;
+    const links = (await all("SELECT * FROM surface_identity_links WHERE install_id = ? AND status = 'active'", [inst.id])).length;
+
+    // What Slack sends after auth.revoke on a person's user token.
+    const res = await postEvent(path, envelope({ type: "tokens_revoked", tokens: { oauth: [`UA_${team}`], bot: [] } }, team));
+    expect(res.status).toBe(200);
+    await S.work.waitForSurfacesWork();
+    expect((await one("SELECT status FROM surface_installs WHERE id = ?", [inst.id])).status).toBe("active");
+    expect((await all("SELECT * FROM surface_secrets WHERE install_id = ?", [inst.id])).length).toBe(secrets);
+    expect((await all("SELECT * FROM surface_bindings WHERE install_id = ? AND status <> 'removed'", [inst.id])).length).toBe(1);
+    expect((await all("SELECT * FROM surface_identity_links WHERE install_id = ? AND status = 'active'", [inst.id])).length).toBe(links);
+
+    // User and bot tokens together: still a teardown.
+    await postEvent(path, envelope({ type: "tokens_revoked", tokens: { oauth: [`UA_${team}`], bot: [bot] } }, team));
+    await S.work.waitForSurfacesWork();
+    expect((await one("SELECT status FROM surface_installs WHERE id = ?", [inst.id])).status).toBe("revoked");
+  });
+});
+
 // ═══ 2. AC-JDG-13: the remaining read paths ═════════════════════════════════
 
 describe("AC-JDG-13: sync/pull and other agents never see a pending Surfaces draft", () => {
