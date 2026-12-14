@@ -5,7 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite } from "../surfaces/schema-ddl-s3.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
-import { DISTILL_JOB_COLUMNS, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
@@ -2999,6 +2999,18 @@ export function runMigrations(db: Database.Database): void {
       }
     })();
     recordMigration("113_distill_schedule_deleted");
+  }
+
+  // 114: the schedule that started a distill job, for the run history of a schedule.
+  if (!hasMigration("114_distill_job_schedule")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_JOB_SCHEDULE_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
+      }
+      db.exec(DISTILL_JOB_SCHEDULE_INDEX);
+    })();
+    recordMigration("114_distill_job_schedule");
   }
 }
 

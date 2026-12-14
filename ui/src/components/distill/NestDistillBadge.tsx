@@ -54,7 +54,7 @@ export function NestDistillBadge({ nestId }: { nestId: string }) {
             </li>
           ))}
         </ul>
-        <a className="inline-block text-xs underline underline-offset-2" href={distillPath({ view: "schedules" })}>
+        <a className="inline-block text-xs underline underline-offset-2" href={distillPath({ section: "schedules" })}>
           Open the Schedules tab of Distill
         </a>
       </PopoverContent>

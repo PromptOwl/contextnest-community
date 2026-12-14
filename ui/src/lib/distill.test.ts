@@ -12,27 +12,30 @@ import {
   pickNest,
   providerOfSource,
   readDistillReturn,
+  repeatFormOf,
   repeatTiming,
   repoName,
+  runResultText,
   scheduleCounts,
   writableNests,
 } from "./distill";
 import { nestIdFromLocation } from "./nest-url";
+import { orderItems } from "../components/distill/PickList";
 
 describe("the Distill page address", () => {
   it("brings the form values back, and removes them from the query", () => {
     const path = distillPath({ into: "n1", source: "github", repo: "acme/widgets", ref: "feature/x" });
     const got = readDistillReturn(`${path.slice("/distill".length)}&connected=github&keep=1`);
-    expect(got).toEqual({ into: "n1", view: null, source: "github", repo: "acme/widgets", ref: "feature/x", connected: "github", connectError: null, clean: "?keep=1" });
+    expect(got).toEqual({ into: "n1", section: null, source: "github", repo: "acme/widgets", ref: "feature/x", connected: "github", connectError: null, clean: "?keep=1" });
     expect(distillPath({})).toBe("/distill");
   });
-  it("reads the page tab from view=schedules, and removes it from the query", () => {
-    expect(readDistillReturn("?view=schedules&keep=1")).toMatchObject({ view: "schedules", into: null, clean: "?keep=1" });
-    expect(readDistillReturn("?view=schedules")).toMatchObject({ view: "schedules", clean: "" });
+  it("reads the page tab from section=schedules, and removes it from the query", () => {
+    expect(readDistillReturn("?section=schedules&keep=1")).toMatchObject({ section: "schedules", into: null, clean: "?keep=1" });
+    expect(readDistillReturn("?section=schedules")).toMatchObject({ section: "schedules", clean: "" });
   });
   it("U5 distillPath gives the Schedules tab address", () => {
-    expect(distillPath({ view: "schedules" })).toBe("/distill?view=schedules");
-    expect(readDistillReturn(distillPath({ view: "schedules" }).slice("/distill".length)).view).toBe("schedules");
+    expect(distillPath({ section: "schedules" })).toBe("/distill?section=schedules");
+    expect(readDistillReturn(distillPath({ section: "schedules" }).slice("/distill".length)).section).toBe("schedules");
   });
   it("does not read as a link to a nest, which would open the nest and not the page", () => {
     const url = new URL(distillPath({ into: "n1" }), "http://app.test");
@@ -175,3 +178,54 @@ describe("the Schedules tab filter", () => {
     expect(scheduleCounts([])).toEqual({ active: 0, inactive: 0, deleted: 0, all: 0 });
   });
 });
+
+describe("U6 the Edit dialog and the run history", () => {
+  const tz = "Europe/London";
+  const interval = { every_minutes: 360, at_time: null, weekday: null, time_zone: null };
+  const daily = { every_minutes: null, at_time: "08:30", weekday: null, time_zone: tz };
+  const weekly = { every_minutes: null, at_time: "18:00", weekday: 5, time_zone: tz };
+
+  it("repeatFormOf fills the Repeat fields from a schedule", () => {
+    expect(repeatFormOf(interval)).toMatchObject({ kind: "hours", hours: 6 });
+    expect(repeatFormOf(daily)).toMatchObject({ kind: "day", time: "08:30" });
+    expect(repeatFormOf(weekly)).toMatchObject({ kind: "week", time: "18:00", weekday: 5 });
+  });
+  it("repeatTiming of repeatFormOf gives the same timing back", () => {
+    expect(repeatTiming(repeatFormOf(interval), tz)).toEqual({ every_minutes: 360 });
+    expect(repeatTiming(repeatFormOf(daily), tz)).toEqual({ at_time: "08:30", time_zone: tz, weekday: null });
+    expect(repeatTiming(repeatFormOf(weekly), tz)).toEqual({ at_time: "18:00", time_zone: tz, weekday: 5 });
+  });
+  it("runResultText says how one run ended", () => {
+    expect(runResultText({ status: "running", nodes: [], error: null })).toBe("Running");
+    expect(runResultText({ status: "failed", nodes: [], error: "The site answered 500." })).toBe("The site answered 500.");
+    expect(runResultText({ status: "failed", nodes: [], error: null })).toBe("Failed");
+    expect(runResultText({ status: "done", nodes: [{}], error: null })).toBe("1 draft");
+    expect(runResultText({ status: "done", nodes: [{}, {}, {}], error: null })).toBe("3 drafts");
+    expect(runResultText({ status: "done", nodes: [], error: null })).toBe("Nothing new");
+  });
+});
+
+describe("U7 orderItems", () => {
+  const items = [
+    { name: "b.md", folder: false },
+    { name: "Zeta", folder: true },
+    { name: "a.md", folder: false },
+    { name: "Alpha", folder: true },
+  ];
+  const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+  const names = (list: Array<{ name: string }>) => list.map((i) => i.name);
+
+  it("sorts by the compare when there is no first", () => {
+    expect(names(orderItems(items, byName))).toEqual(["a.md", "Alpha", "b.md", "Zeta"]);
+  });
+  it("puts the first items (folders) before the rest, each group by the compare", () => {
+    expect(names(orderItems(items, byName, (i) => i.folder))).toEqual(["Alpha", "Zeta", "a.md", "b.md"]);
+    expect(names(orderItems(items, (a, b) => byName(b, a), (i) => i.folder))).toEqual(["Zeta", "Alpha", "b.md", "a.md"]);
+  });
+  it("keeps the order with no compare, and does not change the input", () => {
+    const copy = [...items];
+    expect(names(orderItems(items, undefined, (i) => i.folder))).toEqual(["Zeta", "Alpha", "b.md", "a.md"]);
+    expect(items).toEqual(copy);
+  });
+});
+

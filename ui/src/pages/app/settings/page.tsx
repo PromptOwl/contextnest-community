@@ -1384,7 +1384,7 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
           </TabsContent>
 
           {/* Features */}
-          <TabsContent value="features" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <TabsContent value="features" className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
             {/* Workflow plane ("turing" track) */}
             <Card>
               <CardHeader>

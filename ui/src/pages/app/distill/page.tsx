@@ -17,7 +17,7 @@ import { ANON_USER_ID } from "../../../lib/constants";
 import { relTime } from "../../../lib/dates";
 import { sourceIcon, type DistillSourceInput } from "../../../lib/distill-sources";
 import { NEW_NEST, PROVIDER_NAMES, connectErrorText, newNestName, pickNest, providerOfSource, readDistillReturn, scheduleCounts, writableNests } from "../../../lib/distill";
-import { DISTILL_JOBS_KEY, DISTILL_SCHEDULES_KEY, DistillForm } from "../../../components/distill/DistillForm";
+import { DISTILL_JOBS_KEY, DISTILL_SCHEDULES_KEY, DistillForm, STEP } from "../../../components/distill/DistillForm";
 import { DistillSchedules } from "../../../components/distill/DistillSchedules";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { Badge } from "@/components/ui/badge";
@@ -65,7 +65,9 @@ export default function DistillPage() {
   const jobs = useQuery({ queryKey: DISTILL_JOBS_KEY, queryFn: () => api.listDistillJobs() });
   const schedules = useQuery({ queryKey: DISTILL_SCHEDULES_KEY, queryFn: () => api.listDistillSchedules() });
   const activeSchedules = scheduleCounts(schedules.data?.schedules ?? []).active;
-  const [view, setView] = useState<"distill" | "schedules">(back.view === "schedules" ? "schedules" : "distill");
+  const [view, setView] = useState<"distill" | "schedules">(back.section === "schedules" ? "schedules" : "distill");
+  // "New schedule" in the Schedules tab opens the form with Repeat on.
+  const [repeatFirst, setRepeatFirst] = useState(false);
   const [opened, setOpened] = useState<string | null>(null);
   // A job in progress shows again after a reload, and stays open when it ends.
   const runningId = jobs.data?.jobs.find((j) => j.status === "running")?.id ?? null;
@@ -103,69 +105,79 @@ export default function DistillPage() {
               setOpened(jobId);
               setView("distill");
             }}
+            onNew={() => {
+              setRepeatFirst(true);
+              setView("distill");
+            }}
           />
         </TabsContent>
 
         <TabsContent value="distill" className="space-y-6 pt-4">
-          <div className="space-y-1.5">
-            <Label>Nest</Label>
-            <SearchableSelect
-              ariaLabel="Nest"
-              value={nestId ?? ""}
-              onChange={setChosen}
-              options={[...(canCreate ? [{ value: NEW_NEST, label: "Create a new nest" }] : []), ...nests.map((n) => ({ value: n.id, label: n.name }))]}
-              searchValues={false}
-              placeholder={nestList.isLoading ? "Loading nests…" : "Choose a nest"}
-              searchPlaceholder="Search nests…"
-              emptyText="No nests match."
-              disabled={nests.length === 0 && !canCreate}
-              testId="distill-nest-select"
-            />
-            {nestId === NEW_NEST && (
-              <div className="space-y-1.5 pt-1">
-                <Label htmlFor="distill-new-nest-name">Name of the new nest</Label>
-                <Input
-                  id="distill-new-nest-name"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  maxLength={100}
-                  placeholder="Leave it empty to use the name of the source"
-                  data-testid="distill-new-nest-name"
-                />
-              </div>
-            )}
-            {!nestList.isLoading && nests.length === 0 && !canCreate && <p className="text-xs text-muted-foreground">You have no nest with edit access. Ask an owner for edit access, or ask a server admin to create a nest.</p>}
-          </div>
+          <div className="space-y-6 rounded-lg border bg-card p-5 shadow-sm" data-testid="distill-form-card">
+            <div className="space-y-1.5">
+              <h3 className={STEP}>Nest</h3>
+              <SearchableSelect
+                ariaLabel="Nest"
+                value={nestId ?? ""}
+                onChange={setChosen}
+                options={[...(canCreate ? [{ value: NEW_NEST, label: "Create a new nest" }] : []), ...nests.map((n) => ({ value: n.id, label: n.name }))]}
+                searchValues={false}
+                placeholder={nestList.isLoading ? "Loading nests…" : "Choose a nest"}
+                searchPlaceholder="Search nests…"
+                emptyText="No nests match."
+                disabled={nests.length === 0 && !canCreate}
+                testId="distill-nest-select"
+              />
+              {nestId === NEW_NEST && (
+                <div className="space-y-1.5 pt-1">
+                  <Label htmlFor="distill-new-nest-name">Name of the new nest</Label>
+                  <Input
+                    id="distill-new-nest-name"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    maxLength={100}
+                    placeholder="Leave it empty to use the name of the source"
+                    data-testid="distill-new-nest-name"
+                  />
+                </div>
+              )}
+              {!nestList.isLoading && nests.length === 0 && !canCreate && <p className="text-xs text-muted-foreground">You have no nest with edit access. Ask an owner for edit access, or ask a server admin to create a nest.</p>}
+            </div>
 
-          <DistillForm
-            nestId={nestId}
-            nestName={nestId && nestId !== NEW_NEST ? nestName(nestId) : null}
-            target={target}
-            initial={back}
-            jobId={opened}
-            onJobId={setOpened}
-            onManageKeys={manageKeys}
-            onScheduled={() => setView("schedules")}
-            drafts={(job) => (
-              <ul className="divide-y rounded-md border" data-testid="distill-result">
-                {job.nodes.map((n) => (
-                  <li key={n.id}>
-                    <a
-                      className="block truncate px-3 py-2 text-sm underline-offset-2 hover:underline"
-                      href={`/nest/${encodeURIComponent(job.nest_id)}?doc=${encodeURIComponent(n.id)}`}
-                      onClick={(e) => {
-                        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-                        e.preventDefault();
-                        openReview(job.nest_id, nestName(job.nest_id), n.id);
-                      }}
-                    >
-                      {n.title}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          />
+            <DistillForm
+              nestId={nestId}
+              nestName={nestId && nestId !== NEW_NEST ? nestName(nestId) : null}
+              target={target}
+              initial={back}
+              jobId={opened}
+              onJobId={setOpened}
+              onManageKeys={manageKeys}
+              onScheduled={() => {
+            setRepeatFirst(false);
+            setView("schedules");
+          }}
+          initialRepeat={repeatFirst}
+              drafts={(job) => (
+                <ul className="divide-y rounded-md border" data-testid="distill-result">
+                  {job.nodes.map((n) => (
+                    <li key={n.id}>
+                      <a
+                        className="block truncate px-3 py-2 text-sm underline-offset-2 hover:underline"
+                        href={`/nest/${encodeURIComponent(job.nest_id)}?doc=${encodeURIComponent(n.id)}`}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                          e.preventDefault();
+                          openReview(job.nest_id, nestName(job.nest_id), n.id);
+                        }}
+                      >
+                        {n.title}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            />
+          </div>
 
           {!!jobs.data?.jobs.length && (
             <section aria-labelledby="distill-recent" className="space-y-2">

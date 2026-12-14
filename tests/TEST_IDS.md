@@ -122,15 +122,28 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-new-nest-name` | Name of the new nest, when the picker is on "Create a new nest"; empty uses the name of the source |
 | `distill-tab-{kind}` | Source tab (`github`, `site`, `gdrive`, `mcp`) |
 | `distill-form` | The shared distill form: the Repeat box, the tabs, the progress (also on the welcome screen) |
-| `distill-repeat` | Repeat on a schedule: name, how often, time and day; not shown on the MCP tab |
+| `distill-form-card` | Distill tab card: Nest, When and Source |
+| `distill-repeat` | The When part: Run once now or Repeat on a schedule (name, how often, time and day); not shown on the MCP tab |
+| `distill-when-once` / `distill-when-repeat` | The two choices of When |
 | `distill-mcp-endpoint` | MCP tab: the server MCP endpoint, the Claude Code command and example asks |
 | `distill-gdrive-off` | Google Drive tab when the server has no Google client |
-| `distill-gdrive-files` | List of the Drive folders and files that match the search |
+| `distill-gdrive-files` | List of the Drive folders and files that match the search: the first 5 |
+| `distill-gdrive-files-more` | "Show all N" button when there are more than 5 |
+| `distill-gdrive-files-all` | All the matches, in the dialog |
+| `distill-gdrive-files-search` / `distill-gdrive-files-sort` | Search and Sort by in the dialog |
+| `distill-gdrive-files-filter-{id}` | Quick filter chips in the dialog (`all`, and per list: `private`, `public`; `mine`, `shared`, `folders`) |
 | `distill-gdrive-picked` | The Drive folder or file to distill, with Change |
 | `distill-job` | The job on show: its source, progress and drafts |
 | `distill-view-{view}` | Page tab: `distill` (the form and the recent runs) or `schedules` |
 | `distill-schedules-tab` | Schedules tab: the filter and the list |
-| `distill-schedules-filter` | Filter: Active, Inactive, Deleted, All (each with its count) |
+| `distill-schedules-filter` | Filter chips: Active, Inactive, Deleted, All (each with its count) |
+| `distill-schedules-filter-{value}` | One filter chip (`active`, `inactive`, `deleted`, `all`) |
+| `distill-schedules-new` | New schedule: opens the Distill tab with Repeat on |
+| `distill-schedule-toggle` | The head of a schedule card: opens and closes its run history |
+| `distill-schedule-runs` | The run history of a schedule (the last 20 runs) |
+| `distill-schedule-run` | One run in the history, with Open |
+| `distill-schedule-edit` | Edit button of a schedule card |
+| `distill-schedule-edit-dialog` / `distill-schedule-edit-save` | The Edit dialog (name and timing) and its Save |
 | `distill-schedules` | The schedules that the filter shows |
 | `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
 | `distill-schedules-empty` | Text when the filter shows no schedule |
@@ -140,7 +153,11 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `welcome-distill` | Welcome screen card with the distill form |
 | `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
-| `distill-github-repos` | List of the connected repositories |
+| `distill-github-repos` | List of the connected repositories: the first 5 |
+| `distill-github-repos-more` | "Show all N" button when there are more than 5 repositories |
+| `distill-github-repos-all` | All the repositories, in the dialog |
+| `distill-github-repos-search` / `distill-github-repos-sort` | Search and Sort by in the dialog |
+| `distill-github-repos-filter-{id}` | Quick filter chips in the dialog (`all`, and per list: `private`, `public`; `mine`, `shared`, `folders`) |
 | `distill-private-notice` | Notice for a private repository |
 | `distill-error` | Refusal of the last start |
 | `distill-next-step` | Next step for a refusal (connect, refresh or reconnect) |

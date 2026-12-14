@@ -10,8 +10,11 @@
 
 export interface DistillReturn {
   into: string | null;
-  /** The page tab to open: "schedules", or null for the Distill tab. */
-  view: string | null;
+  /**
+   * The page tab to open: "schedules", or null for the Distill tab. In the
+   * address it is `section`: the app removes a `view` parameter from every address.
+   */
+  section: string | null;
   source: string | null;
   repo: string;
   ref: string;
@@ -22,13 +25,13 @@ export interface DistillReturn {
   clean: string;
 }
 
-const PARAMS = ["into", "view", "source", "repo", "ref", "connected", "connect_error"] as const;
+const PARAMS = ["into", "section", "source", "repo", "ref", "connected", "connect_error"] as const;
 
 export function readDistillReturn(search: string): DistillReturn {
   const p = new URLSearchParams(search);
   const out = {
     into: p.get("into"),
-    view: p.get("view"),
+    section: p.get("section"),
     source: p.get("source"),
     repo: p.get("repo") ?? "",
     ref: p.get("ref") ?? "",
@@ -41,7 +44,7 @@ export function readDistillReturn(search: string): DistillReturn {
 }
 
 /** The page address that brings the form values back after a connect. */
-export function distillPath(values: { into?: string | null; view?: string; source?: string; repo?: string; ref?: string }): string {
+export function distillPath(values: { into?: string | null; section?: string; source?: string; repo?: string; ref?: string }): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(values)) if (v) p.set(k, v);
   const q = p.toString();
@@ -206,4 +209,18 @@ export function scheduleCounts(list: Array<{ status: "active" | "inactive" | "de
   const out: Record<ScheduleFilter, number> = { active: 0, inactive: 0, deleted: 0, all: list.length };
   for (const s of list) out[s.status]++;
   return out;
+}
+
+/** The Repeat fields that show a saved schedule, for its Edit dialog. */
+export function repeatFormOf(s: { every_minutes: number | null; at_time: string | null; weekday: number | null }): RepeatForm {
+  if (!s.at_time) return { kind: "hours", hours: Math.max(1, Math.round((s.every_minutes ?? 1440) / 60)), time: "09:00", weekday: 1 };
+  return { kind: s.weekday === null ? "day" : "week", hours: 24, time: s.at_time, weekday: s.weekday ?? 1 };
+}
+
+/** One run of a schedule, in a few words. */
+export function runResultText(j: { status: string; nodes: unknown[]; error: string | null }): string {
+  if (j.status === "running") return "Running";
+  if (j.status === "failed") return j.error ?? "Failed";
+  const n = j.nodes.length;
+  return n ? `${n} draft${n === 1 ? "" : "s"}` : "Nothing new";
 }

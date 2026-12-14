@@ -1,5 +1,5 @@
 /**
- * The Distill page — CN-DISTILL-001 … CN-DISTILL-008
+ * The Distill page — CN-DISTILL-001 … CN-DISTILL-011
  *
  * Page under test: ui/src/pages/app/distill/ (route `/distill`) with the source
  * tabs in ui/src/lib/distill-sources.tsx.
@@ -9,8 +9,8 @@
  * - No case reads GitHub and no case spends a model key: the answers of
  *   `/distill/jobs`, the job, `/connections` and `/distill/schedules` are
  *   served in the browser of the test. A real schedule needs a model key, and
- *   the server runs it, so CN-DISTILL-007 and CN-DISTILL-008 serve their
- *   schedule too. The refusal in CN-DISTILL-001 and the agent prompts in
+ *   the server runs it, so CN-DISTILL-007, 008 and 011 serve their schedule
+ *   (and its runs) too. CN-DISTILL-010 serves the Drive files. The refusal in CN-DISTILL-001 and the agent prompts in
  *   CN-DISTILL-005 and CN-DISTILL-006 are answers of the real server.
  * - The agent prompt shows only when the server has no model key. On a server
  *   with a model key a start runs a real job, so CN-DISTILL-005 and
@@ -112,7 +112,8 @@ test.describe('Distill page', () => {
   /**
    * Serves the schedules of the page from `state` with the rules of the server
    * (src/distill/schedules.ts): a delete moves a row to Deleted, a second delete
-   * removes it, and a restore brings it back paused. Returns each call that writes.
+   * removes it, and a restore brings it back paused. `state.runs[id]` is the run
+   * history of a schedule. Returns each call that writes.
    */
   async function serveSchedules(page, state) {
     const writes = [];
@@ -120,10 +121,16 @@ test.describe('Distill page', () => {
       const method = request.method();
       const path = new URL(request.url()).pathname;
       if (method === 'GET' && path === '/distill/schedules') return route.fulfill({ json: { schedules: state.schedules } });
-      writes.push(`${method} ${path}`);
       const id = /^\/distill\/schedules\/([^/]+)/.exec(path)?.[1];
       const row = state.schedules.find((s) => s.id === id);
+      if (method === 'GET' && row && path === `/distill/schedules/${id}/runs`) return route.fulfill({ json: { jobs: state.runs?.[id] ?? [] } });
+      writes.push(`${method} ${path}`);
       if (!row) return route.fulfill({ status: 404, json: { error: 'Schedule not found.' } });
+      if (method === 'PATCH' && path === `/distill/schedules/${id}`) {
+        state.patches = [...(state.patches ?? []), request.postDataJSON()];
+        Object.assign(row, request.postDataJSON());
+        return route.fulfill({ json: { schedule: row } });
+      }
       if (method === 'DELETE' && path === `/distill/schedules/${id}`) {
         if (row.status === 'deleted') {
           state.schedules = state.schedules.filter((s) => s !== row);
@@ -241,6 +248,8 @@ test.describe('Distill page', () => {
     // A tab with a form has the Repeat box again.
     await page.getByTestId('distill-tab-site').click();
     await expect(page.getByTestId('distill-repeat')).toBeVisible();
+    await expect(page.getByTestId('distill-when-once'), 'Run once now is the default').toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('distill-when-repeat')).toHaveAttribute('aria-checked', 'false');
     expect(writes, 'the MCP tab starts nothing').toEqual([]);
   });
 
@@ -300,8 +309,9 @@ test.describe('Distill page', () => {
     await expect(view).toHaveAttribute('aria-selected', 'true');
 
     const filter = page.getByTestId('distill-schedules-filter');
-    await expect(filter, 'Active is the default').toHaveValue('active');
-    await expect(filter.locator('option')).toHaveText(['Active (1)', 'Inactive (0)', 'Deleted (0)', 'All (1)']);
+    const chip = (id) => page.getByTestId(`distill-schedules-filter-${id}`);
+    await expect(chip('active'), 'Active is the default').toHaveAttribute('aria-checked', 'true');
+    await expect(filter.getByRole('radio')).toHaveText(['Active 1', 'Inactive 0', 'Deleted 0', 'All 1']);
     const active = page.getByTestId('distill-schedule-active');
     await expect(active).toHaveCount(1);
     await expect(active).toContainText('E2E weekly notes');
@@ -310,39 +320,150 @@ test.describe('Distill page', () => {
 
     // Delete keeps the schedule, in Deleted. The filter stays on Active.
     await active.getByRole('button', { name: 'Delete the schedule E2E weekly notes', exact: true }).click();
-    await expect(page.getByTestId('distill-schedules-empty')).toHaveText('No active schedules.');
-    await expect(filter.locator('option')).toHaveText(['Active (0)', 'Inactive (0)', 'Deleted (1)', 'All (1)']);
+    await expect(page.getByTestId('distill-schedules-empty')).toContainText('No active schedules.');
+    await expect(filter.getByRole('radio')).toHaveText(['Active 0', 'Inactive 0', 'Deleted 1', 'All 1']);
     await expect(view.locator('[aria-label="1 active"]'), 'no badge without an active schedule').toHaveCount(0);
 
-    await filter.selectOption('deleted');
+    await chip('deleted').click();
     const deleted = page.getByTestId('distill-schedule-deleted');
     await expect(deleted).toContainText('E2E weekly notes');
     await expect(deleted.getByRole('button', { name: 'Run now' }), 'a deleted schedule does not run').toHaveCount(0);
     await expect(deleted.getByRole('button', { name: 'Delete the schedule E2E weekly notes for good', exact: true })).toBeVisible();
     await deleted.getByRole('button', { name: 'Restore', exact: true }).click();
-    await expect(page.getByTestId('distill-schedules-empty')).toHaveText('No deleted schedules.');
+    await expect(page.getByTestId('distill-schedules-empty')).toContainText('No deleted schedules.');
 
     // Restore brings it back paused.
-    await filter.selectOption('inactive');
+    await chip('inactive').click();
     const inactive = page.getByTestId('distill-schedule-inactive');
     await expect(inactive).toContainText('E2E weekly notes');
     await expect(inactive).toContainText('Paused');
-    await expect(inactive.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
-    await expect(filter.locator('option')).toHaveText(['Active (0)', 'Inactive (1)', 'Deleted (0)', 'All (1)']);
+    await expect(inactive.getByRole('button', { name: 'Resume the schedule E2E weekly notes', exact: true })).toBeVisible();
+    await expect(filter.getByRole('radio')).toHaveText(['Active 0', 'Inactive 1', 'Deleted 0', 'All 1']);
     expect(writes).toEqual(['DELETE /distill/schedules/dsch_e2e', 'POST /distill/schedules/dsch_e2e/restore']);
   });
 
-  test('CN-DISTILL-008: /distill?view=schedules opens the Schedules tab, and a schedule card links to its nest', async ({ primary_user }) => {
+  test('CN-DISTILL-008: /distill?section=schedules opens the Schedules tab, and a schedule card links to its nest', async ({ primary_user }) => {
     const { page } = primary_user;
     await serveSchedules(page, { schedules: [schedule(nest.id)] });
+
+    // The app removes a view parameter from every address, so ?view= is not the tab: the page opens on Distill.
     await page.goto('/distill?view=schedules');
+    await expect(page.getByTestId('distill-view-distill')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('distill-form')).toBeVisible();
+    await expect(page, 'the app removes view from the address').toHaveURL(/\/distill$/);
+
+    await page.goto('/distill?section=schedules');
     await expect(page.getByTestId('distill-view-schedules')).toHaveAttribute('aria-selected', 'true');
-    await expect(page, 'the page removes view from the address').toHaveURL(/\/distill$/);
+    await expect(page, 'the page removes section from the address').toHaveURL(/\/distill$/);
     const link = page.getByTestId('distill-schedule-active').getByTestId('distill-schedule-nest');
     await expect(link).toHaveText(nest.name);
     await expect(link).toHaveAttribute('href', `/nest/${nest.id}`);
     await link.click();
     await expect(page, 'the link opens the nest in the app').toHaveURL(new RegExp(`/nest/${nest.id}`));
+  });
+
+  test('CN-DISTILL-009: the repository list shows 5 repositories, and "Show all 7" opens a dialog that picks any of them', async ({ primary_user }) => {
+    const { page } = primary_user;
+    const names = Array.from({ length: 7 }, (_, i) => `acme/repo-${i + 1}`);
+    await page.route('**/connections', (route) =>
+      route.fulfill({ json: { providers: [provider({ connected: true, account_label: 'octo-dev', verified_at: new Date().toISOString() })] } }),
+    );
+    await page.route('**/connections/github/repos*', (route) =>
+      route.fulfill({ json: { repos: names.map((full_name) => ({ full_name, private: true, default_branch: 'main' })), total: names.length, truncated: false } }),
+    );
+    await page.goto(`/distill?into=${nest.id}&source=github`);
+    const panel = page.getByTestId('distill-github-repos');
+    await expect(panel.getByRole('button')).toHaveText(names.slice(0, 5));
+    const more = page.getByTestId('distill-github-repos-more');
+    await expect(more).toHaveText('Show all 7');
+    await more.click();
+
+    const all = page.getByTestId('distill-github-repos-all');
+    await expect(all).toBeVisible();
+    await expect(all.getByRole('button')).toHaveText(names);
+    await all.getByRole('button', { name: 'acme/repo-7' }).click();
+    await expect(all, 'a pick closes the dialog').toBeHidden();
+    await expect(page.locator('#distill-github-repo')).toHaveValue('acme/repo-7');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('CN-DISTILL-010: the Drive dialog puts folders first, filters Mine and Shared with me, and sorts by name', async ({ primary_user }) => {
+    const { page } = primary_user;
+    const file = (id, name, kind, day, shared) => ({ id, name, kind, modified_at: `2026-06-${String(day).padStart(2, '0')}T10:00:00.000Z`, shared });
+    const files = [
+      file('file_notes_0000001', 'Notes', 'file', 9, false),
+      file('folder_meet_000001', 'Meet Recordings', 'folder', 2, false),
+      file('file_budget_000001', 'Budget', 'file', 8, true),
+      file('folder_team_000001', 'Team Space', 'folder', 5, true),
+      file('file_agenda_000001', 'Agenda', 'file', 7, false),
+      file('file_roadmap_00001', 'Roadmap', 'file', 6, true),
+      file('file_zebra_0000001', 'Zebra', 'file', 1, false),
+    ];
+    await page.route('**/connections', (route) =>
+      route.fulfill({ json: { providers: [provider({ enabled: false, manage_url: null }), provider({ id: 'google', connected: true, account_label: 'pat@example.com', verified_at: new Date().toISOString(), manage_url: 'https://myaccount.google.com/connections' })] } }),
+    );
+    await page.route('**/connections/google/files*', (route) => route.fulfill({ json: { files } }));
+    await page.goto(`/distill?into=${nest.id}&source=gdrive`);
+    const rows = (list) => list.getByRole('button');
+    const starts = (names) => names.map((n) => new RegExp(`^${n}`));
+
+    // The panel: folders first, then the last changed.
+    await expect(rows(page.getByTestId('distill-gdrive-files'))).toHaveText(starts(['Team Space', 'Meet Recordings', 'Notes', 'Budget', 'Agenda']));
+    await expect(page.getByTestId('distill-gdrive-files-more')).toHaveText('Show all 7');
+    await page.getByTestId('distill-gdrive-files-more').click();
+    const all = page.getByTestId('distill-gdrive-files-all');
+    await expect(rows(all)).toHaveText(starts(['Team Space', 'Meet Recordings', 'Notes', 'Budget', 'Agenda', 'Roadmap', 'Zebra']));
+    await expect(all.getByRole('button', { name: /Budget/ })).toContainText('Shared');
+    await expect(all.getByRole('button', { name: /Notes/ })).not.toContainText('Shared');
+
+    await page.getByTestId('distill-gdrive-files-filter-mine').click();
+    await expect(rows(all)).toHaveText(starts(['Meet Recordings', 'Notes', 'Agenda', 'Zebra']));
+    await page.getByTestId('distill-gdrive-files-filter-shared').click();
+    await expect(rows(all)).toHaveText(starts(['Team Space', 'Budget', 'Roadmap']));
+    await page.getByTestId('distill-gdrive-files-filter-all').click();
+
+    await page.getByTestId('distill-gdrive-files-sort').selectOption('name');
+    await expect(rows(all)).toHaveText(starts(['Meet Recordings', 'Team Space', 'Agenda', 'Budget', 'Notes', 'Roadmap', 'Zebra']));
+    await page.getByTestId('distill-gdrive-files-search').fill('ro');
+    await expect(rows(all)).toHaveText(starts(['Roadmap']));
+  });
+
+  test('CN-DISTILL-011: a schedule card opens its run history, and Edit opens the dialog with its name and timing', async ({ primary_user }) => {
+    const { page } = primary_user;
+    const state = {
+      schedules: [schedule(nest.id)],
+      runs: {
+        dsch_e2e: [
+          job(nest.id, { id: 'run-2', status: 'done', phase: 'done', done_steps: 8, nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] }),
+          job(nest.id, { id: 'run-1', status: 'failed', phase: 'failed', error: 'The site answered 500.' }),
+        ],
+      },
+    };
+    const writes = await serveSchedules(page, state);
+    await page.goto('/distill?section=schedules');
+    const card = page.getByTestId('distill-schedule-active');
+    await expect(page.getByTestId('distill-schedule-runs')).toHaveCount(0);
+    await card.getByTestId('distill-schedule-toggle').click();
+    await expect(card.getByTestId('distill-schedule-toggle')).toHaveAttribute('aria-expanded', 'true');
+    const runs = card.getByTestId('distill-schedule-run');
+    await expect(runs).toHaveCount(2);
+    await expect(runs.nth(0)).toContainText('2 drafts');
+    await expect(runs.nth(1)).toContainText('The site answered 500.');
+    await expect(runs.nth(0).getByRole('button', { name: 'Open' })).toBeVisible();
+
+    await card.getByTestId('distill-schedule-edit').click();
+    const dialog = page.getByTestId('distill-schedule-edit-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('#distill-edit-name')).toHaveValue('E2E weekly notes');
+    await expect(dialog.locator('#distill-edit-kind')).toHaveValue('week');
+    await expect(dialog.locator('#distill-edit-time')).toHaveValue('09:00');
+    await expect(dialog.locator('#distill-edit-day')).toHaveValue('1');
+    await dialog.locator('#distill-edit-name').fill('E2E notes, renamed');
+    await dialog.getByTestId('distill-schedule-edit-save').click();
+    await expect(dialog).toBeHidden();
+    await expect(card).toContainText('E2E notes, renamed');
+    expect(writes).toEqual(['PATCH /distill/schedules/dsch_e2e']);
+    expect(state.patches).toEqual([{ name: 'E2E notes, renamed', at_time: '09:00', time_zone: 'Europe/London', weekday: 1 }]);
   });
 });
 

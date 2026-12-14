@@ -28,7 +28,7 @@ import { storedEnvValues } from "../workflow/env-routes.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "../workflow/schedule-time.js";
 import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { parseSource } from "./sources/index.js";
-import { folderSlug, startDistill, TooManyRequestsError, type RunOutcome, type StartDistillResult } from "./service.js";
+import { folderSlug, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type RunOutcome, type StartDistillResult } from "./service.js";
 
 export const MAX_SCHEDULES = 20;
 /** One hour to seven days. A person can run 3 distills an hour. */
@@ -358,10 +358,16 @@ async function fire(r: Row, now: number): Promise<StartDistillResult> {
     userId: r.user_id,
     userEmail: user.email,
     source: JSON.parse(r.source_json),
-    run: { folder: runFolder(r.name, now, r.time_zone), seen: new Set(JSON.parse(seen_json) as string[]), onFinish: (o) => finishRun(r.id, o) },
+    run: { scheduleId: r.id, folder: runFolder(r.name, now, r.time_zone), seen: new Set(JSON.parse(seen_json) as string[]), onFinish: (o) => finishRun(r.id, o) },
   });
   if (out.mode === "server") await db.run("UPDATE distill_schedules SET last_job_id = ? WHERE id = ?", [out.job.id, r.id]);
   return out;
+}
+
+/** The last 20 runs of one schedule, newest first: deleted schedules too, for their owner. */
+export async function listScheduleRuns(id: string, userId: string): Promise<DistillJob[]> {
+  await ownRow(id, userId);
+  return listDistillJobs(userId, 20, id);
 }
 
 /** "Run now": the owner starts a run at once, also of a paused row. The timing does not change. */

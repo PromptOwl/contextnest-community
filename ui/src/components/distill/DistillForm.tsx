@@ -9,20 +9,20 @@ import { toast } from "sonner";
 import { Plug } from "lucide-react";
 import * as api from "../../lib/api";
 import { distillSources, type DistillSourceInput } from "../../lib/distill-sources";
-import { WEEKDAYS, repeatTiming, type RepeatForm } from "../../lib/distill";
+import { repeatTiming, type RepeatForm } from "../../lib/distill";
 import { DistillAgentPrompt, DistillProgress, useDistillJob } from "./DistillProgress";
+import { ScheduleFields } from "./ScheduleFields";
 import { ConnectModal } from "../ConnectModal";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 
 export const DISTILL_JOBS_KEY = ["distill", "jobs"] as const;
 export const DISTILL_SCHEDULES_KEY = ["distill", "schedules"] as const;
 
-const SELECT = "h-9 w-full rounded-md border bg-background px-2 text-sm";
+/** The heading of one part of the form (Nest on the page, then When and Source). */
+export const STEP = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
 
 /** When the next run is, in the time zone of the browser. */
 export const nextRunText = (iso: string | null) =>
@@ -37,6 +37,7 @@ export function DistillForm({
   onJobId,
   onManageKeys,
   onScheduled,
+  initialRepeat = false,
   drafts,
 }: {
   /** The value of the nest picker (it can be NEW_NEST). null: no nest to distill into. */
@@ -53,6 +54,8 @@ export function DistillForm({
   onManageKeys: () => void;
   /** After a schedule is saved. */
   onScheduled?: () => void;
+  /** Start with "Repeat on a schedule" on. */
+  initialRepeat?: boolean;
   /** What shows under a job that is done. */
   drafts: (job: api.DistillJobView) => ReactNode;
 }) {
@@ -64,7 +67,7 @@ export function DistillForm({
   const [agentPrompt, setAgentPrompt] = useState<{ reason: string; prompt: string; nestId: string; nestName: string } | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   // Repeat: save the source as a schedule instead of one run now.
-  const [repeat, setRepeat] = useState(false);
+  const [repeat, setRepeat] = useState(initialRepeat);
   const [name, setName] = useState("");
   const [timing, setTiming] = useState<RepeatForm>({ kind: "day", hours: 24, time: "09:00", weekday: 1 });
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -127,59 +130,44 @@ export function DistillForm({
   return (
     <div className="space-y-4" data-testid="distill-form">
       {!distillSources.find((s) => s.kind === tab)?.noForm && (
-        <div className="space-y-3 rounded-md border p-3" data-testid="distill-repeat">
-          <div className="flex items-center gap-2">
-            <Switch id="distill-repeat" checked={repeat} onCheckedChange={setRepeat} disabled={busy} />
-            <Label htmlFor="distill-repeat">Repeat on a schedule</Label>
+        <section className="space-y-2" data-testid="distill-repeat">
+          <h3 className={STEP}>When</h3>
+          <div role="radiogroup" aria-label="When" className="inline-flex rounded-md border bg-muted/40 p-0.5">
+            {[
+              { on: false, label: "Run once now" },
+              { on: true, label: "Repeat on a schedule" },
+            ].map((o) => (
+              <button
+                key={o.label}
+                type="button"
+                role="radio"
+                aria-checked={repeat === o.on}
+                disabled={busy}
+                onClick={() => setRepeat(o.on)}
+                data-testid={o.on ? "distill-when-repeat" : "distill-when-once"}
+                className={cn(
+                  "rounded px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  repeat === o.on ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {o.label}
+              </button>
+            ))}
           </div>
           {repeat && (
-            <>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5 sm:col-span-3">
-                  <Label htmlFor="distill-repeat-name">Name</Label>
-                  <Input id="distill-repeat-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="Meet notes" disabled={busy} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="distill-repeat-kind">How often</Label>
-                  <select id="distill-repeat-kind" className={SELECT} value={timing.kind} disabled={busy} onChange={(e) => setTiming({ ...timing, kind: e.target.value as RepeatForm["kind"] })}>
-                    <option value="hours">Every few hours</option>
-                    <option value="day">Every day</option>
-                    <option value="week">Every week</option>
-                  </select>
-                </div>
-                {timing.kind === "hours" ? (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="distill-repeat-hours">Hours between runs</Label>
-                    <Input id="distill-repeat-hours" type="number" min={1} max={168} value={timing.hours} disabled={busy} onChange={(e) => setTiming({ ...timing, hours: Number(e.target.value) })} />
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="distill-repeat-time">Time</Label>
-                    <Input id="distill-repeat-time" type="time" value={timing.time} disabled={busy} onChange={(e) => setTiming({ ...timing, time: e.target.value })} />
-                  </div>
-                )}
-                {timing.kind === "week" && (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="distill-repeat-day">Day</Label>
-                    <select id="distill-repeat-day" className={SELECT} value={timing.weekday} disabled={busy} onChange={(e) => setTiming({ ...timing, weekday: Number(e.target.value) })}>
-                      {WEEKDAYS.map((d, i) => (
-                        <option key={d} value={i}>
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
+            <div className="space-y-3 rounded-md border p-3">
+              <ScheduleFields idPrefix="distill-repeat" name={name} onName={setName} timing={timing} onTiming={setTiming} timeZone={timeZone} disabled={busy} />
               <p className="text-xs text-muted-foreground">
-                {timing.kind === "hours" ? "The first run starts within a minute. " : `Times are in your time zone, ${timeZone}. `}
+                {timing.kind === "hours" ? "The first run starts within a minute. " : ""}
                 Each run reads only content that is new since the last run, and puts its drafts into a folder with the name and the date of the run. The server runs it, so it needs the model key of the server.
               </p>
-            </>
+            </div>
           )}
-        </div>
+        </section>
       )}
 
+      <section className="space-y-2">
+        <h3 className={STEP}>Source</h3>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList aria-label="Source" className="h-auto flex-wrap">
           {distillSources.map(({ kind, label, icon: Icon }) => (
@@ -194,6 +182,7 @@ export function DistillForm({
           </TabsContent>
         ))}
       </Tabs>
+      </section>
 
       {problem && (
         <p className="text-sm text-destructive" role="alert" data-testid="distill-error">

@@ -1,6 +1,6 @@
 /**
  * Saved distills with a schedule (src/distill/schedules.ts). Each example
- * S1 … S19 and N1 … N6 is one test with the same id.
+ * S1 … S19, N1 … N6, R1, R2 and E1 is one test with the same id.
  *
  * The app is real. The sites are a fake behind guardedFetch, the model is a
  * fake behind createTurn, and the check runs with a fake `now`
@@ -567,11 +567,14 @@ describe("distill schedules", () => {
     expect(await listOf(other)).toEqual([]);
   });
 
-  it("migration 113 adds the column deleted_at to distill_schedules", async () => {
+  it("migration 113 adds the column deleted_at to distill_schedules, and R2 migration 114 adds distill_jobs.schedule_id", async () => {
     await expect(all("SELECT deleted_at FROM distill_schedules LIMIT 1")).resolves.toEqual(expect.any(Array));
+    await expect(all("SELECT schedule_id FROM distill_jobs LIMIT 1")).resolves.toEqual(expect.any(Array));
     if (testDbDriver() === "sqlite") {
       expect((await all("PRAGMA table_info(distill_schedules)")).map((c) => c.name)).toContain("deleted_at");
-      expect(await all("SELECT id FROM schema_migrations WHERE id = '113_distill_schedule_deleted'")).toHaveLength(1);
+      expect((await all("PRAGMA table_info(distill_jobs)")).map((c) => c.name)).toContain("schedule_id");
+      expect((await all("PRAGMA index_list(distill_jobs)")).map((c) => c.name)).toContain("idx_distill_jobs_schedule");
+      expect(await all("SELECT id FROM schema_migrations WHERE id IN ('113_distill_schedule_deleted', '114_distill_job_schedule') ORDER BY id")).toHaveLength(2);
     }
   });
 
@@ -675,6 +678,74 @@ describe("distill schedules", () => {
     expect(write.data.schedules).toEqual([expect.objectContaining({ id: s.id, mine: true, owner_name: null, locator: "https://acme.test/" })]);
     // A read key is capped at read: no list.
     expect(await nestList(await keyFor("read"), p.nestId)).toEqual({ status: 200, data: { schedules: [] } });
+  });
+
+  // ─── run history and edit ────────────────────────────────────────────────
+
+  it("R1 the runs of a schedule (by the check and by Run now) carry schedule_id, and GET /:id/runs lists them newest first, at most 20, for the owner only", async () => {
+    const p = await person();
+    const other = await person();
+    const s = await schedule(p);
+    const [byTick] = await tick(T0);
+    expect(byTick).toBeTruthy();
+    const byHand = await runNow(p, s.id);
+    await resetAuthRateLimit();
+    const manual = await jsonRequest(app, "POST", "/distill/jobs", { nest_id: p.nestId, source: SITE }, p.apiKey);
+    expect(manual.status, JSON.stringify(manual.data)).toBe(202);
+    await settle();
+    const ids = Object.fromEntries((await all("SELECT id, schedule_id FROM distill_jobs WHERE user_id = ?", [p.userId])).map((r) => [r.id, r.schedule_id]));
+    expect(ids).toEqual({ [byTick!]: s.id, [byHand.id]: s.id, [manual.data.job.id]: null });
+
+    const runsOf = (who: Person) => jsonRequest(app, "GET", `/distill/schedules/${s.id}/runs`, undefined, who.apiKey);
+    const runs = await runsOf(p);
+    expect(runs.status).toBe(200);
+    expect((runs.data.jobs as any[]).map((j) => j.id)).toEqual([byHand.id, byTick]);
+    expect(runs.data.jobs[0]).toMatchObject({ status: "done", source_kind: "site", url: "https://acme.test/" });
+    expect((await runsOf(other)).status).toBe(404);
+
+    // At most 20, the newest first.
+    const base = Date.now() + 60_000;
+    for (let i = 0; i < 21; i++) {
+      const at = new Date(base + i * 1_000).toISOString();
+      await run(
+        "INSERT INTO distill_jobs (id, nest_id, user_id, url, source_kind, schedule_id, status, phase, done_steps, total_steps, nodes_json, created_at, updated_at) VALUES (?, ?, ?, 'https://acme.test/', 'site', ?, 'done', 'done', 0, 0, '[]', ?, ?)",
+        [`old-run-${String(i).padStart(2, "0")}`, p.nestId, p.userId, s.id, at, at],
+      );
+    }
+    const many = (await runsOf(p)).data.jobs as any[];
+    expect(many).toHaveLength(20);
+    expect(many[0].id).toBe("old-run-20");
+    expect(many.map((j) => j.id)).not.toContain(manual.data.job.id);
+
+    // A deleted schedule keeps its history for its owner; a schedule deleted for good has none.
+    await del(p, s.id);
+    expect(((await runsOf(p)).data.jobs as any[])).toHaveLength(20);
+    expect((await runsOf(other)).status).toBe(404);
+    await del(p, s.id);
+    expect((await runsOf(p)).status).toBe(404);
+  });
+
+  it("E1 PATCH changes the name and the timing, from an interval to a time of day and back, and the list shows it", async () => {
+    const p = await person();
+    const s = await schedule(p);
+    const local = (iso: string, tz: string) =>
+      new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(Date.parse(iso));
+
+    const toDay = await patch(p, s.id, { name: "Tuesday notes", at_time: "08:30", time_zone: "Europe/London", weekday: 2 });
+    expect(toDay.status, JSON.stringify(toDay.data)).toBe(200);
+    expect(toDay.data.schedule).toMatchObject({ name: "Tuesday notes", every_minutes: null, at_time: "08:30", weekday: 2, time_zone: "Europe/London", status: "active" });
+    expect(local(toDay.data.schedule.next_due_at, "Europe/London")).toBe("Tuesday 08:30");
+    expect((await listOf(p))[0]).toMatchObject({ name: "Tuesday notes", at_time: "08:30", weekday: 2, next_due_at: toDay.data.schedule.next_due_at });
+
+    const back = await patch(p, s.id, { name: "Two-hourly notes", every_minutes: 120 });
+    expect(back.status, JSON.stringify(back.data)).toBe(200);
+    expect(back.data.schedule).toMatchObject({ name: "Two-hourly notes", every_minutes: 120, at_time: null, weekday: null, time_zone: null, status: "active" });
+    expect(Number.isNaN(Date.parse(back.data.schedule.next_due_at))).toBe(false);
+    expect((await listOf(p))[0]).toMatchObject({ name: "Two-hourly notes", every_minutes: 120, at_time: null });
+
+    // A bad edit changes nothing.
+    expect((await patch(p, s.id, { at_time: "25:00", time_zone: "Europe/London" })).status).toBe(400);
+    expect((await listOf(p))[0]).toMatchObject({ name: "Two-hourly notes", every_minutes: 120 });
   });
 });
 

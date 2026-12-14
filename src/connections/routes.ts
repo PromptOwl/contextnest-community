@@ -18,7 +18,7 @@ import { credentialMayContribute } from "../governance/org-contribution.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { originMismatch, publicUrlProblem } from "../surfaces/adapters/slack/manifest.js";
 import type { GithubSnapshot } from "./github/app.js";
-import { FOLDER_MIME, READABLE_MIMES, driveAccessToken, listDriveFiles } from "./google/drive.js";
+import { FOLDER_MIME, READABLE_MIMES, driveAccessToken, pickableDriveFiles } from "./google/drive.js";
 import { fail } from "../distill/routes.js";
 
 /**
@@ -168,7 +168,8 @@ connectionRoutes.get("/github/repos", async (c) => {
   return c.json({ repos: found.slice(0, MAX_REPO_ROWS), total: found.length, truncated: !!conn.data.truncated });
 });
 
-const MAX_DRIVE_ROWS = 30;
+/** Rows from each of the three Drive searches (own, shared with me, shared drives). */
+const DRIVE_ROWS_EACH = 50;
 
 connectionRoutes.get("/google/files", async (c) => {
   // Names of private files: the person's own full credential only.
@@ -176,9 +177,9 @@ connectionRoutes.get("/google/files", async (c) => {
   const q = (c.req.query("q") ?? "").trim().slice(0, 100);
   try {
     const token = await driveAccessToken(c.get("userId"));
-    const files = await listDriveFiles(token, { nameContains: q || undefined, mimes: [FOLDER_MIME, ...READABLE_MIMES], pageSize: MAX_DRIVE_ROWS });
+    const files = await pickableDriveFiles(token, { nameContains: q || undefined, mimes: [FOLDER_MIME, ...READABLE_MIMES], each: DRIVE_ROWS_EACH });
     return c.json({
-      files: files.map((f) => ({ id: f.id, name: f.name, kind: f.mimeType === FOLDER_MIME ? "folder" : "file", modified_at: f.modifiedTime })),
+      files: files.map((f) => ({ id: f.id, name: f.name, kind: f.mimeType === FOLDER_MIME ? "folder" : "file", modified_at: f.modifiedTime, shared: f.ownedByMe === false })),
     });
   } catch (err) {
     return fail(c, err);

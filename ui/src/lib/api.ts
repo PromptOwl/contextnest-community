@@ -6195,6 +6195,8 @@ export interface NestDistillScheduleView {
 }
 export const listNestDistillSchedules = (nestId: string) =>
   request<{ schedules: NestDistillScheduleView[] }>(`/nests/${encodeURIComponent(nestId)}/distill-schedules`);
+/** The last 20 runs of one of your schedules, newest first. */
+export const listDistillScheduleRuns = (id: string) => request<{ jobs: DistillJobView[] }>(`/distill/schedules/${encodeURIComponent(id)}/runs`);
 export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
 export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
 /** One source provider and the connection of the caller to it. */
@@ -6224,6 +6226,8 @@ export interface DriveFileView {
   name: string;
   kind: "folder" | "file";
   modified_at: string;
+  /** Someone shared it with the caller, or it is in a shared drive. */
+  shared: boolean;
 }
 export const listDriveFiles = (q: string) => request<{ files: DriveFileView[] }>(`/connections/google/files?q=${encodeURIComponent(q)}`);
 /** A browser navigation (OAuth redirect), not a fetch. */

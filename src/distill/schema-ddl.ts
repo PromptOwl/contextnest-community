@@ -52,3 +52,7 @@ export const DISTILL_SCHEDULES_DDL = `
  * its owner restores it or deletes it for good.
  */
 export const DISTILL_SCHEDULE_COLUMNS: Array<[name: string, type: string]> = [["deleted_at", "TEXT"]];
+
+/** Migration 114: the schedule that started a job (NULL for a run by hand), for its run history. */
+export const DISTILL_JOB_SCHEDULE_COLUMNS: Array<[name: string, type: string]> = [["schedule_id", "TEXT"]];
+export const DISTILL_JOB_SCHEDULE_INDEX = "CREATE INDEX IF NOT EXISTS idx_distill_jobs_schedule ON distill_jobs(schedule_id, created_at)";

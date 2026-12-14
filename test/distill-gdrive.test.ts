@@ -1,7 +1,7 @@
 /**
  * The Google Drive connection and distill source (src/connections/google/drive.ts,
  * src/distill/sources/gdrive.ts) and the Drive links of the URL entries
- * (POST /onboarding/distill, MCP context_distill). Each example D1 … D6 and
+ * (POST /onboarding/distill, MCP context_distill). Each example D1 … D10 and
  * U1 … U4 is one test with the same id.
  *
  * The app is real. Google is a fake: behind guardedFetch for the routes and
@@ -27,9 +27,17 @@ interface DriveItem {
   mimeType: string;
   modifiedTime: string;
   webViewLink?: string;
+  /** As Drive: false for an item that someone else owns or that is in a shared drive. */
+  ownedByMe?: boolean;
   parent?: string;
   text?: string;
+  /** The searches that list the item (default: each one). */
+  scopes?: Scope[];
 }
+type Scope = "owned" | "shared_with_me" | "all_drives";
+/** The search of a list request, as Drive reads its q and corpora. */
+const scopeOf = (q: string, corpora: string | null): Scope =>
+  q.includes("'me' in owners") && corpora === "user" ? "owned" : q.includes("sharedWithMe = true") && corpora === "user" ? "shared_with_me" : "all_drives";
 interface Call {
   method: string;
   url: string;
@@ -65,12 +73,15 @@ const google = {
     if (url.host !== "www.googleapis.com") return json({ message: "Not Found" }, 404);
     if (!/^Bearer ya29\./.test(google.calls.at(-1)!.auth ?? "")) return json({ error: { code: 401 } }, 401);
     if (url.pathname === "/drive/v3/about") return json({ user: { emailAddress: "pat@gmail.test", permissionId: "perm-123" } });
-    const meta = ({ text: _t, parent: _p, ...f }: DriveItem) => f;
+    const meta = ({ text: _t, parent: _p, scopes: _s, ...f }: DriveItem) => f;
     if (url.pathname === "/drive/v3/files") {
       const q = url.searchParams.get("q") ?? "";
       const mimes = [...q.matchAll(/mimeType = '([^']+)'/g)].map((m) => m[1]);
       const parent = /'([^']+)' in parents/.exec(q)?.[1];
-      return json({ files: [...google.files.values()].filter((f) => mimes.includes(f.mimeType) && (!parent || f.parent === parent)).map(meta) });
+      const scope = scopeOf(q, url.searchParams.get("corpora"));
+      return json({
+        files: [...google.files.values()].filter((f) => mimes.includes(f.mimeType) && (!parent || f.parent === parent) && (!f.scopes || f.scopes.includes(scope))).map(meta),
+      });
     }
     const exported = /^\/drive\/v3\/files\/([^/]+)\/export$/.exec(url.pathname);
     if (exported) {
@@ -340,10 +351,91 @@ describe("Google Drive", () => {
     expect(q).not.toContain("'it's'");
     // The fake filters by type only, not by name: the rows show the mapping of each kind.
     expect(r.data.files.sort((a: any, b: any) => a.id.localeCompare(b.id))).toEqual([
-      { id: DOC, name: "Roadmap", kind: "file", modified_at: MODIFIED },
-      { id: NOTES, name: "notes.md", kind: "file", modified_at: MODIFIED },
-      { id: FOLDER, name: "Team notes", kind: "folder", modified_at: MODIFIED },
+      { id: DOC, name: "Roadmap", kind: "file", modified_at: MODIFIED, shared: false },
+      { id: NOTES, name: "notes.md", kind: "file", modified_at: MODIFIED, shared: false },
+      { id: FOLDER, name: "Team notes", kind: "folder", modified_at: MODIFIED, shared: false },
     ]);
+  });
+
+  it("D7 the Drive picker runs three searches (own files, shared with me, all drives), each with the name filter and ownedByMe", async () => {
+    const p = await person();
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    driveFolder();
+    expect((await jsonRequest(app, "GET", `/connections/google/files?q=${encodeURIComponent("it's")}`, undefined, p.apiKey)).status).toBe(200);
+    const lists = google.calls.filter((c) => new URL(c.url).pathname === "/drive/v3/files").map((c) => new URL(c.url).searchParams);
+    expect(lists).toHaveLength(3);
+    const find = (scope: Scope) => lists.filter((l) => scopeOf(l.get("q")!, l.get("corpora")) === scope);
+    for (const scope of ["owned", "shared_with_me", "all_drives"] as const) expect(find(scope), scope).toHaveLength(1);
+    expect(find("owned")[0]!.get("q")).toContain("'me' in owners");
+    expect(find("owned")[0]!.get("corpora")).toBe("user");
+    expect(find("shared_with_me")[0]!.get("q")).toContain("sharedWithMe = true");
+    expect(find("shared_with_me")[0]!.get("corpora")).toBe("user");
+    expect(find("all_drives")[0]!.get("corpora")).toBe("allDrives");
+    expect(find("all_drives")[0]!.get("q")).not.toMatch(/'me' in owners|sharedWithMe/);
+    for (const l of lists) {
+      expect({ pageSize: l.get("pageSize"), supportsAllDrives: l.get("supportsAllDrives"), includeItemsFromAllDrives: l.get("includeItemsFromAllDrives") }).toEqual({
+        pageSize: "50",
+        supportsAllDrives: "true",
+        includeItemsFromAllDrives: "true",
+      });
+      expect(l.get("fields")).toMatch(/^files\(.*\bownedByMe\b.*\)$/);
+      expect(l.get("q")).toContain("name contains 'it\\'s'");
+    }
+  });
+
+  it("D8 shared is true for ownedByMe false, false for ownedByMe true or missing; a folder of someone else is a shared folder", async () => {
+    const p = await person();
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    const item = (id: string, mimeType: string, ownedByMe?: boolean): DriveItem => ({ id, name: id, mimeType, modifiedTime: MODIFIED, ...(ownedByMe === undefined ? {} : { ownedByMe }) });
+    for (const f of [
+      item("doc_shared_with_me_01", DOC_MIME, false),
+      item("doc_my_own_doc_00001", DOC_MIME, true),
+      item("doc_no_owner_field_1", "text/plain"),
+      item("folder_of_a_teammate", FOLDER_MIME, false),
+    ]) google.files.set(f.id, f);
+    const r = await jsonRequest(app, "GET", "/connections/google/files", undefined, p.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    const byId = Object.fromEntries((r.data.files as any[]).map((f) => [f.id, f]));
+    expect(byId.doc_shared_with_me_01).toMatchObject({ kind: "file", shared: true });
+    expect(byId.doc_my_own_doc_00001).toMatchObject({ kind: "file", shared: false });
+    expect(byId.doc_no_owner_field_1).toMatchObject({ kind: "file", shared: false });
+    expect(byId.folder_of_a_teammate).toEqual({ id: "folder_of_a_teammate", name: "folder_of_a_teammate", kind: "folder", modified_at: MODIFIED, shared: true });
+    // The answer carries shared, not the Drive field.
+    expect(JSON.stringify(r.data)).not.toContain("ownedByMe");
+  });
+
+  it("D9 the three searches merge: each id once, the newest first, and shared marks the files of others", async () => {
+    const p = await person();
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    const item = (id: string, modifiedTime: string, scopes: Scope[], ownedByMe: boolean): DriveItem => ({ id, name: id, mimeType: DOC_MIME, modifiedTime, scopes, ownedByMe });
+    for (const f of [
+      item("doc_only_my_own_0001", "2026-06-01T10:00:00.000Z", ["owned"], true),
+      item("doc_only_shared_0001", "2026-06-03T10:00:00.000Z", ["shared_with_me"], false),
+      item("doc_in_two_searches", "2026-06-02T10:00:00.000Z", ["owned", "all_drives"], true),
+    ]) google.files.set(f.id, f);
+    const r = await jsonRequest(app, "GET", "/connections/google/files", undefined, p.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.files).toEqual([
+      { id: "doc_only_shared_0001", name: "doc_only_shared_0001", kind: "file", modified_at: "2026-06-03T10:00:00.000Z", shared: true },
+      { id: "doc_in_two_searches", name: "doc_in_two_searches", kind: "file", modified_at: "2026-06-02T10:00:00.000Z", shared: false },
+      { id: "doc_only_my_own_0001", name: "doc_only_my_own_0001", kind: "file", modified_at: "2026-06-01T10:00:00.000Z", shared: false },
+    ]);
+  });
+
+  it("D10 the folder read of the gdrive source is one search of all drives, with no owner filter", async () => {
+    const p = await person();
+    await connected(p);
+    google.refreshTokens.add("1//refresh-ok");
+    driveFolder();
+    await (await source()).fetch({ id: FOLDER, name: "Team notes" }, { userId: p.userId, fetchImpl: google.fetch });
+    const lists = google.calls.filter((c) => new URL(c.url).pathname === "/drive/v3/files").map((c) => new URL(c.url).searchParams);
+    expect(lists).toHaveLength(1);
+    expect(lists[0]!.get("q")).toContain(`'${FOLDER}' in parents`);
+    expect(lists[0]!.get("corpora")).toBe("allDrives");
+    expect(lists[0]!.get("q")).not.toMatch(/'me' in owners|sharedWithMe/);
   });
 
   it("D6 without a model key, POST /distill/jobs with a gdrive source is 409 with code private_needs_server_model", async () => {

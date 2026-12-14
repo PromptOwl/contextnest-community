@@ -10,6 +10,17 @@ import * as api from "../../lib/api";
 import { distillPath, repoName } from "../../lib/distill";
 import type { SourcePanelProps } from "../../lib/distill-sources";
 import { ConnectionCard } from "../connections/ConnectionCard";
+import { PickList, type PickFilter, type PickSort } from "./PickList";
+
+const REPO_SORTS: PickSort<api.ConnectedRepo>[] = [
+  { id: "name", label: "Name (A to Z)", compare: (a, b) => a.full_name.localeCompare(b.full_name) },
+  { id: "name-desc", label: "Name (Z to A)", compare: (a, b) => b.full_name.localeCompare(a.full_name) },
+];
+const REPO_FILTERS: PickFilter<api.ConnectedRepo>[] = [
+  { id: "private", label: "Private", test: (r) => r.private },
+  { id: "public", label: "Public", test: (r) => !r.private },
+];
+const repoText = (r: api.ConnectedRepo) => r.full_name;
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -105,16 +116,24 @@ export function GithubSourcePanel({ nestId, initial, busy, problem, onStart, sub
         </div>
 
         {connection?.connected && !picked && !!repos.data?.repos.length && (
-          <ul className="max-h-56 divide-y overflow-y-auto rounded-md border" aria-label="Your repositories" data-testid="distill-github-repos">
-            {repos.data.repos.map((r) => (
-              <li key={r.full_name}>
-                <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent" disabled={busy} onClick={() => setRepo(r.full_name)}>
-                  <span className="truncate">{r.full_name}</span>
-                  {r.private && <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Private" />}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <PickList
+            items={repos.data.repos}
+            keyOf={(r) => r.full_name}
+            textOf={repoText}
+            sorts={REPO_SORTS}
+            filters={REPO_FILTERS}
+            render={(r) => (
+              <>
+                <span className="truncate">{r.full_name}</span>
+                {r.private && <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Private" />}
+              </>
+            )}
+            onPick={(r) => setRepo(r.full_name)}
+            disabled={busy}
+            label="Your repositories"
+            title="Your repositories"
+            testId="distill-github-repos"
+          />
         )}
         {repos.data?.truncated && connection?.connected && !picked && (
           <p className="text-xs text-muted-foreground">

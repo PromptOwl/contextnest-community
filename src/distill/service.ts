@@ -431,8 +431,12 @@ export async function getDistillJob(jobId: string, userId: string): Promise<Dist
 }
 
 /** The last jobs of a person, newest first. */
-export async function listDistillJobs(userId: string, limit = 10): Promise<DistillJob[]> {
-  const rows = (await getDb().all("SELECT id FROM distill_jobs WHERE user_id = ? ORDER BY created_at DESC, id LIMIT ?", [userId, limit])) as Array<{ id: string }>;
+export async function listDistillJobs(userId: string, limit = 10, scheduleId?: string): Promise<DistillJob[]> {
+  const rows = (
+    scheduleId
+      ? await getDb().all("SELECT id FROM distill_jobs WHERE user_id = ? AND schedule_id = ? ORDER BY created_at DESC, id LIMIT ?", [userId, scheduleId, limit])
+      : await getDb().all("SELECT id FROM distill_jobs WHERE user_id = ? ORDER BY created_at DESC, id LIMIT ?", [userId, limit])
+  ) as Array<{ id: string }>;
   // One read for each job: getDistillJob also closes a job whose process died.
   const jobs = await Promise.all(rows.map((r) => getDistillJob(r.id, userId)));
   return jobs.filter((j): j is DistillJob => !!j);
@@ -443,6 +447,8 @@ let runningJobs = 0;
 
 /** A run of a saved distill (schedules.ts): nobody is present to take an agent prompt. */
 export interface ScheduledRun {
+  /** The schedule, recorded on the job for its run history. */
+  scheduleId: string;
   /** The folder of this run's drafts. */
   folder: string;
   /** Hashes of the sections that earlier runs sent to the model. */
@@ -573,8 +579,8 @@ async function claimAndRun(
   const id = randomUUID();
   try {
     await getDb().run(
-      "INSERT INTO distill_jobs (id, nest_id, user_id, url, source_kind, status, phase, done_steps, total_steps, nodes_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 'fetching', 0, 0, '[]', ?, ?)",
-      [id, opts.nestId, opts.userId, parsed.source.locator(parsed.ref), parsed.source.kind, iso(), iso()],
+      "INSERT INTO distill_jobs (id, nest_id, user_id, url, source_kind, schedule_id, status, phase, done_steps, total_steps, nodes_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'running', 'fetching', 0, 0, '[]', ?, ?)",
+      [id, opts.nestId, opts.userId, parsed.source.locator(parsed.ref), parsed.source.kind, opts.run?.scheduleId ?? null, iso(), iso()],
     );
   } catch (err) {
     if (isUniqueViolation(err)) throw new TooManyRequestsError(ALREADY_RUNNING, 30);

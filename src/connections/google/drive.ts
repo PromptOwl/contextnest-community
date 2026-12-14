@@ -40,6 +40,8 @@ export interface DriveFile {
   mimeType: string;
   modifiedTime: string;
   webViewLink?: string;
+  /** False for a file that someone shared with the person, or that is in a shared drive. */
+  ownedByMe?: boolean;
 }
 
 /** The feature is on when both settings are set. */
@@ -106,25 +108,50 @@ export async function driveAccessToken(userId: string, fetchImpl: FetchLike = dr
 /** A Drive query literal: the text between single quotes. */
 const literal = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
-/** Files of the given types, the last changed first. */
+/** Which files a search covers. */
+export type DriveScope = "owned" | "shared_with_me" | "all_drives";
+
+/**
+ * Files of the given types, the last changed first. `scope` (default
+ * all_drives): owned = the person's own files; shared_with_me = files that
+ * others shared with the person; all_drives = My Drive and every shared drive.
+ */
 export async function listDriveFiles(
   token: string,
-  q: { parent?: string; nameContains?: string; mimes: string[]; pageSize: number },
+  q: { parent?: string; nameContains?: string; mimes: string[]; pageSize: number; scope?: DriveScope },
   fetchImpl: FetchLike = driveFetch(),
 ): Promise<DriveFile[]> {
+  const scope = q.scope ?? "all_drives";
   const parts = ["trashed = false", `(${q.mimes.map((m) => `mimeType = '${literal(m)}'`).join(" or ")})`];
   if (q.parent) parts.push(`'${literal(q.parent)}' in parents`);
   if (q.nameContains) parts.push(`name contains '${literal(q.nameContains)}'`);
+  if (scope === "owned") parts.push("'me' in owners");
+  if (scope === "shared_with_me") parts.push("sharedWithMe = true");
   const params = new URLSearchParams({
     q: parts.join(" and "),
-    fields: "files(id,name,mimeType,modifiedTime,webViewLink)",
+    fields: "files(id,name,mimeType,modifiedTime,webViewLink,ownedByMe)",
     pageSize: String(q.pageSize),
     orderBy: "modifiedTime desc",
+    corpora: scope === "all_drives" ? "allDrives" : "user",
     supportsAllDrives: "true",
     includeItemsFromAllDrives: "true",
   });
   const body = await driveJson<{ files?: DriveFile[] }>(`/files?${params}`, token, fetchImpl);
   return (body.files ?? []).filter((f) => typeof f.id === "string" && VALID_DRIVE_ID.test(f.id) && typeof f.name === "string");
+}
+
+/**
+ * The folders and readable files that the person can pick: their own, the
+ * ones shared with them and the ones in shared drives. Three searches, so
+ * that newer shared files cannot push the person's own files out of one
+ * short list. Each id once, the last changed first.
+ */
+export async function pickableDriveFiles(token: string, q: { nameContains?: string; mimes: string[]; each: number }, fetchImpl: FetchLike = driveFetch()): Promise<DriveFile[]> {
+  const scopes: DriveScope[] = ["owned", "shared_with_me", "all_drives"];
+  const lists = await Promise.all(scopes.map((scope) => listDriveFiles(token, { nameContains: q.nameContains, mimes: q.mimes, pageSize: q.each, scope }, fetchImpl)));
+  const byId = new Map<string, DriveFile>();
+  for (const f of lists.flat()) if (!byId.has(f.id)) byId.set(f.id, f);
+  return [...byId.values()].sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
 }
 
 export async function getDriveFile(token: string, id: string, fetchImpl: FetchLike = driveFetch()): Promise<DriveFile> {

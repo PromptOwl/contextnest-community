@@ -15,6 +15,7 @@
  *   DELETE /distill/schedules/:id                to Deleted; a second delete removes it for good
  *   POST   /distill/schedules/:id/restore        back from Deleted, paused
  *   POST   /distill/schedules/:id/run            run it now
+ *   GET    /distill/schedules/:id/runs           its last 20 runs
  *
  * And under a nest, behind the nest access check:
  *
@@ -29,7 +30,7 @@ import { getDb } from "../db/client.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { CodedError, AppError } from "../shared/errors.js";
 import { getDistillJob, listDistillJobs, startDistill, TooManyRequestsError } from "./service.js";
-import { createSchedule, deleteSchedule, listSchedules, nestSchedules, restoreSchedule, runScheduleNow, updateSchedule } from "./schedules.js";
+import { createSchedule, deleteSchedule, listScheduleRuns, listSchedules, nestSchedules, restoreSchedule, runScheduleNow, updateSchedule } from "./schedules.js";
 
 type C = Context<AuthEnv>;
 
@@ -116,6 +117,14 @@ distillScheduleRoutes.delete("/:id", async (c) => {
   try {
     const { permanent } = await deleteSchedule(c.req.param("id"), c.get("userId"));
     return c.json({ deleted: true, permanent });
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+distillScheduleRoutes.get("/:id/runs", async (c) => {
+  try {
+    return c.json({ jobs: await listScheduleRuns(c.req.param("id"), c.get("userId")) });
   } catch (err) {
     return fail(c, err);
   }

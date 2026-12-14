@@ -371,6 +371,9 @@ Body `{ name?, enabled?, every_minutes? | at_time?, time_zone?, weekday? }`. Swi
 ### DELETE `/distill/schedules/:id`
 The first delete pauses the schedule and marks it deleted: `{ deleted: true, permanent: false }`. A delete of a deleted schedule removes it for good, with its record of the content already read: `{ deleted: true, permanent: true }`. The drafts of earlier runs stay in the nest either way.
 
+### GET `/distill/schedules/:id/runs`
+`{ jobs }`: the last 20 runs that this schedule started, newest first, in the shape of `GET /distill/jobs`. Your own schedules only (deleted ones too); another person's gets `404`. A run that "Run now" starts counts. Jobs from before migration 114 have no schedule and are not listed.
+
 ### POST `/distill/schedules/:id/restore`
 Brings a deleted schedule back as `inactive` (paused); resuming it (`PATCH { enabled: true }`) checks it again like a create. `409` when the person already has 20 schedules that are not deleted. A schedule that is not deleted comes back unchanged. `{ schedule }`.
 
@@ -394,7 +397,7 @@ Browser only: an API key gets `403`. Redirects to the provider. `return_to` is a
 The browser return. The state is bound to the browser session, lives 10 minutes, and is used once, before the code is exchanged. Redirects to `return_to` with `connected=<provider>`, or with `connect_error` (`session`, `state`, `denied`, `oauth` or `no_installation`). `installation_id` in the query is ignored. GitHub: the token of the person reads their own list of installations and repositories (the snapshot); no file is read with it. The server keeps its refresh token (or the token, when the app's user tokens do not expire), encrypted at rest. When a private read finds the snapshot older than 24 hours, the server renews it once with that token, with nobody present: a refused token marks the connection in error, and a repository the person lost is no longer readable. Google: the refresh token is kept the same way.
 
 ### GET `/connections/google/files?q=`
-`{ files: [{ id, name, kind, modified_at }] }`: at most 30 folders, Google Docs, plain text and Markdown files of the caller's Drive whose name contains `q` (all when `q` is empty), the last changed first. `kind` is `folder` or `file`. Needs the person's own full credential. The Google connection stores the person's refresh token, encrypted at rest; the access token lives for one read. A refresh that Google refuses marks the connection in error: connect again.
+`{ files: [{ id, name, kind, modified_at, shared }] }`: the folders, Google Docs, plain text and Markdown files whose name contains `q` (all when `q` is empty), the last changed first. Three Drive searches, up to 50 rows each, merged with each id once: the caller's own files, the files shared with the caller ("Shared with me"), and My Drive with the shared drives that the caller can open. `kind` is `folder` or `file`. `shared` is true for an item that the caller does not own (shared with them, or in a shared drive). Needs the person's own full credential. The Google connection stores the person's refresh token, encrypted at rest; the access token lives for one read. A refresh that Google refuses marks the connection in error: connect again.
 
 ### GET `/connections/github/repos?q=`
 `{ repos: [{ full_name, private, default_branch }], total, truncated }`: at most 50 repositories of the snapshot that the last connect made. Needs the person's own full credential. `truncated` is true when the snapshot stopped at 20 installations or 1,000 repositories.
