@@ -236,7 +236,7 @@ describe("the starter app (EX-2, EX-4)", () => {
 
   it("EX-4: withheld data (a draft not yet approved) says so and hides the form", () => {
     const s = runStarter({ d: { ok: false, kind: "data", error: "withheld" } }, null);
-    expect(s.ids.note.textContent).toMatch(/once the view and this page are approved/);
+    expect(s.ids.note.textContent).toMatch(/once the view and this page are published/);
     expect(s.ids.add.style.display).toBe("none");
     expect(s.rows()).toEqual([]);
   });

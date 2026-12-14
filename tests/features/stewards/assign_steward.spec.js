@@ -418,7 +418,7 @@ test.describe('Assign Steward', () => {
 
     await page.gotoStewards(nest.id);
     await page.rowAction(secondaryRole.email, 'Remove');
-    await expect(page.removeDialog).toContainText('They lose approval rights immediately. The user account and any documents stay intact.');
+    await expect(page.removeDialog).toContainText('They lose reviewer rights immediately. The user account and any documents stay intact.');
     await page.removeCancel.click();
     await expect(page.removeDialog).toBeHidden();
     expect(await api.stewardOf(nest.id, secondaryRole.email)).not.toBeNull();

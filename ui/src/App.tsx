@@ -41,6 +41,7 @@ import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget, retiredNestPageTarget } from "./lib/nest-tabs";
+import { reviewIdFromSearch } from "./lib/review-pane";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -714,6 +715,11 @@ export default function App() {
             const target = nestTabTarget(params.get("tab"), params.get("section"));
             return target ? { tab: target.tab, ...(target.section ? { section: target.section } : {}) } : {};
           })(),
+          // ?tab=review&review=<node> (the link in a review email or Slack
+          // post) → that document, where the draft is reviewed, not the first
+          // change in the queue (PO-1678). Carried on the view as well as the
+          // URL, because the URL sync drops ?review=.
+          initialReview: reviewIdFromSearch(window.location.search) ?? undefined,
         });
       } catch {
         if (!cancelled) setDeepLinkProbe({ status: "unreachable", nestId });
@@ -1169,21 +1175,43 @@ export default function App() {
 
   // What a dashboard page can do to the app. Pages read it with useAppNav()
   // instead of props, so App renders every page the same way.
-  const appNav = useMemo<AppNav>(
-    () => ({
+  const appNav = useMemo<AppNav>(() => {
+    // Leaving the page a row was clicked on for a page about one nest: the
+    // caller's real rights there come from the cached nest read, never a
+    // guess. One path for every row that opens a nest page. A document opened
+    // from My Work used to be told "you own this nest", so a reviewer who can
+    // only read got Share, Prime and Save draft, each refused by the server
+    // (#768 walk-through W-6). The current entry gets its view first: a page
+    // opened directly (a bookmark, a reload, the first page after sign-in)
+    // has none, and the first move away would reuse it, so Back left the app
+    // (W-12).
+    const withNestCaps = (nestId: string, open: (caps: { isOwner: boolean; isAnonOwned: boolean }) => void) => {
+      if (needsViewStamp(window.history.state)) {
+        window.history.replaceState(viewRef.current, "", window.location.href);
+      }
+      void qc
+        .fetchQuery(reads.nest(nestId))
+        .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
+        .catch(() => ({ isOwner: false, isAnonOwned: false }))
+        .then(open);
+    };
+    return {
       openNest: (id, name, isOwner, isAnonOwned, isArchived, tab) =>
         setView({ page: "nest", nestId: id, nestName: name, isOwner, isAnonOwned, isArchived, ...(tab ? { tab } : {}) }),
-      openReview: (nestId, nestName, nodeId, opts) =>
-        setView({
-          page: "document",
-          nestId,
-          nestName,
-          nodeId,
-          isOwner: true,
-          isAnonOwned: true,
-          initialThreadId: opts?.thread,
-          returnTo: viewRef.current,
-        }),
+      openReview: (nestId, nestName, nodeId, opts) => {
+        const returnTo = viewRef.current;
+        withNestCaps(nestId, (caps) =>
+          setView({
+            page: "document",
+            nestId,
+            nestName,
+            nodeId,
+            ...caps,
+            initialThreadId: opts?.thread,
+            returnTo,
+          }),
+        );
+      },
       openReviewPane: (nestId, _nestName, nodeId) =>
         setView({
           page: "dashboard",
@@ -1191,47 +1219,23 @@ export default function App() {
           openReview: { nestId, nodeId },
           returnTo: viewRef.current,
         }),
-      // A channel mention in My Work: in-app, straight to the thread. The
-      // nest read is cached, and says whether the caller owns the nest.
-      openChannel: (nestId, nestName, channel, thread) => {
-        // The row was clicked on a page worth coming Back to. A page opened
-        // directly (a bookmark, a reload) has no view on its history entry,
-        // and the first move away from such an entry reuses it; give it its
-        // view so this one adds a Back stop instead.
-        if (needsViewStamp(window.history.state)) {
-          window.history.replaceState(viewRef.current, "", window.location.href);
-        }
-        void qc
-          .fetchQuery(reads.nest(nestId))
-          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
-          .catch(() => ({ isOwner: false, isAnonOwned: false }))
-          .then((caps) => setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }));
-      },
+      // A channel mention in My Work: in-app, straight to the thread.
+      openChannel: (nestId, nestName, channel, thread) =>
+        withNestCaps(nestId, (caps) =>
+          setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined }),
+        ),
       // Home rail (PO-1628): a decision opens its nest's Stream; a task its
-      // card on that nest's Board (EX-31). The cached nest read says whether
-      // the caller owns the nest.
+      // card on that nest's Board (EX-31).
       openPage: (tab, opts) => setView({ page: "dashboard", tab, ...(opts?.section ? { section: opts.section } : {}) }),
-      openNestTab: (nestId, nestName, tab) => {
-        void qc
-          .fetchQuery(reads.nest(nestId))
-          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
-          .catch(() => ({ isOwner: false, isAnonOwned: false }))
-          .then((caps) => setView({ page: "nest", nestId, nestName, ...caps, tab }));
-      },
-      openTask: (nestId, nestName, nodeId) => {
-        void qc
-          .fetchQuery(reads.nest(nestId))
-          .then((meta) => ({ isOwner: meta.permission === "owner", isAnonOwned: meta.nest.user_id === ANON_USER_ID }))
-          .catch(() => ({ isOwner: false, isAnonOwned: false }))
-          .then((caps) => setView({ page: "board", nestId, nestName, ...caps, focusCard: nodeId }));
-      },
+      openNestTab: (nestId, nestName, tab) => withNestCaps(nestId, (caps) => setView({ page: "nest", nestId, nestName, ...caps, tab })),
+      openTask: (nestId, nestName, nodeId) =>
+        withNestCaps(nestId, (caps) => setView({ page: "board", nestId, nestName, ...caps, focusCard: nodeId })),
       manageKeys: () => setView({ page: "dashboard", tab: "api-keys" }),
       // The nest's New dialog, as the top bar's New document opens it (PO-1615).
       openNewDocument: (nestId, nestName, isOwner) =>
         setView({ page: "nest", nestId, nestName, isOwner, isAnonOwned: false, tab: "documents", newDocRequest: Date.now() }),
-    }),
-    [setView, qc],
-  );
+    };
+  }, [setView, qc]);
   appNavRef.current = appNav;
   const dashReturnTo = view.page === "dashboard" ? view.returnTo : undefined;
   const dashOpenReview = view.page === "dashboard" ? view.openReview : undefined;

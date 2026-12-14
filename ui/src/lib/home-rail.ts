@@ -8,6 +8,7 @@
  * `GET /nests`, the chat unread summary). Nothing here widens it: a count is
  * the length of a list the viewer was given, never a total from elsewhere.
  */
+import { statusWord } from "./lifecycle-status";
 import type { AssignedItem, HomeDecision } from "./api";
 
 /** One line each when a section has nothing (EX-22): no empty boxes. */
@@ -75,7 +76,7 @@ export interface DecisionRow {
 }
 
 const KIND_WORD: Record<Exclude<DecisionKind, "external_edit">, string> = {
-  review: "Draft",
+  review: statusWord("pending_review"),
   deletion: "Deletion request",
   access: "Access request",
 };

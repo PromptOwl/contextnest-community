@@ -163,7 +163,7 @@ export async function createPublish(params: {
   // reader. Refuse the link instead of minting a dead one (CU-wdqcq01e73).
   if ((await getApprovedVersion(nestId, nodeId)) == null) {
     throw new ValidationError(
-      "This document has no approved version, so a link to it would show nothing. Get it approved first, then publish.",
+      "This document has no published version, so a link to it would show nothing. Get it through review first, then publish it to the web.",
     );
   }
 

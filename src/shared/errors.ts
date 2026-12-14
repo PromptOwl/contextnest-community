@@ -9,7 +9,12 @@ export class AppError extends Error {
 }
 
 /** A review decision refused for a reason written for the person who asked; safe to show them. */
-export class ReviewRefusal extends Error {}
+export class ReviewRefusal extends Error {
+  /** A stable code the UI can branch on (e.g. NOT_IN_REVIEW). */
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
+}
 
 export class NotFoundError extends AppError {
   constructor(message = "Not found") {

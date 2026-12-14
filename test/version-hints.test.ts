@@ -4,7 +4,7 @@ import { NEVER_PUBLISHED_HINT } from "../ui/src/components/governance/version-hi
 describe("NEVER_PUBLISHED_HINT", () => {
   it("keeps the status and the next-step guidance as two separate sentences", () => {
     expect(NEVER_PUBLISHED_HINT.status).toBe(
-      "Never published — no approved version exists yet.",
+      "Never published — no published version exists yet.",
     );
     expect(NEVER_PUBLISHED_HINT.guidance).toBe(
       "Saving keeps this document a draft; Submit for review to publish it.",

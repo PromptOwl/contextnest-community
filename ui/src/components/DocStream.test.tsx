@@ -28,11 +28,12 @@ describe("stream post actions (po-1214)", () => {
     expect(html).not.toContain('data-testid="stream-approve"');
   });
 
-  it("AC-ST-05: Given an in-review post and a reader who may review, Then Approve and Request changes show", () => {
+  it("AC-ST-05: Given an in-review post and a reader who may review, Then Publish and Request changes show", () => {
     const html = render({ status: "pending_review", review: { canReview: true } });
     expect(html).toContain('data-testid="stream-approve"');
     expect(html).toContain('data-testid="stream-request-changes"');
-    expect(html).toContain("in review");
+    // W2-6: the chip uses the status word as every other surface writes it.
+    expect(html).toContain(">In review</span>");
   });
 
   it("AC-ST-05: Given an in-review post and a reader who may not review, Then no review action shows", () => {

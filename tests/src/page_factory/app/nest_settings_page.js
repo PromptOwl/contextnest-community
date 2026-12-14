@@ -72,13 +72,13 @@ class NestSettingsPage {
     this.publishButton = page.getByRole('button', { name: 'Publish', exact: true });
     this.submitButton = page.getByRole('button', { name: 'Submit for review', exact: true });
     this.saveDraftButton = page.getByRole('button', { name: 'Save draft', exact: true });
-    this.submitDialog = page.getByRole('dialog').filter({ hasText: '(requires approval)' });
-    this.submitForApproval = this.submitDialog.getByRole('button', { name: 'Submit for approval', exact: true });
+    this.submitDialog = page.getByRole('dialog').filter({ hasText: /^Submit .* for review/ });
+    this.submitForApproval = this.submitDialog.getByRole('button', { name: 'Submit for review', exact: true });
     this.alwaysIncludeSwitch = page.getByRole('switch', { name: /Always include/ }).first();
     this.primeSwitch = page.getByRole('switch', { name: /Prime document/ }).first();
     this.alwaysIncludedPrimeNote = page.getByText(/Prime because it is always-included/);
     this.approvers = page.getByTestId('document-editor-approvers');
-    this.approveButton = this.main.getByRole('button', { name: 'Approve', exact: true });
+    this.approveButton = this.main.getByTestId('review-actions-publish');
 
     // ── Held agent writes (nest page) ──────────────────────────────────────
     this.pushBanner = page.locator('div.border-amber-300').filter({ hasText: 'Agent writes awaiting confirmation' }).first();
@@ -160,7 +160,7 @@ class NestSettingsPage {
       await this.openNestMenu();
       await this.nestSettingsItem.click();
       await this.dialog.waitFor({ state: 'visible' });
-      if ((await this.switchFor('Stewardship & Approval Workflow').getAttribute('aria-checked')) === savedOn) return;
+      if ((await this.switchFor('Stewardship & review').getAttribute('aria-checked')) === savedOn) return;
       await this.cancelButton.click();
       await this.dialog.waitFor({ state: 'hidden' });
       await this.page.waitForTimeout(1000);

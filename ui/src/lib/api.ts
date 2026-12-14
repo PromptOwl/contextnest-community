@@ -2761,9 +2761,11 @@ export async function cancelReview(nestId: string, nodeId: string) {
   );
 }
 
-export async function getReviewQueue(nestId: string, status = "pending") {
+/** The nest's review queue, or with `nodeId` that one document's request. */
+export async function getReviewQueue(nestId: string, status = "pending", nodeId?: string) {
+  const node = nodeId ? `&node=${encodeURIComponent(nodeId)}` : "";
   return request<{ requests: any[]; total: number }>(
-    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}`,
+    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}${node}`,
   );
 }
 
@@ -2967,14 +2969,21 @@ export async function submitForReview(
   });
 }
 
+/**
+ * Approve publishes the document's current version. `baseVersion` is the
+ * version the reviewer was shown: if the author saved since, the server
+ * answers 409 (`code: "version_changed"`) instead of publishing text nobody
+ * read (PO-1736). Every screen with an Approve sends the version it shows.
+ */
 export async function approveNode(
   nestId: string,
   nodeId: string,
   note?: string,
+  baseVersion?: number,
 ) {
   return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
     method: "POST",
-    body: JSON.stringify({ note }),
+    body: JSON.stringify({ note, baseVersion }),
   });
 }
 
@@ -3013,6 +3022,8 @@ export async function bulkReview(
   action: "approve" | "reject",
   nodeIds: string[],
   note?: string,
+  /** Approve: the version of each document the list showed (see approveNode). */
+  baseVersions?: Record<string, number>,
 ): Promise<{
   succeeded: number;
   failed: number;
@@ -3020,7 +3031,8 @@ export async function bulkReview(
 }> {
   return request(`/nests/${nestId}/review-queue/bulk`, {
     method: "POST",
-    body: JSON.stringify({ action, nodeIds, note }),
+    // The bulk bar's Reject is a reject for good, as its words say (#768 W2-6).
+    body: JSON.stringify({ action, nodeIds, note, baseVersions, ...(action === "reject" ? { kind: "reject" } : {}) }),
   });
 }
 
@@ -3060,7 +3072,20 @@ export async function getNodeVersionContent(
   nodeId: string,
   version: number,
 ) {
-  return request<{ version: number; content: string | null }>(
+  return request<{
+    version: number;
+    content: string | null;
+    /** That version's title, type, tags, description, fields and every other
+     *  reviewable frontmatter key (PO-1678). */
+    properties?: {
+      title?: string;
+      type?: string;
+      tags?: string[];
+      description?: string;
+      fields?: Record<string, unknown>;
+      other?: Record<string, unknown>;
+    } | null;
+  }>(
     `/nests/${nestId}/nodes/${nodeId}/versions/${version}`,
   );
 }
@@ -4159,7 +4184,7 @@ export interface NestStreamDecision {
   changes: NestStreamChange[];
   more_changes: number;
   can_decide: boolean;
-  decided: null | { status: "approved" | "rejected"; by: string | null; by_name: string | null; at: string; note: string | null };
+  decided: null | { status: "approved" | "rejected"; kind?: "changes" | "reject"; by: string | null; by_name: string | null; at: string; note: string | null };
 }
 
 export interface NestStreamActivity {
@@ -4177,6 +4202,8 @@ export interface NestStreamActivity {
   summary: string;
   /** On a `fields` row (PO-1648): what a task field change set. */
   fields?: StreamItem["fields"];
+  /** On a rejected row: sent back for changes or declined for good. */
+  verdict_kind?: "changes" | "reject";
 }
 
 export interface NestStreamPage {
@@ -4900,6 +4927,11 @@ export async function getMyWork(opts?: {
     waiting_on_me_total?: number;
     /** Pending reviews filed as urgent that this caller can decide. */
     urgent_reviews_total?: number;
+    /** Every open task assigned to the caller, however many `assigned` holds (PO-1679). */
+    assigned_open_total?: number;
+    /** Unread notices that count, however many `notifications` holds. What
+     *  counts is defined once, in src/me/my-work-count.ts (PO-1679). */
+    notifications_unread_total?: number;
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
@@ -4929,7 +4961,10 @@ export interface MyDraft {
   title: string;
   /** Folder path inside the nest ("" for a root-level doc). */
   folder: string;
+  /** "rejected" only when declined for good; a send-back is a draft. */
   status: "draft" | "rejected";
+  /** Sent back for changes and not submitted since (My Work's Sent back). */
+  sent_back?: boolean;
   /** Version that would go to review — shown in the submit dialog. */
   version: number;
   updated_at: string;
@@ -4989,7 +5024,9 @@ export interface StreamItem {
    *  by display name. */
   fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
-  rejection?: { by: string; note: string | null } | null;
+  rejection?: { by: string; note: string | null; kind: "changes" | "reject" } | null;
+  /** On an `approved` version: who published it, by display name. */
+  publishedBy?: string | null;
 }
 
 export interface StreamFacet {
@@ -5037,13 +5074,6 @@ export async function discardDraft(nestId: string, nodeId: string) {
   );
   clearDraft(nestId, nodeId);
   return res;
-}
-
-export async function approveReview(nestId: string, nodeId: string, note?: string) {
-  return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ note }),
-  });
 }
 
 export async function rejectReview(

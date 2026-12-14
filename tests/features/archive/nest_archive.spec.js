@@ -373,7 +373,7 @@ test.describe('Nest archive', () => {
 
     await owner.page.openReviewQueue();
     // Rows carry no reason: open the nest's Archive row, its pane shows the reason.
-    await owner.page.requestRow(owner.nest.id).locator('button.text-left').click();
+    await owner.page.requestRow(owner.nest.name).locator('button.text-left').click();
     await expect(owner.page.requestPane).toContainText(reason, WRITE);
     await owner.page.requestApprove.click();
 

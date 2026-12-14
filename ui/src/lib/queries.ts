@@ -137,8 +137,10 @@ export const keys = {
   nestStream: (nestId: string) => [...keys.nest(nestId), "stream"] as const,
   nestStreamPage: (nestId: string, filter: string) => [...keys.nestStream(nestId), filter] as const,
   nestDecisionCount: (nestId: string) => [...keys.nestStream(nestId), "count"] as const,
-  reviewQueue: (nestId: string, status: string) =>
-    [...keys.nest(nestId), "review-queue", status] as const,
+  reviewQueue: (nestId: string, status: string, nodeId?: string) =>
+    nodeId
+      ? ([...keys.nest(nestId), "review-queue", status, nodeId] as const)
+      : ([...keys.nest(nestId), "review-queue", status] as const),
   deletionRequests: (nestId: string, status: string) =>
     [...keys.nest(nestId), "deletion-requests", status] as const,
   feed: (nestId: string, filter: string, limit: number, offset: number) =>
@@ -1085,10 +1087,11 @@ export const reads = {
       refetchInterval: LIVE_QUEUE_MS,
       refetchIntervalInBackground: false,
     }),
-  reviewQueue: (nestId: string, status = "pending") =>
+  /** With `nodeId`: that one document's request (a pane showing one change). */
+  reviewQueue: (nestId: string, status = "pending", nodeId?: string) =>
     queryOptions({
-      queryKey: keys.reviewQueue(nestId, status),
-      queryFn: () => api.getReviewQueue(nestId, status),
+      queryKey: keys.reviewQueue(nestId, status, nodeId),
+      queryFn: () => api.getReviewQueue(nestId, status, nodeId),
       staleTime: STALE.governance,
       // Someone else approving (or an agent filing) changes this list without
       // any action here, so it re-reads on focus and every half minute while

@@ -93,9 +93,9 @@ const Kbd = ({ children }: { children: React.ReactNode }) => (
 
 const GOVERNANCE: [string, string][] = [
   ["Just me", "Stewardship off. Saving publishes at once. Right for a personal nest."],
-  ["Me, with a paper trail", "Stewardship on, self-approve allowed. Every change waits for review and you approve your own — a history without ceremony."],
-  ["A team", "Stewards (viewer / editor / reviewer) per nest, tag or document. You cannot approve your own change; agents queue like everyone else."],
-  ["Prime documents", "Mark a document or tag as prime and it always needs a second person, even where self-approve is on."],
+  ["Me, with a paper trail", "Stewardship on, auto-publish allowed. Every change waits for review and you publish your own — a history without ceremony."],
+  ["A team", "Stewards (viewer / editor / reviewer) per nest, tag or document. You cannot publish your own change; agents queue like everyone else."],
+  ["Prime documents", "Mark a document or tag as prime and it always needs a second person, even where auto-publish is on."],
 ];
 
 export default function GuidePage() {
@@ -163,7 +163,7 @@ export default function GuidePage() {
             steps={[
               <>Write and save. With stewardship off that is it — the document is published. With it on, the save is a <b>draft</b>.</>,
               <><b>Submit for review</b>. Stewards are notified; you can withdraw until someone acts.</>,
-              <>A reviewer <b>approves</b> (published, visible to agents) or <b>rejects</b> with a note (back to draft).</>,
+              <>A reviewer <b>publishes</b> it (visible to agents), <b>sends it back</b> with a note (back to draft), or <b>rejects</b> it for good.</>,
             ]}
           />
           <div className="mt-4 grid gap-3 sm:grid-cols-2">

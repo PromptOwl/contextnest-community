@@ -1,4 +1,6 @@
-/** One row of the review workspace's queue: title, path, who and when. */
+/** One row of the review workspace's queue: title, where, who and when. A
+ *  review row shows no document id: people know a document by its title
+ *  (#768 W-5). A request about a folder or document names where it is. */
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -14,8 +16,8 @@ export function QueueRow({
   onOpen,
 }: {
   title: string;
-  /** The document's path; omitted for a request about the nest itself (an
-   *  access request), whose id means nothing to a person. */
+  /** Where a request points (a folder or document path). Omitted for reviews
+   *  and for a request about the nest itself, whose id means nothing. */
   path?: string;
   who: string;
   when: string;
@@ -41,7 +43,7 @@ export function QueueRow({
           {badge}
         </span>
         {path && (
-          <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground" title={path}>
+          <span className="mt-0.5 block truncate text-xs text-muted-foreground" title={path}>
             {path}
           </span>
         )}

@@ -1433,8 +1433,8 @@ export function DocumentsTab({
                               className="shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/30"
                               title={
                                 typeof node.prime === "boolean"
-                                  ? "Prime: flagged on this document. Always requires steward approval."
-                                  : "Prime: inherited from a prime tag. Always requires steward approval."
+                                  ? "Prime: flagged on this document. Every change goes to a reviewer."
+                                  : "Prime: inherited from a prime tag. Every change goes to a reviewer."
                               }
                               data-testid={`prime-badge-${node.id}`}
                             >

@@ -42,6 +42,7 @@ import {
   initialsOf,
   mergeStreamPages,
   postAction,
+  postChip,
   postDetail,
   postIdentity,
   toggleFacet,
@@ -51,6 +52,7 @@ import {
   reviewedPatch,
   startNewPostsPoll,
 } from "../lib/doc-stream";
+import { PUBLISH, publishedLine, verdictLine } from "../lib/lifecycle-status";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
@@ -443,11 +445,12 @@ export function StreamPost({
   const approve = async () => {
     setBusy("approve");
     try {
-      await api.approveNode(item.nestId, item.nodeId);
-      toast.success(`Approved "${item.title}"`);
+      // The post is one version; approving it must not publish a later one.
+      await api.approveNode(item.nestId, item.nodeId, undefined, item.version);
+      toast.success(`Published "${item.title}"`);
       onReviewed("approved");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Couldn't approve.");
+      toast.error(e instanceof Error ? e.message : "Couldn't publish.");
     } finally {
       setBusy(null);
     }
@@ -502,9 +505,9 @@ export function StreamPost({
           >
             {compactTime(item.at)}
           </time>
-          {(item.status === "draft" || inReview) && (
+          {postChip(item) && (
             <span className="ml-1 shrink-0 self-center rounded border px-1 text-[10px] leading-4 text-muted-foreground">
-              {inReview ? "in review" : "draft"}
+              {postChip(item)}
             </span>
           )}
         </div>
@@ -524,8 +527,13 @@ export function StreamPost({
         </div>
         {item.rejection && (
           <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-rejection">
-            Rejected by {item.rejection.by}
+            {verdictLine(item.rejection.kind, item.rejection.by)}
             {item.rejection.note && <>: “{item.rejection.note}”</>}
+          </p>
+        )}
+        {item.kind === "approved" && item.publishedBy && (
+          <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-published-by">
+            {publishedLine(item.publishedBy)}
           </p>
         )}
         {item.summary && (
@@ -547,8 +555,8 @@ export function StreamPost({
           )}
           {canReview && (
             <>
-              <ActionButton icon={Check} label="Approve" onClick={() => void approve()} disabled={busy !== null} data-testid="stream-approve">
-                {busy === "approve" ? <Loader2 className="h-3 w-3 animate-spin" /> : <span>Approve</span>}
+              <ActionButton icon={Check} label={PUBLISH} onClick={() => void approve()} disabled={busy !== null} data-testid="stream-approve">
+                {busy === "approve" ? <Loader2 className="h-3 w-3 animate-spin" /> : <span>{PUBLISH}</span>}
               </ActionButton>
               <ActionButton
                 icon={Undo2}

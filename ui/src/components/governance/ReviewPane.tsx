@@ -27,7 +27,7 @@ import {
   X,
 } from "lucide-react";
 import * as api from "../../lib/api";
-import { reads, useNodeStewards } from "../../lib/queries";
+import { keys, reads, useNodeStewards } from "../../lib/queries";
 import { decideWikiLinkAction } from "../../lib/wiki-preview";
 import { parseServerDate } from "@/lib/dates";
 import {
@@ -35,14 +35,17 @@ import {
   isReviewerOnly,
   readOnlyReason,
   requestChangesError,
+  propertyChanges,
+  reviewComparison,
+  withPropertySummary,
   type ReviewPaneTab,
+  type ReviewProperties,
 } from "../../lib/review-pane";
 import { MarkdownEditor } from "../MarkdownEditor";
-import { DiffViewer } from "./DiffViewer";
+import { ReviewChanges } from "./ReviewChanges";
 import { ReviewProvenance, provenanceRows } from "./ReviewProvenance";
 import { ReviewTaskDetails, isTaskLike } from "./ReviewTaskDetails";
 import { summarizeChange } from "./change-summary";
-import { unifiedDiff } from "./diff-util";
 import { rowDiffLines, tableRowDiff } from "../../lib/table-row-diff";
 import { crumbFolders } from "../../lib/review-queues";
 import { latestSendBack, reviewActivity } from "../../lib/review-activity";
@@ -51,6 +54,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { isSentBack, statusWord } from "@/lib/lifecycle-status";
+import { SEND_BACK_BUTTON_CLASS } from "@/lib/review-actions-style";
 
 interface ReviewPaneProps {
   nestId: string;
@@ -63,7 +68,9 @@ interface ReviewPaneProps {
   primeTags: string[];
   /** Always-include documents are prime too. */
   alwaysIncludeTags?: string[];
-  onApprove: (note?: string) => Promise<void>;
+  /** `baseVersion`: the version of the body this pane is showing; pass it to
+   *  api.approveNode so a newer save is refused, not published unread. */
+  onApprove: (note: string | undefined, baseVersion: number | undefined) => Promise<void>;
   onRequestChanges: (note: string) => Promise<void>;
   /** Decline for good (reason required). Omit to hide Reject. */
   onReject?: (note: string) => Promise<void>;
@@ -78,16 +85,19 @@ interface ReviewPaneProps {
    *  in a right rail. Default: the stacked pane of a nest's Review tab. */
   layout?: "stacked" | "workspace";
   nestName?: string;
+  /** Workspace: the breadcrumb's nest name opens the nest. */
+  onOpenNest?: () => void;
   /** Workspace: where this document stands. Default: in review. */
-  state?: "review" | "draft" | "sent_back";
+  state?: "review" | "draft" | "sent_back" | "rejected";
   /** Workspace: replaces the reviewer's decision (your own draft or submission). */
   panel?: ReactNode;
 }
 
 const STATE = {
-  review: { label: "In review", cls: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300", dot: "bg-amber-500" },
-  draft: { label: "Draft", cls: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
-  sent_back: { label: "Sent back", cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
+  review: { label: statusWord("pending_review"), cls: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300", dot: "bg-amber-500" },
+  draft: { label: statusWord("draft"), cls: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
+  sent_back: { label: statusWord("draft", "changes"), cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
+  rejected: { label: statusWord("rejected"), cls: "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300", dot: "bg-red-500" },
 } as const;
 
 function since(dateStr: string) {
@@ -117,6 +127,7 @@ export function ReviewPane({
   onClose,
   layout = "stacked",
   nestName,
+  onOpenNest,
   state = "review",
   panel,
 }: ReviewPaneProps) {
@@ -129,9 +140,21 @@ export function ReviewPane({
   const { data: versions } = useQuery(reads.nodeVersions(nestId, nodeId));
   const node = full?.node;
   const body: string = node?.content ?? "";
-  const approvedVersion = versions?.approvedVersion ?? null;
   const pendingVersion = request.version;
-  const hasPublished = approvedVersion != null && approvedVersion !== pendingVersion;
+  // What the reviewer compares against (PO-1678): a different published
+  // version, or nothing — because the document is new, or because the version
+  // under review is the published one sent for review again.
+  const comparison = versions
+    ? reviewComparison({
+        approvedVersion: versions.approvedVersion ?? null,
+        pendingVersion,
+        versions: (versions.versions ?? []) as Array<{ version: number; status?: string }>,
+      })
+    : null;
+  const approvedVersion = comparison?.kind === "changes" ? comparison.baseline : null;
+  const hasPublished = approvedVersion != null;
+  // The header's word for a change with nothing to compare against.
+  const unbasedLabel = comparison?.kind === "republished" ? "already published" : "first version";
 
   // The published body is fetched only once there is one to compare against.
   const { data: published, isLoading: publishedLoading } = useQuery({
@@ -140,6 +163,15 @@ export function ReviewPane({
     enabled: hasPublished,
   });
   const publishedBody = published?.content ?? null;
+  // The pending version's properties come from the same read as the published
+  // ones, so the two sides are built by one function: a live node read adds
+  // computed fields (time in status) that no stored version has, and that
+  // showed as a change on every review.
+  const { data: pending, isLoading: pendingLoading } = useQuery({
+    queryKey: ["review-pane-version", nestId, nodeId, pendingVersion],
+    queryFn: () => api.getNodeVersionContent(nestId, nodeId, pendingVersion),
+    enabled: hasPublished,
+  });
 
   const [tab, setTab] = useState<ReviewPaneTab>("preview");
   // Pick the default tab once per document, after we know whether a
@@ -149,10 +181,11 @@ export function ReviewPane({
     if (tabChosenFor === nodeId) return;
     // New document, versions still loading: drop the last document's tab.
     if (!versions) return setTab("preview");
-    // The workspace opens on the document itself; Changes is one click away.
-    setTab(workspace ? "preview" : defaultReviewTab({ approvedVersion, pendingVersion }));
+    // Every surface opens on what changed; the full draft is one click away
+    // (PO-1678 — My Work used to open on the whole document).
+    setTab(defaultReviewTab({ approvedVersion, pendingVersion }));
     setTabChosenFor(nodeId);
-  }, [versions, nodeId, approvedVersion, pendingVersion, tabChosenFor, workspace]);
+  }, [versions, nodeId, approvedVersion, pendingVersion, tabChosenFor]);
 
   // Inline decisions: no second dialog.
   const [mode, setMode] = useState<"idle" | "approve" | "changes" | "reject">("idle");
@@ -166,6 +199,20 @@ export function ReviewPane({
     setError(null);
     setLinkError(null);
   }, [nodeId]);
+
+  // The queue row can be stale: someone else decided it, the author withdrew
+  // it, or (production, 2026-12-07) the review row and the document disagree.
+  // The node read reports pending_review only while a pending review row
+  // exists, and the server answers a decision on a resolved review with
+  // NOT_IN_REVIEW. Either way: no Approve button, the real state, and the
+  // one action that works.
+  const [goneByServer, setGoneByServer] = useState(false);
+  useEffect(() => setGoneByServer(false), [nodeId]);
+  // Only "draft" and "rejected" are trusted from the read: a public-visibility
+  // reviewer is served the approved body labelled "published" even while a
+  // review is open, so "published" waits for the server's answer instead.
+  const notInReview =
+    state === "review" && (goneByServer || node?.status === "draft" || node?.status === "rejected");
 
   const lockedReason = readOnlyReason(request, currentUser);
   // Nest write access isn't enough: a reviewer/viewer steward on this document
@@ -190,11 +237,24 @@ export function ReviewPane({
     setProcessing(true);
     setError(null);
     try {
-      if (kind === "approve") await onApprove(note.trim() || undefined);
+      // The version on screen: the document's, or while it loads the
+      // request's, never none (an omitted version skips the check; R2-F4).
+      if (kind === "approve") await onApprove(note.trim() || undefined, node?.version ?? request.version);
       else if (kind === "reject" && onReject) await onReject(note.trim());
       else await onRequestChanges(note.trim());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      const code = (e as api.ApiError)?.body?.code;
+      if (code === "NOT_IN_REVIEW") setGoneByServer(true);
+      else setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
+      // Gone from review, or the author saved since this pane loaded
+      // (PO-1736): re-read the document and its request, so the pane shows
+      // where it stands and the next Publish carries the new version. Any
+      // other refusal leaves the pane as it is, with the server's words.
+      if (code === "NOT_IN_REVIEW" || code === "version_changed") {
+        void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
+        void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
+      }
+      if (code === "NOT_IN_REVIEW") void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
     } finally {
       setProcessing(false);
     }
@@ -239,15 +299,18 @@ export function ReviewPane({
       ]
     : [{ key: "preview", label: "Full draft", icon: Eye }];
   if (workspace) {
-    tabs.sort((a, b) => ["preview", "changes", "published"].indexOf(a.key) - ["preview", "changes", "published"].indexOf(b.key));
     for (const t of tabs) {
-      if (t.key === "preview") t.label = "Preview";
       if (t.key === "published") t.label = `Published v${approvedVersion}`;
     }
   }
   const typeLabel = type ? type.charAt(0).toUpperCase() + type.slice(1) : null;
+  const pendingProperties: ReviewProperties | null = pending?.properties ?? null;
+  const changedProperties =
+    published?.properties && pendingProperties ? propertyChanges(published.properties, pendingProperties) : [];
   const changeSummary =
-    hasPublished && publishedBody != null ? summarizeChange(publishedBody, body || "").text : null;
+    hasPublished && publishedBody != null
+      ? withPropertySummary(summarizeChange(publishedBody, body || ""), changedProperties)
+      : null;
 
   // The nest's people, so a version author or verdict is named by display
   // name, not email (PO-1640). Members-only read; empty otherwise.
@@ -259,14 +322,18 @@ export function ReviewPane({
     runId: request.runId,
     lastEdit: (node as { last_edit?: any } | undefined)?.last_edit ?? null,
   });
-  const verdict: any = state === "sent_back" ? latestSendBack(versions?.versions ?? []) : null;
+  const verdict: any = state === "sent_back" || state === "rejected" ? latestSendBack(versions?.versions ?? []) : null;
   const callout = verdict?.resolutionNote
     ? { tone: "back" as const, title: `${displayNameFor(verdict.resolvedBy, roster)} ${verdict.resolutionKind === "reject" ? "rejected this" : "asked for changes"}`, text: verdict.resolutionNote as string }
     : request.requestNote
       ? { tone: "note" as const, title: `${requester}’s note · submitted ${since(request.requestedAt)}`, text: request.requestNote }
       : null;
 
-  const decision = lockedReason ? (
+  const notInReviewBlock = (
+    <NotInReviewNotice title={workspace ? undefined : title} status={node?.status} version={node?.version} resolutionKind={(node as any)?.resolutionKind} onOpenDocument={() => onOpenDocument(nodeId)} />
+  );
+
+  const decision = notInReview ? notInReviewBlock : lockedReason ? (
           <div className="flex gap-2 text-sm text-muted-foreground" data-testid="review-pane-readonly">
             <Lock className="mt-0.5 h-4 w-4 shrink-0" />
             <p>{lockedReason}</p>
@@ -365,7 +432,7 @@ export function ReviewPane({
               {mode !== "approve" && mode !== "reject" && (
                 <Button
                   variant="outline"
-                  className={workspace ? undefined : "border-amber-300 text-amber-800 hover:bg-amber-50 hover:text-amber-900"}
+                  className={SEND_BACK_BUTTON_CLASS}
                   disabled={processing}
                   onClick={() => (mode === "changes" ? decide("changes") : setMode("changes"))}
                   data-testid="review-pane-request-changes"
@@ -385,7 +452,7 @@ export function ReviewPane({
                   disabled={processing || bodyLoading || !versions}
                   onClick={() => decide("approve")}
                   data-testid="review-pane-approve"
-                  title={`Publishes v${pendingVersion} as the live version.`}
+                  title="Publishes the change you are reading as the live version."
                 >
                   {processing ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -403,6 +470,27 @@ export function ReviewPane({
       <div className="min-w-0">
         {/* The text, three ways. */}
         <div className="min-w-0">
+          {comparison?.kind === "new" && state === "review" && (
+            // A first version has nothing to compare against: say so, so the
+            // full document is not mistaken for "the diff failed" (PO-1678).
+            <p
+              className="mb-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+              data-testid="review-pane-new-document"
+            >
+              <span className="font-medium">New document.</span> Nothing is published yet, so everything below is new.
+            </p>
+          )}
+          {comparison?.kind === "republished" && state === "review" && (
+            // A published document sent for review again is not new, and has
+            // no earlier text to compare with: v{n} is what readers see now.
+            <p
+              className="mb-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+              data-testid="review-pane-already-published"
+            >
+              <span className="font-medium">Already published.</span> v{comparison.version} is the published version, sent
+              for review again, so there are no changes to show. The full document is below.
+            </p>
+          )}
           {(workspace || tabs.length > 1) && (
             <div className="mb-3 flex gap-1 border-b" role="tablist">
               {tabs.map((t) => (
@@ -432,7 +520,7 @@ export function ReviewPane({
             </div>
           )}
           <div className="rounded-lg border bg-background">
-            {bodyLoading || (tab !== "preview" && publishedLoading) ? (
+            {bodyLoading || (tab !== "preview" && publishedLoading) || (tab === "changes" && pendingLoading) ? (
               // Never let "still loading" read as "empty": approving on an
               // empty box is the one mistake this pane must not invite.
               <p className="p-4 text-sm text-muted-foreground">Loading content…</p>
@@ -442,13 +530,16 @@ export function ReviewPane({
                   The published version can't be reconstructed, so there's nothing to compare.
                 </p>
               ) : (
-                <>
+                <ReviewChanges
+                  before={{ body: publishedBody, properties: published?.properties ?? null }}
+                  after={{ body: body || "", properties: pendingProperties }}
+                  baselineVersion={approvedVersion as number}
+                  pendingVersion={pendingVersion}
+                  docKey={nodeId}
+                  onOpenFull={() => setTab("preview")}
+                >
                   {type === "table" && <TableRowChanges before={publishedBody} after={body || ""} />}
-                  <DiffViewer
-                    patch={unifiedDiff(publishedBody, body)}
-                    className="border-0"
-                  />
-                </>
+                </ReviewChanges>
               )
             ) : (
               (tab === "published" ? publishedBody : body)?.trim() ? (
@@ -466,7 +557,7 @@ export function ReviewPane({
               ) : (
                 <p className="p-4 text-sm text-muted-foreground" data-testid="review-pane-empty-body">
                   This {typeLabel ? typeLabel.toLowerCase() : "document"} has no written description. What you are
-                  approving is in the details above.
+                  publishing is in the details above.
                 </p>
               )
             )}
@@ -482,13 +573,34 @@ export function ReviewPane({
         <div>
           <div className="flex items-center gap-2">
             <nav aria-label="Location" className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              {[nestName, ...crumbFolders(nodeId)].filter(Boolean).map((c, i) => (
+              {/* Nest › folders › the document, by its title: the nest and the
+                  document are links (#768 walk-through W-5). */}
+              {nestName && (
+                <span className="flex items-center gap-1.5">
+                  {onOpenNest ? (
+                    <button type="button" className="hover:text-foreground hover:underline" onClick={onOpenNest}>
+                      {nestName}
+                    </button>
+                  ) : (
+                    nestName
+                  )}
+                  <ChevronRight className="h-3 w-3 opacity-50" aria-hidden />
+                </span>
+              )}
+              {crumbFolders(nodeId).map((c, i) => (
                 <span key={i} className="flex items-center gap-1.5">
                   {c}
                   <ChevronRight className="h-3 w-3 opacity-50" aria-hidden />
                 </span>
               ))}
-              <span className="font-medium text-foreground">{nodeId.split("/").pop()}</span>
+              <button
+                type="button"
+                className="font-medium text-foreground hover:underline"
+                onClick={() => onOpenDocument(nodeId)}
+                data-testid="review-pane-crumb-document"
+              >
+                {title}
+              </button>
             </nav>
             <Button variant="ghost" size="icon" className="h-8 w-8 lg:hidden" onClick={onClose} aria-label="Close review">
               <X className="h-4 w-4" />
@@ -509,7 +621,7 @@ export function ReviewPane({
           <p className="mt-1.5 text-sm text-muted-foreground">
             <span className="font-medium text-foreground/80">{requester}</span>
             {" · "}
-            {hasPublished ? `based on v${approvedVersion}` : approvedVersion == null ? "first version" : "published"}
+            {hasPublished ? `based on v${approvedVersion}` : unbasedLabel}
             {" · "}v{pendingVersion}
             {" · "}
             {state === "review" ? "submitted" : "updated"} {since(request.requestedAt)}
@@ -559,7 +671,7 @@ export function ReviewPane({
           </div>
           <aside className="order-1 space-y-4 xl:order-2 xl:sticky xl:top-0 xl:self-start">
             <div className="rounded-lg border bg-card p-4 shadow-sm">
-              {panel ?? (
+              {notInReview ? notInReviewBlock : panel ?? (
                 <>
                   <p className="text-sm font-semibold">Waiting for review</p>
                   <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
@@ -632,11 +744,7 @@ export function ReviewPane({
             From <span className="font-medium text-foreground/80">{requester}</span> ·{" "}
             {since(request.requestedAt)}
             {" · "}
-            {hasPublished
-              ? `edits live v${approvedVersion} into v${pendingVersion}`
-              : approvedVersion == null
-                ? "first version"
-                : `v${pendingVersion}`}
+            {hasPublished ? `edits live v${approvedVersion} into v${pendingVersion}` : unbasedLabel}
             {typeLabel && <> · {typeLabel}</>}
           </p>
           <p
@@ -724,4 +832,60 @@ function TableRowChanges({ before, after }: { before: string; after: string }) {
       </ul>
     </div>
   );
+}
+
+/**
+ * A change that is no longer in review: what happened and the one action that
+ * works. Shared by the review pane and My Work, so neither offers Approve on a
+ * review the server no longer has.
+ */
+export function NotInReviewNotice({
+  title,
+  status,
+  version,
+  resolutionKind,
+  onOpenDocument,
+  onClose,
+}: {
+  /** The document it is about, when the card stands on its own (My Work,
+   *  after the row has gone): without it the card named nothing (W-4). */
+  title?: string;
+  status?: string | null;
+  version?: number | null;
+  /** How its review ended (GET /nodes/:id `resolutionKind`). */
+  resolutionKind?: string | null;
+  onOpenDocument: () => void;
+  onClose?: () => void;
+}) {
+  return (
+    <div className="space-y-2" data-testid="review-pane-not-in-review">
+      <p className="text-sm font-semibold">Not waiting for review</p>
+      {title && <p className="text-sm font-medium" data-testid="review-pane-not-in-review-title">{title}</p>}
+      <p className="text-xs text-muted-foreground">{notInReviewText(status, version, resolutionKind)}</p>
+      <div className="flex flex-col gap-2">
+        <Button variant="outline" size="sm" onClick={onOpenDocument} data-testid="review-pane-open-document">
+          <FileText className="mr-2 h-4 w-4" aria-hidden /> Open document
+        </Button>
+        {onClose && (
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** What happened to a change that is no longer in review, in one sentence. */
+export function notInReviewText(status?: string | null, version?: number | null, resolutionKind?: string | null): string {
+  if (isSentBack(status, resolutionKind)) {
+    return "It was sent back to the author. They can revise it and submit it again.";
+  }
+  if (status === "published" || status === "approved") {
+    return `It was already published${version ? `: version ${version} is live` : ""}. Open the document to see it.`;
+  }
+  if (status === "rejected") {
+    return "A reviewer rejected it for good. The author can start a new review.";
+  }
+  return "It was withdrawn or changed, so there is nothing to publish right now. Open the document to see where it stands.";
 }
