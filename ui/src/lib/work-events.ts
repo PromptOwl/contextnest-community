@@ -19,6 +19,10 @@ export type WorkSignal = "work.changed" | "chat.changed" | "resync";
 /** The one slow re-read every visible tab does, stream or no stream. */
 export const FALLBACK_MS = 90_000;
 
+/** A tab with no stream (no Web Locks on plain-HTTP LAN hosts, or nobody signed
+ *  in) keeps the 30 s poll it had before the stream existed. */
+export const NO_STREAM_MS = 30_000;
+
 /** A query filter for `invalidateQueries`: a key prefix, or a test on the key. */
 export type WorkFilter = { queryKey: readonly unknown[] } | { predicate: (q: { queryKey: readonly unknown[] }) => boolean };
 
@@ -115,7 +119,8 @@ export interface WorkSignalDeps {
  *   the lock and opens its own.
  * - Every stream open is a `resync`, the first included: whatever happened
  *   while no stream was up is re-read.
- * - No Web Locks, or nobody signed in: no stream. One stream per tab would
+ * - No Web Locks, or nobody signed in: no stream, and the timer runs at
+ *   NO_STREAM_MS. One stream per tab would
  *   have each tab's stream end another's at the server's five-stream cap,
  *   in a loop. Such a tab has the timer only.
  * - The timer runs in every tab, whatever the stream's state (see the top
@@ -126,7 +131,7 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
   const stops = [
     d.every(() => {
       if (d.visible()) resync();
-    }, FALLBACK_MS),
+    }, d.me && d.locks ? FALLBACK_MS : NO_STREAM_MS),
     d.onVisible(resync),
   ];
   if (d.me && d.locks) {
