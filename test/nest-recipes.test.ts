@@ -127,7 +127,7 @@ describe("AC10: the bundled recipes parse, fit the caps and name nobody", () => 
   it("the agent kinds are the C10 hire catalog's, and the distill target is the onboarding ontology's", async () => {
     const { KINDS } = await import("../src/hire/catalog.js");
     expect([...SEED_AGENT_KINDS].sort()).toEqual([...KINDS].sort());
-    const { ONTOLOGY_SLUG } = await import("../src/onboarding/distill.js");
+    const { ONTOLOGY_SLUG } = await import("../src/distill/service.js");
     expect(DISTILL_TARGET).toBe(ONTOLOGY_SLUG);
   });
 
