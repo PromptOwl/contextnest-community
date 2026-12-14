@@ -147,8 +147,9 @@ export const HISTORICAL_MIGRATIONS = [
   "116_review_path_indexes",
   "117_surface_connect_slack",
   "117_nest_slack_link_access",
-  "118_surface_approval_dms",
+  "118_hootie_batches",
   "120_orphan_chat_memberships",
+  "121_surface_approval_dms",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1824,13 +1825,23 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS slack_link_access TEXT NOT NULL DEFAULT 'ask_owner';");
   if (pendingOnce.has("117_nest_slack_link_access")) await db.exec(SLACK_LINK_ACCESS_BACKFILL);
 
-  // Migration 118 parity: Approvals in Slack (PO-1762). The DM rows and the
-  // admin switch "Send approvals to people in Slack". Idempotent.
-  await db.exec(approvalDmsPostgres(NOW));
-
+  // Migration 118 parity: Hootie's confirm cards (F8).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+  `);
   // Migration 120 parity: chat membership rows left behind by people removed
   // from a private nest (rollup 4 walk-through W-2). Once.
   if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+
+  // Migration 121 parity: Approvals in Slack (PO-1762). The DM rows and the
+  // admin switch "Send approvals to people in Slack". Idempotent.
+  await db.exec(approvalDmsPostgres(NOW));
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

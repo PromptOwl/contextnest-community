@@ -24,8 +24,17 @@ export interface Budget {
   /** Extra searches the model may run (ticket B's cap is 2). */
   searches: number;
   reads: number;
+  /** Looking up a colleague by name (find_people): its own small allowance,
+   *  so finding a person never costs a search or a read. Default LOOKUPS. */
+  lookups?: number;
   wallClockMs: number;
 }
+
+/** People lookups a turn may make when its budget doesn't say. */
+export const LOOKUPS = 4;
+
+/** Every tool call a turn may make, all kinds together. */
+export const callCap = (b: Budget): number => b.searches + b.reads + (b.lookups ?? LOOKUPS);
 
 export const EFFORT_PRESETS: Record<EffortPreset, Budget> = {
   quick: { searches: 1, reads: 3, wallClockMs: 10_000 },
@@ -36,7 +45,9 @@ export const EFFORT_PRESETS: Record<EffortPreset, Budget> = {
 /** Until the admin setting lands (H6a), every nest runs Standard. */
 export const DEFAULT_EFFORT: EffortPreset = "standard";
 
-export type ToolKind = "search" | "read";
+/** The budget bucket a tool spends: "search", "read", or one a provider
+ *  declares (people's "lookup"), which gets the `lookups` allowance. */
+export type ToolKind = string;
 
 export interface TurnCaller {
   userId: string;
@@ -45,8 +56,12 @@ export interface TurnCaller {
   apiKeyId: null;
 }
 
+/** The key a node has in a turn that spans nests: ids are unique per nest only. */
+export const nestNodeKey = (nestId: string, nodeId: string): string => `${nestId}\u0000${nodeId}`;
+
 export class TurnContext {
-  readonly nestId: string;
+  /** The one nest a nest's Hootie asks about; null on Home, across nests. */
+  readonly nestId: string | null;
   readonly turnId: string;
   readonly caller: TurnCaller;
   /** The raw user message, verbatim, for deterministic checks. */
@@ -56,7 +71,10 @@ export class TurnContext {
   readonly allowNodes = new Map<string, string>();
   /** board id → name. */
   readonly allowBoards = new Map<string, string>();
-  readonly used: Record<ToolKind, number> = { search: 0, read: 0 };
+  /** Across nests (Home): `nestNodeKey(nest, id)` → title. The same rule as
+   *  `allowNodes`, with the nest in the key. */
+  readonly allowNestNodes = new Map<string, string>();
+  readonly used: Record<ToolKind, number> = { search: 0, read: 0, lookup: 0 };
   rejectedCall = false;
   /** A call was refused for budget or time: no more looking this turn. */
   exhausted = false;
@@ -64,7 +82,7 @@ export class TurnContext {
   private readonly startedAt: number;
 
   constructor(opts: {
-    nestId: string;
+    nestId: string | null;
     turnId: string;
     caller: { userId: string; email: string };
     userText: string;
@@ -83,6 +101,16 @@ export class TurnContext {
   /** Called only with what a server read returned for this caller. */
   allowNode(id: string, title: string): void {
     if (!this.allowNodes.has(id)) this.allowNodes.set(id, title);
+  }
+
+  /** Across nests: called only with what a server read returned. */
+  allowInNest(nestId: string, id: string, title: string): void {
+    const key = nestNodeKey(nestId, id);
+    if (!this.allowNestNodes.has(key)) this.allowNestNodes.set(key, title);
+  }
+
+  allowedInNest(nestId: string, id: string): boolean {
+    return this.allowNestNodes.has(nestNodeKey(nestId, id));
   }
 
   allowBoard(id: string, name: string): void {
@@ -137,12 +165,12 @@ export function admitBoard(ctx: TurnContext, ref: unknown): string | null {
  * budget is used up or the wall-clock cap has passed.
  */
 export function spend(ctx: TurnContext, kind: ToolKind): boolean {
-  const cap = kind === "search" ? ctx.budget.searches : ctx.budget.reads;
-  if (ctx.exhausted || ctx.used[kind] >= cap || ctx.elapsedMs() > ctx.budget.wallClockMs) {
+  const cap = kind === "search" ? ctx.budget.searches : kind === "read" ? ctx.budget.reads : (ctx.budget.lookups ?? LOOKUPS);
+  if (ctx.exhausted || (ctx.used[kind] ?? 0) >= cap || ctx.elapsedMs() > ctx.budget.wallClockMs) {
     ctx.exhausted = true;
     return false;
   }
-  ctx.used[kind]++;
+  ctx.used[kind] = (ctx.used[kind] ?? 0) + 1;
   return true;
 }
 
@@ -152,6 +180,14 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export function stoppedLine(ctx: TurnContext): string {
   return `I stopped looking after ${plural(ctx.used.search, "search", "searches")} and ${plural(ctx.used.read, "read", "reads")}.`;
 }
+
+/**
+ * Questions one person may ask per window, across ALL nests and surfaces —
+ * the budget guards one server-wide key, so it is keyed per user. Each is a
+ * paid external call: a looping client must hit a ceiling, invisible to
+ * someone working through a topic.
+ */
+export const CHAT_BUDGET = { max: 30, windowMs: 5 * 60_000 };
 
 /** Time the answer itself gets after the looking budget (§3.12). */
 export const ANSWER_GRACE_MS = 30_000;

@@ -21,7 +21,9 @@
  * `surface_settings.approvals_dm` is the admin switch "Send approvals to
  * people in Slack" (E1), on by default.
  *
- * One DDL string for both drivers (SQLite migration 118, Postgres parity).
+ * One DDL string for both drivers (SQLite migration 121, Postgres parity).
+ * It ran as 118_surface_approval_dms on preview builds of its PR. Every
+ * statement is IF NOT EXISTS, so a re-run under 121 changes nothing.
  */
 export const APPROVAL_DM_KINDS = ["review", "summary", "verdict"] as const;
 export const APPROVAL_DM_STATES = ["sending", "open", "sent", "batched", "closed", "failed"] as const;
@@ -69,7 +71,7 @@ export function approvalDmsDdl(now: string): string {
 /** The admin switch (E1): [table, column, type]. */
 export const APPROVAL_DM_SETTINGS_COLUMN: [string, string, string] = ["surface_settings", "approvals_dm", "INTEGER NOT NULL DEFAULT 1"];
 
-/** Migration 118 parity (Postgres): idempotent, runs on each boot. */
+/** Migration 121 parity (Postgres): idempotent, runs on each boot. */
 export function approvalDmsPostgres(now: string): string {
   const [t, c, ty] = APPROVAL_DM_SETTINGS_COLUMN;
   return `${approvalDmsDdl(now)}\n    ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS ${c} ${ty};`;

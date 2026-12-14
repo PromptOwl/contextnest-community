@@ -85,6 +85,8 @@ export const keys = {
   // precisely for the callers who don't have it.
   mentionable: (nestId: string) =>
     [...keys.nest(nestId), "mentionable"] as const,
+  /** Home's @ picker: the people across every nest (GET /hootie/people). */
+  homePeople: () => ["hootie", "people"] as const,
   // Channels (PO-1189). The list is the polled "anything new?" read; each
   // channel's timeline and each open thread are their own entries, which the
   // page updates in place from the "what is new" read rather than refetching.
@@ -913,6 +915,12 @@ export const reads = {
     queryOptions({
       queryKey: keys.collaborators(nestId),
       queryFn: () => api.listCollaborators(nestId),
+      staleTime: STALE.reference,
+    }),
+  homePeople: () =>
+    queryOptions({
+      queryKey: keys.homePeople(),
+      queryFn: () => api.listHomePeople(),
       staleTime: STALE.reference,
     }),
   mentionable: (nestId: string) =>

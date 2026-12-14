@@ -3074,19 +3074,23 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("117_nest_slack_link_access");
   }
 
-  // 118: Approvals in Slack (PO-1762, PRD §A–C, E). One row per DM the Nest
-  //   app sends about a review (the request with its buttons, a burst
-  //   summary, the submitter's verdict), and the admin switch "Send approvals
-  //   to people in Slack" (on by default). Shared DDL with Postgres
-  //   (src/surfaces/schema-ddl-approvals.ts).
-  if (!hasMigration("118_surface_approval_dms")) {
-    db.transaction(() => {
-      db.exec(approvalDmsDdl("(datetime('now'))"));
-      const [table, column, type] = APPROVAL_DM_SETTINGS_COLUMN;
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    })();
-    recordMigration("118_surface_approval_dms");
+  // 118: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  //   Was 108, 111, then 116_hootie_batches on preview builds; renumbered
+  //   after rollups 3 and 4 (116, 117) when the rollups were stacked. The
+  //   DDL is IF NOT EXISTS, so a database that ran it under an old id
+  //   re-runs it harmlessly.
+  if (!hasMigration("118_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("118_hootie_batches");
   }
 
   // 120: chat membership rows left behind by people removed from a private
@@ -3098,6 +3102,25 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("120_orphan_chat_memberships")) {
     db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
     recordMigration("120_orphan_chat_memberships");
+  }
+
+  // 121: Approvals in Slack (PO-1762, PRD §A–C, E). One row per DM the Nest
+  //   app sends about a review (the request with its buttons, a burst
+  //   summary, the submitter's verdict), and the admin switch "Send approvals
+  //   to people in Slack" (on by default). Shared DDL with Postgres
+  //   (src/surfaces/schema-ddl-approvals.ts).
+  //   Was 118_surface_approval_dms on this PR's preview builds; renumbered
+  //   after the stack's 118 (rollup 5), 119 (rollup 7) and 120 (rollup 4).
+  //   The DDL is IF NOT EXISTS and the column is checked before it is added,
+  //   so a database that ran it under the old id re-runs it harmlessly.
+  if (!hasMigration("121_surface_approval_dms")) {
+    db.transaction(() => {
+      db.exec(approvalDmsDdl("(datetime('now'))"));
+      const [table, column, type] = APPROVAL_DM_SETTINGS_COLUMN;
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    })();
+    recordMigration("121_surface_approval_dms");
   }
 }
 

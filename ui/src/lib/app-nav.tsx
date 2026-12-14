@@ -16,12 +16,13 @@ export interface AppNav {
     tab?: string,
   ) => void;
   /** Open a document straight from a queue row — `thread` focuses that
-   *  comment thread (the ?thread= deep link). */
+   *  comment thread (the ?thread= deep link); `read` opens the read view
+   *  even for an editor (a source Hootie cited, PO-1649). */
   openReview: (
     nestId: string,
     nestName: string,
     nodeId: string,
-    opts?: { thread?: string },
+    opts?: { thread?: string; read?: boolean },
   ) => void;
   /** Open a change waiting for review in My Work, in the side-by-side pane
    *  that opens on its changes. This is the one place a review is decided,

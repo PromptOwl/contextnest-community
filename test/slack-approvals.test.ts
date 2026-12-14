@@ -828,6 +828,18 @@ describe("C3: bursts become one summary", () => {
     expect(summaries).toHaveLength(1);
     expect(summaries[0].text).toMatch(/^2 more review requests/);
   });
+
+  it("requests whose DM failed still count: Slack coming back mid-burst sends a summary, not a flood", async () => {
+    slack.fail.set("chat.postMessage", "service_unavailable");
+    const failed: string[] = [];
+    for (let i = 0; i < 5; i++) failed.push((await submitted()).review.id);
+    for (const id of failed) expect((await dmFor(id, dana.userId)).state).toBe("failed");
+    slack.fail.clear();
+    await submitted(); // the 6th request in 2 minutes, the first Slack accepts
+    const mine = postsTo("U_DANA");
+    expect(mine.filter((p) => actionIds(p).includes("review_approve"))).toHaveLength(0);
+    expect(mine.filter((p) => /came in at once/.test(p.text))).toHaveLength(1);
+  });
 });
 
 // ═══ A6: overdue ═════════════════════════════════════════════════════════════

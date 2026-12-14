@@ -118,7 +118,6 @@ interface Meta {
   x: number;
 }
 
-/** B2: the version a review DM button or dialog names, if it is a real one. */
 /**
  * A review decision from a DM. It runs after Slack has had its 200, so a failure it doesn't
  * handle itself (a database error while checking the DM, before anything is decided) must
@@ -133,6 +132,7 @@ async function decideOrSay(req: Parameters<typeof decideFromDm>[0]): Promise<voi
   }
 }
 
+/** B2: the version a review DM button or dialog names, if it is a real one. */
 function shownVersion(x: unknown): number | undefined {
   return typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined;
 }
@@ -485,6 +485,9 @@ async function onViewSubmission(install: InstallRow, p: Record<string, any>): Pr
     if (!dm || dm.install_id !== install.id || dm.surface_user_id !== user || !dm.conversation_id || (meta.rk !== "changes" && meta.rk !== "reject")) return refuse;
     const note = (inputValue(values, "note") ?? "").trim();
     if (!note) return { status: 200, body: { response_action: "errors", errors: { note: "Write a note for the author." } } };
+    // A dialog carries no channel, so the origin's channel is the DM's own and the
+    // channel check in authorizeDm always passes here. The signed metadata, the
+    // user, the team and the DM's owner (checked above) carry that check instead.
     const origin: Origin = { source: "card", team_id: team, enterprise_id: p.enterprise?.id ? String(p.enterprise.id) : null, channel_id: dm.conversation_id, clicker_home_team: p.user?.team_id ? String(p.user.team_id) : team };
     const r = responder(install, { ...p, channel: { id: dm.conversation_id } });
     // As L3: a link changed since the dialog opened asks "Is this you?" again.

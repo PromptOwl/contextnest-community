@@ -52,6 +52,7 @@ import {
 } from "../lib/collaborator-confirm";
 import { PersonCombobox } from "./PersonCombobox";
 import { SearchableSelect } from "./SearchableSelect";
+import { ROLE_WORDS } from "../../../src/shared/glossary-words";
 
 export interface Collaborator {
   id: string;
@@ -81,9 +82,9 @@ export const COLLAB_PERMISSIONS: {
   label: string;
   hint: string;
 }[] = [
-  { value: "read", label: "Viewer", hint: "Read only" },
-  { value: "write", label: "Editor", hint: "Read and edit documents" },
-  { value: "admin", label: "Admin", hint: "Full access except deleting the nest" },
+  { value: "read", label: ROLE_WORDS.read, hint: "Read only" },
+  { value: "write", label: ROLE_WORDS.write, hint: "Read and edit documents" },
+  { value: "admin", label: ROLE_WORDS.admin, hint: "Full access except deleting the nest" },
 ];
 
 // Rank for the escalation cap — mirrors permissionLevel() in

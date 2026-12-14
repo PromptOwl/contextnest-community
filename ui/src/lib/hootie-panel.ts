@@ -157,3 +157,14 @@ export function answerReadyLine(d: { actions: number; proposals: number; answerO
 export function answerOnlyBanner(name: string): string {
   return `Answer-only mode. This model connection can't use tools right now, so ${name} answered from what it found without opening anything or looking again. An admin can switch models in Settings.`;
 }
+
+/**
+ * The line under Hootie's name: what it is asking about. `documentTitle`
+ * undefined = no document open; null = open, title not loaded yet. `across`:
+ * Home, no nest picked — Hootie asks across every nest the person can read.
+ */
+export function hootieScopeLabel(p: { nestName: string | null; documentTitle?: string | null; across: boolean }): string {
+  if (!p.nestName) return p.across ? "Asking across your nests" : "Pick a nest to ask about";
+  if (p.documentTitle !== undefined) return `Asking about ${p.documentTitle ? `“${p.documentTitle}”` : "this document"} in ${p.nestName}`;
+  return `Asking about ${p.nestName}`;
+}

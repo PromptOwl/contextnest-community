@@ -307,6 +307,8 @@ export async function getHealth() {
     subagent_max_depth?: number;
     subagent_max_children?: number;
     runner_key_configured?: boolean;
+    /** PO-1633: why there is no model key; null once one resolves. */
+    model_key_reason?: string | null;
     /** Hootie in the nest (default OFF — admins opt in). Off → the launcher
      *  is hidden and POST /nests/:id/chat 404s. */
     hootie_enabled?: boolean;
@@ -531,6 +533,8 @@ export interface AdminSettings {
   anthropic_api_key?: string | null;
   /** Which key Hootie's calls use: own (the server's gateway) or promptowl (credits). */
   model_source?: "own" | "promptowl" | null;
+  /** PO-1633: the same sentence /health carries; null while a credential resolves. */
+  model_key_reason?: string | null;
   /** po-1419: a failing own key falls back to PromptOwl's gateway (default on). */
   model_fallback_promptowl?: boolean;
   /** Whether the licence has a PromptOwl gateway to fall back to (read-only). */
@@ -4419,6 +4423,13 @@ export async function listMentionablePeople(nestId: string) {
   );
 }
 
+/** Home's `@` picker (GET /hootie/people): the people the caller can
+ *  @mention across their nests — each nest's roster, behind the same gate
+ *  as /mentionable — with the nests they share. */
+export async function listHomePeople() {
+  return request<{ people: Array<{ email: string; name: string | null; nests: Array<{ id: string; name: string }> }> }>(`/hootie/people`);
+}
+
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */
@@ -5580,17 +5591,25 @@ export interface HootieNode {
   url?: string;
   tags: string[];
   type: string;
+  /** On Home (across nests): the nest the node is in. */
+  nest_id?: string;
+  nest_name?: string;
 }
 
-export type HootieMention =
-  | {
-      status: "posted";
-      node_id: string;
-      node_title: string;
-      thread_id: string;
-      notified: number;
-    }
-  | { status: "undeliverable"; reason: "no_anchor" | "channel" | "post_failed" };
+export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard } from "../../../src/hootie/cards";
+
+/**
+ * The person's answer to a Hootie confirm card (POST /hootie/confirm): the
+ * approved actions run once, as them; `approve: []` cancels. A removal needs
+ * `strong` (the card's second step), else 409 `confirm_strong`.
+ */
+export function confirmHootie(body: {
+  batch: string;
+  approve: Array<{ id: string; edits?: Record<string, string> }>;
+  strong?: boolean;
+}): Promise<{ status: "done" | "cancelled"; results: import("../../../src/hootie/cards").ConfirmResult[] }> {
+  return request("/hootie/confirm", { method: "POST", body: JSON.stringify(body) });
+}
 
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
  *  (`search_nest`, `get_node`, `board_items`, …) or `broaden` (the server's
@@ -5619,8 +5638,9 @@ export interface HootieTurn {
  * Non-2xx responses (feature off, no key, 400, 429) throw the same ApiError
  * shape as request(), with the JSON body on `err.body`.
  */
+/** `nestId` null asks Home's Hootie, across every nest the person can read. */
 export async function chatWithHootie(
-  nestId: string,
+  nestId: string | null,
   body: { message: string; node_id?: string | null; history?: HootieTurn[] },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
@@ -5628,10 +5648,11 @@ export async function chatWithHootie(
     /** Hootie is working (searching the nest again). Text received before
      *  it is superseded: the answer starts over with the next delta. */
     status?: (s: HootieStatus) => void;
+    /** A tool handed the panel a card (src/hootie/cards.ts). */
+    card?: (c: import("../../../src/hootie/cards").HootieCard) => void;
     done?: (d: {
       answer: string;
       cited: HootieNode[];
-      mention: HootieMention | null;
       answer_only?: HootieAnswerOnly | null;
       trail?: { searches: number; reads: number; broadened: boolean };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
@@ -5641,7 +5662,7 @@ export async function chatWithHootie(
   },
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/nests/${nestId}/chat`, {
+  const res = await fetch(nestId ? `${API_BASE}/nests/${nestId}/chat` : `${API_BASE}/hootie/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
@@ -5685,6 +5706,7 @@ export async function chatWithHootie(
     if (event === "meta") on.meta?.(payload);
     else if (event === "delta") on.delta?.(payload.text ?? "");
     else if (event === "status") on.status?.({ tool: String(payload.tool ?? ""), text: String(payload.text ?? "") });
+    else if (event === "card") on.card?.(payload);
     else if (event === "done") on.done?.(payload);
     else if (event === "error") on.error?.(payload.error ?? "Something went wrong.");
   };
@@ -5913,7 +5935,7 @@ export interface MetacognitionAgentConfig {
   scope: { read: string[]; propose: string[] };
   caps: { max_steps: number; max_tokens: number; max_seconds: number; max_proposals: number; max_comments?: number };
   feeds: Array<{ name: string; url: string }>;
-  mcp_servers: Array<{ name: string; url: string; allowed_tools: string[]; auth_env?: string }>;
+  mcp_servers: Array<{ name: string; url: string; allowed_tools: string[]; auth_env?: string; hootie_use?: "write" | "read"; read_tools?: string[] }>;
   model: string | null;
   /** Who it may notify (CU-wdqcq05rkq). Empty recipients = off. */
   notify?: MetacognitionNotifyConfig;

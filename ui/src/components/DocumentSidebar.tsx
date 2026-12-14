@@ -108,11 +108,11 @@ export function DocumentSidebar({
   // One rail everywhere: the nest list is the same on the dashboard as inside
   // a nest. Only the current nest is unfolded.
   const nests = useQuery({ ...reads.nestList() });
-  const { isAdmin, authMode, navColor, hootieEnabled, runnerKeyConfigured, docStreamEnabled } = useAuth();
+  const { isAdmin, authMode, navColor, hootieEnabled, docStreamEnabled } = useAuth();
   const rail = navRail(navColor);
   // Chat is here for a member somewhere, for anyone who can ask Hootie, and
   // for a reader who only has Stream (Chat's cross-nest feed).
-  const chatAvailable = (chat.data?.nests.length ?? 0) > 0 || docStreamEnabled || (hootieEnabled && (runnerKeyConfigured || isAdmin));
+  const chatAvailable = (chat.data?.nests.length ?? 0) > 0 || docStreamEnabled || hootieEnabled;
   // Which nests are unfolded. The current one always is; others open on click
   // and load their tree on demand.
   const [openNests, setOpenNests] = useState<Set<string>>(

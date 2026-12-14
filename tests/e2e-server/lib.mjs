@@ -68,6 +68,7 @@ export function readSettings(env) {
     baseUrl: `http://127.0.0.1:${port}`,
     licenseUrl: `http://127.0.0.1:${licensePort}`,
     dataRoot: env.E2E_DATA_ROOT || null,
+    scriptedModel: env.E2E_SCRIPTED_MODEL !== 'false',
     accounts: /** @type {Array<{email: string, password: string, name: string}>} */ (accounts),
     serverCommand: (env.E2E_SERVER_CMD || 'node dist/index.js').split(' ').filter(Boolean),
   };
@@ -100,6 +101,11 @@ export function serverEnv(settings, dataRoot, nodeOptions = '') {
     SMTP_URL: `smtp://127.0.0.1:${settings.smtpPort}`,
     NOTIFY_EMAIL_FROM: 'e2e-server@example.com',
     DRIFT_SCAN_INTERVAL_MS: '0',
+    // Hootie answers from scripts (src/hootie/scripted-model.ts), never a real
+    // model: specs store a message's turns with POST /hootie/script. Test only;
+    // a server with NODE_ENV=production refuses to start with it.
+    // E2E_SCRIPTED_MODEL=false starts the server with no model (Hootie's no-key screens).
+    HOOTIE_SCRIPTED_MODEL: settings.scriptedModel === false ? 'false' : 'true',
     ...FEATURE_ENV,
   };
 }
