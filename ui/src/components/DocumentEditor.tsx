@@ -1,4 +1,5 @@
 /** DocumentEditor — create/edit view; `nodeId === "new"` → POST, else PATCH. Server enforces 403. */
+import { opensInEditor, showsEditingControls } from "../lib/document-mode";
 import {
   useCallback,
   useDeferredValue,
@@ -14,6 +15,7 @@ import { DOCUMENT_SHARED_EVENT, type DocumentShared } from "../lib/mention-invit
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
+import { prefetchedNode } from "../lib/source-prefetch";
 import { readDraft, writeDraft, clearDraft } from "../lib/draft";
 import { canSaveTagsAlone, saveOutcome } from "../lib/save-outcome";
 import { stripLeadingTitle } from "../lib/reader";
@@ -247,6 +249,9 @@ interface DocumentEditorProps {
    *  emphasized in the rail, and its anchored quote scrolled into view.
    *  Set by the nest activity feed / ?thread= deep link. */
   initialThreadId?: string;
+  /** Open in the read view even for someone who can edit — a source Hootie
+   *  cited (PO-1649). The Edit button still opens the editor. */
+  startInRead?: boolean;
   /** Prior wiki-link hops, oldest first; rendered as clickable chips. */
   breadcrumb?: BreadcrumbEntry[];
   /** Jump to ancestor at `index`; drops entries after it. */
@@ -271,6 +276,7 @@ export function DocumentEditor({
   nodeId,
   initialFolder,
   initialThreadId,
+  startInRead = false,
   isOwner = false,
   onBack,
   onSaved,
@@ -986,6 +992,19 @@ export function DocumentEditor({
   const loadedTitleRef = useRef<string>("");
 
   const [loading, setLoading] = useState(!isNew);
+  // A source opened to be read usually arrives from the press's own fetch:
+  // its loading line waits 200 ms so a quick load does not flash "Loading…"
+  // (PO-1662). Every other open shows the line at once, as it always did.
+  const [slowLoad, setSlowLoad] = useState(false);
+  const showLoadingLine = !startInRead || slowLoad;
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoad(false);
+      return;
+    }
+    const t = setTimeout(() => setSlowLoad(true), 200);
+    return () => clearTimeout(t);
+  }, [loading]);
   // Cached nest node list (with content) — feeds both the backlinks panel
   // and wiki-link hover previews from one fetch. Best-effort.
   const [nestNodes, setNestNodes] = useState<
@@ -1190,7 +1209,9 @@ export function DocumentEditor({
     setLoading(true);
     setLoadFailed(false);
     try {
-      const { node } = await qc.fetchQuery(reads.node(nestId, nodeId));
+      // Opened to be read (a cited source, PO-1649): a copy fetched moments
+      // ago when the pointer rested on it is used as is (PO-1662).
+      const { node } = await qc.fetchQuery(startInRead ? prefetchedNode(nestId, nodeId) : reads.node(nestId, nodeId));
       // Coerce to strings — YAML frontmatter can parse `title: 123` as a
       // number, and `title.trim()` later would throw "trim is not a function".
       const loadedTitle = node?.title == null ? "" : String(node.title);
@@ -1278,7 +1299,7 @@ export function DocumentEditor({
     } finally {
       setLoading(false);
     }
-  }, [isNew, nestId, nodeId]);
+  }, [isNew, nestId, nodeId, startInRead]);
 
   const loadVersions = useCallback(async () => {
     if (isNew) {
@@ -2133,15 +2154,19 @@ export function DocumentEditor({
   // straight into the live editor instead of view → click → edit, which
   // remounts DocumentViewer→MarkdownEditor and loses the caret/reflows.
   // Read-only sessions (view-only / locked / reviewer) keep the rendered view.
-  // Waits for this document's steward rows: before they load a reviewer-only
-  // steward with nest write access looked like an editor, and the editor
-  // opened with Save draft and Submit for review the server then refused.
+  // Opened to be read: the type picker and the Prime / Always include
+  // switches wait for Edit too (PO-1649).
+  const editingControls = showsEditingControls({ readFirst: startInRead, mode });
+  // A document opened to be read (a source Hootie cited) stays in the
+  // rendered view until the person presses Edit (PO-1649). It also waits for
+  // this document's steward rows: before they load a reviewer-only steward
+  // with nest write access looked like an editor (#768 walk-through W-6).
   useEffect(() => {
     // canEditContent too: without it a reader the nest flags don't catch (a
     // steward not shared on the nest) flipped edit -> view -> edit forever.
-    if (loading || !rolesLoaded || mode === "edit" || commentMode || isPdfNode) return;
-    if (!isViewOnly && !isLocked && !isReviewerOnly && canEditContent) setMode("edit");
-  }, [loading, rolesLoaded, isViewOnly, isLocked, isReviewerOnly, canEditContent, mode, commentMode, isPdfNode]);
+    if (!rolesLoaded || !canEditContent) return;
+    if (opensInEditor({ loading, mode, commentMode, isPdfNode, isViewOnly, isLocked, isReviewerOnly, readFirst: startInRead })) setMode("edit");
+  }, [loading, rolesLoaded, canEditContent, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode, startInRead]);
   // Someone who can't edit this document never stays in the editor: its
   // controls are absent for them, not merely refused (#768 walk-through W-6).
   useEffect(() => {
@@ -3161,9 +3186,13 @@ export function DocumentEditor({
             )}
 
             {loading ? (
-              <div className="flex items-center justify-center py-20 text-muted-foreground">
-                <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                Loading document...
+              <div className="flex items-center justify-center py-20 text-muted-foreground" aria-busy="true">
+                {showLoadingLine && (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                    Loading document...
+                  </>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -3276,7 +3305,7 @@ export function DocumentEditor({
                       className="text-4xl font-bold leading-tight tracking-tight text-foreground"
                       data-testid="document-editor-title"
                     >
-                      {title || (loading ? "Loading…" : "Untitled")}
+                      {title || (loading ? (showLoadingLine ? "Loading…" : "") : "Untitled")}
                     </h1>
                   ) : (
                       <input
@@ -3304,7 +3333,7 @@ export function DocumentEditor({
                                 ?.focus();
                           }
                         }}
-                        placeholder={loading ? "Loading…" : "Untitled"}
+                        placeholder={loading ? (showLoadingLine ? "Loading…" : "") : "Untitled"}
                         // A hard stop here so the server's 400 is unreachable from the UI.
                         // maxLength never truncates an existing longer value, so
                         // grandfathered titles still load and save.
@@ -3647,7 +3676,7 @@ export function DocumentEditor({
                 {/* Always in the layout (not only while editing): a row that
               appears on the first click shoves the whole page down under
               the cursor. One compact line, the full wording on hover. */}
-                {stewardshipEnabled && canFlagPrime && (
+                {editingControls && stewardshipEnabled && canFlagPrime && (
                   <div className="flex items-start justify-between gap-4 py-1">
                     <div className="space-y-0.5">
                       <span
@@ -3703,7 +3732,7 @@ export function DocumentEditor({
                 {/* Always include — any nest, owner/admin only. It reaches every
               agent and model, governed or not; in a governed nest it also
               makes the document prime. */}
-                {canFlagPrime && (
+                {editingControls && canFlagPrime && (
                   <div className="flex items-start justify-between gap-4 py-1">
                     <div className="space-y-0.5">
                       <span
@@ -3887,7 +3916,7 @@ export function DocumentEditor({
               picking another type opens the re-type confirmation (through the
               leave guard — the server re-types the SAVED body). Schedule shows
               for any agent/skill node. */}
-                {canEditContent && (isNew || isRunnable || canTurnIntoHere) && (
+                {editingControls && canEditContent && (isNew || isRunnable || canTurnIntoHere) && (
                   <div className="flex flex-col sm:flex-row gap-4 w-full">
                     {(isNew || canTurnIntoHere) && (
                       <div className="flex-1 min-w-0">

@@ -75,7 +75,7 @@ import { viewRoutes } from "./views/routes.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
-import { hootieRoutes } from "./hootie/routes.js";
+import { hootieRoutes, homeHootieRoutes } from "./hootie/routes.js";
 import { verifyModelKey } from "./hootie/model.js";
 import {
   HOOTIE_BRAND_FIELDS,
@@ -251,6 +251,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { existsSync } from "node:fs";
+import { noModelKeyReason } from "./shared/model-key-copy.js";
 
 // Resolve UI static files. In built mode this file lives at dist/index.js,
 // so siblings of __dirname include dist/web3. In dev (`tsx src/index.ts`)
@@ -767,6 +768,9 @@ export function createApp(): Hono<AuthEnv> {
       // Presence only, never the value: lets the UI stop prompting for a
       // runner key once runs have a credential (own key or PromptOwl's).
       runner_key_configured: !!resolveModelCredential(),
+      // PO-1633: when nothing resolves, the one sentence every surface shows
+      // (Hootie's panel, Settings, agent runs). null once a credential does.
+      model_key_reason: resolveModelCredential() ? null : noModelKeyReason(hasEntitlement("byok")),
       // Presence only: the publish dialog hides the email/invite gates when
       // this server cannot send mail, because their only way in is a mailed link.
       email_configured: isEmailConfigured(),
@@ -1107,6 +1111,8 @@ export function createApp(): Hono<AuthEnv> {
       : null,
     // Which key Hootie's calls use: own (the server's gateway) or promptowl (credits).
     model_source: resolveModelCredential()?.source ?? null,
+    // PO-1633: the same sentence /health carries, null while a credential resolves.
+    model_key_reason: resolveModelCredential() ? null : noModelKeyReason(hasEntitlement("byok")),
     // po-1419: an own key that fails (billing, auth, rate limit, outage) is
     // retried once on PromptOwl's gateway. Default on; it acts only when the
     // licence has a gateway (model_fallback_available).
@@ -2583,6 +2589,11 @@ export function createApp(): Hono<AuthEnv> {
     return res;
   });
   app.route("/link", linkPageRoutes);
+
+  // Home's Hootie, across every nest the person can read (PO-1628 follow-up).
+  // Session only, checked in the route, like POST /nests/:id/chat.
+  app.use("/hootie/*", flexAuthMiddleware);
+  app.route("/hootie", homeHootieRoutes);
 
   app.use("/me/*", flexAuthMiddleware);
   // Saved messages and cross-nest message search (PO-1196); each 404s while

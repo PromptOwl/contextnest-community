@@ -4,7 +4,7 @@
  * The model name is an admin setting: it can be a current Claude (adaptive
  * thinking + effort), an older one like Haiku 4.5 that rejects both, or a
  * gateway model that knows neither. The SDK is replaced with a fake that
- * behaves like each, so these tests exercise the real streamAnswer.
+ * behaves like each, so these tests exercise the real streamRound.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
@@ -110,6 +110,14 @@ async function round(gen: AsyncGenerator<string, any>) {
   return { text, result: next.value };
 }
 
+/** A plain round (no tools) as text chunks: what the panel streams. */
+const plain =
+  (streamRound: (p: any) => AsyncGenerator<string, unknown>) =>
+  (p: { turns: unknown[] } & Record<string, unknown>) =>
+    (async function* () {
+      yield* streamRound({ ...p, messages: p.turns });
+    })();
+
 describe("streamRound — tools (ticket B)", () => {
   it("offers the tools, and returns the calls the round ended on with its content verbatim", async () => {
     replyWithToolUse = true;
@@ -211,9 +219,9 @@ describe("streamRound — an out-of-credit 400 (po-1419)", () => {
   });
 });
 
-describe("streamAnswer — model compatibility", () => {
+describe("streamRound — model compatibility (no tools)", () => {
   it("sends adaptive thinking + effort, and never sampling parameters", async () => {
-    const { streamAnswer } = await load();
+    const streamAnswer = plain((await load()).streamRound);
     expect(await collect(streamAnswer({ ...base, model: "claude-opus-5" }))).toBe("Hello");
     expect(calls).toHaveLength(1);
     const p = calls[0].params;
@@ -225,7 +233,7 @@ describe("streamAnswer — model compatibility", () => {
 
   it("a model that rejects thinking/effort still answers, via the bare request", async () => {
     rejectsTuned.add("claude-haiku-4-5");
-    const { streamAnswer } = await load();
+    const streamAnswer = plain((await load()).streamRound);
     expect(await collect(streamAnswer({ ...base, model: "claude-haiku-4-5" }))).toBe("Hello");
     expect(calls).toHaveLength(2);
     const bare = calls[1].params;
@@ -237,7 +245,7 @@ describe("streamAnswer — model compatibility", () => {
 
   it("remembers the plain model, so the next question costs one request", async () => {
     rejectsTuned.add("ollama/llama3.2");
-    const { streamAnswer } = await load();
+    const streamAnswer = plain((await load()).streamRound);
     await collect(streamAnswer({ ...base, model: "ollama/llama3.2" }));
     calls = [];
     expect(await collect(streamAnswer({ ...base, model: "ollama/llama3.2" }))).toBe("Hello");
@@ -253,7 +261,8 @@ describe("streamAnswer — model compatibility", () => {
     // Out of credit is a 400 too. It must reach the panel as itself — and
     // once credit is added, the model must get its tuned request back.
     alwaysFail = { status: 400, message: "Your credit balance is too low to access the Anthropic API." };
-    const { streamAnswer, describeModelError } = await load();
+    const { streamRound, describeModelError } = await load();
+    const streamAnswer = plain(streamRound);
     let caught: unknown;
     try {
       await collect(streamAnswer({ ...base, model: "claude-opus-5" }));
@@ -276,7 +285,7 @@ describe("streamAnswer — model compatibility", () => {
 
   it("anything other than a 400 is not retried", async () => {
     alwaysFail = { status: 401, message: "invalid x-api-key" };
-    const { streamAnswer } = await load();
+    const streamAnswer = plain((await load()).streamRound);
     await expect(collect(streamAnswer({ ...base, model: "claude-opus-5" }))).rejects.toMatchObject({
       status: 401,
     });
@@ -284,12 +293,12 @@ describe("streamAnswer — model compatibility", () => {
   });
 });
 
-describe("streamAnswer — logs", () => {
+describe("streamRound — logs", () => {
   it("always logs a summary, and the nest content only with HOOTIE_DEBUG_LOG", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       delete process.env.HOOTIE_DEBUG_LOG;
-      let { streamAnswer } = await load();
+      let streamAnswer = plain((await load()).streamRound);
       await collect(streamAnswer({ ...base, model: "claude-opus-5", system: "SECRET-DOC" }));
       let out = log.mock.calls.map((c) => String(c[0])).join("\n");
       expect(out).toContain("[hootie] → request model=claude-opus-5");
@@ -299,7 +308,7 @@ describe("streamAnswer — logs", () => {
 
       log.mockClear();
       process.env.HOOTIE_DEBUG_LOG = "true";
-      ({ streamAnswer } = await load());
+      streamAnswer = plain((await load()).streamRound);
       await collect(streamAnswer({ ...base, model: "claude-opus-5", system: "SECRET-DOC" }));
       out = log.mock.calls.map((c) => String(c[0])).join("\n");
       expect(out).toContain("SECRET-DOC");

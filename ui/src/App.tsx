@@ -168,6 +168,9 @@ type View =
       /** Open with this comment thread focused (activity-feed deep link;
        *  also arrives via the ?thread= URL param). */
       initialThreadId?: string;
+      /** Open in the read view, not the editor: a source Hootie cited
+       *  (PO-1649). Not kept in the URL; a reload opens as usual. */
+      read?: boolean;
       /** The view this doc was opened from (review queue, Board, other nest
        *  views). Back, approve, reject and publishing a draft return there. */
       returnTo?: View;
@@ -451,6 +454,8 @@ export default function App() {
           nodeId,
           isOwner: view.isOwner,
           isAnonOwned: view.isAnonOwned,
+          // A cited source opens to be read (PO-1649).
+          read: true,
         });
         return;
       }
@@ -463,6 +468,7 @@ export default function App() {
         nodeId,
         isOwner: nest?.is_owner ?? false,
         isAnonOwned: nest?.user_id === ANON_USER_ID,
+        read: true,
       });
     },
     [qc, view, setView],
@@ -1211,6 +1217,7 @@ export default function App() {
             nodeId,
             ...caps,
             initialThreadId: opts?.thread,
+            read: opts?.read,
             returnTo,
           }),
         );
@@ -2293,6 +2300,7 @@ export default function App() {
               nodeId={doc.nodeId}
               initialFolder={(doc as any).initialFolder}
               initialThreadId={doc.initialThreadId}
+              startInRead={doc.read}
               isOwner={doc.isOwner}
               breadcrumb={doc.breadcrumb}
               onBack={() => {
@@ -2494,6 +2502,11 @@ export default function App() {
       )}
 
       </div>
+      {/* Hootie and the chat launcher sit outside every page, so they get the
+          app's navigation here: a card in an answer or a channel message (What
+          shaped this answer, a view) opens its document through it. Without
+          it, an answer in a nest's panel threw (no AppNavProvider). */}
+      <AppNavProvider value={appNav}>
       {/* Hootie: always mounted below the shell so the conversation outlives
           the page it started on. Hidden by the server flag inside. */}
       {(authenticated || authMode === "open") && (
@@ -2502,7 +2515,7 @@ export default function App() {
           onOpenChat={agentStreamEnabled ? () => setSidePanel("chat", "open") : undefined}
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
           onOpenSettings={
-            isAdmin ? () => setView({ page: "dashboard", tab: "settings" }) : undefined
+            isAdmin ? () => setView({ page: "dashboard", tab: "settings", section: "hootie" }) : undefined
           }
         />
       )}
@@ -2530,6 +2543,7 @@ export default function App() {
           onOpenNode={(nestId, nodeId) => void openNodeFromHootie(nestId, nodeId)}
         />
       )}
+      </AppNavProvider>
       {showConnect && "nestId" in view && (
         <ConnectModal
           isOpen
