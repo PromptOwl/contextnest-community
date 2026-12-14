@@ -7,6 +7,7 @@
 
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
+import type { Querier } from "../db/adapter.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
@@ -597,6 +598,9 @@ export async function approveMany(params: {
             continue;
           }
           try {
+            // Before the publish, as single approve. If the engine then refuses
+            // this document, its file says pending_review — consistent with the
+            // review that stays open.
             await alignFileWithReview(params.nestId, id, "open");
             eligible.push(id);
           } catch (err: any) {
@@ -631,15 +635,21 @@ export async function approveMany(params: {
           reviewId: pending.id,
           version,
         });
-        await mirrorPublished({
-          nestId: params.nestId,
-          nodeId: id,
-          version,
-          engineVersion,
-          approvedBy: params.approvedBy,
-          note,
-          client: params.client,
-        });
+        try {
+          await mirrorPublished({
+            nestId: params.nestId,
+            nodeId: id,
+            version,
+            engineVersion,
+            approvedBy: params.approvedBy,
+            note,
+            client: params.client,
+          });
+        } catch (err) {
+          // As single approve: published and recorded, only the DB's copy of
+          // the new version failed. Don't drop the rest of the batch.
+          console.error(`version mirror failed for ${params.nestId}/${id} on bulk approve:`, err);
+        }
         outcome.set(id, null);
         approved.push({ nodeId: id, pending, version });
       }
@@ -690,6 +700,8 @@ async function resolveReview(
     kind?: string | null;
     override?: boolean;
   },
+  // More writes that must commit with the verdict (closeReview's version status).
+  alsoInTx?: (tx: Querier) => Promise<unknown>,
 ): Promise<boolean> {
   const db = getDb();
   // One transaction, so a failure part way never leaves this row decided and
@@ -703,6 +715,7 @@ async function resolveReview(
       [verdict.status, verdict.by, verdict.note ?? null, verdict.kind ?? null, verdict.override ? 1 : 0, reviewId],
     );
     if (r.changes === 0) return null;
+    await alsoInTx?.(tx);
     const others = (await tx.all(
       `SELECT o.id FROM review_requests o
          JOIN review_requests r ON r.nest_id = o.nest_id AND r.node_id = o.node_id
@@ -737,15 +750,18 @@ async function closeReview(
   verdict: Parameters<typeof resolveReview>[1] & { status: "rejected" | "cancelled" },
   versionUpdate: { version: number; status: "rejected" | "draft" },
 ): Promise<boolean> {
-  if (!(await resolveReview(pending.id, verdict))) return false;
-  await getDb().run("UPDATE node_versions SET status = ? WHERE nest_id = ? AND node_id = ? AND version = ?", [
-    versionUpdate.status,
-    nestId,
-    nodeId,
-    versionUpdate.version,
-  ]);
+  // File first: if the patch throws, nothing is decided and the action can be
+  // retried. Safe even if another instance just closed the review — no open
+  // review means the file must not say pending_review anyway.
   await alignFileWithReview(nestId, nodeId, "closed");
-  return true;
+  return resolveReview(pending.id, verdict, (tx) =>
+    tx.run("UPDATE node_versions SET status = ? WHERE nest_id = ? AND node_id = ? AND version = ?", [
+      versionUpdate.status,
+      nestId,
+      nodeId,
+      versionUpdate.version,
+    ]),
+  );
 }
 
 /** Resolve the review, mark the reviewed version published, and pin it as approved. */
