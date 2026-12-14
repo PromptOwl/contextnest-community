@@ -198,7 +198,6 @@ export const keys = {
   licenseStatus: () => [...keys.license, "status"] as const,
 
   me: ["me"] as const,
-  unreadNotifications: () => [...keys.me, "notifications", "unread"] as const,
   /** What browser alerts watch (PO-1542), per person; re-read on a work event. */
   alertFeedAll: () => [...keys.me, "alert-feed"] as const,
   alertFeed: (me: string) => [...keys.me, "alert-feed", me] as const,
@@ -1209,12 +1208,6 @@ export const reads = {
     }),
 
   // ── Server-wide ────────────────────────────────────────────────────────
-  unreadNotifications: () =>
-    queryOptions({
-      queryKey: keys.unreadNotifications(),
-      queryFn: () => api.listUnreadNotifications(),
-      staleTime: STALE.listing,
-    }),
   health: () =>
     queryOptions({
       queryKey: keys.health,

@@ -65,6 +65,6 @@ export async function settleGainedAccess(nestId: string, userIds: Iterable<strin
 
 /** The same rule for a team change: every nest that shares the team. */
 export async function settleGainedTeamAccess(nestIds: string[], userIds: Iterable<string>): Promise<void> {
-  const people = [...new Set(userIds)];
+  const people = [...userIds];
   for (const nestId of nestIds) await settleGainedAccess(nestId, people);
 }

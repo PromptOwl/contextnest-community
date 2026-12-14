@@ -223,9 +223,9 @@ export async function assertRoom(nestId: string, container: string): Promise<voi
 
 /** Add a person as a member: a read grant on the node (grants-service; it
  *  emails nobody who is already on the nest). False when already a member. */
-export async function addPersonMember(nestId: string, container: string, person: { email: string; userId: string }, addedBy: string): Promise<boolean> {
+export async function addPersonMember(nestId: string, container: string, person: { email: string; userId: string }, addedBy: string, opts: { notify?: boolean } = {}): Promise<boolean> {
   if (await isContainerMember(nestId, container, person.userId)) return false;
-  await createGrant({ nestId, targetType: "document", target: container, userId: person.userId, role: "read", grantedBy: addedBy.toLowerCase(), chatMembership: true });
+  await createGrant({ nestId, targetType: "document", target: container, userId: person.userId, role: "read", grantedBy: addedBy.toLowerCase(), chatMembership: true, notify: opts.notify });
   return true;
 }
 

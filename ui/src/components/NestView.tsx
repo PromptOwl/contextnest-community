@@ -1925,8 +1925,9 @@ export function NestView({
             <EmptyNest
               role={role}
               onNewDocument={() => onOpenDocument("new")}
-              onImport={() => setImportMenuOpen(true)}
-              onAddWithAI={() => setShowGenerate(true)}
+              // The header's own gates, so the two entry points never disagree.
+              onImport={canEditDocs && !isReadOnly ? () => setImportMenuOpen(true) : undefined}
+              onAddWithAI={!isReadOnly && !systemNest ? () => setShowGenerate(true) : undefined}
               onInvite={systemNest ? undefined : () => setInviteOpen(true)}
             />
           ) : (

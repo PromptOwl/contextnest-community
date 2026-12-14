@@ -12,7 +12,8 @@
 /** A nest role as GET /nests/:id reports it (`permission`). */
 export type NestRole = "read" | "write" | "admin" | "owner";
 
-const RANK: Record<NestRole, number> = { read: 1, write: 2, admin: 3, owner: 4 };
+/** The one UI ordering of nest roles; mirrors permissionLevel() in src/shared/access.ts. */
+export const ROLE_RANK: Record<NestRole, number> = { read: 1, write: 2, admin: 3, owner: 4 };
 
 export interface EmptyStep {
   label: string;
@@ -29,6 +30,6 @@ export interface EmptyStep {
  * never shown and then taken away.
  */
 export function stepsFor(steps: readonly EmptyStep[] | undefined, permission: string | null | undefined): EmptyStep[] {
-  const mine = RANK[permission as NestRole] ?? 0;
-  return (steps ?? []).filter((s) => !s.need || mine >= RANK[s.need]);
+  const mine = ROLE_RANK[permission as NestRole] ?? 0;
+  return (steps ?? []).filter((s) => !s.need || mine >= ROLE_RANK[s.need]);
 }

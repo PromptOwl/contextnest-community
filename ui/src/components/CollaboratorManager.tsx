@@ -17,6 +17,7 @@
  * dialog), not in every place the collaborator roster renders.
  */
 import React, { useEffect, useRef, useState } from "react";
+import { ROLE_RANK } from "@/lib/empty-state";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -86,13 +87,10 @@ export const COLLAB_PERMISSIONS: {
   { value: "admin", label: ROLE_WORDS.admin, hint: "Full access except deleting the nest" },
 ];
 
-// Rank for the escalation cap — mirrors permissionLevel() in
-// src/shared/access.ts. The UI caps what a caller can grant/manage; the
-// server is the real gate (POST /collaborators is write+ and escalation-capped,
-// PATCH/DELETE stay admin).
-const PERM_RANK: Record<string, number> = {
-  read: 1, write: 2, admin: 3, owner: 4,
-};
+// Rank for the escalation cap (lib/empty-state ROLE_RANK). The UI caps what a
+// caller can grant/manage; the server is the real gate (POST /collaborators is
+// write+ and escalation-capped, PATCH/DELETE stay admin).
+const PERM_RANK: Record<string, number> = ROLE_RANK;
 
 interface CollaboratorManagerProps {
   nestId: string;

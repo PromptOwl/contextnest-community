@@ -108,9 +108,8 @@ export function appsEmptyActions(i: {
   canWrite: boolean;
   hootieEnabled: boolean;
 }): { askHootie: boolean; newApp: boolean } | null {
-  if (!i.docPinsEnabled || i.appCount > 0) return null;
-  const out = { askHootie: i.hootieEnabled && i.canWrite, newApp: i.canWrite };
-  return out.askHootie || out.newApp ? out : null;
+  if (!i.docPinsEnabled || i.appCount > 0 || !i.canWrite) return null;
+  return { askHootie: i.hootieEnabled, newApp: true };
 }
 
 /**

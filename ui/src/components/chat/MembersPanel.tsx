@@ -121,8 +121,10 @@ export function MembersPanel({
       if (err?.status === 409 && err.body?.code === "nest_notice") setNotice(err.message);
       // Not in the nest (PO-1853 EX-9): the add-to-the-nest card has opened over
       // this panel; it adds them to the nest and to this channel in one step.
-      else if (err?.status === 409 && err.body?.code === "not_in_nest") (setPicked([]), setAdding(false));
-      else toast.error(err?.message || "Could not add them");
+      else if (err?.status === 409 && err.body?.code === "not_in_nest") {
+        setPicked([]);
+        setAdding(false);
+      } else toast.error(err?.message || "Could not add them");
     } finally {
       setBusy(false);
     }

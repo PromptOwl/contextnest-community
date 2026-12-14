@@ -28,7 +28,7 @@ import { insertOrIgnore } from "../db/sql.js";
 import { readChannelDoc } from "./channel-node.js";
 import { channelIdFor, createChannel } from "./channel-service.js";
 
-export const GENERAL = "general";
+const GENERAL = "general";
 const GENERAL_ID = channelIdFor(GENERAL);
 const PURPOSE = "Everyone in this nest. Say hello, ask a question, share what you are working on.";
 
@@ -39,7 +39,7 @@ const on = () => config.TEAM_CHAT_ENABLED && config.GENERAL_CHANNEL;
  * nest in it. Safe to run again: an existing channel is kept, and nobody is
  * added twice. A private #general (made by hand) is left as it is.
  */
-export async function ensureGeneral(nestId: string): Promise<void> {
+export async function ensureGeneral(nestId: string, opts: { fresh?: boolean } = {}): Promise<void> {
   if (!on()) return;
   try {
     if (!(await readChannelDoc(nestId, GENERAL_ID))) {
@@ -49,9 +49,11 @@ export async function ensureGeneral(nestId: string): Promise<void> {
       if (!owner) return;
       // No opener: the nest agent's "nothing matches #general yet" is noise on day one (FR-11).
       await createChannel({ nestId, userId: owner.id, userEmail: owner.email, client: { agent: "general" } }, { name: GENERAL, purpose: PURPOSE }, { opener: false });
-    }
+      // A nest just made has one person, its owner, and createChannel put them in.
+      if (opts.fresh) return;
+    } else if (await isPrivateContainer(nestId, GENERAL_ID)) return;
     const people = (await listNestPeople(nestId)).filter((p) => p.userId && addedToNest(p));
-    await joinGeneral(nestId, people.map((p) => p.userId!));
+    await addMembers(nestId, people.map((p) => ({ userId: p.userId!, email: p.email })));
   } catch (err) {
     console.error("[general] could not make #general", nestId, err instanceof Error ? err.message : err);
   }
@@ -62,11 +64,14 @@ export async function joinGeneral(nestId: string, userIds: Iterable<string>): Pr
   if (!on()) return;
   const ids = [...new Set(userIds)].filter(Boolean);
   if (!ids.length || !(await readChannelDoc(nestId, GENERAL_ID)) || (await isPrivateContainer(nestId, GENERAL_ID))) return;
-  const db = getDb();
-  for (const id of ids) {
-    const u = (await db.get("SELECT email FROM users WHERE id = ?", [id])) as { email: string } | undefined;
-    if (u) await addPersonMember(nestId, GENERAL_ID, { email: u.email, userId: id }, u.email);
-  }
+  const rows = (await getDb().all(`SELECT id AS "userId", email FROM users WHERE id IN (${ids.map(() => "?").join(",")})`, ids)) as Array<{ userId: string; email: string }>;
+  await addMembers(nestId, rows);
+}
+
+/** Put people in the public #general; addPersonMember adds nobody twice. */
+async function addMembers(nestId: string, people: ReadonlyArray<{ userId: string; email: string }>): Promise<void> {
+  // No "shared with you" email: being added to the nest already told them.
+  for (const p of people) await addPersonMember(nestId, GENERAL_ID, p, p.email, { notify: false });
 }
 
 /** Migration 122 (EX-4): every ordinary nest made before #general existed. */

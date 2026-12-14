@@ -21,10 +21,17 @@ describe("PO-1853 EX-9: add someone who is not in the nest, in place", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("PO-1853 EX-9: from a channel, Sal is added to the nest (the ordinary share) and then to that channel", async () => {
-    const line = await addToNest({ nestId: "n1", nodeId: "nodes/channels/general", level: "read", person: sal });
+    const line = await addToNest({ nestId: "n1", nodeId: "nodes/channels/design", level: "read", person: sal });
     expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: sal.email, permission: "read" }, expect.any(Object));
-    expect(api.inviteChannelMember).toHaveBeenCalledWith("n1", "general", sal.email);
+    expect(api.inviteChannelMember).toHaveBeenCalledWith("n1", "design", sal.email);
     expect(api.addCollaborator.mock.invocationCallOrder[0]).toBeLessThan(api.inviteChannelMember.mock.invocationCallOrder[0]);
+    expect(line).toMatch(/#design/);
+  });
+
+  it("PO-1853 EX-9: from #general, the nest share alone puts her in it (no second call)", async () => {
+    const line = await addToNest({ nestId: "n1", nodeId: "nodes/channels/general", level: "read", person: sal });
+    expect(api.addCollaborator).toHaveBeenCalled();
+    expect(api.inviteChannelMember).not.toHaveBeenCalled();
     expect(line).toMatch(/#general/);
   });
 

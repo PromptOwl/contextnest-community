@@ -9,9 +9,8 @@
  * Collaboration.
  */
 import * as api from "./api";
+import { channelNameOfDoc } from "./channel-docs";
 import { shortName, type NamedPerson } from "./mention-invite";
-
-const CHANNEL = /^nodes\/channels\/(.+)$/;
 
 export async function addToNest(input: { nestId: string; nodeId: string; level: "read" | "write"; person: NamedPerson }): Promise<string> {
   const { nestId, nodeId, level, person } = input;
@@ -25,9 +24,10 @@ export async function addToNest(input: { nestId: string; nodeId: string; level: 
     : undefined;
   if (row?.id) await api.updateCollaborator(nestId, row.id, level, names);
   else await api.addCollaborator(nestId, { email: person.email, permission: level }, names);
-  const channel = CHANNEL.exec(nodeId)?.[1];
+  const channel = channelNameOfDoc(nodeId);
   if (channel) {
-    await api.inviteChannelMember(nestId, channel, person.email);
+    // The nest share already put them in #general (settleGainedAccess).
+    if (channel !== "general") await api.inviteChannelMember(nestId, channel, person.email);
     return `${shortName(person)} is in this nest and in #${channel}`;
   }
   return `${shortName(person)} can now ${level === "write" ? "view and edit" : "view"} this nest`;

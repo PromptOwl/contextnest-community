@@ -89,11 +89,6 @@ function stubGrid(count, overrides = () => ({})) {
   );
 }
 
-/** The nests the dashboard grid shows: every nest, invites included (PO-1853 EX-12). */
-async function gridNests(api) {
-  return api.listNests();
-}
-
 test.describe('Community Dashboard', () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 

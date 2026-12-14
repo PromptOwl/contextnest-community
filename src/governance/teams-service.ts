@@ -720,8 +720,9 @@ export async function shareTeamWithNest(params: {
     }
     return refs;
   });
-  await settleGainedAccess(params.nestId, sharedMembers.map((m) => m.userId));
+  // Made from the nest's own people: nobody gained anything, so nothing to settle or tell.
   if (params.fromNestMembers) return refs;
+  await settleGainedAccess(params.nestId, sharedMembers.map((m) => m.userId));
 
   // Tell every team member the nest was shared with them: an email per
   // distinct role (each carries a different access level) plus an inbox row
@@ -807,9 +808,9 @@ export async function createTeamFromNest(params: {
   }
   const team = await createTeam({ name: params.name, ownerId: params.callerUserId });
   try {
-    if (members.length) await replaceTeamRoster({ teamId: team.id, members, callerUserId: params.callerUserId });
+    const made = members.length ? await replaceTeamRoster({ teamId: team.id, members, callerUserId: params.callerUserId }) : await enrichTeam(team);
     const teams = await shareTeamWithNest({ ...params, teamId: team.id, fromNestMembers: true });
-    return { team: await enrichTeam(rowToTeam(await loadTeamRow(team.id))), teams };
+    return { team: made, teams };
   } catch (err) {
     await deleteTeam({ teamId: team.id, callerUserId: params.callerUserId }).catch(() => {});
     throw err;

@@ -6,14 +6,13 @@
  */
 import { useMemo, useState } from "react";
 import { Bot, Check, Search, UserPlus, Users, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, isEmailish } from "@/lib/utils";
 import type { AgentHandle, ConversationView } from "../../lib/api";
 import { dmPeer } from "../../lib/chat-harness";
 import { initialsOf } from "../../lib/doc-stream";
 import { personTint } from "../AuthorshipChips";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
 
-const EMAILISH = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function PresenceDot({ online, className }: { online: boolean; className?: string }) {
   return (
@@ -75,18 +74,18 @@ export type Candidate =
 export const pickKey = (p: Candidate) => (p.kind === "agent" ? `agent:${p.handle}` : `person:${p.email.toLowerCase()}`);
 const pickLabel = (p: Candidate) => (p.kind === "agent" ? `@${p.handle}` : p.name || p.email);
 
-/**
- * People, then agents, filtered by what is typed; the caller and anyone in
- * `exclude` are left out. Clicking a row toggles it in `picked`.
- */
 /** A typed full address that is not one of the nest's people, as a pick
  *  (PO-1853 EX-9); null for anything else. */
 export function outsiderCandidate(q: string, people: readonly MentionMember[]): Extract<Candidate, { kind: "person" }> | null {
   const typed = q.trim().replace(/^@/, "").toLowerCase();
-  if (!EMAILISH.test(typed) || people.some((p) => p.email.toLowerCase() === typed)) return null;
+  if (!isEmailish(typed) || people.some((p) => p.email.toLowerCase() === typed)) return null;
   return { kind: "person", email: typed, name: typed };
 }
 
+/**
+ * People, then agents, filtered by what is typed; the caller and anyone in
+ * `exclude` are left out. Clicking a row toggles it in `picked`.
+ */
 export function PeoplePicker({
   people,
   agents,
