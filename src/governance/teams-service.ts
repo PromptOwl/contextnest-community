@@ -781,7 +781,8 @@ export async function shareTeamWithNest(params: {
  * step (PO-1853 EX-10, friction audit F-3: "she types nothing she has already
  * typed"). Each person keeps the role they hold on the nest (Viewer, Editor,
  * Admin); the caller owns the team. Anyone named who is not a person added to
- * the nest is refused, and nothing is made. REST POST /nests/:id/teams with
+ * the nest is refused, and nothing is made. Only a nest owner or admin may
+ * call it (checked here, first). REST POST /nests/:id/teams with
  * `name` + `members`; MCP context_nest_teams action "create".
  */
 export async function createTeamFromNest(params: {
@@ -792,6 +793,13 @@ export async function createTeamFromNest(params: {
   allowAdmin?: boolean;
   baseUrl?: string;
 }): Promise<{ team: Team; teams: SharedTeamRef[] }> {
+  // The gate comes first, for REST and MCP alike: a non-admin is refused
+  // before any team row exists, and never reaches the "not in this nest"
+  // answer below, which would let them probe who is in the nest.
+  const { isNestAdmin } = await import("../auth/systems.js");
+  if (!(await isNestAdmin(params.nestId, params.callerUserId))) {
+    throw new ForbiddenError("Only a nest owner or admin can make a team from its people.");
+  }
   if (!Array.isArray(params.members) || params.members.some((m) => typeof m !== "string")) {
     throw new ValidationError("members must be a list of email addresses of people in this nest.");
   }

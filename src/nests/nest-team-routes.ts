@@ -3,7 +3,8 @@
  * {teamId, teamName} ref appended to `nests.shared_teams` (no join table); the
  * member roles that grant access live on the team, not the share. The nest
  * access middleware (app.ts) gates these: listing needs 'write' (member emails
- * are exposed, same as the collaborator roster), share/unshare need 'admin'.
+ * are exposed, same as the collaborator roster); share, unshare and making a
+ * team from the nest's people need 'admin' (createTeamFromNest checks it too).
  */
 import { Hono } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";

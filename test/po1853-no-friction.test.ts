@@ -281,3 +281,109 @@ describe("PO-1853 EX-12: an invite is a notice, not a gate", () => {
     expect(inbox.find((n) => n.kind === "nest_invite")?.message).toMatch(/^Priya added you to "Juniper"/);
   });
 });
+
+describe("PO-1853 access table: the deny cells", () => {
+  let nest: string;
+  beforeAll(async () => {
+    nest = (await post(priya, "/nests", { name: "Deny cells" })).data.nest.id;
+    expect((await addCollab(vic.email, "read", nest)).status).toBeLessThan(300);
+    expect((await addCollab(wes.email, "write", nest)).status).toBeLessThan(300);
+  });
+  const teamNames = async () => ((await get(priya, "/teams")).data.teams as Array<{ name: string }>).map((t) => t.name);
+
+  it("PO-1853 EX-10: an editor or a reader making a team from the nest's people gets 403 (REST and MCP) and no team row is left", async () => {
+    for (const [who, name] of [[wes, "Editor team"], [vic, "Reader team"]] as const) {
+      const r = await post(who, `/nests/${nest}/teams`, { name, members: [priya.email] });
+      expect(r.status, JSON.stringify(r.data)).toBe(403);
+      const m = await rpc(who, `/nests/${nest}/mcp`, "context_nest_teams", { action: "create", name: `${name} MCP`, members: [priya.email] });
+      expect(m.isError).toBe(true);
+      expect(await teamNames()).not.toEqual(expect.arrayContaining([name]));
+      expect(await teamNames()).not.toEqual(expect.arrayContaining([`${name} MCP`]));
+    }
+  });
+
+  it("PO-1853 EX-10: the service gate comes first: createTeamFromNest refuses a non-admin before any team row is made", async () => {
+    const { createTeamFromNest } = await import("../src/governance/teams-service.js");
+    const { getDb } = await import("../src/db/client.js");
+    for (const who of [wes, vic]) {
+      await expect(createTeamFromNest({ nestId: nest, name: "Sneaky", members: [priya.email], callerUserId: who.userId })).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(await getDb().get("SELECT id FROM teams WHERE name = ?", ["Sneaky"])).toBeFalsy();
+  });
+
+  it("PO-1853 EX-10: no membership probe: a non-admin gets the same refusal for someone in the nest and someone not", async () => {
+    for (const who of [wes, vic]) {
+      const inNest = await post(who, `/nests/${nest}/teams`, { name: "Probe", members: [priya.email] });
+      const notIn = await post(who, `/nests/${nest}/teams`, { name: "Probe", members: ["stranger@else.test"] });
+      expect([inNest.status, inNest.data]).toEqual([notIn.status, notIn.data]);
+      expect(JSON.stringify(notIn.data)).not.toMatch(/not in this nest/);
+      const a = await rpc(who, `/nests/${nest}/mcp`, "context_nest_teams", { action: "create", name: "Probe", members: [priya.email] });
+      const b = await rpc(who, `/nests/${nest}/mcp`, "context_nest_teams", { action: "create", name: "Probe", members: ["stranger@else.test"] });
+      expect(a.text).toBe(b.text);
+      expect(b.text).not.toMatch(/not in this nest/);
+    }
+  });
+
+  it("PO-1853 EX-3: an outsider (never a member) gets 404 on #general, its members and its messages, the same as for a made-up nest id", async () => {
+    const node = encodeURIComponent("nodes/channels/general");
+    const madeUp = "00000000-0000-4000-8000-000000000000";
+    for (const path of [`/channels/general`, `/channels/general/members`, `/nodes/${node}/annotations`]) {
+      const real = await get(tom, `/nests/${nest}${path}`);
+      const fake = await get(tom, `/nests/${madeUp}${path}`);
+      expect(real.status, path).toBe(404);
+      expect([real.status, real.data], path).toEqual([fake.status, fake.data]);
+    }
+  });
+
+  it("PO-1853 EX-9: the server refuses a reader the add-to-nest step (REST and MCP), not only the UI", async () => {
+    const r = await post(vic, `/nests/${nest}/collaborators`, { email: "zed@outside.test", permission: "read" });
+    expect(r.status, JSON.stringify(r.data)).toBe(403);
+    const m = await rpc(vic, `/nests/${nest}/mcp`, "context_share_nest", { email: "zed@outside.test", permission: "read" });
+    expect(m.isError).toBe(true);
+    const roster = ((await get(priya, `/nests/${nest}/collaborators`)).data.collaborators as Array<{ email: string }>).map((c) => c.email);
+    expect(roster).not.toContain("zed@outside.test");
+  });
+});
+
+describe("PO-1853 EX-4 / W-11: migration 122 is recorded only when every nest got #general", () => {
+  it("PO-1853 EX-4: a nest that fails leaves the migration unrecorded; the rerun finishes it and records it", async () => {
+    const { vi } = await import("vitest");
+    const gen = await import("../src/channels/general.js");
+    const channelNode = await import("../src/channels/channel-node.js");
+    const { getDb } = await import("../src/db/client.js");
+    process.env.GENERAL_CHANNEL = "false";
+    let old: string;
+    try {
+      old = (await post(priya, "/nests", { name: "Flaky nest" })).data.nest.id;
+    } finally {
+      process.env.GENERAL_CHANNEL = "true";
+    }
+    await getDb().run("DELETE FROM schema_migrations WHERE id = ?", [gen.GENERAL_MIGRATION]);
+    const real = channelNode.readChannelDoc;
+    const spy = vi.spyOn(channelNode, "readChannelDoc").mockImplementation(async (nestId: string, id: string) => {
+      if (nestId === old) throw new Error("transient");
+      return real(nestId, id);
+    });
+    try {
+      await gen.migrateGeneralChannels();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await getDb().get("SELECT id FROM schema_migrations WHERE id = ?", [gen.GENERAL_MIGRATION])).toBeFalsy();
+    expect(await gen.migrateGeneralChannels()).toBe(1);
+    expect(await general(priya, old!)).toMatchObject({ member: true });
+    expect(await getDb().get("SELECT id FROM schema_migrations WHERE id = ?", [gen.GENERAL_MIGRATION])).toBeTruthy();
+  });
+});
+
+describe("PO-1853 EX-2: joinGeneral stays under the SQL parameter limit", () => {
+  it("PO-1853 EX-2: joinGeneral with more ids than one IN list may hold adds the real people and does not throw", async () => {
+    const { joinGeneral } = await import("../src/channels/general.js");
+    const nest = (await post(priya, "/nests", { name: "Big share" })).data.nest.id as string;
+    // The member must be in the nest; joinGeneral then puts them in #general.
+    expect((await addCollab(ed.email, "read", nest)).status).toBeLessThan(300);
+    const ids = Array.from({ length: 40_000 }, (_, i) => `ghost-${i}`);
+    await expect(joinGeneral(nest, [...ids, ed.userId])).resolves.toBeUndefined();
+    expect(await members(nest)).toContain(ed.email);
+  });
+});
