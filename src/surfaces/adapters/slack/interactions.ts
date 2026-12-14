@@ -119,6 +119,20 @@ interface Meta {
 }
 
 /** B2: the version a review DM button or dialog names, if it is a real one. */
+/**
+ * A review decision from a DM. It runs after Slack has had its 200, so a failure it doesn't
+ * handle itself (a database error while checking the DM, before anything is decided) must
+ * still answer the clicker privately: a click is never silent.
+ */
+async function decideOrSay(req: Parameters<typeof decideFromDm>[0]): Promise<void> {
+  try {
+    await decideFromDm(req);
+  } catch (err) {
+    logCaught("approvals", err, { dm: req.dmId, call: "decide_from_dm" });
+    await req.responder.note("Something went wrong on our side. Nothing changed. Try again, or open it in ContextNest.");
+  }
+}
+
 function shownVersion(x: unknown): number | undefined {
   return typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined;
 }
@@ -319,7 +333,7 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
       const action = DM_ACTION_OF[id];
       const version = shownVersion(v.rv);
       if (action === "approve") {
-        await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, version });
+        await decideOrSay({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, version });
         return;
       }
       return openReviewNote(install, p, v.d, action, false, version);
@@ -344,7 +358,7 @@ async function onBlockAction(install: InstallRow, p: Record<string, any>): Promi
           return;
         }
         if (action === "approve") {
-          await decideFromDm({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, confirmed: true, version: shownVersion(v.rv) });
+          await decideOrSay({ installId: install.id, surfaceUserId: user, dmId: v.d, action, origin, responder: r, interactionId, confirmed: true, version: shownVersion(v.rv) });
           return;
         }
         return openReviewNote(install, p, v.d, action, true, shownVersion(v.rv));
@@ -476,7 +490,7 @@ async function onViewSubmission(install: InstallRow, p: Record<string, any>): Pr
     // As L3: a link changed since the dialog opened asks "Is this you?" again.
     const sameLink = !!meta.l && (await activeLink(install.id, user))?.id === meta.l;
     track(
-      decideFromDm({ installId: install.id, surfaceUserId: user, dmId: dm.id, action: meta.rk, note: note.slice(0, NOTE_MAX), origin, responder: r, interactionId: `view:${view.id ?? ""}`, confirmed: sameLink, version: shownVersion(meta.rv) }),
+      decideOrSay({ installId: install.id, surfaceUserId: user, dmId: dm.id, action: meta.rk, note: note.slice(0, NOTE_MAX), origin, responder: r, interactionId: `view:${view.id ?? ""}`, confirmed: sameLink, version: shownVersion(meta.rv) }),
       "review dm decision",
     );
     return { status: 200, body: { response_action: "clear" } };

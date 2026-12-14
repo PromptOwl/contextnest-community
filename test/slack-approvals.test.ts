@@ -53,6 +53,9 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
   const method = u.slice("https://slack.com/api/".length).split("?")[0];
   const params: Record<string, string> = Object.fromEntries(new URLSearchParams(typeof init?.body === "string" ? init.body : ""));
   const failing = slack.fail.get(method);
+  // Two failures that aren't Slack's `ok:false`: a real HTTP 429, and the call's own timeout firing.
+  if (failing === "http_429") return new Response("", { status: 429, headers: { "retry-after": "30" } });
+  if (failing === "timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
   if (failing) return json({ ok: false, error: failing });
   switch (method) {
     case "oauth.v2.access":
@@ -388,13 +391,19 @@ describe("E: settings", () => {
     }
   });
 
-  it("E3: a Slack outage never fails the submission; the failure is logged", async () => {
-    slack.fail.set("chat.postMessage", "service_unavailable");
+  it.each([
+    ["Slack refuses the send", "service_unavailable", "service_unavailable"],
+    ["Slack answers 429", "http_429", "ratelimited"],
+    ["the call times out", "timeout", "TimeoutError"],
+  ])("E3: %s: the submission still succeeds, and the failure is logged", async (_what, failure, code) => {
+    slack.fail.set("chat.postMessage", failure);
     const { review: r } = await submitted();
     expect((await review(r.id)).status).toBe("pending");
-    expect((await dmRows(r.id)).every((x) => x.state === "failed" && x.error === "service_unavailable")).toBe(true);
+    const rows = await dmRows(r.id);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((x) => x.state === "failed" && x.error === code)).toBe(true);
     const failed = await one("SELECT * FROM outbound_messages WHERE channel = 'slack' AND status = 'failed' ORDER BY created_at DESC LIMIT 1");
-    expect(failed.error).toBe("service_unavailable");
+    expect(failed.error).toBe(code);
   });
 });
 
@@ -641,6 +650,24 @@ describe("B2: buttons act only on the version they were sent for", () => {
     // Dana now sees the current version, and her click goes through: no back and forth.
     await dmClick("U_DANA", "review_approve", { d: dm.id, rv: current });
     expect((await review(r.id)).status).toBe("approved");
+  });
+
+  it("a click that fails before anything is decided still gets a private reply", async () => {
+    const { nodeId, review: r } = await submitted();
+    await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Revised before Dana clicked." }, bob.apiKey);
+    await S.work.waitForSurfacesWork();
+    const dm = await dmFor(r.id, dana.userId);
+    // Moving Dana's DM to the current version hits a database error (Slack already has its 200).
+    await db().run("CREATE TEMP TRIGGER fail_dm_move BEFORE UPDATE ON surface_approval_dms BEGIN SELECT RAISE(ABORT, 'dm store down'); END");
+    try {
+      slack.responses.length = 0;
+      slack.ephemerals.length = 0;
+      await dmClick("U_DANA", "review_approve", { d: dm.id, rv: r.version });
+      expect((await review(r.id)).status).toBe("pending");
+      expect(notes()).toMatch(/Something went wrong on our side\. Nothing changed\./);
+    } finally {
+      await db().run("DROP TRIGGER IF EXISTS fail_dm_move");
+    }
   });
 
   it("a click sent for an older version is refused, and the DM moves to the current one", async () => {
