@@ -1081,3 +1081,163 @@ describe("approval blocks", () => {
     expect(bk.approvalBlocksValid(out)).toBe(true);
   });
 });
+
+// ═══ Review follow-ups: the first-use confirm from a DM, the lock-time check, failing DM work ═══
+
+describe("B4 from a review DM: the first-use confirm", () => {
+  // Gus's link was matched by email. Each test starts with it unconfirmed.
+  const gusLink = () => one("SELECT * FROM surface_identity_links WHERE install_id = ? AND surface_user_id = 'U_GUS' AND status = 'active'", [installId]);
+  const confirmButtons = () => {
+    const ask = slack.responses.at(-1)!.body;
+    const els = ask.blocks.find((b: any) => b.type === "actions").elements;
+    return { yes: els.find((e: any) => e.action_id === "nest_confirm_yes"), no: els.find((e: any) => e.action_id === "nest_confirm_no") };
+  };
+  beforeEach(async () => {
+    await db().run("UPDATE surface_identity_links SET first_use_confirmed_at = NULL WHERE install_id = ? AND surface_user_id = 'U_GUS' AND status = 'active'", [installId]);
+  });
+
+  it("\"Is this you?\" before Request changes opens the dialog already confirmed, and the note decides as the person", async () => {
+    const { review: r } = await submitted();
+    const dm = await dmFor(r.id, gus.userId);
+    slack.views.length = 0;
+    await dmClick("U_GUS", "review_changes", { d: dm.id, rv: r.version });
+    expect(slack.views).toHaveLength(0); // asked first: no dialog yet
+    const { yes } = confirmButtons();
+    expect(JSON.parse(yes.value)).toMatchObject({ d: dm.id, rv: r.version });
+    await dmClick("U_GUS", yes.action_id, JSON.parse(yes.value));
+    const view = lastView();
+    expect(view.callback_id).toBe("review_note_modal");
+    expect((await review(r.id)).status).toBe("pending");
+    await submitNote("U_GUS", view, "Cite the source for the Q3 figure");
+    await S.work.waitForSurfacesWork();
+    const after = await review(r.id);
+    expect(after.status).toBe("rejected");
+    expect(after.resolution_kind).toBe("changes");
+    expect(after.resolved_by).toBe(gus.email);
+  });
+
+  it("a note dialog sent after the person's link changed asks \"Is this you?\" again and decides nothing", async () => {
+    const old = await gusLink();
+    await db().run("UPDATE surface_identity_links SET first_use_confirmed_at = ? WHERE id = ?", [new Date().toISOString(), old.id]);
+    const { review: r } = await submitted();
+    await dmClick("U_GUS", "review_reject", { d: (await dmFor(r.id, gus.userId)).id, rv: r.version });
+    const view = lastView(); // confirmed link: the dialog opens at once
+    // Before Gus sends it, his link is replaced: matched by email again, not yet confirmed.
+    const fresh = `link-gus-new-${Date.now()}`;
+    const now = new Date().toISOString();
+    await db().run("UPDATE surface_identity_links SET status = 'revoked' WHERE id = ?", [old.id]);
+    await db().run(
+      `INSERT INTO surface_identity_links (id, org_id, install_id, surface, surface_user_id, community_user_id, method, status, surface_email_at_link, created_at, updated_at)
+       VALUES (?, 'default', ?, 'slack', 'U_GUS', ?, 'auto_email', 'active', ?, ?, ?)`,
+      [fresh, installId, gus.userId, gus.email, now, now],
+    );
+    try {
+      slack.responses.length = 0;
+      slack.ephemerals.length = 0;
+      const res = await submitNote("U_GUS", view, "Duplicate of the pricing doc");
+      expect(res.body.response_action).toBe("clear");
+      await S.work.waitForSurfacesWork();
+      expect((await review(r.id)).status).toBe("pending");
+      expect(notes()).toMatch(/Is that you\?/);
+    } finally {
+      await db().run("DELETE FROM surface_identity_links WHERE id = ?", [fresh]);
+      await db().run("UPDATE surface_identity_links SET status = 'active' WHERE id = ?", [old.id]);
+    }
+  });
+
+  it("\"Not me\" from a review DM removes the link and decides nothing", async () => {
+    const link = await gusLink();
+    const { review: r } = await submitted();
+    await dmClick("U_GUS", "review_approve", { d: (await dmFor(r.id, gus.userId)).id, rv: r.version });
+    const { no } = confirmButtons();
+    expect(no.action_id).toBe("nest_confirm_no");
+    try {
+      slack.responses.length = 0;
+      await dmClick("U_GUS", no.action_id, JSON.parse(no.value));
+      expect((await review(r.id)).status).toBe("pending");
+      expect((await one("SELECT status FROM surface_identity_links WHERE id = ?", [link.id])).status).toBe("revoked");
+      expect(notes()).toMatch(/That link was removed and nothing was done/);
+    } finally {
+      await db().run("UPDATE surface_identity_links SET status = 'active' WHERE id = ?", [link.id]);
+    }
+  });
+});
+
+describe("B2, B3 under the node lock: approve and reject with the review they expect", () => {
+  // The click-time checks ran and passed; then the document moved before the lock was taken.
+  it("an author edit that lands first is refused as moved, with the new version", async () => {
+    const RS = await import("../src/governance/review-service.js");
+    const { ReviewMoved } = await import("../src/shared/errors.js");
+    const { nodeId, review: r } = await submitted();
+    await jsonRequest(app, "PATCH", `/nests/${N}/nodes/${nodeId}`, { content: "Edited after the click was checked." }, bob.apiKey);
+    await S.work.waitForSurfacesWork();
+    const now = (await review(r.id)).version;
+    expect(now).toBeGreaterThan(r.version);
+    const expectShown = { reviewId: r.id, version: r.version };
+    for (const call of [
+      () => RS.approve({ nestId: N, nodeId, approvedBy: dana.email, expect: expectShown }),
+      () => RS.reject({ nestId: N, nodeId, rejectedBy: dana.email, note: "Not yet", expect: expectShown }),
+    ]) {
+      const err = await call().then(() => null, (e) => e);
+      expect(err).toBeInstanceOf(ReviewMoved);
+      expect(err.reason).toBe("version");
+      expect(err.version).toBe(now);
+    }
+    expect((await review(r.id)).status).toBe("pending");
+  });
+
+  it("a decision that lands first is refused as decided", async () => {
+    const RS = await import("../src/governance/review-service.js");
+    const { ReviewMoved } = await import("../src/shared/errors.js");
+    const { nodeId, review: r } = await submitted();
+    expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
+    const expectShown = { reviewId: r.id, version: r.version };
+    for (const call of [
+      () => RS.approve({ nestId: N, nodeId, approvedBy: dana.email, expect: expectShown }),
+      () => RS.reject({ nestId: N, nodeId, rejectedBy: dana.email, note: "Not yet", expect: expectShown }),
+    ]) {
+      const err = await call().then(() => null, (e) => e);
+      expect(err).toBeInstanceOf(ReviewMoved);
+      expect(err.reason).toBe("decided");
+    }
+    expect((await review(r.id)).resolved_by).toBe(erin.email);
+  });
+});
+
+describe("E3: a failure inside the DM work never fails the governance action", () => {
+  const failDmWrites = () => db().run("CREATE TEMP TRIGGER fail_dm_writes BEFORE UPDATE ON surface_approval_dms BEGIN SELECT RAISE(ABORT, 'dm store down'); END");
+  const restore = () => db().run("DROP TRIGGER IF EXISTS fail_dm_writes");
+
+  it.each([
+    ["a reject in the web app", (nodeId: string) => jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/reject`, { note: "Not this quarter" }, erin.apiKey), "rejected"],
+    ["a withdrawal by the submitter", (nodeId: string) => jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/cancel-review`, {}, bob.apiKey), "cancelled"],
+  ])("%s still succeeds", async (_what, act, status) => {
+    const { nodeId, review: r } = await submitted();
+    await failDmWrites();
+    try {
+      expect((await act(nodeId)).status).toBe(200);
+      await S.work.waitForSurfacesWork();
+      expect((await review(r.id)).status).toBe(status);
+      expect((await dmRows(r.id)).some((x) => x.state === "closed")).toBe(false);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("the SLA tick still escalates", async () => {
+    await db().run("UPDATE nests SET review_sla_hours = 1 WHERE id = ?", [N]);
+    try {
+      const { review: r } = await submitted();
+      await db().run("UPDATE review_requests SET escalation_level = 3 WHERE nest_id = ? AND status = 'pending' AND id <> ?", [N, r.id]);
+      await failDmWrites();
+      const ran = await S.sla.reviewSlaTick(Date.now() + 2 * 3_600_000);
+      expect(ran.find((e) => e.reviewId === r.id)?.level).toBe(2);
+      await S.work.waitForSurfacesWork();
+      expect((await review(r.id)).escalation_level).toBe(2);
+      expect((await dmRows(r.id)).some((x) => x.escalated_at)).toBe(false);
+    } finally {
+      await restore();
+      await db().run("UPDATE nests SET review_sla_hours = NULL WHERE id = ?", [N]);
+    }
+  });
+});
