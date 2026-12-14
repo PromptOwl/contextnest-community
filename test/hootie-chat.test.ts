@@ -1530,19 +1530,23 @@ describe("POST /nests/:id/chat — artifact anchor and citation links", () => {
 // ─── Ticket B: Hootie searches again when the first retrieval doesn't answer ───
 // Engineering Ops task: community-nest-hootie-searches-again-when-the-first-
 // retrieval-does-not-answer.
-/** Hootie's registry since H1: B's search plus the seven read tools. */
+/** A nest's Hootie runs on Home's tools, scoped to the nest (F2): the MCP
+ *  registry's reads and the tool documents. */
 const HOOTIE_TOOLS = [
-  "search_nest",
-  "get_node",
-  "list_nodes",
-  "list_boards",
-  "board_items",
-  "review_queue",
-  "node_fields",
-  "node_relations",
+  "list_nests",
+  "find_tools",
+  "call_tool",
+  "app_files",
+  "app_read",
+  "context_board_items",
+  "context_boards",
+  "context_comments",
+  "context_get",
+  "context_list",
+  "context_search",
 ];
 
-describe("POST /nests/:id/chat — searching again (search_nest)", () => {
+describe("POST /nests/:id/chat — searching again (context_search)", () => {
   let app: any;
   let owner: { apiKey: string; email: string; userId: string };
   let stranger: { apiKey: string; email: string; userId: string };
@@ -1603,7 +1607,7 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
     // The first retrieval can't see the hub: none of the question's words
     // are in it.
     scriptedRounds = [
-      { text: "Let me look that up.", calls: [{ name: "search_nest", input: { query: "pilot cohort gate" } }] },
+      { text: "Let me look that up.", calls: [{ name: "context_search", input: { query: "pilot cohort gate" } }] },
       { text: "Gate G1 is on Nov 6 — see [[Project November Hub]]; budget aside, [[Quarterly Budget]]." },
     ];
     const { status, events } = await chat(app, nestId, { message: question }, stranger.apiKey);
@@ -1612,12 +1616,12 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
     expect(modelRounds[0].tools).toEqual(HOOTIE_TOOLS);
     expect(modelRounds[0].toolChoice).toBe("auto");
     expect(modelRounds[0].system).not.toContain("HUB_SENTINEL");
-    expect(modelRounds[0].system).toContain("search_nest");
+    expect(modelRounds[0].system).toContain("find_tools");
 
     // The panel hears which query is running, between the rounds.
     const order = events.map((e) => e.event);
     const st = events.find((e) => e.event === "status")!;
-    expect(st.data).toEqual({ tool: "search_nest", text: "Searching the nest for “pilot cohort gate”" });
+    expect(st.data).toEqual({ tool: "context_search", text: "Search documents · Search Nest" });
     expect(order.indexOf("status")).toBeLessThan(order.lastIndexOf("delta"));
 
     // The second round got the search's documents as a tool result.
@@ -1640,7 +1644,7 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
   it("searches run as the caller — a draft they can't read never appears — and are logged as Hootie's reads", async () => {
     resetAccessThrottle();
     scriptedRounds = [
-      { calls: [{ name: "search_nest", input: { query: "pilot cohort onboarding" } }] },
+      { calls: [{ name: "context_search", input: { query: "pilot cohort onboarding" } }] },
       { text: "Nov 6, per [[Pilot Cohort Secrets]] and [[Project November Hub]]." },
     ];
     const { status, events } = await chat(app, nestId, { message: question }, stranger.apiKey);
@@ -1667,7 +1671,7 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
   });
 
   it("a model that keeps calling the tool gets at most 2 searches, then must answer", async () => {
-    const search = (q: string) => ({ name: "search_nest", input: { query: q } });
+    const search = (q: string) => ({ name: "context_search", input: { query: q } });
     scriptedRounds = [
       // Three in one round: two run, the third is told no.
       { calls: [search("one"), search("two"), search("three")] },
@@ -1677,8 +1681,8 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
     const { status, events } = await chat(app, nestId, { message: question }, stranger.apiKey);
     expect(status).toBe(200);
     expect(events.filter((e) => e.event === "status").map((e) => e.data.text)).toEqual([
-      "Searching the nest for “one”",
-      "Searching the nest for “two”",
+      "Search documents · Search Nest",
+      "Search documents · Search Nest",
     ]);
     const third = modelRounds[1].messages.at(-1).content[2];
     expect(third).toEqual(expect.objectContaining({ tool_use_id: "call_1_2", is_error: true }));
@@ -1697,9 +1701,9 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
     // spend the search budget but not the reads, so round 3 still offers
     // tools; asking for a third search is what switches the loop to answer.
     scriptedRounds = [
-      { calls: [{ name: "search_nest", input: { query: "one" } }] },
-      { calls: [{ name: "search_nest", input: { query: "two" } }] },
-      { calls: [{ name: "search_nest", input: { query: "three" } }] },
+      { calls: [{ name: "context_search", input: { query: "one" } }] },
+      { calls: [{ name: "context_search", input: { query: "two" } }] },
+      { calls: [{ name: "context_search", input: { query: "three" } }] },
       { text: "The nest doesn't say." },
     ];
     const { events } = await chat(app, nestId, { message: question }, stranger.apiKey);
@@ -1715,8 +1719,8 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
 
   it("two searches and an answer, nothing refused: no stopped-looking line", async () => {
     scriptedRounds = [
-      { calls: [{ name: "search_nest", input: { query: "one" } }] },
-      { calls: [{ name: "search_nest", input: { query: "two" } }] },
+      { calls: [{ name: "context_search", input: { query: "one" } }] },
+      { calls: [{ name: "context_search", input: { query: "two" } }] },
       { text: "The nest doesn't say." },
     ];
     const { events } = await chat(app, nestId, { message: question }, stranger.apiKey);
@@ -1726,7 +1730,7 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
 
   it("a bad tool input or an unknown tool is an error result the model sees, not a failure", async () => {
     scriptedRounds = [
-      { calls: [{ name: "search_nest", input: { query: "" } }, { name: "delete_everything", input: {} }] },
+      { calls: [{ name: "context_search", input: "not an object" }, { name: "delete_everything", input: {} }] },
       { text: "Done." },
     ];
     const { status, events } = await chat(app, nestId, { message: question }, stranger.apiKey);
@@ -1776,7 +1780,7 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
     expect(modelRounds[1].tools).toEqual([]);
     expect(modelRounds[1].system).toContain("PILOT_SENTINEL");
     expect(modelRounds[1].system).toContain("LOGISTICS_SENTINEL");
-    expect(modelRounds[1].system).not.toContain("search_nest");
+    expect(modelRounds[1].system).not.toContain("find_tools");
     expect(events.find((e) => e.event === "status")!.data).toEqual({
       tool: "broaden",
       text: "Searching the nest more broadly",
@@ -1816,7 +1820,7 @@ describe("POST /nests/:id/chat — searching again (search_nest)", () => {
     // Round 1 writes, parks until the hang-up, then ends on a search call
     // anyway — as a round the SDK finishes after the abort would.
     scriptedRounds = [
-      { text: "Thinking…", calls: [{ name: "search_nest", input: { query: "pilot cohort gate" } }] },
+      { text: "Thinking…", calls: [{ name: "context_search", input: { query: "pilot cohort gate" } }] },
       { text: "never" },
     ];
     holdAtRound = 1;
@@ -1960,7 +1964,7 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
   it("removed before the search runs: no search, no further round, the marker never reaches her, and the turn ends with done", async () => {
     const { nestId, launchId, removePriya } = await scratch();
     scriptedRounds = [
-      { text: "Let me look.", calls: [{ name: "search_nest", input: { query: "launch checklist runbook" } }], after: removePriya },
+      { text: "Let me look.", calls: [{ name: "context_search", input: { query: "launch checklist runbook" } }], after: removePriya },
       { text: echoResults },
     ];
     const { status, text, events } = await ask(nestId, "where are we at?");
@@ -1989,8 +1993,8 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
     ).data.node.id;
     await jsonRequest(app, "POST", `/nests/${nestId}/context`, { selector: "#none" }, olga.apiKey);
     scriptedRounds = [
-      { calls: [{ name: "search_nest", input: { query: "launch checklist runbook" } }] },
-      { calls: [{ name: "search_nest", input: { query: "roadmap memo quarterly objectives" } }], after: removePriya },
+      { calls: [{ name: "context_search", input: { query: "launch checklist runbook" } }] },
+      { calls: [{ name: "context_search", input: { query: "roadmap memo quarterly objectives" } }], after: removePriya },
       { text: echoResults },
     ];
     const { status, text, events } = await ask(nestId, "where are we at?");
@@ -2017,7 +2021,7 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
       if (n === 2) await removePriya();
     };
     scriptedRounds = [
-      { calls: [{ name: "search_nest", input: { query: "launch checklist runbook" } }] },
+      { calls: [{ name: "context_search", input: { query: "launch checklist runbook" } }] },
       { text: echoResults },
     ];
     const { status, text, events } = await ask(nestId, "where are we at?");
@@ -2036,7 +2040,7 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
     const err = Object.assign(new Error("SQLITE_BUSY: database is locked"), { status: 529 });
     accessFault = { at: 2, error: err };
     scriptedRounds = [
-      { text: "Let me look.", calls: [{ name: "search_nest", input: { query: "launch checklist runbook" } }] },
+      { text: "Let me look.", calls: [{ name: "context_search", input: { query: "launch checklist runbook" } }] },
       { text: echoResults },
     ];
     const { status, text, events } = await ask(nestId, "where are we at?");
@@ -2203,7 +2207,7 @@ describe("POST /nests/:id/chat — removed mid-question", () => {
   it("still a member: the search runs, its documents reach the next round, and the answer streams — unchanged", async () => {
     const { nestId, launchId } = await scratch();
     scriptedRounds = [
-      { text: "Let me look.", calls: [{ name: "search_nest", input: { query: "launch checklist runbook" } }] },
+      { text: "Let me look.", calls: [{ name: "context_search", input: { query: "launch checklist runbook" } }] },
       { text: echoResults },
     ];
     const { status, text, events } = await ask(nestId, "where are we at?");

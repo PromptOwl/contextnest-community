@@ -57,6 +57,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   nest_index: read("List nests", "Lists the nests these credentials can read."),
   // First-run onboarding (PO-1185).
   context_appearance: read("View appearance", "Returns the server's navigation rail color; changes nothing."),
+  context_hootie_instructions: overwrite("Hootie instructions", "Reads the instruction layers that apply to the caller; saves their own (or, for a server admin, the organization's draft) as a new version."),
   context_appearance_update: overwrite("Set navigation color", "Replaces the server-wide navigation rail color for every user (an empty value restores the default)."),
   context_onboarding: read("Onboarding status", "Reads the caller's welcome-screen state, the activity trace and the caller's own distill job; changes nothing."),
   // Nest templates (PO-1619).

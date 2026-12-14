@@ -668,8 +668,12 @@ nestRoutes.get("/:nestId", async (c) => {
   // Which view the nest opens on, never the raw column (NULL is Documents; PO-1627).
   if (shown) shown.opens_on = parseNestOpensOn(shown.opens_on) ?? DEFAULT_NEST_OPENS_ON;
   const member = await isNestMember(nestId, userId);
+  // Hootie's system nest (rollup 6 W-6/W-7/W-9): no sharing, no chat, and the
+  // way back is Settings → Hootie; the app hides the controls that don't apply.
+  const system = await (await import("./system-nest-guard.js")).isSystemNest(nestId);
   return c.json({
     nest: shown,
+    ...(system ? { system: true } : {}),
     permission,
     roles: grant_only ? ["viewer"] : roles,
     myStewards,
@@ -708,7 +712,13 @@ nestRoutes.patch("/:nestId", async (c) => {
   const body = await c.req.json<{
     name?: string;
     description?: string | null;
+    visibility?: unknown;
   }>();
+  // Visibility is set at PATCH /nests/:id/visibility; on Hootie's system nest
+  // a widening asked for here is refused, never a silent 200 (rollup 6 W-7).
+  if (body.visibility !== undefined && body.visibility !== "private") {
+    await (await import("./system-nest-guard.js")).assertNotSystemNest(nestId, "share");
+  }
   const nest = await renameNest(nestId, {
     name: body.name,
     description: body.description,

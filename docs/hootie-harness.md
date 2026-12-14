@@ -23,9 +23,17 @@ agent loop (agent.ts)        model rounds ↔ tool calls; knows no tool, │
 stream: meta, status, delta, card, done                                │
                                                                        │
 providers (each returns HootieTool[] for one turn) ◄────────────────────┘
-  tools.ts          a nest's eight reads (search_nest, get_node, …)
-  mcp-provider.ts   the MCP registry, generated: list_nests, the common
-                    reads, find_tools / call_tool for every other read
+  mcp-provider.ts   the MCP registry, generated: list_nests, and find_tools /
+                    call_tool for every op no document binds. Home and a
+                    nest's panel alike: in one nest, `nest` defaults to it
+  tool-docs.ts      ("docs") tools as DOCUMENTS in the system nest's tools/:
+                    each binds an MCP op (`mcp:<op>`) or an app primitive
+                    (`primitive:<name>`); a document never widens
+  app-files.ts      the app primitives that read (app_files, app_read)
+  app-provider.ts   the app primitives that write (app_write, app_edit):
+                    proposed with run "app", applied again at Confirm
+  task-provider.ts  ("task") hand work to a helper (agents/ documents and a
+                    nest's `subagent` skills) as a child turn
   plate-provider.ts my_plate: the Home rail's read, as a card
   message-provider.ts send_message: a DM, channel post or reply (proposed)
   external-provider.ts the MCP servers a nest's agents connected (owner/admin,
@@ -214,3 +222,180 @@ Executors in code: `mcp` (the same MCP op, write capability), `message`,
 `external` (found again by name, only while the person still manages the
 nest) and `mention` (the exchange as a comment). An @mention in a nest's
 panel is a proposal on the same card.
+
+### `system-nest.ts`: Hootie's documents, one loader
+
+```ts
+systemDoc(rel): Promise<{ meta, body }>   // approved version in the system nest, else the seed
+systemDocNow(rel): { meta, body }         // the same, sync, after the turn's refreshSystemDocs()
+refreshSystemDocs(): Promise<void>        // one query for approved versions; rebuilds only what changed
+systemFolder("tools" | "prompts" | …)     // every live document in a folder (seed + admin-added)
+systemPrompt(nodeId): Promise<{ text, version }>   // body only, cached by approved version
+```
+
+The served set is exactly the approved documents plus the seeds, rebuilt
+by every `refreshSystemDocs()`: a document deleted from the nest is gone on
+the next turn (and its seed, if it had one, is back). To retire a seed,
+approve a version of it whose settings say `disabled: true`; `systemFolder`
+leaves such a document out. A tool document whose `name` is taken — by a
+tool a provider's code brings, or by an earlier document — is dropped and
+logged where the turn's tools are put together (`toolsFor`,
+`admitDocTools`). The system nest itself can't be deleted or archived
+(`nests/service.ts`), and a stored id that no longer names a nest is
+replaced by a new, seeded nest (`ensureSystemNest`).
+
+What Hootie is told and which tools it gets are documents in the system
+nest (created once, admin-owned, governed; kept out of the nest list and
+reached from Settings → Hootie → "Prompts and tools"). `seeds/_hootie-system/` in
+the repo is only the first-run seed, and the fallback for a document with no
+approved version.
+
+- `prompts/answering`, `prompts/tool-results`, `prompts/proposing`: the rules
+  (`prompt.ts` only assembles them, around the cache break).
+- Provider lines are prompt documents with `requires: [tool]`, `{searches}`
+  and `{reads}` filled per turn. A provider writes no prompt text in code
+  unless it is computed (skills, helpers).
+- `tools/*` (`tool-docs.ts`, the format): `binds_to: mcp:<op>` or
+  `primitive:<name>`, `writes`; the body is the model's description (empty:
+  the op's own). A document never widens. An admin adds a tool by adding and
+  approving a document; no deploy.
+- `agents/*`: helpers for the `task` tool. `prompts/*` with `requires`: lines
+  added when the turn has those tools.
+
+Settings (frontmatter in a seed; a leading ```yaml block in the nest) are in
+`meta`. Not yet bound: `outside`, `webhook` and `compose` tool documents.
+## Apps, launching and helpers (PO-1653)
+
+Like a coding agent in a project folder: an app is a folder, and Hootie
+lists, reads, writes and edits its files one at a time. Edit is an exact
+replace, so "add a due date column" changes one header line and a small
+change never rewrites the page. Every write goes on the one card; the card
+previews a page in the artifact draft sandbox (`ArtifactPreviewFrame`) with
+the table's rows. The preview runs the page's script before anyone has
+pressed Confirm, so it carries the hosted artifact's policy
+(`src/shared/artifact-sandbox.ts`): an opaque origin, no network
+(`default-src 'none'`, `connect-src 'none'`), no popups. Confirm runs `context_create` / `context_update` as the
+person, and the view's result hands back a view card, so the app opens
+inline. Launching is existing ops bound by tool documents: `show_view`,
+`context_app_pin` (me / the team), `context_metacognition_list` and
+`context_metacognition_run` (Setup's keep-current agents, owner or admin;
+running is a write, so it is proposed). Skills and runnables are not run
+here: the server doesn't execute them (an outside runner does), so there is
+no endpoint to bind.
+
+In a nest with review on, each file written is sent to the reviewers
+(`context_submit_review`, as an MCP agent would), and a file with a newer
+version waiting for review (rows the app added, say) is not changed from
+the approved text: Hootie says so instead of dropping that version. An
+owner-only list the server's annotations call a read
+(`context_metacognition_list`) runs at once for an owner or admin; anyone
+else gets the owner-only answer before it runs.
+
+What is a document, not code: the seven tool definitions (names,
+descriptions, schemas, bindings), the App builder helper's instructions, and
+the apps prompt lines. What stays in code: the four app primitives, the task
+runner (a child turn), the loader.
+
+### Hooking into helper runs
+
+`taskProvider.load(ctx, skills, systemHelpers, kit)` takes a `TaskKit` (wired as the `task` provider in `providers/index.ts`; the route sets `ctx.helper`):
+`toolsFor(ctx)` (the turn's tools for a child context), `run(...)` (the
+turn's loop on its model route) and an optional `onRun(run: HelperRun)`,
+called on start, after each step and at the end with
+`{ run_id, parent_turn_id, user_id, agent, started_at, steps[], status,
+result }`. Show a run only to its `user_id`.
+
+## runner.ts: how every turn reaches the model (step 4)
+
+Home and a nest's panel (`routes.ts`), a conversation thread and MCP ask
+(`agents/ask-nest.ts`), and a helper's child turn (`task-provider.ts`) all go
+through one module. Each caller keeps only what it does with the events: its
+sink.
+
+```ts
+hootieRoute(): Promise<{ picked; route: ModelRoute } | null>   // the one model setup (po-1419 fallback)
+loop(hr, { system, cacheBreak?, turns, tools, turn, fenceTag, signal, stillAllowed }): AsyncGenerator<AgentEvent>
+runTurn(hr, { prompt(canSearch), turns, tools, turn, fenceTag, signal, stillAllowed,
+              sink(ev), refused?(), again?(answer), proposed?(), timedOut?() }): Promise<{ answer; toolsRefused }>
+HELPER_RESERVE_MS   // what a helper leaves its parent to answer (TaskKit.until)
+```
+
+`runTurn` runs the rounds every caller had its own copy of:
+- tools first;
+- without tools when the model or its gateway refuses them (`refused` looks
+  further first);
+- again without tools when `again` says the first answer should be re-done
+  (the panel's thin-retrieval broadening);
+- the stopped-looking line when the budget or the clock ended the looking.
+
+An answer is never re-run for what it says. A retry for "said it proposed,
+proposed nothing" was removed (PO-1720): only the answer's wording could
+trigger it, so "Dana proposed the new pricing" did, and the second round
+could put a card in front of the person that nobody asked for.
+
+A helper's clock is the lesser of its own budget and the parent's `until`,
+so a helper never spends the time its parent needs to answer.
+
+## One tool stack (F2)
+
+A nest's panel and a channel's @hootie run on Home's providers with a
+one-nest principal: the `mcp` provider and the tool documents, reads only
+(no `proposals` in the panel; a channel's writes are proposals on the one
+card). There is one allowlist (`allowNestNodes`) and one status copy (the
+tool's title and the nest's name). What the old eight tools did that the
+ops don't, the provider does once for every surface:
+
+- `admitCall`: `nest` defaults to the turn's nest; a document named by its
+  exact title (in `id`, `node_id`, `node`, or an op's `title` lookup) is the
+  one allowed node with that title in that nest, else refused; schema enums
+  and prototype keys are checked before anything runs.
+- `runEntry`: a page the call names is checked right before it is read
+  (`principal.mayOpen`, the per-page share check); `context_search` hands
+  the model the hits as documents through `Gathered.take`, only what's new.
+- `callAs`: in a nest's own turn the op runs as that nest's MCP endpoint
+  runs it, so someone who reaches the nest through a document share reads
+  what the share gives; the board ops are not offered to them
+  (`principal.grantOnly`).
+
+## A channel's writes are on the one card
+
+`@hootie` in a channel (`agents/ask-nest.ts`) gets the same `Proposals` as
+Home. A write the model calls becomes a proposed action. When the answer is
+posted, the turn's actions are committed as one stored batch bound to the
+asker, and the answer's message carries the card under the server-only
+client key `confirm` (`agents/reserved.ts`). The timeline
+(`channel-service` `toMessages`) reads it back as `{ open, count, card }`:
+
+- `card` is shown only to the person the batch is bound to, while it is
+  open;
+- everyone else sees the count and whether it is still waiting.
+
+The asker confirms through `POST /hootie/confirm`, as on Home, and the op
+runs as them. An answer that isn't posted (`post: false`) stores nothing and
+lists what it would have proposed. Hootie never files a document under
+`nodes/channels/` (`admitCall`), so no write can squat on a channel's name.
+The review-queue proposal path (`proposal-tools.ts`, `proposals.ts`) is gone.
+Old proposal cards still read back with their review's live status.
+
+## Next: metacognition on the loop (F5)
+
+Not built yet. This is the plan, so whoever picks it up starts from the code
+as it now stands.
+
+**F5: metacognition on the one loop.** The cost is about 400–600 lines
+saved, and the blast radius is higher.
+1. Move model setup into `runner.ts` `hootieRoute()` and its tuned-then-plain
+   fallback. `metacognition/model.ts` `createTurn` keeps only the
+   whole-message call. Fold the judge's and the watcher's `new ModelRoute`
+   in as well.
+2. Give `runAgent` an `onRound(usage)` hook and a per-round call cap.
+   Metacognition's token, step and time caps and its step notes become that
+   hook.
+3. Make metacognition's tools providers that act as the persona:
+   - reads through `callAs`;
+   - drafts through one `fileDraft()`, taken from `metacognition/tools.ts`
+     the way `propose()` is shared;
+   - outside tools through one pooled MCP provider, which
+     `external-provider` also uses.
+4. Pausing an agent: add an `enabled`-only path, because
+   `context_metacognition_configure` replaces every setting.

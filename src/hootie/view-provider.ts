@@ -8,7 +8,7 @@
  * session, with the server's checks, so the card never shows more than
  * opening the view would.
  */
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { NO_SUCH_NEST, NOT_ALLOWED_NODE, type RegistryContext } from "./mcp-provider.js";
 import { nestNodeKey } from "./turn.js";
 import type { ReadableNest } from "./principal.js";
@@ -63,5 +63,4 @@ function showViewTool(ctx: RegistryContext, gathered: GatheredLookup = () => und
 export const provider: Provider = {
   id: "view",
   tools: (ctx) => [showViewTool(ctx, (nest, id) => ctx.gathered.nodes.find((n) => n.nest_id === nest && n.id === id))],
-  promptLines: () => ["When the person asks to see a view (a dashboard, board, table or app; type view), show it with show_view instead of retelling it."],
 };
