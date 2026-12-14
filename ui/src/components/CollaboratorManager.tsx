@@ -253,7 +253,7 @@ export function CollaboratorManager({
     try {
       if (on) await makeReviewer(email);
       else if (state.kind === "reviewer") await api.removeSteward(nestId, state.stewardId);
-      toast.success(on ? `${email} can now approve documents in this nest` : `${email} is no longer a reviewer`);
+      toast.success(on ? `${email} can now publish documents in this nest` : `${email} is no longer a reviewer`);
       await loadCollaborators();
       onChanged();
     } catch (err: any) {
@@ -484,7 +484,7 @@ export function CollaboratorManager({
                   disabled={adding}
                   data-testid="collab-invite-reviewer"
                 />
-                Also make them a reviewer (approves documents across this nest)
+                Also make them a reviewer (publishes documents across this nest)
               </label>
             )}
             <p className="text-xs text-muted-foreground">
@@ -579,7 +579,7 @@ export function CollaboratorManager({
                     title={
                       reviewer.kind === "other"
                         ? `Has a nest steward role (${reviewer.role}) — change it under Stewards, further down this tab`
-                        : "Reviewers approve documents across this nest"
+                        : "Reviewers publish documents across this nest"
                     }
                   >
                     <Switch

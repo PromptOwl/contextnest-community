@@ -329,7 +329,8 @@ describe("doc stream: access-filtered, newest first, faceted", () => {
       [nestA, draftDoc],
     );
     const item = (await stream("")).data.items.find((i: any) => i.nodeId === draftDoc);
-    expect(item.rejection).toEqual({ by: "alice@acme.com", note: "cite a source" });
+    // By display name, with how it ended (a NULL kind reads as changes), #768 W-3.
+    expect(item.rejection).toEqual({ by: "Alice", note: "cite a source", kind: "changes" });
     const gerd = (await stream("")).data.items.find((i: any) => i.nodeId === gerdDoc);
     expect(gerd.rejection).toBeNull();
   });

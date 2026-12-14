@@ -109,6 +109,14 @@ test.describe('Request access on a denied write', () => {
     await primary_user.initialize();
     const page = primary_user.page;
     await page.goto('/my-work');
+    // Other suites leave reviews in the same account's queue, and the pane
+    // opens the first row, so open this request's row by its document.
+    await page
+      .getByTestId('my-work-row')
+      .filter({ hasText: seeded.docTitle })
+      .filter({ has: page.locator('span.uppercase', { hasText: 'Access' }) })
+      .locator('button.text-left')
+      .click();
     const row = page.locator('div', { hasText: seeded.docTitle }).filter({
       has: page.getByTestId('my-work-access-approve'),
     });
@@ -156,6 +164,14 @@ test.describe('Request access on a denied write', () => {
     await owner.goto('/my-work');
     // The nest-level access row for this nest: the account's inbox may hold
     // others, including this nest's document request when the plan refused it.
+    // The pane opens the first row, so open this one, as CN-ACCESS-002 does.
+    await owner
+      .getByTestId('my-work-row')
+      .filter({ hasText: seeded.nestName, hasNotText: seeded.docTitle })
+      .filter({ has: owner.locator('span.uppercase', { hasText: 'Access' }) })
+      .locator('button.text-left')
+      .first()
+      .click();
     const deny = owner
       .locator('div', { hasText: seeded.nestName })
       .filter({ has: owner.getByTestId('my-work-access-deny'), hasNotText: seeded.docTitle })

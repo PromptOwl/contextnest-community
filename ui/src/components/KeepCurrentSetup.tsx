@@ -317,7 +317,7 @@ export function KeepCurrentFields({
           Only leave comments
         </Radio>
       </Section>
-      <Section title="How often?" hint="Runs are skipped until the instructions are approved. Daily and weekly runs keep your local time when the clocks change.">
+      <Section title="How often?" hint="Runs are skipped until the instructions are published. Daily and weekly runs keep your local time when the clocks change.">
         <CadencePicker name="kc-cadence" value={input.cadence} onChange={(cadence) => set({ cadence })} />
         <WhenPicker cadence={input.cadence} time={input.time} weekday={input.weekday} onChange={set} />
       </Section>
@@ -562,7 +562,7 @@ export function KeepCurrentSetup({
       ) : (
         <>
           <KeepCurrentStatus lines={lines} stats={stats} />
-          <Section title="What should it keep current?" hint="A change goes to review. The approved instructions run until it is approved.">
+          <Section title="What should it keep current?" hint="A change goes to review. The published instructions run until it is published.">
             <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} data-testid="keep-current-instructions" />
             <div className="flex justify-end">
               <Button
@@ -630,7 +630,7 @@ export function KeepCurrentSetup({
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <p className="mr-auto text-xs text-muted-foreground">
-              Test run shows what it would do and files nothing; before approval it tries your latest text. Run now uses the approved instructions, and what it suggests goes to review.
+              Test run shows what it would do and files nothing; before it is published it tries your latest text. Run now uses the published instructions, and what it suggests goes to review.
             </p>
             <Button variant="outline" onClick={onClose} disabled={!!busy}>
               Done
@@ -647,7 +647,7 @@ export function KeepCurrentSetup({
                 })
               }
               disabled={!!busy || !hasApproved}
-              title={hasApproved ? undefined : "The instructions have no approved version yet"}
+              title={hasApproved ? undefined : "The instructions have no published version yet"}
               data-testid="keep-current-run"
             >
               {busy === "run" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Play className="mr-1.5 h-4 w-4" />}

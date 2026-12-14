@@ -41,7 +41,9 @@ describe("live published version", () => {
   it("names the live version on each list row", async () => {
     const { data } = await jsonRequest(app, "GET", `/nests/${nestId}/nodes`, undefined, owner.apiKey);
     const row = (id: string) => data.nodes.find((n: any) => n.id === id);
-    expect(row("nodes/sent-back")).toMatchObject({ status: "rejected", approvedVersion: 1 });
+    // A row stored "rejected" with no reject-for-good review is a send-back,
+    // and a send-back reads as a draft (#768 W-3; no migration needed).
+    expect(row("nodes/sent-back")).toMatchObject({ status: "draft", approvedVersion: 1 });
     expect(row("nodes/in-review").approvedVersion).toBe(1);
     expect(row("nodes/plain")).toMatchObject({ status: "published", approvedVersion: 1 });
   });

@@ -88,7 +88,7 @@ export function ShareNestDialog({
               stewards instead, under Stewards in Setup → Who can read it → Manage people.</>
             ) : (
               <>Per-document control comes from stewards, which need
-              Stewardship &amp; Approval Workflow turned on in Setup → Who can read it → Review settings.</>
+              Stewardship &amp; review turned on in Setup → Who can read it → Review settings.</>
             )}
           </DialogDescription>
         </DialogHeader>

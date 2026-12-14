@@ -24,6 +24,7 @@ import { samples } from '../../src/lib/roles.js';
 import ControlRoomPage from '../../src/page_factory/app/control_room_page.js';
 import { stubSurfacesOn } from '../../src/lib/control_room_stubs.js';
 import { stubDashboard } from '../../src/lib/control_room_dashboard_stubs.js';
+import { trackNetwork } from '../../src/lib/network_quiet.js';
 
 const primaryRole = samples.primary_user ?? null;
 
@@ -248,9 +249,10 @@ test.describe('Control room: dashboard', () => {
       await stubSurfacesOn(page);
       await stubDashboard(page, { paused: true, coldStart: 'seeded' });
       const cr = new ControlRoomPage(page);
+      const net = trackNetwork(page);
       for (const tab of ['overview', 'ledger', 'agents']) {
         await cr.goto(tab);
-        await page.waitForLoadState('networkidle');
+        await net.quiet();
         expect(await noHorizontalScroll(page), `${tab} at ${width}`).toBe(true);
         expect(await smallChartLabels(page), `${tab} at ${width}`).toBe(0);
       }

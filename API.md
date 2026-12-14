@@ -1740,17 +1740,23 @@ Who besides the caller could approve the caller's submission of this document �
 ```json
 { "note": "ready for review", "priority": "low" | "normal" | "high" | "urgent" }
 ```
-Sets node status → `pending_review`. UI locks editing. A caller who reaches the nest only through its visibility (`org` or `public`, an org contributor included) may submit only their **own** draft; anything else is `404`.
+Sets node status → `pending_review`. UI locks editing. Submitting is an edit-level action, asked before anything is written and the same over MCP (`context_submit_review`): the caller can edit the document, or is one of its reviewers, or is an org contributor sending their **own** draft. Anyone else, a viewer included, is `403` and nothing changes. A document the caller can't read answers `400` like one that doesn't exist.
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve`
 ```json
-{ "note": "lgtm", "override": false }
+{ "note": "lgtm", "override": false, "baseVersion": 4 }
 ```
+- **`baseVersion` (the version the reviewer was shown).** Approve publishes the document's *current* version, and an author may revise a pending submission, so the current version can be newer than the one the reviewer read. Send the version you were shown (`version` of the node read or of the review-queue row). If the document has moved on, nothing is published, the review stays pending and the answer is **`409`** `{ "error": "This document changed since you opened it (you were shown v4, it is now v5). Read the new changes, then approve.", "code": "version_changed", "current_version": 5 }`. Read the document again and approve with the new version. The check runs under the document's write lock and after the permission checks, so a caller who may not approve gets the `403` and learns nothing about versions. A non-integer → `400`. **Without `baseVersion`** the current version is approved, as before; `review.version` in the response is the version that was approved. The app always sends it (review pane, Review tab, Stream card, editor). `approve-with-edits` and `PATCH` use the same name for the same thing.
+- MCP `context_approve` takes `base_version` with the same check (`Cannot approve: This document changed since you opened it …`). Without it the current version is approved and the answer names it (`Approved "<title>" v5`), so an agent can compare it with what it read; an agent that read a version should pass it.
 - Server checks caller has a steward row covering this node with `role = 'reviewer'`. **403 `Insufficient permissions`** otherwise.
 - Nest middleware allows `read`-perm collaborators through this path; per-row stewardship enforces real authorization.
 - `override: true` only honored for the super-admin license owner.
+- A document the caller can't read (and whose open review they neither submitted nor may decide) answers exactly like one with no review waiting (`403`, `code: "NOT_IN_REVIEW"`), on `approve`, `reject`, `approve-with-edits` (`409`) and `cancel-review` (`{ "review": null }`); MCP `context_approve` / `context_reject` answer `Node not found`.
+- The file's `status` follows the review: a send-back or a withdraw takes a file that says `pending_review` back to `draft`, and an author who saves the document with `status: rejected` withdraws its open review.
 
 Response: `{ "review": { "id": "...", "status": "approved", ... } }`.
+
+A document has one pending review at a time (`submit-review` refuses a second). If two exist anyway (two server instances racing, or rows from an older build), a decision — approve, bulk approve, reject, `cancel-review` — resolves the newest and closes every other pending request of that document as `cancelled`, `resolved_by: "system:superseded"`, with a `resolution_note` naming the request that was decided, so none is left in the queue.
 
 ### POST `/nests/:nestId/nodes/:nodeId/approve-with-edits`
 ```json
@@ -1824,7 +1830,9 @@ A pending external edit is text nobody approved, so it is served only for docume
 ```
 
 ### GET `/nests/:nestId/review-queue`
-Query: `?status=pending&limit=50&offset=0`
+Query: `?status=pending&limit=50&offset=0&node=<node id>`
+
+`node` (optional) narrows the answer to that one document's requests, with the same access rules and `canReview` annotation; an empty `node=` is no filter. A caller who reaches the nest only through its visibility still gets only their own requests, so naming someone else's document returns nothing. The My Work review pane reads the change it shows this way: a page in priority order may not hold it once more than 50 are pending.
 
 Returns ALL reviews for the nest (server does not gate by reviewer scope) — except to a caller who reaches the nest only through its visibility (`org` or `public`, an org contributor included): they get their **own** requests only, since a request names an unapproved draft. Each row carries `requestedByOrgContributor: true` when the requester reaches the nest only as an org contributor — the UI labels it "org contributor (not a collaborator)".
 ```json
@@ -1852,7 +1860,9 @@ Returns ALL reviews for the nest (server does not gate by reviewer scope) — ex
 So Postman will see more rows than the UI; that's expected.
 
 ### POST `/nests/:nestId/review-queue/bulk`
-Body: `{ "nodeIds": ["nodes/a", "nodes/b"], "action": "approve" | "reject", "note": "..." }`
+Body: `{ "nodeIds": ["nodes/a", "nodes/b"], "action": "approve" | "reject", "note": "...", "baseVersions": { "nodes/a": 4, "nodes/b": 2 } }`
+
+`baseVersions` (approve only, optional): the version of each document the reviewer's list showed. A document whose current version differs fails on its own (`ok: false`, `error: "This document changed since you opened it …"`) and stays pending; the others are approved. A document left out of the map is approved at its current version. Same rule as `baseVersion` on the per-document route.
 
 One decision applied to several pending documents. Each item runs through the same `approve` / `reject` as the per-document routes, so permission resolution, state validation, history and notifications are identical — this is a wrapper, not a second governance path. A rejection still requires `note`, and there is no override: forcing past a refusal stays a per-document decision.
 
@@ -2077,6 +2087,11 @@ Comment items on **resolved** threads are left out (and out of `counts.comments`
 
 `counts` always carries both per-type totals regardless of `filter`; the UI tab badge binds to `counts.changes` (actionable items), not the feed length. The UI deep-links a comment item to its document with the thread focused via `?nest=<id>&doc=<nodeId>&thread=<threadId>`.
 
+### GET `/me/events` (auth required)
+The caller's own Server-Sent Events stream: it says when something that waits on them changed, so a client re-reads at once instead of waiting for its next poll. The two count signals are pointers with no ids, titles or nests: `work.changed` (re-read `GET /me/work`) and `chat.changed` (re-read `GET /me/chat/unread`), after a `hello`. It also carries every nest's live chat as `chat.event` `{ "type": "chat.event", "nest_id", "event" }`, where `event` is exactly what `GET /nests/:nestId/chat/events` would send, to exactly the people that stream would send it to (on the nest, chat on, able to read the container); it is not buffered, so a client re-reads its chat after every reconnect. A browser therefore needs one long-lived connection, not one per chat tab (on HTTP/1.1 a browser allows six per host). `work.changed` goes to the person an inbox notice was written for (mentions, replies, assignments, review verdicts, escalations, invites, deletion and access requests), to connected people who can approve in a nest when a review there is submitted, approved, rejected or withdrawn, and to the submitter of that review. `chat.changed` goes to the connected people on the nest who can read the container when a message is posted in a channel, DM or group (not to its author), when its membership changes (also to the person removed), when a channel is created, archived or restored or a conversation is started; to the caller's own streams when they mark something read; to everyone connected on the nest when its chat is switched on or off; and to a person added to or removed from a nest as a collaborator. A burst is coalesced per person: one signal at once, then at most one every 500 ms while it lasts, the last one after the last change (a bulk approve of fifty that takes two seconds is at most five signals per person, not a hundred). Signals are sent after the change is written. Same stream rules as `GET /nests/:nestId/chat/events`: `: ping` every 20 s, `Last-Event-ID` resume, at most 5 streams per person (a sixth ends the oldest), 60 connects a minute, ends with the session. No MCP tool: agents read `context_my_work`.
+
+**The stream is a speed-up, not a guarantee.** The bus is in memory, in one process. With more than one instance (the Helm chart allows `replicaCount` > 1 on Postgres) a signal reaches only the streams held by the instance that made the change, and that instance alone drops its cached chat counts; a healthy stream on another instance hears nothing. Membership that changes by another route (a team, an account removed) sends no signal either. A client must therefore re-read `GET /me/work` and `GET /me/chat/unread` on every stream open (the first included) and on a slow timer whatever the stream's state. The web app does both: one stream per browser (the tab holding a Web Lock, which passes signals to the others), a full re-read on every open and when another tab takes the stream over, and one re-read of all counts every 90 s in each visible tab, stream or no stream. A tab with no stream has the timer only: under `AUTH_MODE=open` (nobody is signed in), and in a browser without Web Locks (plain HTTP, old Safari), where one stream per tab would have the tabs end each other's streams at the five-stream cap. Worst case for a count is then 90 s, plus up to 30 s of the chat counts' cache on an instance that did not see the change.
+
 ### Review rows (`GET /me/work` → `items`, `waiting`)
 A `type: "review"` row carries `up_to_date`: `false` when the document has a newer version than the one under review. The My Work page leaves those out of "Select all up-to-date". `context_my_work` returns the same field.
 
@@ -2121,7 +2136,9 @@ MCP twin: `context_my_work` (read tier; `sections`, `limit`, `offset`, `mentions
 
 ### Notification rows (`GET /me/work` → `notifications`, `GET /me/notifications`)
 
-Each row carries `nest_id`, `nest_name` (resolved in the same read, so the inbox navigates without fetching the nest list), `kind`, `message`, `created_at`, `read_at`, and `node_id` when the row is about a document (review requests, verdicts and SLA escalations, document deletion flags, mentions, `comment_reply` thread replies, `comment` notes to a document's watchers and reviewers); nest-level rows have `node_id: null`.
+**The count.** The My Work badge is `waiting_on_me_total + assigned_open_total + notifications_unread_total` from the full `/me/work` answer (they are worked out before `limit` caps the lists, so a `limit=1` read carries the true numbers). One function defines what counts (`src/me/my-work-count.ts`): a review or request the caller can decide and an open mention count once each in `waiting_on_me_total`; an open task assigned to the caller counts once in `assigned_open_total`, and stops counting when it is finished or handed to someone else; every other unread notice counts once in `notifications_unread_total`, all of them (up to 2000), not the 50 the list shows. An `assigned` notice never counts (the task does), and a notice whose `open_request` the caller can decide never counts (the request does), so a reviewer who also watches the document sees one, not two.
+
+Each row carries `nest_id`, `nest_name` (resolved in the same read, so the inbox navigates without fetching the nest list), `kind`, `message`, `created_at`, `read_at`, `open_request` (`"review"`, `"deletion"` or `"access"` while the row is about a request that is still pending, else `null`), and `node_id` when the row is about a document (review requests, verdicts and SLA escalations, document deletion flags, mentions, `comment_reply` thread replies, `comment` notes to a document's watchers and reviewers); nest-level rows have `node_id: null`.
 
 `review_requested` and `review_escalated` rows are marked read for every recipient when their review is approved (singly or in bulk), rejected or withdrawn (`cancel-review`), so an answered request stops looking open; the rows remain in the history.
 
@@ -2289,8 +2306,14 @@ One version's full body, reconstructed on demand from the nearest keyframe plus 
 
 Same node-level read check as the list above: `403` when the caller can't read the node. A visibility-only reader can open only a version the list above shows them; any other version number answers `404` `{ "error": "Version not found" }`, as for one that does not exist. `GET .../hosted?v=N` pins a snapshot under the same rule.
 
+`properties` is that version's title, type, tags, description and custom fields, read from its frontmatter (the review pane lists what changed in them beside the body diff). It is left out when `content` is `null`. `fields` holds the stored values only: a computed field (`time_in_status`) is not a property of a version and is never in it. `other` holds every remaining frontmatter key a person can change, by key (task `priority`, `assignee`, `due`, `parent`; `schedule`, `model`, `prime`, `always_include`; `archived`, `skill`, `source` and so on), so a change to any of them shows in review. It leaves out what the server stamps on a save (`status`, `version`, `author`, `created_at`, `updated_at`, `checksum`, `assigned_at`, `moved_at`, `completed_at`).
+
 ```json
-{ "version": 2, "content": "# Heading\n\nbody as of v2\n" }
+{
+  "version": 2,
+  "content": "# Heading\n\nbody as of v2\n",
+  "properties": { "title": "Heading", "type": "document", "tags": ["#gtm"], "fields": { "owner": "dana" }, "other": { "priority": "high" } }
+}
 ```
 
 ---
@@ -3603,7 +3626,7 @@ Levels: `all` (every message by someone else in the container drops an inbox row
 - **POST** `/typing` `{ "conversation": "<channel node id or conversation id>" }` → `{ "ok": true }` — fans a `typing` event out to the stream's subscribers who can see that container; nothing is stored; a container the caller can't read → `404`.
 
 #### Live events — `GET /nests/:nestId/chat/events` (`text/event-stream`)
-Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `event: <type>` / `data: <json>`; a `: ping` comment every 20 s. First frame: `hello { nest_id, resume }`. Types and data:
+Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `event: <type>` / `data: <json>`; a `: ping` comment every 20 s. Ids count this stream's topic (the nest) only, never the whole server. The stream ends when the session or the API key that opened it is gone (checked every ping and before every event). First frame: `hello { nest_id, resume }`. Types and data:
 
 | event | data |
 |---|---|
@@ -3617,10 +3640,10 @@ Members only (`404`); a read-only key may listen. Each event is `id: <n>` / `eve
 | `membership.changed` | `{ conversation, action: "added" \| "left" \| "private" \| "public", member, by }` |
 | `reset` | `{ reason }` — your `Last-Event-ID` is older than the buffer: re-read with `?since=` |
 
-`conversation` is the container's node id. Events about a conversation or a private channel reach its members only, and stop reaching someone who left. Reconnect with `Last-Event-ID: <n>` (or `?last_event_id=`) to get what the short in-process buffer (500 events per nest; `typing` and `presence` are never buffered) still holds, else `reset`. At most 5 open streams per person per nest and 60 connections per minute (`429`, `Retry-After`). The bus is in-process: on a scaled deployment a client sees the events of the instance it is connected to, so a client polls (`GET /channels`, `?since=`) as the fallback whenever the stream drops. There is no MCP tool for the stream: an agent polls `context_channel_read` / `context_conversation_read` with `since`, and `context_my_work`.
+`conversation` is the container's node id. Events about a conversation or a private channel reach its members only, and stop reaching someone who left. Reconnect with `Last-Event-ID: <n>` (or `?last_event_id=`) to get what the short in-process buffer (500 events per nest; `typing` and `presence` are never buffered) still holds, else `reset`. At most 5 open streams per person per nest: a sixth ends that person's oldest stream (behind a proxy such as Cloud Run a closed stream can stay open on the server until the request timeout, so the newest wins). More than 60 connections per minute is `429` with `Retry-After`. Responses carry `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no` so proxies pass each event through at once. The bus is in-process: on a scaled deployment a client sees the events of the instance it is connected to, so a client polls (`GET /channels`, `?since=`) as the fallback whenever the stream drops. There is no MCP tool for the stream: an agent polls `context_channel_read` / `context_conversation_read` with `since`, and `context_my_work`.
 
 #### App-wide unread — `GET /me/chat/unread`
-`{ "total", "mentions", "nests": [{ "nest_id", "nest_name", "unread", "mentions", "channels": [{ "id", "name", "unread", "private" }], "conversations": [{ "id", "unread" }] }] }` — `private` is true for a private channel (the UI draws its lock, never "#", PO-1639) — per nest the caller is a member of (with chat on there): the channels they can read and the conversations they are in, each with its unread (messages by others since their mark, the same number the lists show), and their open @mentions in chat containers. `GET /me/work?sections=chat` and the full `GET /me/work` carry the same object as `chat` while the switch is on; `context_my_work` includes it by default. The summary is served from a 5-second per-person cache and `GET /me/chat/unread` allows 60 reads per minute (`429`). The admin activity log (`GET /nests/:id/activity-log`) omits conversations and private channels the caller is not a member of.
+`{ "total", "mentions", "nests": [{ "nest_id", "nest_name", "unread", "mentions", "channels": [{ "id", "name", "unread", "private" }], "conversations": [{ "id", "unread" }] }] }` — `private` is true for a private channel (the UI draws its lock, never "#", PO-1639) — per nest the caller is a member of (with chat on there): the channels they can read and the conversations they are in, each with its unread (messages by others since their mark, the same number the lists show), and their open @mentions in chat containers. `GET /me/work?sections=chat` and the full `GET /me/work` carry the same object as `chat` while the switch is on; `context_my_work` includes it by default. The summary is served from a 30-second per-person cache, dropped the moment that person is sent `chat.changed` (above) or marks something read, and `GET /me/chat/unread` allows 60 reads per minute (`429`). The admin activity log (`GET /nests/:id/activity-log`) omits conversations and private channels the caller is not a member of.
 
 #### MCP twins
 `context_conversations` — `action: "list"` (default; the GET body), `"create"` / `"find"` (`members`), `"leave"` (`conversation`), `"add"` (`conversation`, `member`); `context_conversation_read` (`conversation`, plus `thread`, or `since`, or `limit`/`offset`; `structuredContent` is the REST body); `context_channel_members` — `"list"` (default), `"invite"` (`member`), `"join"`, `"leave"`, `"set_private"` (`private`), each with `channel`; `context_chat_preferences` — `"get"` (default; a nest-scoped key sees its nest), `"set"` (`nest_id` default this nest, `conversation?`, `level`); `context_presence` — `"list"` (default), `"set"` (`status?`). `context_channels { action: "create", private: true }` creates a private channel. Each is offered while `TEAM_CHAT_ENABLED` is on, answers not found while the nest's chat is off, and is offered to a read-only key as its read action only with read-only hints; any write such a key tries is told "This key is read-only…". The MCP schema baseline is 120 (five inline schemas; Community-only state the engine does not model).

@@ -51,8 +51,10 @@ describe("doc stream feed posts (po-1214)", () => {
     expect(postAction(item({ kind: "updated", version: 2, status: "pending_review" }))).toBe("submitted for review");
     expect(postAction(item({ kind: "created", status: "pending_review" }))).toBe("submitted for review");
     expect(postAction(item({ kind: "published", version: 3 }))).toBe("published");
-    expect(postAction(item({ kind: "approved" }))).toBe("got approval on");
-    expect(postAction(item({ kind: "rejected" }))).toBe("got changes requested on");
+    // The glossary's words (#768 W2-1, W2-3): published, sent back, rejected.
+    expect(postAction(item({ kind: "approved" }))).toBe("had a change published on");
+    expect(postAction(item({ kind: "rejected", rejection: { by: "Priya", note: null, kind: "changes" } } as any))).toBe("had a change sent back on");
+    expect(postAction(item({ kind: "rejected", rejection: { by: "Priya", note: null, kind: "reject" } } as any))).toBe("had a change rejected on");
   });
 
   it("AC-ST-02: Given a name, Then the avatar shows up to two initials", () => {
@@ -107,6 +109,7 @@ import { vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { startNewPostsPoll, reviewedPatch } from "./doc-stream";
+import { statusWord } from "./lifecycle-status";
 
 describe("new-posts poll reads the shown posts at each tick (po-1375)", () => {
   const post = (id: string, at: string) => ({ id, at }) as any;
@@ -190,8 +193,12 @@ describe("a post reviewed in place says what the server stores (po-1375)", () =>
     expect(reviewedPatch(inReview, "approved")).toMatchObject({ status: "published", kind: "approved", review: null });
   });
 
-  it("Given a request for changes, Then status and kind are rejected", () => {
-    expect(reviewedPatch(inReview, "rejected")).toMatchObject({ status: "rejected", kind: "rejected", review: null });
+  // #768 W-3: a send-back stores a draft; the rejection says how it ended,
+  // so the chip reads Sent back, not Rejected.
+  it("Given a request for changes, Then the status is draft, the kind rejected, and the verdict changes", () => {
+    const p = reviewedPatch(inReview, "rejected");
+    expect(p).toMatchObject({ status: "draft", kind: "rejected", review: null, rejection: { kind: "changes" } });
+    expect(statusWord(p.status, p.rejection?.kind)).toBe("Sent back");
   });
 });
 
@@ -227,5 +234,24 @@ describe("a task field change reads as what it is (PO-1648)", () => {
   it("Given any other kind, Then there is no detail and the verbs are unchanged", () => {
     expect(postDetail(item({ kind: "published", version: 3 }))).toBeNull();
     expect(postAction(item({ kind: "published", version: 3 }))).toBe("published");
+  });
+});
+
+import { reconcileReviews } from "./doc-stream";
+import type { StreamItem } from "./api";
+
+describe("#767 W-8 reconcileReviews: a decision elsewhere reaches a shown post", () => {
+  const post = (id: string, status: string, canReview: boolean | null): StreamItem =>
+    ({ id, nestId: "n", nestName: "N", nodeId: id, title: id, type: "document", tags: [], version: 2, status, author: "d@x", at: "2026-12-11", summary: "", commentCount: 0, kind: "updated", review: canReview === null ? null : { canReview } }) as StreamItem;
+  it("a withdrawn or sent-back post loses its review buttons; the order stays", () => {
+    const shown = [post("a", "pending_review", true), post("b", "pending_review", true), post("c", "published", null)];
+    const out = reconcileReviews(shown, [post("b", "draft", null), post("a", "pending_review", true)]);
+    expect(out.map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(out[0]).toBe(shown[0]);
+    expect(out[1]).toMatchObject({ status: "draft", review: null });
+  });
+  it("nothing changed: the same array, so nothing re-renders", () => {
+    const shown = [post("a", "pending_review", true)];
+    expect(reconcileReviews(shown, [post("a", "pending_review", true)])).toBe(shown);
   });
 });

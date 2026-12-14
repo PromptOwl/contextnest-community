@@ -217,8 +217,8 @@ export function ReviewQueue({
               </CardTitle>
               <CardDescription>
                 {feedMode
-                  ? "Changes other people submitted for your approval, and new comments"
-                  : "Documents awaiting your approval"}
+                  ? "Changes other people submitted for your review, and new comments"
+                  : "Documents waiting for your review"}
               </CardDescription>
             </div>
             {onRefresh && (
@@ -234,7 +234,7 @@ export function ReviewQueue({
             nest, and the part of it that is theirs to decide. */}
         <div className="mb-3 grid grid-cols-2 gap-2" data-testid="review-queue-counts">
           <div className="rounded-lg border px-3 py-2">
-            <p className="text-xs text-muted-foreground">Pending approvals</p>
+            <p className="text-xs text-muted-foreground">In review</p>
             <p className="text-2xl font-semibold text-amber-600" data-testid="review-queue-pending-count">
               {requests.length}
             </p>
@@ -256,7 +256,7 @@ export function ReviewQueue({
             <p className="text-xs text-muted-foreground">
               {feedMode
                 ? "No changes or comments waiting on you"
-                : "No documents awaiting your approval"}
+                : "No documents waiting for your review"}
             </p>
           </div>
         ) : (

@@ -45,7 +45,7 @@ describe("decisionRows: what the server says waits on me, as rail rows (red team
     const rows = decisionRows([edit, review]);
     expect(rows.map((r) => [r.kind, r.title, r.sub])).toEqual([
       ["external_edit", "Onboarding SOP", "Made outside the app · Juniper rollout"],
-      ["review", "Account notes", "Draft · from dana@fernhill.test · Fernhill"],
+      ["review", "Account notes", "In review · from dana@fernhill.test · Fernhill"],
     ]);
     expect(rows[0]).toMatchObject({ key: "n2:edit:s1", nest_id: "n2", node_id: "nodes/sop" });
   });
@@ -61,7 +61,7 @@ describe("decisionRows: what the server says waits on me, as rail rows (red team
   });
   it("follow-up 2026-12-05: names the requester by display name, the email only when they set none (PO-1640)", () => {
     const rows = decisionRows([{ ...review, by_name: "Dana Ortiz" }, { ...review, id: "review:r2", title: "Other", at: "2026-12-03T00:00:00Z" }]);
-    expect(rows.map((r) => r.sub)).toEqual(["Draft · from Dana Ortiz · Fernhill", "Draft · from dana@fernhill.test · Fernhill"]);
+    expect(rows.map((r) => r.sub)).toEqual(["In review · from Dana Ortiz · Fernhill", "In review · from dana@fernhill.test · Fernhill"]);
   });
   // Recording 07 (2026-12-07): the rail and the Stream listed a same-second
   // batch as Office note 45, 46, 47 …. The order is decided once, on the

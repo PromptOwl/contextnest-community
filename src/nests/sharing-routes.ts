@@ -162,6 +162,12 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
   if (info.changes === 0) {
     throw new NotFoundError("Collaborator not found");
   }
+  // The nest's chat is no longer theirs (PO-1681).
+  if (target) {
+    const events = await import("../me/work-events.js");
+    events.forgetHearing(target.user_id);
+    events.announceWork(target.user_id, "chat");
+  }
   // Removed from the nest → their personal document pins in it go too
   // (CU-wdqcq02crw) — unless they still reach it another way. Same rule as
   // leaving it themselves (dropPersonalPinsIfGone).
