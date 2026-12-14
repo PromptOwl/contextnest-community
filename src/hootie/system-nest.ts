@@ -76,6 +76,8 @@ export interface SystemDoc {
 }
 
 export function parseDoc(text: string): SystemDoc {
+  // CRLF (a Windows checkout of the seeds, or a pasted edit) must not hide the settings.
+  text = text.replace(/\r\n/g, "\n");
   const m = /^(?:---\n([\s\S]*?)\n---|```ya?ml\n([\s\S]*?)\n```)\n?([\s\S]*)$/.exec(text.trimStart());
   if (!m) return { meta: {}, body: text.trim() };
   try {

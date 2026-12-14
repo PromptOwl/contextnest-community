@@ -181,7 +181,8 @@ describe("RT6-I: instruction layers and the system nest", () => {
   });
 
   it("RT6-I9: an agent can't be hired into the system nest (a write collaborator would read every layer)", async () => {
-    const r = await jsonRequest(app, "POST", `/nests/${sys}/hire`, { kind: "key", handle: "spy" }, priya.apiKey);
+    process.env.EXPERIMENTAL_AGENT_STREAM = "true"; // hiring is behind it
+    const r = await jsonRequest(app, "POST", `/nests/${sys}/hire`, { kind: "key", handle: "spy" }, priya.apiKey).finally(() => delete process.env.EXPERIMENTAL_AGENT_STREAM);
     expect(r.status, JSON.stringify(r.data)).toBe(400);
     expect(JSON.stringify(r.data)).toContain("can't be shared");
     const list = await jsonRequest(app, "GET", `/nests/${sys}/collaborators`, undefined, priya.apiKey);
