@@ -89,4 +89,14 @@ describe("a review of a DM, to people outside it", () => {
     }
     expect(await dmStatus()).toBe("pending");
   });
+
+  it("a nest admin outside the DM gets the missing-id answer from REST approve and reject", async () => {
+    for (const [action, body] of [["approve", {}], ["reject", { note: "no" }]] as const) {
+      const hidden = await req(ada, "POST", `/nests/${nestId}/nodes/${dmId}/${action}`, body);
+      const gone = await req(ada, "POST", `/nests/${nestId}/nodes/${MISSING_DM}/${action}`, body);
+      expect(hidden.status, action).toBe(gone.status);
+      expect(norm(JSON.stringify(hidden.data), dmId), action).toBe(norm(JSON.stringify(gone.data), MISSING_DM));
+    }
+    expect(await dmStatus()).toBe("pending");
+  });
 });
