@@ -366,6 +366,14 @@ export async function createAccessRequest(params: {
   note?: unknown;
   /** Request origin, for the notification links. */
   baseUrl?: string;
+  /**
+   * Server-side callers only, never from a request body: the person has a
+   * reason to ask for this NEST that does not come from seeing it — a Slack
+   * account link from a card in a conversation bound to it (PO-1624). Skips
+   * the "can see the target" 404 for a nest target only; every other rule
+   * (dedupe, the pending cap, the denial cooldown) still applies.
+   */
+  viaSurfaceLink?: boolean;
 }): Promise<{ request: AccessRequest; created: boolean }> {
   const { nestId, requesterId, requesterEmail } = params;
   const target = normalizeAccessTarget(nestId, params.targetType, params.targetId);
@@ -389,7 +397,8 @@ export async function createAccessRequest(params: {
   const visible =
     kind === "persona"
       ? await personaSeesTarget(nestId, target)
-      : await canSeeTarget(nestId, requesterId, requesterEmail, target);
+      : (params.viaSurfaceLink === true && target.type === "nest") ||
+        (await canSeeTarget(nestId, requesterId, requesterEmail, target));
   if (!visible) {
     throw new NotFoundError(
       target.type === "nest" ? "Nest not found" : `${target.type === "node" ? "Node" : "Folder"} not found`,
@@ -488,9 +497,11 @@ export class NoInvitesError extends AppError {
  */
 export interface InviteAskReceipt {
   nest_id: string;
-  target_type: "nest";
+  /** "nest" (read) for someone outside the nest; "node" (write) for someone on
+   *  its roster who cannot edit the document named (PO-1788). */
+  target_type: "nest" | "node";
   target_id: string;
-  level: "read";
+  level: "read" | "write";
   status: "pending";
   requested_by: string;
   invited_by: string;
@@ -517,8 +528,12 @@ export interface InviteAskReceipt {
  *   - no account, not a person (a system, an agent), access only through the
  *     nest's visibility, or a denial in the last hour: nothing is filed and
  *     nobody is told.
- * Only someone on the nest's roster is refused (400): the asker can see the
- * roster, so that answer says nothing new.
+ * Someone on the nest's roster is refused (400) unless the ask names a
+ * document (`nodeId`, PO-1788): the asker can see the roster, so that answer
+ * says nothing new. With a document, the ask is for that roster member to
+ * EDIT it: a `node` / `write` request the owners approve into a document
+ * grant (grantRequested). A document named for someone outside the nest is
+ * ignored: they are asked into the nest, exactly as without it.
  *
  * Rules about the asker, which answer the same whoever is named:
  *   - on the nest's roster (canSeeRoster), or the 404 a hidden nest gives;
@@ -533,6 +548,8 @@ export async function createInviteRequest(params: {
   askerId: string;
   askerEmail: string;
   inviteEmail: unknown;
+  /** PO-1788: the document a roster member should be able to edit. */
+  nodeId?: unknown;
   note?: unknown;
   baseUrl?: string;
 }): Promise<InviteAskReceipt> {
@@ -549,16 +566,28 @@ export async function createInviteRequest(params: {
   if (access.archived) {
     throw new ValidationError("This nest is archived, so it is read-only. Ask an owner to restore it.");
   }
-  if (!config.PEOPLE_SUGGEST_ALL_USERS) {
-    throw new ValidationError("Ask a nest owner or admin to share the nest from Collaborators.");
-  }
   const email = typeof params.inviteEmail === "string" ? params.inviteEmail.trim().toLowerCase() : "";
   if (!email) throw new ValidationError("invite_email is required");
   if (!isEmailish(email)) throw new ValidationError("Enter a valid email address.");
   if (email === asker) throw new ValidationError("You are already in this nest.");
   // The roster is the asker's to see, so naming someone on it is no news.
-  if (roster.some((p) => p.email.toLowerCase() === email)) {
+  const onRoster = roster.some((p) => p.email.toLowerCase() === email);
+  const rawNode = typeof params.nodeId === "string" ? params.nodeId.trim() : "";
+  if (onRoster && !rawNode) {
     throw new ValidationError(`${email} is already in this nest.`);
+  }
+  // With the people directory off, asking for someone outside the nest would
+  // confirm an account exists, so it is refused, the same for every address.
+  // A roster member's document ask stays open (rollup 4 red team F2): the
+  // asker can see the roster, so it says nothing new.
+  if (!onRoster && !config.PEOPLE_SUGGEST_ALL_USERS) {
+    throw new ValidationError("Ask a nest owner or admin to share the nest from Collaborators.");
+  }
+  // PO-1788: a roster member who cannot edit this document. The asker must be
+  // able to open it (they named the person on it); the request is for edit.
+  const nodeId = onRoster ? assertSafeNodeId(rawNode) : null;
+  if (nodeId && !(await canSeeTarget(nestId, askerId, asker, { type: "node", id: nodeId }))) {
+    throw new NotFoundError("Node not found");
   }
   const db = getDb();
   // The asker's own cap, before anyone is looked up: the same 429 whoever is named.
@@ -574,11 +603,13 @@ export async function createInviteRequest(params: {
   }
   const note =
     typeof params.note === "string" && params.note.trim() ? params.note.trim().slice(0, MAX_NOTE) : null;
+  const target: AccessTarget = nodeId ? { type: "node", id: nodeId } : { type: "nest", id: nestId };
+  const level: AccessLevel = nodeId ? "write" : "read";
   const receipt: InviteAskReceipt = {
     nest_id: nestId,
-    target_type: "nest",
-    target_id: nestId,
-    level: "read",
+    target_type: target.type as "nest" | "node",
+    target_id: target.id,
+    level,
     status: "pending",
     requested_by: email,
     invited_by: asker,
@@ -589,14 +620,16 @@ export async function createInviteRequest(params: {
     | { id: string; email: string }
     | undefined;
   if (!invitee || (await requesterKind(invitee.id, nestId)) !== "person") return receipt;
-  const held = await resolveNestAccess(nestId, invitee.id);
-  if (permissionLevel(held.permission) >= permissionLevel("read")) return receipt;
-  const target: AccessTarget = { type: "nest", id: nestId };
-  const pending = await db.get(
-    `SELECT id FROM access_requests
-      WHERE nest_id = ? AND requester_id = ? AND target_type = 'nest' AND target_id = ? AND status = 'pending'`,
-    [nestId, invitee.id, nestId],
-  );
+  if (nodeId) {
+    const { canUserEdit } = await import("./stewardship-service.js");
+    if ((await canUserEdit(nestId, nodeId, invitee.email)).allowed) return receipt;
+  } else {
+    const held = await resolveNestAccess(nestId, invitee.id);
+    if (permissionLevel(held.permission) >= permissionLevel("read")) return receipt;
+  }
+  const pendingSql = `SELECT id FROM access_requests
+      WHERE nest_id = ? AND requester_id = ? AND target_type = ? AND target_id = ? AND status = 'pending'`;
+  const pending = await db.get(pendingSql, [nestId, invitee.id, target.type, target.id]);
   if (pending) return receipt;
   try {
     await assertNotRecentlyDenied(nestId, invitee.id, target);
@@ -612,16 +645,12 @@ export async function createInviteRequest(params: {
     await db.run(
       `INSERT INTO access_requests
          (id, nest_id, requester_id, requested_by, target_type, target_id, level, note, invited_by, created_at)
-       VALUES (?, ?, ?, ?, 'nest', ?, 'read', ?, ?, ${nowMsExpr(db)})`,
-      [id, nestId, invitee.id, invitee.email.toLowerCase(), nestId, note, asker],
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowMsExpr(db)})`,
+      [id, nestId, invitee.id, invitee.email.toLowerCase(), target.type, target.id, level, note, asker],
     );
   } catch (err) {
     // Lost a race to an identical ask: that one stands.
-    const winner = await db.get(
-      `SELECT id FROM access_requests
-        WHERE nest_id = ? AND requester_id = ? AND target_type = 'nest' AND target_id = ? AND status = 'pending'`,
-      [nestId, invitee.id, nestId],
-    );
+    const winner = await db.get(pendingSql, [nestId, invitee.id, target.type, target.id]);
     if (winner) return receipt;
     throw err;
   }
@@ -656,8 +685,11 @@ export async function listAccessRequests(params: {
     args.push(status);
   }
   if (params.requesterId) {
-    // "Mine" includes the invites this person asked an owner for (PO-1625).
-    where.push("(requester_id = ? OR invited_by = (SELECT LOWER(email) FROM users WHERE id = ?))");
+    // "Mine" is what this person asked for: their own asks, and the invites
+    // they asked an owner for (PO-1625). An invite ask is filed FOR someone
+    // (requester_id is the invitee's) who never asked: it is not theirs
+    // (walk-through W-3).
+    where.push("((requester_id = ? AND invited_by IS NULL) OR invited_by = (SELECT LOWER(email) FROM users WHERE id = ?))");
     args.push(params.requesterId, params.requesterId);
   }
   const rows = (await getDb().all(
@@ -724,7 +756,7 @@ async function grantRequested(
     // Only ever an upgrade: approving "write" must not demote an admin who
     // asked while a cap was in force.
     if (permissionLevel(existing.permission) >= permissionLevel(level)) return;
-    await assertCanGrant([{ userId, next: permissionClass(level) }]);
+    await assertCanGrant([{ userId, next: permissionClass(level), from: permissionClass(existing.permission) }]);
     await db.run("UPDATE nest_collaborators SET permission = ? WHERE id = ?", [level, existing.id]);
     return;
   }
@@ -896,6 +928,14 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
   }
 }
 
+/** "to invite sal to view nest "Fernhill"" or (PO-1788) "to let dana edit "Service Line"". */
+function inviteWhat(request: AccessRequest, title: string, mark: string): string {
+  const t = mark ? `${mark}${title}${mark}` : `"${title}"`;
+  return request.target_type === "node"
+    ? `to let ${request.requested_by} edit ${t}`
+    : `to invite ${request.requested_by} to view nest ${t}`;
+}
+
 /**
  * PO-1625: a member asked the owners to invite someone. The admins hear who
  * asked and for whom. The person to be invited hears nothing: they did not
@@ -912,9 +952,9 @@ async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): 
       admins,
       "access_requested",
       request.id,
-      `${asker} asked to invite ${request.requested_by} to view nest "${ctx.docTitle}"${noteText}`,
+      `${asker} asked ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
     );
-    const line = `${asker} asked to invite ${request.requested_by} to view nest *${ctx.docTitle}*${excerpt(request.note)}`;
+    const line = `${asker} asked ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.note)}`;
     void dispatchEvent({
       kind: "access_requested",
       nestId: request.nest_id,
@@ -955,8 +995,8 @@ async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Pr
         approved ? "access_approved" : "access_denied",
         request.id,
         approved
-          ? `${by} invited ${request.requested_by} to nest "${ctx.docTitle}", as you asked`
-          : `${by} did not invite ${request.requested_by} to nest "${ctx.docTitle}"${noteText}`,
+          ? `${by} approved your ask ${inviteWhat(request, ctx.docTitle, "")}`
+          : `${by} did not approve your ask ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
       );
     }
     void dispatchEvent({
@@ -964,7 +1004,7 @@ async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Pr
       nestId: request.nest_id,
       subjectId: request.target_id,
       actor: by,
-      message: `${by} ${approved ? "approved" : "denied"} ${asker}'s request to invite ${request.requested_by} to nest *${ctx.docTitle}*${excerpt(request.resolution_note)}`,
+      message: `${by} ${approved ? "approved" : "denied"} ${asker}'s ask ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.resolution_note)}`,
     });
   } catch (err) {
     console.error("[notify] invite decision fan-out failed", request.nest_id, request.id, err);

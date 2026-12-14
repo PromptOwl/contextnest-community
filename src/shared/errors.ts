@@ -67,9 +67,10 @@ export class PlanLimitError extends AppError {
 /** A role change raises someone's billed class and wasn't confirmed (409). */
 export class BillingConfirmError extends AppError {
   constructor(
-    public changes: Array<{ userId: string | null; email: string | null; from: string; to: string }>,
+    /** The grant's own change only: never a user id, never a seat held elsewhere (PO-1637). */
+    public changes: Array<{ email: string | null; from: string; to: string }>,
   ) {
-    super(409, "This change raises what someone is billed. Confirm it to continue.");
+    super(409, "This change gives someone a billed role. Confirm it to continue.");
     this.name = "BillingConfirmError";
   }
 }

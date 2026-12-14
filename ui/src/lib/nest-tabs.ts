@@ -68,7 +68,7 @@ export type SetupSection = (typeof SETUP_SECTIONS)[number];
 export const SETUP_SECTION_TITLES: Record<SetupSection, string> = {
   template: "Template",
   sources: "Sources: what fills this nest",
-  agents: "Agents that keep it current",
+  agents: "Metacognition agents",
   access: "Who can read it, and how changes are reviewed",
   "opens-on": "Where it opens",
 };

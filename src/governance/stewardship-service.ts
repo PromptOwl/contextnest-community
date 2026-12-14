@@ -172,7 +172,9 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
     const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [
       current.user_email,
     ])) as { id: string } | undefined;
-    await assertCanGrant([{ userId: u?.id, next: stewardClass(role), email: current.user_email }]);
+    await assertCanGrant([
+      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+    ]);
   }
 
   await db.run(

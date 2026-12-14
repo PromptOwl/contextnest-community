@@ -25,8 +25,11 @@ import {
 } from "../shared/mentions.js";
 import { buildDocContext } from "./title-resolver.js";
 import { filterMentionRecipients } from "../chat/preferences.js";
+import { config } from "../config.js";
 import { canReadNode } from "./access-guard.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
+import { isChannelId } from "../channels/channel-node.js";
+import { isConversationId } from "../chat/containers.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import { dispatchEvent, hasAnyConnector } from "../notify/dispatch.js";
 import { isEmailConfigured, sendEmailToRecipient } from "../notify/email.js";
@@ -53,6 +56,11 @@ export async function canOpenNode(
   email: string,
 ): Promise<boolean> {
   const access = await resolveNestAccess(nestId, userId);
+  // A channel or a conversation is for people added to the nest. Its member
+  // list is share rows, and a row outlives the person's place in the nest:
+  // someone removed was still told about its mentions (PO-1726).
+  // (Open mode has no members: everyone is the one local user, as in chat/containers.ts.)
+  if (config.AUTH_MODE !== "open" && (isChannelId(nodeId) || isConversationId(nodeId)) && !isChatMember(access)) return false;
   if (access.permission === "none") {
     return (await resolveNodeGrant(nestId, userId, nodeId)) !== null;
   }

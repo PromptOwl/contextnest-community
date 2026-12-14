@@ -13,7 +13,7 @@ import { isChannelId, isChannelNode } from "../channels/channel-node.js";
 import { Hono } from "hono";
 import { recordNodeAccess } from "./access-log.js";
 import type { AuthEnv } from "../auth/middleware.js";
-import { isPublicReader } from "../shared/access.js";
+import { isPublicReader, resolveNestAccess } from "../shared/access.js";
 import { config } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import {
@@ -35,6 +35,7 @@ import { attributeRequest, readClient } from "../shared/client-metadata.js";
 import { getDb } from "../db/client.js";
 import * as stewardship from "./stewardship-service.js";
 import * as reviews from "./review-service.js";
+import { scopedReviewQueue } from "./scoped-review-queue.js";
 import * as feed from "./feed-service.js";
 import * as comments from "./comment-service.js";
 import * as versions from "./version-service.js";
@@ -221,6 +222,12 @@ governanceRoutes.post("/stewards/sync", async (c) => {
   return c.json({ synced: count });
 });
 
+/** One page of a share holder's or document steward's narrowed queue (B-2). */
+async function scopedPage(params: Parameters<typeof scopedReviewQueue>[0], limit: number, offset: number) {
+  const { requests } = await scopedReviewQueue(params);
+  return { requests: requests.slice(offset, offset + limit), total: requests.length };
+}
+
 // GET /nests/:nestId/review-queue[?status=&limit=&offset=&node=]
 governanceRoutes.get("/review-queue", async (c) => {
   const nestId = c.req.param("nestId")!;
@@ -240,14 +247,20 @@ governanceRoutes.get("/review-queue", async (c) => {
   // A document the caller can't read answers like one with no request, so
   // naming an id is no existence or title oracle (red team R2-F2).
   if (node && (await cannotRead(c, nestId, node, email))) return c.json({ requests: [], total: 0 });
-  const result = await reviews.getReviewQueue({
-    nestId,
-    status: status as any,
-    ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
-    ...(node ? { nodeId: node } : {}),
-    limit,
-    offset,
-  });
+  // Someone who reaches the nest only through a share or a document/tag
+  // steward row (walk-through 2, B-2) sees the requests they may decide and
+  // their own, never the nest's whole queue (scopedReviewQueue, one rule with
+  // My Work). Paged after the narrowing, so the total is theirs.
+  const result = (await resolveNestAccess(nestId, c.get("userId"))).permission === "none"
+    ? await scopedPage({ nestId, email, status: status as any, nodeId: node }, limit, offset)
+    : await reviews.getReviewQueue({
+        nestId,
+        status: status as any,
+        ...(ownOnly ? { requestedByEmail: email.toLowerCase() } : {}),
+        ...(node ? { nodeId: node } : {}),
+        limit,
+        offset,
+      });
 
   // Annotate each request with the caller's authoritative review capability
   // (the SAME check approve/reject enforce — handles admin/owner/steward scope

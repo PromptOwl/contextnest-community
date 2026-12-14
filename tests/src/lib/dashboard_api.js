@@ -32,12 +32,17 @@ class DashboardApi {
    * @param {'GET'|'POST'|'PATCH'|'DELETE'} method
    * @param {string} urlPath - Path relative to baseURL (e.g. '/nests')
    * @param {Object} [body] - JSON body
+   * @param {{ confirmBilling?: boolean }} [opts] - Arranging a precondition
+   *   confirms a billed grant (X-Confirm-Billing), as an admin would in the
+   *   dialog: since PO-1637 every editor/user grant asks, whatever seat the
+   *   person already holds. Pass `confirmBilling: false` to see the 409.
    * @returns {Promise<{ok: boolean, status: number, data: any}>}
    */
-  async request(method, urlPath, body = undefined) {
+  async request(method, urlPath, body = undefined, { confirmBilling = true } = {}) {
     const response = await this.page.request.fetch(urlPath, {
       method,
       ...(body !== undefined ? { data: body } : {}),
+      ...(confirmBilling && method !== 'GET' ? { headers: { 'X-Confirm-Billing': 'true' } } : {}),
       // A shared server under a full suite run can take longer than the
       // default 30s to answer a write; a slow answer isn't a failure.
       timeout: 60_000,
