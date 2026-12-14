@@ -1574,6 +1574,10 @@ authRoutes.delete("/users/:userId", async (c) => {
     // migration creates the table at startup, and on Postgres a failed
     // statement aborts the whole transaction, so a catch couldn't save it.
     await tx.run("DELETE FROM node_pins WHERE user_id = ?", [target.id]);
+    // Their source connections (migration 111, with any kept token) and their
+    // distill schedules are theirs alone: nothing runs in a removed person's name.
+    await tx.run("DELETE FROM source_connections WHERE user_id = ?", [target.id]);
+    await tx.run("DELETE FROM distill_schedules WHERE user_id = ?", [target.id]);
     await tx.run("DELETE FROM users WHERE id = ?", [target.id]);
   });
   await deleteAllSessionsForUser(target.id);

@@ -16,7 +16,7 @@ describe("dashboard page registry", () => {
   it("finds every page folder and keeps them in sidebar order", () => {
     const ids = appPages.map((p) => p.id);
     expect(ids).toEqual([
-      "home", "nests", "my-work", "my-drafts", "chat", "stream",
+      "home", "nests", "my-work", "my-drafts", "chat", "stream", "distill",
       "teams", "api-keys", "connected-apps", "control-room",
       "teammates", "settings", "templates", "trace", "messages",
       "guide", "account",
