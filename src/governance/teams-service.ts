@@ -19,9 +19,9 @@ import { config, isEmailish } from "../config.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import { nestName, docLink } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
-import { teamRoleToPermission } from "./roles.js";
+import { collabPermToRole, teamRoleToPermission } from "./roles.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { settleLostTeamAccess } from "../nests/lost-access.js";
+import { settleGainedAccess, settleGainedTeamAccess, settleLostTeamAccess } from "../nests/lost-access.js";
 
 /** Plan-limit check for team roles. A team only bills once it is shared onto
  *  a nest, so an unshared team's roster changes nothing. */
@@ -409,6 +409,7 @@ export async function addMember(params: {
       { userId: resolvedId, email: resolvedEmail, role: params.role as TeamMemberRole },
     ];
   });
+  await settleGainedTeamAccess(await nestsSharingTeam(params.teamId), [resolvedId]);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -478,16 +479,21 @@ export async function replaceTeamRoster(params: {
   }
   await assertTeamRolesFit(params.teamId, params.members);
   let dropped: string[] = [];
+  let added: string[] = [];
   await mutateMembers(params.teamId, (before) => {
     const kept = new Set(params.members.map((m) => m.userId));
     dropped = before.map((m) => m.userId).filter((id) => !kept.has(id));
+    const had = new Set(before.map((m) => m.userId));
+    added = params.members.map((m) => m.userId).filter((id) => !had.has(id));
     return params.members.map((m) => ({
       userId: m.userId,
       email: m.email,
       role: m.role,
     }));
   });
-  await settleLostTeamAccess(await nestsSharingTeam(params.teamId), dropped);
+  const nests = await nestsSharingTeam(params.teamId);
+  await settleLostTeamAccess(nests, dropped);
+  await settleGainedTeamAccess(nests, added);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -639,6 +645,10 @@ export async function shareTeamWithNest(params: {
   allowAdmin?: boolean;
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
+  /** Every member already holds their role on the nest (createTeamFromNest):
+   *  the share grants nothing new, so it does not turn stewardship on and
+   *  tells nobody they were given access. */
+  fromNestMembers?: boolean;
 }): Promise<SharedTeamRef[]> {
   await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const db = getDb();
@@ -703,13 +713,15 @@ export async function shareTeamWithNest(params: {
     const hasGovernanceRole = members.some(
       (m) => m.role === "viewer" || m.role === "editor",
     );
-    if (hasGovernanceRole) {
+    if (hasGovernanceRole && !params.fromNestMembers) {
       await tx.run("UPDATE nests SET stewardship_enabled = 1 WHERE id = ?", [
         params.nestId,
       ]);
     }
     return refs;
   });
+  await settleGainedAccess(params.nestId, sharedMembers.map((m) => m.userId));
+  if (params.fromNestMembers) return refs;
 
   // Tell every team member the nest was shared with them: an email per
   // distinct role (each carries a different access level) plus an inbox row
@@ -759,6 +771,49 @@ export async function shareTeamWithNest(params: {
   }
 
   return refs;
+}
+
+/**
+ * A team made from people already in the nest, and shared onto it, in one
+ * step (PO-1853 EX-10, friction audit F-3: "she types nothing she has already
+ * typed"). Each person keeps the role they hold on the nest (Viewer, Editor,
+ * Admin); the caller owns the team. Anyone named who is not a person added to
+ * the nest is refused, and nothing is made. REST POST /nests/:id/teams with
+ * `name` + `members`; MCP context_nest_teams action "create".
+ */
+export async function createTeamFromNest(params: {
+  nestId: string;
+  name: string;
+  members: unknown;
+  callerUserId: string;
+  allowAdmin?: boolean;
+  baseUrl?: string;
+}): Promise<{ team: Team; teams: SharedTeamRef[] }> {
+  if (!Array.isArray(params.members) || params.members.some((m) => typeof m !== "string")) {
+    throw new ValidationError("members must be a list of email addresses of people in this nest.");
+  }
+  const wanted = [...new Set((params.members as string[]).map((m) => m.trim().toLowerCase()).filter(Boolean))];
+  if (wanted.length === 0) throw new ValidationError("Pick at least one person from this nest.");
+  const { addedToNest, listNestPeople } = await import("../nests/people-service.js");
+  const { resolveNestAccess } = await import("../shared/access.js");
+  const people = new Map((await listNestPeople(params.nestId)).filter((p) => p.userId && addedToNest(p)).map((p) => [p.email.toLowerCase(), p]));
+  const members: TeamMember[] = [];
+  for (const email of wanted) {
+    const p = people.get(email);
+    if (!p) throw new ValidationError(`${email} is not in this nest. Add them to the nest first.`);
+    if (p.userId === params.callerUserId) continue; // the caller owns the team
+    const role = collabPermToRole((await resolveNestAccess(params.nestId, p.userId!)).permission);
+    members.push({ userId: p.userId!, email: p.email, role: (role === "owner" ? "admin" : role ?? "viewer") as TeamMemberRole });
+  }
+  const team = await createTeam({ name: params.name, ownerId: params.callerUserId });
+  try {
+    if (members.length) await replaceTeamRoster({ teamId: team.id, members, callerUserId: params.callerUserId });
+    const teams = await shareTeamWithNest({ ...params, teamId: team.id, fromNestMembers: true });
+    return { team: await enrichTeam(rowToTeam(await loadTeamRow(team.id))), teams };
+  } catch (err) {
+    await deleteTeam({ teamId: team.id, callerUserId: params.callerUserId }).catch(() => {});
+    throw err;
+  }
 }
 
 /** Remove a team's share from a nest. */

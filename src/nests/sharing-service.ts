@@ -168,11 +168,8 @@ export async function addCollaborator(params: {
   await yieldAgentNameTo(nestId, userId);
   // Cold start story 2 (PO-1550, EX-21): both keep the name; the owner is told.
   await (await import("../channels/nest-agent-name.js")).noteNestAgentNameClash(nestId, userId);
-  // The nest's chat is theirs now (PO-1681).
-  (await import("../me/work-events.js")).announceWork(userId, "chat");
-  // Back on this nest, a person's private-channel memberships count again,
-  // and those channels' own nests follow (PO-1555).
-  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
+  // The nest's chat is theirs now: #general, live screens, channel nests (PO-1853, PO-1681, PO-1555).
+  await (await import("./lost-access.js")).settleGainedAccess(nestId, [userId]);
 
   const shareNestName = await nestName(nestId);
   void notifyNestEvent(
@@ -217,11 +214,14 @@ export async function addCollaborator(params: {
       permission: params.permission,
       by: params.grantedByEmail || undefined,
     }, { nestId });
-    void notifyNestInvite({
+    const granter = (await db.get("SELECT name, email FROM users WHERE id = ?", [granterId])) as { name?: string | null; email?: string } | undefined;
+    // Awaited, unlike the email: a local insert, there for their very next inbox read.
+    await notifyNestInvite({
       nestId,
       inviteeEmail,
       permission: params.permission,
       nestName: shareNestName,
+      by: granter?.name?.trim() || granter?.email || null,
     });
   }
 

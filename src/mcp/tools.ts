@@ -1888,16 +1888,18 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_nest_teams",
     description:
-      "Share this nest with whole teams. Nest owners/admins only. action: list (the teams shared with this nest, with their members, plus the teams you can share) | share (team_id) | unshare (team_id). Each member gets the role they hold on the team. On a server that hosts several organizations, you can share only a team you are an editor, admin or owner of; on a single-organization server, any team. Prefer this to visibility 'org' when the nest is for one group of people. Mirrors GET/POST/DELETE /nests/:id/teams.",
+      "Share this nest with whole teams. Nest owners/admins only. action: list (the teams shared with this nest, with their members, plus the teams you can share) | share (team_id) | unshare (team_id) | create (name, members: emails of people already in this nest — makes the team, each person keeping their nest role, and shares it here in one step). Each member gets the role they hold on the team. On a server that hosts several organizations, you can share only a team you are an editor, admin or owner of; on a single-organization server, any team. Prefer this to visibility 'org' when the nest is for one group of people. Mirrors GET/POST/DELETE /nests/:id/teams.",
     inputSchema: {
       type: "object" as const,
       properties: {
         action: {
           type: "string",
-          enum: ["list", "share", "unshare"],
+          enum: ["list", "share", "unshare", "create"],
           description: "What to do.",
         },
         team_id: { type: "string", description: "Team id (share, unshare), from list." },
+        name: { type: "string", description: "The new team's name (create)." },
+        members: { type: "array", items: { type: "string" }, description: "Emails of people already in this nest (create)." },
       },
       required: ["action"],
     },
@@ -2683,16 +2685,29 @@ async function runNestTeamsTool(
       ];
       return { text: lines.join("\n"), data: { shared, available } };
     }
-    if (action !== "share" && action !== "unshare") {
-      return toolError("action must be list, share or unshare.", "VALIDATION_FAILED");
+    if (action !== "share" && action !== "unshare" && action !== "create") {
+      return toolError("action must be list, share, unshare or create.", "VALIDATION_FAILED");
     }
-    if (!teamId) return toolError("team_id is required.", "VALIDATION_FAILED");
-    if (action === "share") {
+    if (!teamId && action !== "create") return toolError("team_id is required.", "VALIDATION_FAILED");
+    if (action === "share" || action === "create") {
       // Same refusal as REST (re-review R3-L1): a sealed personal nest stays private.
       const { sealedNest } = await import("../surfaces/sealed.js");
       if (await sealedNest(ctx.nestId)) {
         return toolError("Private nests can't be shared with a team.", "UNAUTHORIZED_ACTION");
       }
+    }
+    if (action === "create") {
+      const made = await teams.createTeamFromNest({
+        nestId: ctx.nestId,
+        name: String(args.name ?? ""),
+        members: args.members,
+        callerUserId: ctx.userId,
+        allowAdmin: await isLicenseAdminUserId(ctx.userId),
+        baseUrl: ctx.baseUrl,
+      });
+      return { text: `Made the team "${made.team.name}" (${made.team.members.length} people) and shared this nest with it.`, data: made };
+    }
+    if (action === "share") {
       const refs = await teams.shareTeamWithNest({
         nestId: ctx.nestId,
         teamId,

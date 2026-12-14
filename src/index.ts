@@ -107,6 +107,17 @@ async function main() {
     console.error("[repair] version chain repair failed:", err);
   }
 
+  // Migration 122 (PO-1853 EX-4), both databases: every ordinary nest made
+  // before #general existed gets one, with its people in it. Needs the
+  // engine, so it runs here rather than in db/migrations*.ts; gated by
+  // schema_migrations, and it waits for a boot with team chat on.
+  try {
+    const n = await (await import("./channels/general.js")).migrateGeneralChannels();
+    if (n) console.log(`  Gave ${n} nest(s) a #general channel`);
+  } catch (err) {
+    console.error("[migrate] #general channels failed:", err);
+  }
+
   // One-shot: rewrite historic inbox messages that embed a raw node id
   // (pre-fix notify-service composed them from the storage path).
   try {

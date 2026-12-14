@@ -13,6 +13,7 @@ import { requestBaseUrl } from "../shared/base-url.js";
 import {
   listNestTeams,
   shareTeamWithNest,
+  createTeamFromNest,
   unshareTeamFromNest,
   getTeam,
 } from "../governance/teams-service.js";
@@ -36,11 +37,12 @@ nestTeamRoutes.get("/", async (c) => {
   return c.json({ teams });
 });
 
-// POST /nests/:nestId/teams — share a team onto the nest
+// POST /nests/:nestId/teams — share a team onto the nest: `team_id`; or make
+// one from people in the nest and share it (PO-1853 EX-10): `name` + `members`.
 nestTeamRoutes.post("/", async (c) => {
-  const body = await c.req.json<{ team_id?: string }>();
-  if (!body.team_id) {
-    throw new ValidationError("team_id is required");
+  const body = await c.req.json<{ team_id?: string; name?: string; members?: unknown }>();
+  if (!body.team_id && body.members === undefined) {
+    throw new ValidationError("team_id is required (or name and members, to make a team from this nest's people)");
   }
   const userId = c.get("userId");
   // A sealed personal nest can't be shared with a team (re-review R3-L1): a
@@ -48,6 +50,17 @@ nestTeamRoutes.post("/", async (c) => {
   const { sealedNest } = await import("../surfaces/sealed.js");
   if (await sealedNest(c.req.param("nestId")!)) {
     return c.json({ error: "Private nests can't be shared with a team" }, 403);
+  }
+  if (!body.team_id) {
+    const made = await createTeamFromNest({
+      nestId: c.req.param("nestId")!,
+      name: String(body.name ?? ""),
+      members: body.members,
+      callerUserId: userId,
+      allowAdmin: await isLicenseAdminUserId(userId),
+      baseUrl: requestBaseUrl(c.req.url),
+    });
+    return c.json(made, 201);
   }
   const teams = await shareTeamWithNest({
     nestId: c.req.param("nestId")!,

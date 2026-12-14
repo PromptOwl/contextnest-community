@@ -309,10 +309,13 @@ nestRoutes.get("/", async (c) => {
   // cache looks like. A conditional COUNT rather than a WHERE, because
   // MAX(created_at) comes from the same scan and a comment IS activity on the
   // nest: dropping those rows would make a just-discussed nest look untouched.
+  // Channels and conversations are chat, not documents: every nest has
+  // #general (PO-1853), and a new one must still read "0 documents".
   const docRows = (await db.all(
     `SELECT nest_id,
             COUNT(DISTINCT CASE
               WHEN ${suffixOf(db, "node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
+               AND node_id NOT LIKE 'nodes/channels/%' AND node_id NOT LIKE 'nodes/conversations/%'
               THEN node_id END) AS c,
             MAX(created_at) AS last_activity
        FROM node_versions GROUP BY nest_id`,

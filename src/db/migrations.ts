@@ -3129,6 +3129,10 @@ export function runMigrations(db: Database.Database): void {
     })();
     recordMigration("121_account_notices");
   }
+  // 122: #general for every ordinary nest (PO-1853 EX-4). It writes channel
+  //   nodes through the engine, so it runs at boot for both databases from
+  //   channels/general.ts (migrateGeneralChannels), recorded under
+  //   "122_general_channels".
 }
 
 /**

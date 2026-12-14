@@ -23,7 +23,7 @@
  *                    channel private puts the caller on its list, next to
  *                    whoever had joined.
  */
-import { config } from "../config.js";
+import { config, isEmailish } from "../config.js";
 import { resolveNestAccess } from "../shared/access.js";
 import { canCreateInNest } from "../governance/stewardship-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
@@ -109,6 +109,7 @@ export async function inviteChannelMember(
   const mayInvite = (await isContainerMember(caller.nestId, node.id, caller.userId)) || (await canCreateInNest(caller.nestId, caller.userEmail));
   if (!mayInvite) throw new ForbiddenError("Inviting to a channel is for its members and the nest's writers.");
   if (typeof member !== "string" || !member.trim()) throw new ValidationError("member is required — a name, an email or an @handle.");
+  await offerAddToNest(caller, node.id, member);
   const { people, agents } = await resolveMemberSpecs(caller.nestId, [member], { userId: caller.userId, email: caller.userEmail });
   if (await isPrivateContainer(caller.nestId, node.id)) await assertRoom(caller.nestId, node.id);
   // PO-1555 EX-3: a channel that keeps its own nest. A person added reads all
@@ -140,6 +141,24 @@ export async function inviteChannelMember(
     }
   }
   return listChannelMembers(caller, node.id);
+}
+
+/**
+ * PO-1853 EX-9 (F-2): an address that is not on the nest is not a dead end.
+ * The answer is 409 `not_in_nest` carrying the same offer an @mention gets
+ * (mentions/invite-offer.ts): who may add them, and at what level. The one
+ * add-to-the-nest step is the ordinary nest share (POST /collaborators, MCP
+ * context_share_nest); the client then invites them here again. Nothing is
+ * added by this answer.
+ */
+async function offerAddToNest(caller: Caller, channelId: string, member: string): Promise<void> {
+  const spec = member.trim().replace(/^@/, "");
+  if (!isEmailish(spec)) return;
+  const { mentionInviteOffer, inviteOfferLine } = await import("../mentions/invite-offer.js");
+  const offer = await mentionInviteOffer({ nestId: caller.nestId, nodeId: channelId, names: [spec], actorEmail: caller.userEmail, actorUserId: caller.userId });
+  const person = offer?.needs_access.find((p) => !p.in_nest);
+  if (!offer || !person) return;
+  throw new CodedError(409, `${person.email} isn't in this nest yet. ${inviteOfferLine(offer)}`, "not_in_nest", { ...offer });
 }
 
 /**

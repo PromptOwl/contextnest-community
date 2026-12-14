@@ -43,3 +43,28 @@ export async function settleLostTeamAccess(nestIds: string[], userIds: Iterable<
   const people = [...new Set(userIds)];
   for (const nestId of nestIds) await settleLostAccess(nestId, people);
 }
+
+/**
+ * The mirror rule for a person gaining a place in a nest (PO-1853): being
+ * added as a collaborator, or through a team shared onto it, or a team member
+ * added to such a team. Called after the change has committed. For each
+ * person it
+ *   1. joins them to the nest's #general (channels/general.ts, EX-2),
+ *   2. tells their open screens that their chat changed (PO-1681),
+ * and then lets the nest's channel nests follow: a private-channel membership
+ * counts again (PO-1555).
+ */
+export async function settleGainedAccess(nestId: string, userIds: Iterable<string>): Promise<void> {
+  const people = [...new Set(userIds)].filter(Boolean);
+  if (people.length === 0) return;
+  const { announceWork } = await import("../me/work-events.js");
+  await (await import("../channels/general.js")).joinGeneral(nestId, people);
+  for (const userId of people) announceWork(userId, "chat");
+  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
+}
+
+/** The same rule for a team change: every nest that shares the team. */
+export async function settleGainedTeamAccess(nestIds: string[], userIds: Iterable<string>): Promise<void> {
+  const people = [...new Set(userIds)];
+  for (const nestId of nestIds) await settleGainedAccess(nestId, people);
+}
