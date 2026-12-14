@@ -396,6 +396,12 @@ export interface ExpectedReview {
   reviewId: string;
   version: number;
 }
+/**
+ * Runs before the "not in review" check on purpose: a caller that names a
+ * review (a Slack DM) must hear that it was decided or moved (ReviewMoved,
+ * which updates the DM) rather than the generic NOT_IN_REVIEW refusal.
+ * Without `expect` it does nothing, so other callers see no change.
+ */
 function assertExpectedReview(
   pending: { id: string; version: number } | undefined,
   current: number,
