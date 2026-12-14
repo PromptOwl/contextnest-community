@@ -185,6 +185,18 @@ describe("a batch", () => {
     expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: true, stillInScope: all })).status).toBe("done");
   });
 
+  it("an edit that turns the action into a removal needs the second step too", async () => {
+    ran = [];
+    const p = new Proposals("u1");
+    p.add({ tool: "context_update", title: "Update document", nest_id: "n1", nest_name: "N", effect: "change", fields: [{ key: "status", label: "Status", value: "draft", editable: true }] }, { id: "nodes/a", title: "T", status: "draft" }, { run: "test" });
+    const card = (await p.commit())!;
+    expect(card.strong).toBe(false);
+    const edited = [{ id: "a1", edits: { status: "archived" } }];
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: edited, strong: false, stillInScope: all })).status).toBe("needs_strong");
+    expect(ran).toEqual([]);
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: edited, strong: true, stillInScope: all })).status).toBe("done");
+  });
+
   it("L1 (PO-1730): a repeated id runs once", async () => {
     const ran: string[] = [];
     const card = await propose("u1", "add", ran);
