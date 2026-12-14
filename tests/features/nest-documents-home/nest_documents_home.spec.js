@@ -127,13 +127,14 @@ test.describe('Nest documents home', () => {
     await expect(page.fieldsDialog).toBeVisible(WRITE);
   });
 
-  test('CN-NH-005: Verify that an old ?tab=fields link opens the Settings tab, where Fields live', async ({
+  test('CN-NH-005: Verify that an old ?tab=fields link opens Setup, where Fields live', async ({
     primary_user,
     commonFunction,
   }) => {
     const { nest, page } = await arrange(primary_user, commonFunction, 'nesthome-fields-link');
     await page.page.goto(`/nest/${nest.id}?tab=fields`);
-    await expect(page.tab('Settings')).toHaveAttribute('aria-selected', 'true', WRITE);
+    // Settings, Fields included, live on the nest's one Setup page (PO-1635).
+    await expect(page.page.getByTestId('nest-setup-page')).toBeVisible(WRITE);
     await expect(page.page.getByRole('heading', { name: 'Fields and task rules' })).toBeVisible();
     await expect(page.fieldsDialog).toBeHidden();
   });

@@ -288,7 +288,7 @@ function Chain({ t, onOpenDoc }: { t: CrTrace; onOpenDoc: (nestId: string, nodeI
               ? "Nobody decided in 7 days. The card updated once, the draft was deleted, and the same proposal is held back for 30 days."
               : isListener
                 ? "Waiting for a named person in the thread. The card ends after 7 days if nobody decides."
-                : "Waiting in the review queue."}
+                : "Waiting in the nest's Stream, under Needs your decision."}
           </p>
         </Step>,
       );

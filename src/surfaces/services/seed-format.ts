@@ -21,3 +21,17 @@ export function seedHash(body: string): string {
 export function definitionHash(term: string, definition: string): string {
   return createHash("sha256").update(definitionText(term, definition), "utf8").digest("hex");
 }
+
+/**
+ * A seed node's frontmatter as a mapping (JSON schema: no custom types, no
+ * code). Unparseable or not a mapping → {} — the title regex and the
+ * carried-item checks then decide (a view with no block is refused).
+ */
+export function parseFrontmatter(text: string): Record<string, unknown> {
+  try {
+    const v = yaml.load(text, { schema: yaml.JSON_SCHEMA });
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}

@@ -1,3 +1,4 @@
+import { serveWorkEvents } from "./me/work-events.js";
 import { signInAlertSoon } from "./surfaces/signin-alerts.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -24,12 +25,12 @@ import { cardRoutes } from "./stream/card-routes.js";
 import { agentWebhookRoutes } from "./stream/agent-webhook-routes.js";
 import { hireRoutes, recommendationRoutes } from "./hire/routes.js";
 import { promoteRoutes } from "./stream/promote-routes.js";
-import { decisionRoutes, memoryChannelRoutes, memoryThreadRoutes } from "./memory/routes.js";
+import { decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
 import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
-import { DOC_PINS_OFF, dropPersonalPinsIfGone, listHomeApps } from "./nodes/doc-pins.js";
+import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
 import { headlessRoutes } from "./nests/headless-routes.js";
 import { countPeople } from "./auth/headless.js";
 import { brandingRoutes } from "./nests/branding-routes.js";
@@ -74,7 +75,7 @@ import { viewRoutes } from "./views/routes.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
-import { hootieRoutes } from "./hootie/routes.js";
+import { hootieRoutes, homeHootieRoutes } from "./hootie/routes.js";
 import { verifyModelKey } from "./hootie/model.js";
 import {
   HOOTIE_BRAND_FIELDS,
@@ -103,6 +104,7 @@ import { connectionCallbackRoutes, connectionRoutes } from "./connections/routes
 import { githubEnabled, validPrivateKey } from "./connections/github/app.js";
 import { driveEnabled } from "./connections/google/drive.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
+import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
@@ -253,6 +255,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { existsSync } from "node:fs";
+import { noModelKeyReason } from "./shared/model-key-copy.js";
 
 // Resolve UI static files. In built mode this file lives at dist/index.js,
 // so siblings of __dirname include dist/web3. In dev (`tsx src/index.ts`)
@@ -763,9 +766,15 @@ export function createApp(): Hono<AuthEnv> {
       // Lets a client know this server can run the OAuth flow before it tries.
       mcp_oauth_enabled: config.MCP_OAUTH_ENABLED,
       logo_url: config.LOGO_URL,
+      // The server's display name (Settings → Community name), or null. Public
+      // like the logo: the All nests page is headed with it (PO-1642).
+      community_name: config.COMMUNITY_NAME,
       // Presence only, never the value: lets the UI stop prompting for a
       // runner key once runs have a credential (own key or PromptOwl's).
       runner_key_configured: !!resolveModelCredential(),
+      // PO-1633: when nothing resolves, the one sentence every surface shows
+      // (Hootie's panel, Settings, agent runs). null once a credential does.
+      model_key_reason: resolveModelCredential() ? null : noModelKeyReason(hasEntitlement("byok")),
       // Presence only: the publish dialog hides the email/invite gates when
       // this server cannot send mail, because their only way in is a mailed link.
       email_configured: isEmailConfigured(),
@@ -1106,6 +1115,8 @@ export function createApp(): Hono<AuthEnv> {
       : null,
     // Which key Hootie's calls use: own (the server's gateway) or promptowl (credits).
     model_source: resolveModelCredential()?.source ?? null,
+    // PO-1633: the same sentence /health carries, null while a credential resolves.
+    model_key_reason: resolveModelCredential() ? null : noModelKeyReason(hasEntitlement("byok")),
     // po-1419: an own key that fails (billing, auth, rate limit, outage) is
     // retried once on PromptOwl's gateway. Default on; it acts only when the
     // licence has a gateway (model_fallback_available).
@@ -1140,6 +1151,8 @@ export function createApp(): Hono<AuthEnv> {
     experimental_agent_stream_enabled: config.EXPERIMENTAL_AGENT_STREAM,
     // The team chat harness (PO-1197). The agent-stream field above is its alias.
     team_chat_enabled: config.TEAM_CHAT_ENABLED,
+    // Cold start story 2 (PO-1550, decision D3 PROPOSED): new public channels start with the nest agent on.
+    channel_agent_default_on: config.CHANNEL_AGENT_DEFAULT_ON,
     subagent_max_depth: config.SUBAGENT_MAX_DEPTH,
     subagent_max_children: config.SUBAGENT_MAX_CHILDREN,
     trace_retention_days: config.TRACE_RETENTION_DAYS,
@@ -1768,6 +1781,10 @@ export function createApp(): Hono<AuthEnv> {
       const on = "team_chat_enabled" in body ? !!body.team_chat_enabled : !!body.experimental_agent_stream_enabled;
       pending.push({ name: "TEAM_CHAT_ENABLED", value: on ? "true" : null });
       pending.push({ name: "EXPERIMENTAL_AGENT_STREAM", value: on ? "true" : null });
+    }
+    // Cold start story 2 (PO-1550, decision D3 PROPOSED). Default OFF; off clears the row.
+    if ("channel_agent_default_on" in body) {
+      pending.push({ name: "CHANNEL_AGENT_DEFAULT_ON", value: body.channel_agent_default_on ? "true" : null });
     }
 
     // Experimental: document pins (CU-wdqcq02crw). Default OFF — enabling
@@ -2455,7 +2472,7 @@ export function createApp(): Hono<AuthEnv> {
     }
     // A superadmin is an Account Owner, and bills as a user (pricing §3).
     await assertCanAddAccountOwner(email);
-    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user" }]);
+    await assertCanGrant([{ userId: (user as { id: string }).id, next: "user", email }]);
 
     const grantedBy = (await resolveCallerEmail(c.get("userId"))).toLowerCase();
     try {
@@ -2608,12 +2625,19 @@ export function createApp(): Hono<AuthEnv> {
   });
   app.route("/link", linkPageRoutes);
 
+  // Home's Hootie, across every nest the person can read (PO-1628 follow-up).
+  // Session only, checked in the route, like POST /nests/:id/chat.
+  app.use("/hootie/*", flexAuthMiddleware);
+  app.route("/hootie", homeHootieRoutes);
+
   app.use("/me/*", flexAuthMiddleware);
   // Saved messages and cross-nest message search (PO-1196); each 404s while
   // the channels switch is off.
   app.route("/me", meChatRoutes);
   // Team chat C2 (PO-1197): preferences and the app-wide unread summary.
   app.route("/me/chat", meTeamChatRoutes);
+  // GET /me/events: the caller's live My Work / chat count events (PO-1681).
+  app.get("/me/events", (c) => serveWorkEvents(c));
   app.get("/me/work", async (c) => {
     // The whole inbox lives in me/my-work.ts so MCP context_my_work returns
     // exactly this (PO-1180). limit/offset page the reviews; mentions_limit /
@@ -2693,6 +2717,7 @@ export function createApp(): Hono<AuthEnv> {
         // Where it actually lives — the thing that was impossible to find.
         folder: folderForNode(d.nodeId),
         status: d.status,
+        sent_back: d.sentBack,
         version: d.version,
         updated_at: d.updatedAt,
       })),
@@ -2773,8 +2798,8 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
-  // GET /me/apps — the caller's Home apps (PO-1613): their own pins on views
-  // that are apps, across every nest they still read (src/nodes/doc-pins.ts
+  // GET /me/apps — the caller's Home pins (PO-1613, PO-1634): their own pins
+  // (tiles in `apps`, documents in `documents`), across every nest they still read (src/nodes/doc-pins.ts
   // listHomeApps). Behind the document pins switch, like /nests/:id/pins:
   // off → 404. Pin and unpin are the existing POST/DELETE /nests/:id/pins
   // with scope "user".
@@ -2787,7 +2812,9 @@ export function createApp(): Hono<AuthEnv> {
       const denial = await readOnlyDenial(userId);
       if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
     }
-    return c.json({ apps: await listHomeApps(userId) });
+    // PO-1634: `apps` are every tile kind (apps, views, tables, artifacts,
+    // boards); `documents` are the rows under Home's Pinned.
+    return c.json(await listHomePins(userId));
   });
 
   // Watcher notifications — read + mark-read (auth via the /me/* middleware).
@@ -2822,12 +2849,10 @@ export function createApp(): Hono<AuthEnv> {
       `UPDATE notifications SET read_at = ? WHERE LOWER(user_email) = LOWER(?) AND nest_id = ? AND kind = 'nest_invite' AND read_at IS NULL`,
       [new Date().toISOString(), me, nestId],
     );
-    // Leaving takes the leaver's personal document pins here with them
-    // (CU-wdqcq02crw) — unless they still reach the nest another way (a team,
-    // a share grant). One rule with collaborator removal.
-    if (info.changes > 0) await dropPersonalPinsIfGone(nestId, c.get("userId"));
-    // Leaving a nest is leaving its channels' own nests too (PO-1555).
-    if (info.changes > 0) await (await import("./chat/chat-nests.js")).syncChatNestsOfParent(nestId);
+    // Leaving keeps nothing here unless they still reach the nest another way
+    // (a team, a share grant): the one rule every removal path runs
+    // (nests/lost-access.ts), walk-through B-1.
+    if (info.changes > 0) await (await import("./nests/lost-access.js")).settleLostAccess(nestId, [c.get("userId")]);
     return c.json({ left: info.changes > 0 });
   });
 
@@ -3020,6 +3045,11 @@ export function createApp(): Hono<AuthEnv> {
   // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
   app.use("/recipes", flexAuthMiddleware);
   app.route("/recipes", recipeRoutes);
+
+  // Nest templates managed in the product (PO-1619): save a nest as a
+  // template into a library. Global like /recipes.
+  app.use("/templates/*", flexAuthMiddleware);
+  app.route("/templates", templateRoutes);
 
   app.use("/systems", flexAuthMiddleware);
   app.use("/systems/*", flexAuthMiddleware);
@@ -3363,6 +3393,10 @@ export function createApp(): Hono<AuthEnv> {
         isCommentPath ||
         isActivityPath ||
         isFeedPath ||
+        // The nest's Stream (PO-1629) holds the review queue and the feed:
+        // licensed like both, even on GET. Exact segment, so a node slugged
+        // "stream" stays an ordinary node read.
+        (parts.length === 2 && parts[1] === "stream") ||
         isDeletionQueuePath ||
         isAgentActivityPath ||
         // Document pins (CU-wdqcq02crw) are a curation surface, licensed like
@@ -3546,6 +3580,19 @@ export function createApp(): Hono<AuthEnv> {
         // all this opens; the service 404s a target they can't see, and
         // deciding stays owner/admin-only in the handler.
         grantNestVisible = access.hasGrant;
+      } else if (
+        parts[1] === "review-queue" &&
+        ((parts.length === 2 && c.req.method === "GET") ||
+          (parts.length === 3 && parts[2] === "bulk" && c.req.method === "POST"))
+      ) {
+        // The review queue (walk-through 2, B-2), for a document or tag steward
+        // and anyone else who reaches this nest only through a share: My Work
+        // opens their review there. The handler narrows it to what they may
+        // decide or asked for themselves, so it shows nothing of the nest past
+        // their own rows (the roster stays closed: canSeeRoster). The row's
+        // Publish goes through the batch route, which decides each document
+        // through the same approve/reject, so it decides only theirs.
+        grantNestVisible = access.hasGrant;
       } else if (parts[1] === "pins") {
         // Document pins (CU-wdqcq02crw), for someone who reaches this nest only
         // through a document or folder grant: the list is narrowed to the
@@ -3662,6 +3709,13 @@ export function createApp(): Hono<AuthEnv> {
     //   POST /nests/:id/channels/:name/read
     const isChannelReadMark =
       parts.length === 4 && parts[1] === "channels" && parts[3] === "read" && c.req.method === "POST";
+    // Turning the channel's agent OFF is for any member, a read-only one
+    // included (cold start story 2, PO-1550; decision D4, PROPOSED). The
+    // service refuses everything but `enabled: false` below owner/admin, and
+    // says who can turn it on. Exact segments:
+    //   PUT /nests/:id/channels/:name/watch
+    const isChannelWatchSet =
+      parts.length === 4 && parts[1] === "channels" && parts[3] === "watch" && c.req.method === "PUT";
     // Acting on a channel message (PO-1196: react, edit or delete one's own,
     // pin, save) is for every person added to the nest, a read-only
     // collaborator included, so these stay at read tier; the service applies
@@ -3806,7 +3860,11 @@ export function createApp(): Hono<AuthEnv> {
       resource === "agent-webhooks" ||
       // instructions (CU-wdqcq05mty): CONTEXT.md is what every agent reads
       // first, so changing it is owner/admin. Reading stays at read tier.
-      (resource === "instructions" && c.req.method !== "GET")
+      (resource === "instructions" && c.req.method !== "GET") ||
+      // settings: changing them is owner/admin (nests/routes.ts). At write
+      // tier a reader was told to request write access, which would not let
+      // them change settings either (walk-through W-11).
+      (resource === "settings" && c.req.method !== "GET")
     ) {
       // reader-mode: the nest owner/admin collaborator AND the server admin
       // may configure it — this "admin" tier already covers both
@@ -3852,6 +3910,7 @@ export function createApp(): Hono<AuthEnv> {
       !isDocPinsPath &&
       !isAnnotationAction &&
       !isChannelReadMark &&
+      !isChannelWatchSet &&
       !isChannelMessageAction &&
       !isChatAction &&
       !isMemoryAction &&
@@ -4238,6 +4297,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId/threads", memoryThreadRoutes);
   nestsApp.route("/:nestId/decisions", decisionRoutes);
   nestsApp.route("/:nestId/channels", memoryChannelRoutes);
+  // Cold start story 2 (PO-1550): the nest agent's name.
+  nestsApp.route("/:nestId/nest-agent", nestAgentRoutes);
   // The nest in the conversation (team chat C7, PO-1198): ask, agent
   // profiles, handoffs. Behind the channels switch (middleware above).
   nestsApp.route("/:nestId", agentRoutes);

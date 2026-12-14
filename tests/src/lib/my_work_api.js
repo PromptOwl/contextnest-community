@@ -165,6 +165,12 @@ class MyWorkApi extends DashboardApi {
     return data?.node?.status ?? null;
   }
 
+  /** PATCH …/nodes/:nodeId — the caller saves new text (a new version). */
+  async editDocument(nestId, nodeId, content) {
+    const data = await this.expectOk('PATCH', `/nests/${nestId}/nodes/${nodeId}`, { content });
+    return data.node;
+  }
+
   // ── Reviews ──────────────────────────────────────────────────────────────
 
   /** POST …/submit-review — the caller becomes the review's requester. */

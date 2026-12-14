@@ -4,6 +4,7 @@
  */
 import type { ChatPreferences, ConversationView, MentionItem, WatcherNotification } from "./api";
 import { keyOfConversationId, levelFor } from "./chat-live";
+import { channelLabel } from "./channels";
 
 // ─── Permission and the setting ──────────────────────────────────────────
 
@@ -30,7 +31,7 @@ export function alertSettingCopy(p: AlertPermission, on: boolean): { text: strin
       };
     case "granted":
       return on
-        ? { text: "On. You get an alert when someone mentions you, sends you a direct message, or an approval waits on you.", canTurnOn: false }
+        ? { text: "On. You get an alert when someone mentions you, sends you a direct message, or a review waits on you.", canTurnOn: false }
         : { text: "Off. Turn on to get an alert when someone mentions you or sends you a direct message.", canTurnOn: true };
     default:
       return { text: "Get an alert when someone mentions you or sends you a direct message, even when this tab is in the background.", canTurnOn: true };
@@ -149,7 +150,7 @@ export function mentionAlert(m: MentionItem): Alert {
     return {
       key: `mention:${m.thread_id}:${m.comment_id}`,
       title,
-      body: `${m.nest_name}, #${m.channel}`,
+      body: `${m.nest_name}, ${channelLabel({ name: m.channel, private: m.channel_private })}`,
       target: { kind: "channel", nestId: m.nest_id, nestName: m.nest_name, channel: m.channel, thread: m.thread_id },
       nodeId: m.node_id,
     };

@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelList, ChannelNewMessage, ChannelPost, ChannelSummary, PostedMention } from "./api";
 import {
+  channelLabel,
   CHANNEL_POLL_MS,
   PullGuard,
   appendPage,
@@ -265,5 +266,13 @@ describe("AC-C3-03 one pull per timeline (review of PR #552)", () => {
     expect(a.again).toBe(false);
     g.finish("launch");
     expect(g.running("ops")).toBe(true);
+  });
+});
+
+describe("PO-1639 channelLabel", () => {
+  it("EX-P3 an open channel is #name; a private one is its bare name (the lock icon marks it)", () => {
+    expect(channelLabel({ name: "general", private: false })).toBe("#general");
+    expect(channelLabel({ name: "leadership", private: true })).toBe("leadership");
+    expect(channelLabel({ name: "general" })).toBe("#general");
   });
 });

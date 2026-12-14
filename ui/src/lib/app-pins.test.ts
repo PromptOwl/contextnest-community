@@ -4,7 +4,7 @@
  * "[Community Nest] Pin an app to Home or to a nest".
  */
 import { describe, it, expect } from "vitest";
-import { appHref, splitAppPins, pinMenuLabels } from "./app-pins";
+import { appHref, splitAppPins, pinMenuLabels, PIN_WORDS } from "./app-pins";
 import type { DocPin, DocPins } from "./api";
 
 const p = (node_id: string, scope: "nest" | "user", app: boolean, title = node_id): DocPin => ({
@@ -52,10 +52,12 @@ describe("splitAppPins (EX-1, EX-7)", () => {
 });
 
 describe("pinMenuLabels", () => {
-  it("an app says where the tile goes", () => {
-    expect(pinMenuLabels(true)).toEqual({ everyone: "Pin to nest front", me: "Pin to my Home" });
+  it("every kind says the same two pins the same way", () => {
+    expect(pinMenuLabels()).toEqual({ everyone: "Pin for everyone", me: "Pin to my Home" });
   });
-  it("a document keeps the existing words", () => {
-    expect(pinMenuLabels(false)).toEqual({ everyone: "Pin for everyone", me: "Pin for me" });
+  it("unpin and the strip's hint match the pin words", () => {
+    expect(PIN_WORDS.unpinEveryone).toBe("Unpin for everyone");
+    expect(PIN_WORDS.unpinMe).toBe("Unpin from my Home");
+    expect(PIN_WORDS.pinnedMe).toBe("Pinned to your Home");
   });
 });

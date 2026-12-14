@@ -31,6 +31,7 @@ import { correctNode } from "./correct.js";
 import { listDecisions } from "./decisions.js";
 import { channelKnowledge } from "./knowledge.js";
 import { getChannelWatch, runChannelWatchAs, setChannelWatch } from "./watcher.js";
+import { getNestAgentName, renameNestAgent } from "../channels/nest-agent-name.js";
 
 export const memoryThreadRoutes = new Hono<AuthEnv>();
 export const memoryChannelRoutes = new Hono<AuthEnv>();
@@ -95,3 +96,14 @@ memoryChannelRoutes.put("/:name/watch", async (c) => {
 });
 
 memoryChannelRoutes.post("/:name/watch/run", async (c) => c.json(await runChannelWatchAs(await caller(c), channelParam(c))));
+
+// Cold start story 2 (PO-1550): the nest agent's name. Read: any person added
+// to the nest. Rename: owner or admin, never an agent (checked in the service).
+//   GET /nests/:nestId/nest-agent            → { nest_agent }
+//   PUT /nests/:nestId/nest-agent { name }   → { nest_agent }
+export const nestAgentRoutes = new Hono<AuthEnv>();
+nestAgentRoutes.get("/", async (c) => c.json(await getNestAgentName(await caller(c))));
+nestAgentRoutes.put("/", async (c) => {
+  const b = await jsonObject(c);
+  return c.json(await renameNestAgent(await caller(c), b.name));
+});

@@ -707,7 +707,7 @@ describe("imported vault: discovery + registration", () => {
     // Regression: greedy `/:nodeId{.+}/approve` (review) must not swallow
     // `.../external-edits/:suggestionId/approve`. A bogus suggestion id should
     // reach the external-edit handler (400), never the review route's
-    // "No pending review for this node" (403).
+    // NOT_IN_REVIEW refusal (403).
     const imp = await jsonRequest(
       app,
       "POST",
@@ -723,7 +723,7 @@ describe("imported vault: discovery + registration", () => {
       {},
       alice.apiKey,
     );
-    expect(res.data.error).not.toBe("No pending review for this node");
+    expect(res.data.code).not.toBe("NOT_IN_REVIEW");
     expect(res.status).toBe(400);
   });
 

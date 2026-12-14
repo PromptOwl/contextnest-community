@@ -5,7 +5,7 @@
  * bookmark on the row unsaves it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bookmark, BookmarkX, Hash, X } from "lucide-react";
+import { Bookmark, BookmarkX, X } from "lucide-react";
 import { toast } from "sonner";
 import type { SavedItem } from "../../lib/api";
 import * as api from "../../lib/api";
@@ -14,6 +14,7 @@ import { relTime } from "../../lib/dates";
 import { plainExcerpt } from "../../lib/plain-excerpt";
 import { keys, reads } from "../../lib/queries";
 import { EmptyState, ErrorState } from "./States";
+import { ChannelIcon } from "./ChannelIcon";
 
 export function SavedPane({ onOpen, onClose }: { onOpen: (item: SavedItem) => void; onClose: () => void }) {
   const qc = useQueryClient();
@@ -57,7 +58,7 @@ export function SavedPane({ onOpen, onClose }: { onOpen: (item: SavedItem) => vo
                   <button type="button" onClick={() => onOpen(item)} className="min-w-0 flex-1 px-4 py-2.5 text-left">
                     <span className="flex items-baseline gap-2 text-xs text-muted-foreground">
                       <span className="inline-flex items-center gap-0.5">
-                        <Hash className="h-3 w-3" aria-hidden />
+                        <ChannelIcon private={item.channel_private} className="h-3 w-3" />
                         {item.channel}
                       </span>
                       <span>· {item.nest_name}</span>

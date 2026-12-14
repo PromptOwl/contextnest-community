@@ -65,6 +65,8 @@ import hootieIcon from "../../../assets/hootie.svg";
 import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
+import { modelSourceLine } from "../../../lib/model-key-copy";
+import { useAppNav } from "../../../lib/app-nav";
 
 interface SettingsPageProps {
   settings: AdminSettings | null;
@@ -142,6 +144,7 @@ const TABS: {
       "experimental_doc_stream_enabled",
       "experimental_doc_pins",
       "team_chat_enabled",
+      "channel_agent_default_on",
       "agent_webhook_internal_hosts",
       "subagent_max_depth",
       "subagent_max_children",
@@ -682,7 +685,9 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
   // Controlled tab so a failed save can jump the admin to the tab holding the
   // rejected field — otherwise the error banner points at fields on a tab
   // they've navigated away from.
-  const [activeTab, setActiveTab] = useState<string>("basic");
+  // Opened on a tab (Hootie's "Open Server settings" opens it on Hootie).
+  const { initialSection } = useAppNav();
+  const [activeTab, setActiveTab] = useState<string>(() => (initialSection && TABS.some((t) => t.id === initialSection) ? initialSection : "basic"));
   // SSO provider picked before an issuer is typed (enterprise with no issuer yet).
   const [oidcPick, setOidcPick] = useState<"google" | "enterprise" | null>(null);
   // Switching SSO off while on its tab hides that tab — fall back to Features.
@@ -1657,6 +1662,24 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     onCheckedChange={(v) => set({ team_chat_enabled: v })}
                     aria-label="Team chat"
                     data-testid="settings-team-chat-switch"
+                  />
+                </div>
+                {/* Cold start story 2 (PO-1550): decision D3, PROPOSED. */}
+                <div className="mt-4 flex items-start justify-between gap-4">
+                  <div>
+                    <Label htmlFor="channel-agent-default-on">Nest agent on in new channels</Label>
+                    <p className="text-xs text-muted-foreground">
+                      A new public channel starts with the nest's agent listening. It reads only what is said after it is on,
+                      runs only when someone asks it to remember, and saves nothing without a person. Never in private
+                      channels or direct messages. Any member can turn it off in a channel.
+                    </p>
+                  </div>
+                  <Switch
+                    id="channel-agent-default-on"
+                    checked={!!draft.channel_agent_default_on}
+                    onCheckedChange={(v) => set({ channel_agent_default_on: v })}
+                    aria-label="Nest agent on in new channels"
+                    data-testid="settings-channel-agent-default-switch"
                   />
                 </div>
                 <div className="space-y-1.5 mt-4">
@@ -2724,31 +2747,32 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
               <CardHeader>
                 <CardTitle className="text-base">Model keys</CardTitle>
                 <CardDescription>
-                  Your own model keys. A Hootie model from a provider below runs
-                  on that provider's key; any other model, and agent runs, use
-                  PromptOwl's virtual key on your plan's credits (a nest can set
-                  its own key for runs in its Tool environment). Each key is
-                  checked with the provider when you save and kept by
-                  PromptOwl's model gateway, not on this server.
+                  Your own keys for other model providers. A Hootie model from
+                  one of these providers runs on that provider's key. Any other
+                  model, and agent runs, use the connection the line below
+                  names (a nest can set its own key for runs in its Tool
+                  environment). Each key is checked with the provider when you
+                  save, and PromptOwl stores it with this server's licence, not
+                  on this server.
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 {settings?.byok_available === false ? (
                   // Pricing spec §9.3: own key only with the byok licence feature.
                   <div className="text-sm text-muted-foreground space-y-2" data-testid="settings-models-by-promptowl">
-                    <p>
-                      Models on this server are supplied by PromptOwl and use
-                      your plan's credits. Using your own model key or gateway
-                      is an Enterprise feature.
+                    <p data-testid="settings-model-source">
+                      {modelSourceLine(settings?.model_source, settings?.model_key_reason, false)}
                     </p>
+                    <p>Using your own model key or gateway is an Enterprise feature.</p>
                   </div>
                 ) : (
                 <div className="space-y-4">
-                {Object.keys(settings?.own_providers ?? {}).length === 0 && (
-                  <p className="text-xs text-muted-foreground" data-testid="settings-no-own-keys">
-                    No own keys set — Hootie and runs use PromptOwl's virtual key on your plan's credits.
-                  </p>
-                )}
+                {/* PO-1633: what the server resolved, in the words Hootie's
+                    panel and agent runs use — never a guess from own_providers. */}
+                <p className="text-xs text-muted-foreground" data-testid="settings-model-source">
+                  {Object.keys(settings?.own_providers ?? {}).length === 0 ? "No own keys set. " : ""}
+                  {modelSourceLine(settings?.model_source, settings?.model_key_reason, true)}
+                </p>
                 <ProviderKeyFields
                   draft={draft.provider_keys ?? {}}
                   current={settings?.own_providers ?? {}}

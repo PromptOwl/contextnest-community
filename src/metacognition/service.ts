@@ -45,6 +45,8 @@ import { runTool, toolsFor, mcpTokenFrom, defang, type ToolContext } from "./too
 import { notifyOn } from "./config.js";
 import { McpPool } from "./mcp-client.js";
 import { classifyRunFailure } from "../surfaces/services/judge-failure.js";
+import { noModelKeyReason } from "../shared/model-key-copy.js";
+import { hasEntitlement } from "../auth/entitlements.js";
 
 /** Runs in flight, so shutdown and tests can wait for them. */
 const inFlight = new Set<Promise<void>>();
@@ -312,7 +314,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   const env = await storedEnvValues(nestId);
   const credential = credentialOverride !== undefined ? credentialOverride : resolveModelCredential(env);
   if (!credential) {
-    await skip("No model key: this server has no PromptOwl model gateway and no own Anthropic key. Add one under Settings, or the nest's runner key.");
+    await skip(noModelKeyReason(hasEntitlement("byok")));
     return;
   }
 
@@ -837,17 +839,27 @@ function asInstant(v: string | null | undefined): number {
  */
 async function withdrawRejectedDrafts(runId: string, nestId: string, agent: MetacognitionAgent): Promise<void> {
   const db = getDb();
+  // The version each rejected review closed. A send-back stores that version
+  // as a draft (#768 W-3), so the review row, not the status, says which
+  // version was turned down.
   const rejected = (await db.all(
-    `SELECT DISTINCT node_id FROM review_requests
-      WHERE nest_id = ? AND LOWER(requested_by) = LOWER(?) AND status = 'rejected'`,
+    `SELECT node_id, MAX(version) AS version FROM review_requests
+      WHERE nest_id = ? AND LOWER(requested_by) = LOWER(?) AND status = 'rejected'
+      GROUP BY node_id`,
     [nestId, agent.persona.email],
-  )) as Array<{ node_id: string }>;
-  for (const { node_id } of rejected) {
+  )) as Array<{ node_id: string; version: number }>;
+  for (const { node_id, version } of rejected) {
     const head = (await db.get(
       `SELECT version, status, author FROM node_versions WHERE nest_id = ? AND node_id = ? ORDER BY version DESC LIMIT 1`,
       [nestId, node_id],
     )) as { version: number; status: string; author: string } | undefined;
-    if (!head || head.status !== "rejected" || head.author.toLowerCase() !== agent.persona.email.toLowerCase()) continue;
+    if (
+      !head ||
+      Number(head.version) !== Number(version) ||
+      (head.status !== "rejected" && head.status !== "draft") ||
+      head.author.toLowerCase() !== agent.persona.email.toLowerCase()
+    )
+      continue;
     try {
       const res = await discardDraft(nestId, node_id, agent.persona.email, { expectHead: head.version });
       await note(runId, {

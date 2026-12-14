@@ -18,6 +18,8 @@ export interface ChatRow {
   label: string;
   unread: number;
   kind: "channel" | "conversation";
+  /** A private channel draws a lock, never "#" (PO-1639). Conversations: false. */
+  private: boolean;
 }
 
 /** The rows of one scope ("all", or one nest), filtered by what was typed. */
@@ -39,12 +41,12 @@ export function chatRows(
     }
     for (const c of conversations.get(n.nest_id) ?? []) {
       const key = keyOfConversationId(c.id);
-      if (key && match(c.title)) direct.push({ key: `${n.nest_id}/${key}`, nestId: n.nest_id, nestName: n.nest_name, channel: key, label: c.title, unread: c.unread, kind: "conversation" });
+      if (key && match(c.title)) direct.push({ key: `${n.nest_id}/${key}`, nestId: n.nest_id, nestName: n.nest_name, channel: key, label: c.title, unread: c.unread, kind: "conversation", private: false });
     }
     const channels = n.channels
       .filter((c) => match(c.name))
       .sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.name.localeCompare(b.name))
-      .map((c): ChatRow => ({ key: `${n.nest_id}/${c.name}`, nestId: n.nest_id, nestName: n.nest_name, channel: c.name, label: c.name, unread: c.unread, kind: "channel" }));
+      .map((c): ChatRow => ({ key: `${n.nest_id}/${c.name}`, nestId: n.nest_id, nestName: n.nest_name, channel: c.name, label: c.name, unread: c.unread, kind: "channel", private: c.private === true }));
     if (channels.length || !q) nests.push({ nestId: n.nest_id, nestName: n.nest_name, channels });
   }
   direct.sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.label.localeCompare(b.label));

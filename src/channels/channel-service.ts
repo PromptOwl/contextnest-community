@@ -83,7 +83,7 @@ import { recordChannelCreator } from "../chat/members.js";
 import { proposalStatuses } from "../agents/proposals.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
-import { watchActive } from "../memory/watcher.js";
+import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -94,6 +94,16 @@ import {
 } from "../chat/chat-nests.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
+
+/** The body of a channel made without a purpose: a line that says what the
+ *  node is, so it reads sensibly in ctx / context_get. Not a purpose. */
+const standInBody = (name: string) => `Channel #${name}.`;
+/** The channel's purpose: its body, unless that is only the stand-in line. A
+ *  private channel is never named with "#" (PO-1639), and nobody wrote this. */
+function purposeOf(name: string, body: unknown): string {
+  const text = String(body ?? "").trim();
+  return text === standInBody(name) ? "" : text;
+}
 
 /** The longest purpose a channel keeps (its node body). */
 export const MAX_PURPOSE_LENGTH = 4000;
@@ -333,7 +343,7 @@ function toView(
     name,
     title: String(node.frontmatter?.title ?? `#${name}`),
     type: "channel",
-    purpose: String(node.body ?? "").trim(),
+    purpose: purposeOf(name, node.body),
     archived: hasTag(node, ARCHIVED_TAG),
     post_count: stats?.count ?? 0,
     last_post_at: stats?.lastAt ?? null,
@@ -508,7 +518,7 @@ export async function createChannel(
       title: `#${name}`,
       // The body is the purpose; without one, a line that says what the node
       // is, so it reads sensibly in ctx / context_get.
-      content: purpose || `Channel #${name}.`,
+      content: purpose || standInBody(name),
       type: "document",
       // A private channel (C2) carries #private: its shares are its members.
       tags: [`#${CHANNEL_TAG}`, ...(isPrivate ? [`#${PRIVATE_TAG}`] : [])],
@@ -532,6 +542,8 @@ export async function createChannel(
   emitChatEvent(caller.nestId, { type: "channel.created", conversation: id, name, private: isPrivate });
   // Cold start (PO-1549): the nest agent's first message, once, at creation.
   // Best effort: the channel works whatever happens there.
+  // Story 2 (PO-1550, decision D3 PROPOSED): on by default where the server admin allows it.
+  await applyDefaultWatch(caller.nestId, id, name, isPrivate);
   if (config.CHANNEL_OPENER && opts.opener !== false) await postOpener(caller.nestId, id, name, purpose);
   return { channel: (await getReadableChannel(caller, name)).view };
 }
@@ -767,6 +779,16 @@ async function openingsFor(
  * Rows → messages, in one pass per concern: display names, the actor seam,
  * which @names resolved, and the reader's artifact cards. Same order out as in.
  */
+/** May this reader decide a suggestion card: a person with write access, never an agent (PO-1551). */
+async function readerMayDecide(caller: Caller, channelName: string): Promise<boolean> {
+  const { agentPrincipalOf } = await import("../agents/principals.js");
+  if (await agentPrincipalOf(caller.userId)) return false;
+  const access = await resolveNestAccess(caller.nestId, caller.userId).catch(() => null);
+  if (!access || !isChatMember(access) || !["write", "admin", "owner"].includes(access.permission)) return false;
+  // The decide route refuses anyone who cannot post here: no buttons that only answer 403.
+  return !(await channelPostRefusal(caller.nestId, channelIdFor(channelName), caller.userId, caller.userEmail).catch(() => ({ status: 409, error: "" })));
+}
+
 async function toMessages(caller: Caller, channelName: string, rows: CommentRow[]): Promise<ChannelMessage[]> {
   if (rows.length === 0) return [];
   // A tombstone has no text to resolve names or cards from.
@@ -786,6 +808,14 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   // The first message (PO-1549) is rebuilt for this reader: only documents
   // they can open, and the listening line only while the watch is active.
   let listening: Promise<boolean> | null = null;
+  let canDecide: Promise<boolean> | null = null;
+  // Who decided or asked on a nest-agent card (PO-1551), by name: one lookup for the page.
+  const cardPeople = clients.flatMap((c) => {
+    const p = c?.nest_agent === true ? (c.proposal as { review_id?: unknown; asked_by?: unknown; decided_by?: unknown } | undefined) : undefined;
+    return p ? [p.asked_by, p.decided_by, statuses.get(String(p.review_id ?? ""))?.decided_by].map((e) => String(e ?? "")).filter(Boolean) : [];
+  });
+  const cardNames = cardPeople.length ? await displayNames(cardPeople) : new Map<string, string>();
+  const cardName = (email: unknown) => (email ? (cardNames.get(String(email).toLowerCase()) ?? null) : null);
   const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
     openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
@@ -796,6 +826,16 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
+      // The nest agent's suggestion card (PO-1551): who decided, by name, and
+      // whether THIS reader may decide it (a person who can write; EX-4, EX-20).
+      if (marks.proposal && marks.nest_agent) {
+        marks.proposal = {
+          ...marks.proposal,
+          decided_by_name: cardName(marks.proposal.decided_by),
+          asked_by_name: cardName(marks.proposal.asked_by),
+          can_decide: await (canDecide ??= readerMayDecide(caller, channelName)),
+        };
+      }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
       return {

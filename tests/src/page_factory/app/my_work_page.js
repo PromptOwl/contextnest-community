@@ -66,7 +66,7 @@ class MyWorkPage {
     this.bulkApprove = page.getByTestId('work-bulk-approve');
     this.bulkReject = page.getByTestId('work-bulk-reject');
     this.clearSelection = this.root.getByRole('button', { name: 'Clear', exact: true });
-    this.selectAllLabel = this.root.getByText(/^Select all up-to-date \(\d+\)$/);
+    this.selectAllLabel = this.root.getByText(/^Select all up-to-date on this page \(\d+\)$/);
     this.selectedLabel = this.root.getByText(/^\d+ selected$/);
     this.capWarning = this.root.getByText(/^Up to \d+ per nest — deselect \d+\.$/);
 
@@ -88,6 +88,9 @@ class MyWorkPage {
     this.paneError = this.reviewPane.locator('p.text-xs.text-destructive');
     // Mine: your own submission has Withdraw instead of a decision.
     this.paneWithdraw = this.reviewPane.getByRole('button', { name: 'Withdraw from review' });
+    // A change that is no longer in review: what happened + Open document (PO-1683).
+    this.paneNotInReview = this.reviewPane.getByTestId('review-pane-not-in-review').first();
+    this.paneOpenDocument = this.reviewPane.getByTestId('review-pane-open-document').first();
 
     // ── Request pane: a deletion, archive or access ask ───────────────────
     this.requestPane = page.getByTestId('my-work-request-pane');
@@ -212,6 +215,16 @@ class MyWorkPage {
     return this.workRow(text).filter({
       has: this.page.locator('span.uppercase', { hasText: kind }),
     });
+  }
+
+  /**
+   * A request about the nest itself, of one kind. Its row shows no nest id
+   * (#768 W-5), so it is found by its title, the nest's name, and its badge.
+   */
+  nestRequestRow(nestName, kind) {
+    return this.inboxRows
+      .filter({ has: this.page.locator('span.text-sm.font-medium').getByText(nestName, { exact: true }) })
+      .filter({ has: this.page.locator('span.uppercase', { hasText: kind }) });
   }
 
   /** The row's badge: Deletion / Archive / Access on a request; Outdated or a priority on a review. */

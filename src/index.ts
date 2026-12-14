@@ -17,6 +17,7 @@ import {
   startLicenseSafetyPoll,
 } from "./auth/license.js";
 import { moveStoredAnthropicKey } from "./shared/model-credential.js";
+import { assertScriptedModelAllowed } from "./hootie/scripted-model.js";
 import { startTelemetryLoop, trackEvent } from "./telemetry/tracker.js";
 import {
   loadAccessConfig,
@@ -44,6 +45,8 @@ if (config.LOG_FORMAT === "json") installJsonLogs();
 async function main() {
   // Refuse to boot on a malformed TRUSTED_PROXIES rather than guess who to trust.
   parseTrustedProxies(config.TRUSTED_PROXIES);
+  // Refuse to boot a production server with the test-only scripted model.
+  assertScriptedModelAllowed();
 
   // Refuse to boot, with the chown fix, on a data directory this user can't
   // write (e.g. a volume left root-owned by an older image that ran as root).

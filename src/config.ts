@@ -226,9 +226,13 @@ export const config = {
   get DB_NAME(): string {
     return process.env.DB_NAME || "";
   },
-  /** Max Postgres pool connections. Keep modest — Cloud SQL tiers cap connections. */
+  /** Max Postgres pool connections. Keep modest — Cloud SQL tiers cap connections.
+   *  At least 2: the boot migration holds one for its advisory lock while it
+   *  works through another, so a pool of one would hang the boot silently. */
   get DB_POOL_MAX(): number {
-    return parseInt(process.env.DB_POOL_MAX || "10", 10);
+    const n = parseInt(process.env.DB_POOL_MAX || "10", 10);
+    if (!(n >= 2)) throw new Error(`DB_POOL_MAX must be at least 2 (got "${process.env.DB_POOL_MAX}"): the boot migration holds one connection for its lock while it works through another.`);
+    return n;
   },
   /** Enable TLS for Postgres TCP connections (not needed over the unix socket). */
   get DB_SSL(): boolean {
@@ -1041,6 +1045,18 @@ export const config = {
    */
   get CHANNEL_OPENER(): boolean {
     return process.env.CHANNEL_OPENER !== "false";
+  },
+  /**
+   * Cold start in channels, story 2 (PO-1550; decision D3, PROPOSED): a new
+   * public channel starts with the nest agent ON, in asks mode (it reads only
+   * what is said after it is on and runs only when someone asks it to
+   * remember: no timer calls a model). Never in a private channel or a
+   * direct message. Off unless the server admin allows it: Settings →
+   * Features → Team chat (`channel_agent_default_on`) or
+   * `CHANNEL_AGENT_DEFAULT_ON=true`. Needs metacognition on.
+   */
+  get CHANNEL_AGENT_DEFAULT_ON(): boolean {
+    return process.env.CHANNEL_AGENT_DEFAULT_ON === "true";
   },
   /**
    * Development only: let a metacognition agent's feeds and MCP servers be

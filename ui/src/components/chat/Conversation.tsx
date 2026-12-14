@@ -6,12 +6,12 @@
  * place: new messages scroll it only when it was already at the end.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, Hash, Loader2, Lock, MessagesSquare, WifiOff } from "lucide-react";
+import { ArrowDown, Loader2, Lock, MessagesSquare, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { AgentHandle, ChannelPost, ChannelSummary } from "../../lib/api";
-import type { TimelineState } from "../../lib/channels";
+import { channelLabel, type TimelineState } from "../../lib/channels";
 import { buildConversation, newLineAnchor, sortChronological } from "../../lib/chat-grouping";
 import { messageFeatures } from "../../lib/chat-harness";
 import { jumpPill } from "../../lib/chat-layout";
@@ -23,6 +23,7 @@ import { ConversationIcon } from "./Presence";
 
 const NO_ONE: ReadonlySet<string> = new Set();
 import { EmptyState } from "./States";
+import { ChannelIcon } from "./ChannelIcon";
 
 export interface ConversationProps {
   channel: ChannelSummary;
@@ -171,10 +172,8 @@ export function Conversation(p: ConversationProps) {
           <h2 className={cn("flex min-w-0 items-center gap-1.5 truncate text-base font-semibold leading-6", conv ? "shrink" : "shrink-0")} data-testid="chat-title">
             {conv ? (
               <ConversationIcon conversation={conv} me={p.me} online={p.online ?? NO_ONE} />
-            ) : channel.private ? (
-              <Lock className="h-4 w-4 shrink-0 text-muted-foreground" aria-label="Private" />
             ) : (
-              <Hash className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              <ChannelIcon private={channel.private} className="h-4 w-4 shrink-0 text-muted-foreground" />
             )}
             <span className="truncate">{label}</span>
           </h2>
@@ -308,8 +307,8 @@ export function Conversation(p: ConversationProps) {
             extras={features.broadcast ? MENTION_EXTRAS : undefined}
             onRegisterAgent={p.onRegisterAgent}
             status={p.typingLine}
-            placeholder={`Message ${conv ? channel.title : `#${channel.name}`}`}
-            ariaLabel={`Message ${conv ? channel.title : `#${channel.name}`}`}
+            placeholder={`Message ${conv ? channel.title : channelLabel(channel)}`}
+            ariaLabel={`Message ${conv ? channel.title : channelLabel(channel)}`}
           />
         ) : (
           <PostRefusal channel={channel} />

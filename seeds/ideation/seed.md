@@ -49,6 +49,7 @@ listener:
 nodes:
   - { id: seeds/ideation/instructions, target: context }
   - { id: seeds/ideation/scoring-rubric, target: scoring-rubric }
+  - { id: seeds/ideation/build-an-app, target: build-an-app }
 ---
 The `ideation` recipe. A nest made from it has folders for ideas and reviews,
 a scoring rubric, an Idea intake board, #weekly-review (when team chat is on),

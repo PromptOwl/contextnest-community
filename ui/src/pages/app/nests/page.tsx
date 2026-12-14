@@ -24,6 +24,7 @@ import { HarnessStep } from "../../../components/recipes/HarnessStep";
 import { BLANK_RECIPE_ID, appliedSummary, recipeParam, type HarnessKind, type RecipeApplied } from "../../../lib/recipes";
 import { relTime, formatServerDate, SHORT_DATE_TIME } from "../../../lib/dates";
 import { nestNameProblem } from "../../../lib/nest-name";
+import { serverHeading } from "../../../lib/server-heading";
 import {
   scopeShowsNests,
   visibleUnsynced,
@@ -74,10 +75,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { selectionState, toggleMany } from "../../../lib/bulk-select";
 import { RenameNestDialog } from "../../../components/RenameNestDialog";
 import { ImportFolderModal } from "../../../components/ImportFolderModal";
-import { WelcomeScreen, ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
-import { HomeApps } from "../../../components/HomeApps";
-import { homeShowsWelcome } from "../../../lib/onboarding";
-import hootieIcon from "../../../assets/hootie.svg";
+import { ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
+import { WelcomeGate, useOnboarding } from "../../../components/WelcomeGate";
 import { Compass } from "lucide-react";
 
 /** How many nest cards render before "Show more" — a 50-nest account should
@@ -89,20 +88,23 @@ const NEST_SCOPE_KEY = "cn:dashboard:nestScope";
 // as UTC with no zone, which new Date() would read as local time.
 
 export default function NestsPage() {
+  // Getting started stands in place of the list for a first run, or once
+  // reopened from here (PO-1185): the same gate Home stands behind.
+  return (
+    <WelcomeGate>
+      <NestList />
+    </WelcomeGate>
+  );
+}
+
+function NestList() {
   const { openNest: onSelectNest, manageKeys: onManageKeys, openChannel } = useAppNav();
   // Team chat (PO-1200): which nests have chat for me, and what waits there.
   const chatSummary = useChatSummary();
-  const { adminStatus, authMode, isAdmin, logoUrl } = useAuth();
+  const { adminStatus, authMode, isAdmin } = useAuth();
   const queryClient = useQueryClient();
-  // First-run onboarding (PO-1185): the server decides whether the welcome
-  // screen shows (no nest of your own, invited to none and not skipped, or
-  // reopened from here). An invited person gets the nest list (PO-1391).
-  const { data: onboarding } = useQuery({
-    queryKey: ONBOARDING_QUERY_KEY,
-    queryFn: () => api.getOnboarding(),
-    enabled: authMode !== "open",
-    staleTime: 60_000,
-  });
+  // Whether Getting started is offered here (the gate's own cached read).
+  const { data: onboarding } = useOnboarding();
   const [reopening, setReopening] = useState(false);
   const reopenOnboarding = async () => {
     setReopening(true);
@@ -137,6 +139,10 @@ export default function NestsPage() {
   // non-admins never see a create/import CTA they can't use.
   const { data: health } = useQuery(reads.health());
   const canCreate = authMode === "open" || isAdmin || health?.nest_creation === "everyone";
+  // The heading names the community (PO-1642): Settings → Community name,
+  // else the licence organization, else "Your Community Server".
+  const { data: licenseStatus } = useQuery(reads.licenseStatus());
+  const heading = serverHeading(health?.community_name, licenseStatus?.org);
   const adminEmail = adminStatus?.admin?.email;
   // Archived is a switch on the Nests page, not a tab: the list stays
   // unfetched until someone flips it — archived nests are a rare visit, not
@@ -446,27 +452,14 @@ export default function NestsPage() {
     setNestRemovalTarget({ id: nestId, name: nestName });
   };
 
-  if (onboarding && homeShowsWelcome(onboarding)) {
-    return (
-      <WelcomeScreen
-        state={onboarding}
-        logoUrl={logoUrl ?? hootieIcon}
-        userName={adminStatus?.me?.name}
-        onOpenNest={(n) => onSelectNest(n.id, n.name, true, false)}
-        onManageKeys={onManageKeys}
-        onClosed={() => void refetchNests()}
-      />
-    );
-  }
-
   return (
     <div className="space-y-4">
       {/* Server info banner */}
       <Card className="bg-gradient-to-br from-blue-50 to-indigo-50 border-blue-200">
         <CardHeader className="pb-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <CardTitle className="text-lg">Your Community Server</CardTitle>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <CardTitle className="text-lg break-words">{heading}</CardTitle>
               <CardDescription>
                 Running at{" "}
                 <code className="text-xs bg-white/60 px-1.5 py-0.5 rounded font-mono">
@@ -479,7 +472,7 @@ export default function NestsPage() {
                 "your content is gone". Hold a placeholder bar until the counts
                 are real — `loading` is false on a cached revisit, so this never
                 flashes when there's something to show. */}
-            <div className="flex gap-6 text-center">
+            <div className="flex shrink-0 gap-6 text-center">
               <div>
                 <div className="text-2xl font-bold">
                   {loading ? <CountSkeleton /> : allNests.length}
@@ -515,13 +508,11 @@ export default function NestsPage() {
         </CardContent>
       </Card>
 
-      {/* Apps pinned to my Home (PO-1613). Nothing when there are none. */}
-      <HomeApps />
-
+      {/* Apps pinned to my Home (PO-1613/1615) are in the Home rail now (PO-1628). */}
       <div className="space-y-6">
           <PageTitle
             icon={Database}
-            title="Nests"
+            title="All nests"
             description="Shared knowledge vaults for your team"
             className="mb-0"
             actions={

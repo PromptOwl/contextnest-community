@@ -52,6 +52,7 @@ import {
 } from "../lib/collaborator-confirm";
 import { PersonCombobox } from "./PersonCombobox";
 import { SearchableSelect } from "./SearchableSelect";
+import { ROLE_WORDS } from "../../../src/shared/glossary-words";
 
 export interface Collaborator {
   id: string;
@@ -81,9 +82,9 @@ export const COLLAB_PERMISSIONS: {
   label: string;
   hint: string;
 }[] = [
-  { value: "read", label: "Viewer", hint: "Read only" },
-  { value: "write", label: "Editor", hint: "Read and edit documents" },
-  { value: "admin", label: "Admin", hint: "Full access except deleting the nest" },
+  { value: "read", label: ROLE_WORDS.read, hint: "Read only" },
+  { value: "write", label: ROLE_WORDS.write, hint: "Read and edit documents" },
+  { value: "admin", label: ROLE_WORDS.admin, hint: "Full access except deleting the nest" },
 ];
 
 // Rank for the escalation cap — mirrors permissionLevel() in
@@ -253,7 +254,7 @@ export function CollaboratorManager({
     try {
       if (on) await makeReviewer(email);
       else if (state.kind === "reviewer") await api.removeSteward(nestId, state.stewardId);
-      toast.success(on ? `${email} can now approve documents in this nest` : `${email} is no longer a reviewer`);
+      toast.success(on ? `${email} can now publish documents in this nest` : `${email} is no longer a reviewer`);
       await loadCollaborators();
       onChanged();
     } catch (err: any) {
@@ -484,7 +485,7 @@ export function CollaboratorManager({
                   disabled={adding}
                   data-testid="collab-invite-reviewer"
                 />
-                Also make them a reviewer (approves documents across this nest)
+                Also make them a reviewer (publishes documents across this nest)
               </label>
             )}
             <p className="text-xs text-muted-foreground">
@@ -579,7 +580,7 @@ export function CollaboratorManager({
                     title={
                       reviewer.kind === "other"
                         ? `Has a nest steward role (${reviewer.role}) — change it under Stewards, further down this tab`
-                        : "Reviewers approve documents across this nest"
+                        : "Reviewers publish documents across this nest"
                     }
                   >
                     <Switch

@@ -36,7 +36,7 @@ import { createGrant } from "../governance/grants-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { hasTag, isChannelId, readChannelDoc, tagsOf } from "../channels/channel-node.js";
 import { knownAgents, normHandle } from "../channels/message-meta.js";
-import { listNestPeople, type NestPerson } from "../nests/people-service.js";
+import { addedToNest, listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { resolveMention } from "../shared/mentions.js";
 import { ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
@@ -100,6 +100,17 @@ export async function isPrivateContainer(nestId: string, nodeId: string): Promis
 }
 
 export const isPrivateChannel = isPrivateContainer;
+
+/** Which of these containers are private, keyed as given: `nest\u0000node`.
+ *  For lists that name a channel per row (search hits, saved messages). */
+export async function privateFlags(keys: Iterable<string>): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const k of new Set(keys)) {
+    const [nestId, nodeId] = k.split("\u0000");
+    out.set(k, await isPrivateContainer(nestId, nodeId).catch(() => false));
+  }
+  return out;
+}
 
 /** Every private channel and conversation node of the nest, from the index. */
 export async function privateContainerIds(nestId: string): Promise<Set<string>> {
@@ -318,7 +329,7 @@ export interface ResolvedMembers {
 
 /** A person added to the nest (never a share grantee or a directory match). */
 function onTheNest(p: NestPerson | undefined): p is NestPerson & { userId: string } {
-  return !!p && !!p.userId && p.source !== "grant" && p.source !== "directory";
+  return !!p && !!p.userId && addedToNest(p);
 }
 
 /**

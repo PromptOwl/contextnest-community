@@ -43,6 +43,7 @@ import {
   setChannelArchived,
 } from "./channel-service.js";
 import { channelMessageRoutes } from "./message-routes.js";
+import { decideCard, locateCard } from "./suggestion-card.js";
 import { retryOpener } from "./opener.js";
 
 export const channelRoutes = new Hono<AuthEnv>();
@@ -104,6 +105,21 @@ channelRoutes.post("/:name/messages/:messageId/opener", async (c) => {
   const refusal = await channelPostRefusal(who.nestId, node.id, who.userId, who.userEmail);
   if (refusal) throw new ForbiddenError(refusal.error);
   return c.json(await retryOpener(who, node.id, view.name, view.purpose ?? "", c.req.param("messageId")!));
+});
+
+// Cold start story 3 (PO-1551): a person decides the nest agent's suggestion
+// card. Any member who may post here (a viewer is 403, EX-4; an agent is 403,
+// EX-20); the review rules decide what an approval does (EX-3). Read tier
+// (app.ts isChannelMessageAction): the service checks every right.
+//   POST /channels/:name/messages/:messageId/card { decision: "approve" | "edit" | "dismiss", content? }
+channelRoutes.post("/:name/messages/:messageId/card", async (c) => {
+  const who = await caller(c);
+  const { node } = await getReadableChannel(who, channelParam(c));
+  const refusal = await channelPostRefusal(who.nestId, node.id, who.userId, who.userEmail);
+  if (refusal) throw new ForbiddenError(refusal.error);
+  const loc = await locateCard(who.nestId, node.id, c.req.param("messageId")!);
+  const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  return c.json(await decideCard(who, loc, b.decision, { content: b.content, baseUrl: new URL(c.req.url).origin }));
 });
 
 /** `:name` may be a node id, so it arrives URL-encoded. */

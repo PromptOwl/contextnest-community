@@ -28,7 +28,7 @@ class NestDocumentsPage {
     // ── Toolbar ───────────────────────────────────────────────────────────
     this.search = this.main.getByPlaceholder('Search title, tags, content…');
     this.typeFilter = this.main.locator('button[title="Filter by type"]');
-    this.statusFilter = this.main.getByRole('combobox').filter({ hasText: /^(All Status|Draft|Pending|Published|Rejected)$/ });
+    this.statusFilter = this.main.getByRole('combobox').filter({ hasText: /^(All Status|Draft|In review|Published|Rejected)$/ });
     this.sortSelect = this.main.locator('button[title="Sort documents"]');
     // The list/grid switch lives in the header's ⋯ menu (po-1213). It offers
     // the other view: "Show as grid" in list view, "Show as list" in grid view.
@@ -62,7 +62,7 @@ class NestDocumentsPage {
     this.moveDialog = page.getByRole('dialog', { name: 'Move to folder' });
     this.renameDialog = page.getByRole('dialog', { name: /^Rename or move/ });
     this.renameName = page.locator('#folder-move-name');
-    this.submitDialog = page.getByRole('dialog', { name: /\(requires approval\)$/ });
+    this.submitDialog = page.getByRole('dialog', { name: /^Submit .* for review$/ });
     this.reasonInput = page.getByTestId('reason-dialog-input');
     this.reasonConfirm = page.getByTestId('reason-dialog-confirm');
     this.editorTitle = this.main.getByPlaceholder('Untitled');

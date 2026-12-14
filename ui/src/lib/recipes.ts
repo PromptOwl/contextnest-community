@@ -30,6 +30,10 @@ export interface Recipe {
     channels: Array<{ name: string; purpose: string }>;
     agents: RecipeAgent[];
     distill: boolean;
+    /** PO-1618: table titles; views (a view with an html block is an app); HTML page titles. Absent from an older server. */
+    tables?: string[];
+    views?: Array<{ title: string; app: boolean }>;
+    artifacts?: string[];
   };
 }
 
@@ -77,12 +81,48 @@ export function recipeSummary(r: Recipe): string[] {
   if (docs) out.push(plural(docs, "starter document"));
   if (g.channels.length) out.push(plural(g.channels.length, "channel"));
   if (g.agents.length) out.push(`${plural(g.agents.length, "agent")} to hire`);
+  const tables = g.tables?.length ?? 0;
+  const apps = (g.views ?? []).filter((v) => v.app).length;
+  const dashboards = (g.views?.length ?? 0) - apps;
+  if (tables) out.push(plural(tables, "table"));
+  if (dashboards) out.push(plural(dashboards, "dashboard"));
+  if (apps) out.push(plural(apps, "app"));
   return out;
 }
 
 /** Blank last, whatever order the server sent; the first real recipe is never auto-picked. */
 export function orderedRecipes(list: Recipe[]): Recipe[] {
   return [...list.filter((r) => r.id !== BLANK_RECIPE_ID), ...list.filter((r) => r.id === BLANK_RECIPE_ID)];
+}
+
+export interface RecipeGroup {
+  key: "built-in" | "org" | "marketplace";
+  label: string;
+  recipes: Recipe[];
+  /** Shown but not choosable (the marketplace is coming). */
+  disabled: boolean;
+  /** One line under a disabled or empty group. */
+  note?: string;
+}
+
+/**
+ * The picker's groups (PO-1620): Built-in (shipped with the server), Your
+ * organization (templates from this server's libraries), then Marketplace,
+ * shown and disabled until it is served. Blank is not in a group: the picker
+ * keeps it last on its own. An empty organization group is left out.
+ */
+export function recipeGroups(list: Recipe[]): RecipeGroup[] {
+  const real = list.filter((r) => r.id !== BLANK_RECIPE_ID);
+  const groups: RecipeGroup[] = [{ key: "built-in", label: "Built-in", recipes: real.filter((r) => r.source === "bundled"), disabled: false }];
+  const org = real.filter((r) => r.source === "library");
+  if (org.length) groups.push({ key: "org", label: "Your organization", recipes: org, disabled: false });
+  groups.push({ key: "marketplace", label: "Marketplace (coming)", recipes: [], disabled: true, note: "Templates shared beyond your organization. Not available yet." });
+  return groups;
+}
+
+/** The order arrow keys walk: the groups' recipes, then Blank. */
+export function pickerOrder(list: Recipe[]): Recipe[] {
+  return [...recipeGroups(list).flatMap((g) => (g.disabled ? [] : g.recipes)), ...list.filter((r) => r.id === BLANK_RECIPE_ID)];
 }
 
 /** The `recipe` a create call sends: none for Blank. */
@@ -103,13 +143,18 @@ export function appliedSummary(r: RecipeApplied | null | undefined, recipeName: 
     count("node") + count("context") ? plural(count("node") + count("context"), "document") : "",
     count("board") ? plural(count("board"), "board") : "",
     count("channel") ? plural(count("channel"), "channel") : "",
+    count("table") ? plural(count("table"), "table") : "",
+    count("view") ? plural(count("view"), "dashboard") : "",
+    count("artifact") ? plural(count("artifact"), "page") : "",
   ].filter(Boolean);
   const skipped = r.items.some((i) => i.kind === "channel" && i.action === "skipped");
+  const otherSkips = r.items.filter((i) => i.kind !== "channel" && i.action === "skipped");
   const failed = r.items.filter((i) => i.action === "failed").length;
   return [
     `${recipeName} is set up${parts.length ? `: ${parts.join(", ")}` : ""}.`,
     r.drafts ? `${plural(r.drafts, "document")} wait for review.` : "",
     skipped ? "Channels were skipped because team chat is off." : "",
+    otherSkips.length ? `${plural(otherSkips.length, "item")} skipped: ${otherSkips.map((i) => i.note ?? i.target).join(" ")}` : "",
     failed ? `${plural(failed, "item")} did not apply; open the nest's seed settings to retry.` : "",
   ]
     .filter(Boolean)

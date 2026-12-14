@@ -34,9 +34,9 @@ interface Props {
   folderCount: number;
   editedThisWeek: number;
   /** Governed nest only: the counts the summary line adds. */
-  governance?: { pending: number; approved: number; reviewable: number };
-  /** Open the Review Queue; omitted when the caller can't see it. */
-  onOpenReview?: () => void;
+  governance?: { pending: number; approved: number; needsDecision: number };
+  /** Open the nest's Stream on a filter; omitted when the caller has no Stream. */
+  onOpenStream?: (filter: "needs" | "everything") => void;
   recent: RecentItem[];
   /** Roster, for display names in place of emails. */
   people?: Array<{ email: string; name?: string | null }>;
@@ -52,7 +52,7 @@ export function DocumentsHome({
   folderCount,
   editedThisWeek,
   governance,
-  onOpenReview,
+  onOpenStream,
   recent,
   people,
   onOpenDocument,
@@ -74,8 +74,8 @@ export function DocumentsHome({
             const dot = f.tone && (
               <span aria-hidden className={"inline-block h-1.5 w-1.5 rounded-full " + (f.tone === "ok" ? "bg-emerald-500" : "bg-amber-500")} />
             );
-            return f.action === "review" && onOpenReview ? (
-              <button key={f.key} type="button" onClick={onOpenReview} className={"inline-flex items-center gap-1.5 rounded-sm text-primary underline-offset-2 hover:underline " + FOCUS}>
+            return f.action && onOpenStream ? (
+              <button key={f.key} type="button" onClick={() => onOpenStream(f.action === "decide" ? "needs" : "everything")} className={"inline-flex items-center gap-1.5 rounded-sm text-primary underline-offset-2 hover:underline " + FOCUS}>
                 {dot}
                 {f.text}
               </button>

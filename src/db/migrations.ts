@@ -3,18 +3,42 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl.js";
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
-import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite } from "../surfaces/schema-ddl-s3.js";
+import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
+import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
 /** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
 export const HIRED_AGENT_OWNER_BACKFILL = `
   UPDATE hired_agents SET hired_by_user_id = (
     SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
   ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
+
+/**
+ * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
+ * Slack account link makes the person a reader) as `automatic`; every other
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 117 (was 114).
+ * Decision to flip: drop this UPDATE and every existing nest asks the owner.
+ */
+export const SLACK_LINK_ACCESS_BACKFILL = `
+  UPDATE nests SET slack_link_access = 'automatic'
+   WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
+
+/**
+ * Migrations renumbered when the rollups were stacked on development whose
+ * re-run would be unsafe: the new id → the ids it was applied under before.
+ * Ids are matched by their full string, so without this a database that ran
+ * one under its old id would run it again. Shared with Postgres. (A renumber
+ * whose DDL is IF NOT EXISTS needs no entry: a re-run is harmless.)
+ */
+export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
+  // ADD COLUMN, and a backfill that must run once.
+  "117_nest_slack_link_access": ["109_nest_slack_link_access", "114_nest_slack_link_access"],
+};
 
 export function runMigrations(db: Database.Database): void {
   db.exec(`
@@ -321,6 +345,13 @@ export function runMigrations(db: Database.Database): void {
     db
       .prepare("INSERT OR IGNORE INTO schema_migrations (id) VALUES (?)")
       .run(id);
+
+  // A migration that ran under an old id is recorded under its new one too,
+  // before anything runs: it is not run again, and the status page's
+  // migration head (ops/status.ts) is not left behind.
+  for (const [id, before] of Object.entries(RENUMBERED_MIGRATIONS)) {
+    if (!hasMigration(id) && before.some(hasMigration)) recordMigration(id);
+  }
 
   // 002: PromptOwl parity — role set, tag/email normalization, node_tag_index
   if (!hasMigration("002_steward_parity")) {
@@ -2963,6 +2994,115 @@ export function runMigrations(db: Database.Database): void {
       );
     `);
     recordMigration("109_container_nest_consents");
+  }
+
+  // 110: templates carry tables, views and artifacts (PO-1618), so
+  //   surface_seed_items.kind takes three more values. Same rebuild as 103.
+  if (!hasMigration("110_seed_item_carried_kinds")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_seed_items'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes(`'${SEED_ITEM_NEWEST_KIND}'`)) db.exec(seedItemKindsRebuildSqlite("(datetime('now'))"));
+    })();
+    recordMigration("110_seed_item_carried_kinds");
+  }
+
+  // 111: an access request one member files
+  //   for someone else, "ask an owner to invite Sal" after a mention (PO-1625).
+  //   requester_id/requested_by stay the person who would get access;
+  //   invited_by is the member who asked. Null on every request someone made
+  //   for themselves.
+  if (!hasMigration("111_access_request_invited_by")) {
+    const cols = db.prepare("PRAGMA table_info(access_requests)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "invited_by")) db.exec("ALTER TABLE access_requests ADD COLUMN invited_by TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
+    recordMigration("111_access_request_invited_by");
+  }
+
+  // 115: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("115_nest_opens_on")) {
+    const nestCols115 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("115_nest_opens_on");
+  }
+
+  // 116: indexes for the review path (PO-1685). Every notifications query
+  //   matches the person with LOWER(user_email), which idx_notifications_user
+  //   (raw column) could not serve, so it is replaced; approve clears a
+  //   review's inbox rows by subject_id inside the node write lock; and the
+  //   document stream pages node_versions newest-first. Each was a full scan
+  //   that grew with the server's history. Renumbered from 113 when it was
+  //   stacked on development (115); ids are matched by their full string.
+  if (!hasMigration("116_review_path_indexes")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_notifications_user;
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+        ON notifications(LOWER(user_email), read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
+    `);
+    recordMigration("116_review_path_indexes");
+  }
+
+  // 117: Connect Slack (PO-1762). A person links their own Slack account with
+  //   Sign in with Slack: link method `oauth`, the per-person DM switch, the
+  //   sign-in state's purpose, nonce hash and PKCE verifier, the workspace
+  //   name, and a unique index for one active link per person in a
+  //   workspace. Same rebuild pattern as 103 for the CHECK.
+  if (!hasMigration("117_surface_connect_slack")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_identity_links'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes(`'${IDENTITY_LINK_NEWEST_METHOD}'`)) db.exec(identityLinksRebuildSqlite("(datetime('now'))"));
+      for (const [table, column, type] of CONNECT_SLACK_SQLITE_COLUMNS) {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+        if (cols.length && !cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+      if (t?.sql) ensureActiveLinkPerUserIndexSqlite(db);
+    })();
+    recordMigration("117_surface_connect_slack");
+  }
+
+  // 117: what a Slack account link does to nest access (PO-1624): ask_owner
+  //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
+  //   PR, then 114; renumbered after rollup 3's 116 when the rollups were
+  //   stacked (RENUMBERED_MIGRATIONS keeps a database that ran 114 from
+  //   adding the column twice or re-running the backfill).
+  if (!hasMigration("117_nest_slack_link_access")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
+    })();
+    recordMigration("117_nest_slack_link_access");
+  }
+
+  // 118: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  //   Was 108, 111, then 116_hootie_batches on preview builds; renumbered
+  //   after rollups 3 and 4 (116, 117) when the rollups were stacked. The
+  //   DDL is IF NOT EXISTS, so a database that ran it under an old id
+  //   re-runs it harmlessly.
+  if (!hasMigration("118_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("118_hootie_batches");
+  }
+
+  // 120: chat membership rows left behind by people removed from a private
+  //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
+  //   person's list as a share; every removal path now drops them as it
+  //   happens (nests/lost-access.ts), and this clears the ones already there
+  //   (walk-through 2 B-1: public-channel rows the person joined themselves too).
+  //   Numbered after the stack's 118 (rollup 5) and 119 (rollup 7).
+  if (!hasMigration("120_orphan_chat_memberships")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("120_orphan_chat_memberships");
   }
 
   // 110: the distill page. `source_kind` and `error_code` on distill_jobs.

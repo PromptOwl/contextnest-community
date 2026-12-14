@@ -16,7 +16,7 @@ import { canOpenNode } from "../governance/mention-notify.js";
 import { channelNameOf, isChannelId } from "../channels/channel-node.js";
 import { isNestMember } from "../channels/channel-service.js";
 import { writerHandlesOf } from "../channels/message-meta.js";
-import { containerReadVerdict, isConversationId } from "./containers.js";
+import { containerReadVerdict, isConversationId, isPrivateContainer } from "./containers.js";
 import { nestChatEnabled } from "./settings.js";
 
 /** Newest messages of mine considered, and threads listed. */
@@ -30,6 +30,8 @@ export interface MyAgentThread {
   node_id: string;
   /** The channel's name, for a channel. */
   channel: string | null;
+  /** A private channel: named with a lock, never "#" (PO-1639). */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document";
   thread_id: string;
   /** My agents' handles in this thread, newest speaker first. */
@@ -125,6 +127,7 @@ async function build(params: { userId: string; email: string }): Promise<MyAgent
       nest_name: nests.get(r.nest_id)!,
       node_id: r.node_id,
       channel: isChannelId(r.node_id) ? channelNameOf(r.node_id) : null,
+      ...(isChannelId(r.node_id) ? { channel_private: await isPrivateContainer(r.nest_id, r.node_id).catch(() => false) } : {}),
       kind: isConversationId(r.node_id) ? "conversation" : isChannelId(r.node_id) ? "channel" : "document",
       thread_id: r.thread_id,
       agents: [...handles],

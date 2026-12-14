@@ -1,7 +1,10 @@
 /**
  * Access requests over REST (CU-wdqcq041jn) — mounted at /nests/:nestId.
  *
- *   POST /access-requests                 ask (201 new, 200 the pending one)
+ *   POST /access-requests                 ask (201 new, 200 the pending one);
+ *                                         with `invite_email`, ask an owner to
+ *                                         invite that person (PO-1625): always
+ *                                         the same 201 receipt, account or not
  *   GET  /access-requests?status=         approvers: the nest's queue;
  *                                         anyone else: their own requests
  *   GET  /access-requests/mine?target_type=&target_id=
@@ -24,6 +27,7 @@ import {
   canAskAgainAt,
   canDecideAccessRequests,
   createAccessRequest,
+  createInviteRequest,
   decideAccessRequest,
   latestAccessRequest,
   listAccessRequests,
@@ -37,8 +41,24 @@ accessRequestRoutes.post("/access-requests", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   const body = await c.req
-    .json<{ target_type?: unknown; target_id?: unknown; level?: unknown; note?: unknown }>()
+    .json<{ target_type?: unknown; target_id?: unknown; level?: unknown; note?: unknown; invite_email?: unknown; node_id?: unknown }>()
     .catch(() => ({}) as Record<string, unknown>);
+  // PO-1625: "Ask an owner to invite Sal", after a mention of someone outside the nest.
+  // PO-1788: with `node_id`, for someone in the nest: "let Dana edit this document".
+  if (body.invite_email !== undefined) {
+    // The same 201 receipt whether or not the address has an account (see createInviteRequest).
+    const receipt = await createInviteRequest({
+      nestId,
+      askerId: userId,
+      askerEmail: await resolveCallerEmail(userId),
+      inviteEmail: body.invite_email,
+      nodeId: body.node_id,
+      note: body.note,
+      baseUrl: requestBaseUrl(c.req.url),
+    });
+    const title = await accessTargetTitle(nestId, { type: receipt.target_type, id: receipt.target_id });
+    return c.json({ request: { ...receipt, title } }, 201);
+  }
   const { request, created } = await createAccessRequest({
     nestId,
     requesterId: userId,

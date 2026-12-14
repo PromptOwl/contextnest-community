@@ -57,17 +57,20 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
-| `my-work-access-approve` | Access-request row: Approve (grants the access) |
-| `my-work-access-deny` | Access-request row: Deny (opens the note dialog) |
+| `my-work-access-approve` | Access-request row: Give access (grants the access) |
+| `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 
 | Test ID | Element |
 |---|---|
 | `document-editor-request-access` | Document top bar: "Request edit access" for a viewer — `ui/src/components/DocumentEditor.tsx` |
-| `document-editor-share-link` | Document ⋮ menu: "Share public link" — copies the document's public link, or publishes first (`ui/src/lib/share-link.ts`) |
+| `document-editor-share-link` | Document ⋮ menu: "Share public link" — copies the document's public link, or asks and then publishes (`ui/src/lib/share-link.ts`) |
 | `publish-link-invite-<publishId>` | Publish dialog → Links: switch for the "Make your own nest" strip on that link — `ui/src/components/PublishDialog.tsx` |
 | `doc-share-link-<nodeId>` | Documents list row ⋯ menu: "Share public link" — `ui/src/components/nest/DocumentsTab.tsx` |
+| `share-link-confirm-dialog` | "Make “…” public?" — asked before Share public link makes a document public (PO-1631, `ui/src/components/SharePublicLinkConfirm.tsx`) |
+| `share-link-confirm` | That dialog's "Make public" button |
+| `share-link-cancel` | That dialog's Cancel button |
 | `nest-request-access` | Nest header: "Request edit access" for a viewer — `ui/src/components/NestView.tsx` |
 | `request-access-pending` | Dialog shown when the caller's request is already pending |
 | `request-access-denied` | Dialog shown inside the hour after a denial: who, why, when asking reopens |
@@ -77,7 +80,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 
 | Test ID | Element |
 |---|---|
-| `workflows-agents-tab` | Workflows → Agents tab (shown when `/health` says `metacognition_enabled` and the caller owns or administers the nest) — `ui/src/components/WorkflowsView.tsx` |
+| `nest-setup-section-agents` | Setup → Agents that keep it current (was Workflows → Agents, PO-1635; the metacognition panel for owners and admins when `/health` says `metacognition_enabled`) — `ui/src/components/nest/NestSetupPage.tsx` |
+| `nest-setup-more` | Setup → More settings (team chat, fields and task rules, activity log, delete) — `ui/src/components/nest/NestSetupPage.tsx` |
 | `metacognition-panel` | The Agents panel |
 | `metacognition-agent-row` | One configured agent: persona, scope, last run |
 | `metacognition-run-now` | Run now button on a row |
@@ -166,3 +170,24 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-agent-prompt` | Prompt for the person's own agent |
 | `distill-agent-connect` | MCP URL of the nest and the Connect dialog, next to the agent prompt |
 | `distill-recent-runs` | The last 10 runs |
+
+## Table documents (`ui/src/components/TableViewer.tsx`, `TableSourceEditor.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `table-view-switch` | The Table / CSV switch (read and edit) |
+| `table-view-table` / `table-view-csv` | Its two buttons (`aria-pressed="true"` on the chosen one) |
+| `table-view` | The grid with its search, column filters and count |
+| `table-grid` / `table-grid-editor` | The read-only grid / the editable grid; each body row has `data-source-row` (its CSV data-row index) |
+| `table-search` | Search across all columns |
+| `table-filters-toggle` | Shows the column filter row (`table-filter-row`) |
+| `table-filter-<col>` | Contains filter of a text or date column |
+| `table-filter-min-<col>` / `table-filter-max-<col>` | Range filter of a `:number` column |
+| `table-sort-<col>` | Header sort: ascending, descending, off |
+| `table-view-clear` | Clears sort and filters |
+| `table-row-count` | "N rows", or "N of M rows" while filtered |
+| `table-csv-source` | The raw CSV in the read view |
+| `table-source-textarea` | The CSV source box in the editor |
+| `table-source-issues` | The type-mismatch warning (both views) |
+| `table-source-upload` | Replace from CSV / TSV |
+| `table-query-input` | The table-query box in the read view |
