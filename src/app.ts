@@ -101,6 +101,10 @@ import { metacognitionRoutes } from "./metacognition/routes.js";
 import { envRoutes, storedEnvValues } from "./workflow/env-routes.js";
 import { connectorRoutes } from "./notify/connector-routes.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
+import { distillRoutes, distillScheduleRoutes, nestDistillScheduleRoutes } from "./distill/routes.js";
+import { connectionCallbackRoutes, connectionRoutes } from "./connections/routes.js";
+import { githubEnabled, validPrivateKey } from "./connections/github/app.js";
+import { driveEnabled } from "./connections/google/drive.js";
 import { recipeRoutes } from "./nests/recipe-routes.js";
 import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
@@ -1135,6 +1139,17 @@ export function createApp(): Hono<AuthEnv> {
     surfaces_slack_hosted_client_id: config.SURFACES_SLACK_HOSTED_CLIENT_ID ?? "",
     surfaces_slack_hosted_client_secret_set: !!config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
     surfaces_slack_hosted_signing_secret_set: !!config.SURFACES_SLACK_HOSTED_SIGNING_SECRET,
+    // The GitHub App for the Distill page; the secrets are presence only.
+    github_app_ready: githubEnabled(),
+    github_app_id: config.GITHUB_APP_ID ?? "",
+    github_app_slug: config.GITHUB_APP_SLUG ?? "",
+    github_app_client_id: config.GITHUB_APP_CLIENT_ID ?? "",
+    github_app_client_secret_set: !!config.GITHUB_APP_CLIENT_SECRET,
+    github_app_private_key_set: !!config.GITHUB_APP_PRIVATE_KEY,
+    // The Google OAuth client for Drive on the Distill page; the secret is presence only.
+    google_drive_ready: driveEnabled(),
+    google_drive_client_id: config.GOOGLE_DRIVE_CLIENT_ID ?? "",
+    google_drive_client_secret_set: !!config.GOOGLE_DRIVE_CLIENT_SECRET,
     experimental_doc_stream_enabled: config.EXPERIMENTAL_DOC_STREAM,
     experimental_doc_pins: config.EXPERIMENTAL_DOC_PINS,
     experimental_agent_stream_enabled: config.EXPERIMENTAL_AGENT_STREAM,
@@ -1355,23 +1370,22 @@ export function createApp(): Hono<AuthEnv> {
       for (const k of Object.keys(HOOTIE_BRAND_FIELDS)) delete body[k];
     }
 
-    // Own model keys: Enterprise only (pricing spec §9.3, licence feature
-    // byok). Setting one is refused whole; clearing is always allowed.
+    // Own provider keys: Enterprise only (pricing spec §9.3, licence feature
+    // byok). Setting one is refused whole; clearing is always allowed. The
+    // model gateway (anthropic_*) is open on every plan: the distill uses it
+    // on every plan (distillCredential), Hootie and agent runs only with byok.
     const providerKeysIn =
       body.provider_keys && typeof body.provider_keys === "object" && !Array.isArray(body.provider_keys)
         ? (body.provider_keys as Record<string, unknown>)
         : null;
     if (
       !hasEntitlement("byok") &&
-      ((["anthropic_api_key", "anthropic_base_url"] as const).some(
-        (f) => f in body && String(body[f] ?? "").trim() !== "",
-      ) ||
-        Object.values(providerKeysIn ?? {}).some((v) => String(v ?? "").trim() !== ""))
+      Object.values(providerKeysIn ?? {}).some((v) => String(v ?? "").trim() !== "")
     ) {
       return c.json(
         {
           error:
-            "Models on this server are supplied by PromptOwl. Using your own model key or gateway is an Enterprise feature.",
+            "Models on this server are supplied by PromptOwl. Using your own provider key is an Enterprise feature.",
           code: "byok_required",
           settings: await currentServerSettings(),
         },
@@ -1734,6 +1748,27 @@ export function createApp(): Hono<AuthEnv> {
             ? `The saved ${refused.field === "client_id" ? "Client ID" : "Client secret"} doesn't match the value you entered. Paste this app's ${refused.field === "client_id" ? "Client ID" : "Client secret"} too and save both.`
             : refused.error,
         );
+    }
+    // The GitHub App of the Distill page. Each value goes into a GitHub URL or
+    // a JWT, so each has its own form. Empty or null clears it.
+    for (const [key, name, form, message] of [
+      ["github_app_id", "GITHUB_APP_ID", /^\d{1,20}$/, "The App ID is a number."],
+      ["github_app_slug", "GITHUB_APP_SLUG", /^[a-z0-9][a-z0-9-]{0,99}$/i, "The slug is the last part of github.com/apps/<slug>."],
+      ["github_app_client_id", "GITHUB_APP_CLIENT_ID", /^[A-Za-z0-9._-]{1,100}$/, "The client ID is a single value with no spaces."],
+      ["github_app_client_secret", "GITHUB_APP_CLIENT_SECRET", /^\S{1,256}$/, "The client secret is a single value with no spaces."],
+      // The Google OAuth client of the Drive source.
+      ["google_drive_client_id", "GOOGLE_DRIVE_CLIENT_ID", /^[A-Za-z0-9._-]{1,200}$/, "The client ID is a single value with no spaces, such as 1234-abc.apps.googleusercontent.com."],
+      ["google_drive_client_secret", "GOOGLE_DRIVE_CLIENT_SECRET", /^\S{1,256}$/, "The client secret is a single value with no spaces."],
+    ] as const) {
+      if (!(key in body)) continue;
+      const v = typeof body[key] === "string" ? body[key].trim() : "";
+      if (v && !form.test(v)) addError(key, message);
+      else pending.push({ name, value: v || null });
+    }
+    if ("github_app_private_key" in body) {
+      const v = typeof body.github_app_private_key === "string" ? body.github_app_private_key.trim() : "";
+      if (v && (v.length > 16_384 || !validPrivateKey(v))) addError("github_app_private_key", "Paste the complete private key that GitHub made (an RSA key in PEM form).");
+      else pending.push({ name: "GITHUB_APP_PRIVATE_KEY", value: v || null });
     }
     // Experimental: the cross-nest document stream. Its own switch, no
     // dependencies. Off writes a tombstone (null): the switch is off now and
@@ -3005,6 +3040,19 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/onboarding", flexAuthMiddleware);
   app.use("/onboarding/*", flexAuthMiddleware);
   app.route("/onboarding", onboardingRoutes);
+
+  // Distill jobs. The bare /distill path belongs to the app page, so nothing
+  // here may match it: a Hono "/distill/*" would.
+  app.use("/distill/jobs/*", flexAuthMiddleware);
+  app.route("/distill/jobs", distillRoutes);
+  app.use("/distill/schedules/*", flexAuthMiddleware);
+  app.route("/distill/schedules", distillScheduleRoutes);
+
+  // Source connections. The browser return is mounted BEFORE the auth
+  // middleware: its handler reads the session cookie itself.
+  app.route("/connections", connectionCallbackRoutes);
+  app.use("/connections/*", flexAuthMiddleware);
+  app.route("/connections", connectionRoutes);
 
   // Recipes (PO-1411): the catalog the create-nest dialog and the welcome
   // screen show. Global, read-only; POST /nests takes the chosen `recipe`.
@@ -4278,6 +4326,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId/ledger", nestLedgerRoutes);
   nestsApp.route("/:nestId/rollups", nestRollupRoutes);
   nestsApp.route("/:nestId/schedules", scheduleRoutes);
+  // The distill schedules that write into this nest (the nest header badge).
+  nestsApp.route("/:nestId/distill-schedules", nestDistillScheduleRoutes);
   nestsApp.route("/:nestId/metacognition", metacognitionRoutes);
   nestsApp.route("/:nestId/env", envRoutes);
   nestsApp.route("/:nestId/connectors", connectorRoutes);

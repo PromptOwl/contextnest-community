@@ -270,20 +270,27 @@ export async function confirmBatch(params: {
   const items = new Map((JSON.parse(row.items_json) as Pending[]).map((p) => [p.action.id, p]));
   // Each action once, however often the request names it.
   const once = [...new Map(params.approve.map((a) => [a.id, a])).values()];
-  const chosen = once.map((a) => ({ a, p: items.get(a.id) })).filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p);
-  if (chosen.some(({ p }) => asksTwice(p.action)) && !params.strong) return { status: "needs_strong" };
+  const chosen = once
+    .map((a) => ({ a, p: items.get(a.id) }))
+    .filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p)
+    .map(({ a, p }) => {
+      const args = { ...p.args };
+      const editable = new Set(p.action.fields.filter((f) => f.editable).map((f) => f.key));
+      for (const [k, v] of Object.entries(a.edits ?? {})) {
+        if (editable.has(k) && typeof v === "string") args[k] = v;
+      }
+      return { p, args };
+    });
+  // Asked twice by what runs, edits included: a draft edited to "archived" is a removal.
+  const twice = ({ p, args }: (typeof chosen)[number]) => asksTwice(p.action) || asksTwice({ effect: effectOf(p.action.tool, args) });
+  if (chosen.some(twice) && !params.strong) return { status: "needs_strong" };
   // Final: only the request that deletes the row runs it.
   const gone = await db.run("DELETE FROM hootie_batches WHERE id = ?", [params.batch]);
   if (!gone.changes) return { status: "expired" };
   if (chosen.length === 0) return { status: "cancelled" };
   const results: ConfirmResult[] = [];
   const touched = new Set<string>();
-  for (const { a, p } of chosen) {
-    const args = { ...p.args };
-    const editable = new Set(p.action.fields.filter((f) => f.editable).map((f) => f.key));
-    for (const [k, v] of Object.entries(a.edits ?? {})) {
-      if (editable.has(k) && typeof v === "string") args[k] = v;
-    }
+  for (const { p, args } of chosen) {
     if (!(await params.stillInScope(p.action.nest_id))) {
       results.push({ id: p.action.id, ok: false, text: GONE });
       continue;

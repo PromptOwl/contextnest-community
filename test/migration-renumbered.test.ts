@@ -15,18 +15,20 @@ const ids = (db: Database.Database) =>
   (db.prepare("SELECT id FROM schema_migrations").all() as Array<{ id: string }>).map((r) => r.id);
 
 describe("renumbered migrations", () => {
-  it("117_nest_slack_link_access names the id it ran under before", () => {
-    expect(RENUMBERED_MIGRATIONS["117_nest_slack_link_access"]).toEqual(["114_nest_slack_link_access"]);
+  it("117_nest_slack_link_access names the ids it ran under before (109 on its own PR, then 114)", () => {
+    expect(RENUMBERED_MIGRATIONS["117_nest_slack_link_access"]).toEqual(["109_nest_slack_link_access", "114_nest_slack_link_access"]);
   });
 
-  it("a database that ran it as 114 boots again without adding the column twice", () => {
-    const db = new Database(":memory:");
-    runMigrations(db);
-    db.prepare("DELETE FROM schema_migrations WHERE id = '117_nest_slack_link_access'").run();
-    db.prepare("INSERT INTO schema_migrations (id) VALUES ('114_nest_slack_link_access')").run();
-    expect(() => runMigrations(db)).not.toThrow();
-    db.close();
-  });
+  for (const old of ["109_nest_slack_link_access", "114_nest_slack_link_access"]) {
+    it(`a database that ran it as ${old.slice(0, 3)} boots again without adding the column twice`, () => {
+      const db = new Database(":memory:");
+      runMigrations(db);
+      db.prepare("DELETE FROM schema_migrations WHERE id = '117_nest_slack_link_access'").run();
+      db.prepare("INSERT INTO schema_migrations (id) VALUES (?)").run(old);
+      expect(() => runMigrations(db)).not.toThrow();
+      db.close();
+    });
+  }
 
   it("records the new id too, so the status page's migration head is not left behind", () => {
     const db = new Database(":memory:");

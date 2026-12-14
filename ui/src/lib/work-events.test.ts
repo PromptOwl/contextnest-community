@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FALLBACK_MS, coalesce, createLiveChat, filtersFor, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
+import { FALLBACK_MS, NO_STREAM_MS, coalesce, createLiveChat, filtersFor, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
 import { keys, reads } from "./queries";
 
 /** Which of these keys a signal re-reads. */
@@ -102,7 +102,7 @@ function browser() {
       }),
   };
   const tab = (over: Partial<WorkSignalDeps> = {}) => {
-    const t = { applied: [] as string[], chat: [] as LiveChatMessage[], opened: 0, stopped: 0, open: () => {}, close: () => {}, frame: (_e: string, _d?: string) => {}, tick: () => {}, show: (_v: boolean) => {}, stop: () => {} };
+    const t = { applied: [] as string[], chat: [] as LiveChatMessage[], opened: 0, stopped: 0, every: 0, open: () => {}, close: () => {}, frame: (_e: string, _d?: string) => {}, tick: () => {}, show: (_v: boolean) => {}, stop: () => {} };
     let visible = true;
     let onVisible = () => {};
     const hearers = new Set<(m: LiveChatMessage) => void>();
@@ -131,7 +131,7 @@ function browser() {
       locks,
       broadcast: (s) => receivers.forEach((r) => r !== receive && r(s)),
       every: (fn, ms) => {
-        expect(ms).toBe(FALLBACK_MS);
+        t.every = ms;
         t.tick = fn;
         return () => void (t.tick = () => {});
       },
@@ -185,6 +185,8 @@ describe("PO-1681 red-team: when a tab re-reads its counts", () => {
   it("FIX-4 without Web Locks a tab opens no stream and re-reads on the shared timer", () => {
     const t = browser().tab({ locks: undefined });
     expect(t.opened).toBe(0);
+    expect(t.every).toBe(NO_STREAM_MS); // plain-HTTP LAN host: no slower than before the stream
+    expect(browser().tab().every).toBe(FALLBACK_MS);
     t.tick();
     t.tick();
     expect(t.applied).toEqual(["resync", "resync"]);
@@ -193,6 +195,7 @@ describe("PO-1681 red-team: when a tab re-reads its counts", () => {
   it("FIX-4 with nobody signed in (AUTH_MODE=open) there is no stream, only the timer", () => {
     const t = browser().tab({ me: null });
     expect(t.opened).toBe(0);
+    expect(t.every).toBe(NO_STREAM_MS);
     t.tick();
     expect(t.applied).toEqual(["resync"]);
   });

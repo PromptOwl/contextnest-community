@@ -45,6 +45,8 @@ export interface TurnRequest {
   route: HootieRoute;
   /** The browser session that asked is still alive (a sign-out ends the turn). */
   sessionAlive?: () => Promise<boolean>;
+  /** The credential may contribute (context_ask_nest passes the key's); unset = a signed-in person. */
+  contributor?: boolean;
   /** The document the panel has open, id-shaped already. */
   nodeId?: string | null;
   /** "Try it" (PO-1656): a draft instruction layer instead of the live one. */
@@ -96,7 +98,7 @@ export async function prepareTurn(r: TurnRequest): Promise<PreparedTurn | null> 
   const home = nestId === null;
   const client: ClientMetadata = HOOTIE_CLIENT;
   const audience = nestId && r.postsIn ? await ChannelAudience.of(nestId, r.postsIn, { userId: r.userId, email: r.email }) : null;
-  const principal = await resolvePrincipal(r.userId, r.email, r.baseUrl, { nestId, sessionAlive: r.sessionAlive, audience });
+  const principal = await resolvePrincipal(r.userId, r.email, r.baseUrl, { nestId, sessionAlive: r.sessionAlive, audience, contributor: r.contributor });
   const system = await systemSnapshot();
   const assembled = await assemble({ principal, message, nodeId: r.nodeId, preview: r.preview, client, system, subject: r.subject ?? null });
   if (!assembled) return null;

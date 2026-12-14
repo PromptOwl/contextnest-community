@@ -12,6 +12,7 @@ import { KeyRound, Shield, Loader2, Eye, EyeOff, Users, Globe2, Plus, Trash2, Pe
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "@/components/ui/page-title";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -134,6 +135,13 @@ const TABS: {
       "surfaces_enabled",
       "onboarding_enabled",
       "distill_enabled",
+      "github_app_id",
+      "github_app_slug",
+      "github_app_client_id",
+      "github_app_client_secret",
+      "github_app_private_key",
+      "google_drive_client_id",
+      "google_drive_client_secret",
       "experimental_doc_stream_enabled",
       "experimental_doc_pins",
       "team_chat_enabled",
@@ -389,6 +397,7 @@ function SecretField({
   placeholder,
   error,
   action,
+  multiline,
 }: {
   id: string;
   label: string;
@@ -399,6 +408,8 @@ function SecretField({
   error?: string;
   /** A control beside the label (po-1448: Generate for the buffer key). */
   action?: ReactNode;
+  /** A value with line ends (a PEM key): a one-line input removes them on paste. */
+  multiline?: boolean;
 }) {
   return (
     <div className="space-y-1.5">
@@ -409,7 +420,14 @@ function SecretField({
       <div className="text-xs text-muted-foreground">
         {value === null ? "Will be cleared when you save." : isSet ? "Set (hidden)." : "Not set."}
       </div>
-      <TextField id={id} type="password" error={error} value={typeof value === "string" ? value : ""} placeholder={placeholder} onChange={onChange} />
+      {multiline ? (
+        <>
+          <Textarea id={id} className="font-mono text-xs" rows={4} spellCheck={false} autoComplete="off" aria-invalid={!!error} value={typeof value === "string" ? value : ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+          {error && <p className="text-xs text-destructive">{error}</p>}
+        </>
+      ) : (
+        <TextField id={id} type="password" error={error} value={typeof value === "string" ? value : ""} placeholder={placeholder} onChange={onChange} />
+      )}
       {isSet && value !== null && (
         <button type="button" className="text-xs text-destructive hover:underline" onClick={() => onChange(null)}>
           Clear
@@ -455,6 +473,80 @@ function GenerateBufferKey({ isSet, onKey }: { isSet: boolean; onKey: (key: stri
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** The registration steps of the GitHub App (Distill page), with the callback URL of this server. */
+function GoogleDriveGuide({ baseUrl }: { baseUrl: string | null | undefined }) {
+  const callback = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/connections/google/callback` : null;
+  return (
+    <details className="rounded-md border px-3 py-2 text-sm" data-testid="google-drive-guide">
+      <summary className="cursor-pointer font-medium">How to make the Google client</summary>
+      <ol className="mt-2 list-decimal space-y-2 pl-5 text-foreground/80">
+        <li>
+          In the Google Cloud console, open a project and turn on the Google Drive API.
+        </li>
+        <li>
+          Set up the OAuth consent screen. Add the scope <code className="rounded bg-muted px-1 text-xs">drive.readonly</code>.
+        </li>
+        <li>
+          Choose the audience. "Internal" (Google Workspace only) needs no Google review. An "External" app in "Testing" status gets tokens that stop after 7 days, so schedules stop too. An "External" app in production needs Google verification, because <code className="rounded bg-muted px-1 text-xs">drive.readonly</code> is a restricted scope.
+        </li>
+        <li>
+          Open{" "}
+          <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer" className="underline">
+            Credentials
+          </a>{" "}
+          and create an OAuth client ID of the type "Web application".
+        </li>
+        {callback ? (
+          <li>
+            Add this authorized redirect URI:
+            <div className="mt-1 flex min-w-0 items-center gap-2">
+              <code className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs">{callback}</code>
+              <CopyButton text={callback} toastMessage="Copied" />
+            </div>
+          </li>
+        ) : (
+          <li className="text-red-800">Set Public base URL in the Basic tab first. The redirect URI is built from it.</li>
+        )}
+        <li>Copy the client ID and the client secret into the fields below.</li>
+      </ol>
+    </details>
+  );
+}
+
+function GithubAppGuide({ baseUrl }: { baseUrl: string | null | undefined }) {
+  const callback = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/connections/github/callback` : null;
+  return (
+    <details className="rounded-md border px-3 py-2 text-sm" data-testid="github-app-guide">
+      <summary className="cursor-pointer font-medium">How to register the app</summary>
+      <ol className="mt-2 list-decimal space-y-2 pl-5 text-foreground/80">
+        <li>
+          Open{" "}
+          <a href="https://github.com/settings/apps/new" target="_blank" rel="noreferrer" className="underline">
+            github.com/settings/apps/new
+          </a>
+          , or the same page of your organization.
+        </li>
+        {callback ? (
+          <li>
+            Set the callback URL:
+            <div className="mt-1 flex min-w-0 items-center gap-2">
+              <code className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs">{callback}</code>
+              <CopyButton text={callback} toastMessage="Copied" />
+            </div>
+          </li>
+        ) : (
+          <li className="text-red-800">Set Public base URL in the Basic tab first. The callback URL is built from it.</li>
+        )}
+        <li>Turn on "Request user authorization (OAuth) during installation".</li>
+        <li>Keep "Expire user authorization tokens" on.</li>
+        <li>Turn the webhook off.</li>
+        <li>Set the repository permissions Contents and Metadata to read-only. Set no other permission.</li>
+        <li>Create a private key. Copy the App ID, the slug, the client ID and the client secret into the fields below.</li>
+      </ol>
+    </details>
   );
 }
 
@@ -733,7 +825,10 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
         k === "ses_secret_access_key" ||
         k === "surfaces_buffer_key" ||
         k === "surfaces_slack_hosted_client_secret" ||
-        k === "surfaces_slack_hosted_signing_secret"
+        k === "surfaces_slack_hosted_signing_secret" ||
+        k === "github_app_client_secret" ||
+        k === "github_app_private_key" ||
+        k === "google_drive_client_secret"
       ) {
         const v = draft[k];
         return (typeof v === "string" && v.trim() !== "") || v === null;
@@ -1300,7 +1395,7 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
           </TabsContent>
 
           {/* Features */}
-          <TabsContent value="features" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <TabsContent value="features" className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
             {/* Workflow plane ("turing" track) */}
             <Card>
               <CardHeader>
@@ -1441,6 +1536,84 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     aria-label="Distill a site or repo"
                   />
                 </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">GitHub App for Distill</CardTitle>
+                <CardDescription>
+                  Lets a person connect a GitHub account on the Distill page and
+                  distill a private repository. It is on when all five values
+                  are set. Without it, public repositories work as before.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-sm">{settings?.github_app_ready ? "On" : "Off: not all values are set."}</p>
+                <GithubAppGuide baseUrl={draft.public_base_url} />
+                <div className="space-y-1.5">
+                  <Label htmlFor="github-app-id">App ID</Label>
+                  <TextField id="github-app-id" error={fieldErrors.github_app_id} value={draft.github_app_id ?? ""} onChange={(v) => set({ github_app_id: v })} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="github-app-slug">Slug</Label>
+                  <TextField id="github-app-slug" error={fieldErrors.github_app_slug} value={draft.github_app_slug ?? ""} placeholder="The last part of github.com/apps/<slug>" onChange={(v) => set({ github_app_slug: v })} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="github-app-client-id">Client ID</Label>
+                  <TextField id="github-app-client-id" error={fieldErrors.github_app_client_id} value={draft.github_app_client_id ?? ""} onChange={(v) => set({ github_app_client_id: v })} />
+                </div>
+                <SecretField
+                  id="github-app-client-secret"
+                  label="Client secret"
+                  isSet={!!settings?.github_app_client_secret_set}
+                  value={draft.github_app_client_secret}
+                  onChange={(v) => set({ github_app_client_secret: v })}
+                  error={fieldErrors.github_app_client_secret}
+                />
+                <SecretField
+                  id="github-app-private-key"
+                  label="Private key"
+                  multiline
+                  isSet={!!settings?.github_app_private_key_set}
+                  value={draft.github_app_private_key}
+                  onChange={(v) => set({ github_app_private_key: v })}
+                  placeholder="-----BEGIN RSA PRIVATE KEY-----"
+                  error={fieldErrors.github_app_private_key}
+                />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Google Drive for Distill</CardTitle>
+                <CardDescription>
+                  Lets a person connect Google Drive on the Distill page and
+                  distill a Drive folder or file, also on a schedule. It is on
+                  when both values are set.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-sm">{settings?.google_drive_ready ? "On" : "Off: not all values are set."}</p>
+                <GoogleDriveGuide baseUrl={draft.public_base_url} />
+                <div className="space-y-1.5">
+                  <Label htmlFor="google-drive-client-id">Client ID</Label>
+                  <TextField
+                    id="google-drive-client-id"
+                    error={fieldErrors.google_drive_client_id}
+                    value={draft.google_drive_client_id ?? ""}
+                    placeholder="1234-abc.apps.googleusercontent.com"
+                    onChange={(v) => set({ google_drive_client_id: v })}
+                  />
+                </div>
+                <SecretField
+                  id="google-drive-client-secret"
+                  label="Client secret"
+                  isSet={!!settings?.google_drive_client_secret_set}
+                  value={draft.google_drive_client_secret}
+                  onChange={(v) => set({ google_drive_client_secret: v })}
+                  error={fieldErrors.google_drive_client_secret}
+                />
               </CardContent>
             </Card>
 
@@ -2618,99 +2791,105 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
             </Card>
 
             {/* Model gateway — the server's own LiteLLM / Bedrock / Azure /
-                Ollama front (byok). URL + key are a pair; the key is
-                write-only (masked tail back), staged on the global Save. */}
-            {settings?.byok_available !== false && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Model gateway</CardTitle>
-                  <CardDescription>
-                    Route every model call (Hootie and agent runs) through your
-                    own gateway: LiteLLM in front of Bedrock, Azure, Ollama or
-                    any provider, speaking Anthropic's /v1/messages. Calls and
-                    nest content then stay on your network, under your budgets
-                    and spend logs. When set, it takes over from the model keys
-                    above and PromptOwl credits. The key is checked against the
-                    gateway when you save, and it stays on this server.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="anthropic-base-url">Gateway URL</Label>
-                    <TextField
-                      id="anthropic-base-url"
-                      error={fieldErrors.anthropic_base_url}
-                      value={draft.anthropic_base_url ?? ""}
-                      placeholder="http://litellm:4000 (empty turns the gateway off)"
-                      onChange={(v) => set({ anthropic_base_url: v })}
-                    />
+                Ollama front. URL + key are a pair; the key is write-only
+                (masked tail back), staged on the global Save. Every plan:
+                the distill needs it; Hootie and agent runs use it with byok. */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Model gateway</CardTitle>
+                <CardDescription>
+                  Route every model call (Hootie and agent runs) through your
+                  own gateway: LiteLLM in front of Bedrock, Azure, Ollama or
+                  any provider, speaking Anthropic's /v1/messages. Calls and
+                  nest content then stay on your network, under your budgets
+                  and spend logs. When set, it takes over from the model keys
+                  above and PromptOwl credits. The key is checked against the
+                  gateway when you save, and it stays on this server.
+                </CardDescription>
+                <CardDescription data-testid="settings-gateway-distill">
+                  {settings?.byok_available === false
+                    ? "On your plan, only Distill uses this gateway. Hootie and agent runs use PromptOwl credits. Distill does not use PromptOwl credits: without this gateway, it gives a prompt for your own agent."
+                    : "Distill uses only this gateway or a nest's own key, never PromptOwl credits."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="anthropic-base-url">Gateway URL</Label>
+                  <TextField
+                    id="anthropic-base-url"
+                    error={fieldErrors.anthropic_base_url}
+                    value={draft.anthropic_base_url ?? ""}
+                    placeholder="http://litellm:4000 (empty turns the gateway off)"
+                    onChange={(v) => set({ anthropic_base_url: v })}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="anthropic-api-key">Gateway key</Label>
+                  <div className="text-xs text-muted-foreground" data-testid="settings-gateway-status">
+                    {draft.anthropic_api_key === null
+                      ? "Will be cleared when you save."
+                      : settings?.anthropic_api_key_masked
+                        ? `Current: ${settings.anthropic_api_key_masked}${
+                            settings.model_source === "own" ? " (in use)" : ""
+                          }`
+                        : settings?.anthropic_base_url
+                          ? "No key yet: the gateway isn't used until it has one."
+                          : "Not set."}
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="anthropic-api-key">Gateway key</Label>
-                    <div className="text-xs text-muted-foreground" data-testid="settings-gateway-status">
-                      {draft.anthropic_api_key === null
-                        ? "Will be cleared when you save."
-                        : settings?.anthropic_api_key_masked
-                          ? `Current: ${settings.anthropic_api_key_masked}${
-                              settings.model_source === "own" ? " (in use)" : ""
-                            }`
-                          : settings?.anthropic_base_url
-                            ? "No key yet: the gateway isn't used until it has one."
-                            : "Not set."}
-                    </div>
-                    <TextField
-                      id="anthropic-api-key"
-                      error={fieldErrors.anthropic_api_key}
-                      type="password"
-                      value={typeof draft.anthropic_api_key === "string" ? draft.anthropic_api_key : ""}
-                      placeholder="sk-… (the gateway's virtual key; paste to set or replace)"
-                      onChange={(v) => set({ anthropic_api_key: v })}
-                    />
-                    {settings?.anthropic_api_key_masked && draft.anthropic_api_key !== null && (
-                      <button
-                        type="button"
-                        className="mt-2 text-xs text-destructive hover:underline"
-                        onClick={() => set({ anthropic_api_key: null })}
-                      >
-                        Clear key
-                      </button>
-                    )}
-                    {draft.anthropic_api_key === null && (
-                      <button
-                        type="button"
-                        className="mt-2 text-xs text-muted-foreground hover:underline"
-                        onClick={() => set({ anthropic_api_key: undefined })}
-                      >
-                        Keep current key
-                      </button>
-                    )}
+                  <TextField
+                    id="anthropic-api-key"
+                    error={fieldErrors.anthropic_api_key}
+                    type="password"
+                    value={typeof draft.anthropic_api_key === "string" ? draft.anthropic_api_key : ""}
+                    placeholder="sk-… (the gateway's virtual key; paste to set or replace)"
+                    onChange={(v) => set({ anthropic_api_key: v })}
+                  />
+                  {settings?.anthropic_api_key_masked && draft.anthropic_api_key !== null && (
+                    <button
+                      type="button"
+                      className="mt-2 text-xs text-destructive hover:underline"
+                      onClick={() => set({ anthropic_api_key: null })}
+                    >
+                      Clear key
+                    </button>
+                  )}
+                  {draft.anthropic_api_key === null && (
+                    <button
+                      type="button"
+                      className="mt-2 text-xs text-muted-foreground hover:underline"
+                      onClick={() => set({ anthropic_api_key: undefined })}
+                    >
+                      Keep current key
+                    </button>
+                  )}
+                </div>
+                {/* po-1419: when an own key fails (out of credit, refused,
+                    rate-limited, down) the call is retried once on
+                    PromptOwl's gateway, on credits. Off for servers that
+                    must keep content off PromptOwl. */}
+                {settings?.byok_available !== false && (
+                <div className="flex items-start justify-between gap-4 border-t pt-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="model-fallback-promptowl">Fall back to PromptOwl's gateway</Label>
+                    <p className="text-xs text-muted-foreground">
+                      When this gateway or a nest's own key fails (out of credit, key refused,
+                      rate-limited, or down), the call is retried once on PromptOwl's gateway and
+                      metered in credits. Your key never goes to PromptOwl. Turn this off if nest
+                      content must not leave your network.
+                      {settings?.model_fallback_available === false &&
+                        " This licence has no PromptOwl gateway, so there is nothing to fall back to."}
+                    </p>
                   </div>
-                  {/* po-1419: when an own key fails (out of credit, refused,
-                      rate-limited, down) the call is retried once on
-                      PromptOwl's gateway, on credits. Off for servers that
-                      must keep content off PromptOwl. */}
-                  <div className="flex items-start justify-between gap-4 border-t pt-4">
-                    <div className="space-y-1">
-                      <Label htmlFor="model-fallback-promptowl">Fall back to PromptOwl's gateway</Label>
-                      <p className="text-xs text-muted-foreground">
-                        When this gateway or a nest's own key fails (out of credit, key refused,
-                        rate-limited, or down), the call is retried once on PromptOwl's gateway and
-                        metered in credits. Your key never goes to PromptOwl. Turn this off if nest
-                        content must not leave your network.
-                        {settings?.model_fallback_available === false &&
-                          " This licence has no PromptOwl gateway, so there is nothing to fall back to."}
-                      </p>
-                    </div>
-                    <Switch
-                      id="model-fallback-promptowl"
-                      checked={draft.model_fallback_promptowl !== false}
-                      onCheckedChange={(v) => set({ model_fallback_promptowl: v })}
-                      data-testid="settings-model-fallback"
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+                  <Switch
+                    id="model-fallback-promptowl"
+                    checked={draft.model_fallback_promptowl !== false}
+                    onCheckedChange={(v) => set({ model_fallback_promptowl: v })}
+                    data-testid="settings-model-fallback"
+                  />
+                </div>
+                )}
+              </CardContent>
+            </Card>
 
             {/* Hootie in the nest — the assistant on every page. Sits under
                 the key it depends on: switching it on without a key gives

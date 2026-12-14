@@ -77,6 +77,8 @@ export interface SystemDoc {
 }
 
 export function parseDoc(text: string): SystemDoc {
+  // CRLF (a Windows checkout of the seeds, or a pasted edit) must not hide the settings.
+  text = text.replace(/\r\n/g, "\n");
   const m = /^(?:---\n([\s\S]*?)\n---|```ya?ml\n([\s\S]*?)\n```)\n?([\s\S]*)$/.exec(text.trimStart());
   if (!m) return { meta: {}, body: text.trim() };
   try {
@@ -341,7 +343,7 @@ let current: { nestId: string | null; snap: SystemSnapshot } | null = null;
  */
 export async function systemSnapshot(): Promise<SystemSnapshot> {
   const nestId = await systemNestId().catch(() => null);
-  const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
+  const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ? AND node_id NOT LIKE 'nodes/instructions/%'", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
   const live = new Map(approved.map((r) => [r.node_id, r.approved_version]));
   const key = `${nestId ?? "seed"}|${[...live].map(([id, v]) => `${id}@${v}`).sort().join(",")}`;
   if (current?.snap.key === key) return current.snap;

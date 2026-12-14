@@ -63,6 +63,11 @@ describe("e2e server launcher (Playwright against this checkout's own build)", (
       });
     });
 
+    it("does not read a checkout .env, which would send it to the dev database", () => {
+      expect(env.E2E_SERVER).toBe("1");
+      expect(readFileSync(join(repoRoot, "src/config.ts"), "utf8")).toContain("!!process.env.E2E_SERVER");
+    });
+
     it("answers Hootie with the scripted model, never a real one", () => {
       expect(env.HOOTIE_SCRIPTED_MODEL).toBe("true");
       expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");

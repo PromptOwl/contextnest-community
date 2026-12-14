@@ -5,7 +5,10 @@ import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
+import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
+import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
@@ -143,10 +146,16 @@ export const HISTORICAL_MIGRATIONS = [
   "111_access_request_invited_by",
   "115_nest_opens_on",
   "116_review_path_indexes",
+  "117_surface_connect_slack",
   "117_nest_slack_link_access",
   "118_hootie_batches",
   "119_hootie_home",
   "120_orphan_chat_memberships",
+  "110_distill_sources",
+  "111_source_connections",
+  "112_distill_schedules",
+  "113_distill_schedule_deleted",
+  "114_distill_job_schedule",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1811,6 +1820,11 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 115 parity: the view a nest opens on (PO-1627).
   await db.exec("ALTER TABLE nests ADD COLUMN IF NOT EXISTS opens_on TEXT;");
 
+  // Migration 117 parity: Connect Slack (PO-1762). Link method `oauth` and the
+  // per-person DM switch, the sign-in state's purpose, nonce hash and PKCE
+  // verifier, and the workspace name. Idempotent.
+  await db.exec(connectSlackPostgres());
+
   // Migration 117 parity: what a Slack account link does to nest access
   // (PO-1624). The backfill runs once: a nest an owner later sets to
   // ask_owner must not flip back to automatic on the next boot.
@@ -1830,6 +1844,28 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 120 parity: chat membership rows left behind by people removed
   // from a private nest (rollup 4 walk-through W-2). Once.
   if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+
+  // Migration 110 parity: the distill page.
+  for (const [name, type] of DISTILL_JOB_COLUMNS) {
+    await db.exec(`ALTER TABLE distill_jobs ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
+
+  // Migration 111 parity: source connections.
+  await db.exec(CONNECTIONS_DDL);
+
+  // Migration 112 parity: saved distills with a schedule.
+  await db.exec(DISTILL_SCHEDULES_DDL);
+
+  // Migration 113 parity: a deleted distill schedule is kept until restored.
+  for (const [name, type] of DISTILL_SCHEDULE_COLUMNS) {
+    await db.exec(`ALTER TABLE distill_schedules ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
+
+  // Migration 114 parity: the schedule that started a distill job.
+  for (const [name, type] of DISTILL_JOB_SCHEDULE_COLUMNS) {
+    await db.exec(`ALTER TABLE distill_jobs ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
+  await db.exec(DISTILL_JOB_SCHEDULE_INDEX);
 
   // Migration 119 parity: Home's per-person Hootie state on user_onboarding (PO-1654).
   await db.exec(
