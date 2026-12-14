@@ -49,6 +49,7 @@ import {
   type StreamFacetKey,
   type StreamFilters,
   type StreamSource,
+  reconcileReviews,
   reviewedPatch,
   startNewPostsPoll,
 } from "../lib/doc-stream";
@@ -113,6 +114,21 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
   useEffect(() => {
     void load(0);
   }, [load]);
+
+  // Live review state (#767 W-8): the first page again, under My Work's key,
+  // so the same /me/events signal that moves Home and My Work re-reads it.
+  // Only while a post shown is in review; it patches those posts in place.
+  const anyInReview = items.some((i) => i.status === "pending_review");
+  const liveReviews = useQuery({
+    queryKey: [...keys.myWorkAll(), "doc-stream", pinnedNestId ?? null, filters, source ?? null],
+    queryFn: () => api.getDocStream({ ...filters, source, limit: PAGE_SIZE, facets: false }, pinnedNestId),
+    enabled: anyInReview,
+    staleTime: Infinity,
+  });
+  useEffect(() => {
+    const fresh = liveReviews.data?.items;
+    if (fresh) setItems((prev) => reconcileReviews(prev, fresh));
+  }, [liveReviews.data]);
 
   // The new-posts pill: while the tab is visible, ask how many versions are
   // at or after the newest one shown. Never reloads the list by itself — a

@@ -303,7 +303,7 @@ export default function MyWorkPage() {
             : x,
         ),
       }));
-      void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
+      rereadWork();
     } catch (e: any) {
       toast.error(e?.message || "Could not mark the task done");
     } finally {
@@ -450,7 +450,7 @@ export default function MyWorkPage() {
     // reload decide what is actually left.
     setWorkSelected(stillFailing);
     setWorkBulkAction(null);
-    void goToWorkPage(work.pagination?.offset ?? 0);
+    rereadWork();
   };
 
   // An archive ask rides the deletion queue, but it is reversible and it
@@ -562,6 +562,11 @@ export default function MyWorkPage() {
     else onSelectNest(n.nest_id, n.nest_name, false, false, undefined, target.tab);
   };
 
+  // After a write here: re-read the page on screen from the server. The live
+  // read (above) merges it, prunes the selection and steps back from an empty
+  // page. Reading through the cache instead (goToWorkPage) could hand back the
+  // list from before the write, and the row just decided came back.
+  const rereadWork = () => void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
   const dropWorkItem = (w: api.WorkItem) => {
     setWork((prev) => ({
       ...prev,
@@ -573,7 +578,7 @@ export default function MyWorkPage() {
       next.delete(`${w.nest_id}:${w.node_id}`);
       return next;
     });
-    void goToWorkPage(work.pagination?.offset ?? 0);
+    rereadWork();
   };
 
   const mentionCount = work.mentions_pagination?.total ?? work.mentions?.length ?? 0;
@@ -1307,7 +1312,7 @@ export default function MyWorkPage() {
             await api.submitForReview(submitDraft.nest_id, submitDraft.node_id, note, priority);
             setOpenRev(null);
             void refreshDrafts();
-            void goToWorkPage(work.pagination?.offset ?? 0);
+            rereadWork();
           }}
         />
       )}

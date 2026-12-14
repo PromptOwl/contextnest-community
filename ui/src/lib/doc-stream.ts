@@ -239,3 +239,22 @@ export function reviewedPatch(item: StreamItem, verdict: "approved" | "rejected"
         rejection: { by: item.rejection?.by ?? "you", note: item.rejection?.note ?? null, kind: "changes" },
       };
 }
+
+/**
+ * Bring shown posts up to date with a fresh read of the same stream (#767
+ * walk-through W-8): a post whose review was decided or withdrawn elsewhere
+ * loses its Publish / Request changes at once. Only the posts the fresh read
+ * holds change, and only their review state; the list keeps its order, so
+ * nothing moves under the reader. Returns `items` itself when nothing changed.
+ */
+export function reconcileReviews(items: StreamItem[], fresh: StreamItem[]): StreamItem[] {
+  const byId = new Map(fresh.map((f) => [f.id, f]));
+  let changed = false;
+  const out = items.map((i) => {
+    const f = byId.get(i.id);
+    if (!f || (f.status === i.status && (f.review?.canReview ?? null) === (i.review?.canReview ?? null))) return i;
+    changed = true;
+    return { ...i, status: f.status, kind: f.kind, review: f.review, rejection: f.rejection };
+  });
+  return changed ? out : items;
+}

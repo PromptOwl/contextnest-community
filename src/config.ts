@@ -223,9 +223,13 @@ export const config = {
   get DB_NAME(): string {
     return process.env.DB_NAME || "";
   },
-  /** Max Postgres pool connections. Keep modest — Cloud SQL tiers cap connections. */
+  /** Max Postgres pool connections. Keep modest — Cloud SQL tiers cap connections.
+   *  At least 2: the boot migration holds one for its advisory lock while it
+   *  works through another, so a pool of one would hang the boot silently. */
   get DB_POOL_MAX(): number {
-    return parseInt(process.env.DB_POOL_MAX || "10", 10);
+    const n = parseInt(process.env.DB_POOL_MAX || "10", 10);
+    if (!(n >= 2)) throw new Error(`DB_POOL_MAX must be at least 2 (got "${process.env.DB_POOL_MAX}"): the boot migration holds one connection for its lock while it works through another.`);
+    return n;
   },
   /** Enable TLS for Postgres TCP connections (not needed over the unix socket). */
   get DB_SSL(): boolean {
