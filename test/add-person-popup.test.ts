@@ -188,7 +188,7 @@ describe("PO-1788: naming someone who cannot edit a document offers to add them"
     const r = await save(priya, serviceLine, `# Service Line\n\nNext step: @${dana.email}`);
     expect(emails(r.needs_access)).toEqual([dana.email]);
     expectOwnerOfferForReader(r, serviceLine);
-    // The PO-1625 keys are gone.
+    // The PO-1625 keys only ever listed people outside the nest: none for a reader.
     expect(r).not.toHaveProperty("not_in_nest");
     expect(r).not.toHaveProperty("invite_action");
     expect(await editStatus(dana, serviceLine)).toBe(403);

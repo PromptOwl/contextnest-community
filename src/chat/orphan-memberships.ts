@@ -38,7 +38,7 @@ const orphanIds = (targets: string) => `
      AND NOT EXISTS (SELECT 1 FROM nest_collaborators nc WHERE nc.nest_id = g.nest_id AND nc.user_id = g.user_id)
      AND NOT EXISTS (
        SELECT 1 FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
-        WHERE s.nest_id = g.nest_id AND u.id = g.user_id AND s.is_active = 1 AND s.scope = 'nest')
+        WHERE s.nest_id = g.nest_id AND u.id = g.user_id AND s.is_active = 1)
      AND NOT EXISTS (
        SELECT 1 FROM teams t
         WHERE n.shared_teams LIKE '%' || t.id || '%' AND t.members LIKE '%' || g.user_id || '%')`;

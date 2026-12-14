@@ -35,7 +35,7 @@ export const SLACK_LINK_ACCESS_BACKFILL = `
  */
 export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
   // ADD COLUMN, and a backfill that must run once.
-  "117_nest_slack_link_access": ["114_nest_slack_link_access"],
+  "117_nest_slack_link_access": ["109_nest_slack_link_access", "114_nest_slack_link_access"],
 };
 
 export function runMigrations(db: Database.Database): void {
