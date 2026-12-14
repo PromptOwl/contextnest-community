@@ -4,13 +4,14 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
-vi.mock("../src/channels/channel-service.js", () => ({
+vi.mock("../src/channels/channel-service.js", async (orig) => ({
+  ...(await orig<object>()),
   isNestMember: async () => true,
   // The caller may not post in this channel (say it turned read-only for them).
   channelPostRefusal: async () => "You can't post here.",
 }));
-vi.mock("../src/chat/containers.js", () => ({ containerReadVerdict: async () => true }));
-vi.mock("../src/chat/events.js", () => ({ emitChatEvent: () => {} }));
+vi.mock("../src/chat/containers.js", async (orig) => ({ ...(await orig<object>()), containerReadVerdict: async () => true }));
+vi.mock("../src/chat/events.js", async (orig) => ({ ...(await orig<object>()), emitChatEvent: () => {} }));
 
 describe("stopThread checks every run before it stops any", () => {
   it("the caller's own run keeps running when another run in the thread refuses them", async () => {
