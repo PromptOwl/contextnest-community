@@ -119,6 +119,9 @@ export function normalizeSlack(envelope: Record<string, any>): SurfaceMessage[] 
     case "app_uninstalled":
       return sig("uninstalled");
     case "tokens_revoked":
+      // Only user tokens revoked (Connect Slack signs its user token out at once, PO-1762 D5):
+      // the bot token and the install are untouched, so this is not a teardown.
+      if (!ev.tokens?.bot?.length && ev.tokens?.oauth?.length) return [];
       return sig("tokens_revoked");
     case "reaction_added": {
       if (ev.reaction !== "brain" || ev.item?.type !== "message") return [];

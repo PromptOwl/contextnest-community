@@ -39,7 +39,8 @@ export const LINK_TOKENS_PER_WINDOW = 5;
 export const LINK_REVIEWS_PER_DAY = 3;
 export const USER_CACHE_TTL_MS = 24 * 60 * 60_000;
 
-export type LinkMethod = "explicit" | "auto_email" | "one_time" | "admin_review";
+/** `oauth`: the person signed in to Slack from their Account page (Connect Slack, PO-1762). */
+export type LinkMethod = "explicit" | "auto_email" | "one_time" | "admin_review" | "oauth";
 
 export interface LinkRow {
   id: string;
@@ -53,6 +54,8 @@ export interface LinkRow {
   first_use_confirmed_at: string | null;
   surface_email_at_link: string | null;
   auto_match_blocked: number;
+  /** 1 = Slack DMs for approvals are on for this person (PO-1762 D1). */
+  approvals_dm: number;
   revoked_at: string | null;
   revoked_by: string | null;
   revoke_reason: string | null;
@@ -77,7 +80,7 @@ export async function activeLink(installId: string, surfaceUserId: string): Prom
   );
 }
 
-async function activeLinkForUser(installId: string, communityUserId: string): Promise<LinkRow | null> {
+export async function activeLinkForUser(installId: string, communityUserId: string): Promise<LinkRow | null> {
   return (
     ((await getDb().get("SELECT * FROM surface_identity_links WHERE install_id = ? AND community_user_id = ? AND status = 'active'", [
       installId,
@@ -320,6 +323,11 @@ export async function resolveIdentity(installId: string, surfaceUserId: string):
 
 // ─── link creation ─────────────────────────────────────────────────────────
 
+const LINK_HOW: Partial<Record<LinkMethod, string>> = {
+  auto_email: "matched by your verified email",
+  oauth: "when you signed in to Slack from your Account page",
+};
+
 async function createLink(input: {
   install: InstallRow;
   surfaceUserId: string;
@@ -362,7 +370,7 @@ async function createLink(input: {
       recipientUserId: input.communityUserId,
       detail: { channel: "email", method: input.method, surface: input.install.surface },
       subject: "Your account was linked to a chat identity",
-      text: `Your ContextNest account was linked to a ${input.install.surface} user in a connected workspace (${input.method === "auto_email" ? "matched by your verified email" : "through a sign-in link"}). Not you? Revoke it from the Surfaces page or ask your administrator.`,
+      text: `Your ContextNest account was linked to a ${input.install.surface} user in a connected workspace (${LINK_HOW[input.method] ?? "through a sign-in link"}). Not you? Revoke it from the Surfaces page or ask your administrator.`,
     });
   }
   return (await getDb().get("SELECT * FROM surface_identity_links WHERE id = ?", [id])) as LinkRow;
@@ -388,6 +396,92 @@ export async function linkExplicit(input: { installId: string; surfaceUserId: st
  */
 export function completeInstallerLink(input: { installId: string; authedUserId: string; communityUserId: string }): Promise<LinkRow> {
   return linkExplicit({ installId: input.installId, surfaceUserId: input.authedUserId, communityUserId: input.communityUserId });
+}
+
+/** Why Connect Slack refused to link (PO-1762 D3). */
+export class ConnectRefused extends ConflictError {
+  constructor(
+    public readonly code: "linked_to_someone_else" | "already_connected",
+    message: string,
+    public readonly existing: LinkRow,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Connect Slack (PO-1762 D3, D4): the person signed in to both accounts, so
+ * the link needs no email match and is confirmed at once. The caller has
+ * already checked the Slack account is a full member of the workspace.
+ *
+ * - The Slack user linked to someone else: refused ("ask an administrator").
+ * - This person linked to a different Slack user there: refused ("disconnect first").
+ * - The same pair again: the existing link, unchanged.
+ *
+ * Two returns at the same moment can both pass these checks. The unique
+ * indexes on active links (one per Slack user, one per person) stop the second
+ * insert, and the loser gets the same answer as if it had come second.
+ */
+export async function linkByOAuth(input: {
+  installId: string;
+  surfaceUserId: string;
+  communityUserId: string;
+  surfaceEmail: string | null;
+}): Promise<{ link: LinkRow; created: boolean }> {
+  const install = await installOrThrow(input.installId);
+  const settled = await oauthLinkVerdict(install.id, input);
+  if (settled) return settled;
+  try {
+    const link = await createLink({
+      install,
+      surfaceUserId: input.surfaceUserId,
+      communityUserId: input.communityUserId,
+      method: "oauth",
+      confirmed: true,
+      surfaceEmail: input.surfaceEmail,
+    });
+    return { link, created: true };
+  } catch (err) {
+    if (!(err instanceof ConflictError)) throw err;
+    const raced = await oauthLinkVerdict(install.id, input);
+    if (raced) return raced;
+    throw err;
+  }
+}
+
+/** linkByOAuth's checks: the existing link for the same pair, a refusal, or null when the link may be made. */
+async function oauthLinkVerdict(
+  installId: string,
+  input: { surfaceUserId: string; communityUserId: string },
+): Promise<{ link: LinkRow; created: false } | null> {
+  const existing = await activeLink(installId, input.surfaceUserId);
+  if (existing) {
+    if (existing.community_user_id === input.communityUserId) return { link: existing, created: false };
+    throw new ConnectRefused("linked_to_someone_else", "That Slack account is already linked to another ContextNest account. Ask an administrator to remove that link first.", existing);
+  }
+  const other = await activeLinkForUser(installId, input.communityUserId);
+  if (other) throw new ConnectRefused("already_connected", "You're already connected to another Slack account in this workspace. Disconnect first.", other);
+  return null;
+}
+
+/** The person's own switch for Slack DMs on one link (PO-1762 D1). */
+export async function setApprovalsDm(linkId: string, on: boolean): Promise<LinkRow> {
+  const r = await getDb().run("UPDATE surface_identity_links SET approvals_dm = ?, updated_at = ? WHERE id = ? AND status = 'active'", [on ? 1 : 0, nowIso(), linkId]);
+  // Revoked between the caller's lookup and this update: say so, rather than answer with the old value.
+  if (!r.changes) throw new NotFoundError("You're not connected to Slack in that workspace.");
+  const link = await getLink(linkId);
+  if (!link) throw new NotFoundError("Link not found");
+  return link;
+}
+
+/** The person's newest link in a workspace, whatever its status (the Account card's Reconnect state). */
+export async function latestLinkForUser(installId: string, communityUserId: string): Promise<LinkRow | null> {
+  return (
+    ((await getDb().get(
+      "SELECT * FROM surface_identity_links WHERE install_id = ? AND community_user_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1",
+      [installId, communityUserId],
+    )) as LinkRow | undefined) ?? null
+  );
 }
 
 // ─── one-time link tokens ──────────────────────────────────────────────────
