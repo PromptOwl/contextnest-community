@@ -38,12 +38,10 @@ import {
 } from "../../../lib/dashboard-scope";
 import { canRequestNestRemoval } from "../../../lib/nest-caps";
 import { filterAndSortArchivedNests } from "../../../lib/archived-nests";
-import { pendingInviteNestIds } from "../../../lib/pending-invites";
 import { NestPinButton } from "../../../components/NestPinButton";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from "@/components/ui/card";
-import { InviteActions, type InviteBusy } from "../../../components/InviteActions";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PageTitle } from "@/components/ui/page-title";
@@ -127,15 +125,9 @@ function NestList() {
     isLoading: loading,
     refetch: refetchNests,
   } = useNests();
-  const nestsWithPending = nestsData?.nests ?? [];
-  // Nests shared with the caller whose invite is still unread live only in the
-  // Pending invites card — every grid, count and empty state below leaves them
-  // out until the invite is accepted.
-  const { data: unreadData } = useQuery(reads.unreadNotifications());
-  const allNests = useMemo(() => {
-    const pending = pendingInviteNestIds(unreadData?.notifications);
-    return nestsWithPending.filter((n: any) => !pending.has(n.id));
-  }, [nestsWithPending, unreadData]);
+  // A nest someone added you to is yours at once (PO-1853 EX-12): no Accept
+  // step. The invite stays a notice in My Work.
+  const allNests = nestsData?.nests ?? [];
   // Nest creation is admins-only unless the server opens it (NEST_CREATION) —
   // non-admins never see a create/import CTA they can't use.
   const { data: health } = useQuery(reads.health());
@@ -540,14 +532,6 @@ function NestList() {
                 )}
               </>
             }
-          />
-
-          <PendingInvites
-            nests={nestsWithPending}
-            onOpen={(n) =>
-              onSelectNest(n.id, n.name, n.is_owner ?? false, n.user_id === ANON_USER_ID)
-            }
-            onDeclined={() => refetchNests()}
           />
 
           {/* Whole-brain landing: frame every nest as one connectable brain. */}
@@ -1813,83 +1797,3 @@ function ClientHint({
   );
 }
 
-/**
- * Nests shared with the caller that they haven't acted on yet: unread
- * `nest_invite` inbox rows whose nest is still in their list. Accept opens the
- * nest (and settles the invite); Decline removes their own access.
- */
-function PendingInvites({
-  nests,
-  onOpen,
-  onDeclined,
-}: {
-  nests: any[];
-  onOpen: (nest: any) => void;
-  onDeclined: () => void;
-}) {
-  const qc = useQueryClient();
-  const { data } = useQuery(reads.unreadNotifications());
-  // Per row: two invites can be answered at the same time.
-  const [busy, setBusy] = useState<Record<string, InviteBusy>>({});
-  const mark = (nestId: string, b: InviteBusy) => setBusy((prev) => ({ ...prev, [nestId]: b }));
-  const invites = (data?.notifications ?? []).filter((n) => n.kind === "nest_invite");
-  // One row per nest, even if it was shared more than once.
-  const pendingIds = pendingInviteNestIds(data?.notifications);
-  const pending = nests.filter((nest) => pendingIds.has(nest.id));
-  if (pending.length === 0) return null;
-
-  const settle = (nestId: string) =>
-    api.markNotificationsRead(invites.filter((i) => i.nest_id === nestId).map((i) => i.id));
-  const refresh = () =>
-    qc.invalidateQueries({ queryKey: reads.unreadNotifications().queryKey });
-
-  const accept = async (nest: any) => {
-    mark(nest.id, "accept");
-    try {
-      await settle(nest.id);
-      await refresh();
-      onOpen(nest);
-    } catch (e: any) {
-      toast.error(e?.message || "Couldn't accept this invite");
-    } finally {
-      mark(nest.id, undefined);
-    }
-  };
-  const decline = async (nest: any) => {
-    mark(nest.id, "decline");
-    try {
-      const { left } = await api.leaveNest(nest.id);
-      if (left) {
-        toast.success(`Declined ${nest.name}`);
-        onDeclined();
-      } else {
-        toast.info(`${nest.name} was shared with your team, so it stays in your list.`);
-      }
-    } catch (e: any) {
-      toast.error(e?.message || "Couldn't decline this invite");
-    } finally {
-      await refresh();
-      mark(nest.id, undefined);
-    }
-  };
-
-  return (
-    <Card className="border-primary/30 bg-primary/5">
-      <CardContent className="py-4 space-y-2">
-        <p className="font-medium text-sm">Pending invites</p>
-        {pending.map((nest) => (
-          <div key={nest.id} className="flex items-center gap-3 rounded-md border bg-background p-3">
-            <Database className="h-4 w-4 text-muted-foreground shrink-0" />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium truncate">{nest.name}</div>
-              <div className="text-xs text-muted-foreground truncate">
-                {invites.find((i) => i.nest_id === nest.id)?.message}
-              </div>
-            </div>
-            <InviteActions busy={busy[nest.id]} onAccept={() => accept(nest)} onDecline={() => decline(nest)} />
-          </div>
-        ))}
-      </CardContent>
-    </Card>
-  );
-}

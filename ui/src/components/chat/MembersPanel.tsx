@@ -119,6 +119,9 @@ export function MembersPanel({
     } catch (e) {
       const err = e as (Error & { status?: number; body?: { code?: string } }) | undefined;
       if (err?.status === 409 && err.body?.code === "nest_notice") setNotice(err.message);
+      // Not in the nest (PO-1853 EX-9): the add-to-the-nest card has opened over
+      // this panel; it adds them to the nest and to this channel in one step.
+      else if (err?.status === 409 && err.body?.code === "not_in_nest") (setPicked([]), setAdding(false));
       else toast.error(err?.message || "Could not add them");
     } finally {
       setBusy(false);
@@ -203,7 +206,7 @@ export function MembersPanel({
           <div className="mt-3 border-t px-2 pt-3">
             {adding ? (
               <div className="space-y-3">
-                <PeoplePicker people={people} agents={agents} me={me} exclude={inList} picked={picked} onToggle={(c) => setPicked((cur) => (cur.some((x) => pickKey(x) === pickKey(c)) ? cur.filter((x) => pickKey(x) !== pickKey(c)) : [...cur, c]))} autoFocus testId="member-add-picker" />
+                <PeoplePicker people={people} agents={agents} me={me} exclude={inList} picked={picked} onToggle={(c) => setPicked((cur) => (cur.some((x) => pickKey(x) === pickKey(c)) ? cur.filter((x) => pickKey(x) !== pickKey(c)) : [...cur, c]))} autoFocus testId="member-add-picker" outsiders={!conv} />
                 <div className="flex justify-end gap-2">
                   <Button size="sm" variant="ghost" onClick={() => (setAdding(false), setPicked([]))} disabled={busy}>
                     Cancel

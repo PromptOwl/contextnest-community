@@ -336,6 +336,8 @@ export const MentionTextarea = forwardRef<
           data-testid="mention-picker-register"
         >
           <p className="truncate text-muted-foreground">No one here matches &ldquo;@{trigger?.query}&rdquo;.</p>
+          {/* PO-1853 EX-9: a person outside the nest is one address away; the post offers to add them. */}
+          <p className="text-xs text-muted-foreground" data-testid="mention-picker-email-hint">To bring in someone new, type their full email, like @sal@company.com.</p>
           <button
             ref={registerRef}
             type="button"

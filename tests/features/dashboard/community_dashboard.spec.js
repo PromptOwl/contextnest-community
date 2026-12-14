@@ -89,10 +89,9 @@ function stubGrid(count, overrides = () => ({})) {
   );
 }
 
-/** Nest ids the dashboard keeps out of the grid (unaccepted invites). */
+/** The nests the dashboard grid shows: every nest, invites included (PO-1853 EX-12). */
 async function gridNests(api) {
-  const pending = await api.pendingInviteNestIds();
-  return (await api.listNests()).filter((n) => !pending.has(n.id));
+  return api.listNests();
 }
 
 test.describe('Community Dashboard', () => {
@@ -132,12 +131,11 @@ test.describe('Community Dashboard', () => {
       await api.createNest(commonFunction.generateEntityName('counts'), 'Count check');
 
       // The banner is derived from the page's own GET /nests response (each
-      // nest carries document_count), minus pending invites, which live in
-      // their own card. Other suites add and remove nests on this account the
+      // nest carries document_count); a nest you were invited to counts at
+      // once (PO-1853 EX-12). Other suites add and remove nests on this account the
       // whole time — on a slow server, enough to move between any two separate
       // reads — so the banner is held to the very responses the page drew it
       // from, not to reads taken before or after it.
-      const pending = await api.pendingInviteNestIds();
       const lists = [];
       page.on('response', (r) => {
         const u = new URL(r.url());
@@ -152,7 +150,7 @@ test.describe('Community Dashboard', () => {
       };
       const received = [];
       for (const r of lists) {
-        const nests = ((await r.json().catch(() => null))?.nests ?? []).filter((n) => !pending.has(n.id));
+        const nests = (await r.json().catch(() => null))?.nests ?? [];
         received.push({
           nests: String(nests.length),
           docs: String(nests.reduce((sum, n) => sum + Number(n.document_count ?? 0), 0)),
@@ -929,7 +927,7 @@ test.describe('Community Dashboard', () => {
       }
     });
 
-    test('CN-DASH-041: a pending invite appears in its own card and is excluded from the grid', async ({
+    test('PO-1853 EX-12: a nest you were added to is in the grid at once, with no Accept step; the invite is a notice', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -938,35 +936,17 @@ test.describe('Community Dashboard', () => {
         secondary_user,
         commonFunction,
         'read',
-        'invite-pending'
+        'invite-at-once'
       );
       try {
         const { nestsPage, api } = await openDashboard(primary_user);
-        // Deliberately NOT settled — an unread invite is the precondition.
+        // Deliberately NOT settled: the unread invite used to hide the nest.
         expect(await api.pendingInvitesFor(nest.id)).not.toHaveLength(0);
-
-        // Open Nests until the invite is listed (the dashboard can come up
-        // blank, or before the new invite, on a loaded shared server).
-        const atLoad = (await gridNests(api)).length;
-        await expect(async () => {
-          await nestsPage.goto();
-          await expect(nestsPage.inviteRow(nest.name)).toBeVisible({ timeout: 10_000 });
-        }).toPass({ timeout: 60_000, intervals: [1_000, 3_000, 5_000] });
-        await expect(nestsPage.pendingInvitesCard).toContainText('Pending invites');
-        await expect(nestsPage.inviteRow(nest.name)).toBeVisible();
-        await expect(nestsPage.inviteAccept(nest.name)).toBeVisible();
-        await expect(nestsPage.inviteDecline(nest.name)).toBeVisible();
-
-        // It is in the invite card instead of the grid, and out of the counts.
-        await expect(nestsPage.nestCard(nest.name)).toHaveCount(0);
-        // Other suites create and delete nests on this account meanwhile, so the
-        // banner (read when the page loaded) is held to the range of grid
-        // totals seen from before the load to just after reading it.
-        const before = (await gridNests(api)).length;
-        const shown = Number((await nestsPage.bannerNestCount.innerText()).trim());
-        const after = (await gridNests(api)).length;
-        expect(shown).toBeGreaterThanOrEqual(Math.min(atLoad, before, after));
-        expect(shown).toBeLessThanOrEqual(Math.max(atLoad, before, after));
+        await gotoUntilCard(nestsPage, nest.name);
+        await expect(nestsPage.page.getByText('Pending invites', { exact: true })).toHaveCount(0);
+        await expect(nestsPage.page.getByRole('button', { name: 'Accept' })).toHaveCount(0);
+        // The notice names who added them.
+        expect((await api.pendingInvitesFor(nest.id))[0].message).toMatch(/added you to/);
       } finally {
         await dispose();
       }

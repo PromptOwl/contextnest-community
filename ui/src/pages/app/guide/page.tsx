@@ -136,10 +136,10 @@ export default function GuidePage() {
         <Section title="Inviting someone" icon={UserPlus}>
           <Steps
             steps={[
-              <><b>Share a nest</b> with their email (the nest's <b>Setup</b> › Who can read it), or add them under <b>Teammates</b> and pick a nest to share right there. Joining the server alone gives no nest access.</>,
+              <>Press <b>Invite</b> in the nest and type their email, or add them under <b>Teammates</b> and pick a nest to share right there. Joining the server alone gives no nest access.</>,
               <>They get an <b>invite email</b> naming the nest and who shared it. Adding a teammate also emails a temporary password.</>,
               <>The link opens sign-in with their email filled in. They <b>Continue with PromptOwl</b> using that same email — creating a PromptOwl account there if they have none — or use the temporary password.</>,
-              <>Signed in, they see <b>Pending invites</b> on All nests. <b>Accept</b> opens the nest; <b>Decline</b> removes their access.</>,
+              <>Signed in, the nest is already in their list and opens at once. A notice in My Work says who added them.</>,
             ]}
           />
         </Section>

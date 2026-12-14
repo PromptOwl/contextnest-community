@@ -36,6 +36,8 @@ export interface PersonComboboxProps {
   id?: string;
   className?: string;
   testId?: string;
+  /** The cursor starts here (the Invite dialog, PO-1853 EX-11). */
+  autoFocus?: boolean;
 }
 
 export function PersonCombobox({
@@ -48,6 +50,7 @@ export function PersonCombobox({
   id,
   className,
   testId,
+  autoFocus,
 }: PersonComboboxProps) {
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
@@ -120,6 +123,7 @@ export function PersonCombobox({
         value={value}
         disabled={disabled}
         data-testid={testId}
+        autoFocus={autoFocus}
         role="combobox"
         aria-expanded={open}
         aria-autocomplete="list"

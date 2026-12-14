@@ -6,10 +6,10 @@
  * response). The naming itself granted nothing. For each person the writer
  * picks one of the choices open to them:
  *   - Add to this document: the document share (POST /grants), edit level.
- *   - Add to the nest: the ordinary nest share at the offer's level. A new
- *     person is POST /collaborators; a collaborator who reads gets the level
- *     change (PATCH /collaborators/:id). Billing confirm, notification and
- *     the escalation cap all apply: these are the Collaborators tab's calls.
+ *   - Add to the nest: the one add-to-the-nest step (lib/add-to-nest.ts,
+ *     PO-1853 EX-9): the ordinary nest share at the offer's level, and into
+ *     the channel when the offer came from one. Billing confirm,
+ *     notification and the escalation cap all apply.
  *   - Ask an owner: when no add choice is open (an access request).
  *   - Not now: nothing; the popup does not come back for them on that
  *     document this session.
@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { Loader2, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
+import { addToNest } from "@/lib/add-to-nest";
 import {
   MENTION_INVITE_EVENT,
   DOCUMENT_SHARED_EVENT,
@@ -57,24 +58,13 @@ const LABEL: Record<Choice, string> = {
 async function run(r: Row, choice: Choice): Promise<string> {
   const { nestId, nodeId, person } = r;
   const name = shortName(person);
+  if (choice === "nest") return addToNest({ nestId, nodeId, level: r.nestLevel, person });
   // The billing confirm names them as this popup does (walk-through W-7).
   const names = api.namesOf([{ email: person.email, name: person.display_name }]);
   if (choice === "document") {
     await api.createGrant(nestId, { target_type: "document", target: nodeId, email: person.email, role: "write" }, names);
     window.dispatchEvent(new CustomEvent<DocumentShared>(DOCUMENT_SHARED_EVENT, { detail: { nestId, nodeId, email: person.email } }));
     return `${name} can now edit this document`;
-  }
-  if (choice === "nest") {
-    const level = r.nestLevel;
-    // A collaborator who reads gets the level change; anyone else a new share.
-    const row = person.in_nest
-      ? ((await api.listCollaborators(nestId)).collaborators ?? []).find(
-          (c: { email?: string }) => (c.email || "").toLowerCase() === person.email.toLowerCase(),
-        )
-      : undefined;
-    if (row?.id) await api.updateCollaborator(nestId, row.id, level, names);
-    else await api.addCollaborator(nestId, { email: person.email, permission: level }, names);
-    return `${name} can now ${level === "write" ? "view and edit" : "view"} this nest`;
   }
   // Someone already in the nest: ask that they may edit this document (PO-1788).
   await api.requestInvite(nestId, person.email, undefined, person.in_nest ? nodeId : undefined);

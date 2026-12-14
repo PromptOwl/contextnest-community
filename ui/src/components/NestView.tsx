@@ -371,6 +371,7 @@ export function NestView({
   const [nestArchivedAt, setNestArchivedAt] = useState<string | null>(null);
   // Caller's nest-level permission (from GET /nests/:id).
   const [permission, setPermission] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
   // Stewardship is governance of the commons / one's own nests, not a tool
   // server admins impose on other users' nests. So the steward roster,
   // assign-steward UI, and Settings modal are hidden when an admin views a
@@ -1738,13 +1739,13 @@ export function NestView({
           </Button>
         )}
         {canManage && !systemNest && (
-          // Inside the nest, Invite opens the Collaborators tab — one surface
-          // for visibility, people and teams (CU-wdqcpzzzy6). On a phone it
-          // is the ⋮ menu's first item instead.
+          // Invite opens the people dialog on Person, the cursor in the
+          // address box (PO-1853 EX-11), not the whole Setup page.
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setActiveTab("collaborators")}
+            onClick={() => setInviteOpen(true)}
+            data-testid="nest-invite"
           >
             <Users className="h-3.5 w-3.5 sm:mr-1.5" />
             <span className="max-sm:sr-only">Invite</span>
@@ -2248,6 +2249,16 @@ export function NestView({
         />
       )}
 
+      {inviteOpen && (
+        <ShareNestDialog
+          nestId={nestId}
+          nestName={editableName || nestName}
+          stewardshipEnabled={stewardshipEnabled}
+          initialTab="people"
+          onClose={() => setInviteOpen(false)}
+          onChanged={() => void fetchData()}
+        />
+      )}
 
       {showSettings && (
         <NestSettingsModal

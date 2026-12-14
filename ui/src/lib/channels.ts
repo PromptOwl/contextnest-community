@@ -185,6 +185,8 @@ export function promoteTitle(body: string): string {
 const list = (names: string[]) =>
   names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
+const EMAILISH = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /**
  * One line for the toast after posting, or null when every mention landed.
  * Worth interrupting for: a name that matched nobody, an agent with no
@@ -198,7 +200,9 @@ export function mentionNotice(outcomes: PostedMention[] | undefined): string | n
     const seen = new Set<string>();
     return names.filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()));
   };
-  const nobody = uniq(outcomes.filter((o) => o.kind === "nobody").map((o) => `@${o.name}`));
+  // A full address outside the nest is not "nobody": the post came back with
+  // the offer to add them (PO-1853 EX-9), and that card says so.
+  const nobody = uniq(outcomes.filter((o) => o.kind === "nobody" && !EMAILISH.test(o.name)).map((o) => `@${o.name}`));
   const asleep = uniq(outcomes.filter((o) => o.kind === "agent" && o.wake === "no_webhook").map((o) => `@${o.name}`));
   const parts: string[] = [];
   if (nobody.length) parts.push(`${list(nobody)} matched nobody in this nest.`);

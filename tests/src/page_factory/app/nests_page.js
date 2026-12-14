@@ -6,7 +6,7 @@
  *
  * The nests dashboard is the Community Dashboard: the server-info banner, the
  * whole-brain "Connect all my nests" strip, the create/import actions, the
- * nest-card grid with its filter/scope/sort controls, pending invites,
+ * nest-card grid with its filter/scope/sort controls, invites (shown at once),
  * unsynced-folder cards, and the archived list behind a switch.
  *
  * Only a handful of elements carry `data-testid` (see tests/TEST_IDS.md); the
@@ -107,12 +107,6 @@ class NestsPage {
     this.discoveredState = page.getByText('No nests of your own yet');
     this.browseDiscovered = page.getByTestId('nest-browse-discovered');
     this.showMore = page.getByTestId('nest-show-more');
-
-    // ── Pending invites ───────────────────────────────────────────────────
-    this.pendingInvitesCard = page
-      .locator('div')
-      .filter({ has: page.getByText('Pending invites', { exact: true }) })
-      .last();
 
     // ── Archived section ──────────────────────────────────────────────────
     this.archivedSwitch = page.getByTestId('nest-archived-switch');
@@ -500,28 +494,6 @@ class NestsPage {
     await this.restoreDialog.waitFor({ state: 'visible' });
     await this.restoreConfirm.click();
     await this.restoreDialog.waitFor({ state: 'hidden' });
-  }
-
-  // ── Pending invites ─────────────────────────────────────────────────────
-
-  /**
-   * One pending-invite row, located by nest name. The row's text also carries
-   * the invite message and both buttons, so the name is matched as a substring
-   * — AUTO_ names are unique enough for that to be unambiguous.
-   */
-  inviteRow(name) {
-    return this.pendingInvitesCard
-      .locator('div.rounded-md.border')
-      .filter({ hasText: name })
-      .first();
-  }
-
-  inviteAccept(name) {
-    return this.inviteRow(name).getByRole('button', { name: 'Accept' });
-  }
-
-  inviteDecline(name) {
-    return this.inviteRow(name).getByRole('button', { name: 'Decline' });
   }
 
   // ── Unsynced folders ────────────────────────────────────────────────────
