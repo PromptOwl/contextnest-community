@@ -629,6 +629,21 @@ describe("B4: only the recipient, in their own DM, in this workspace", () => {
     expect(notes()).toMatch(/members can act on this/);
   });
 
+  it("a service user is refused at click time, even with a DM and a link", async () => {
+    const { review: r } = await submitted();
+    const dm = await dmFor(r.id, erin.userId);
+    // Erin's account became a service account after the DM went out.
+    await db().run("UPDATE users SET is_service = 1 WHERE id = ?", [erin.userId]);
+    try {
+      slack.responses.length = 0;
+      await dmClick("U_ERIN", "review_approve", { d: dm.id, rv: r.version });
+      expect((await review(r.id)).status).toBe("pending");
+      expect(notes()).toMatch(/Only a person can decide a review/);
+    } finally {
+      await db().run("UPDATE users SET is_service = 0 WHERE id = ?", [erin.userId]);
+    }
+  });
+
   it("a click from another workspace is refused", async () => {
     const { review: r } = await submitted();
     await dmClick("U_DANA", "review_approve", { d: (await dmFor(r.id, dana.userId)).id }, { team: "T9", userTeam: "T9" });
