@@ -17,10 +17,10 @@
  * them — inbox row, email, channel — exactly as a hand-written comment would.
  * Nothing is posted when nobody is named.
  *
- * The model can look further with read tools (tools.ts) — search, open a
- * document, list, read a board, the review queue, fields, relations — each
- * the MCP operation an agent would call, run as the caller and logged as
- * Hootie's read, within the turn's budget and allowlist (turn.ts).
+ * The model can look further with the tools Home has (providers/index.ts),
+ * scoped to this one nest: each the MCP operation an agent would call, run
+ * as the caller and logged as Hootie's read, within the turn's budget and
+ * allowlist (turn.ts).
  *
  * Only a signed-in person can ask: every API key — read-only, scoped,
  * system, agent — is refused with 403 before anything runs, so no agent can
@@ -38,17 +38,20 @@ import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isChannelNode } from "../channels/channel-service.js";
 import { config } from "../config.js";
-import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
-import { ModelRoute, type ModelRouteTrace } from "../shared/model-route.js";
+import { hootieModel } from "../shared/model-credential.js";
+import type { ModelRouteTrace } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import { citedNodes } from "./citations.js";
-import { gatheredKey, type GatheredNode } from "./retrieval.js";
+import { gatheredKey, oneNest, type GatheredNode } from "./retrieval.js";
 import { assemble, broaden, isWeakRetrieval, mayNameSomeone, HOOTIE_CLIENT } from "./context.js";
 import type { ProviderContext } from "./providers/index.js";
 import { confirmRoute } from "./confirm-routes.js";
 import { Proposals, propose, registerExecutor } from "./confirm.js";
+import { previewFrom } from "./instructions.js";
+import { isServerAdminUserId } from "../shared/access.js";
 
-import { runAgent, dataFenceTag, AccessLostError } from "./agent.js";
+import { dataFenceTag, AccessLostError } from "./agent.js";
+import { HELPER_RESERVE_MS, hootieRoute, loop, runTurn } from "./runner.js";
 import { resolvePrincipal } from "./principal.js";
 import { notASession } from "./session-only.js";
 import { CHAT_BUDGET, EFFORT_PRESETS, TurnContext, nestNodeKey, stoppedLine, turnDeadline } from "./turn.js";
@@ -65,7 +68,6 @@ import {
   describeModelError,
   type ModelTurn,
   ModelRefusedError,
-  ToolsRejectedError,
 } from "./model.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { buildSystemPrompt } from "./prompt.js";
@@ -89,6 +91,8 @@ interface ChatBody {
   message?: unknown;
   node_id?: unknown;
   history?: unknown;
+  /** "Try it" (PO-1656): a draft layer to answer with instead of the live one. */
+  preview?: unknown;
 }
 
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
@@ -101,7 +105,6 @@ homeHootieRoutes.get("/people", async (c) => (await import("./people.js")).peopl
 homeHootieRoutes.post("/script", async (c) => {
   const { scriptedModelOn, parseScript, setScript } = await import("./scripted-model.js");
   if (!scriptedModelOn()) return c.json({ error: "Not found" }, 404);
-  const { isServerAdminUserId } = await import("../shared/access.js");
   if (!(await isServerAdminUserId(c.get("userId")).catch(() => false))) return c.json({ error: "Only a server admin can script the test model." }, 403);
   const script = parseScript(await c.req.json().catch(() => null));
   if (!script) return c.json({ error: "Send {message, rounds: [{text?, calls?: [{name, input}]}]}" }, 400);
@@ -128,8 +131,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       403,
     );
   }
-  const baseCredential = resolveModelCredential();
-  if (!baseCredential) {
+  // The turn's model (runner.ts): an own key that fails for billing, auth,
+  // rate limit or an outage is asked again on PromptOwl's gateway (po-1419).
+  const hr = await hootieRoute();
+  if (!hr) {
     return c.json(
       {
         error: noModelKeyReason(hasEntitlement("byok")),
@@ -138,19 +143,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       503,
     );
   }
-  // Stored as a plain name; on PromptOwl's gateway the team prefix goes on here.
-  const picked = hootieModel(baseCredential);
-  const gatewayModel = await resolveGatewayModel(baseCredential, picked);
-  // With byok, a provider the admin added their own key for runs on that key.
-  // Only on PromptOwl's gateway: the server's own gateway keeps every call.
-  const own = baseCredential.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
-  const credential = own?.credential ?? baseCredential;
-  const callModel = own?.model ?? gatewayModel;
-  console.log(`[hootie] model=${picked} call=${callModel} ${credentialLabel(credential)}`);
-  // The turn's route: an own key that fails for billing, auth, rate limit or
-  // an outage is asked again on PromptOwl's gateway (po-1419). An own-provider
-  // call falls back to the team model it was renamed from.
-  const route = new ModelRoute(credential, callModel, own ? { fallbackModel: gatewayModel } : {});
+  const { route } = hr;
 
   let body: ChatBody;
   try {
@@ -188,6 +181,12 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   }
 
   const userId = c.get("userId");
+  // A draft only its editor may try: the organization's is an admin's.
+  const preview = previewFrom(body.preview);
+  if (preview === undefined) return c.json({ error: "preview must be { layer: organization or person, text }" }, 400);
+  if (preview?.layer === "organization" && !(await isServerAdminUserId(userId))) {
+    return c.json({ error: "Only a server admin can try the organization's instructions." }, 403);
+  }
   if (!tryConsume(`hootie:${userId}`, CHAT_BUDGET)) {
     return c.json(
       { error: "Too many questions in a short time — give it a few minutes." },
@@ -203,9 +202,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const home = nestId ? null : principal;
 
   // ── Context, as the caller (context.ts) ──
-  const ctx = await assemble({ principal, message, nodeId });
+  const ctx = await assemble({ principal, message, nodeId, preview });
   if (!ctx) return c.json({ error: "Node not found" }, 404);
-  const { gathered, anchor, first, question, standing } = ctx;
+  const { gathered, anchor, first, question, instructions, rules } = ctx;
   // The turn: what the model may name (the server's own results, nothing
   // else) and what it may spend. Home looks across nests: the thorough
   // preset's reads.
@@ -217,10 +216,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     ...(home ? { budget: EFFORT_PRESETS.thorough } : {}),
   });
   const allowGathered = () => {
-    for (const n of gathered.nodes) {
-      if (n.nest_id) turn.allowInNest(n.nest_id, n.id, n.title);
-      else turn.allowNode(n.id, n.title);
-    }
+    for (const n of gathered.nodes) turn.allowInNest(n.nest_id ?? nestId!, n.id, n.title);
   };
   allowGathered();
 
@@ -228,8 +224,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   const fenceTag = dataFenceTag();
   // What tool calls hand this person, so an answer can cite it; what the
   // first retrieval handed them is known to the cards too.
-  const seen = new Map<string, GatheredNode>();
-  for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n);
+  const seen: ProviderContext["seen"] = new Map();
+  for (const n of gathered.nodes) if (n.nest_id) seen.set(nestNodeKey(n.nest_id, n.id), n as GatheredNode & { nest_id: string; nest_name: string });
   const people = home ? await import("./people.js") : null;
   const colleagues = home && people ? people.colleaguesOf(home) : undefined;
   // Writes never run in the turn: each becomes a proposal, and the turn's
@@ -240,7 +236,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     principal,
     turn,
     client: HOOTIE_CLIENT,
-    seen: seen as ProviderContext["seen"],
+    seen,
     names: new Map(),
     ...(proposals ? { proposals } : {}),
     ...(colleagues ? { people: colleagues } : {}),
@@ -250,6 +246,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     message,
     question,
     gathered,
+    // Helpers run as child turns of this one, on its model route (task-provider.ts).
+    ...(home
+      ? { helper: { run: (p) => loop(hr, { ...p, fenceTag, stillAllowed: () => principal.stillAllowed() }), until: Date.now() + turnDeadline.ms(turn.budget) - HELPER_RESERVE_MS } satisfies ProviderContext["helper"] }
+      : {}),
   });
   // The colleagues the message names, resolved before the first round so
   // finding Dana costs no search — only when it may name someone.
@@ -260,7 +260,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       userEmail,
       anchor,
       blocks: gathered.blocks,
-      standing,
+      instructions: instructions.text,
+      personal: instructions.personal,
+      rules,
       tools: canSearch,
       toolLines: lines,
       proposes: !!proposals,
@@ -269,7 +271,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       ...(home ? { across: home.ranked().map((n) => n.name) } : {}),
     });
   /** Everything this caller was handed this turn — what an answer may cite. */
-  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(gatheredKey(n)))];
+  const citable = () => [...gathered.nodes, ...[...seen.values()].filter((n) => !gathered.has(nestId ? n.id : gatheredKey(n))).map((n) => (nestId ? oneNest(n) : n))];
   const turns: ModelTurn[] = [...history, { role: "user", content: message }];
   const mentionNames = extractMentions(message);
 
@@ -317,85 +319,58 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       answer = "";
       await stream.writeSSE({ event: "status", data: JSON.stringify({ tool, text, ...(node ? { node } : {}) }) });
     };
-    const respond = async (canSearch: boolean) => {
-      for await (const ev of runAgent({
-        apiKey: credential.apiKey,
-        model: callModel,
-        baseUrl: credential.baseUrl,
-        route,
-        system: promptFor(canSearch),
+    try {
+      // The rounds (runner.ts): the stream is the sink.
+      const out = await runTurn(hr, {
+        prompt: promptFor,
         turns,
-        tools: canSearch ? tools : [],
+        tools,
         turn,
         fenceTag,
         signal: work,
         stillAllowed,
-      })) {
-        if (work.aborted) return;
-        if (ev.type === "status") {
-          await status(ev.tool, ev.text, ev.node);
-        } else if (ev.type === "card") {
-          await stream.writeSSE({ event: "card", data: JSON.stringify(ev.card) });
-        } else {
-          answer += ev.text;
-          await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: ev.text }) });
-        }
-      }
-    };
-    try {
-      try {
-        await respond(true);
-        if (turn.rejectedCall) answerOnly = "rejected_call";
+        timedOut,
+        sink: async (ev) => {
+          if (cancel.signal.aborted) return;
+          if (ev.type === "status") await status(ev.tool, ev.text, ev.node);
+          else if (ev.type === "card") await stream.writeSSE({ event: "card", data: JSON.stringify(ev.card) });
+          else {
+            answer += ev.text;
+            await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: ev.text }) });
+          }
+        },
+        // This model (or its gateway) won't take tools: look further
+        // ourselves when the first retrieval was weak, then answer without.
+        refused: async () => {
+          answerOnly = "tools_refused";
+          if (nestId && question && isWeakRetrieval(first) && !work.aborted) {
+            if (!(await stillAllowed())) throw new AccessLostError();
+            await status("broaden", "Searching the nest more broadly");
+            await broaden({ principal, question, first, gathered });
+            broadened = true;
+            allowGathered();
+          }
+          answer = "";
+        },
         // Searched before saying no (§3.2, AC-H1-05): a thin first pass the
         // model answered without looking further, and without citing
         // anything, gets the deterministic broadening before the answer
         // stands. Re-answered only when it found something new. Not for a
         // question about an open document: that document is the context.
-        if (
-          !work.aborted &&
-          nestId &&
-          !anchor &&
-          question &&
-          isWeakRetrieval(first) &&
-          turn.used.search + turn.used.read === 0 &&
-          citedNodes(answer, citable()).length === 0
-        ) {
+        again: async (first_answer) => {
+          if (work.aborted || !nestId || anchor || !question || !isWeakRetrieval(first) || turn.used.search + turn.used.read > 0 || citedNodes(first_answer, citable()).length > 0) return false;
           const before = gathered.nodes.length;
           await broaden({ principal, question, first, gathered });
           broadened = true;
           allowGathered();
-          if (cancel.signal.aborted) return;
-          if (gathered.nodes.length > before && !work.aborted) {
-            await status("broaden", "First pass was thin. Searched again more broadly");
-            await respond(false);
-          }
-        }
-      } catch (err) {
-        if (!(err instanceof ToolsRejectedError)) throw err;
-        // This model (or its gateway) won't take tools: look further
-        // ourselves when the first retrieval was weak, then answer without.
-        answerOnly = "tools_refused";
-        if (cancel.signal.aborted) return;
-        if (nestId && question && isWeakRetrieval(first) && !work.aborted) {
-          if (!(await stillAllowed())) throw new AccessLostError();
-          await status("broaden", "Searching the nest more broadly");
-          await broaden({ principal, question, first, gathered });
-          broadened = true;
-          allowGathered();
-        }
-        if (cancel.signal.aborted) return;
-        if (!work.aborted) {
-          answer = "";
-          await respond(false);
-        }
-      }
-      if (timedOut()) turn.exhausted = true;
-      // A call refused for budget or time ended the looking: say so (§3.12).
-      if (turn.exhausted && !cancel.signal.aborted) {
-        const line = `${answer.trim() ? "\n\n" : ""}${stoppedLine(turn)}`;
-        answer += line;
-        await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
-      }
+          if (gathered.nodes.length <= before || work.aborted) return false;
+          await status("broaden", "First pass was thin. Searched again more broadly");
+          return true;
+        },
+      });
+      if (cancel.signal.aborted) return;
+      answer = out.answer;
+      if (!out.toolsRefused && turn.rejectedCall) answerOnly = "rejected_call";
     } catch (err) {
       // Our own cancellation surfaces as an abort error from the SDK: nothing
       // to report, and nobody to report it to.
@@ -437,7 +412,8 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     // the card like any other write. Never into a channel (PO-1179). On Home
     // a tag is part of the request (people.ts namedLines).
     const mentionAnchor: GatheredNode | null = anchor ?? cited[0] ?? null;
-    const card = proposals ?? (nestId && mentionNames.length > 0 ? new Proposals(userId) : null);
+    // Trying a draft posts nothing and proposes nothing (PO-1656 EX-8).
+    const card = preview ? null : (proposals ?? (nestId && mentionNames.length > 0 ? new Proposals(userId) : null));
     if (card && nestId && mentionNames.length > 0 && mentionAnchor && !(await isChannelNode(nestId, mentionAnchor.id))) {
       const body = mentionComment(message, answer);
       propose({ proposals: card, turn }, {

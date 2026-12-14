@@ -22,8 +22,12 @@ import { extractMentions, stripMentions } from "../shared/mentions.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { tokenizePrompt } from "../nodes/prompt-compiler.js";
 import { AccessLostError } from "./agent.js";
-import { Gathered, modelBlock, type GatheredNode } from "./retrieval.js";
+import { Gathered, modelBlock, nestBlock, type GatheredNode } from "./retrieval.js";
+export { nestBlock } from "./retrieval.js";
 import type { Principal, ReadableNest } from "./principal.js";
+import { renderLayers, resolveLayers, type InstructionLayer, type LayerPreview } from "./instructions.js";
+import { refreshSystemDocs, systemPrompt } from "./system-nest.js";
+import { promptRules, type PromptRules } from "./prompt.js";
 
 /** How Hootie's own reads are attributed in the activity log. */
 export const HOOTIE_CLIENT: ClientMetadata = { agent: "hootie" };
@@ -80,11 +84,6 @@ export async function acrossNests<T>(
   });
 }
 
-/** The block a document gets on Home: its nest first. */
-function nestBlock(nest: { name: string }, block: string): string {
-  return `Nest: ${nest.name}\n${block}`;
-}
-
 export interface Assembled {
   gathered: Gathered;
   /** The open document (one nest only). */
@@ -93,8 +92,10 @@ export interface Assembled {
   first: ContextResult | null;
   /** The message without its @names. */
   question: string;
-  /** The nest's standing instructions, rendered, or "". */
-  standing: string;
+  /** The instruction layers (instructionLayers): the cached part and the person's own. */
+  instructions: InstructionLayersOut;
+  /** The rule documents (prompt.ts promptRules). */
+  rules: PromptRules;
 }
 
 /**
@@ -107,6 +108,8 @@ export async function assemble(params: {
   /** The document the panel has open (one nest only), id-shaped already. */
   nodeId?: string | null;
   client?: ClientMetadata;
+  /** "Try it" (PO-1656): a draft layer instead of the live one. */
+  preview?: LayerPreview | null;
 }): Promise<Assembled | null> {
   const { principal, message } = params;
   const client = params.client ?? HOOTIE_CLIENT;
@@ -147,10 +150,54 @@ export async function assemble(params: {
     await questionAcrossNests(principal, question, client, gathered);
   }
 
-  // The nest's always-include documents ride on every question (approved
-  // text the caller may read). Home has no one nest whose rules frame it.
-  const standing = nestId ? (await standingBlockFor(nestId, { userId: principal.userId, userEmail: principal.email })).text : "";
-  return { gathered, anchor, first, question, standing };
+  // The organization's, the nest's (always-include) and the person's layers.
+  // Every Hootie document read once per turn (system-nest.ts), then the rules.
+  const [instructions] = await Promise.all([instructionLayers({ userId: principal.userId, userEmail: principal.email, nestId, preview: params.preview }), refreshSystemDocs()]);
+  const rules = promptRules();
+  return { gathered, anchor, first, question, instructions, rules };
+}
+
+/**
+ * The instruction step of context assembly (PO-1656): the layers that frame
+ * this person's turn — the organization's, the nest's always-include
+ * documents (when the turn is in one nest), the person's own — resolved
+ * once, rendered once, inside their budget (instructions.ts). Never throws:
+ * a layer that can't be read is left out, and a failure keeps at least the
+ * nest's standing block.
+ */
+export async function instructionLayers(params: {
+  userId: string;
+  userEmail: string;
+  nestId: string | null;
+  preview?: LayerPreview | null;
+}): Promise<InstructionLayersOut> {
+  try {
+    const [{ layers, standing }, preamble] = await Promise.all([resolveLayers(params), systemPrompt("nodes/prompts/instruction-layers")]);
+    const { shared, personal } = renderLayers(layers, standing, preamble.text);
+    return { layers, text: shared, personal, cacheKey: cacheKeyOf(layers, preamble.version) };
+  } catch (err) {
+    console.error("[hootie] instruction layers unavailable", err);
+    if (!params.nestId) return { layers: [], text: "", personal: "", cacheKey: "none" };
+    const { text } = await standingBlockFor(params.nestId, { userId: params.userId, userEmail: params.userEmail });
+    return { layers: [], text: renderLayers([], text).shared, personal: "", cacheKey: "standing-only" };
+  }
+}
+
+/**
+ * The instruction layers of one turn, split at the prompt-cache breakpoint.
+ * `text` is everything before it: the same for every person in a nest until
+ * a document gets a new version. `personal` goes after it. `cacheKey` names
+ * the document versions `text` was built from.
+ */
+export interface InstructionLayersOut {
+  layers: InstructionLayer[];
+  text: string;
+  personal: string;
+  cacheKey: string;
+}
+
+function cacheKeyOf(layers: InstructionLayer[], preambleVersion: number | null): string {
+  return [`prompt@${preambleVersion ?? "seed"}`, ...layers.filter((l) => l.layer !== "person").map((l) => `${l.layer}:${l.node_id}@${l.version ?? "draft"}`)].join("|");
 }
 
 /** Home's first look: each nest's best match, then each nest's second, … */

@@ -61,6 +61,7 @@ import { LicensePanel } from "./LicensePanel";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { NavColorField } from "./NavColorField";
 import hootieIcon from "../../../assets/hootie.svg";
+import { HootieInstructions } from "../../../components/HootieInstructions";
 import { toast } from "sonner";
 import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
@@ -593,9 +594,13 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
   // Controlled tab so a failed save can jump the admin to the tab holding the
   // rejected field — otherwise the error banner points at fields on a tab
   // they've navigated away from.
-  // Opened on a tab (Hootie's "Open Server settings" opens it on Hootie).
+  // Opened on a tab: Hootie's "Open Server settings" names one (openPage's
+  // section), and Back from Hootie's system nest links to `?tab=hootie`.
   const { initialSection } = useAppNav();
-  const [activeTab, setActiveTab] = useState<string>(() => (initialSection && TABS.some((t) => t.id === initialSection) ? initialSection : "basic"));
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    const want = initialSection ?? new URLSearchParams(window.location.search).get("tab");
+    return want && TABS.some((t) => t.id === want) ? want : "basic";
+  });
   // SSO provider picked before an issuer is typed (enterprise with no issuer yet).
   const [oidcPick, setOidcPick] = useState<"google" | "enterprise" | null>(null);
   // Switching SSO off while on its tab hides that tab — fall back to Features.
@@ -2750,6 +2755,9 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                     settings?.anthropic_api_key_masked ?? null,
                   ])}
                 />
+                <div className="border-t pt-4">
+                  <HootieInstructions layer="organization" />
+                </div>
               </CardContent>
             </Card>
           </TabsContent>

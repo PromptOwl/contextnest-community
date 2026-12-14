@@ -19,7 +19,7 @@ let rejectsTuned = new Set<string>();
 let alwaysFail: { status: number; message: string } | null = null;
 /** Models whose gateway refuses any request carrying tools (400). */
 let rejectsTools = new Set<string>();
-/** When true, a request with tools ends in a search_nest call. */
+/** When true, a request with tools ends in a context_search call. */
 let replyWithToolUse = false;
 
 function apiError(status: number, message: string) {
@@ -57,7 +57,7 @@ class FakeAnthropic {
                 stop_details: null,
                 content: [
                   { type: "text", text: "Hello" },
-                  { type: "tool_use", id: "toolu_1", name: "search_nest", input: { query: "gate" } },
+                  { type: "tool_use", id: "toolu_1", name: "context_search", input: { query: "gate" } },
                 ],
               }
             : { stop_reason: "end_turn", stop_details: null },
@@ -94,7 +94,7 @@ beforeEach(() => {
 });
 
 const searchTool = {
-  name: "search_nest",
+  name: "context_search",
   description: "Search the nest.",
   input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 };
@@ -128,7 +128,7 @@ describe("streamRound — tools (ticket B)", () => {
     expect(text).toBe("Hello");
     expect(calls[0].params.tools).toEqual([searchTool]);
     expect(calls[0].params.tool_choice).toEqual({ type: "auto" });
-    expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "search_nest", input: { query: "gate" } }]);
+    expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "context_search", input: { query: "gate" } }]);
     expect(result.assistant).toHaveLength(2);
   });
 
@@ -168,7 +168,7 @@ describe("streamRound — tools (ticket B)", () => {
     const { streamRound, ToolsRejectedError } = await load();
     const later = [
       ...base.turns,
-      { role: "assistant" as const, content: [{ type: "tool_use", id: "toolu_1", name: "search_nest", input: {} }] },
+      { role: "assistant" as const, content: [{ type: "tool_use", id: "toolu_1", name: "context_search", input: {} }] },
       { role: "user" as const, content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "none" }] },
     ];
     await expect(

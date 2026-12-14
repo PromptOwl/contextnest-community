@@ -4,6 +4,7 @@ import type { Querier } from "../db/adapter.js";
 import { generateApiKey, getKeyPrefix, hashApiKey } from "./keys.js";
 import { parseSharedTeams } from "../governance/teams-service.js";
 import { isAgentPrincipalEmail } from "../agents/principals.js";
+import { isSystemNest, SYSTEM_NEST_NOT_SHARED } from "../nests/system-nest-guard.js";
 
 /**
  * Headless publishing (CU-wdqcq0314u): a private nest handed out as API-only
@@ -288,6 +289,8 @@ export async function setNestHeadless(
   if (typeof enabled !== "boolean") {
     return { ok: false, status: 400, error: "enabled must be a boolean" };
   }
+  // Hootie's system nest is never published, API-only or otherwise (rollup 6 red team F-4).
+  if (enabled && (await isSystemNest(nestId))) return { ok: false, status: 400, error: SYSTEM_NEST_NOT_SHARED };
   const db = getDb();
   const nest = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as
     | { visibility: string }
@@ -322,6 +325,7 @@ export async function createHeadlessKey(
   rawLabel: unknown,
   createdBy: string,
 ): Promise<HeadlessResult<{ key: HeadlessKeySummary; apiKey: string }>> {
+  if (await isSystemNest(nestId)) return { ok: false, status: 400, error: SYSTEM_NEST_NOT_SHARED };
   const label = typeof rawLabel === "string" ? rawLabel.trim() : "";
   if (!label) {
     return {

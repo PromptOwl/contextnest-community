@@ -9,9 +9,9 @@ import { buildSystemPrompt } from "../src/hootie/prompt.js";
 
 const base = { nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] };
 const surfaces = {
-  home: buildSystemPrompt({ ...base, searches: 2, reads: 12, across: ["Fernhill", "Juniper rollout"] }),
-  nest: buildSystemPrompt({ ...base, searches: 2, reads: 6 }),
-  "nest, no tools": buildSystemPrompt(base),
+  home: buildSystemPrompt({ ...base, tools: true, across: ["Fernhill", "Juniper rollout"] }).system,
+  nest: buildSystemPrompt({ ...base, tools: true }).system,
+  "nest, no tools": buildSystemPrompt(base).system,
 };
 
 describe("FU-4: answers name things, never tools or ids", () => {

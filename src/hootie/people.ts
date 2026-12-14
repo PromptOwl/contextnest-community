@@ -20,7 +20,7 @@ import { config } from "../config.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { mentionablePeople } from "../nests/people-service.js";
 import type { Principal } from "./principal.js";
-import type { HootieTool } from "./tools.js";
+import type { HootieTool } from "./agent.js";
 import { notASession } from "./session-only.js";
 import { acrossNests } from "./context.js";
 import type { Provider } from "./providers/index.js";
@@ -160,7 +160,4 @@ export async function peopleRoute(c: Context<AuthEnv>) {
 export const provider: Provider = {
   id: "people",
   tools: (ctx) => (ctx.people ? [peopleTool(ctx.people, ctx.principal)] : []),
-  promptLines: () => [
-    "To find a colleague (an assignee, who to message), use find_people: it never uses up a search. Colleagues the question names may already be listed in these instructions with their emails.",
-  ],
 };

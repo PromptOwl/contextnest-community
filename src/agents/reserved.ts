@@ -33,6 +33,7 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "citations",
   "proposal",
   "proposal_outcome",
+  "confirm",
   "handoff",
   "handoff_update",
   // Cold start in channels (PO-1549): the nest agent's messages and its first message.

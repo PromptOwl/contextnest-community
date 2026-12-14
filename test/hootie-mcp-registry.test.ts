@@ -8,7 +8,7 @@ import { describe, it, expect } from "vitest";
 // Load order as in the app: the MCP tools module before the endpoints that
 // build on its definitions (server-routes ↔ tools is a cycle).
 import "../src/app.js";
-import { mcpRegistry, admitCall, NO_SUCH_NEST, NOT_ALLOWED_NODE, CORE_READS } from "../src/hootie/mcp-provider.js";
+import { mcpRegistry, admitCall, NO_SUCH_NEST, NOT_ALLOWED_NODE } from "../src/hootie/mcp-provider.js";
 import { SERVER_TOOL_DEFINITIONS } from "../src/mcp/server-routes.js";
 import { nestToolDefinitions } from "../src/mcp/routes.js";
 import { Principal } from "../src/hootie/principal.js";
@@ -43,8 +43,12 @@ describe("mcpRegistry", () => {
     expect(byName.get("nest_index")!.nest).toBe("none");
   });
 
-  it("the core reads all exist in the registry", () => {
-    for (const n of CORE_READS) if (n !== "context_stream") expect(byName.get(n)?.effect, n).toBe("read"); // the stream is behind its switch
+  it("every tool document binds an op the registry has", async () => {
+    const { systemDocs } = await import("../src/hootie/tool-docs.js");
+    const ops = (await systemDocs()).tools.flatMap((d) => (d.binds_to.startsWith("mcp:") ? [d.binds_to.slice(4)] : []));
+    expect(ops).toEqual(expect.arrayContaining(["context_search", "context_update"]));
+    // The stream and the keep-current agents are behind their switches.
+    for (const n of ops) if (!/^context_(stream|metacognition_)/.test(n)) expect(byName.get(n), n).toBeTruthy();
   });
 });
 

@@ -39,6 +39,29 @@ export const ARTIFACT_SANDBOX_CSP_NO_POPUPS = ARTIFACT_SANDBOX_CSP.replace(
 );
 
 /**
+ * A draft page drawn before anyone hosted it (Hootie's confirm card, the
+ * artifact editor's live preview) is a srcDoc frame: no response, so no
+ * headers. These two carry the SAME policy there, both derived from
+ * ARTIFACT_SANDBOX_CSP_NO_POPUPS: the frame's `sandbox` attribute is its
+ * sandbox directive, and the document gets every other directive as a meta
+ * policy (a meta can't carry `sandbox`).
+ */
+const [PREVIEW_SANDBOX_DIRECTIVE, ...PREVIEW_RESOURCE_DIRECTIVES] = ARTIFACT_SANDBOX_CSP_NO_POPUPS.split("; ");
+export const ARTIFACT_PREVIEW_SANDBOX = PREVIEW_SANDBOX_DIRECTIVE.replace(/^sandbox /, "");
+const PREVIEW_POLICY_META = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_RESOURCE_DIRECTIVES.join("; ")}">`;
+
+/**
+ * The draft HTML with the policy in force before anything the page wrote:
+ * right after a leading doctype (so the page stays in standards mode), else
+ * first. Only a doctype that opens the text counts, so a page can't place
+ * a script ahead of the policy.
+ */
+export function artifactPreviewDocument(html: string): string {
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? "";
+  return `${doctype}${PREVIEW_POLICY_META}${html.slice(doctype.length)}`;
+}
+
+/**
  * Merge a `frame-ancestors` directive into an existing CSP header value.
  *
  * The global clickjacking guard (see app.ts) runs on every response, including

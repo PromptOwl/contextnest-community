@@ -1,6 +1,6 @@
 import { Hono } from "hono";
-import { surfaceEditsHiddenFor, isHidden, seesSurfaceDrafts } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody, swapSurfaceEditBodies } from "./readable-body.js";
+import { surfaceEditsHiddenFor, isHidden, seesSurfaceDrafts, hiddenSurfaceEdits } from "../surfaces/draft-visibility.js";
+import { approvedReadableBody, runnableVersion, swapSurfaceEditBodies } from "./readable-body.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import type { AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
@@ -185,9 +185,9 @@ queryRoutes.get("/changes", async (c) => {
 // Orchestrator surface: every runnable node (type agent/skill) with its
 // schedule and content, so an external scheduler can connect, discover
 // what to run and when, and pull the prompt/skill body in one call.
-// Reuses listNodesForCaller, so stewardship gating and the public-reader
-// approved-only rule apply — an orchestrator with a read key never sees
-// unapproved agent definitions.
+// Whoever pulls it runs it, so every caller — owner and editor keys
+// included — gets the APPROVED version only (runnableVersion): an
+// unapproved edit never takes effect, and an agent never approved is absent.
 queryRoutes.get("/runnables", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
@@ -202,7 +202,9 @@ queryRoutes.get("/runnables", async (c) => {
   // Metacognition agents are executed by this server; an external
   // orchestrator that also ran them on their schedule would double them up.
   const serverRun = config.FEATURE_METACOGNITION ? await serverRunNodeIds(nestId) : new Set<string>();
-  const runnables = all.filter((n) => !serverRun.has(n.id)).map((n) => ({
+  const [governed, hidden] = await Promise.all([isStewardshipEnabled(nestId), hiddenSurfaceEdits(nestId)]);
+  const served = await Promise.all(all.filter((n) => !serverRun.has(n.id)).map((n) => runnableVersion(nestId, n, governed, hidden)));
+  const runnables = served.filter((n): n is NonNullable<typeof n> => n != null).map((n) => ({
     id: n.id,
     title: n.title,
     type: n.type,

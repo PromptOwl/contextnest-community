@@ -122,7 +122,7 @@ export async function runNestAgentTool(toolName: string, args: Record<string, an
   if (!config.EXPERIMENTAL_AGENT_STREAM) {
     return toolError("Channels are an experimental feature that is not enabled on this server (EXPERIMENTAL_AGENT_STREAM).", "DOCUMENT_NOT_FOUND");
   }
-  const caller = { nestId: ctx.nestId, userId: ctx.userId, userEmail: ctx.userEmail, baseUrl: ctx.baseUrl ?? "" };
+  const caller = { nestId: ctx.nestId, userId: ctx.userId, userEmail: ctx.userEmail, baseUrl: ctx.baseUrl ?? "", contributor: ctx.contributorCredential === true };
   try {
     if (toolName === "context_ask_nest") {
       if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");

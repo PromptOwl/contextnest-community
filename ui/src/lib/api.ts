@@ -3406,6 +3406,9 @@ export interface ChannelMessage {
   opener?: ChannelOpener;
   /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
   proposal?: ChannelSuggestion;
+  /** A Hootie answer that proposed changes: the one confirm card, open until
+   *  the asker confirms, cancels or it expires. `card` only for the asker. */
+  confirm?: { open: boolean; count: number; card: import("../../../src/hootie/cards").ConfirmCard | null };
 }
 
 /** The nest agent's suggestion card (cold start story 3, PO-1551). */
@@ -5612,7 +5615,7 @@ export function confirmHootie(body: {
 }
 
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
- *  (`search_nest`, `get_node`, `board_items`, …) or `broaden` (the server's
+ *  (`context_search`, `context_get`, `call_tool`, …) or `broaden` (the server's
  *  own broader search). `text` is a server template; `node`, when present,
  *  is the document the line names. */
 export interface HootieStatus {
@@ -5641,7 +5644,13 @@ export interface HootieTurn {
 /** `nestId` null asks Home's Hootie, across every nest the person can read. */
 export async function chatWithHootie(
   nestId: string | null,
-  body: { message: string; node_id?: string | null; history?: HootieTurn[] },
+  body: {
+    message: string;
+    node_id?: string | null;
+    history?: HootieTurn[];
+    /** "Try it" (PO-1656): answer with this draft layer instead of the live one. */
+    preview?: { layer: "organization" | "person"; text: string };
+  },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
     delta?: (text: string) => void;
@@ -5723,6 +5732,49 @@ export async function chatWithHootie(
     }
   }
   if (buffer.trim()) dispatch(buffer);
+}
+
+// ─── Hootie's instruction layers (PO-1656) ──────────────────────────────
+
+export interface InstructionLayerState {
+  node_id: string;
+  live: { version: number; text: string; approved_by: string; approved_by_name: string; approved_at: string } | null;
+  draft: { version: number; text: string; author: string; author_name: string; at: string } | null;
+  can_edit?: boolean;
+  /** Admins: Hootie's system nest (prompts, tools), kept out of the nest list. */
+  system_nest?: string;
+}
+
+export interface InstructionVersion {
+  version: number;
+  author: string;
+  /** Shown on screen: the display name, never the email. */
+  author_name: string;
+  at: string;
+  state: "live" | "draft" | "earlier";
+  text: string;
+  note: string | null;
+}
+
+export type InstructionLayerName = "organization" | "me";
+
+export function getHootieInstructions() {
+  return request<{ organization: InstructionLayerState; person: InstructionLayerState; limits: { organization: number; required: number; person: number } }>("/hootie/instructions");
+}
+
+/** Save a layer: the organization's becomes a draft (admins), mine goes live. */
+export function saveHootieInstructions(layer: InstructionLayerName, text: string) {
+  return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer}`, { method: "PUT", body: JSON.stringify({ text }) });
+}
+
+/** Publish the organization's draft the admin was shown (its `version` and
+ *  `text`); a draft saved since is refused with 409. */
+export function publishHootieInstructions(version: number, text: string) {
+  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST", body: JSON.stringify({ version, text }) });
+}
+
+export function hootieInstructionsHistory(layer: InstructionLayerName) {
+  return request<{ versions: InstructionVersion[] }>(`/hootie/instructions/history?layer=${layer}`);
 }
 
 // ─── Boards (saved Board views) ─────────────────────────────────────────

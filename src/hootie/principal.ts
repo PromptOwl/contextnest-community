@@ -10,10 +10,12 @@
 import { config } from "../config.js";
 import { resolveNestAccess, resolveNestPermission, type NestPermission } from "../shared/access.js";
 import { canStillAsk } from "./access.js";
+import { systemNestId } from "./system-nest.js";
 import type { IndexedNest } from "../mcp/server-routes.js";
 import { getNest } from "../nests/service.js";
 import { nestChatEnabled } from "../chat/settings.js";
 import { isNestMember } from "../channels/channel-service.js";
+import { canOpenNode } from "../governance/mention-notify.js";
 
 export interface ReadableNest {
   id: string;
@@ -35,6 +37,8 @@ export class Principal {
     /** A nest's panel; null on Home. */
     readonly nestId: string | null = null,
     private readonly sessionAlive: () => Promise<boolean> = async () => true,
+    /** May contribute as an org contributor: false for a nest-scoped, read-only or agent key (context_ask_nest). */
+    readonly contributor: boolean = true,
   ) {
     this.nests = new Map(nests.map((n) => [n.id, n]));
   }
@@ -68,6 +72,27 @@ export class Principal {
     }
   }
 
+  /**
+   * May this person open THIS page, now? Asked right before a read that
+   * names a page: the nest re-check passes anyone who still holds some
+   * share, so a share on this one page revoked mid-question would otherwise
+   * still read. Open mode has no per-person access. A failed check is a no.
+   */
+  async mayOpen(nestId: string, nodeId: string): Promise<boolean> {
+    if (config.AUTH_MODE === "open") return true;
+    if (!this.nests.has(nestId)) return false;
+    return canOpenNode(nestId, nodeId, this.userId, this.email).catch((err) => {
+      console.error("[hootie] page access check failed; refusing the read", nestId, err);
+      return false;
+    });
+  }
+
+  /** Reaches the nest only through document or folder shares (no board
+   *  surface, as over REST). */
+  grantOnly(nestId: string): boolean {
+    return config.AUTH_MODE !== "open" && this.nests.get(nestId)?.permission === "none";
+  }
+
   /** Live, not the turn-start snapshot. */
   async permissionNow(nestId: string): Promise<NestPermission> {
     if (!this.nests.has(nestId)) return "none";
@@ -95,7 +120,7 @@ export async function resolvePrincipal(
   userId: string,
   email: string,
   baseUrl: string,
-  opts: { nestId?: string | null; sessionAlive?: () => Promise<boolean> } = {},
+  opts: { nestId?: string | null; sessionAlive?: () => Promise<boolean>; contributor?: boolean } = {},
 ): Promise<Principal> {
   const nestId = opts.nestId ?? null;
   if (nestId) {
@@ -104,11 +129,12 @@ export async function resolvePrincipal(
     const one: ReadableNest[] = admitted
       ? [{ id: nestId, name: nest!.name, permission: config.AUTH_MODE === "open" ? "owner" : access!.permission, pinned: false, document_count: null }]
       : [];
-    return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive);
+    return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive, opts.contributor);
   }
   // Loaded on use: the MCP routes reach back into the conversation path.
   const { buildNestIndex } = await import("../mcp/server-routes.js");
-  const index = await buildNestIndex(userId, null);
-  const nests = index.map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
-  return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive);
+  const [index, system] = await Promise.all([buildNestIndex(userId, null), systemNestId().catch(() => null)]);
+  // Hootie's own system nest frames answers; it is never a source (PO-1656).
+  const nests = index.filter((n) => n.id !== system).map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
+  return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive, opts.contributor);
 }
