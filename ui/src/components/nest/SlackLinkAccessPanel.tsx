@@ -1,8 +1,7 @@
 /**
  * SlackLinkAccessPanel — what a Slack account link from a card in this nest
  * does to nest access (PO-1624, decided by Misha 2026-12-04). UI twin of
- * `slack_link_access` on PATCH /nests/:id/settings and MCP
- * `context_surfaces_link_access_update`. Owner / nest admin only (the host
+ * `slack_link_access` on PATCH /nests/:id/settings. Owner / nest admin only (the host
  * gates it; the server re-checks). The choice is saved with the rest of the
  * dialog by Save Settings, and Cancel drops it (walk-through W-8: it used to
  * save, and say "Saved", the moment it was picked).

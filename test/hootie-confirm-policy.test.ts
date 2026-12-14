@@ -112,12 +112,6 @@ describe("PO-1732: access is decided by the classification table, for every tool
     expect(Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readOnlyHint && c.access !== undefined)).toEqual([]);
   });
 
-  it("setting Slack link access to automatic is an access change; ask_owner and off are not", () => {
-    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "automatic" })).toBe(true);
-    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "ask_owner" })).toBe(false);
-    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "off" })).toBe(false);
-  });
-
   it("archiving through context_update is a removal: asked twice", () => {
     expect(effectOf("context_update", { status: "archived" })).toBe("remove");
     expect(confirmPolicy("context_update", { status: "archived" })).toBe("confirm-strong");

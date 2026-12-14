@@ -980,7 +980,7 @@ async function lastVerdicts(
     if (!ids.length) continue;
     const rows = (await getDb().all(
       `SELECT node_id, status, resolution_kind, requested_at FROM review_requests
-        WHERE nest_id = ? AND node_id IN (${ids.map(() => "?").join(",")}) AND status <> 'superseded'
+        WHERE nest_id = ? AND node_id IN (${ids.map(() => "?").join(",")}) AND COALESCE(resolved_by, '') <> 'system:superseded'
         ORDER BY requested_at DESC, version DESC`,
       [nestId, ...ids],
     )) as Array<{ node_id: string; status: string; resolution_kind: string | null }>;
