@@ -89,6 +89,13 @@ export async function fanOutPostedMessage(params: {
   if (conversation) await indexConversationAgents({ nestId, nodeId, thread, authorEmail });
   // Reads the index rows just written, so it runs after them.
   const wakes = await wakeForPostedMessage({ nestId, nodeId, thread, authorEmail });
+  // Agents the back-and-forth limit held back: said on the message itself, so
+  // the room shows "paused" instead of silence (Agents room, PO-1655).
+  const held = [...wakes].filter(([, w]) => w === "rate_limited").map(([h]) => h);
+  if (held.length && commentId) {
+    const { markMessage } = await import("../agents/runs.js");
+    await markMessage(nestId, nodeId, thread.id, commentId, { wake_paused: held }).catch(() => {});
+  }
   // A conversation has no node to project into.
   if (!conversation) await syncAnnotationsNode(nestId, nodeId, authorEmail);
 
@@ -114,7 +121,7 @@ export async function fanOutPostedMessage(params: {
 
   const author = authorEmail.toLowerCase();
   const mentions = posted.mentions;
-  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel }).catch(() => [[]]))[0] ?? []) {
+  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel, viewer: { userId: params.authorUserId, email: authorEmail } }).catch(() => [[]]))[0] ?? []) {
     if (m.everyone) {
       mentions.push({ name: m.name, kind: "everyone", reached });
       continue;
@@ -133,7 +140,10 @@ export async function fanOutPostedMessage(params: {
     const answers =
       nestAgent && channel && !conversation && commentId && (await (await import("../agents/ask-nest.js")).nestAgentWillAnswer(nestId, channelNameOf(nodeId), body));
     const wake = nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
-    if (m.agent || wake === "sent") {
+    if (m.agent?.kind === "nest") {
+      // A nest agent document answers in-house, in the thread (agents/crew.ts).
+      mentions.push({ name: m.name, kind: "agent", wake: channel && !conversation ? "sent" : "no_webhook" });
+    } else if (m.agent || wake === "sent") {
       mentions.push({ name: m.name, kind: "agent", wake: wake ?? (m.agent?.wakeable ? "skipped" : "no_webhook") });
     } else {
       mentions.push({ name: m.name, kind: "nobody" });

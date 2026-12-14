@@ -6,7 +6,7 @@ import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { effectiveHootieBrand } from "./brand.js";
 import { defuseFence } from "./retrieval.js";
 import { HOOTIE_APP_RECIPE } from "../views/app-recipe.js";
-import { systemDocNow } from "./system-nest.js";
+import { seedSnapshot, type SystemSnapshot } from "./system-nest.js";
 import { fill } from "./providers/index.js";
 
 /**
@@ -44,7 +44,7 @@ export function buildSystemPrompt(params: {
   proposes?: boolean;
   /** Home (across nests): the names of every nest this person can read. */
   across?: string[];
-  /** The rule documents (promptRules); the seed's when unset. */
+  /** The rule documents (promptRules); the seeds' when unset. */
   rules?: PromptRules;
 }): { system: string; cacheBreak: number } {
   const { rules = promptRules(), nestName, userEmail, anchor, blocks, instructions, personal, tools = false, fenceTag = "nest_content", conversation, toolLines = [], notes = [], proposes = false, across } = params;
@@ -122,9 +122,9 @@ export interface PromptRules {
 
 const RULE_DOCS = { answering: "nodes/prompts/answering", tools: "nodes/prompts/tool-results", proposing: "nodes/prompts/proposing" } as const;
 
-/** The rule documents as this turn read them (refreshSystemDocs first). */
-export function promptRules(): PromptRules {
-  const lines = (id: string) => fill(systemDocNow(id).body, {});
+/** The rule documents as this turn's snapshot holds them; the seeds' without one. */
+export function promptRules(system: SystemSnapshot = seedSnapshot()): PromptRules {
+  const lines = (id: string) => fill(system.doc(id)?.body ?? "", {});
   return { answering: lines(RULE_DOCS.answering), tools: lines(RULE_DOCS.tools), proposing: lines(RULE_DOCS.proposing) };
 }
 

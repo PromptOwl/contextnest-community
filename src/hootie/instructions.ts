@@ -35,7 +35,8 @@ import { versionChangedSince } from "../governance/review-service.js";
 import { displayNames } from "../channels/message-meta.js";
 import { CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { standingBlockFor, type StandingDocument } from "../governance/always-include-service.js";
-import { ensureSystemNest, publishAs, publishDraft, systemNestId, textAt, writeDraft, SEEDS } from "./system-nest.js";
+import { ensureSystemNest, publishAs, publishDraft, systemNestId, textAt, writeDraft, SEEDS, type SystemSnapshot } from "./system-nest.js";
+import type { ChannelAudience } from "./audience.js";
 
 export const ORG_NODE = "nodes/instructions/organization";
 /** The two layers' names, one per layer on every surface (W-3; glossary:
@@ -274,23 +275,30 @@ export async function resolveLayers(params: {
   userEmail: string;
   nestId: string | null;
   preview?: LayerPreview | null;
+  /** The turn's system documents: the organization's and the person's approved layers are in it. */
+  system: SystemSnapshot;
+  /** An answer posted in a channel (audience.ts): the nest's documents
+   *  everyone there can read, and never the person's own layer. */
+  audience?: ChannelAudience | null;
 }): Promise<{ layers: InstructionLayer[]; standing: string }> {
   const { userId, userEmail, nestId, preview } = params;
-  const sys = await systemNestId().catch(() => null);
-  const [org, mine, nest] = await Promise.all([
-    sys ? readLayer(ORG_NODE).catch(() => null) : null,
-    sys ? readLayer(personNode(userId)).catch(() => null) : null,
-    nestId ? standingBlockFor(nestId, { userId, userEmail }) : null,
-  ]);
+  const live = (nodeId: string) => {
+    const d = params.system.doc(nodeId);
+    return d?.version != null ? { version: d.version, text: d.text } : null;
+  };
+  const audience = params.audience ?? undefined;
+  const [sys, nest] = await Promise.all([systemNestId().catch(() => null), nestId ? standingBlockFor(nestId, { userId, userEmail, audience }) : null]);
+  const org = { live: live(ORG_NODE) };
+  const mine = { live: audience ? null : live(personNode(userId)) };
   const layers: InstructionLayer[] = [];
-  const orgParts = preview?.layer === "organization" ? preview.parts : org?.live ? parseOrg(org.live.text) : null;
+  const orgParts = preview?.layer === "organization" ? preview.parts : org.live ? parseOrg(org.live.text) : null;
   if (orgParts && (orgParts.defaults || orgParts.required)) {
     layers.push({
       layer: "organization",
       title: "Organization",
       nest_id: sys ?? "",
       node_id: ORG_NODE,
-      version: preview?.layer === "organization" ? null : org!.live!.version,
+      version: preview?.layer === "organization" ? null : org.live!.version,
       text: orgParts.defaults,
       required: orgParts.required,
       ...(preview?.layer === "organization" ? { preview: true as const } : {}),
@@ -299,14 +307,14 @@ export async function resolveLayers(params: {
   for (const d of (nest?.set.documents ?? []) as StandingDocument[]) {
     layers.push({ layer: "nest", title: d.title, nest_id: nestId!, node_id: d.id, version: d.version, text: d.content });
   }
-  const personText = preview?.layer === "person" ? preview.text : mine?.live?.text ?? "";
+  const personText = audience ? "" : preview?.layer === "person" ? preview.text : (mine.live?.text ?? "");
   if (personText) {
     layers.push({
       layer: "person",
       title: "Yours",
       nest_id: sys ?? "",
       node_id: personNode(userId),
-      version: preview?.layer === "person" ? null : mine!.live!.version,
+      version: preview?.layer === "person" ? null : mine.live!.version,
       text: personText,
       ...(preview?.layer === "person" ? { preview: true as const } : {}),
     });

@@ -29,17 +29,13 @@ import type { HootieTool } from "./agent.js";
 import type { AgentEvent } from "./agent.js";
 import type { ModelTurn } from "./model.js";
 import { callAs, NO_SUCH_NEST, remember, type RegistryContext } from "./mcp-provider.js";
-import type { ReadableNest } from "./principal.js";
 import { citationKey } from "./citations.js";
 import { TurnContext, type Budget } from "./turn.js";
-import type { HelperDoc } from "./tool-docs.js";
+import { helperAgent, tagSettings, TASK_TOOL, type HelperAgent } from "./helper-agent.js";
 import type { NestSkill } from "./skills-provider.js";
 
 const SUBAGENT_TAG = "subagent";
-const TASK_TOOL = "task";
 const MAX_SUBAGENTS = 20;
-const DEFAULT_STEPS = 6;
-export const MAX_STEPS = 12;
 const MAX_ANSWER = 24_000;
 const MAX_INSTRUCTIONS = 12_000;
 
@@ -75,47 +71,30 @@ export interface TaskKit {
   onRun?: (run: Readonly<HelperRun>) => void;
 }
 
-export interface Subagent {
-  /** A nest's own helper; null: the system's (a seed document). */
-  nest: ReadableNest | null;
-  id: string | null;
-  /** The instructions, when they are not read from a nest (the system's). */
-  body?: string;
-  title: string;
-  description: string | null;
-  /** Tool names it may use; empty: every tool the turn has (but `task`). */
-  tools: string[];
-  steps: number;
-}
-
-/** A helper's settings from its tags: `tool:<name>`, `steps:<n>`. */
-export function subagentSettings(tags: unknown): { tools: string[]; steps: number } {
-  const list = Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string").map((t) => t.replace(/^#/, "")) : [];
-  const tools = list.filter((t) => t.startsWith("tool:")).map((t) => t.slice(5)).filter((t) => t && t !== TASK_TOOL);
-  const n = Number(list.find((t) => t.startsWith("steps:"))?.slice(6));
-  return { tools, steps: Number.isInteger(n) && n > 0 ? Math.min(n, MAX_STEPS) : DEFAULT_STEPS };
-}
-
 /** A nest's helpers: its published skills tagged `subagent` (the skills list the turn already made). */
-function nestHelpers(skills: NestSkill[]): Subagent[] {
+function nestHelpers(skills: NestSkill[]): HelperAgent[] {
   return skills
     .filter((s) => s.tags.some((t) => t.replace(/^#/, "") === SUBAGENT_TAG))
     .slice(0, MAX_SUBAGENTS)
-    .map((s) => ({ nest: s.nest, id: s.id, title: s.title, description: s.description, ...subagentSettings(s.tags) }));
+    .map((s) => helperAgent({ nestId: s.nest.id, id: s.id, title: s.title, description: s.description, ...tagSettings(s.tags) }));
 }
 
 /** Prompt lines naming the helpers. */
-function subagentLines(subagents: Subagent[]): string[] {
+function subagentLines(subagents: HelperAgent[], nestName: (id: string) => string | undefined): string[] {
   if (subagents.length === 0) return [];
   return [
     "Helpers: people in these nests set these up for one kind of work. Hand a self-contained piece of work to one with the task tool (say everything it needs in the prompt: it sees nothing of this conversation); it works with its own tools and gives you back its final answer. Anything it would change lands on the person's card like your own proposals.",
-    ...subagents.map((s) => `- "${s.title}" (${s.nest ? `nest ${s.nest.name}` : "built in, any nest"})${s.description ? `: ${s.description.slice(0, 160)}` : ""}`),
+    ...subagents.map((s) => `- "${s.title}" (${s.nestId ? `nest ${nestName(s.nestId)}` : "built in, any nest"})${s.description ? `: ${s.description.slice(0, 160)}` : ""}`),
   ];
 }
 
-export function taskTool(ctx: RegistryContext, subagents: Subagent[], kit: TaskKit): HootieTool {
-  for (const s of subagents) if (s.nest && s.id) remember(ctx, s.nest, s.id, s.title, "agent");
-  const find = (input: unknown): { refused: string } | { agent: Subagent; prompt: string } => {
+export function taskTool(ctx: RegistryContext, subagents: HelperAgent[], kit: TaskKit): HootieTool {
+  const nestOf = (s: HelperAgent) => (s.nestId ? (ctx.principal.nests.get(s.nestId) ?? null) : null);
+  for (const s of subagents) {
+    const nest = nestOf(s);
+    if (nest && s.id) remember(ctx, nest, s.id, s.title, "agent");
+  }
+  const find = (input: unknown): { refused: string } | { agent: HelperAgent; prompt: string } => {
     const i = (input ?? {}) as { nest?: unknown; agent?: unknown; prompt?: unknown };
     if (typeof i.agent !== "string" || !i.agent.trim()) return { refused: "agent must be a helper's name." };
     const key = citationKey(i.agent);
@@ -123,8 +102,8 @@ export function taskTool(ctx: RegistryContext, subagents: Subagent[], kit: TaskK
     if (i.nest && !nest) return { refused: NO_SUCH_NEST };
     // A nest's own helper of that name first, then the system's.
     const agent =
-      subagents.find((s) => s.nest && nest && s.nest.id === nest.id && (s.id === i.agent || citationKey(s.title) === key)) ??
-      subagents.find((s) => !s.nest && citationKey(s.title) === key);
+      subagents.find((s) => s.nestId && nest && s.nestId === nest.id && (s.id === i.agent || citationKey(s.title) === key)) ??
+      subagents.find((s) => !s.nestId && citationKey(s.title) === key);
     if (!agent) return { refused: "No helper by that name in that nest. Your instructions list them." };
     if (typeof i.prompt !== "string" || !i.prompt.trim()) return { refused: "prompt must say what the helper should do." };
     return { agent, prompt: i.prompt.slice(0, 20_000) };
@@ -149,14 +128,15 @@ export function taskTool(ctx: RegistryContext, subagents: Subagent[], kit: TaskK
     },
     status: (input) => {
       const f = find(input);
-      return "refused" in f ? "Looked for a helper" : `Handed to ${f.agent.title}${f.agent.nest ? ` · ${f.agent.nest.name}` : ""}`;
+      return "refused" in f ? "Looked for a helper" : `Handed to ${f.agent.title}${nestOf(f.agent) ? ` · ${nestOf(f.agent)!.name}` : ""}`;
     },
     run: async (input, signal) => {
       const f = find(input);
       if ("refused" in f) return { content: f.refused, isError: true };
-      const { nest: home, id } = f.agent;
+      const { id } = f.agent;
+      const home = nestOf(f.agent);
       const doc = home && id ? await callAs("context_get", { nest: home.id, id }, home, ctx, "read").catch(() => null) : null;
-      const body = f.agent.body ?? (doc && typeof doc !== "string" && !doc.isError ? String((doc.data as { body?: unknown })?.body ?? "") : null);
+      const body = f.agent.instructions ?? (doc && typeof doc !== "string" && !doc.isError ? String((doc.data as { body?: unknown })?.body ?? "") : null);
       if (body === null) return { content: "That helper can't be opened now.", isError: true };
       // The child turn: its own budget and clock; it may name what the parent may.
       const budget = helperBudget(f.agent.steps);
@@ -222,9 +202,8 @@ export function taskTool(ctx: RegistryContext, subagents: Subagent[], kit: TaskK
 /** The provider: the task tool and the lines naming the helpers, for one turn. */
 export const taskProvider = {
   id: "task",
-  load: (ctx: RegistryContext, skills: NestSkill[], system: HelperDoc[], kit: TaskKit): { tools: HootieTool[]; lines: string[] } => {
-    const builtIn: Subagent[] = system.map((d) => ({ nest: null, id: null, title: d.title, description: d.description, body: d.body, tools: d.tools.filter((t) => t !== TASK_TOOL), steps: Math.min(d.steps ?? DEFAULT_STEPS, MAX_STEPS) }));
-    const helpers = [...nestHelpers(skills), ...builtIn];
-    return helpers.length ? { tools: [taskTool(ctx, helpers, kit)], lines: subagentLines(helpers) } : { tools: [], lines: [] };
+  load: (ctx: RegistryContext, skills: NestSkill[], system: HelperAgent[], kit: TaskKit): { tools: HootieTool[]; lines: string[] } => {
+    const helpers = [...nestHelpers(skills), ...system];
+    return helpers.length ? { tools: [taskTool(ctx, helpers, kit)], lines: subagentLines(helpers, (id) => ctx.principal.nests.get(id)?.name) } : { tools: [], lines: [] };
   },
 };

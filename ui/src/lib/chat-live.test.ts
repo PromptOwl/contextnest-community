@@ -53,6 +53,10 @@ describe("AC-C3-12 live events", () => {
     expect(chatEffects({ event: "reset", data: { reason: "buffer" } }, ctx)).toEqual([{ kind: "reset" }]);
     expect(chatEffects({ event: "hello", data: { nest_id: "n", resume: false } }, ctx)).toEqual([{ kind: "none" }]);
   });
+  it("PO-1655: an agent run starting, stepping or ending re-reads agent work at once (no waiting for a poll)", () => {
+    expect(chatEffects({ event: "agent.run", data: { conversation: "nodes/channels/agents-room", run: "r1", status: "running" } }, ctx)).toEqual([{ kind: "refetch", what: "agents" }]);
+    expect(chatEffects({ event: "agent.run", data: { run: "r2", status: "done" } }, ctx)).toEqual([{ kind: "refetch", what: "agents" }]);
+  });
   it("typing is someone else's; membership refetches, and closes what I left", () => {
     // The server's shape (API.md): who is { email, name, agent }.
     const typing = (who: { email: string; name: string; agent: string | null }) => ({ event: "typing" as const, data: { conversation: "nodes/channels/ops", who } });

@@ -102,7 +102,7 @@ describe("a helper's clock", () => {
     const ctx: any = { principal: { email: "u@x.test", userId: "u", resolveNest: () => null }, turn: parent, client: {}, seen: new Map(), names: new Map() };
     let aborted = 0;
     const started = Date.now();
-    const tool = taskTool(ctx, [{ nest: null, id: null, title: "Slow", description: null, body: "Work.", tools: [], steps: 3 }], {
+    const tool = taskTool(ctx, [{ nestId: null, id: null, handle: null, title: "Slow", description: null, instructions: "Work.", tools: [], steps: 3 }], {
       toolsFor: () => [],
       until: Date.now() + 1_200,
       run: async function* (p) {

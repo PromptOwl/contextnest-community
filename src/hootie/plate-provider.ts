@@ -81,5 +81,5 @@ function plateTool(ctx: RegistryContext): HootieTool {
 
 export const provider: Provider = {
   id: "plate",
-  tools: (ctx) => [plateTool(ctx)],
+  load: (ctx) => ({ tools: [plateTool(ctx)] }),
 };

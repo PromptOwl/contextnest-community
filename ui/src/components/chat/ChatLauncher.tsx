@@ -154,7 +154,7 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
 
   const notify = noticeMentions;
   const meta = useQuery(reads.nest(p.nestId));
-  const extras = useMessageExtras({ channel, actions, permission: (meta.data as { permission?: string } | undefined)?.permission ?? null });
+  const extras = useMessageExtras({ channel, actions, permission: (meta.data as { permission?: string } | undefined)?.permission ?? null, nestId: p.nestId ?? undefined });
   const openPost = timeline.state?.posts.find((x) => x.id === thread) ?? data.thread.data?.post ?? null;
   const copyLink = (post: ChannelPost, messageId?: string) =>
     void copyTextWithToast(`${window.location.origin}${channelThreadLink(p.nestId, channel?.name ?? selected ?? "", post.id, messageId)}`, "Link copied");

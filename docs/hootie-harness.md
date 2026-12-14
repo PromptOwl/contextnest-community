@@ -377,6 +377,52 @@ lists what it would have proposed. Hootie never files a document under
 The review-queue proposal path (`proposal-tools.ts`, `proposals.ts`) is gone.
 Old proposal cards still read back with their review's live status.
 
+## The Agents room (PO-1655)
+
+Several in-house agents can take one task in a channel thread. Nothing here
+is a second turn driver, confirm flow or mention path:
+
+- **Nest agents are documents.** A published `agent` document under
+  `agents/` (or tagged `subagent`) is `@<its-slug>` in chat
+  (`agents/nest-agents.ts`). Its body is guidance added after the standing
+  instructions; it runs the ordinary channel turn (`ask-nest.ts`, on the
+  runner) as the person who tagged it, with their reads, and its writes are
+  proposals on the one confirm card like Hootie's.
+- **A crew orders turns, it doesn't run them** (`agents/crew.ts`). The
+  first agent tagged leads and gets one more provider, `hand_off`
+  (`agents/handoff-provider.ts`), naming only the other agents the person
+  tagged. Handoffs are posted with the existing `handoff` mark; handed-to
+  agents run next with the brief, and get no `hand_off` (depth 1).
+- **Every turn after the first passes the wake fence** (`agent-wake.ts`
+  `relayHeld`), so in-house relays stop where outside agents tagging each
+  other stop; the asking message carries `wake_paused`.
+- **One run registry** (`agents/runs.ts`). The run record is the task
+  tool's `HelperRun` (task-provider.ts); Home's helper runs come in through
+  `TaskKit.onRun` (routes.ts passes `agentRuns.report`), channel turns start
+  theirs here, and the room, REST and MCP only read. Live state is process
+  memory: when an agent posts, its steps go on the message (`steps`), so the
+  thread keeps the trace.
+- **Tool words are documents.** `hand_off`'s description, schema words and
+  prompt line are `seeds/_hootie-system/tools/hand_off.md` and
+  `prompts/hand_off.md`, read with `systemDoc()` (system-nest.ts); the code
+  is only the executor.
+
+## The Control room, live in the Agents room (PO-1666)
+
+For a nest's owners and admins, Chat > Agents opens with one line on the
+nest's keep-current (metacognition) agents: running, paused, failing, next
+run, cost this week, waiting for review (`chat/control-health.ts`). It is
+computed on read from the metacognition store, agent stats over `runs` +
+`run_steps`, the schedules rows and the ledger rollups; nothing is timed and
+no model is called. Acting is Hootie's tool documents over existing ops, each
+`writes: true`, so one proposal and one confirm card:
+`seeds/_hootie-system/tools/pause-agent.md` (`pause_agent`:
+context_metacognition_configure with only `enabled`, which switches a saved
+agent on or off and keeps its settings; a tool document's `input_schema` is
+also what reaches its op), `run-agent.md` (context_metacognition_run) and
+`schedule-agent.md` (context_metacognition_schedule, the MCP twin of
+/schedules for a metacognition agent).
+
 ## Next: metacognition on the loop (F5)
 
 Not built yet. This is the plan, so whoever picks it up starts from the code
@@ -397,5 +443,3 @@ saved, and the blast radius is higher.
      the way `propose()` is shared;
    - outside tools through one pooled MCP provider, which
      `external-provider` also uses.
-4. Pausing an agent: add an `enabled`-only path, because
-   `context_metacognition_configure` replaces every setting.

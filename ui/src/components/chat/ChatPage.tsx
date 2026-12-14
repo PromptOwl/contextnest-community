@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Hash, PanelLeft } from "lucide-react";
+import { Bot, Hash, PanelLeft } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -127,7 +127,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const qcRef = useRef(qc);
   qcRef.current = qc;
   const savedQuery = useQuery(reads.mySaved());
-  const extras = useMessageExtras({ channel, actions, permission });
+  const extras = useMessageExtras({ channel, actions, permission, nestId });
   // What stands in the conversation's place: nothing, Saved, or a search.
   const [pane, setPane] = useState<null | { kind: "saved" } | { kind: "search"; q: string }>(null);
 
@@ -180,6 +180,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const [sidebarSheet, setSidebarSheet] = useState(false);
   const [startingDm, setStartingDm] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [invitingAgent, setInvitingAgent] = useState(false);
   const [leaving, setLeaving] = useState<ChannelSummary | null>(null);
   const features = messageFeatures(channel);
   // Cold start story 2 (PO-1550): who is listening, in the header.
@@ -483,7 +484,19 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           {agent.line}
           {features.pins && <PinsButton nestId={nestId} channel={channel} onOpen={openPin} />}
           {channel.conversation?.kind === "group" && <MembersButton count={channel.conversation.members.length} onClick={() => setMembersOpen(true)} />}
-          {!channel.conversation && <MembersButton count={null} onClick={() => setMembersOpen(true)} />}
+          {!channel.conversation && <MembersButton count={null} onClick={() => (setInvitingAgent(false), setMembersOpen(true))} />}
+          {channel.conversation?.kind !== "dm" && channel.can_post && !channel.archived && (
+            <button
+              type="button"
+              onClick={() => (setInvitingAgent(true), setMembersOpen(true))}
+              aria-label="Invite agent"
+              title="Invite agent"
+              data-testid="chat-invite-agent"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Bot className="h-4 w-4" aria-hidden />
+            </button>
+          )}
           <ChannelMenu
             nestId={nestId}
             channel={channel}
@@ -601,6 +614,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           online={data.live.online}
           people={data.roster.people}
           agents={data.roster.agents}
+          inviteAgent={invitingAgent}
           onAdd={async (member, confirmNest) => {
             await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });

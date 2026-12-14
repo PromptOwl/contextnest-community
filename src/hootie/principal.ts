@@ -6,6 +6,7 @@
  * a name nobody has (no existence oracle); every op still checks on its own.
  * `stillAllowed` is the ONE live re-check (its query is access.ts): the loop
  * asks it before each round and tool run, Confirm before each write.
+ * `audience` narrows it further for an answer posted in a channel (PO-1757).
  */
 import { config } from "../config.js";
 import { resolveNestAccess, resolveNestPermission, type NestPermission } from "../shared/access.js";
@@ -16,6 +17,7 @@ import { getNest } from "../nests/service.js";
 import { nestChatEnabled } from "../chat/settings.js";
 import { isNestMember } from "../channels/channel-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
+import type { ChannelAudience } from "./audience.js";
 
 export interface ReadableNest {
   id: string;
@@ -37,6 +39,9 @@ export class Principal {
     /** A nest's panel; null on Home. */
     readonly nestId: string | null = null,
     private readonly sessionAlive: () => Promise<boolean> = async () => true,
+    /** An answer posted in a channel: what every member there can read
+     *  narrows every read (audience.ts). Null: the person's own access. */
+    readonly audience: ChannelAudience | null = null,
     /** May contribute as an org contributor: false for a nest-scoped, read-only or agent key (context_ask_nest). */
     readonly contributor: boolean = true,
   ) {
@@ -120,7 +125,7 @@ export async function resolvePrincipal(
   userId: string,
   email: string,
   baseUrl: string,
-  opts: { nestId?: string | null; sessionAlive?: () => Promise<boolean>; contributor?: boolean } = {},
+  opts: { nestId?: string | null; sessionAlive?: () => Promise<boolean>; audience?: ChannelAudience | null; contributor?: boolean } = {},
 ): Promise<Principal> {
   const nestId = opts.nestId ?? null;
   if (nestId) {
@@ -129,12 +134,12 @@ export async function resolvePrincipal(
     const one: ReadableNest[] = admitted
       ? [{ id: nestId, name: nest!.name, permission: config.AUTH_MODE === "open" ? "owner" : access!.permission, pinned: false, document_count: null }]
       : [];
-    return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive, opts.contributor);
+    return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive, opts.audience ?? null, opts.contributor);
   }
   // Loaded on use: the MCP routes reach back into the conversation path.
   const { buildNestIndex } = await import("../mcp/server-routes.js");
   const [index, system] = await Promise.all([buildNestIndex(userId, null), systemNestId().catch(() => null)]);
   // Hootie's own system nest frames answers; it is never a source (PO-1656).
   const nests = index.filter((n) => n.id !== system).map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
-  return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive, opts.contributor);
+  return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive, opts.audience ?? null, opts.contributor);
 }

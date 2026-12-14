@@ -1,21 +1,25 @@
 /**
  * Hootie's tool providers — the one list the runner reads.
  *
- * A provider brings its own tools and its own prompt lines. Adding one is a
- * new module plus one line in PROVIDERS: the loop, the route and the prompt
- * builder don't change. `enabled` is the only place a feature switch or a
- * surface (Home, one nest, a conversation) decides what a turn gets.
+ * A provider brings its own tools and its own prompt lines, in one call.
+ * Adding one is a new module plus one line in PROVIDERS: the loop, the route
+ * and the prompt builder don't change. `enabled` is the only place a feature
+ * switch or a surface (Home, one nest, a conversation) decides what a turn
+ * gets.
  *
- * Everything a provider acts with is the turn's: the principal (who asks,
- * which nests), the turn (allowlist, budget), where proposals go. A provider
- * never resolves permissions itself (principal.ts) and never writes without
- * a proposal (confirm.ts).
+ * Everything a provider acts with is the turn's (prepare.ts): the principal
+ * (who asks, which nests), the turn (allowlist, budget), the system
+ * documents as one snapshot, where proposals go. A provider never resolves
+ * permissions itself (principal.ts) and never writes without a proposal
+ * (confirm.ts).
  */
 import { config } from "../../config.js";
 import type { HootieTool } from "../agent.js";
 import type { RegistryContext } from "../mcp-provider.js";
 import type { Gathered } from "../retrieval.js";
+import type { SystemSnapshot } from "../system-nest.js";
 import type { TaskKit } from "../task-provider.js";
+import type { Crew } from "../../agents/handoff-provider.js";
 
 export interface ProviderContext extends RegistryContext {
   /** What the person wrote, verbatim. */
@@ -24,17 +28,26 @@ export interface ProviderContext extends RegistryContext {
   question: string;
   /** What was read before the first round (context.ts). */
   gathered: Gathered;
+  /** This turn's system documents, read once (system-nest.ts). */
+  system: SystemSnapshot;
   /** How a helper's child turn runs (task-provider.ts): set where helpers may run. */
   helper?: Pick<TaskKit, "run" | "onRun" | "until">;
+  /** The rest of a channel crew, for its lead's hand_off (crew.ts). */
+  crew?: Crew;
+}
+
+/** What one provider gives a turn. */
+export interface Loaded {
+  tools: HootieTool[];
+  /** Lines for the system prompt, used when the turn may use tools. */
+  lines?: string[];
 }
 
 export interface Provider {
   id: string;
   /** Feature switches and surfaces; default on. */
   enabled?(ctx: ProviderContext): boolean;
-  tools(ctx: ProviderContext): HootieTool[] | Promise<HootieTool[]>;
-  /** Lines for the system prompt, asked only when the turn may use tools. */
-  promptLines?(ctx: ProviderContext): string[] | Promise<string[]>;
+  load(ctx: ProviderContext): Loaded | Promise<Loaded>;
 }
 
 /** The provider whose tools are documents (tool-docs.ts). */
@@ -45,7 +58,7 @@ const home = (ctx: ProviderContext) => ctx.principal.nestId === null;
 /** Loaded on first use: the MCP registry's modules reach back into the
  *  conversation path, so nothing here is imported at module load. */
 async function load(): Promise<Provider[]> {
-  const [mcp, plate, people, message, external, view, skills, docs, apps, task] = await Promise.all([
+  const [mcp, plate, people, message, external, view, skills, docs, apps, task, handoff] = await Promise.all([
     import("../mcp-provider.js"),
     import("../plate-provider.js"),
     import("../people.js"),
@@ -56,30 +69,19 @@ async function load(): Promise<Provider[]> {
     import("../tool-docs.js"),
     import("../app-provider.js"),
     import("../task-provider.js"),
+    import("../../agents/handoff-provider.js"),
   ]);
-  // Tools that are documents (tool-docs.ts), bound to MCP ops or the app primitives.
+  // Tools that are documents (tool-docs.ts), bound to MCP ops or primitives:
+  // the app file ops, and a crew lead's hand_off.
   const docTools: Provider = {
     id: DOCS,
-    tools: async (ctx) => docs.docTools((await docs.systemDocs()).tools, ctx, mcp.mcpRegistry(), apps.appPrimitives(ctx)),
+    load: (ctx) => ({ tools: docs.docTools(ctx.system.tools, ctx, mcp.mcpRegistry(), { ...apps.appPrimitives(ctx), ...handoff.handOffPrimitive(ctx.crew) }) }),
   };
   // Helpers: the task tool, each helper a child turn of this one.
-  const loaded = new WeakMap<ProviderContext, Promise<{ tools: HootieTool[]; lines: string[] }>>();
-  const helpers = (ctx: ProviderContext) => {
-    let hit = loaded.get(ctx);
-    if (!hit) {
-      hit = (async () => {
-        const [found, sys] = await Promise.all([skills.findSkills(ctx), docs.systemDocs()]);
-        return task.taskProvider.load(ctx, found, sys.helpers, { ...ctx.helper!, toolsFor: async (child) => (await toolsFor({ ...ctx, ...child })).tools });
-      })();
-      loaded.set(ctx, hit);
-    }
-    return hit;
-  };
   const taskTools: Provider = {
     id: "task",
     enabled: (ctx) => home(ctx) && !!ctx.helper,
-    tools: async (ctx) => (await helpers(ctx)).tools,
-    promptLines: async (ctx) => (await helpers(ctx)).lines,
+    load: async (ctx) => task.taskProvider.load(ctx, await skills.findSkills(ctx), ctx.system.helpers, { ...ctx.helper!, toolsFor: async (child) => (await toolsFor({ ...ctx, ...child })).tools }),
   };
   // A nest's own panel and its conversations get the same MCP tools and
   // tool documents as Home, scoped to that one nest (principal.ts).
@@ -109,21 +111,17 @@ let providers: Promise<Provider[]> | null = null;
 export const PROVIDERS = (): Promise<Provider[]> => (providers ??= load());
 
 /** One turn's tools and prompt lines, from every enabled provider. */
-export async function toolsFor(
-  ctx: ProviderContext,
-  list?: Provider[],
-): Promise<{ tools: HootieTool[]; lines: string[] }> {
+export async function toolsFor(ctx: ProviderContext, list?: Provider[]): Promise<{ tools: HootieTool[]; lines: string[] }> {
   const on = (list ?? (await PROVIDERS())).filter((p) => p.enabled?.(ctx) ?? true);
-  const { admitDocTools, docPromptLines, systemDocs } = await import("../tool-docs.js");
-  const each = await Promise.all(on.map(async (p) => ({ id: p.id, tools: await p.tools(ctx) })));
+  const { admitDocTools, docPromptLines } = await import("../tool-docs.js");
+  const each = await Promise.all(on.map(async (p) => ({ id: p.id, ...(await p.load(ctx)) })));
   // A tool document never takes a name a provider's own tool has, or one an
   // earlier document took.
   const taken = new Set(each.filter((e) => e.id !== DOCS).flatMap((e) => e.tools.map((t) => t.name)));
   const tools = each.flatMap((e) => (e.id === DOCS ? admitDocTools(e.tools, taken) : e.tools));
   // The lines are documents (prompts/ with `requires`: added when the turn
-  // has those tools), filled with this turn's budget; a provider may add
-  // lines it computes (skills, helpers).
-  const vars = { searches: ctx.turn.budget.searches, reads: ctx.turn.budget.reads };
-  const own = (await Promise.all(on.map(async (p) => (await p.promptLines?.(ctx)) ?? []))).flat();
-  return { tools, lines: [...docPromptLines((await systemDocs()).prompts, tools, vars), ...own] };
+  // has those tools), filled with this turn's budget and crew; a provider
+  // may add lines it computes (skills, helpers).
+  const vars = { searches: ctx.turn.budget.searches, reads: ctx.turn.budget.reads, ...(ctx.crew ? { agents: ctx.crew.targets.map((t) => `${t.name} (@${t.handle})`).join(", ") } : {}) };
+  return { tools, lines: [...docPromptLines(ctx.system.prompts, tools, vars), ...each.flatMap((e) => e.lines ?? [])] };
 }

@@ -5,10 +5,13 @@
  * call, one way rounds end. What each caller does with the events is its
  * sink: an SSE stream, a posted reply, a helper's answer.
  */
+import { noModelKeyReason } from "../shared/model-key-copy.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute } from "../shared/model-route.js";
+import { AppError } from "../shared/errors.js";
+import { hasEntitlement } from "../auth/entitlements.js";
 import { runAgent, type AgentEvent, type HootieTool } from "./agent.js";
-import { ToolsRejectedError, type ModelTurn } from "./model.js";
+import { describeModelError, ModelRefusedError, ToolsRejectedError, type ModelTurn } from "./model.js";
 import { stoppedLine, type TurnContext } from "./turn.js";
 
 /** The turn's model: the admin's pick, on an own key where they added one. */
@@ -33,6 +36,23 @@ export async function hootieRoute(): Promise<HootieRoute | null> {
   const model = own?.model ?? gatewayModel;
   console.log(`[hootie] model=${picked} call=${model} ${credentialLabel(credential)}`);
   return { picked, route: new ModelRoute(credential, model, own ? { fallbackModel: gatewayModel } : {}) };
+}
+
+/** No model credential: the 503 every Hootie surface answers (chat routes, ask-nest). */
+export class NoModelKeyError extends AppError {
+  readonly reason = "no_api_key";
+  constructor() {
+    super(
+      503,
+      noModelKeyReason(hasEntitlement("byok")),
+    );
+    this.name = "NoModelKeyError";
+  }
+}
+
+/** What the person is told when a model round fails: the same words on every surface. */
+export function failureText(err: unknown, route: HootieRoute["route"]): string {
+  return err instanceof ModelRefusedError ? err.message : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
 }
 
 /** What a helper leaves its parent turn: time to read the answer and reply. */

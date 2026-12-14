@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { v4 as uuid } from "uuid";
 import type { AuthEnv } from "../auth/middleware.js";
 import { getDb } from "../db/client.js";
+import { config } from "../config.js";
 import { engineCache } from "../nodes/engine.js";
 import { ValidationError, NotFoundError, ConflictError } from "../shared/errors.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
@@ -102,6 +103,46 @@ function parseEvery(v: unknown): number {
     );
   }
   return n;
+}
+
+/**
+ * One agent's schedule, read or set by the agent's id (the MCP twin of these
+ * routes for a metacognition agent, PO-1666). The caller has already passed
+ * the owner/admin gate. Setting creates the row (every_minutes needed) or
+ * patches it, with the same bounds and the same "re-enabling restarts the
+ * count" rule as PATCH.
+ */
+export async function agentSchedule(nestId: string, agentNode: string): Promise<ReturnType<typeof toResponse> | null> {
+  const row = (await getDb().get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
+  return row ? toResponse(row) : null;
+}
+
+export async function setAgentSchedule(
+  nestId: string,
+  agentNode: string,
+  patch: { every_minutes?: unknown; enabled?: unknown },
+  by: string,
+): Promise<ReturnType<typeof toResponse>> {
+  // The same switch as the schedule routes (requireWorkflowPlane): off, nothing is scheduled.
+  if (!config.FEATURE_WORKFLOW_PLANE) throw new ValidationError("Schedules are not turned on for this server (FEATURE_WORKFLOW_PLANE).");
+  if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw new ValidationError("enabled must be true or false");
+  const db = getDb();
+  const row = (await db.get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
+  const now = new Date().toISOString();
+  if (!row) {
+    if (patch.every_minutes === undefined) throw new ValidationError("This agent has no schedule yet: give every_minutes to make one.");
+    await db.run(
+      `INSERT INTO schedules (id, nest_id, agent_node, every_minutes, enabled, last_run_at, max_runs, runs_created, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)`,
+      [`sch_${uuid()}`, nestId, agentNode, parseEvery(patch.every_minutes), patch.enabled === false ? 0 : 1, by, now, now],
+    );
+  } else {
+    const every = patch.every_minutes === undefined ? row.every_minutes : parseEvery(patch.every_minutes);
+    const enabled = patch.enabled === undefined ? row.enabled : patch.enabled ? 1 : 0;
+    const runsCreated = patch.enabled === true && !row.enabled ? 0 : row.runs_created;
+    await db.run("UPDATE schedules SET every_minutes = ?, enabled = ?, runs_created = ?, updated_at = ? WHERE id = ?", [every, enabled, runsCreated, now, row.id]);
+  }
+  return (await agentSchedule(nestId, agentNode))!;
 }
 
 export const scheduleRoutes = new Hono<AuthEnv>();
