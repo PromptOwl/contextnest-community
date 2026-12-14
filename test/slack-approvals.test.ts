@@ -36,6 +36,8 @@ const slack = {
   oauth: null as null | Record<string, unknown>,
   /** Runs once, inside the next chat.update, before Slack "receives" it: stages a race. */
   duringUpdate: null as null | (() => Promise<void>),
+  /** Runs once, inside the next chat.postMessage, before Slack "receives" it. */
+  duringPost: null as null | ((params: Record<string, string>) => Promise<void>),
 };
 const realFetch = globalThis.fetch;
 let tsCounter = 1_900_000_000;
@@ -65,9 +67,13 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
     }
     case "conversations.open":
       return json({ ok: true, channel: { id: `D_${params.users}` } });
-    case "chat.postMessage":
+    case "chat.postMessage": {
+      const during = slack.duringPost;
+      slack.duringPost = null;
+      if (during) await during(params);
       slack.posted.push(params);
       return json({ ok: true, channel: params.channel, ts: `${++tsCounter}.000300` });
+    }
     case "chat.update": {
       const during = slack.duringUpdate;
       slack.duringUpdate = null;
@@ -435,6 +441,27 @@ describe("B1, B5: Approve from the DM", () => {
     }
   });
 
+  it("a review decided while its DM is being sent: the new DM shows the outcome at once", async () => {
+    const nodeId = await draft();
+    let first = "";
+    // The first review DM is on its way when Erin approves in the web app.
+    slack.duringPost = async (params) => {
+      first = params.channel;
+      expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
+      // The approval's event closes every copy, this one still "sending", before Slack answers.
+      const rv = await one("SELECT id FROM review_requests WHERE nest_id = ? AND node_id = ?", [N, nodeId]);
+      await S.dms.closeReviewDms(rv.id);
+    };
+    const r = await submit(nodeId);
+    await S.work.waitForSurfacesWork();
+    expect((await review(r.id)).status).toBe("approved");
+    const who = first.replace(/^D_/, "");
+    expect(who).not.toBe("");
+    const last = updatesTo(who).at(-1)!;
+    expect(JSON.stringify(blocks(last))).toContain("Approved by Erin Reviewer");
+    expect(actionIds(last)).not.toContain("review_approve");
+  });
+
   it("C2: a repeated \"resolved\" event sends the submitter one verdict, not two", async () => {
     const { nodeId, review: r } = await submitted();
     expect((await jsonRequest(app, "POST", `/nests/${N}/nodes/${nodeId}/approve`, {}, erin.apiKey)).status).toBe(200);
@@ -751,6 +778,17 @@ describe("C3: bursts become one summary", () => {
     expect((await S.dms.getApprovalDm(batched.id))!.state).toBe("closed");
   });
 
+  it("requests batched at the same moment post one summary, and its count catches up", async () => {
+    for (let i = 0; i < 5; i++) await submitted();
+    const [a, b] = await Promise.all([draft(), draft()]);
+    await Promise.all([submit(a), submit(b)]);
+    const summaries = postsTo("U_DANA").filter((p) => /came in at once/.test(p.text));
+    expect(summaries).toHaveLength(1);
+    const latest = [...summaries, ...updatesTo("U_DANA").filter((u) => /came in at once/.test(u.text))].at(-1)!;
+    expect(latest.text).toMatch(/^2 more review requests/);
+    expect(await all("SELECT id FROM surface_approval_dms WHERE community_user_id = ? AND kind = 'summary' AND state IN ('sending', 'open')", [dana.userId])).toHaveLength(1);
+  });
+
   it("a summary that fails to send doesn't hold back the next one", async () => {
     for (let i = 0; i < 5; i++) await submitted();
     slack.fail.set("chat.postMessage", "service_unavailable");
@@ -787,6 +825,27 @@ describe("A6: SLA escalation", () => {
       await S.work.waitForSurfacesWork();
       const owner = postsTo("U_ALICE").find((p) => actionIds(p).includes("review_approve"))!;
       expect(JSON.stringify(blocks(owner))).toContain("Overdue");
+    } finally {
+      await db().run("UPDATE nests SET review_sla_hours = NULL WHERE id = ?", [N]);
+    }
+  });
+
+  it("a reviewer whose first DM failed gets one when the review escalates", async () => {
+    await db().run("UPDATE nests SET review_sla_hours = 1 WHERE id = ?", [N]);
+    try {
+      slack.fail.set("chat.postMessage", "service_unavailable");
+      const { review: r } = await submitted();
+      slack.fail.clear();
+      expect((await dmFor(r.id, dana.userId)).state).toBe("failed");
+      await db().run("UPDATE review_requests SET escalation_level = 3 WHERE nest_id = ? AND status = 'pending' AND id <> ?", [N, r.id]);
+      slack.posted.length = 0;
+      const ran = await S.sla.reviewSlaTick(Date.now() + 2 * 3_600_000);
+      expect(ran.find((e) => e.reviewId === r.id)?.level).toBe(2);
+      await S.work.waitForSurfacesWork();
+      const dm = postsTo("U_DANA").find((x) => actionIds(x).includes("review_approve"));
+      expect(dm).toBeTruthy();
+      expect(JSON.stringify(blocks(dm!))).toContain("Overdue");
+      expect((await dmFor(r.id, dana.userId)).state).toBe("open");
     } finally {
       await db().run("UPDATE nests SET review_sla_hours = NULL WHERE id = ?", [N]);
     }

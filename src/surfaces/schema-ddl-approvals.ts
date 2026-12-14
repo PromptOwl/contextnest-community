@@ -8,7 +8,9 @@
  *   message ts; Teams: the conversation and activity id) let every copy be
  *   updated in place when the review is decided anywhere (C1). One per (review, workspace, person): the unique
  *   index is the send's idempotency.
- * - `summary`: one DM instead of a burst of requests (C3).
+ * - `summary`: one DM instead of a burst of requests (C3). `open` while its
+ *   burst lasts, then `sent`; one `sending`/`open` summary per person and
+ *   workspace (unique index), so concurrent requests post one.
  * - `verdict`: the submitter hears the decision (C2). One per (review, link):
  *   a review is decided once, and a repeated event finds the claim taken.
  *
@@ -54,6 +56,8 @@ export function approvalDmsDdl(now: string): string {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_approval_dms_once
       ON surface_approval_dms(review_id, install_id, community_user_id) WHERE kind = 'review';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_approval_dms_summary_once
+      ON surface_approval_dms(community_user_id, install_id) WHERE kind = 'summary' AND state IN ('sending', 'open');
     CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_approval_dms_verdict_once
       ON surface_approval_dms(review_id, link_id) WHERE kind = 'verdict';
     CREATE INDEX IF NOT EXISTS idx_surface_approval_dms_review ON surface_approval_dms(review_id, state);

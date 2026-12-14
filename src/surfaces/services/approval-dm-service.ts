@@ -30,6 +30,7 @@
  * Clicks are handled in commit-service (decideFromDm), the one place in
  * Surfaces that calls review-service approve / reject.
  */
+import { isServiceAddress } from "../../shared/service-address.js";
 import { v4 as uuid } from "uuid";
 import { config } from "../../config.js";
 import { getDb } from "../../db/client.js";
@@ -59,7 +60,7 @@ const iso = (ms = Date.now()) => new Date(ms).toISOString();
  * (as the message log's senderFor reads them), and are service users too:
  * neither ever gets a review DM.
  */
-const serviceAddress = (email: string) => /\.invalid$/i.test(email.trim());
+const serviceAddress = isServiceAddress;
 
 export interface ReviewRow {
   id: string;
@@ -387,6 +388,13 @@ async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; 
   const db = getDb();
   const id = uuid();
   const now = Date.now();
+  // A DM the surface refused before doesn't keep the place: a later event for
+  // this review (an escalation) may send it. Its failure stays in the message log.
+  await db.run("DELETE FROM surface_approval_dms WHERE review_id = ? AND install_id = ? AND community_user_id = ? AND kind = 'review' AND state = 'failed'", [
+    r.id,
+    link.install_id,
+    person.userId,
+  ]);
   const claimed = await db.run(
     `INSERT INTO surface_approval_dms (id, install_id, kind, review_id, nest_id, node_id, version, community_user_id, surface_user_id, link_id, state, created_at, updated_at)
      VALUES (?, ?, 'review', ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?) ON CONFLICT DO NOTHING`,
@@ -426,54 +434,79 @@ async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; 
   } catch (err) {
     const code = errorCode(link.surface, err);
     logCaught("approvals", err, { install: link.install_id, call: "review_dm" }, "warn");
-    await db.run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ?", [code, iso(), id]);
+    // A copy closed meanwhile stays closed.
+    await db.run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [code, iso(), id]);
     await logSend({ ...log, ok: false, error: code });
     return false;
   }
 }
 
-/** C3: one summary DM per burst, its count kept current. */
+/**
+ * C3: one summary DM per burst, its count kept current. A burst's summary is
+ * `open` while the burst lasts and is retired (`sent`) when the next one
+ * starts. The unique index allows one `sending`/`open` summary per person and
+ * workspace, so concurrent requests, or several server instances, post one.
+ */
 async function summarize(person: { userId: string; email: string }, link: ApprovalLink, now: number): Promise<void> {
   const db = getDb();
   const since = iso(now - BURST_WINDOW_MS);
-  const existing = (await db.get(
-    "SELECT * FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND state <> 'failed' AND created_at > ? ORDER BY created_at DESC LIMIT 1",
-    [person.userId, link.install_id, since],
-  )) as ApprovalDmRow | undefined;
-  // The batched requests this summary stands for: those since its burst began.
-  const start = existing ? Date.parse(existing.created_at) : now;
-  const count = Number(
-    ((await db.get(
-      "SELECT COUNT(*) AS n FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'review' AND state = 'batched' AND created_at > ?",
-      [person.userId, link.install_id, iso(start - BURST_WINDOW_MS)],
-    )) as { n: number | string }).n,
+  // An earlier burst's summary retires; a send that never finished frees its place.
+  await db.run(
+    `UPDATE surface_approval_dms SET state = CASE WHEN state = 'open' THEN 'sent' ELSE 'failed' END, updated_at = ?
+      WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND state IN ('sending', 'open') AND created_at <= ?`,
+    [iso(), person.userId, link.install_id, since],
   );
+  // The batched requests a summary stands for: those since its burst began.
+  const countSince = async (start: number) =>
+    Number(
+      ((await db.get(
+        "SELECT COUNT(*) AS n FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'review' AND state = 'batched' AND created_at > ?",
+        [person.userId, link.install_id, iso(start - BURST_WINDOW_MS)],
+      )) as { n: number | string }).n,
+    );
   const base = (config.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  const msg: ApprovalMessage = { kind: "summary", count: Math.max(count, 1), myWorkUrl: base ? `${base}/my-work` : null };
-  const log = { surface: link.surface, email: person.email, nestId: null, nodeId: null, what: "Review requests summary", msg };
+  const msgFor = (count: number): ApprovalMessage => ({ kind: "summary", count: Math.max(count, 1), myWorkUrl: base ? `${base}/my-work` : null });
+  const existing = (await db.get(
+    "SELECT * FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND state IN ('sending', 'open') ORDER BY created_at DESC LIMIT 1",
+    [person.userId, link.install_id],
+  )) as ApprovalDmRow | undefined;
+  let msg = msgFor(0);
+  const log = () => ({ surface: link.surface, email: person.email, nestId: null, nodeId: null, what: "Review requests summary", msg });
   let posting: string | null = null;
   try {
-    const ref = existing ? refOf(existing) : null;
-    if (ref) {
-      await update(link.install_id, ref, msg);
+    if (existing) {
+      const ref = refOf(existing);
+      // Still being posted (here or on another instance): that send recounts once it lands.
+      if (ref) await update(link.install_id, ref, (msg = msgFor(await countSince(Date.parse(existing.created_at)))));
       return;
     }
-    if (existing) return; // another instance is posting it
-    const id = (posting = uuid());
-    await db.run(
+    const id = uuid();
+    const claimed = await db.run(
       `INSERT INTO surface_approval_dms (id, install_id, kind, community_user_id, surface_user_id, link_id, state, created_at, updated_at)
-       VALUES (?, ?, 'summary', ?, ?, ?, 'sending', ?, ?)`,
+       VALUES (?, ?, 'summary', ?, ?, ?, 'sending', ?, ?) ON CONFLICT DO NOTHING`,
       [id, link.install_id, person.userId, link.surface_user_id, link.id, iso(now), iso(now)],
     );
+    if (!claimed.changes) return; // another request claimed this burst's summary
+    posting = id;
+    msg = msgFor(await countSince(now));
     const out = await send(link.install_id, link.surface_user_id, msg);
-    await db.run("UPDATE surface_approval_dms SET state = 'sent', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ?", [out.conversation_id, out.message_id, iso(), id]);
-    await logSend({ ...log, ok: true });
+    await db.run("UPDATE surface_approval_dms SET state = 'open', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [
+      out.conversation_id,
+      out.message_id,
+      iso(),
+      id,
+    ]);
+    posting = null;
+    await logSend({ ...log(), ok: true });
+    // Requests batched while it was being posted: bring the count up to date.
+    const latest = msgFor(await countSince(now));
+    if (latest.kind === "summary" && msg.kind === "summary" && latest.count !== msg.count) await update(link.install_id, out, (msg = latest));
   } catch (err) {
     const code = errorCode(link.surface, err);
     logCaught("approvals", err, { install: link.install_id, call: "summary_dm" }, "warn");
-    // A first summary that never went out must not hold back the next one.
+    // A summary that never went out must not hold back the next one.
     if (posting) await db.run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [code, iso(), posting]);
-    await logSend({ ...log, ok: false, error: code });
+    await logSend({ ...log(), ok: false, error: code });
   }
 }
 
