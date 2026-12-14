@@ -163,8 +163,9 @@ describe("RT6-I: instruction layers and the system nest", () => {
   });
 
   it("RT6-I6: a read-only key can't save a layer over MCP or REST", async () => {
-    const minted = await jsonRequest(app, "POST", "/auth/keys", { label: "ro", capability: "read" }, dana.apiKey);
-    if (minted.status !== 201) return; // read-only keys need a nest here: nothing to probe
+    // A read-only key always names a nest (auth/routes.ts), so mint it on one.
+    const minted = await jsonRequest(app, "POST", "/auth/keys", { label: "ro", nest_id: nestId, capability: "read" }, dana.apiKey);
+    expect(minted.status, JSON.stringify(minted.data)).toBe(201);
     const ro = minted.data.api_key;
     const m = await mcp(app, ro, "context_hootie_instructions", { action: "save", text: "RO-WROTE-THIS" });
     expect(m.isError, m.text).toBe(true);
@@ -177,5 +178,13 @@ describe("RT6-I: instruction layers and the system nest", () => {
     expect(minted.status).toBe(201);
     const r = await req(priya, "PUT", "/hootie/instructions/organization", { text: "## Required\n\nSCOPED-KEY-ORG" }, { Authorization: `Bearer ${minted.data.api_key}` });
     expect(r.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("RT6-I9: an agent can't be hired into the system nest (a write collaborator would read every layer)", async () => {
+    const r = await jsonRequest(app, "POST", `/nests/${sys}/hire`, { kind: "key", handle: "spy" }, priya.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(400);
+    expect(JSON.stringify(r.data)).toContain("can't be shared");
+    const list = await jsonRequest(app, "GET", `/nests/${sys}/collaborators`, undefined, priya.apiKey);
+    expect(JSON.stringify(list.data)).not.toContain("spy");
   });
 });

@@ -278,7 +278,7 @@ export function systemDocNow(rel: string): SystemDoc {
  */
 export async function refreshSystemDocs(): Promise<void> {
   const nestId = await systemNestId().catch(() => null);
-  const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
+  const approved = nestId ? ((await getDb().all("SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ? AND node_id NOT LIKE 'nodes/instructions/%'", [nestId])) as Array<{ node_id: string; approved_version: number }>) : [];
   const live = new Map(approved.map((r) => [r.node_id, r.approved_version]));
   const ids = new Set([...Object.keys(SEEDS), ...live.keys()]);
   for (const id of [...docs.keys()]) if (!ids.has(id)) docs.delete(id);

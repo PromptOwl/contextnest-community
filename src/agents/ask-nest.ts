@@ -112,6 +112,8 @@ export interface AskCaller {
   userId: string;
   userEmail: string;
   baseUrl: string;
+  /** The credential may contribute (MCP ctx.contributorCredential); unset = a signed-in person. */
+  contributor?: boolean;
 }
 
 export interface AskInput {
@@ -305,7 +307,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
   if (!hr) throw new NoModelKeyError();
   const { route } = hr;
 
-  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId });
+  const principal = await resolvePrincipal(userId, userEmail, baseUrl, { nestId, contributor: caller.contributor });
   const ctx = (await assemble({ principal, message: question, client: HOOTIE_CLIENT }))!;
   const { gathered, instructions, rules } = ctx;
   const turn = new TurnContext({ nestId, turnId: randomUUID(), caller: { userId, email: userEmail }, userText: question });
