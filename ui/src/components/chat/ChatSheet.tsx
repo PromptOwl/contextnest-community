@@ -19,6 +19,7 @@ export function ChatSheet({
   className,
   width = "min(100vw, 22rem)",
   testId,
+  onEscapeKeyDown,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -32,6 +33,8 @@ export function ChatSheet({
    *  width utility class. */
   width?: string;
   testId?: string;
+  /** Escape inside the sheet; preventDefault keeps it open (something in it handles the key). */
+  onEscapeKeyDown?: (e: KeyboardEvent) => void;
 }) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -40,6 +43,7 @@ export function ChatSheet({
         <DialogPrimitive.Content
           data-testid={testId}
           style={{ width }}
+          onEscapeKeyDown={onEscapeKeyDown}
           className={cn(
             "fixed inset-y-0 z-50 flex flex-col bg-background shadow-2xl outline-none duration-150 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 motion-reduce:animate-none",
             side === "left"

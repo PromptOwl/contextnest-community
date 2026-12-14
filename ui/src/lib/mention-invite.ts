@@ -80,10 +80,27 @@ export function shortName(p: Pick<NamedPerson, "email" | "display_name">): strin
  * starts over.
  */
 const notNow = new Set<string>();
-const notNowKey = (nestId: string, nodeId: string, email: string) => `${nestId}\n${nodeId}\n${email.toLowerCase()}`;
+const nodeKey = (nestId: string, nodeId: string) => `${nestId}\n${nodeId}`;
+const notNowKey = (nestId: string, nodeId: string, email: string) => `${nodeKey(nestId, nodeId)}\n${email.toLowerCase()}`;
 export function markNotNow(nestId: string, nodeId: string, email: string): void {
   notNow.add(notNowKey(nestId, nodeId, email));
 }
 export function isNotNow(nestId: string, nodeId: string, email: string): boolean {
   return notNow.has(notNowKey(nestId, nodeId, email));
+}
+
+/**
+ * A surface that shows the offer in place claims its node while it is open
+ * (the channel Members sheet, walk W-1): MentionInviteHost then leaves that
+ * node's offers to it, so the card never opens behind a modal sheet.
+ * Returns the release.
+ */
+const claimed = new Set<string>();
+export function claimInviteOffers(nestId: string, nodeId: string): () => void {
+  const k = nodeKey(nestId, nodeId);
+  claimed.add(k);
+  return () => claimed.delete(k);
+}
+export function isClaimed(offer: Pick<MentionInviteOffer, "nestId" | "nodeId">): boolean {
+  return claimed.has(nodeKey(offer.nestId, offer.nodeId));
 }

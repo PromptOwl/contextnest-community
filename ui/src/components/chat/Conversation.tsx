@@ -19,6 +19,8 @@ import { messageFeatures } from "../../lib/chat-harness";
 import { jumpPill } from "../../lib/chat-layout";
 import { relTime } from "../../lib/dates";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
+import { COARSE_POINTER } from "../../lib/composer-keys";
+import { useMediaQuery } from "../../lib/use-media-query";
 import { ChatComposer, MENTION_EXTRAS, PostRefusal } from "./ChatComposer";
 import { MessageRow, messageActions, type MessageAction, type MessageRowProps } from "./MessageRow";
 import { ConversationIcon } from "./Presence";
@@ -89,6 +91,7 @@ export function Conversation(p: ConversationProps) {
   // A conversation is named by its members; a channel by its name.
   const label = conv ? channel.title : channel.name;
   const features = messageFeatures(channel);
+  const touch = useMediaQuery(COARSE_POINTER);
   const listRef = useRef<HTMLDivElement>(null);
   const [distance, setDistance] = useState(0);
   const [arrived, setArrived] = useState(0);
@@ -380,6 +383,9 @@ export function Conversation(p: ConversationProps) {
             status={p.typingLine}
             placeholder={`Message ${conv ? channel.title : channelLabel(channel)}`}
             ariaLabel={`Message ${conv ? channel.title : channelLabel(channel)}`}
+            // Opening a channel puts the cursor in its composer (PO-1853 EX-1, walk
+            // W-10); not on a touch screen, where it would pop the keyboard up.
+            autoFocus={!touch}
           />
         ) : (
           <PostRefusal channel={channel} />

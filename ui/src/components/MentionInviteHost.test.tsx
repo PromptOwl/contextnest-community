@@ -396,8 +396,8 @@ vi.mock("@/components/ui/select", async () => {
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
-import { MentionInviteHost } from "./MentionInviteHost";
-import { MENTION_INVITE_EVENT } from "@/lib/mention-invite";
+import { InviteOfferCard, MentionInviteHost, offerRows, type OfferRow } from "./MentionInviteHost";
+import { MENTION_INVITE_EVENT, claimInviteOffers } from "@/lib/mention-invite";
 
 type El = InstanceType<typeof dom.FakeElement>;
 type Person = { name: string; email: string; display_name: string; in_nest: boolean; can_add: Array<"document" | "nest"> };
@@ -656,5 +656,51 @@ describe("PO-1788 MentionInviteHost: the add-person popup", () => {
     await click(one("mention-invite-nest", r));
     expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: SAL, permission: "read" }, expect.any(Object));
     expect(api.createGrant).not.toHaveBeenCalled();
+  });
+});
+
+describe("W-1: the offer from channel Members opens in the sheet, not behind it", () => {
+  it("W-1: an offer for a node a surface has claimed is not shown at page level; released, it is again", async () => {
+    const release = claimInviteOffers("n1", "nodes/channels/general");
+    await offer([person(SAL, false, ["nest"])], "nodes/channels/general", "read");
+    expect(byTestId("mention-invite-prompt")).toHaveLength(0);
+    release();
+    await offer([person(SAL, false, ["nest"])], "nodes/channels/general", "read");
+    expect(byTestId("mention-invite-prompt")).toHaveLength(1);
+  });
+
+  async function inPlace(rows: OfferRow[]) {
+    const done = vi.fn();
+    const notNow = vi.fn();
+    const box = dom.document.createElement("div");
+    dom.document.body.appendChild(box);
+    let r: Root | null = null;
+    await act(async () => {
+      r = createRoot(box as any);
+      r.render(createElement(InviteOfferCard, { rows, onDone: done, onNotNow: notNow }));
+      await settle();
+    });
+    return { box, done, notNow, unmount: () => act(async () => r?.unmount()) };
+  }
+
+  it("W-1: in place, Add to the nest is one click: the one add-to-the-nest step at read level, then done", async () => {
+    const rows = offerRows({ nestId: "n1", nodeId: "nodes/channels/general", nestLevel: "read", people: [person(SAL, false, ["nest"])] });
+    const card = await inPlace(rows);
+    await click(one("mention-invite-nest", card.box));
+    expect(api.addCollaborator).toHaveBeenCalledWith("n1", { email: SAL, permission: "read" }, expect.any(Object));
+    expect(card.done).toHaveBeenCalledWith(rows);
+    await card.unmount();
+  });
+
+  it("W-1: in place, Escape is Not now for everyone in the card (the sheet shows that it was cancelled)", async () => {
+    const rows = offerRows({ nestId: "n1", nodeId: "nodes/channels/general", nestLevel: "read", people: [person(SAL, false, ["nest"])] });
+    const card = await inPlace(rows);
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+      await settle();
+    });
+    expect(card.notNow).toHaveBeenCalledWith(rows);
+    expect(api.addCollaborator).not.toHaveBeenCalled();
+    await card.unmount();
   });
 });

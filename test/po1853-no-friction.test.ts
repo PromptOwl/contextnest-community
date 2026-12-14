@@ -158,6 +158,31 @@ describe("PO-1853 EX-4: migration 122 gives existing nests one #general", () => 
     expect((await channels(priya, old)).list.filter((c) => c.name === "general")).toHaveLength(1);
     expect((await members(old)).sort()).toEqual([priya.email, wes.email].sort());
   });
+
+  it("W-11: a rerun that makes nothing reports 0, not the nests it looked at", async () => {
+    const { migrateGeneralChannels, GENERAL_MIGRATION } = await import("../src/channels/general.js");
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("DELETE FROM schema_migrations WHERE id = ?", [GENERAL_MIGRATION]);
+    expect(await migrateGeneralChannels()).toBe(0);
+    expect(await getDb().get("SELECT id FROM schema_migrations WHERE id = ?", [GENERAL_MIGRATION])).toBeTruthy();
+  });
+});
+
+describe("W-2: #general is chat, never a document change", () => {
+  it("W-2: Home's 'Changed since your last visit' does not list #general for a member", async () => {
+    process.env.EXPERIMENTAL_DOC_STREAM = "true";
+    try {
+      const since = new Date(Date.now() - 60_000).toISOString();
+      const nest = (await post(priya, "/nests", { name: "Briefed" })).data.nest.id as string;
+      expect((await addCollab(ed.email, "read", nest)).status).toBeLessThan(300);
+      const { buildBriefing } = await import("../src/hootie/briefing.js");
+      const b = await buildBriefing({ userId: ed.userId, email: ed.email, since, onlyNestId: nest });
+      expect(b.changed.map((l) => l.node_id)).not.toContain("nodes/channels/general");
+      expect(b.changed_total).toBe(0);
+    } finally {
+      delete process.env.EXPERIMENTAL_DOC_STREAM;
+    }
+  });
 });
 
 describe("PO-1853 EX-9: add someone who is not in the nest, from where you are", () => {
@@ -223,6 +248,26 @@ describe("PO-1853 EX-10: a team from the nest's people", () => {
     const m = await rpc(priya, `/nests/${juniper}/mcp`, "context_nest_teams", { action: "create", name: "Readers", members: [vic.email] });
     expect(m.isError, m.text).toBe(false);
     expect(m.text).toMatch(/Made the team "Readers"/);
+  });
+
+  it("W-4: a team of people who already hold their role asks no billing confirm (REST and MCP)", async () => {
+    const nest = (await post(priya, "/nests", { name: "Seats" })).data.nest.id as string;
+    expect((await addCollab(wes.email, "write", nest)).status).toBeLessThan(300);
+    expect((await addCollab(ed.email, "read", nest)).status).toBeLessThan(300);
+    // No X-Confirm-Billing: nobody's billed role rises, so nothing to confirm.
+    const res = await app.request(`/nests/${nest}/teams`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${priya.apiKey}` },
+      body: JSON.stringify({ name: "Writers", members: [wes.email, ed.email] }),
+    });
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(201);
+    expect(body.team.members.map((m: { email: string; role: string }) => [m.email, m.role]).sort()).toEqual([
+      [ed.email, "viewer"],
+      [wes.email, "editor"],
+    ]);
+    const m = await rpc(priya, `/nests/${nest}/mcp`, "context_nest_teams", { action: "create", name: "Writers 2", members: [wes.email] });
+    expect(m.isError, m.text).toBe(false);
   });
 });
 

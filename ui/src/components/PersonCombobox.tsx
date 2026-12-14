@@ -12,7 +12,7 @@
  * teams the caller already reaches (never the deployment's whole roster). They
  * are a convenience: the add itself is re-checked server-side.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { reads } from "../lib/queries";
@@ -38,6 +38,8 @@ export interface PersonComboboxProps {
   testId?: string;
   /** The cursor starts here (the Invite dialog, PO-1853 EX-11). */
   autoFocus?: boolean;
+  /** The text box, for a form that puts the cursor back after a send (walk W-5). */
+  inputRef?: Ref<HTMLInputElement>;
 }
 
 export function PersonCombobox({
@@ -51,6 +53,7 @@ export function PersonCombobox({
   className,
   testId,
   autoFocus,
+  inputRef,
 }: PersonComboboxProps) {
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
@@ -124,6 +127,7 @@ export function PersonCombobox({
         disabled={disabled}
         data-testid={testId}
         autoFocus={autoFocus}
+        ref={inputRef}
         role="combobox"
         aria-expanded={open}
         aria-autocomplete="list"

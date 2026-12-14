@@ -28,6 +28,9 @@ import { ChatSheet, SheetClose } from "./ChatSheet";
 import { MemberAvatar, PeoplePicker, pickKey, type Candidate } from "./Presence";
 import { ErrorState } from "./States";
 import { channelLabel } from "../../lib/channels";
+import { roleAtLeast } from "../../lib/empty-state";
+import { claimInviteOffers, mentionInviteFrom, shortName } from "../../lib/mention-invite";
+import { InviteOfferCard, offerRows, type OfferRow } from "../MentionInviteHost";
 
 function MemberList({ rows, testId, onRemove }: { rows: MemberRow[]; testId: string; onRemove?: (r: MemberRow) => void }) {
   return (
@@ -53,6 +56,24 @@ function MemberList({ rows, testId, onRemove }: { rows: MemberRow[]; testId: str
   );
 }
 
+/**
+ * "Add people" for this person (walk W-9). Someone who may share the nest
+ * (an editor or more) may also type an address from outside it (EX-9). A
+ * reader adds only people already in the nest, so once they are all here
+ * there is nothing to add and no button.
+ */
+export function addPeopleFor(
+  permission: string | null | undefined,
+  people: readonly MentionMember[],
+  inList: ReadonlySet<string>,
+  me: string | null,
+): { show: boolean; outsiders: boolean } {
+  const outsiders = roleAtLeast(permission, "write");
+  const mine = (me ?? "").toLowerCase();
+  const left = people.some((p) => p.email.toLowerCase() !== mine && !inList.has(pickKey({ kind: "person", email: p.email, name: p.name || p.email })));
+  return { show: outsiders || left, outsiders };
+}
+
 export function MembersPanel({
   open,
   onOpenChange,
@@ -65,6 +86,7 @@ export function MembersPanel({
   onAdd,
   onRemove,
   inviteAgent = false,
+  permission,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -81,6 +103,8 @@ export function MembersPanel({
   onRemove?: (email: string) => Promise<void>;
   /** Open on "Invite agent" (the header button) rather than the member list. */
   inviteAgent?: boolean;
+  /** The caller's nest role (GET /nests/:id `permission`): what "Add people" offers (W-9). */
+  permission: string | null;
 }) {
   const conv = channel.conversation;
   const members = useQuery({
@@ -102,6 +126,17 @@ export function MembersPanel({
   const inList = useMemo(() => new Set(rows.map((r) => r.key)), [rows]);
   // A dm is two people by definition; the server refuses to grow one.
   const canAdd = !channel.archived && channel.can_post && conv?.kind !== "dm";
+  const adds = addPeopleFor(permission, people, inList, me);
+
+  // PO-1853 EX-9, walk W-1: someone typed who is not in the nest. The
+  // add-to-the-nest card opens here, in the sheet (a card at page level would
+  // sit behind it), so this channel's offers are claimed while it is open.
+  const [offer, setOffer] = useState<OfferRow[]>([]);
+  useEffect(() => {
+    if (!open || conv) return;
+    return claimInviteOffers(nestId, channel.id);
+  }, [open, conv, nestId, channel.id]);
+  const settleOffer = (gone: OfferRow[]) => setOffer((cur) => cur.filter((r) => !gone.includes(r)));
 
   // PO-1555 EX-3: a channel that keeps its own nest says so, and what the
   // person will read, before anyone is added. The server's text is shown.
@@ -119,9 +154,11 @@ export function MembersPanel({
     } catch (e) {
       const err = e as (Error & { status?: number; body?: { code?: string } }) | undefined;
       if (err?.status === 409 && err.body?.code === "nest_notice") setNotice(err.message);
-      // Not in the nest (PO-1853 EX-9): the add-to-the-nest card has opened over
-      // this panel; it adds them to the nest and to this channel in one step.
+      // Not in the nest (PO-1853 EX-9): the add-to-the-nest card, in this
+      // sheet; it adds them to the nest and to this channel in one step.
       else if (err?.status === 409 && err.body?.code === "not_in_nest") {
+        const made = mentionInviteFrom(`/nests/${nestId}`, "POST", err.body);
+        setOffer(made ? offerRows(made) : []);
         setPicked([]);
         setAdding(false);
       } else toast.error(err?.message || "Could not add them");
@@ -133,7 +170,19 @@ export function MembersPanel({
   const title = conv ? (conv.kind === "dm" ? "In this conversation" : "In this group") : `Members of ${channelLabel(channel)}`;
 
   return (
-    <ChatSheet open={open} onOpenChange={onOpenChange} side="right" title={title} width="min(100vw, 24rem)" testId="chat-members">
+    <ChatSheet
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) setOffer([]);
+        onOpenChange(o);
+      }}
+      side="right"
+      title={title}
+      width="min(100vw, 24rem)"
+      testId="chat-members"
+      // Escape with the offer open cancels the offer (the card says so), not the sheet.
+      onEscapeKeyDown={(e) => offer.length > 0 && e.preventDefault()}
+    >
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>
         <SheetClose />
@@ -204,11 +253,25 @@ export function MembersPanel({
             }
           }} />
         )}
-        {canAdd && !invitingAgent && (
+        {offer.length > 0 && (
+          <InviteOfferCard
+            rows={offer}
+            className="mx-2 mt-3"
+            onDone={(done) => {
+              settleOffer(done);
+              if (done.length) void members.refetch();
+            }}
+            onNotNow={(which) => {
+              settleOffer(which);
+              toast.message(which.length === 1 ? `${shortName(which[0].person)} was not added` : `${which.length} people were not added`);
+            }}
+          />
+        )}
+        {canAdd && !invitingAgent && offer.length === 0 && (
           <div className="mt-3 border-t px-2 pt-3">
             {adding ? (
               <div className="space-y-3">
-                <PeoplePicker people={people} agents={agents} me={me} exclude={inList} picked={picked} onToggle={(c) => setPicked((cur) => (cur.some((x) => pickKey(x) === pickKey(c)) ? cur.filter((x) => pickKey(x) !== pickKey(c)) : [...cur, c]))} autoFocus testId="member-add-picker" outsiders={!conv} />
+                <PeoplePicker people={people} agents={agents} me={me} exclude={inList} picked={picked} onToggle={(c) => setPicked((cur) => (cur.some((x) => pickKey(x) === pickKey(c)) ? cur.filter((x) => pickKey(x) !== pickKey(c)) : [...cur, c]))} autoFocus testId="member-add-picker" outsiders={!conv && adds.outsiders} />
                 <div className="flex justify-end gap-2">
                   <Button size="sm" variant="ghost" onClick={() => (setAdding(false), setPicked([]))} disabled={busy}>
                     Cancel
@@ -221,9 +284,11 @@ export function MembersPanel({
               </div>
             ) : (
               <div className="flex gap-2">
-                <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="member-add">
-                  <UserPlus className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Add people
-                </Button>
+                {adds.show && (
+                  <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="member-add">
+                    <UserPlus className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Add people
+                  </Button>
+                )}
                 <Button size="sm" variant="outline" onClick={() => setInvitingAgent(true)} data-testid="member-invite-agent">
                   <Bot className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Invite agent
                 </Button>

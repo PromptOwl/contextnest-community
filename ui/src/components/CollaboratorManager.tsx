@@ -143,6 +143,12 @@ export function CollaboratorManager({
   const [invitePermission, setInvitePermission] =
     useState<Collaborator["permission"]>("read");
   const [adding, setAdding] = useState(false);
+  // After each send the cursor goes back to the address box for the next
+  // person (walk W-5): the box is disabled while a send runs, which drops focus.
+  const personInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!adding) personInput.current?.focus();
+  }, [adding]);
   const [error, setError] = useState<string | null>(null);
   const [inviteReviewer, setInviteReviewer] = useState(false);
   // The steward roster's read (shared cache) — backs each row's Reviewer switch.
@@ -453,6 +459,7 @@ export function CollaboratorManager({
                   .filter(Boolean)}
                 testId="collab-person-input"
                 autoFocus
+                inputRef={personInput}
               />
               <Select
                 value={invitePermission}

@@ -646,8 +646,8 @@ export async function shareTeamWithNest(params: {
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
   /** Every member already holds their role on the nest (createTeamFromNest):
-   *  the share grants nothing new, so it does not turn stewardship on and
-   *  tells nobody they were given access. */
+   *  the share grants nothing new, so it asks no billing confirm, does not
+   *  turn stewardship on and tells nobody they were given access. */
   fromNestMembers?: boolean;
 }): Promise<SharedTeamRef[]> {
   await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
@@ -659,7 +659,9 @@ export async function shareTeamWithNest(params: {
   const roster = (await db.get("SELECT members FROM teams WHERE id = ?", [params.teamId])) as
     | { members?: string }
     | undefined;
-  if (roster) await assertTeamRolesFit(params.teamId, parseMembers(roster.members), true);
+  // Made from the nest's own people, each at the role they already hold there:
+  // nobody's billed role rises, so there is nothing to confirm (walk W-4).
+  if (roster && !params.fromNestMembers) await assertTeamRolesFit(params.teamId, parseMembers(roster.members), true);
   const refs = await db.transaction(async (tx) => {
     const team = (await tx.get(
       "SELECT id, name, owner_id, members FROM teams WHERE id = ?",

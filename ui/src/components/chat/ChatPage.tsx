@@ -562,6 +562,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           people={data.roster.people}
           agents={data.roster.agents}
           inviteAgent={invitingAgent}
+          permission={permission}
           onAdd={async (member, confirmNest) => {
             await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });

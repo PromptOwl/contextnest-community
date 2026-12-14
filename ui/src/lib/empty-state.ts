@@ -30,6 +30,10 @@ export interface EmptyStep {
  * never shown and then taken away.
  */
 export function stepsFor(steps: readonly EmptyStep[] | undefined, permission: string | null | undefined): EmptyStep[] {
-  const mine = ROLE_RANK[permission as NestRole] ?? 0;
-  return (steps ?? []).filter((s) => !s.need || mine >= ROLE_RANK[s.need]);
+  return (steps ?? []).filter((s) => !s.need || roleAtLeast(permission, s.need));
+}
+
+/** Whether this nest role (`permission`, unknown = none) reaches `need`. */
+export function roleAtLeast(permission: string | null | undefined, need: NestRole): boolean {
+  return (ROLE_RANK[permission as NestRole] ?? 0) >= ROLE_RANK[need];
 }
