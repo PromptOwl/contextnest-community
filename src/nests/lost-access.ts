@@ -23,10 +23,11 @@ import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
 export async function settleLostAccess(nestId: string, userIds: Iterable<string>): Promise<void> {
   const people = [...new Set(userIds)].filter(Boolean);
   if (people.length === 0) return;
-  const { announceWork } = await import("../me/work-events.js");
+  const { announceWork, forgetHearing } = await import("../me/work-events.js");
   for (const userId of people) {
     await dropOrphanChatMemberships(getDb(), { nestId, userId });
     await dropPersonalPinsIfGone(nestId, userId);
+    forgetHearing(userId); // their cached "may hear" answers are stale now (PO-1681)
     announceWork(userId, "chat");
   }
   await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);

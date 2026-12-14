@@ -169,9 +169,22 @@ export async function mentionInviteOffer(params: {
   }
 }
 
+/** The pre-PO-1788 fields, kept so outside clients of the write answers keep working. */
+interface LegacyInviteFields {
+  not_in_nest?: Array<{ name: string; email: string; display_name: string }>;
+  invite_action?: "share" | "ask";
+}
+
 /** The offer's fields for a response, or nothing. */
-export function inviteFields(offer: InviteOffer | null | undefined): Partial<InviteOffer> {
-  return offer?.needs_access.length ? offer : {};
+export function inviteFields(offer: InviteOffer | null | undefined): Partial<InviteOffer> & LegacyInviteFields {
+  if (!offer?.needs_access.length) return {};
+  const off = offer.needs_access.filter((p) => !p.in_nest);
+  if (!off.length) return offer;
+  return {
+    ...offer,
+    not_in_nest: off.map(({ name, email, display_name }) => ({ name, email, display_name })),
+    invite_action: off.some((p) => p.can_add.includes("nest")) ? "share" : "ask",
+  };
 }
 
 /** One line for an MCP tool's text result; "" when there is no offer. */

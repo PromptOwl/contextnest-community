@@ -1581,7 +1581,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     }
   }
   const client = attributeRequest(c, body.client);
-  await updateNode(
+  const { version: edited } = await updateNode(
     nestId,
     nodeId,
     {
@@ -1603,6 +1603,8 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
     baseUrl: requestBaseUrl(c.req.url),
     client,
     withEdits: true,
+    // Publish the reviewer's edit, never an author save that landed after it.
+    baseVersion: edited,
   });
   return c.json({ review });
 });
