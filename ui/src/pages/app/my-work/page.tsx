@@ -1080,7 +1080,7 @@ export default function MyWorkPage() {
                   }
                   hint={
                     {
-                      review: "Changes someone asks you to approve show up here.",
+                      review: "Changes someone sends you to review show up here.",
                       sent_back: "A change a reviewer sends back to you shows up here, with their reason.",
                       drafts: "A document you edit but have not sent for review shows up here.",
                       mine: "A change you send for review shows up here until someone decides it.",

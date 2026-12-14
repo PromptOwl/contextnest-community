@@ -489,12 +489,15 @@ describe("PO-1788: naming someone who cannot edit a document offers to add them"
     expect(entry(r.needs_access, ada.email)).toBeUndefined();
   });
 
-  it("EX-15 with the people directory off, Sal (off the roster) is not listed but Dana (on it) is", async () => {
+  // PO-1853 EX-9: a typed full address is offered with the directory off too,
+  // exactly as a made-up one would be, so the answer confirms no account.
+  it("EX-15 / PO-1853 EX-9: with the people directory off, Sal's typed address is offered like any address, and Dana (on the roster) is listed", async () => {
     const node = await newDoc("Service Line EX-15");
     process.env.PEOPLE_SUGGEST_ALL_USERS = "false";
     try {
       const r = await save(priya, node, `@${sal.email} and @${dana.email}`);
-      expect(emails(r.needs_access)).toEqual([dana.email]);
+      expect(emails(r.needs_access).sort()).toEqual([dana.email, sal.email].sort());
+      expect(entry(r.needs_access, sal.email)).toMatchObject({ in_nest: false });
       expectOwnerOfferForReader(r, node);
     } finally {
       process.env.PEOPLE_SUGGEST_ALL_USERS = "true";
