@@ -869,6 +869,28 @@ describe("A6: SLA escalation", () => {
     }
   });
 
+  it("a request that reached the person only in a burst summary gets its own Overdue DM when it escalates", async () => {
+    await db().run("UPDATE nests SET review_sla_hours = 1 WHERE id = ?", [N]);
+    try {
+      for (let i = 0; i < 5; i++) await submitted();
+      const { review: r } = await submitted(); // the 6th in 2 minutes: batched into the summary
+      expect((await dmFor(r.id, dana.userId)).state).toBe("batched");
+      // Hours later the burst is long over, and only this review is due.
+      await db().run("UPDATE surface_approval_dms SET created_at = '2000-01-01T00:00:00.000Z'");
+      await db().run("UPDATE review_requests SET escalation_level = 3 WHERE nest_id = ? AND status = 'pending' AND id <> ?", [N, r.id]);
+      slack.posted.length = 0;
+      const ran = await S.sla.reviewSlaTick(Date.now() + 2 * 3_600_000);
+      expect(ran.find((e) => e.reviewId === r.id)?.level).toBe(2);
+      await S.work.waitForSurfacesWork();
+      const dm = postsTo("U_DANA").find((x) => actionIds(x).includes("review_approve"));
+      expect(dm).toBeTruthy();
+      expect(JSON.stringify(blocks(dm!))).toContain("Overdue");
+      expect((await dmFor(r.id, dana.userId)).state).toBe("open");
+    } finally {
+      await db().run("UPDATE nests SET review_sla_hours = NULL WHERE id = ?", [N]);
+    }
+  });
+
   it("a reviewer whose first DM failed gets one when the review escalates", async () => {
     await db().run("UPDATE nests SET review_sla_hours = 1 WHERE id = ?", [N]);
     try {
@@ -1079,6 +1101,15 @@ describe("approval blocks", () => {
     expect(s).toContain("Prime");
     expect(s).not.toContain("javascript:");
     expect(bk.approvalBlocksValid(out)).toBe(true);
+  });
+
+  it("a burst summary without PUBLIC_BASE_URL is its text alone, with no button", async () => {
+    const bk = await import("../src/surfaces/adapters/slack/approval-blocks.js");
+    const out = bk.renderSummaryDm(3, null);
+    expect(out.text).toBe("3 more review requests came in at once. They're waiting in My Work.");
+    expect(out.blocks).toHaveLength(1);
+    expect(out.blocks.some((b: any) => b.type === "actions")).toBe(false);
+    expect(bk.approvalBlocksValid(out.blocks)).toBe(true);
   });
 });
 

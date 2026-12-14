@@ -395,7 +395,10 @@ async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; 
   const now = Date.now();
   // A DM the surface refused before doesn't keep the place: a later event for
   // this review (an escalation) may send it. Its failure stays in the message log.
-  await db.run("DELETE FROM surface_approval_dms WHERE review_id = ? AND install_id = ? AND community_user_id = ? AND kind = 'review' AND state = 'failed'", [
+  // On escalation, a request that reached the person only inside a burst
+  // summary (C3, `batched`) gets its own Overdue DM too (A6).
+  const stale = overdue ? "('failed', 'batched')" : "('failed')";
+  await db.run(`DELETE FROM surface_approval_dms WHERE review_id = ? AND install_id = ? AND community_user_id = ? AND kind = 'review' AND state IN ${stale}`, [
     r.id,
     link.install_id,
     person.userId,
