@@ -25,7 +25,7 @@ import { ConversationIcon } from "./Presence";
 import { InlineThread, type ThreadRead } from "./InlineThread";
 
 const NO_ONE: ReadonlySet<string> = new Set();
-import { EmptyState } from "./States";
+import { EmptyState } from "../EmptyState";
 import { ChannelIcon } from "./ChannelIcon";
 
 export interface ConversationProps {
@@ -282,6 +282,7 @@ export function Conversation(p: ConversationProps) {
                     : "Nothing has been posted in this channel."
               }
               className="h-full"
+              testId="empty-messages"
             />
           ) : (
             rows.map((row) =>

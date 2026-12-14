@@ -19,6 +19,7 @@
  * who gets it with the "what's missing" notice and the way to fix it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "./EmptyState";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUp,
@@ -714,7 +715,14 @@ function PickNest({
         {name} answers about one nest at a time. Which one?
       </p>
       {nests.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No nests yet.</p>
+        // PO-1853 EX-8: Hootie's first open with no nest says what to do first.
+        <EmptyState
+          compact
+          title="You have no nest yet."
+          hint={`${name} answers from a nest's documents. Make a nest from the Nests page, or ask someone to add you to theirs.`}
+          steps={[{ label: "Go to Nests", href: "/app/nests" }]}
+          testId="hootie-no-nests"
+        />
       ) : (
         <ul className="space-y-1" data-testid="hootie-nest-list">
           {nests.map((n) => (

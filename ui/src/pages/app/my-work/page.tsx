@@ -2,6 +2,7 @@
  * MyWorkPage — My Work (/my-work): tasks assigned to you, the cross-nest review inbox, what you are waiting on, and watcher notifications.
  */
 import { useState, useEffect, type ReactNode } from "react";
+import { EmptyState } from "../../../components/EmptyState";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import {
@@ -1068,8 +1069,8 @@ export default function MyWorkPage() {
                   </Button>
                 </div>
               ) : !workLoading && !firstRow && (
-                <p className="px-4 py-10 text-center text-sm text-muted-foreground" data-testid="my-work-no-approvals">
-                  {
+                <EmptyState
+                  title={
                     {
                       review: "You're all caught up — nothing waiting on you.",
                       sent_back: "Nothing has been sent back to you.",
@@ -1077,7 +1078,16 @@ export default function MyWorkPage() {
                       mine: "You are not waiting on anyone.",
                     }[queue]
                   }
-                </p>
+                  hint={
+                    {
+                      review: "Changes someone asks you to approve show up here.",
+                      sent_back: "A change a reviewer sends back to you shows up here, with their reason.",
+                      drafts: "A document you edit but have not sent for review shows up here.",
+                      mine: "A change you send for review shows up here until someone decides it.",
+                    }[queue]
+                  }
+                  testId="my-work-no-approvals"
+                />
               )}
               {(draftData?.pagination.total ?? 0) > (draftData?.drafts.length ?? 0) && (queue === "drafts" || queue === "sent_back") && (
                 <p className="px-4 py-3 text-xs text-muted-foreground">
@@ -1221,7 +1231,7 @@ export default function MyWorkPage() {
               onPage={goToMentionsPage}
             />
           ) : (
-            <p className="text-sm text-muted-foreground" data-testid="my-work-tab-empty">No mentions waiting on you.</p>
+            <EmptyState compact title="No mentions waiting on you." hint="When someone @mentions you in a document or a channel, it shows up here." testId="my-work-tab-empty" />
           ))}
           {tab === "notifications" && ((work.notifications?.length ?? 0) > 0 ? (
                 <div className="rounded-lg border border-amber-300/50 bg-amber-500/5">
@@ -1315,7 +1325,7 @@ export default function MyWorkPage() {
                   )}
                 </div>
           ) : (
-            <p className="text-sm text-muted-foreground" data-testid="my-work-tab-empty">No notifications.</p>
+            <EmptyState compact title="No notifications." hint="Nests you are added to, decisions on your changes and replies to you show up here." testId="my-work-tab-empty" />
           ))}
         </div>
       )}

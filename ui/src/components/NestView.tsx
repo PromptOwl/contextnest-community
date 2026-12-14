@@ -61,6 +61,7 @@ import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
 import { NestPinButton } from "./NestPinButton";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
+import type { NestRole } from "@/lib/empty-state";
 import {
   DEFAULT_NEST_TAB,
   nestLandingView,
@@ -892,6 +893,9 @@ export function NestView({
   // canReviewNode for scope resolution, so it isn't destructured here.
   const { canManage, collabCanWrite, canEditDocs, isReadOnly, isReaderView } =
     caps;
+  // The caller's role for an empty screen's next steps (PO-1853 EX-6 to EX-8):
+  // what the header's gates already say, as one word.
+  const role: NestRole = isReadOnly ? "read" : canManage ? "admin" : canEditDocs ? "write" : "read";
 
   // Reader Mode shows the whole nest at once: the nav lists every folder's
   // pages without a click, and a home page outside the first folder still
@@ -1919,11 +1923,11 @@ export function NestView({
           />
           {shellReady && censusSettled && stats.total === 0 && knownFolders.length === 0 ? (
             <EmptyNest
-              canWrite={!isReadOnly && canEditDocs}
+              role={role}
               onNewDocument={() => onOpenDocument("new")}
-              onImport={canEditDocs && !isReadOnly ? () => setImportMenuOpen(true) : undefined}
-              // Same gate as the header's Add with AI button.
-              onAddWithAI={!isReadOnly ? () => setShowGenerate(true) : undefined}
+              onImport={() => setImportMenuOpen(true)}
+              onAddWithAI={() => setShowGenerate(true)}
+              onInvite={systemNest ? undefined : () => setInviteOpen(true)}
             />
           ) : (
           <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>

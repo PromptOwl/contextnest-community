@@ -97,9 +97,10 @@ export function appsEmptyText(assistant: string): { lead: string; askHootie: str
 
 /**
  * Which actions the empty line offers, or null for no line. Nothing while
- * the doc pins switch is off or once there is an app. New → App only for
- * someone who can write to the nest; ask Hootie only while Hootie is on.
- * With neither, the line is hidden: a hint with nothing to do is noise.
+ * the doc pins switch is off or once there is an app. Both actions build an
+ * app, so both are for someone who can write to the nest (PO-1853 EX-7,
+ * friction audit FR-13: a reader was offered "ask Hootie" to build one);
+ * ask Hootie only while Hootie is on. With neither, the line is hidden.
  */
 export function appsEmptyActions(i: {
   docPinsEnabled: boolean;
@@ -108,7 +109,7 @@ export function appsEmptyActions(i: {
   hootieEnabled: boolean;
 }): { askHootie: boolean; newApp: boolean } | null {
   if (!i.docPinsEnabled || i.appCount > 0) return null;
-  const out = { askHootie: i.hootieEnabled, newApp: i.canWrite };
+  const out = { askHootie: i.hootieEnabled && i.canWrite, newApp: i.canWrite };
   return out.askHootie || out.newApp ? out : null;
 }
 
