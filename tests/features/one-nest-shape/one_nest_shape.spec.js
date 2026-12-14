@@ -43,7 +43,7 @@ const WRITE = { timeout: 30_000 };
 const SETUP_TITLES = {
   template: 'Template',
   sources: 'Sources: what fills this nest',
-  agents: 'Agents that keep it current',
+  agents: 'Metacognition agents',
   access: 'Who can read it, and how changes are reviewed',
   'opens-on': 'Where it opens',
 };

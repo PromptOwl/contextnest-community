@@ -9,12 +9,35 @@ import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
 /** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
 export const HIRED_AGENT_OWNER_BACKFILL = `
   UPDATE hired_agents SET hired_by_user_id = (
     SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
   ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
+
+/**
+ * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
+ * Slack account link makes the person a reader) as `automatic`; every other
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 117 (was 114).
+ * Decision to flip: drop this UPDATE and every existing nest asks the owner.
+ */
+export const SLACK_LINK_ACCESS_BACKFILL = `
+  UPDATE nests SET slack_link_access = 'automatic'
+   WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
+
+/**
+ * Migrations renumbered when the rollups were stacked on development whose
+ * re-run would be unsafe: the new id → the ids it was applied under before.
+ * Ids are matched by their full string, so without this a database that ran
+ * one under its old id would run it again. Shared with Postgres. (A renumber
+ * whose DDL is IF NOT EXISTS needs no entry: a re-run is harmless.)
+ */
+export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
+  // ADD COLUMN, and a backfill that must run once.
+  "117_nest_slack_link_access": ["109_nest_slack_link_access", "114_nest_slack_link_access"],
+};
 
 export function runMigrations(db: Database.Database): void {
   db.exec(`
@@ -321,6 +344,13 @@ export function runMigrations(db: Database.Database): void {
     db
       .prepare("INSERT OR IGNORE INTO schema_migrations (id) VALUES (?)")
       .run(id);
+
+  // A migration that ran under an old id is recorded under its new one too,
+  // before anything runs: it is not run again, and the status page's
+  // migration head (ops/status.ts) is not left behind.
+  for (const [id, before] of Object.entries(RENUMBERED_MIGRATIONS)) {
+    if (!hasMigration(id) && before.some(hasMigration)) recordMigration(id);
+  }
 
   // 002: PromptOwl parity — role set, tag/email normalization, node_tag_index
   if (!hasMigration("002_steward_parity")) {
@@ -3032,6 +3062,18 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("117_surface_connect_slack");
   }
 
+  // 117: what a Slack account link does to nest access (PO-1624): ask_owner
+  //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
+  //   PR, then 114; renumbered after rollup 3's 116 when the rollups were
+  //   stacked (RENUMBERED_MIGRATIONS keeps a database that ran 114 from
+  //   adding the column twice or re-running the backfill).
+  if (!hasMigration("117_nest_slack_link_access")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
+    })();
+    recordMigration("117_nest_slack_link_access");
+  }
+
   // 118: Approvals in Slack (PO-1762, PRD §A–C, E). One row per DM the Nest
   //   app sends about a review (the request with its buttons, a burst
   //   summary, the submitter's verdict), and the admin switch "Send approvals
@@ -3045,6 +3087,17 @@ export function runMigrations(db: Database.Database): void {
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     })();
     recordMigration("118_surface_approval_dms");
+  }
+
+  // 120: chat membership rows left behind by people removed from a private
+  //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
+  //   person's list as a share; every removal path now drops them as it
+  //   happens (nests/lost-access.ts), and this clears the ones already there
+  //   (walk-through 2 B-1: public-channel rows the person joined themselves too).
+  //   Numbered after the stack's 118 (rollup 5) and 119 (rollup 7).
+  if (!hasMigration("120_orphan_chat_memberships")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("120_orphan_chat_memberships");
   }
 }
 

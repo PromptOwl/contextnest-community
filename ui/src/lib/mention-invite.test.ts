@@ -1,34 +1,68 @@
 import { describe, it, expect } from "vitest";
-import { actionLabel, mentionInviteFrom, promptLine } from "./mention-invite";
+import { mentionInviteFrom } from "./mention-invite";
 
-const sal = { name: "sal@fernhill.test", email: "sal@fernhill.test", display_name: "Sal Outsider" };
+// PO-1788: the write's report is needs_access + node_id + nest_level
+// (it replaced PO-1625's not_in_nest / invite_action).
+const dana = {
+  name: "dana@fernhill.test",
+  email: "dana@fernhill.test",
+  display_name: "Dana Viewer",
+  in_nest: true,
+  can_add: ["document", "nest"],
+};
+const sal = { name: "sal@fernhill.test", email: "sal@fernhill.test", display_name: "Sal Outsider", in_nest: false, can_add: ["nest"] };
+const DOC = "nodes/service-line";
 
-describe("PO-1625: the mention invite prompt", () => {
-  it("EX-1: a post that names someone outside the nest offers Invite", () => {
-    const o = mentionInviteFrom("/nests/n1/nodes/nodes%2Fchannels%2Fbuilds/annotations", "POST", {
-      not_in_nest: [sal],
-      invite_action: "share",
+describe("PO-1788: the add-person offer a write carries", () => {
+  it("EX-1: a document save that names a reader offers the document and the nest", () => {
+    const o = mentionInviteFrom(`/nests/n1/nodes/${encodeURIComponent(DOC)}`, "PATCH", {
+      node: { id: DOC },
+      needs_access: [dana],
+      node_id: DOC,
+      nest_level: "write",
     });
-    expect(o).toEqual({ nestId: "n1", people: [sal], action: "share" });
-    expect(promptLine(sal)).toBe("Sal isn't in this nest. Invite Sal?");
-    expect(actionLabel(sal, "share")).toBe("Invite Sal");
+    expect(o).toEqual({ nestId: "n1", nodeId: DOC, nestLevel: "write", people: [dana] });
   });
 
-  it("EX-3: a viewer is offered to ask an owner", () => {
-    const o = mentionInviteFrom("/nests/n1/nodes/x", "PATCH", { not_in_nest: [sal], invite_action: "ask" });
-    expect(o?.action).toBe("ask");
-    expect(actionLabel(sal, "ask")).toBe("Ask an owner to invite Sal");
+  it("EX-7: several people come back as one offer, each with its own in_nest and can_add", () => {
+    const o = mentionInviteFrom("/nests/n1/nodes", "POST", { needs_access: [dana, sal], node_id: DOC, nest_level: "write" });
+    expect(o?.people).toEqual([dana, sal]);
+    expect(o?.people.map((p) => p.in_nest)).toEqual([true, false]);
+    expect(o?.people.map((p) => p.can_add)).toEqual([["document", "nest"], ["nest"]]);
   });
 
-  it("no offer: a read, an empty list, no action (EX-9, EX-10, EX-11), or a path outside a nest", () => {
-    expect(mentionInviteFrom("/nests/n1/x", "GET", { not_in_nest: [sal], invite_action: "share" })).toBeNull();
-    expect(mentionInviteFrom("/nests/n1/x", "POST", { not_in_nest: [], invite_action: "share" })).toBeNull();
-    expect(mentionInviteFrom("/nests/n1/x", "POST", { not_in_nest: [sal], invite_action: null })).toBeNull();
-    expect(mentionInviteFrom("/me/x", "POST", { not_in_nest: [sal], invite_action: "share" })).toBeNull();
+  it("EX-5 / EX-6: an empty can_add is kept (the popup offers Ask an owner)", () => {
+    const ask = { ...dana, can_add: [] };
+    const o = mentionInviteFrom(`/nests/n1/nodes/x/annotations`, "POST", { needs_access: [ask], node_id: "x", nest_level: "write" });
+    expect(o?.people[0].can_add).toEqual([]);
+    expect(o?.nodeId).toBe("x");
   });
 
-  it("an email-only person is named by the email", () => {
-    const p = { name: "x@y.test", email: "x@y.test", display_name: "x@y.test" };
-    expect(promptLine(p)).toBe("x@y.test isn't in this nest. Invite x@y.test?");
+  it("EX-16: a channel post carries nest_level read", () => {
+    const o = mentionInviteFrom("/nests/n1/nodes/nodes%2Fchannels%2Fbuilds/annotations", "POST", {
+      needs_access: [sal],
+      node_id: "nodes/channels/builds",
+      nest_level: "read",
+    });
+    expect(o).toEqual({ nestId: "n1", nodeId: "nodes/channels/builds", nestLevel: "read", people: [sal] });
+  });
+
+  it("an encoded nest id is decoded", () => {
+    expect(mentionInviteFrom("/nests/n%201/nodes", "POST", { needs_access: [sal], node_id: DOC, nest_level: "write" })?.nestId).toBe("n 1");
+  });
+
+  it("no offer: a read, an empty or absent list (EX-9, EX-11, EX-12), the old PO-1625 keys, or a path outside a nest", () => {
+    expect(mentionInviteFrom("/nests/n1/x", "GET", { needs_access: [sal], node_id: DOC, nest_level: "write" })).toBeNull();
+    expect(mentionInviteFrom("/nests/n1/x", "POST", { needs_access: [], node_id: DOC, nest_level: "write" })).toBeNull();
+    expect(mentionInviteFrom("/nests/n1/x", "POST", { node: { id: DOC } })).toBeNull();
+    expect(mentionInviteFrom("/nests/n1/x", "POST", { not_in_nest: [sal], invite_action: "share" })).toBeNull();
+    expect(mentionInviteFrom("/me/x", "POST", { needs_access: [sal], node_id: DOC, nest_level: "write" })).toBeNull();
+    expect(mentionInviteFrom("/nests/n1/x", "POST", null)).toBeNull();
+  });
+
+  it("entries without an email are dropped; none left means no offer", () => {
+    const o = mentionInviteFrom("/nests/n1/x", "POST", { needs_access: [{ name: "x" }, sal], node_id: DOC, nest_level: "write" });
+    expect(o?.people).toEqual([sal]);
+    expect(mentionInviteFrom("/nests/n1/x", "POST", { needs_access: [{ name: "x" }], node_id: DOC, nest_level: "write" })).toBeNull();
   });
 });
