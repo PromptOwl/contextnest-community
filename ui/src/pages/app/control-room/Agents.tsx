@@ -16,7 +16,8 @@ import { getRollups, listSurfacesBindings } from "../../../lib/api";
 import { RegisterAgentDialog } from "../../../components/RegisterAgentDialog";
 import { ListenerSettings } from "./ListenerSettings";
 import { SOURCE_LABEL, SOURCE_TEXT, agentRows, fmtWhen, usd, withIdleListeners, type AgentRow } from "../../../lib/control-room-overview";
-import { AgentIcon, Card, CardHead, EmptyState, ErrorLine, Loading, Mono, ToneBadge } from "./parts";
+import { AgentIcon, Card, CardHead, ErrorLine, Loading, Mono, ToneBadge } from "./parts";
+import { EmptyState } from "@/components/EmptyState";
 import { useRead, type ControlRoomScope } from "./scope";
 import { cn } from "@/lib/utils";
 
@@ -52,9 +53,13 @@ export function Agents({ scope, onManageKeys }: { scope: ControlRoomScope; onMan
       {roll.error && !roll.data && <ErrorLine text={roll.error} />}
       {!roll.data && !roll.error && <Loading what="the agents" />}
       {rows && rows.length === 0 && (
-        <EmptyState icon={Bot} title="No agents have reported yet" testId="cr-empty-agents">
-          Listeners appear here once Slack is set up. Agents you run yourself, like Claude Code or a scheduled script, appear as soon as they post their first run.
-        </EmptyState>
+        <EmptyState
+          icon={Bot}
+          title="No agents have reported yet"
+          hint="Listeners appear here once Slack is set up. Agents you run yourself, like Claude Code or a scheduled script, appear as soon as they post their first run."
+          testId="cr-empty-agents"
+          className="rounded-lg border border-dashed py-8"
+        />
       )}
       {rows && rows.length > 0 && <AgentList rows={rows} days={range.days.length} arrived={arrived} nestName={scope.nestName} knownNest={(id) => scope.nests.some((n) => n.id === id)} showNest={!nestId && scope.nests.length > 1} onSaved={() => setSaves((n) => n + 1)} />}
       <ConnectCard scope={scope} onManageKeys={onManageKeys} />

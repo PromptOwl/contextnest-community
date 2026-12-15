@@ -170,3 +170,19 @@ describe("the welcome gate on Home", () => {
     expect(homeShowsWelcome(null)).toBe(false);
   });
 });
+
+describe("where the welcome screen says it can be reopened (PO-1555 follow-up)", () => {
+  it("names the page that carries the Getting started button, not Home", async () => {
+    const { WELCOME_REOPEN_HINT } = await import("./onboarding");
+    const { meta } = await import("../pages/app/nests/meta");
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const page = readFileSync(fileURLToPath(new URL("../pages/app/nests/page.tsx", import.meta.url)), "utf8");
+    // The button lives on the nest list page…
+    expect(page).toContain('data-testid="getting-started"');
+    // …and the hint names that page by its own label.
+    // #771's words: "… on All nests."
+    expect(WELCOME_REOPEN_HINT).toBe(`Open this again any time from Getting started on ${meta.label}.`);
+    expect(WELCOME_REOPEN_HINT).not.toMatch(/on Home/);
+  });
+});

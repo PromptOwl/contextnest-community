@@ -248,7 +248,7 @@ export function QuickOpen({ nestId, nestName, nestOnly = false, onSelect, onClos
         </>
       );
     }
-    return "No matches";
+    return "No matches. Try fewer words, or a different spelling.";
   };
 
   return (

@@ -245,10 +245,12 @@ describe("PO-1555: a private channel gets a nest that matches its people", () =>
     expect((await jsonRequest(app, "DELETE", `/nests/${fern}/collaborators/${row.id}`, undefined, priya.apiKey)).status).toBe(200);
     expect(await canRead(alex)).toBe(false);
     expect(await nestCollaborators()).not.toContain(alex.email);
-    // Back on Fernhill, his channel membership counts again (team chat C2:
-    // the channel grant outlives a removal and opens nothing while it lasts),
-    // and the nest follows the channel.
+    // Removal took his channel membership with it (rollup 4 walk-through
+    // W-2: someone removed from a nest keeps nothing). Back on Fernhill he is
+    // not in #leads until he is invited again, and the nest follows the channel.
     expect((await post(priya, `/nests/${fern}/collaborators`, { email: alex.email, permission: "write" })).status).toBe(201);
+    expect(await canRead(alex)).toBe(false);
+    expect((await invite(priya, "leads", alex)).status).toBe(200);
     expect(await canRead(alex)).toBe(true);
   });
 
@@ -349,33 +351,13 @@ describe("PO-1555: a private channel gets a nest that matches its people", () =>
       expect(JSON.stringify(fernSearch.data.nodes ?? [])).not.toContain(id);
     }
 
-    // The nest agent's suggestion, approved by a member: filed as a draft in
-    // the leads nest for review there; an append to a Fernhill document is refused.
-    const { fileProposal } = await import("../src/agents/proposals.js");
-    const card = await fileProposal({
-      nestId: fern,
-      nodeId: "nodes/channels/leads",
-      threadId,
-      channel: "leads",
-      askedBy: priya.email,
-      baseUrl: "http://localhost",
-      pending: { kind: "create_node", target: { title: "Lead hiring plan", content: "Hire two leads in Q1." }, preview: "Hire two leads" } as any,
-    });
-    expect(card.status, card.reason ?? "").toBe("pending");
-    expect(card.nest_id).toBe(leads);
-    expect((await get(priya, `/nests/${leads}/nodes/${card.node_id}`)).status).toBe(200);
-    expect((await get(priya, `/nests/${fern}/nodes/${card.node_id}`)).status).toBe(404);
-    const edit = await fileProposal({
-      nestId: fern,
-      nodeId: "nodes/channels/leads",
-      threadId,
-      channel: "leads",
-      askedBy: priya.email,
-      baseUrl: "http://localhost",
-      pending: { kind: "append", target: { node_id: "nodes/fern-handbook", append: "L5 is 180k" }, preview: "append" } as any,
-    });
-    expect(edit.status).toBe("failed");
-    expect(edit.reason).toMatch(/own nest/);
+    // Hootie in this channel (rollup 6: channel Hootie writes only through the
+    // one Confirm card, #734) is offered no write tools at all, so nothing it
+    // proposes can carry the channel's words into Fernhill. A channel without
+    // its own nest keeps them.
+    const { writesAllowedIn } = await import("../src/agents/ask-nest.js");
+    expect(await writesAllowedIn(fern, "nodes/channels/leads")).toBe(false);
+    expect(await writesAllowedIn(fern, "nodes/channels/general")).toBe(true);
   });
 
   it("EX-7: the last member leaves → the nest is sealed: nobody reads it, it is not public, an admin still sees it", async () => {

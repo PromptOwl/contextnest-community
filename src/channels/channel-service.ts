@@ -38,6 +38,7 @@
  * NotFound for "no such channel" and "can't read it" alike, so nothing here is
  * an existence oracle.
  */
+import { hootieAnswersInChannels } from "../agents/hootie-in-channels.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
@@ -80,10 +81,12 @@ import { emitChatEvent } from "../chat/events.js";
 import { isConversationId, isPrivateChannel, isContainerMember, memberContainers, privateContainerIds, PRIVATE_TAG } from "../chat/containers.js";
 import { conversationPostRefusal } from "../chat/conversations.js";
 import { recordChannelCreator } from "../chat/members.js";
-import { proposalStatuses } from "../agents/proposals.js";
 // Cold start in channels (PO-1549): the nest agent's first message.
 import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerView } from "./opener.js";
 import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
+import { dbTimeMs } from "../shared/db-time.js";
+import { LONGEST_TURN_MS } from "../hootie/turn.js";
+import { settledAtExpr } from "../agents/thread-answer.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -92,8 +95,19 @@ import {
   syncChatNest,
   syncContainerNest,
 } from "../chat/chat-nests.js";
+import type { ConfirmCard } from "../hootie/cards.js";
 
 export { ARCHIVED_TAG, CHANNEL_FOLDER, CHANNEL_TAG, isChannelDoc, isChannelId, isChannelNode } from "./channel-node.js";
+
+/** The body of a channel made without a purpose: a line that says what the
+ *  node is, so it reads sensibly in ctx / context_get. Not a purpose. */
+const standInBody = (name: string) => `Channel #${name}.`;
+/** The channel's purpose: its body, unless that is only the stand-in line. A
+ *  private channel is never named with "#" (PO-1639), and nobody wrote this. */
+function purposeOf(name: string, body: unknown): string {
+  const text = String(body ?? "").trim();
+  return text === standInBody(name) ? "" : text;
+}
 
 /** The longest purpose a channel keeps (its node body). */
 export const MAX_PURPOSE_LENGTH = 4000;
@@ -333,7 +347,7 @@ function toView(
     name,
     title: String(node.frontmatter?.title ?? `#${name}`),
     type: "channel",
-    purpose: String(node.body ?? "").trim(),
+    purpose: purposeOf(name, node.body),
     archived: hasTag(node, ARCHIVED_TAG),
     post_count: stats?.count ?? 0,
     last_post_at: stats?.lastAt ?? null,
@@ -508,7 +522,7 @@ export async function createChannel(
       title: `#${name}`,
       // The body is the purpose; without one, a line that says what the node
       // is, so it reads sensibly in ctx / context_get.
-      content: purpose || `Channel #${name}.`,
+      content: purpose || standInBody(name),
       type: "document",
       // A private channel (C2) carries #private: its shares are its members.
       tags: [`#${CHANNEL_TAG}`, ...(isPrivate ? [`#${PRIVATE_TAG}`] : [])],
@@ -588,9 +602,16 @@ export async function markChannelRead(caller: Caller, rawName: unknown): Promise
  * handles with a wake-up target plus declared agents seen in this nest's
  * channels. People added to the nest only; NotFound for anyone else.
  */
-export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[] }> {
+export async function listKnownAgents(caller: Caller): Promise<{ agents: KnownAgent[]; hootie: boolean }> {
   if (!(await isNestMember(caller.nestId, caller.userId))) throw new NotFoundError("Not found");
-  return { agents: await knownAgents(caller.nestId) };
+  // `hootie`: an @hootie in a channel gets an answer here (PO-1650), so the
+  // @ list can offer it. Hootie is the nest's assistant, not a known agent:
+  // it stays out of `agents` (C7, reserved handles). Nest agents only as far
+  // as this caller may open their documents (PO-1655).
+  return {
+    agents: await knownAgents(caller.nestId, undefined, { userId: caller.userId, email: caller.userEmail }),
+    hootie: hootieAnswersInChannels(),
+  };
 }
 
 // ─── Timeline ───────────────────────────────────────────────────────────
@@ -636,8 +657,17 @@ export interface ChannelMessage {
   asked_by?: string;
   /** The nodes the server verified the answer cites; only with `model_answer`. */
   citations?: Array<{ id: string; title: string }>;
-  /** A proposal card: a write Hootie wanted to make, waiting for a writer. */
+  /** The answer is still being written (PO-1661); only with `model_answer`. */
+  streaming?: true;
+  /** What shaped a Hootie answer (PO-1657): the asker's turn record. Only with `model_answer`. */
+  shaped?: Record<string, unknown>;
+  /** A proposal card from before the one confirm card (a review-queue
+   *  draft); kept so old threads read back as they were. */
   proposal?: Record<string, unknown>;
+  /** The changes this answer proposed (confirm.ts): open until the asker
+   *  confirms or cancels them, or they expire. `card` only for the asker,
+   *  while open — nobody else sees what it would change. */
+  confirm?: { open: boolean; count: number; card: ConfirmCard | null };
   /** The outcome of a proposal (approved / rejected), posted by the decider. */
   proposal_outcome?: Record<string, unknown>;
   /** A handoff: this message hands the thread to a person or an agent. */
@@ -649,11 +679,18 @@ export interface ChannelMessage {
   nest_agent?: true;
   /** The channel's first message, as THIS reader may see it. */
   opener?: OpenerView;
+  // ── Agents room (PO-1655; src/agents/runs.ts) ──
+  /** The agent run's steps: each tool it called, as the server's status line. */
+  steps?: Array<{ tool: string; text: string; node?: { id: string; title: string }; at: string }>;
+  /** The run behind the message: its id and how it ended. */
+  run?: Record<string, unknown>;
+  /** Agents this message tagged that the back-and-forth limit held back. */
+  wake_paused?: string[];
 }
 
 /** The C7 marks a message's stored attribution carries, as the timeline shows
  *  them. Only the server writes these keys (message-meta callerSafeClient). */
-export function conversationMarks(client: Record<string, unknown> | undefined): Partial<ChannelMessage> {
+export function conversationMarks(client: Record<string, unknown> | undefined, createdAt?: string): Partial<ChannelMessage> {
   if (!client) return {};
   const out: Partial<ChannelMessage> = {};
   if (client.model_answer === true) {
@@ -662,12 +699,29 @@ export function conversationMarks(client: Record<string, unknown> | undefined): 
     out.citations = Array.isArray(client.citations)
       ? client.citations.filter((c): c is { id: string; title: string } => !!c && typeof c === "object" && typeof (c as any).id === "string")
       : [];
+    // Derived, not only stored (PO-1703): the mark is cleared when the turn
+    // settles, so one left on a message older than any turn can run is from
+    // a process that died mid-answer.
+    if (client.streaming === true && Date.now() - dbTimeMs(createdAt) <= LONGEST_TURN_MS) out.streaming = true;
+    if (client.shaped && typeof client.shaped === "object" && !Array.isArray(client.shaped)) out.shaped = client.shaped as Record<string, unknown>;
   }
-  for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update"] as const) {
+  for (const key of ["proposal", "proposal_outcome", "handoff", "handoff_update", "run"] as const) {
     const v = client[key];
     if (v && typeof v === "object" && !Array.isArray(v)) out[key] = v as Record<string, unknown>;
   }
   if (client.nest_agent === true) out.nest_agent = true;
+  if (Array.isArray(client.steps)) {
+    out.steps = client.steps
+      .filter((s): s is Record<string, unknown> => !!s && typeof s === "object" && typeof (s as any).tool === "string")
+      .slice(-40)
+      .map((s) => ({
+        tool: String(s.tool),
+        text: String(s.text ?? ""),
+        ...(s.node && typeof (s.node as any).id === "string" ? { node: { id: String((s.node as any).id), title: String((s.node as any).title ?? "") } } : {}),
+        at: String(s.at ?? ""),
+      }));
+  }
+  if (Array.isArray(client.wake_paused)) out.wake_paused = client.wake_paused.filter((h): h is string => typeof h === "string").slice(0, 20);
   return out;
 }
 
@@ -686,6 +740,9 @@ export interface ChannelPost extends ChannelMessage {
   /** Nodes this thread touched — mentioned, promoted, remembered, corrected,
    *  proposed — that the reader can open (team chat C6, PO-1199). */
   related_nodes: RelatedNode[];
+  /** On a timeline: the thread's newest replies (at most LATEST_REPLIES),
+   *  oldest first, never the opening message (PO-1790). */
+  latest_replies?: ChannelMessage[];
 }
 
 /** A message in a "what is new since" read: flat, oldest first. */
@@ -765,6 +822,21 @@ async function openingsFor(
   return out;
 }
 
+/** The live status of each review an old proposal card names, in one query
+ *  — scoped to the nest the cards are read in, so a review id can never be
+ *  looked up across nests whatever a stored card says. */
+async function proposalStatuses(nestId: string, reviewIds: string[]): Promise<Map<string, { status: string; decided_by: string | null; decided_at: string | null }>> {
+  const out = new Map<string, { status: string; decided_by: string | null; decided_at: string | null }>();
+  const ids = [...new Set(reviewIds.filter(Boolean))].slice(0, 500);
+  if (ids.length === 0) return out;
+  const rows = (await getDb().all(
+    `SELECT id, status, resolved_by, resolved_at FROM review_requests WHERE nest_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+    [nestId, ...ids],
+  )) as Array<{ id: string; status: string; resolved_by: string | null; resolved_at: string | null }>;
+  for (const r of rows) out.set(r.id, { status: r.status, decided_by: r.resolved_by, decided_at: r.resolved_at });
+  return out;
+}
+
 /**
  * Rows → messages, in one pass per concern: display names, the actor seam,
  * which @names resolved, and the reader's artifact cards. Same order out as in.
@@ -788,12 +860,15 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   // needed too (C7). A card's status is read live from its review request.
   const askedFor = clients.map((c) => (c?.model_answer === true && typeof c.for === "string" ? c.for : "")).filter(Boolean);
   const reviewIds = clients.map((c) => String((c?.proposal as { review_id?: unknown } | undefined)?.review_id ?? "")).filter(Boolean);
-  const [names, mentions, cards, extras, statuses] = await Promise.all([
+  const batchIds = clients.map((c) => String((c?.confirm as { batch?: unknown } | undefined)?.batch ?? "")).filter(Boolean);
+  const [names, mentions, cards, extras, statuses, open] = await Promise.all([
     displayNames([...rows.map((r) => r.author), ...askedFor]),
     bodyMentions(caller.nestId, bodies, { broadcast: true }),
     resolveMessageCards(caller, bodies),
     messageExtras(caller, channelName, rows),
     proposalStatuses(caller.nestId, reviewIds),
+    // Loaded on use: Hootie's modules reach back into the channel path.
+    batchIds.length ? import("../hootie/confirm.js").then((m) => m.openBatches(batchIds)) : new Map<string, string>(),
   ]);
   // The first message (PO-1549) is rebuilt for this reader: only documents
   // they can open, and the listening line only while the watch is active.
@@ -806,6 +881,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
   });
   const cardNames = cardPeople.length ? await displayNames(cardPeople) : new Map<string, string>();
   const cardName = (email: unknown) => (email ? (cardNames.get(String(email).toLowerCase()) ?? null) : null);
+  let offered: Promise<boolean> | null = null;
   const opened = async (mark: OpenerMark, agentName: string): Promise<OpenerView> =>
     openerForReader(caller, mark, { listening: await (listening ??= watchActive(caller.nestId, channelName).catch(() => false)), agentName });
   return Promise.all(
@@ -813,7 +889,7 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
       const client = clients[i] as ClientMetadata | undefined;
       const { actor, name } = await namedActor(row.author, client, names);
       // A tombstone keeps no model text, citations or card.
-      const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined));
+      const marks = conversationMarks(row.deleted_at ? undefined : (client as Record<string, unknown> | undefined), row.created_at);
       const live = marks.proposal && statuses.get(String(marks.proposal.review_id ?? ""));
       if (marks.proposal && live) marks.proposal = { ...marks.proposal, status: live.status, decided_by: live.decided_by, decided_at: live.decided_at };
       // The nest agent's suggestion card (PO-1551): who decided, by name, and
@@ -825,9 +901,24 @@ async function toMessages(caller: Caller, channelName: string, rows: CommentRow[
           asked_by_name: cardName(marks.proposal.asked_by),
           can_decide: await (canDecide ??= readerMayDecide(caller, channelName)),
         };
+        // Story 4 (PO-1552): saved by Approve always (with Undo for whom it may), or offered.
+        const { readerAutoFields, approveAlwaysOffered } = await import("./approve-always.js");
+        Object.assign(
+          marks.proposal,
+          await readerAutoFields(caller, marks.proposal as any, () => (offered ??= approveAlwaysOffered(caller, channelIdFor(channelName)).catch(() => false))),
+        );
       }
       const rawOpener = !row.deleted_at && marks.nest_agent ? (client as Record<string, unknown> | undefined)?.opener : undefined;
       if (rawOpener && typeof rawOpener === "object") marks.opener = await opened(rawOpener as OpenerMark, name);
+      // Only an in-house agent's answer carries a card (Hootie's or a nest
+      // agent's, PO-1655): `confirm` and `model_answer` are server-only keys,
+      // so nobody else's message ever shows one.
+      const stored = !row.deleted_at && marks.model_answer && (client as Record<string, unknown> | undefined)?.confirm;
+      if (stored && typeof stored === "object") {
+        const card = stored as ConfirmCard;
+        const bound = open.get(String(card.batch ?? ""));
+        marks.confirm = { open: !!bound, count: Array.isArray(card.actions) ? card.actions.length : 0, card: bound && bound === caller.userId ? card : null };
+      }
       return {
         id: row.id,
         author: row.author,
@@ -879,14 +970,54 @@ export async function firstMessageIds(threadIds: string[]): Promise<Map<string, 
   return firsts;
 }
 
-/** Threads → posts (the opening message of each, plus its thread's counts). */
-async function toPosts(caller: Caller, hostNodeId: string, channelName: string, threads: ThreadRow[]): Promise<ChannelPost[]> {
+/** How many of a thread's newest replies the timeline carries under its post. */
+export const LATEST_REPLIES = 2;
+
+/** Each thread's newest replies, oldest first, never its opening message:
+ *  what a timeline shows under each post (PO-1790). One windowed query per
+ *  chunk, never every reply of every post. */
+async function latestRepliesFor(threads: Array<{ id: string; firstId: string }>): Promise<Map<string, CommentRow[]>> {
+  const out = new Map<string, CommentRow[]>();
+  const firstOf = new Map(threads.map((t) => [t.id, t.firstId]));
+  for (const ids of chunks(threads.map((t) => t.id))) {
+    // One more than shown: in a short thread the opening message is among them.
+    const rows = (await getDb().all(
+      `SELECT * FROM (
+         SELECT ${MESSAGE_COLUMNS}, ROW_NUMBER() OVER (PARTITION BY c.thread_id ORDER BY c.created_at DESC, c.id DESC) AS rn
+           FROM annotation_comments c WHERE c.thread_id IN (${marks(ids)})
+       ) latest WHERE latest.rn <= ? ORDER BY latest.created_at ASC, latest.id ASC`,
+      [...ids, LATEST_REPLIES + 1],
+    )) as Array<CommentRow & { rn?: unknown }>;
+    for (const { rn: _rn, ...row } of rows) {
+      if (row.id === firstOf.get(row.thread_id)) continue;
+      out.set(row.thread_id, [...(out.get(row.thread_id) ?? []), row].slice(-LATEST_REPLIES));
+    }
+  }
+  return out;
+}
+
+/** Threads → posts (the opening message of each, plus its thread's counts;
+ *  on a timeline, also its newest replies). */
+async function toPosts(
+  caller: Caller,
+  hostNodeId: string,
+  channelName: string,
+  threads: ThreadRow[],
+  opts: { latestReplies?: boolean } = {},
+): Promise<ChannelPost[]> {
   const openings = await openingsFor(threads.map((t) => t.id));
   // A thread is created with its opening message in one transaction, so a
   // thread without one does not occur; skip rather than invent a message.
   const kept = threads.filter((t) => openings.get(t.id)?.first);
   const firsts = kept.map((t) => openings.get(t.id)!.first!);
   const messages = await toMessages(caller, channelName, firsts);
+  const latest = new Map<string, ChannelMessage[]>();
+  if (opts.latestReplies) {
+    const rows = await latestRepliesFor(kept.filter((t) => openings.get(t.id)!.replies > 0).map((t) => ({ id: t.id, firstId: openings.get(t.id)!.first!.id })));
+    const flat = [...rows.values()].flat();
+    const built = await toMessages(caller, channelName, flat);
+    flat.forEach((row, i) => latest.set(row.thread_id, [...(latest.get(row.thread_id) ?? []), built[i]]));
+  }
   const promoted = await promotedFromThreads(caller, kept.map((t) => t.id));
   const related = await relatedNodesForThreads(caller, hostNodeId, kept.map((t) => t.id)).catch(() => new Map<string, RelatedNode[]>());
   return kept.map((t, i) => {
@@ -904,6 +1035,7 @@ async function toPosts(caller: Caller, hostNodeId: string, channelName: string, 
       last_activity_at: o.lastReplyAt ?? t.created_at,
       promoted: promoted.get(t.id) ?? [],
       related_nodes: related.get(t.id) ?? [],
+      ...(opts.latestReplies ? { latest_replies: latest.get(t.id) ?? [] } : {}),
     };
   });
 }
@@ -1018,6 +1150,15 @@ export async function readChannel(
 
   if (input.since !== undefined && input.since !== null && input.since !== "") {
     const raw = String(input.since).trim();
+    // An answer whose process died stays "streaming" forever: past the longest
+    // turn it is settled here, so a since-reader still gets it.
+    const stale = new Date(Date.now() - LONGEST_TURN_MS).toISOString().replace("T", " ").slice(0, 23);
+    await db.run(
+      `UPDATE annotation_comments SET client_json = REPLACE(client_json, '"streaming":true', '"streaming":false'), created_at = ${settledAtExpr(db)}
+        WHERE client_json LIKE '%"streaming":true%' AND created_at < ?
+          AND thread_id IN (SELECT id FROM annotation_threads WHERE nest_id = ? AND node_id = ?)`,
+      [stale, caller.nestId, node.id],
+    );
     const cursor = await sinceCursor(caller.nestId, node.id, raw);
     const rows = (await db.all(
       `SELECT ${MESSAGE_COLUMNS}
@@ -1026,6 +1167,9 @@ export async function readChannel(
         WHERE t.nest_id = ? AND t.node_id = ?
           AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))
           AND c.created_at < ${nowMsExpr(db)}
+          -- An answer still being written (PO-1661) is not "new" yet: it is
+          -- handed out once, when it settles (its time moves then).
+          AND (c.client_json IS NULL OR c.client_json NOT LIKE '%"streaming":true%')
         ORDER BY c.created_at ASC, c.id ASC
         LIMIT ?`,
       [caller.nestId, node.id, cursor.at, cursor.at, cursor.id, limit + 1],
@@ -1056,7 +1200,7 @@ export async function readChannel(
       LIMIT ? OFFSET ?`,
     [caller.nestId, node.id, limit, offset],
   )) as ThreadRow[];
-  const posts = await toPosts(caller, node.id, view.name, threads);
+  const posts = await toPosts(caller, node.id, view.name, threads, { latestReplies: true });
   const newest = (await db.get(
     `SELECT c.id FROM annotation_comments c
        JOIN annotation_threads t ON t.id = c.thread_id
@@ -1087,6 +1231,10 @@ export function messageText(m: ChannelMessage): string {
   if (m.edited_at) marks.push("edited");
   if (m.pinned) marks.push("pinned");
   if (m.reactions.length) marks.push(m.reactions.map((r) => `${r.emoji} ${r.count}`).join(" "));
+  // An agent's work (Agents room, PO-1655): the tools it called, and who the limit held back.
+  if (m.steps?.length) marks.push(`steps: ${m.steps.map((s) => s.text || s.tool).join(" → ")}`);
+  if (m.handoff && (m.handoff as any).to_kind === "agent") marks.push(`handoff to @${String((m.handoff as any).to)} (${String((m.handoff as any).status ?? "open")})`);
+  if (m.wake_paused?.length) marks.push(`paused (back-and-forth limit): ${m.wake_paused.map((h) => `@${h}`).join(", ")}`);
   return `${m.body}${marks.length ? ` [${marks.join("; ")}]` : ""}`;
 }
 

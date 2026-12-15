@@ -295,11 +295,14 @@ describe("first import", () => {
       undefined,
       owner.apiKey,
     );
-    expect(team.data.team.members[0]).toMatchObject({
-      email: "nobody@acme.com",
-      role: "editor",
-      registered: false,
-    });
+    expect(team.data.team.members[0]).toMatchObject({ email: "nobody@acme.com", role: "editor" });
+    // The placeholder is an invited account; the roster no longer says so to a
+    // team owner (PO-1638), so ask the database.
+    const { getDb } = await import("../src/db/client.js");
+    const row = (await getDb().get("SELECT is_invited FROM users WHERE id = ?", [
+      team.data.team.members[0].userId,
+    ])) as { is_invited: number };
+    expect(Number(row.is_invited)).toBe(1);
   });
 
   it("maps PromptOwl's default 'User' role to least privilege", async () => {

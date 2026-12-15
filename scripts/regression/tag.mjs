@@ -31,6 +31,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   FEATURES_DIR,
+  ROOT,
   INFRA_SUITE,
   activeTests,
   addTagToTests,
@@ -184,14 +185,14 @@ export function analyze(options = {}) {
   if (ticket && write) {
     const tag = normalizeTicket(ticket);
     const base = resolveBase(options.base ?? undefined);
-    const specs = changedFiles(base).filter((f) => /^tests\/features\/.+\.spec\.js$/.test(f) && fs.existsSync(f));
+    const specs = changedFiles(base).filter((f) => /^tests\/features\/.+\.spec\.js$/.test(f) && fs.existsSync(path.join(ROOT, f)));
     for (const name of specs) {
       const titles = activeTests(addedLines(base, name).join('\n')).map((t) => t.title);
       if (!titles.length) continue;
-      const source = fs.readFileSync(name, 'utf8');
+      const source = fs.readFileSync(path.join(ROOT, name), 'utf8');
       const { source: next, missed } = addTagToTests(source, titles, tag);
       if (next !== source) {
-        fs.writeFileSync(name, next);
+        fs.writeFileSync(path.join(ROOT, name), next);
         written.push(name);
       }
       for (const title of missed) notes.push(`${name}: add ${tag} by hand to "${title.slice(0, 70)}" (its declaration spans lines)`);

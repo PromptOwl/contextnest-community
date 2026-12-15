@@ -509,6 +509,24 @@ export function serializeNestData(data: NestData): string {
   return escapeJson(JSON.stringify(data));
 }
 
+/** The person viewing a frame, as a `view:viewer` app sees them (PO-1770). */
+export type FrameViewer = { id: string; email: string; name: string };
+
+/** The inert element a `view:viewer` frame reads the viewer from:
+ *  `JSON.parse(document.getElementById("nest-viewer").textContent)`.
+ *  Escaped exactly like nest-data, so no name can close the element. */
+export function viewerTag(viewer: FrameViewer): string {
+  const json = escapeJson(JSON.stringify({ id: viewer.id, email: viewer.email, name: viewer.name }));
+  return `<script type="application/json" id="nest-viewer">${json}</script>`;
+}
+
+/** Whether a frame carries its viewer: the served view opted in, the data
+ *  trust rule passed (approved view and artifact, trusted authors), and the
+ *  viewer is a member, not a public/org visibility-only reader. */
+export function frameCarriesViewer(i: { optedIn: boolean; trust: TrustDecision; viewer: Principal }): boolean {
+  return i.optedIn && i.trust.ok && !i.viewer.approvedOnly;
+}
+
 const DOCTYPE_RE = /^\uFEFF?\s*<!doctype\b[^>]*>/i;
 /**
  * One left-to-right pass over the markup. Alternatives that are NOT an
@@ -532,7 +550,8 @@ function insertionPoint(html: string): number {
 }
 
 /**
- * Insert exactly one `<script type="application/json" id="nest-data">`:
+ * Insert exactly one `<script type="application/json" id="nest-data">`
+ * (preceded by `before`, the frame's other inert elements, if any):
  * after the doctype (so the page stays out of quirks mode), before the first
  * `<script` or `</head>` tag (so the artifact's own scripts can read it
  * synchronously; text inside comments, raw-text elements and attribute
@@ -540,8 +559,8 @@ function insertionPoint(html: string): number {
  * comes first, so `getElementById("nest-data")` returns it even when the
  * artifact ships an element of its own with that id.
  */
-export function injectNestData(html: string, json: string): string {
-  const tag = `<script type="application/json" id="nest-data">${json}</script>`;
+export function injectNestData(html: string, json: string, before = ""): string {
+  const tag = `${before}<script type="application/json" id="nest-data">${json}</script>`;
   const doctype = DOCTYPE_RE.exec(html);
   const start = doctype ? doctype[0].length : 0;
   const rest = html.slice(start);

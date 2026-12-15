@@ -6,7 +6,8 @@
  * Mentions in this nest. The same component is the phone's sheet.
  */
 import { useState, type ReactNode } from "react";
-import { Archive, AtSign, Bookmark, ChevronRight, Hash, Lock, Plus, Search } from "lucide-react";
+import { EmptyState } from "../EmptyState";
+import { Archive, AtSign, Bookmark, ChevronRight, Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChannelSummary, MentionItem } from "../../lib/api";
 import { unreadLabel } from "../../lib/channels";
@@ -18,6 +19,7 @@ import { plainExcerpt } from "../../lib/plain-excerpt";
 import { mentionPlace } from "../../lib/my-work-inbox";
 import { mentionAuthor } from "../my-work/MentionRows";
 import { ConversationIcon } from "./Presence";
+import { ChannelIcon } from "./ChannelIcon";
 
 export function UnreadBadge({ count, className }: { count: number; className?: string }) {
   const label = unreadLabel(count);
@@ -112,9 +114,19 @@ export function ChatSidebar(p: ChatSidebarProps) {
             )
           }
         >
-          {live.length === 0 && (
-            <p className="px-2 py-1 text-xs text-muted-foreground">{query ? "No channel matches." : "No channels yet."}</p>
-          )}
+          {live.length === 0 &&
+            (query ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground">No channel matches.</p>
+            ) : (
+              <EmptyState
+                compact
+                title="No open channel."
+                readerHint="Someone who can edit this nest can make one."
+                steps={[{ label: "New channel", onClick: p.onNew, need: "write" }]}
+                permission={p.canManage ? "write" : "read"}
+                testId="empty-channels"
+              />
+            ))}
           {live.map((c) => {
             const active = c.name === p.selected;
             return (
@@ -126,11 +138,7 @@ export function ChatSidebar(p: ChatSidebarProps) {
                 className={cn(ROW, active ? "bg-muted font-medium" : c.unread > 0 && "font-semibold text-foreground")}
                 data-testid="channel-row"
               >
-                {c.private ? (
-                  <Lock className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} aria-label="Private" />
-                ) : (
-                  <Hash className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} aria-hidden />
-                )}
+                <ChannelIcon private={c.private} className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
                 <span className="truncate">{c.name}</span>
                 {!active && <UnreadBadge count={c.unread} className="ml-auto" />}
               </button>

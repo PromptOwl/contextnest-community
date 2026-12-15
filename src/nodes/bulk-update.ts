@@ -208,7 +208,7 @@ async function columnOp(nestId: string, userId: string, boardId: string, column:
       return { drop: new Set(), fields: { priority: none ? null : column } };
     case "status":
       throw new ValidationError(
-        "Status moves through review, not the board — submit or approve the documents instead.",
+        "Status moves through review, not the board — submit or publish the documents instead.",
       );
     case "creator":
       throw new ValidationError("Who created a document doesn't change — a Created by board can't be a move target.");

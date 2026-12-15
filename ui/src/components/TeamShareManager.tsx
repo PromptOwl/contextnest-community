@@ -20,6 +20,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { reads } from "../lib/queries";
 import type { Team, TeamMember } from "../lib/api";
 import { TeamCreateInline } from "./TeamCreateInline";
+import { useAuth } from "../auth/AuthContext";
 
 interface SharedTeam {
   teamId: string;
@@ -33,6 +34,7 @@ interface TeamShareManagerProps {
 }
 
 export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
+  const { adminStatus } = useAuth();
   const [shared, setShared] = useState<SharedTeam[]>([]);
   const [myTeams, setMyTeams] = useState<Team[]>([]);
   const [selected, setSelected] = useState<string>("");
@@ -146,16 +148,16 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
             </div>
           )}
 
-          {myTeams.length === 0 ? (
-            <TeamCreateInline
-              nestId={nestId}
-              onShared={async () => {
-                await fetchAll();
-                onChanged();
-              }}
-            />
-          ) : (
-          <div className="flex items-center gap-2 pt-1">
+          <TeamCreateInline
+            nestId={nestId}
+            me={adminStatus?.me?.email}
+            onShared={async () => {
+              await fetchAll();
+              onChanged();
+            }}
+          />
+          {myTeams.length > 0 && (
+          <div className="flex items-center gap-2 border-t pt-3">
             <div className="flex-1">
               {/* Searchable rather than a flat dropdown: past a handful of
                   teams, scrolling is the wrong interaction. */}

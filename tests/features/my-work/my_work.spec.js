@@ -1,5 +1,5 @@
 /**
- * My Work Test Suite — CN-WORK-001 … CN-WORK-021
+ * My Work Test Suite — CN-WORK-001 … CN-WORK-026
  *
  * Page under test: ui/src/pages/app/my-work/page.tsx (route `/my-work`): the
  * queues, the pane that opens a row (ReviewPane's decision rail, or the
@@ -122,6 +122,16 @@ async function withAuthor(primary_user, secondary_user, commonFunction) {
   cleanups.push(() => reviewer.api.settleNotificationsFor(reviewer.nest.id));
   cleanups.push(() => author.settleNotificationsFor(reviewer.nest.id));
   return { ...reviewer, author };
+}
+
+/** How My Work names the person who asked (PO-1640): their display name,
+ *  their email only when they set none. Read from the same /me/work row. */
+async function requesterLabel(page, nodeId) {
+  const res = await page.request.get('/me/work');
+  const items = (await res.json()).items ?? [];
+  // The row for this document; for a dialog about a folder or a nest, any row the same person asked for.
+  const row = items.find((i) => i.node_id === nodeId) ?? items.find((i) => i.requested_by === secondaryRole.email);
+  return (row?.requested_by_name || row?.requested_by || secondaryRole.email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** `author` writes a document and submits it for review. */
@@ -425,7 +435,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       // the pending invites the dashboard suite is counting at the same time.
       await primary_user.initialize();
       const { page, myWorkPage: myWork } = primary_user;
-      await stubNotifications(page, [
+      const serveNotifications = await stubNotifications(page, [
         notificationRow({ message: 'Stub notification one' }),
         notificationRow({ message: 'Stub notification two' }),
         notificationRow({ message: 'Stub notification three' }),
@@ -438,6 +448,10 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.notificationRows).toHaveCount(3);
 
       await myWork.markAllRead.click();
+      // What the server would now answer. The inbox re-reads on live signals
+      // (PO-1681), and in the full suite other suites' writes send them: a
+      // stub still serving the three would put them back.
+      serveNotifications([]);
 
       // One call for the lot, and the strip is gone — not left empty.
       await expect(myWork.notificationsStrip).toHaveCount(0);
@@ -497,7 +511,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
   test.describe('Inbox rows', () => {
     test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
 
-    test('CN-WORK-008: queue rows display title, path, requester, time and nest; a request its kind badge and reason', async ({
+    test('CN-WORK-008: queue rows display title (no path), requester, time and nest; a request its kind badge and reason', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -515,31 +529,33 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await waitForReviews(api, [review]);
 
       await myWork.goto();
+      const who = await requesterLabel(primary_user.page, review.id);
 
-      // A review: which document, its path, who asked, when and in which nest.
-      // Reviews carry no kind badge — only requests do.
+      // A review: which document (by its title, never its id: #768 W-5), who
+      // asked, when and in which nest. Reviews carry no kind badge — only
+      // requests do.
       await expect(myWork.rowTitle(reviewTitle)).toHaveText(reviewTitle);
-      await expect(myWork.workRow(reviewTitle)).toContainText(review.id);
+      await expect(myWork.workRow(reviewTitle)).not.toContainText(review.id);
       await expect(myWork.rowOpen(reviewTitle)).toContainText(
-        new RegExp(`${secondaryRole.email} · (just now|\\d+m ago) · ${nest.name}`)
+        new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.workRow(reviewTitle).locator('span.uppercase')).toHaveCount(0);
-      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Approve ${reviewTitle}`);
+      await expect(myWork.rowApprove(reviewTitle)).toHaveAttribute('aria-label', `Publish ${reviewTitle}`);
 
       // A request reads the same way under its kind badge; its reason is in the pane.
       await expect(myWork.rowKind(flaggedTitle)).toHaveText(/^deletion$/i);
       await expect(myWork.rowTitle(flaggedTitle)).toHaveText(flaggedTitle);
       await expect(myWork.rowOpen(flaggedTitle)).toContainText(
-        new RegExp(`${secondaryRole.email} · (just now|\\d+m ago) · ${nest.name}`)
+        new RegExp(`${who} · (just now|\\d+m ago) · ${nest.name}`)
       );
       await expect(myWork.rowApprove(flaggedTitle)).toHaveCount(0);
       await myWork.openRow(flaggedTitle);
       await expect(myWork.requestPane).toContainText(flaggedTitle);
-      await expect(myWork.requestPane).toContainText(`${secondaryRole.email} asked to delete this`);
+      await expect(myWork.requestPane).toContainText(new RegExp(`${who} asked to delete this`));
       await expect(myWork.requestPane).toContainText(reason);
     });
 
-    test('CN-WORK-009: reviews are listed before requests in the Review queue', async ({
+    test('CN-WORK-009: reviews are listed before requests in the Needs your decision queue', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -603,7 +619,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       // The row's own Approve: the batch confirm for that one row, a comment
       // offered, never demanded.
       await myWork.rowApprove(plain.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(confirm).toContainText(`${plain.title}.`);
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
@@ -611,7 +627,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      await expect(myWork.toast('1 document approved')).toBeVisible(WRITE);
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
       await expect(myWork.workRow(plain.title)).toHaveCount(0);
       await expect
         .poll(async () => (await api.latestReview(nest.id, plain.id))?.status ?? null, WRITE)
@@ -622,15 +638,68 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.reviewPane).toContainText(noted.title);
       await myWork.paneAddComment.click();
       await myWork.paneNote.fill(note);
-      await expect(myWork.paneApprove).toHaveText('Post comment & approve');
+      await expect(myWork.paneApprove).toHaveText('Post comment & publish');
       await myWork.paneApprove.click();
 
-      await expect(myWork.toast('Approved and published')).toBeVisible(WRITE);
+      await expect(myWork.toast('Published')).toBeVisible(WRITE);
       await expect(myWork.workRow(noted.title)).toHaveCount(0);
       const verdict = await api.latestReview(nest.id, noted.id);
       expect(verdict.status).toBe('approved');
       expect(verdict.resolvedBy).toBe(primaryRole.email);
       expect(verdict.resolutionNote).toBe(note);
+    });
+
+    test('CN-WORK-026: a steward of one document decides it from My Work, and sees only that one (walk-through 2 B-2)', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
+      // The secondary is a reviewer on ONE document of a nest it is not added
+      // to: it reaches the nest like a share holder (red team R-2). The pane
+      // used to read the nest's queue, which answered it 404, so the row said
+      // Publish and the pane said "Not waiting for review".
+      await primary_user.initialize();
+      await secondary_user.initialize();
+      const owner = primary_user.myWorkApi;
+      const nest = await owner.createNest(commonFunction.generateEntityName('doc-steward'), 'B-2');
+      const mine = await owner.createDocument(nest.id, { title: commonFunction.generateEntityName('stewarded') });
+      const other = await owner.createDocument(nest.id, { title: commonFunction.generateEntityName('not-stewarded') });
+      await owner.expectOk('POST', `/nests/${nest.id}/stewards`, {
+        email: secondaryRole.email,
+        role: 'reviewer',
+        scope: 'document',
+        nodePattern: mine.id,
+      });
+      await owner.submitForReview(nest.id, mine.id);
+      await owner.submitForReview(nest.id, other.id);
+      cleanups.push(() => owner.cancelReview(nest.id, other.id));
+      cleanups.push(() => owner.settleNotificationsFor(nest.id));
+      const steward = secondary_user.myWorkApi;
+      cleanups.push(() => steward.settleNotificationsFor(nest.id));
+      await steward.waitForWork((w) => w.items.some((i) => i.type === 'review' && i.node_id === mine.id), {
+        what: `the review row for ${mine.title}`,
+      });
+
+      const myWork = secondary_user.myWorkPage;
+      await myWork.goto();
+      await expect(myWork.workRow(mine.title)).toBeVisible();
+      await expect(myWork.workRow(other.title)).toHaveCount(0);
+
+      await myWork.openRow(mine.title);
+      await expect(myWork.paneApprove).toBeEnabled(WRITE);
+      await expect(myWork.paneNotInReview).toHaveCount(0);
+
+      // The row's Publish goes through the batch route: it decides this one.
+      await myWork.rowApprove(mine.title).click();
+      await expect(myWork.reasonDialog('Publish 1 document?')).toBeVisible();
+      await myWork.reasonConfirm.click();
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
+      await expect
+        .poll(async () => (await owner.latestReview(nest.id, mine.id))?.status ?? null, WRITE)
+        .toBe('approved');
+      // The other document is still waiting for the owner.
+      expect((await owner.latestReview(nest.id, other.id))?.status).toBe('pending');
     });
 
     test('CN-WORK-011: rejecting a review requires feedback', async ({
@@ -677,7 +746,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       expect(await api.nodeStatus(nest.id, doc.id)).toBe('rejected');
     });
 
-    test('CN-WORK-012: approve/reject API errors are displayed inside the review pane', async ({
+    test('CN-WORK-012: a change withdrawn while open says Not waiting for review instead of offering Approve', async ({
       primary_user,
       secondary_user,
       commonFunction,
@@ -696,30 +765,200 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.workRow(second.title)).toBeVisible();
 
       // The pane loads each change, then the author withdraws it behind the
-      // reviewer's back, so the server genuinely refuses the decision.
+      // reviewer's back. PO-1683: the pane never leaves Approve on a change the
+      // server no longer has in review. My Work may refresh first; if not, the
+      // server's NOT_IN_REVIEW answer switches the pane. Either way the pane
+      // says so and offers Open document, never "No pending review for this node".
       await myWork.openRow(first.title);
       await expect(myWork.paneApprove).toBeEnabled();
       await author.cancelReview(nest.id, first.id);
-      await myWork.paneApprove.click();
-
-      // The server's own words, in the pane — which stays on the change.
-      await expect(myWork.paneError).toHaveText('No pending review for this node', WRITE);
-      await expect(myWork.reviewPane).toContainText(first.title);
-      await expect(myWork.paneApprove).toBeEnabled();
+      await myWork.paneApprove.click({ timeout: 3000 }).catch(() => {});
+      await expect(myWork.paneNotInReview).toBeVisible(WRITE);
+      await expect(myWork.paneNotInReview).toContainText('Not waiting for review');
+      await expect(myWork.paneOpenDocument).toBeVisible();
+      await expect(myWork.paneApprove).toHaveCount(0);
+      await expect(myWork.reviewPane).not.toContainText('No pending review for this node');
 
       await myWork.openRow(second.title);
       await expect(myWork.paneApprove).toBeEnabled();
       // A newly opened change starts clean.
       await expect(myWork.paneError).toHaveCount(0);
+      await expect(myWork.paneNotInReview).toHaveCount(0);
       await author.cancelReview(nest.id, second.id);
-      await myWork.paneReject.click();
-      await myWork.paneNote.fill('Not ready');
-      await myWork.paneReject.click();
+      await myWork.paneReject.click({ timeout: 3000 }).catch(() => {});
+      await myWork.paneNote.fill('Not ready', { timeout: 3000 }).catch(() => {});
+      await myWork.paneReject.click({ timeout: 3000 }).catch(() => {});
 
-      await expect(myWork.paneError).toHaveText('No pending review for this node', WRITE);
-      await expect(myWork.reviewPane).toContainText(second.title);
-      await expect(myWork.paneNote).toHaveValue('Not ready');
-      await myWork.paneCancel.click();
+      await expect(myWork.paneNotInReview).toBeVisible(WRITE);
+      await expect(myWork.paneReject).toHaveCount(0);
+    });
+
+    test('CN-WORK-022: Approve is refused when the author saved after the reviewer opened it, and the pane shows the new text (PO-1736)', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      const { myWork, api, author, nest } = await withAuthor(
+        primary_user,
+        secondary_user,
+        commonFunction
+      );
+      const doc = await seedReview(author, nest, commonFunction.generateEntityName('seen'));
+      await waitForReviews(api, [doc]);
+
+      await myWork.goto();
+      await myWork.openRow(doc.title);
+      await expect(myWork.paneApprove).toBeEnabled();
+      await expect(myWork.reviewPane).toContainText('Seeded by the My Work suite.');
+
+      // The author saves again while the reviewer has the change open.
+      await author.editDocument(nest.id, doc.id, `# ${doc.title}\n\nRewritten after the reviewer opened it.\n`);
+      await myWork.paneApprove.click();
+
+      // Refused in place: nothing is published, the review is still pending,
+      // and the pane now shows what the author saved.
+      await expect(myWork.paneError).toContainText('changed since you opened it', WRITE);
+      // The refusal names the button's own verb (#768 W-1).
+      await expect(myWork.paneError).toContainText('then publish');
+      expect((await api.latestReview(nest.id, doc.id)).status).toBe('pending');
+      await expect(myWork.reviewPane).toContainText('Rewritten after the reviewer opened it.', WRITE);
+
+      // Having been shown the new text, the reviewer can approve it.
+      await myWork.paneApprove.click();
+      await expect(myWork.toast('Published')).toBeVisible(WRITE);
+      expect((await api.latestReview(nest.id, doc.id)).status).toBe('approved');
+    });
+
+    // #768 walk-through W-3, W-5, W-6, W-10: the author of a sent-back change
+    // crosses My Work → the document page. One word for the state on both
+    // screens, the document by its title, and no owner controls for someone
+    // who does not own the nest (the server refuses them too).
+    test('CN-WORK-023: a sent-back change reads Sent back from My Work to the document page, and the author gets no owner controls', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      const { api, author, nest } = await withAuthor(primary_user, secondary_user, commonFunction);
+      const doc = await seedReview(author, nest, commonFunction.generateEntityName('sent-back'));
+      await waitForReviews(api, [doc]);
+      const back = await api.request('POST', `/nests/${nest.id}/nodes/${doc.id}/reject`, { note: 'Tighten the intro.' });
+      expect(back.status, JSON.stringify(back.data)).toBe(200);
+
+      const myWork = secondary_user.myWorkPage;
+      const work = await myWork.gotoAndReadWork();
+      // W-10: with nothing waiting on the author, My Work opens on Sent back.
+      if (!work.items.some((i) => i.type === 'review')) {
+        await expect(myWork.queueTab('sent_back')).toHaveAttribute('aria-selected', 'true', WRITE);
+      } else {
+        await myWork.queueTab('sent_back').click();
+      }
+      await expect(myWork.workRow(doc.title)).toBeVisible(WRITE);
+      await expect(myWork.workRow(doc.title)).not.toContainText(doc.id);
+      await myWork.openRow(doc.title);
+      await expect(myWork.reviewPane).toContainText('Sent back');
+      await expect(myWork.reviewPane).toContainText('Tighten the intro.');
+
+      // Edit draft opens the document page for its author.
+      await myWork.reviewPane.getByRole('button', { name: 'Edit draft' }).click();
+      const page = secondary_user.page;
+      // A send-back is a draft whose review ended "changes" (PO-1723 EX-1).
+      const badge = page.getByTestId('document-status-draft');
+      await expect(badge).toHaveText(/Sent back/, WRITE);
+      await expect(badge).not.toHaveText(/Rejected/);
+      const read = await author.request('GET', `/nests/${nest.id}/nodes/${doc.id}`);
+      const node = read.data?.node ?? read.data;
+      expect(node.status).toBe('draft');
+      expect(node.resolutionKind).toBe('changes');
+      // W-6: Share and Prime are the owner's; they are absent, not refused.
+      await expect(page.getByTestId('document-editor-share')).toHaveCount(0);
+      await expect(page.getByRole('switch', { name: /Prime document/ })).toHaveCount(0);
+      // ...and the server still refuses the write the control would make.
+      const prime = await author.request('PATCH', `/nests/${nest.id}/nodes/${doc.id}`, { prime: true });
+      expect(prime.status).toBe(403);
+    });
+
+    // #768 walk-through W-4: a bulk Publish with one item changed after the
+    // list loaded. The toast names the one that failed, and the pane moves on
+    // instead of showing a "Not waiting for review" card about nothing.
+    test('CN-WORK-024: after a bulk Publish the pane moves to the change still waiting and the toast names the one that changed', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      const { myWork, api, author, nest } = await withAuthor(primary_user, secondary_user, commonFunction);
+      const kept = await seedReview(author, nest, commonFunction.generateEntityName('bulk-ok'));
+      const changed = await seedReview(author, nest, commonFunction.generateEntityName('bulk-changed'));
+      await waitForReviews(api, [kept, changed]);
+
+      await myWork.goto();
+      await myWork.openRow(kept.title);
+      await expect(myWork.paneApprove).toBeEnabled();
+      await myWork.rowCheckbox(kept.title).click();
+      await myWork.rowCheckbox(changed.title).click();
+      // The author saves one of them after the list loaded.
+      await author.editDocument(nest.id, changed.id, `# ${changed.title}\n\nSaved again.\n`);
+      await myWork.bulkApprove.click();
+      await myWork.reasonConfirm.click();
+
+      const toast = myWork.toasts.filter({ hasText: 'could not be' });
+      await expect(toast).toBeVisible(WRITE);
+      await expect(toast).toContainText(changed.title);
+      expect((await api.latestReview(nest.id, kept.id)).status).toBe('approved');
+      expect((await api.latestReview(nest.id, changed.id)).status).toBe('pending');
+      // The open change was published: the pane left it.
+      await expect(myWork.paneNotInReview).toHaveCount(0);
+      await expect(myWork.reviewPane).not.toContainText('Someone already');
+    });
+
+    // #768 third walk-through W3-1, W3-7, W3-9: the author's document page
+    // names who submitted by name; the reviewer's bulk Reject says it closes
+    // the review for good (not "goes back to them"); on the author's My Drafts
+    // a send-back is amber and a reject is red.
+    test('CN-WORK-025: bulk Reject says for good; Sent back is amber and Rejected red on My Drafts; the in-review badge names the submitter', async ({
+      primary_user,
+      secondary_user,
+      commonFunction,
+    }) => {
+      test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
+      const { myWork, api, author, nest } = await withAuthor(primary_user, secondary_user, commonFunction);
+      const first = await seedReview(author, nest, commonFunction.generateEntityName('w3-reject-a'));
+      const second = await seedReview(author, nest, commonFunction.generateEntityName('w3-reject-b'));
+      const sent = await seedReview(author, nest, commonFunction.generateEntityName('w3-sent-back'));
+      await waitForReviews(api, [first, second, sent]);
+
+      // W3-9: the badge's hover names the submitter by display name, not the email.
+      const authorPage = secondary_user.page;
+      await authorPage.goto(`/nest/${nest.id}?doc=${encodeURIComponent(first.id)}`);
+      const badge = authorPage.getByTestId('document-status-pending_review');
+      await expect(badge).toBeVisible(WRITE);
+      const hover = await badge.getAttribute('title');
+      expect(hover).toMatch(/^Submitted for review by /);
+      expect(hover).not.toContain('@');
+
+      // W3-1: Reject in bulk closes the reviews for good.
+      await myWork.goto();
+      await myWork.rowCheckbox(first.title).click();
+      await myWork.rowCheckbox(second.title).click();
+      await myWork.bulkReject.click();
+      const dialog = myWork.reasonDialog('Reject 2 documents?');
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText('for good');
+      await expect(dialog).not.toContainText('goes back to them');
+      await myWork.reasonInput.fill(uniqueText('Not this quarter'));
+      await myWork.reasonConfirm.click();
+      await expect(myWork.toast('2 documents rejected')).toBeVisible(WRITE);
+
+      // A send-back of the third.
+      const back = await api.request('POST', `/nests/${nest.id}/nodes/${sent.id}/reject`, { note: 'Tighten the intro.' });
+      expect(back.status, JSON.stringify(back.data)).toBe(200);
+
+      // W3-7: on the author's My Drafts, Sent back is amber and Rejected is red.
+      const drafts = secondary_user.myDraftsPage;
+      await drafts.goto();
+      await expect(drafts.rowBadge(sent.title)).toHaveText(/Sent back/i, WRITE);
+      await expect(drafts.rowBadge(sent.title)).toHaveClass(/amber/);
+      await expect(drafts.rowBadge(first.title)).toHaveText(/Rejected/i, WRITE);
+      await expect(drafts.rowBadge(first.title)).toHaveClass(/red/);
     });
 
     test('CN-WORK-013: a deletion request opens in the pane with Delete/Reject and a reason dialog', async ({
@@ -756,7 +995,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       const deleteDialog = myWork.reasonDialog(`Delete "${honoured}"?`);
       await expect(deleteDialog).toBeVisible();
       await expect(deleteDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${honouredReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${honouredReason}"\\.`)
       );
       await expect(deleteDialog).toContainText('It cannot be undone.');
       await expect(myWork.reasonInput).toHaveCount(0);
@@ -779,7 +1018,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       const rejectDialog = myWork.reasonDialog('Reject this deletion request');
       await expect(rejectDialog).toBeVisible();
       await expect(rejectDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${refusedReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${refusedReason}"\\.`)
       );
       await expect(rejectDialog).toContainText('The document stays');
       await expect(myWork.reasonLabel).toHaveText('Why are you rejecting?');
@@ -835,7 +1074,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       expect(openDocument(page)).toBeNull();
 
       // A folder path and a nest id are not documents — those go to the nest.
-      // Rows carry no reason, so they are found by path (folder, nest id) and kind.
+      // Rows carry no reason, so they are found by path (a folder) or title (the nest) and kind.
       await myWork.requestRow(folder, 'Deletion').locator('button.text-left').click();
       await expect(myWork.requestPane).toContainText(folderReason);
       await myWork.requestOpen.click();
@@ -843,7 +1082,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       expect(openDocument(page)).toBeNull();
 
       await myWork.goto();
-      const nestRow = myWork.requestRow(nest.id, 'Deletion');
+      const nestRow = myWork.nestRequestRow(nest.name, 'Deletion');
       await expect(nestRow.locator('span.text-sm.font-medium')).toHaveText(nest.name);
       await nestRow.locator('button.text-left').click();
       await expect(myWork.requestPane).toContainText(nestReason);
@@ -886,7 +1125,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       const reviews = work.items.filter((i) => i.type === 'review' && i.up_to_date !== false).length;
 
       // Nothing selected: the bar offers the lot and no decision yet.
-      await expect(myWork.selectAllLabel).toHaveText(`Select all up-to-date (${reviews})`);
+      await expect(myWork.selectAllLabel).toHaveText(`Select all up-to-date on this page (${reviews})`);
       await expect(myWork.selectAll).toHaveAttribute('aria-checked', 'false');
       await expect(myWork.bulkApprove).toHaveCount(0);
       await expect(myWork.bulkReject).toHaveCount(0);
@@ -897,7 +1136,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.rowCheckbox(second.title)).toHaveAttribute('aria-checked', 'false');
       await expect(myWork.selectedLabel).toHaveText('1 selected');
       await expect(myWork.selectAll).toHaveAttribute('aria-checked', 'mixed');
-      await expect(myWork.bulkApprove).toHaveText('Approve 1');
+      await expect(myWork.bulkApprove).toHaveText('Publish 1');
       await expect(myWork.bulkReject).toHaveText('Reject 1');
 
       // Unticking it takes it back out.
@@ -913,7 +1152,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.inboxRows.locator('button[role="checkbox"][aria-checked="true"]')).toHaveCount(
         reviews
       );
-      await expect(myWork.bulkApprove).toHaveText(`Approve ${reviews}`);
+      await expect(myWork.bulkApprove).toHaveText(`Publish ${reviews}`);
 
       // A request row holds the column but cannot be ticked or batch-decided.
       const requestCheckbox = myWork.rowCheckbox(flaggedTitle);
@@ -932,11 +1171,11 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await expect(myWork.rowApprove(first.title)).toHaveCount(0);
       await myWork.clearSelection.click();
       await expect(myWork.rowCheckbox(second.title)).toHaveAttribute('aria-checked', 'false');
-      await expect(myWork.selectAllLabel).toHaveText(`Select all up-to-date (${reviews})`);
+      await expect(myWork.selectAllLabel).toHaveText(`Select all up-to-date on this page (${reviews})`);
 
       // A row's own Approve selects just that row; dismissing its confirm undoes it.
       await myWork.rowApprove(first.title).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await expect(myWork.rowCheckbox(first.title)).toHaveAttribute('aria-checked', 'true');
       await myWork.page.keyboard.press('Escape');
@@ -971,7 +1210,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       );
 
       await myWork.goto();
-      await expect(myWork.selectAllLabel).toHaveText('Select all up-to-date (52)');
+      await expect(myWork.selectAllLabel).toHaveText('Select all up-to-date on this page (52)');
       await expect(myWork.capWarning).toHaveCount(0);
 
       await myWork.selectAll.click();
@@ -1000,7 +1239,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       await myWork.rowCheckbox('Lone review').click();
       await expect(myWork.selectedLabel).toHaveText('51 selected');
       await expect(myWork.capWarning).toHaveCount(0);
-      await expect(myWork.bulkApprove).toHaveText('Approve 51');
+      await expect(myWork.bulkApprove).toHaveText('Publish 51');
       await expect(myWork.bulkApprove).toBeEnabled();
     });
 
@@ -1029,18 +1268,18 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       // ── Everything goes through: one plain success line ──
       await myWork.rowCheckbox(approveA.title).click();
       await myWork.rowCheckbox(approveB.title).click();
-      await expect(myWork.bulkApprove).toHaveText('Approve 2');
+      await expect(myWork.bulkApprove).toHaveText('Publish 2');
       await myWork.bulkApprove.click();
 
-      const approveDialog = myWork.reasonDialog('Approve 2 documents?');
+      const approveDialog = myWork.reasonDialog('Publish 2 documents?');
       await expect(approveDialog).toBeVisible();
       await expect(myWork.reasonLabel).toHaveText('Comment (optional)');
-      await expect(myWork.reasonConfirm).toHaveText('Approve all');
+      await expect(myWork.reasonConfirm).toHaveText('Publish all');
       // An approval comment is offered, never demanded.
       await expect(myWork.reasonConfirm).toBeEnabled();
       await myWork.reasonConfirm.click();
 
-      const success = myWork.toast('2 documents approved');
+      const success = myWork.toast('2 documents published');
       await expect(success).toBeVisible(WRITE);
       await expect(success).toHaveAttribute('data-type', 'success');
       await expect(approveDialog).toHaveCount(0);
@@ -1054,7 +1293,12 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       }
 
       // ── One of two is refused: a warning that says how many and why ──
-      // From a freshly loaded inbox, as a second sitting would be.
+      // From a freshly loaded inbox, as a second sitting would be. The live
+      // stream (PO-1681) is held off here: with it, the withdrawal below
+      // reaches this inbox at once and the row is gone before the click, so
+      // the server-side refusal this step checks never happens. Without it
+      // the inbox is a snapshot, as on another instance or a dropped stream.
+      await myWork.page.route('**/me/events', (route) => route.abort());
       await myWork.goto();
       await myWork.rowCheckbox(rejected.title).click();
       await myWork.rowCheckbox(withdrawn.title).click();
@@ -1074,7 +1318,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
 
       const warning = myWork.toast('1 rejected, 1 could not be');
       await expect(warning).toBeVisible(WRITE);
-      await expect(warning).toContainText('No pending review for this node');
+      await expect(warning).toContainText("isn't waiting for review");
       await expect(warning).toHaveAttribute('data-type', 'warning');
 
       // The one that could be decided was; the other is the author's again.
@@ -1223,8 +1467,8 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
 
       // An archive ask is reversible and targets the nest, so the row says
       // Archive and the pane Approve — never Deletion and Delete. Rows carry no
-      // reason, so the row is found by its path (the nest id) and kind.
-      const archiveRow = myWork.requestRow(nest.id, 'Archive');
+      // reason, so the row is found by its title (the nest's name) and kind.
+      const archiveRow = myWork.nestRequestRow(nest.name, 'Archive');
       await expect(archiveRow.locator('span.text-sm.font-medium')).toHaveText(nest.name);
       await archiveRow.locator('button.text-left').click();
       await expect(myWork.requestPane).toContainText(refusedReason);
@@ -1238,7 +1482,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       const rejectDialog = myWork.reasonDialog('Reject this archive request');
       await expect(rejectDialog).toBeVisible();
       await expect(rejectDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${refusedReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${refusedReason}"\\.`)
       );
       await expect(rejectDialog).toContainText('The nest stays where it is');
       await expect(myWork.reasonConfirm).toBeDisabled();
@@ -1264,7 +1508,7 @@ test.describe('My Work', { tag: ['@regression', '@area-review-and-approval', '@j
       const archiveDialog = myWork.reasonDialog(`Archive "${nest.name}"?`);
       await expect(archiveDialog).toBeVisible();
       await expect(archiveDialog).toContainText(
-        `${secondaryRole.email} asked for this: "${honouredReason}".`
+        new RegExp(`${await requesterLabel(primary_user.page)} asked for this: "${honouredReason}"\\.`)
       );
       await expect(archiveDialog).toContainText(
         'The nest goes read-only and leaves the dashboard; nothing is deleted and you can restore it.'

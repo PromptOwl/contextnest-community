@@ -113,8 +113,11 @@ describe("/admin/status — report", () => {
     const { HISTORICAL_MIGRATIONS } = await import("../src/db/migrations.postgres.js");
     const src = readFileSync(new URL("../src/db/migrations.ts", import.meta.url), "utf8");
     const ids = [...new Set([...src.matchAll(/["'`](\d{3}_[a-z0-9_]+)["'`]/g)].map((m) => m[1]))];
+    // A renumbered migration's old ids are only read, to adopt them (RENUMBERED_MIGRATIONS).
+    const { RENUMBERED_MIGRATIONS } = await import("../src/db/migrations.js");
+    const former = new Set(Object.values(RENUMBERED_MIGRATIONS).flat());
     expect(ids.length).toBeGreaterThan(0);
-    expect(ids.filter((id) => !HISTORICAL_MIGRATIONS.includes(id))).toEqual([]);
+    expect(ids.filter((id) => !HISTORICAL_MIGRATIONS.includes(id) && !former.has(id))).toEqual([]);
   });
 
   it("flags a private public address as amber (connectors can't reach it)", async () => {

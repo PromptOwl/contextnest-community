@@ -2,6 +2,7 @@
  * NestsPage — the dashboard's landing page (/): server info, the whole-brain
  * banner and the nest grid, with archived nests behind a switch.
  */
+import { channelNestPlace } from "../../../lib/channel-nest";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import * as api from "../../../lib/api";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
@@ -12,7 +13,7 @@ import { nestChat } from "../../../lib/chat-harness";
 import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
   FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
-  MessagesSquare,
+  MessagesSquare, Lock, LogOut,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -24,6 +25,7 @@ import { HarnessStep } from "../../../components/recipes/HarnessStep";
 import { BLANK_RECIPE_ID, appliedSummary, recipeParam, type HarnessKind, type RecipeApplied } from "../../../lib/recipes";
 import { relTime, formatServerDate, SHORT_DATE_TIME } from "../../../lib/dates";
 import { nestNameProblem } from "../../../lib/nest-name";
+import { serverHeading } from "../../../lib/server-heading";
 import {
   scopeShowsNests,
   visibleUnsynced,
@@ -36,12 +38,10 @@ import {
 } from "../../../lib/dashboard-scope";
 import { canRequestNestRemoval } from "../../../lib/nest-caps";
 import { filterAndSortArchivedNests } from "../../../lib/archived-nests";
-import { pendingInviteNestIds } from "../../../lib/pending-invites";
 import { NestPinButton } from "../../../components/NestPinButton";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from "@/components/ui/card";
-import { InviteActions, type InviteBusy } from "../../../components/InviteActions";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PageTitle } from "@/components/ui/page-title";
@@ -74,10 +74,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { selectionState, toggleMany } from "../../../lib/bulk-select";
 import { RenameNestDialog } from "../../../components/RenameNestDialog";
 import { ImportFolderModal } from "../../../components/ImportFolderModal";
-import { WelcomeScreen, ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
-import { HomeApps } from "../../../components/HomeApps";
-import { homeShowsWelcome } from "../../../lib/onboarding";
-import hootieIcon from "../../../assets/hootie.svg";
+import { ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
+import { WelcomeGate, useOnboarding } from "../../../components/WelcomeGate";
 import { Compass } from "lucide-react";
 
 /** How many nest cards render before "Show more" — a 50-nest account should
@@ -89,20 +87,23 @@ const NEST_SCOPE_KEY = "cn:dashboard:nestScope";
 // as UTC with no zone, which new Date() would read as local time.
 
 export default function NestsPage() {
+  // Getting started stands in place of the list for a first run, or once
+  // reopened from here (PO-1185): the same gate Home stands behind.
+  return (
+    <WelcomeGate>
+      <NestList />
+    </WelcomeGate>
+  );
+}
+
+function NestList() {
   const { openNest: onSelectNest, manageKeys: onManageKeys, openChannel } = useAppNav();
   // Team chat (PO-1200): which nests have chat for me, and what waits there.
   const chatSummary = useChatSummary();
-  const { adminStatus, authMode, isAdmin, logoUrl } = useAuth();
+  const { adminStatus, authMode, isAdmin } = useAuth();
   const queryClient = useQueryClient();
-  // First-run onboarding (PO-1185): the server decides whether the welcome
-  // screen shows (no nest of your own, invited to none and not skipped, or
-  // reopened from here). An invited person gets the nest list (PO-1391).
-  const { data: onboarding } = useQuery({
-    queryKey: ONBOARDING_QUERY_KEY,
-    queryFn: () => api.getOnboarding(),
-    enabled: authMode !== "open",
-    staleTime: 60_000,
-  });
+  // Whether Getting started is offered here (the gate's own cached read).
+  const { data: onboarding } = useOnboarding();
   const [reopening, setReopening] = useState(false);
   const reopenOnboarding = async () => {
     setReopening(true);
@@ -124,19 +125,17 @@ export default function NestsPage() {
     isLoading: loading,
     refetch: refetchNests,
   } = useNests();
-  const nestsWithPending = nestsData?.nests ?? [];
-  // Nests shared with the caller whose invite is still unread live only in the
-  // Pending invites card — every grid, count and empty state below leaves them
-  // out until the invite is accepted.
-  const { data: unreadData } = useQuery(reads.unreadNotifications());
-  const allNests = useMemo(() => {
-    const pending = pendingInviteNestIds(unreadData?.notifications);
-    return nestsWithPending.filter((n: any) => !pending.has(n.id));
-  }, [nestsWithPending, unreadData]);
+  // A nest someone added you to is yours at once (PO-1853 EX-12): no Accept
+  // step. The invite stays a notice in My Work.
+  const allNests = nestsData?.nests ?? [];
   // Nest creation is admins-only unless the server opens it (NEST_CREATION) —
   // non-admins never see a create/import CTA they can't use.
   const { data: health } = useQuery(reads.health());
   const canCreate = authMode === "open" || isAdmin || health?.nest_creation === "everyone";
+  // The heading names the community (PO-1642): Settings → Community name,
+  // else the licence organization, else "Your Community Server".
+  const { data: licenseStatus } = useQuery(reads.licenseStatus());
+  const heading = serverHeading(health?.community_name, licenseStatus?.org);
   const adminEmail = adminStatus?.admin?.email;
   // Archived is a switch on the Nests page, not a tab: the list stays
   // unfetched until someone flips it — archived nests are a rare visit, not
@@ -295,6 +294,20 @@ export default function NestsPage() {
   const [renameTarget, setRenameTarget] = useState<
     { id: string; name: string; description: string | null } | null
   >(null);
+  // A shared nest the person asked to leave — drives the confirm dialog.
+  const [leaveTarget, setLeaveTarget] = useState<{ id: string; name: string } | null>(null);
+  const leave = async (target: { id: string; name: string }) => {
+    try {
+      const { left } = await api.leaveNest(target.id);
+      if (left) toast.success(`You left ${target.name}`);
+      else toast.info(`${target.name} was shared with your team, so it stays in your list.`);
+      await refetchNests();
+    } catch (e: any) {
+      toast.error(e?.message || "Couldn't leave this nest");
+    } finally {
+      setLeaveTarget(null);
+    }
+  };
   // Unsynced folder pending discard — drives the confirm dialog.
   const [discardTarget, setDiscardTarget] = useState<
     { name: string; label: string } | null
@@ -446,27 +459,14 @@ export default function NestsPage() {
     setNestRemovalTarget({ id: nestId, name: nestName });
   };
 
-  if (onboarding && homeShowsWelcome(onboarding)) {
-    return (
-      <WelcomeScreen
-        state={onboarding}
-        logoUrl={logoUrl ?? hootieIcon}
-        userName={adminStatus?.me?.name}
-        onOpenNest={(n) => onSelectNest(n.id, n.name, true, false)}
-        onManageKeys={onManageKeys}
-        onClosed={() => void refetchNests()}
-      />
-    );
-  }
-
   return (
     <div className="space-y-4">
       {/* Server info banner */}
       <Card className="bg-gradient-to-br from-blue-50 to-indigo-50 border-blue-200">
         <CardHeader className="pb-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <CardTitle className="text-lg">Your Community Server</CardTitle>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <CardTitle className="text-lg break-words">{heading}</CardTitle>
               <CardDescription>
                 Running at{" "}
                 <code className="text-xs bg-white/60 px-1.5 py-0.5 rounded font-mono">
@@ -479,7 +479,7 @@ export default function NestsPage() {
                 "your content is gone". Hold a placeholder bar until the counts
                 are real — `loading` is false on a cached revisit, so this never
                 flashes when there's something to show. */}
-            <div className="flex gap-6 text-center">
+            <div className="flex shrink-0 gap-6 text-center">
               <div>
                 <div className="text-2xl font-bold">
                   {loading ? <CountSkeleton /> : allNests.length}
@@ -515,13 +515,11 @@ export default function NestsPage() {
         </CardContent>
       </Card>
 
-      {/* Apps pinned to my Home (PO-1613). Nothing when there are none. */}
-      <HomeApps />
-
+      {/* Apps pinned to my Home (PO-1613/1615) are in the Home rail now (PO-1628). */}
       <div className="space-y-6">
           <PageTitle
             icon={Database}
-            title="Nests"
+            title="All nests"
             description="Shared knowledge vaults for your team"
             className="mb-0"
             actions={
@@ -548,14 +546,6 @@ export default function NestsPage() {
                 )}
               </>
             }
-          />
-
-          <PendingInvites
-            nests={nestsWithPending}
-            onOpen={(n) =>
-              onSelectNest(n.id, n.name, n.is_owner ?? false, n.user_id === ANON_USER_ID)
-            }
-            onDeclined={() => refetchNests()}
           />
 
           {/* Whole-brain landing: frame every nest as one connectable brain. */}
@@ -1290,6 +1280,21 @@ export default function NestsPage() {
                             angle and read as clutter beside the upright pencil
                             and bin. Not a star either — that already means
                             "prime document" elsewhere in the app. */}
+                        {isShared && (
+                          <button
+                            type="button"
+                            aria-label={`Leave nest ${nest.name}`}
+                            title="Leave nest"
+                            data-testid="nest-leave"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLeaveTarget({ id: nest.id, name: nest.name });
+                            }}
+                            className="p-1.5 rounded-md text-muted-foreground hover:text-red-600 hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <LogOut className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <NestPinButton nestId={nest.id} nest={nest} variant="card" />
                       </div>
 
@@ -1376,6 +1381,21 @@ export default function NestsPage() {
                                 ) : (
                                   "Shared with you"
                                 )}
+                              </span>
+                            </p>
+                          )}
+                          {/* A private channel's own nest (PO-1555) says whose it is. */}
+                          {nest.channel_of && (
+                            <p
+                              className="flex items-center gap-1 mt-1 text-xs text-muted-foreground truncate"
+                              title="Its readers are the channel's members"
+                              data-testid="nest-relation-channel"
+                            >
+                              <Lock className="h-3 w-3 shrink-0" aria-hidden />
+                              <span className="truncate">
+                                Private nest of{" "}
+                                <span className="font-medium">{channelNestPlace(nest.channel_of)}</span>{" "}
+                                in {nest.channel_of.nest_name}
                               </span>
                             </p>
                           )}
@@ -1602,6 +1622,23 @@ export default function NestsPage() {
 
       {/* Bulk delete: irreversible, so typed confirmation like the single
           delete — the count, since there is no one name to type. */}
+      <AlertDialog open={!!leaveTarget} onOpenChange={(open) => !open && setLeaveTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave {leaveTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You lose access to its documents and channels. An owner or admin can add you again.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => leaveTarget && void leave(leaveTarget)} data-testid="nest-leave-confirm">
+              Leave nest
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={bulkDeleteOpen} onOpenChange={(open) => !bulkBusy && setBulkDeleteOpen(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1806,83 +1843,3 @@ function ClientHint({
   );
 }
 
-/**
- * Nests shared with the caller that they haven't acted on yet: unread
- * `nest_invite` inbox rows whose nest is still in their list. Accept opens the
- * nest (and settles the invite); Decline removes their own access.
- */
-function PendingInvites({
-  nests,
-  onOpen,
-  onDeclined,
-}: {
-  nests: any[];
-  onOpen: (nest: any) => void;
-  onDeclined: () => void;
-}) {
-  const qc = useQueryClient();
-  const { data } = useQuery(reads.unreadNotifications());
-  // Per row: two invites can be answered at the same time.
-  const [busy, setBusy] = useState<Record<string, InviteBusy>>({});
-  const mark = (nestId: string, b: InviteBusy) => setBusy((prev) => ({ ...prev, [nestId]: b }));
-  const invites = (data?.notifications ?? []).filter((n) => n.kind === "nest_invite");
-  // One row per nest, even if it was shared more than once.
-  const pendingIds = pendingInviteNestIds(data?.notifications);
-  const pending = nests.filter((nest) => pendingIds.has(nest.id));
-  if (pending.length === 0) return null;
-
-  const settle = (nestId: string) =>
-    api.markNotificationsRead(invites.filter((i) => i.nest_id === nestId).map((i) => i.id));
-  const refresh = () =>
-    qc.invalidateQueries({ queryKey: reads.unreadNotifications().queryKey });
-
-  const accept = async (nest: any) => {
-    mark(nest.id, "accept");
-    try {
-      await settle(nest.id);
-      await refresh();
-      onOpen(nest);
-    } catch (e: any) {
-      toast.error(e?.message || "Couldn't accept this invite");
-    } finally {
-      mark(nest.id, undefined);
-    }
-  };
-  const decline = async (nest: any) => {
-    mark(nest.id, "decline");
-    try {
-      const { left } = await api.leaveNest(nest.id);
-      if (left) {
-        toast.success(`Declined ${nest.name}`);
-        onDeclined();
-      } else {
-        toast.info(`${nest.name} was shared with your team, so it stays in your list.`);
-      }
-    } catch (e: any) {
-      toast.error(e?.message || "Couldn't decline this invite");
-    } finally {
-      await refresh();
-      mark(nest.id, undefined);
-    }
-  };
-
-  return (
-    <Card className="border-primary/30 bg-primary/5">
-      <CardContent className="py-4 space-y-2">
-        <p className="font-medium text-sm">Pending invites</p>
-        {pending.map((nest) => (
-          <div key={nest.id} className="flex items-center gap-3 rounded-md border bg-background p-3">
-            <Database className="h-4 w-4 text-muted-foreground shrink-0" />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium truncate">{nest.name}</div>
-              <div className="text-xs text-muted-foreground truncate">
-                {invites.find((i) => i.nest_id === nest.id)?.message}
-              </div>
-            </div>
-            <InviteActions busy={busy[nest.id]} onAccept={() => accept(nest)} onDecline={() => decline(nest)} />
-          </div>
-        ))}
-      </CardContent>
-    </Card>
-  );
-}

@@ -1,6 +1,7 @@
 /**
  * Browser alerts plumbing (PO-1542, phase A): wires lib/browser-alerts.ts to
- * `Notification`, localStorage and navigation. Polls every 30 s while on.
+ * `Notification`, localStorage and navigation. Re-read on each /me/events
+ * signal (useWorkEvents), so an alert shows as soon as the event lands.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +22,6 @@ import {
 } from "../lib/browser-alerts";
 import { keys, reads } from "../lib/queries";
 
-const FEED_MS = 30_000;
 const CHANGED = "cn-alerts-changed";
 // Held until closed: Chrome can garbage-collect an unreferenced Notification and drop its onclick.
 const openAlerts = new Set<Notification>();
@@ -153,7 +153,7 @@ export function useBrowserAlerts(params: {
   }, [center, prefs.data]);
 
   const feed = useQuery({
-    queryKey: [...keys.me, "alert-feed", me ?? ""],
+    queryKey: keys.alertFeed(me ?? ""),
     queryFn: async (): Promise<AlertFeed> => {
       const [work, chat] = await Promise.all([api.getMyAlertFeed(), qc.fetchQuery(reads.chatUnread()).catch(() => null)]);
       const conversations: ConversationUnread[] = [];
@@ -163,8 +163,7 @@ export function useBrowserAlerts(params: {
       return { mentions: work.mentions ?? [], notifications: work.notifications ?? [], conversations };
     },
     enabled: on && !!me,
-    refetchInterval: FEED_MS,
-    refetchIntervalInBackground: true,
+    // No timer: /me/events re-reads it, in a background tab too (PO-1681).
     staleTime: 0,
     retry: false,
   });

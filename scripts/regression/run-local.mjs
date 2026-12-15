@@ -28,8 +28,7 @@
  * Steps
  *   --skip-static --skip-unit --skip-build --skip-e2e
  *   --headed            show the browser
- *   --repeat <n>        run each selected e2e test n times (flakiness check;
- *                       setup, sweep and teardown still run once)
+ *   --repeat <n>        run each selected e2e test n times (flakiness check)
  *   --keep-server       leave the server up at the end and print its URL
  *
  * Every e2e run is on a new server with a fresh database, so the run never
@@ -220,15 +219,28 @@ async function e2eEnv() {
 function run(cmd, args, opts = {}) {
   const started = Date.now();
   const res = spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit', ...opts });
+  if (res.error) log(`${cmd} did not start: ${res.error.message}`);
   return { ok: res.status === 0, seconds: Math.round((Date.now() - started) / 1000), code: res.status };
 }
 
-function npx(args, opts) {
-  return run(process.platform === 'win32' ? 'npx.cmd' : 'npx', args, opts);
-}
+// Windows refuses to spawn npm.cmd without a shell (CVE-2024-27980), and a shell
+// would split grep patterns such as a|b, so run npm's own CLI with node there.
+const NPM = process.platform === 'win32'
+  ? [process.execPath, [process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')]]
+  : ['npm', []];
 
 function npm(args, opts) {
-  return run(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, opts);
+  return run(NPM[0], [...NPM[1], ...args], opts);
+}
+
+function npx(args, opts) {
+  return npm(['exec', '--', ...args], opts);
+}
+
+/** Stop a process and its children; on Windows a signal skips the launcher's cleanup. */
+function killTree(child, signal) {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
+  else child.kill(signal);
 }
 
 /** Start the PR-build launcher, wait for it, run `body`, always stop it. */
@@ -240,12 +252,12 @@ async function withServer(env, keep, body) {
   const stop = () =>
     new Promise((resolve) => {
       if (server.exitCode !== null) return resolve(undefined);
-      const timer = setTimeout(() => server.kill('SIGKILL'), 10_000);
+      const timer = setTimeout(() => killTree(server, 'SIGKILL'), 10_000);
       server.once('exit', () => {
         clearTimeout(timer);
         resolve(undefined);
       });
-      server.kill('SIGTERM');
+      killTree(server, 'SIGTERM');
     });
   const onSignal = async () => {
     await stop();
@@ -263,7 +275,7 @@ async function withServer(env, keep, body) {
     return await body();
   } finally {
     if (keep) {
-      log(`--keep-server: ${env.BASE_URL} stays up (pid ${server.pid}). Stop it with: kill ${server.pid}`);
+      log(`--keep-server: ${env.BASE_URL} stays up (pid ${server.pid}). Stop it with: ${process.platform === 'win32' ? 'taskkill /T /F /PID' : 'kill'} ${server.pid}`);
       server.unref();
     } else {
       await stop();
@@ -284,7 +296,7 @@ function clearSavedSessions() {
 function countE2e(env, grepPattern) {
   const args = ['playwright', 'test', '--project=test-suite', '--list', '--reporter=list'];
   if (grepPattern) args.push('--grep', grepPattern);
-  const res = spawnSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', args, { cwd: ROOT, env, encoding: 'utf8' });
+  const res = spawnSync(NPM[0], [...NPM[1], 'exec', '--', ...args], { cwd: ROOT, env, encoding: 'utf8' });
   return res.stdout?.match(/Total: (\d+) tests? in (\d+) files?/)?.[1] ?? '?';
 }
 

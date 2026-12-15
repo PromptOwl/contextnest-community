@@ -98,6 +98,8 @@ export interface ReviewRequest {
   resolvedBy?: string; // email
   resolvedAt?: string;
   resolutionNote?: string;
+  /** A rejected review: sent back for changes (also a NULL kind) or declined for good. */
+  resolutionKind?: "changes" | "reject";
   priority: ReviewRequestPriority;
   /** The agent run that filed this proposal, when one did (migration 060). */
   runId?: string;

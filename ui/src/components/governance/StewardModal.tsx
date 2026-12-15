@@ -222,7 +222,7 @@ export function StewardModal({
                 <strong className="text-foreground">{steward!.userEmail}</strong>.
               </>
             ) : (
-              "Stewards can approve or reject documents within their assigned scope, ensuring quality context is available for AI."
+              "Stewards can publish, send back or reject documents within their assigned scope, ensuring quality context is available for AI."
             )}
           </DialogDescription>
         </DialogHeader>
@@ -357,7 +357,7 @@ export function StewardModal({
 
               <p className="text-xs text-muted-foreground">
                 {scope === "tag"
-                  ? "Steward approves any document with this tag."
+                  ? "Steward reviews any document with this tag."
                   : "Steward governs this specific document."}
               </p>
             </div>
@@ -376,8 +376,8 @@ export function StewardModal({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="viewer">Viewer — read-only access</SelectItem>
-                <SelectItem value="editor">Editor — can edit but not approve</SelectItem>
-                <SelectItem value="reviewer">Reviewer — can approve/reject</SelectItem>
+                <SelectItem value="editor">Editor — can edit but not publish</SelectItem>
+                <SelectItem value="reviewer">Reviewer — can publish, send back or reject</SelectItem>
               </SelectContent>
             </Select>
           </div>

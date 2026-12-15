@@ -12,12 +12,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { APPROVE_BUTTON_CLASS, REJECT_BUTTON_CLASS } from "@/lib/review-actions-style";
+import { APPROVE_BUTTON_CLASS, SEND_BACK_BUTTON_CLASS } from "@/lib/review-actions-style";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
   CheckCircle2,
   XCircle,
+  Undo2,
   Loader2,
   AlertCircle,
   MessageSquare,
@@ -28,11 +29,13 @@ interface ReviewActionsProps {
   documentTitle: string;
   version: number;
   onApprove: (note?: string) => Promise<void>;
-  onReject: (note: string) => Promise<void>;
+  /** "changes" sends it back to the author; "reject" declines it for good. */
+  onReject: (note: string, kind: "changes" | "reject") => Promise<void>;
   className?: string;
 }
 
-type ActionType = "approve" | "reject" | null;
+// The same three decisions as My Work and the nest's Stream (#768 W2-6).
+type ActionType = "approve" | "changes" | "reject" | null;
 
 export function ReviewActions({
   documentTitle,
@@ -48,15 +51,15 @@ export function ReviewActions({
 
   const handleAction = async () => {
     if (!actionType) return;
-    if (actionType === "reject" && !note.trim()) {
-      setError("Please provide feedback explaining why this document is being rejected.");
+    if (actionType !== "approve" && !note.trim()) {
+      setError(actionType === "reject" ? "Say why, so the author knows." : "Say what needs to change, so the author can fix it.");
       return;
     }
     setProcessing(true);
     setError(null);
     try {
       if (actionType === "approve") await onApprove(note || undefined);
-      else await onReject(note);
+      else await onReject(note, actionType);
       handleClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to ${actionType} document`);
@@ -81,15 +84,25 @@ export function ReviewActions({
             variant="outline"
             className={APPROVE_BUTTON_CLASS}
             onClick={() => setActionType("approve")}
+            data-testid="review-actions-publish"
           >
-            <CheckCircle2 className="h-4 w-4 mr-2" /> Approve
+            <CheckCircle2 className="h-4 w-4 mr-2" /> Publish
           </Button>
           <Button
             variant="outline"
-            className={REJECT_BUTTON_CLASS}
-            onClick={() => setActionType("reject")}
+            className={SEND_BACK_BUTTON_CLASS}
+            onClick={() => setActionType("changes")}
+            data-testid="review-actions-request-changes"
           >
-            <XCircle className="h-4 w-4 mr-2" /> Reject
+            <Undo2 className="h-4 w-4 mr-2" /> Request changes
+          </Button>
+          <Button
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => setActionType("reject")}
+            data-testid="review-actions-reject"
+          >
+            Reject
           </Button>
         </div>
       </div>
@@ -98,12 +111,14 @@ export function ReviewActions({
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
             <DialogTitle>
-              {actionType === "approve" ? "Approve Document" : "Reject Document"}
+              {actionType === "approve" ? "Publish document" : actionType === "reject" ? "Reject" : "Request changes"}
             </DialogTitle>
             <DialogDescription>
               {actionType === "approve"
-                ? `Approve "${documentTitle}" (v${version}). This version will become the official AI context for this document.`
-                : `Reject "${documentTitle}" (v${version}). The author will be notified with your feedback.`}
+                ? `Publish "${documentTitle}" (v${version}). Readers and AI will see this version.`
+                : actionType === "reject"
+                  ? `Decline "${documentTitle}" (v${version}) for good. The author is told why.`
+                  : `Send "${documentTitle}" (v${version}) back to the author. They are told what needs to change.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -117,7 +132,7 @@ export function ReviewActions({
             <div className="space-y-2">
               <Label htmlFor="review-note">
                 <MessageSquare className="h-4 w-4 inline mr-2" />
-                {actionType === "approve" ? "Note (optional)" : "Feedback (required)"}
+                {actionType === "approve" ? "Note (optional)" : actionType === "reject" ? "Reason (required)" : "Feedback (required)"}
               </Label>
               <Textarea
                 id="review-note"
@@ -131,7 +146,7 @@ export function ReviewActions({
                 disabled={processing}
                 className="min-h-[100px]"
               />
-              {actionType === "reject" && (
+              {actionType === "changes" && (
                 <p className="text-xs text-muted-foreground">
                   Providing clear feedback helps authors make the right changes.
                 </p>
@@ -149,7 +164,9 @@ export function ReviewActions({
               className={
                 actionType === "approve"
                   ? "bg-green-600 hover:bg-green-700"
-                  : "bg-red-600 hover:bg-red-700"
+                  : actionType === "changes"
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : "bg-red-600 hover:bg-red-700"
               }
             >
               {processing ? (
@@ -159,7 +176,7 @@ export function ReviewActions({
               ) : (
                 <XCircle className="h-4 w-4 mr-2" />
               )}
-              {actionType === "approve" ? "Approve" : "Reject"}
+              {actionType === "approve" ? "Publish" : actionType === "reject" ? "Reject" : "Send back"}
             </Button>
           </DialogFooter>
         </DialogContent>

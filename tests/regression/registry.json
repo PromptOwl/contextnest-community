@@ -29,7 +29,6 @@
         "ui/src/pages/app/my-drafts/**",
         "ui/src/components/MyWorkReviewPane.tsx",
         "ui/src/components/PublishDialog.tsx",
-        "ui/src/components/nest/ReviewTab.tsx",
         "ui/src/components/nest/StewardsTab.tsx",
         "ui/src/components/nest/BulkSelectionBar.tsx",
         "ui/src/components/NestSettingsModal.tsx"
@@ -139,7 +138,6 @@
         "ui/src/components/NestVisibilityControl.tsx",
         "ui/src/components/NestHeaderVisibility.tsx",
         "ui/src/components/RequestAccessDialog.tsx",
-        "ui/src/components/InviteActions.tsx",
         "ui/src/components/PersonCombobox.tsx",
         "ui/src/components/PromptowlTeamsPanel.tsx",
         "ui/src/components/nest/CollaboratorsTab.tsx",
@@ -167,10 +165,8 @@
         "ui/src/lib/collaborator-confirm.test.ts",
         "ui/src/lib/visibility-confirm.test.ts",
         "ui/src/lib/grant-only-reads.test.ts",
-        "ui/src/lib/pending-invites.test.ts",
         "ui/src/lib/person-*.test.ts",
-        "ui/src/lib/editor-access.test.ts",
-        "ui/src/components/InviteActions.test.tsx"
+        "ui/src/lib/editor-access.test.ts"
       ]
     },
     "@area-public-links-and-reader": {
@@ -292,8 +288,7 @@
         "ui/src/pages/app/stream/**",
         "ui/src/components/DocStream.tsx",
         "ui/src/components/NestPinButton.tsx",
-        "ui/src/components/nest/DocPins.tsx",
-        "ui/src/components/nest/feed-query.ts"
+        "ui/src/components/nest/DocPins.tsx"
       ],
       "unit": [
         "test/feed*.test.ts",
@@ -536,7 +531,6 @@
         "ui/src/components/DocumentPickerModal.tsx",
         "ui/src/components/GenerateContextModal.tsx",
         "ui/src/components/nest/DocumentsTab.tsx",
-        "ui/src/components/nest/ExternalEditsTab.tsx",
         "ui/src/components/nest/FolderDeleteDialog.tsx",
         "ui/src/components/nest/FolderMoveDialog.tsx",
         "ui/src/components/nest/ListRowActions.tsx",

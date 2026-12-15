@@ -49,9 +49,8 @@ interface ShareNestDialogProps {
   stewardshipEnabled?: boolean;
   /** Opened from a document: its link, offered first. Absent elsewhere. */
   documentUrl?: string;
-  /** Which tab opens first. Defaults to Teams on a shared deployment (where
-   *  'org' visibility reaches every organization, so a team is how a nest
-   *  reaches a group) and People elsewhere. */
+  /** Which tab opens first: People unless the caller asks for Teams
+   *  (PO-1853 EX-11, Person first everywhere). */
   initialTab?: "people" | "teams";
 }
 
@@ -64,10 +63,8 @@ export function ShareNestDialog({
   documentUrl,
   initialTab,
 }: ShareNestDialogProps) {
-  const { adminStatus, sharedDeployment } = useAuth();
-  const [tab, setTab] = useState<"people" | "teams">(
-    initialTab ?? (sharedDeployment ? "teams" : "people"),
-  );
+  const { adminStatus } = useAuth();
+  const [tab, setTab] = useState<"people" | "teams">(initialTab ?? "people");
   const currentEmail = adminStatus?.me?.email?.toLowerCase() ?? "";
   const [error, setError] = useState<string | null>(null);
 
@@ -85,10 +82,10 @@ export function ShareNestDialog({
             anyone a steward.{" "}
             {stewardshipEnabled ? (
               <>To restrict who can touch an individual document, assign
-              stewards, under Stewards on the Collaborators tab, instead.</>
+              stewards instead, under Stewards in Setup → Who can read it → Manage people.</>
             ) : (
               <>Per-document control comes from stewards, which need
-              Stewardship &amp; Approval Workflow turned on in Nest settings.</>
+              Stewardship &amp; review turned on in Setup → Who can read it → Review settings.</>
             )}
           </DialogDescription>
         </DialogHeader>
@@ -120,19 +117,9 @@ export function ShareNestDialog({
               matter how many collaborators or teams a nest has. Only the
               active tab's list renders. */}
           <Tabs value={tab} onValueChange={(v) => setTab(v as "people" | "teams")}>
-            {/* Teams first on a shared deployment, People first elsewhere. */}
             <TabsList className="grid grid-cols-2 w-full">
-              {sharedDeployment ? (
-                <>
-                  <TabsTrigger value="teams">Teams</TabsTrigger>
-                  <TabsTrigger value="people">People</TabsTrigger>
-                </>
-              ) : (
-                <>
-                  <TabsTrigger value="people">People</TabsTrigger>
-                  <TabsTrigger value="teams">Teams</TabsTrigger>
-                </>
-              )}
+              <TabsTrigger value="people">People</TabsTrigger>
+              <TabsTrigger value="teams">Teams</TabsTrigger>
             </TabsList>
             <TabsContent
               value="people"

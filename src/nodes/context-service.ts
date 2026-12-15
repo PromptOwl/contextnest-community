@@ -103,6 +103,12 @@ export function contextBlockHeader(node: ContextNode, url?: string): string {
 }
 
 
+/** Someone else a read is for (hootie/audience.ts ChannelAudience). */
+export interface ReadAudience {
+  narrow<T extends { id: string; frontmatter?: { status?: unknown } }>(nodes: T[]): Promise<T[]>;
+  body(nodeId: string, working: string): Promise<string | null>;
+}
+
 export async function resolveContext(params: {
   nestId: string;
   userId: string;
@@ -112,8 +118,12 @@ export async function resolveContext(params: {
   /** Caller attribution (§9.4) for the activity log — which agent pulled
    *  these documents. A label, never a gate. */
   client?: ClientMetadata;
+  /** Read for more than the caller (a channel answer, hootie/audience.ts):
+   *  narrows what the caller may read, and reads each body at the version
+   *  that audience may. Never widens. */
+  audience?: ReadAudience;
 }): Promise<ContextResult> {
-  const { nestId, userId, baseUrl, body, client } = params;
+  const { nestId, userId, baseUrl, body, client, audience } = params;
   if (!body.prompt && !body.selector) {
     throw new ValidationError("prompt or selector is required");
   }
@@ -329,19 +339,21 @@ export async function resolveContext(params: {
   // ── 3. Permission gate (no-op when stewardship is disabled) ──
   const userEmail = await resolveCallerEmail(userId);
   const beforePermission = documents.length;
-  const accessible = await filterAccessible(nestId, userId, userEmail, documents);
+  const mine = await filterAccessible(nestId, userId, userEmail, documents);
+  const accessible = audience ? await audience.narrow(mine) : mine;
   const permissionFiltered = beforePermission - accessible.length;
 
   // Public readers must see approved bodies only, never on-disk drafts. The
   // source URL rides along so it resolves once per node, then feeds the budget
   // pass, the markdown, and the manifest.
-  const readable = await Promise.all(
+  const bodies = await Promise.all(
     accessible.map(async (doc) => ({
       ...doc,
-      body: await resolveReadableBody(nestId, doc.id, userId, doc.body || ""),
+      body: audience ? await audience.body(doc.id, doc.body || "") : await resolveReadableBody(nestId, doc.id, userId, doc.body || ""),
       url: resolveNodeUrl(doc, { nestId, baseUrl }),
     })),
   );
+  const readable = bodies.filter((d): d is typeof d & { body: string } => d.body !== null);
 
   // ── 4. Budget-fit within max_tokens ──
   // Skip a block that doesn't fit and keep going: one large document early in
@@ -368,7 +380,7 @@ export async function resolveContext(params: {
     tokenCount = approxTokens(block);
   }
   const blockFor = (n: { id: string }) => blockOf.get(n.id) ?? "";
-  const truncatedByBudget = accessible.length - included.length;
+  const truncatedByBudget = readable.length - included.length;
 
   // ── 5. Format response ──
   const contextMarkdown = included.map(blockFor).join("\n\n---\n\n");
