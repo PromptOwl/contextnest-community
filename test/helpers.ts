@@ -123,6 +123,9 @@ export async function createTestApp(
     gateway?: { baseUrl: string; key: string; defaultModel?: string | null } | null;
     /** The licence's own-provider gateway (byok; default none). */
     ownGateway?: import("../src/auth/license.js").OwnGateway | null;
+    /** The credit wallet the licence check reports (getCredits). Read on every
+     *  call, so a test can flip `empty` mid-suite; default none (null). */
+    credits?: { balance: number; low: boolean; empty: boolean; topUpUrl: string } | null;
   } = {},
 ) {
   process.env.AUTH_MODE = authMode;
@@ -149,6 +152,7 @@ export async function createTestApp(
       }),
       getModelGateway: () => (opts.gateway ? { defaultModel: null, ...opts.gateway } : null),
       getOwnGateway: () => opts.ownGateway ?? null,
+      getCredits: () => (opts.credits ? { ...opts.credits } : null),
       // Kill switch: `licenseOverrides.suspended = true` engages it mid-suite.
       isSuspended: () => opts.licenseOverrides?.suspended === true || actual.isSuspended(),
       // Offline limit: `licenseOverrides.offlineSince = <iso>` engages it mid-suite.
