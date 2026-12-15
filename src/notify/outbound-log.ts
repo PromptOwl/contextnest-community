@@ -17,6 +17,7 @@
  * Writes are best-effort: recordOutbound never throws into a send path. A
  * broken log must never cost a message.
  */
+import { isServiceAddress } from "../shared/service-address.js";
 import { createHash } from "node:crypto";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
@@ -226,5 +227,5 @@ export async function pruneMessageLog(now = Date.now()): Promise<void> {
  */
 export function senderFor(email: string | null | undefined): Pick<OutboundContext, "senderKind" | "senderId"> {
   if (!email) return { senderKind: "system", senderId: null };
-  return { senderKind: /\.invalid$/i.test(email.trim()) ? "persona" : "human", senderId: email };
+  return { senderKind: isServiceAddress(email) ? "persona" : "human", senderId: email };
 }
