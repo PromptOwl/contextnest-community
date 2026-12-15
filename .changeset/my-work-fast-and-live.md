@@ -1,0 +1,5 @@
+---
+"@promptowl/contextnest-community": minor
+---
+
+My Work fast and live (rollup 3: PO-1685, PO-1684, PO-1687, PO-1680, PO-1681). New `GET /me/events`: a per-person live stream that says `work.changed` and `chat.changed` (they carry no ids, titles or nests) and carries the nest's live chat as `chat.event` frames, only to people who may hear them. A browser holds one live stream in all, shared by its tabs, so any number of Chat tabs works over HTTP/1.1. My Work, My Drafts (Sent back), the nest's Stream and review queue, the review pane and Home's Stream update within about a second of a review, a send-back, a withdrawal, a mention or a DM, without a reload; their 30 s polls are gone. Review lists and notifications read titles from the index, the inbox access check is one batch per nest, and migration 116 adds the inbox, approve clear-out and stream indexes (built `CONCURRENTLY` on Postgres under an advisory lock). `DB_POOL_MAX` below 2 is refused at startup. The nest chat stream (`/nests/:id/chat/events`) stays for API clients: at the per-person cap the oldest stream ends and the newest wins. Live streams assume one server instance.

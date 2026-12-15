@@ -13,6 +13,8 @@
  */
 
 import type { Recipe, RecipeApplied } from "./recipes";
+import { MENTION_INVITE_EVENT, mentionInviteFrom } from "./mention-invite";
+import type { RetireResult, TemplateAdminView } from "./templates";
 import { clearDraft } from "./draft";
 import type { LastEdit } from "./version-author";
 import { streamQueryString, type StreamQuery } from "./doc-stream";
@@ -62,9 +64,21 @@ function tracked<T>(call: Promise<T>, event: string, props?: Record<string, unkn
   });
 }
 
+/** A request, plus the names the caller already shows for the people it may
+ *  raise (lowercased email → display name), so a billing confirm names them
+ *  as the screen did. Never sent: the server answers with addresses only (PO-1637). */
+type RequestOptions = RequestInit & { names?: Record<string, string> };
+
+/** The display names a screen already shows, keyed for RequestOptions.names. */
+export function namesOf(people: Array<{ email: string; name?: string | null }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of people) if (p.name?.trim()) out[p.email.toLowerCase()] = p.name.trim();
+  return out;
+}
+
 async function request<T = any>(
   path: string,
-  options: RequestInit = {},
+  { names, ...options }: RequestOptions = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -99,13 +113,14 @@ async function request<T = any>(
     // (BillingConfirmHost) asks, and a yes resends with the confirm header.
     if (res.status === 409 && data.code === "billing_confirm" && !headers["X-Confirm-Billing"] && typeof window !== "undefined") {
       const ok = await new Promise<boolean>((resolve) => {
+        const changes = ((data.changes ?? []) as BillingChange[]).map((c) => ({ ...c, name: (c.email && names?.[c.email.toLowerCase()]) || undefined }));
         const ev = new CustomEvent<BillingConfirmRequest>(BILLING_CONFIRM_EVENT, {
-          detail: { changes: data.changes ?? [], resolve },
+          detail: { changes, resolve },
           cancelable: true,
         });
         if (window.dispatchEvent(ev)) resolve(false); // no host mounted
       });
-      if (ok) return request<T>(path, { ...options, headers: { ...headers, "X-Confirm-Billing": "true" } });
+      if (ok) return request<T>(path, { ...options, names, headers: { ...headers, "X-Confirm-Billing": "true" } });
       data.error = "Cancelled. Nothing was saved and no one's billing changed.";
     }
     // 401 = the server says we're not logged in. Drop any legacy
@@ -139,6 +154,9 @@ async function request<T = any>(
     if (offer && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(ACCESS_OFFER_EVENT, { detail: offer }));
     }
+    // Someone named who is not in the nest (409 `not_in_nest`, PO-1853 EX-9):
+    // the same card a write that named them opens, below.
+    dispatchInviteOffer(path, options.method ?? "GET", data);
     throw err;
   }
   // Every successful mutation invalidates the cached reads its result affects.
@@ -147,7 +165,18 @@ async function request<T = any>(
   // query layer owns the path-to-key mapping (see invalidateForPath there).
   const method = (options.method ?? "GET").toUpperCase();
   if (method !== "GET") readCacheHooks?.invalidatePath(path);
+  // A write that named someone who lacks access (PO-1625, PO-1788): one
+  // listener (MentionInviteHost) asks right after it whether to add them. The
+  // caller's own handling of the response is unchanged.
+  dispatchInviteOffer(path, method, data);
   return data as T;
+}
+
+function dispatchInviteOffer(path: string, method: string, data: unknown): void {
+  const invite = mentionInviteFrom(path, method, data);
+  if (invite && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(MENTION_INVITE_EVENT, { detail: invite }));
+  }
 }
 
 // ─── Read-cache invalidation ─────────────────────────────────────────────
@@ -185,10 +214,12 @@ export function invalidateNestReads(nestId?: string): void {
 }
 
 /** Error thrown by `request` on a non-2xx response, with the parsed body. */
-/** A role change the server says raises someone's billed class (409 billing_confirm). */
+/** A grant the server says gives a billed role (409 billing_confirm). The
+ *  change is this grant's own: no user id, never a seat held elsewhere. */
 export interface BillingChange {
-  userId: string | null;
   email: string | null;
+  /** The name the screen showed for them (RequestOptions.names); client side only. */
+  name?: string;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";
 }
@@ -273,6 +304,8 @@ export async function getHealth() {
     /** The server runs an OAuth authorization server for MCP clients. */
     mcp_oauth_enabled?: boolean;
     logo_url?: string | null;
+    /** Settings → Community name, or null when unset (PO-1642). */
+    community_name?: string | null;
     promptowl_sign_in_gate?: "open" | "admin-only" | "disabled";
     manual_sign_in?: "open" | "invite-only" | "disabled";
     /** True only when OIDC SSO is enabled AND fully configured server-side. */
@@ -295,6 +328,8 @@ export async function getHealth() {
     subagent_max_depth?: number;
     subagent_max_children?: number;
     runner_key_configured?: boolean;
+    /** PO-1633: why there is no model key; null once one resolves. */
+    model_key_reason?: string | null;
     /** Hootie in the nest (default OFF — admins opt in). Off → the launcher
      *  is hidden and POST /nests/:id/chat 404s. */
     hootie_enabled?: boolean;
@@ -436,6 +471,22 @@ export interface AdminSettings {
   /** Write-only: set, or null to clear. */
   surfaces_slack_hosted_client_secret?: string | null;
   surfaces_slack_hosted_signing_secret?: string | null;
+  /** The GitHub App of the Distill page. Ready when all five values are set. */
+  github_app_ready?: boolean;
+  github_app_id?: string;
+  github_app_slug?: string;
+  github_app_client_id?: string;
+  github_app_client_secret_set?: boolean;
+  github_app_private_key_set?: boolean;
+  /** Write-only: set, or null to clear. */
+  github_app_client_secret?: string | null;
+  github_app_private_key?: string | null;
+  /** The Google OAuth client of the Drive source. Ready when both values are set. */
+  google_drive_ready?: boolean;
+  google_drive_client_id?: string;
+  google_drive_client_secret_set?: boolean;
+  /** Write-only: set, or null to clear. */
+  google_drive_client_secret?: string | null;
   /** Experimental cross-nest document stream (EXPERIMENTAL_DOC_STREAM). */
   experimental_doc_stream_enabled: boolean;
   /** Experimental document pins (EXPERIMENTAL_DOC_PINS). */
@@ -519,8 +570,12 @@ export interface AdminSettings {
   anthropic_api_key?: string | null;
   /** Which key Hootie's calls use: own (the server's gateway) or promptowl (credits). */
   model_source?: "own" | "promptowl" | null;
+  /** PO-1633: the same sentence /health carries; null while a credential resolves. */
+  model_key_reason?: string | null;
   /** po-1419: a failing own key falls back to PromptOwl's gateway (default on). */
   model_fallback_promptowl?: boolean;
+  /** PO-1654: Hootie speaks first on Home by default. */
+  hootie_proactive?: boolean;
   /** Whether the licence has a PromptOwl gateway to fall back to (read-only). */
   model_fallback_available?: boolean;
   /** Write-only: provider → key to set, or null to clear. Sent to PromptOwl, never stored here. */
@@ -1181,7 +1236,14 @@ export interface NestSettings {
   /** Email domains that count as the organization — required on a shared
    *  deployment. Bare domains, matched exactly. */
   org_domains?: string[];
+  /** What a Slack account link from a card in this nest does to nest access
+   *  (PO-1624). Owner / admin to set. */
+  slack_link_access?: SlackLinkAccess;
+  /** Which of the nest's three views it opens on (PO-1627). Default documents. */
+  opens_on?: "chat" | "documents" | "stream";
 }
+
+export type SlackLinkAccess = "ask_owner" | "automatic" | "off";
 
 // ── Instructions (CONTEXT.md) — CU-wdqcq05mty ─────────────────────────────
 
@@ -1243,6 +1305,32 @@ export async function getNestSettings(nestId: string) {
   return request<NestSettings>(`/nests/${nestId}/settings`);
 }
 
+/** Who gets Setup and which sections: `setup` on the nest read (GET /nests/:id), null for no Setup. */
+export type NestSetupAccess = Pick<NestSetupView, "role" | "sections">;
+
+/** What the nest's Setup page shows (PO-1635), GET /nests/:id/setup; MCP twin context_nest_setup. */
+export interface NestSetupView {
+  nest_id: string;
+  role: "owner" | "editor";
+  sections: Array<"template" | "sources" | "agents" | "access" | "opens-on">;
+  template: { blank: boolean; applied: Array<{ id: string; name: string; purpose: string | null; version: number }> } | null;
+  sources: {
+    slack: { connected: boolean; can_connect: boolean; conversations: Array<{ name: string | null; kind: string; status: string }> } | null;
+    distills: Array<{ url: string; status: string; at: string; drafts: number; runs: number; mine: boolean }>;
+  };
+  agents: {
+    available: boolean;
+    can_manage: boolean;
+    list: Array<{ node_id: string; name: string; enabled: boolean; managed_by_slack: boolean }> | null;
+  };
+  access: { visibility: string; people: number; review_on: boolean; can_change: boolean };
+  opens_on: "chat" | "documents" | "stream" | null;
+}
+
+export async function getNestSetup(nestId: string) {
+  return request<NestSetupView>(`/nests/${nestId}/setup`);
+}
+
 export async function updateNestSettings(
   nestId: string,
   data: {
@@ -1261,6 +1349,9 @@ export async function updateNestSettings(
     access_log_enabled?: boolean;
     org_contributions?: "off" | "drafts";
     org_domains?: string[];
+    slack_link_access?: SlackLinkAccess;
+    /** Owner / nest admin: the view the nest opens on (PO-1627). */
+    opens_on?: "chat" | "documents" | "stream";
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {
@@ -1428,6 +1519,15 @@ export async function createNest(name: string, description?: string, recipe?: st
 /** The recipe catalog a new nest can start from, Blank last. */
 export const listRecipes = () => request<{ recipes: Recipe[] }>("/recipes");
 
+// ─── Templates admin (PO-1620), server admins ───────────────────────────────
+export const listTemplateLibraries = () => request<TemplateAdminView>("/templates/libraries");
+export const addTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>("/templates/libraries", { method: "POST", body: JSON.stringify({ nest_id: nestId }) });
+export const removeTemplateLibrary = (nestId: string) =>
+  request<{ seed_library_nests: string[] }>(`/templates/libraries/${encodeURIComponent(nestId)}`, { method: "DELETE" });
+export const retireTemplate = (libraryNestId: string, templateId: string, retired: boolean) =>
+  request<RetireResult>("/templates/retire", { method: "POST", body: JSON.stringify({ library_nest_id: libraryNestId, template_id: templateId, retired }) });
+
 export async function deleteNest(nestId: string) {
   return request("/nests/" + nestId, { method: "DELETE" });
 }
@@ -1466,7 +1566,13 @@ export interface DocPin {
   pinned_at: string;
   /** A view that is an app (PO-1613): shown as a tile, opens as the app. */
   app?: boolean;
+  /** What it is (PO-1634). Absent from older servers: read it with pinKind(). */
+  kind?: PinKind;
+  /** A tile (everything but a document). */
+  tile?: boolean;
 }
+/** What a pin is (PO-1634): the first five are tiles, a document is a row. */
+export type PinKind = "app" | "view" | "table" | "artifact" | "board" | "document";
 export interface DocPins {
   /** Pinned for everyone, in the steward's order. */
   editorial: DocPin[];
@@ -1488,16 +1594,27 @@ export async function unpinDoc(nestId: string, nodeId: string, scope: DocPinScop
   const q = new URLSearchParams({ node_id: nodeId, scope });
   return request<{ unpinned: boolean }>(`/nests/${nestId}/pins?${q}`, { method: "DELETE" });
 }
-/** One app pinned to my Home (PO-1613). */
+/** One tile pinned to my Home (PO-1613; every kind since PO-1634). */
 export interface HomeApp {
   nest_id: string;
   nest_name: string;
   node_id: string;
   title: string;
   pinned_at: string;
+  kind?: Exclude<PinKind, "document">;
+}
+/** One document pinned to my Home (PO-1634): a row under Pinned. */
+export interface HomeDocument {
+  nest_id: string;
+  nest_name: string;
+  node_id: string;
+  title: string;
+  type: string;
+  pinned_at: string;
 }
 export async function getHomeApps() {
-  return request<{ apps: HomeApp[] }>("/me/apps");
+  const r = await request<{ apps: HomeApp[]; documents?: HomeDocument[] }>("/me/apps");
+  return { apps: r.apps, documents: r.documents ?? [] };
 }
 export async function reorderDocPins(nestId: string, nodeIds: string[]) {
   return request<DocPins>(`/nests/${nestId}/pins/order`, {
@@ -2624,6 +2741,18 @@ export async function getDeletionRequests(nestId: string, status = "pending") {
 
 // ─── Access requests (CU-wdqcq041jn) ─────────────────────────────────────
 
+/** PO-1625: ask the nest's owners to invite someone a mention named who is
+ *  not in the nest (read access). PO-1788: with `nodeId`, for someone already
+ *  in the nest, ask that they may edit that document. Nothing changes until an
+ *  owner approves. */
+export async function requestInvite(nestId: string, email: string, note?: string, nodeId?: string) {
+  // The same receipt whether or not the address has an account: no id, no "created".
+  return request<{ request: Pick<AccessRequest, "nest_id" | "target_type" | "target_id" | "level" | "status" | "requested_by"> }>(`/nests/${nestId}/access-requests`, {
+    method: "POST",
+    body: JSON.stringify({ invite_email: email, ...(note ? { note } : {}), ...(nodeId ? { node_id: nodeId } : {}) }),
+  });
+}
+
 /** Ask for write access to a document, folder or the nest. 201 = filed,
  *  200 = the pending one already there (`created: false`). */
 export async function requestAccess(
@@ -2652,10 +2781,10 @@ export async function getMyAccessRequest(nestId: string, target: AccessTarget) {
   );
 }
 
-export async function approveAccessRequest(nestId: string, id: string, note?: string) {
+export async function approveAccessRequest(nestId: string, id: string, note?: string, names?: Record<string, string>) {
   return request<{ request: AccessRequest }>(
     `/nests/${nestId}/access-requests/${id}/approve`,
-    { method: "POST", body: JSON.stringify(note ? { note } : {}) },
+    { method: "POST", body: JSON.stringify(note ? { note } : {}), names },
   );
 }
 
@@ -2709,9 +2838,11 @@ export async function cancelReview(nestId: string, nodeId: string) {
   );
 }
 
-export async function getReviewQueue(nestId: string, status = "pending") {
+/** The nest's review queue, or with `nodeId` that one document's request. */
+export async function getReviewQueue(nestId: string, status = "pending", nodeId?: string) {
+  const node = nodeId ? `&node=${encodeURIComponent(nodeId)}` : "";
   return request<{ requests: any[]; total: number }>(
-    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}`,
+    `/nests/${nestId}/review-queue?status=${encodeURIComponent(status)}${node}`,
   );
 }
 
@@ -2915,14 +3046,21 @@ export async function submitForReview(
   });
 }
 
+/**
+ * Approve publishes the document's current version. `baseVersion` is the
+ * version the reviewer was shown: if the author saved since, the server
+ * answers 409 (`code: "version_changed"`) instead of publishing text nobody
+ * read (PO-1736). Every screen with an Approve sends the version it shows.
+ */
 export async function approveNode(
   nestId: string,
   nodeId: string,
   note?: string,
+  baseVersion?: number,
 ) {
   return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
     method: "POST",
-    body: JSON.stringify({ note }),
+    body: JSON.stringify({ note, baseVersion }),
   });
 }
 
@@ -2961,6 +3099,8 @@ export async function bulkReview(
   action: "approve" | "reject",
   nodeIds: string[],
   note?: string,
+  /** Approve: the version of each document the list showed (see approveNode). */
+  baseVersions?: Record<string, number>,
 ): Promise<{
   succeeded: number;
   failed: number;
@@ -2968,7 +3108,8 @@ export async function bulkReview(
 }> {
   return request(`/nests/${nestId}/review-queue/bulk`, {
     method: "POST",
-    body: JSON.stringify({ action, nodeIds, note }),
+    // The bulk bar's Reject is a reject for good, as its words say (#768 W2-6).
+    body: JSON.stringify({ action, nodeIds, note, baseVersions, ...(action === "reject" ? { kind: "reject" } : {}) }),
   });
 }
 
@@ -3008,7 +3149,20 @@ export async function getNodeVersionContent(
   nodeId: string,
   version: number,
 ) {
-  return request<{ version: number; content: string | null }>(
+  return request<{
+    version: number;
+    content: string | null;
+    /** That version's title, type, tags, description, fields and every other
+     *  reviewable frontmatter key (PO-1678). */
+    properties?: {
+      title?: string;
+      type?: string;
+      tags?: string[];
+      description?: string;
+      fields?: Record<string, unknown>;
+      other?: Record<string, unknown>;
+    } | null;
+  }>(
     `/nests/${nestId}/nodes/${nodeId}/versions/${version}`,
   );
 }
@@ -3271,6 +3425,8 @@ export interface MessageReaction {
 
 export interface ChannelMessage {
   id: string;
+  /** What shaped a Hootie answer (PO-1657); only on Hootie's answers. */
+  shaped?: import("../../../src/hootie/cards").ShapedCard;
   /** The login (an email). */
   author: string;
   /** Display name; the email when the person has none. */
@@ -3300,8 +3456,23 @@ export interface ChannelMessage {
   nest_agent?: true;
   /** The channel's first message, as this reader may see it. */
   opener?: ChannelOpener;
-  /** An approve card (#590); from the nest agent, a suggestion (PO-1551). */
-  proposal?: ChannelSuggestion;
+  /** An approve card (#590); from the nest agent, a suggestion (PO-1551);
+   *  from an agent at work, a draft in the review queue (PO-1655). */
+  proposal?: ChannelSuggestion | AgentProposal;
+  /** Text a model wrote (a Hootie answer): rendered as untrusted text. */
+  model_answer?: true;
+  /** A Hootie answer still being written into the thread (PO-1661). */
+  streaming?: true;
+  // ── Agents room (PO-1655) ──
+  /** An agent's work: each tool it called, as the server's status line. */
+  steps?: AgentStep[];
+  /** A handoff this message makes (to an agent: `to_kind` "agent"). */
+  handoff?: { to?: string; to_kind?: string; from?: string; note?: string | null; status?: string };
+  /** Agents this message tagged that the back-and-forth limit held back. */
+  wake_paused?: string[];
+  /** A Hootie answer that proposed changes: the one confirm card, open until
+   *  the asker confirms, cancels or it expires. `card` only for the asker. */
+  confirm?: { open: boolean; count: number; card: import("../../../src/hootie/cards").ConfirmCard | null };
 }
 
 /** The nest agent's suggestion card (cold start story 3, PO-1551). */
@@ -3326,13 +3497,68 @@ export interface ChannelSuggestion {
   error?: string;
   /** May THIS reader decide it (a person who can edit; never a viewer or an agent). */
   can_decide?: boolean;
+  // ── Approve always (story 4, PO-1552) ──
+  /** Saved by Approve always: under whose approval and when. */
+  auto?: { by: string; at: string; version?: number | null };
+  auto_by_name?: string | null;
+  /** Undone: archived, its history kept. */
+  undone?: { by: string; at: string };
+  /** May THIS reader Undo it (the holder or an owner/admin, within a day). */
+  can_undo?: boolean;
+  /** Is "Approve always" offered to THIS reader on this card. */
+  can_approve_always?: boolean;
+  /** Approve always was on, but this one asks: why. */
+  auto_note?: string;
+}
+
+/** Approve always in one channel (story 4, PO-1552). */
+export interface ApproveAlwaysView {
+  channel: string;
+  on: boolean;
+  mine: boolean;
+  holder_name: string | null;
+  since: string | null;
+  expires_at: string | null;
+  can_turn_on: boolean;
+  can_turn_off: boolean;
+  refusal: string | null;
+  saved_last_hour: number;
+  limit_per_hour: number;
+  days: number;
+}
+
+export async function getApproveAlways(nestId: string, channel: string) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`);
+}
+
+/** On: a person signed in to the app who may approve. Off: the holder, an owner or admin. */
+export async function setApproveAlways(nestId: string, channel: string, enabled: boolean) {
+  return request<{ approve_always: ApproveAlwaysView }>(`/nests/${nestId}/channels/${encodeURIComponent(channel)}/approve-always`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export interface ApproveAlwaysEntry {
+  user_name: string;
+  user_email: string;
+  channel: string;
+  since: string;
+  expires_at: string;
+}
+
+/** Every Approve always in the nest (owner or admin), or your own. */
+export async function listApproveAlways(nestId: string) {
+  return request<{ approve_always: ApproveAlwaysEntry[]; all: boolean }>(`/nests/${nestId}/approve-always`);
 }
 
 /** Decide a suggestion card: approve, edit first (with the full text), or not worth saving. */
-export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: "approve" | "edit" | "dismiss", content?: string) {
-  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed"; node_id: string }>(
+export type CardDecision = "approve" | "edit" | "dismiss" | "approve_always" | "undo";
+
+export async function decideChannelCard(nestId: string, channel: string, messageId: string, decision: CardDecision, content?: string, confirm?: boolean) {
+  return request<{ outcome: "approved" | "waiting_for_reviewer" | "dismissed" | "undone"; node_id: string }>(
     `/nests/${nestId}/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(messageId)}/card`,
-    { method: "POST", body: JSON.stringify(content === undefined ? { decision } : { decision, content }) },
+    { method: "POST", body: JSON.stringify({ decision, ...(content === undefined ? {} : { content }), ...(confirm ? { confirm: true } : {}) }) },
   );
 }
 
@@ -3348,6 +3574,8 @@ export interface ChannelOpenerDoc {
 export interface ChannelOpener {
   state: "found" | "empty" | "error";
   channel: string;
+  /** A private channel is named without a "#" (PO-1639). */
+  private?: boolean;
   nest: string;
   docs: ChannelOpenerDoc[];
   /** Tapped into the composer, never sent for the person. */
@@ -3381,6 +3609,20 @@ export interface ChannelWatchView {
   on_since: string | null;
   pays: "own" | "promptowl" | null;
   nest_agent: boolean;
+  /** Story 5 (PO-1553): the cheap check every few messages (server setting). */
+  checks?: ChannelTurnChecks;
+}
+
+export interface ChannelTurnChecks {
+  on: boolean;
+  every: number;
+  per_day: number;
+  used_today: number;
+  today: { checks: number; yes: number; failed: number; full_runs: number; proposals: number };
+  /** Owners and admins only. */
+  cost_usd_today: number | null;
+  limit_reached: boolean;
+  resets_at: string;
 }
 
 export interface ChannelWatchState {
@@ -3416,6 +3658,21 @@ export async function renameNestAgent(nestId: string, name: string) {
   return request<{ nest_agent: NestAgentName }>(`/nests/${nestId}/nest-agent`, { method: "PUT", body: JSON.stringify({ name }) });
 }
 
+export interface AgentStep {
+  tool: string;
+  text: string;
+  node?: { id: string; title: string };
+  at: string;
+}
+
+/** A change an agent proposed in a thread: a draft in the review queue (PO-1655). */
+export interface AgentProposal {
+  node_id?: string | null;
+  review_id?: string | null;
+  title?: string;
+  status?: string;
+}
+
 /** A message from the "what is new" read: which thread it belongs to. */
 export interface ChannelNewMessage extends ChannelMessage {
   thread_id: string;
@@ -3428,6 +3685,8 @@ export interface AgentHandle {
   handle: string;
   /** False = no wake-up webhook; the agent sees the mention in its own queue. */
   wakeable: boolean;
+  /** "nest": an agent document of this nest, answering in-house as whoever tags it. */
+  kind?: "nest";
 }
 
 // ─── Agent team stream S3 (PO-1181) ───────────────────────────────────────
@@ -3551,6 +3810,8 @@ export interface ChannelPost extends ChannelMessage {
   /** Newest message in the thread. */
   last_activity_at?: string;
   promoted?: ChannelPromotion[];
+  /** On a timeline: the thread's newest replies (at most 2), oldest first (PO-1790). */
+  latest_replies?: ChannelMessage[];
 }
 
 export interface ChannelList {
@@ -3688,6 +3949,8 @@ export interface SavedItem {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   message: ChannelNewMessage;
   saved_at: string;
@@ -3705,6 +3968,8 @@ export interface MessageSearchHit extends ChannelNewMessage {
   nest_id: string;
   nest_name: string;
   channel: string;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   message_id: string;
   excerpt: string;
   highlights: Array<{ start: number; end: number }>;
@@ -3886,22 +4151,96 @@ export async function sendTyping(nestId: string, conversation: string) {
 export interface ChatUnread {
   total: number;
   mentions: number;
-  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number }>; conversations: Array<{ id: string; unread: number }> }>;
+  nests: Array<{ nest_id: string; nest_name: string; unread: number; mentions: number; channels: Array<{ id: string; name: string; unread: number; /** PO-1639 */ private?: boolean }>; conversations: Array<{ id: string; unread: number }> }>;
 }
 
 export interface MyAgentThread {
   nest_id: string; nest_name: string; node_id: string; channel: string | null;
+  /** A private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   kind: "channel" | "conversation" | "document"; thread_id: string; agents: string[];
   excerpt: string; at: string; answered: boolean;
 }
 export interface MyAgents {
   agents: Array<{ handle: string; nests: string[]; last_at: string; threads: number; answered: number }>;
   threads: MyAgentThread[];
+  /** The Agents room (PO-1655): every agent thread I can read. */
+  room?: AgentsRoom;
 }
 
-/** What the agents that write under my login have said (One chat 8). */
-export async function getMyAgents() {
-  return request<MyAgents>(`/me/chat/agents`);
+/** One agent working, or done, in a thread (server agents/runs.ts). */
+export interface AgentWork {
+  id: string;
+  /** null: a built-in helper of Hootie's, shown in every room to its asker. */
+  nest_id: string | null;
+  container: string | null;
+  thread_id: string | null;
+  agent: string;
+  agent_name: string;
+  from: string | null;
+  status: "running" | "done" | "stopped" | "failed" | "paused";
+  steps: AgentStep[];
+  started_at: string;
+  stopped_by: string | null;
+  /** A helper's final answer. */
+  result?: string | null;
+}
+
+export interface AgentThread {
+  nest_id: string; nest_name: string; node_id: string; channel: string | null; channel_private?: boolean;
+  kind: "channel" | "conversation" | "document"; thread_id: string;
+  asked_by: string; task: string;
+  agents: Array<{ handle: string; name: string }>;
+  handoffs: Array<{ from: string; to: string; note: string | null; status: string }>;
+  steps: number; paused: string[]; runs: AgentWork[];
+  status: "working" | "done" | "paused" | "stopped";
+  last_at: string;
+}
+
+export interface KeepCurrentAgent {
+  node_id: string;
+  name: string;
+  state: "running" | "paused" | "failing" | "idle";
+  last_run_at: string | null;
+  next_run_at: string | null;
+  every_minutes: number | null;
+  last_error: string | null;
+  runs_7d: number;
+  cost_usd_7d: number;
+  waiting: number;
+  runs: Array<{ id: string; outcome: string; started_at: string; proposals: number; error: string | null; steps: string[] }>;
+}
+
+/** The Control room, live in the Agents room (PO-1666): only nests the person owns or administers. */
+export interface NestHealth {
+  nest_id: string;
+  nest_name: string;
+  running: number;
+  paused: number;
+  failing: number;
+  next_run_at: string | null;
+  cost_usd_7d: number;
+  waiting: number;
+  starts_per_hour: number;
+  agents: KeepCurrentAgent[];
+}
+
+export interface AgentsRoom {
+  rooms: Array<{ nest_id: string; nest_name: string; exists: boolean; can_create: boolean }>;
+  threads: AgentThread[];
+  runs: AgentWork[];
+  /** Absent on an older server. */
+  health?: NestHealth[];
+}
+
+/** What the agents that write under my login have said (One chat 8), and the Agents room; `nest` narrows the room. */
+export async function getMyAgents(nest?: string | null) {
+  return request<MyAgents>(`/me/chat/agents${nest ? `?nest=${encodeURIComponent(nest)}` : ""}`);
+}
+
+/** Stop the agents working in a thread (its asker, or anyone who may post there). */
+export async function stopAgents(nestId: string, thread: string) {
+  return request<{ stopped: number }>(`/nests/${nestId}/chat/stop`, { method: "POST", body: JSON.stringify({ thread }) });
 }
 
 export async function getChatUnread() {
@@ -3917,8 +4256,9 @@ export async function setChatSettings(nestId: string, chat: boolean) {
   return request<{ chat: boolean }>(`/nests/${nestId}/chat/settings`, { method: "PATCH", body: JSON.stringify({ chat }) });
 }
 
-/** The live event stream's address (cookie auth; `fetch` with text/event-stream). */
-export const chatEventsUrl = (nestId: string) => `${API_BASE}/nests/${nestId}/chat/events`;
+/** My own stream (cookie auth; `fetch` with text/event-stream): work.changed,
+ *  chat.changed and chat.event (PO-1681). The browser's only live stream. */
+export const meEventsUrl = () => `${API_BASE}/me/events`;
 
 /** Mark the channel read for the caller as of now (`unread` comes back 0). */
 export async function markChannelRead(nestId: string, name: string) {
@@ -3930,7 +4270,8 @@ export async function markChannelRead(nestId: string, name: string) {
 
 /** Agent handles the `@` picker offers next to the nest's people. */
 export async function listAgentHandles(nestId: string) {
-  return request<{ agents: AgentHandle[] }>(`/nests/${nestId}/agent-handles`);
+  // `hootie`: an @hootie in a channel is answered here (PO-1650).
+  return request<{ agents: AgentHandle[]; hootie?: boolean }>(`/nests/${nestId}/agent-handles`);
 }
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────
@@ -4066,16 +4407,93 @@ export interface ExternalEditVerdict {
   source?: string;
 }
 
-export async function listExternalEdits(nestId: string, refresh = false) {
-  const qs = refresh ? "?refresh=true" : "";
-  return request<{ entries: ExternalEditEntry[]; total: number }>(
-    `/nests/${nestId}/external-edits${qs}`,
-  );
+// ─── The nest's Stream (PO-1629) ─────────────────────────────────────────
+
+export interface NestStreamChange {
+  op: "+" | "-";
+  text: string;
 }
 
-/** Pending external edits, as a number — the badge read. */
-export async function countExternalEdits(nestId: string) {
-  return request<{ total: number }>(`/nests/${nestId}/external-edits?count=1`);
+/** A draft in review, an edit made outside the app, or a deletion or access
+ *  request the viewer decides (GET /nests/:id/stream). */
+export interface NestStreamDecision {
+  id: string;
+  kind: "review" | "external_edit" | "deletion" | "access";
+  /** The document; on a request, the target `target_type` names. */
+  document_id: string;
+  /** Requests only: "document" | "node", "folder", "nest" or "nest_archive". */
+  target_type?: string;
+  /** Requests only: the request to resolve. */
+  request_id?: string;
+  /** Access requests only. */
+  level?: "read" | "write";
+  title: string;
+  type: string;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  note: string | null;
+  source: string | null;
+  version: number | null;
+  suggestion_id: string | null;
+  changes: NestStreamChange[];
+  more_changes: number;
+  can_decide: boolean;
+  decided: null | { status: "approved" | "rejected"; kind?: "changes" | "reject"; by: string | null; by_name: string | null; at: string; note: string | null };
+}
+
+export interface NestStreamActivity {
+  id: string;
+  document_id: string;
+  title: string;
+  type: string;
+  kind: StreamKind;
+  status: string;
+  version: number;
+  at: string;
+  by: string | null;
+  by_name: string | null;
+  by_agent: boolean;
+  summary: string;
+  /** On a `fields` row (PO-1648): what a task field change set. */
+  fields?: StreamItem["fields"];
+  /** On a rejected row: sent back for changes or declined for good. */
+  verdict_kind?: "changes" | "reject";
+}
+
+export interface NestStreamPage {
+  filter: string;
+  needs_decision: number;
+  pending: NestStreamDecision[];
+  /** Everything pending under the filter; `pending` is one page of it. */
+  pending_total: number;
+  pending_offset: number;
+  decided: NestStreamDecision[];
+  activity: NestStreamActivity[];
+  /** Where the next page of changes starts, or null when there is none. */
+  activity_next_offset: number | null;
+}
+
+/** Where a page of the Stream starts in each of its two lists; null: that
+ *  list is read to its end, ask for none of it. */
+export interface NestStreamCursor {
+  offset: number | null;
+  pendingOffset: number | null;
+}
+
+export async function getNestStream(nestId: string, filter: string, cursor: NestStreamCursor = { offset: 0, pendingOffset: 0 }) {
+  const qs = new URLSearchParams({ filter });
+  if (cursor.offset === null) qs.set("limit", "0");
+  else if (cursor.offset > 0) qs.set("offset", String(cursor.offset));
+  if (cursor.pendingOffset === null) qs.set("pending_limit", "0");
+  else if (cursor.pendingOffset > 0) qs.set("pending_offset", String(cursor.pendingOffset));
+  return request<NestStreamPage>(`/nests/${nestId}/stream?${qs}`);
+}
+
+/** What waits on the caller's decision in this nest: the Stream badge. */
+export async function countNestDecisions(nestId: string) {
+  return request<{ needs_decision: number }>(`/nests/${nestId}/stream?count=1`);
 }
 
 export async function scanExternalEdits(nestId: string) {
@@ -4233,6 +4651,13 @@ export async function listMentionablePeople(nestId: string) {
   );
 }
 
+/** Home's `@` picker (GET /hootie/people): the people the caller can
+ *  @mention across their nests — each nest's roster, behind the same gate
+ *  as /mentionable — with the nests they share. */
+export async function listHomePeople() {
+  return request<{ people: Array<{ email: string; name: string | null; nests: Array<{ id: string; name: string }> }> }>(`/hootie/people`);
+}
+
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */
@@ -4250,11 +4675,13 @@ export async function suggestPeople(q = "") {
 export async function addCollaborator(
   nestId: string,
   data: { email?: string; user_id?: string; permission: string },
+  names?: Record<string, string>,
 ) {
   return tracked(
     request(`/nests/${nestId}/collaborators`, {
       method: "POST",
       body: JSON.stringify(data),
+      names,
     }),
     "collaborator_added",
     { permission: data.permission },
@@ -4265,10 +4692,11 @@ export async function updateCollaborator(
   nestId: string,
   collabId: string,
   permission: string,
+  names?: Record<string, string>,
 ) {
   return request<{ updated: boolean }>(
     `/nests/${nestId}/collaborators/${collabId}`,
-    { method: "PATCH", body: JSON.stringify({ permission }) },
+    { method: "PATCH", body: JSON.stringify({ permission }), names },
   );
 }
 
@@ -4308,10 +4736,12 @@ export async function createGrant(
     email: string;
     role: "read" | "write";
   },
+  names?: Record<string, string>,
 ) {
   return request<{ grant: Grant }>(`/nests/${nestId}/grants`, {
     method: "POST",
     body: JSON.stringify(data),
+    names,
   });
 }
 
@@ -4332,7 +4762,8 @@ export interface TeamMember {
   userId: string;
   email: string;
   role: TeamRole;
-  /** True = real registered account; false = invited placeholder (from API). */
+  /** True = real registered account; false = invited placeholder. Sent to
+   *  server admins only (PO-1638); absent for everyone else. */
   registered?: boolean;
 }
 
@@ -4505,6 +4936,15 @@ export async function shareNestWithTeam(nestId: string, teamId: string) {
   });
 }
 
+/** Make a team from people already in the nest and share the nest with it,
+ *  in one step (PO-1853 EX-10). Each keeps their nest role. */
+export async function createTeamFromNest(nestId: string, name: string, members: string[]) {
+  return request<{ team: Team; teams: Array<{ teamId: string; teamName: string }> }>(`/nests/${nestId}/teams`, {
+    method: "POST",
+    body: JSON.stringify({ name, members }),
+  });
+}
+
 export async function unshareNestTeam(nestId: string, teamId: string) {
   return request(`/nests/${nestId}/teams/${teamId}`, { method: "DELETE" });
 }
@@ -4617,6 +5057,8 @@ export interface WorkItem {
   node_id: string;
   title: string;
   requested_by: string;
+  /** The requester's display name; null when they set none (PO-1640). */
+  requested_by_name?: string | null;
   requested_at: string;
   priority?: string;
   /** Review items: the version under review. */
@@ -4632,13 +5074,19 @@ export interface WorkItem {
   target_type?: "document" | "folder" | "nest" | "nest_archive" | "node";
   /** Access items only: the level asked for. */
   level?: "read" | "write";
+  /** Access items only (PO-1625): the member who asked an owner to invite
+   *  `requested_by` after mentioning them. Absent when they asked themselves. */
+  invited_by?: string | null;
+  /** The asker's display name; null when they set none (walk-through W-3). */
+  invited_by_name?: string | null;
   /** Review and access items: the agent run that filed it, if one did. */
   run_id?: string | null;
 }
 
 export interface WatcherNotification {
   id: string;
-  nest_id: string;
+  /** Null for an account-level notice: about the person, in no nest (W-1). */
+  nest_id: string | null;
   kind: string;
   subject_id: string | null;
   message: string;
@@ -4646,8 +5094,8 @@ export interface WatcherNotification {
   read_at: string | null;
   /** Document the row is about, when there is one — null for nest-level rows. */
   node_id?: string | null;
-  /** Resolved server-side; the inbox navigates on it without a nest list. */
-  nest_name: string;
+  /** Resolved server-side; the inbox navigates on it without a nest list. Null with nest_id. */
+  nest_name: string | null;
 }
 
 export interface WorkPagination {
@@ -4692,6 +5140,8 @@ export interface MentionItem {
   node_id: string;
   title: string;
   channel: string | null;
+  /** A post in a private channel (PO-1639): named with a lock, never "#". */
+  channel_private?: boolean;
   thread_id: string;
   comment_id: string;
   excerpt: string;
@@ -4714,6 +5164,27 @@ export async function markMentionDone(threadId: string) {
     `/me/work/mentions/${encodeURIComponent(threadId)}/done`,
     { method: "POST", body: "{}" },
   );
+}
+
+/**
+ * The Home rail (PO-1628): My tasks (`assigned`) and Needs your decision
+ * (`decisions`: for each nest, exactly what its Stream counts as waiting on
+ * you). The same read as MCP context_my_work with those sections.
+ */
+export interface HomeDecision extends Omit<NestStreamDecision, "changes" | "more_changes"> {
+  nest_id: string;
+  nest_name: string;
+}
+export async function getHomeRail() {
+  return request<{
+    assigned: AssignedItem[];
+    /** The first rows (at most 100), newest first. */
+    decisions: HomeDecision[];
+    /** What waits, however many rows came: every count of it shows this. */
+    decisions_total?: number;
+    /** Per nest: that nest's Stream count. */
+    decisions_by_nest?: Record<string, number>;
+  }>("/me/work?sections=assigned,decisions&limit=100");
 }
 
 export async function getMyWork(opts?: {
@@ -4741,6 +5212,11 @@ export async function getMyWork(opts?: {
     waiting_on_me_total?: number;
     /** Pending reviews filed as urgent that this caller can decide. */
     urgent_reviews_total?: number;
+    /** Every open task assigned to the caller, however many `assigned` holds (PO-1679). */
+    assigned_open_total?: number;
+    /** Unread notices that count, however many `notifications` holds. What
+     *  counts is defined once, in src/me/my-work-count.ts (PO-1679). */
+    notifications_unread_total?: number;
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
@@ -4770,7 +5246,10 @@ export interface MyDraft {
   title: string;
   /** Folder path inside the nest ("" for a root-level doc). */
   folder: string;
+  /** "rejected" only when declined for good; a send-back is a draft. */
   status: "draft" | "rejected";
+  /** Sent back for changes and not submitted since (My Work's Sent back). */
+  sent_back?: boolean;
   /** Version that would go to review — shown in the submit dialog. */
   version: number;
   updated_at: string;
@@ -4796,7 +5275,7 @@ export async function getMyDrafts(opts?: {
 
 // ── Experimental: cross-nest document stream (GET /me/stream) ──────────────
 
-export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected";
+export type StreamKind = "created" | "updated" | "published" | "approved" | "rejected" | "fields";
 
 export interface StreamItem {
   /** Stable key: `${nestId}:${nodeId}@${version}`. */
@@ -4826,8 +5305,13 @@ export interface StreamItem {
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
   kind: StreamKind;
+  /** On a `fields` post (PO-1648): what a task field change set, the assignee
+   *  by display name. */
+  fields?: import("../../../src/governance/stream-phrase").StreamFieldChange[] | null;
   /** On a rejected version: who sent it back and why. */
-  rejection?: { by: string; note: string | null } | null;
+  rejection?: { by: string; note: string | null; kind: "changes" | "reject" } | null;
+  /** On an `approved` version: who published it, by display name. */
+  publishedBy?: string | null;
 }
 
 export interface StreamFacet {
@@ -4875,13 +5359,6 @@ export async function discardDraft(nestId: string, nodeId: string) {
   );
   clearDraft(nestId, nodeId);
   return res;
-}
-
-export async function approveReview(nestId: string, nodeId: string, note?: string) {
-  return request(`/nests/${nestId}/nodes/${nodeId}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ note }),
-  });
 }
 
 export async function rejectReview(
@@ -5141,13 +5618,7 @@ export async function removeNodeWatcher(nestId: string, nodeId: string, email: s
   return r.watchers;
 }
 
-export async function listUnreadNotifications() {
-  return request<{ notifications: WatcherNotification[] }>(
-    "/me/notifications?unread=true",
-  );
-}
-
-/** Decline a nest invite — removes the caller's own access to that nest. */
+/** Leave a nest someone shared with you: removes your own access to it. */
 export async function leaveNest(nestId: string) {
   return request<{ left: boolean }>(`/me/nests/${nestId}/leave`, { method: "POST" });
 }
@@ -5356,21 +5827,39 @@ export interface HootieNode {
   url?: string;
   tags: string[];
   type: string;
+  /** On Home (across nests): the nest the node is in. */
+  nest_id?: string;
+  nest_name?: string;
 }
 
-export type HootieMention =
-  | {
-      status: "posted";
-      node_id: string;
-      node_title: string;
-      thread_id: string;
-      notified: number;
-    }
-  | { status: "undeliverable"; reason: "no_anchor" | "channel" | "post_failed" };
+export type { HootieCard, ConfirmCard, ConfirmAction, ConfirmResult, ViewCard, ShapedCard } from "../../../src/hootie/cards";
+export type { Briefing, BriefLine, NextStep, NodeRef } from "../../../src/hootie/briefing-types";
+
+/**
+ * Home opened (POST /hootie/briefing, PO-1654): what changed since the last
+ * visit and what waits, with the paragraph. `proactive` turns Hootie
+ * speaking first off or on for this person; `snooze` hides one line until
+ * tomorrow. Off answers `{ proactive: false }` alone.
+ */
+export function openBriefing(body: { proactive?: boolean; snooze?: { nest_id: string; line_id: string } } = {}): Promise<import("../../../src/hootie/briefing-types").Briefing | { proactive: false }> {
+  return request("/hootie/briefing", { method: "POST", body: JSON.stringify(body) });
+}
+
+/**
+ * The person's answer to a Hootie confirm card (POST /hootie/confirm): the
+ * approved actions run once, as them; `approve: []` cancels. A removal needs
+ * `strong` (the card's second step), else 409 `confirm_strong`.
+ */
+export function confirmHootie(body: {
+  batch: string;
+  approve: Array<{ id: string; edits?: Record<string, string> }>;
+  strong?: boolean;
+}): Promise<{ status: "done" | "cancelled"; results: import("../../../src/hootie/cards").ConfirmResult[] }> {
+  return request("/hootie/confirm", { method: "POST", body: JSON.stringify(body) });
+}
 
 /** What Hootie is doing mid-answer: `tool` is the tool that's running
- *  (`search_nest`, `get_node`, `board_items`, …) or `broaden` (the server's
- *  own broader search). `text` is a server template; `node`, when present,
+ *  (`context_search`, `context_get`, `call_tool`, …). `text` is a server template; `node`, when present,
  *  is the document the line names. */
 export interface HootieStatus {
   tool: string;
@@ -5395,29 +5884,43 @@ export interface HootieTurn {
  * Non-2xx responses (feature off, no key, 400, 429) throw the same ApiError
  * shape as request(), with the JSON body on `err.body`.
  */
+/** `nestId` null asks Home's Hootie, across every nest the person can read. */
 export async function chatWithHootie(
-  nestId: string,
-  body: { message: string; node_id?: string | null; history?: HootieTurn[] },
+  nestId: string | null,
+  body: {
+    message: string;
+    node_id?: string | null;
+    history?: HootieTurn[];
+    /** "Try it" (PO-1656): answer with this draft layer instead of the live one. */
+    preview?: { layer: "organization" | "person"; text: string };
+    /** Home: the document a chip or Reassign is about, by id (PO-1706). */
+    ref?: import("../../../src/hootie/briefing-types").NodeRef;
+  },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
     delta?: (text: string) => void;
     /** Hootie is working (searching the nest again). Text received before
      *  it is superseded: the answer starts over with the next delta. */
     status?: (s: HootieStatus) => void;
+    /** A tool handed the panel a card (src/hootie/cards.ts). */
+    card?: (c: import("../../../src/hootie/cards").HootieCard) => void;
     done?: (d: {
       answer: string;
       cited: HootieNode[];
-      mention: HootieMention | null;
       answer_only?: HootieAnswerOnly | null;
-      trail?: { searches: number; reads: number; broadened: boolean };
+      trail?: { searches: number; reads: number };
       /** po-1419: answered on PromptOwl's gateway after the own key failed. */
       model_fallback?: { reason: string; note: string } | null;
+      /** Home (PO-1654): up to three follow-ups as chips. */
+      next?: import("../../../src/hootie/briefing-types").NextStep[];
+      /** PO-1657: what shaped this answer. */
+      shaped?: import("../../../src/hootie/cards").ShapedCard;
     }) => void;
     error?: (message: string) => void;
   },
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/nests/${nestId}/chat`, {
+  const res = await fetch(nestId ? `${API_BASE}/nests/${nestId}/chat` : `${API_BASE}/hootie/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
@@ -5461,6 +5964,7 @@ export async function chatWithHootie(
     if (event === "meta") on.meta?.(payload);
     else if (event === "delta") on.delta?.(payload.text ?? "");
     else if (event === "status") on.status?.({ tool: String(payload.tool ?? ""), text: String(payload.text ?? "") });
+    else if (event === "card") on.card?.(payload);
     else if (event === "done") on.done?.(payload);
     else if (event === "error") on.error?.(payload.error ?? "Something went wrong.");
   };
@@ -5477,6 +5981,49 @@ export async function chatWithHootie(
     }
   }
   if (buffer.trim()) dispatch(buffer);
+}
+
+// ─── Hootie's instruction layers (PO-1656) ──────────────────────────────
+
+export interface InstructionLayerState {
+  node_id: string;
+  live: { version: number; text: string; approved_by: string; approved_by_name: string; approved_at: string } | null;
+  draft: { version: number; text: string; author: string; author_name: string; at: string } | null;
+  can_edit?: boolean;
+  /** Admins: Hootie's system nest (prompts, tools), kept out of the nest list. */
+  system_nest?: string;
+}
+
+export interface InstructionVersion {
+  version: number;
+  author: string;
+  /** Shown on screen: the display name, never the email. */
+  author_name: string;
+  at: string;
+  state: "live" | "draft" | "earlier";
+  text: string;
+  note: string | null;
+}
+
+export type InstructionLayerName = "organization" | "me";
+
+export function getHootieInstructions() {
+  return request<{ organization: InstructionLayerState; person: InstructionLayerState; limits: { organization: number; required: number; person: number } }>("/hootie/instructions");
+}
+
+/** Save a layer: the organization's becomes a draft (admins), mine goes live. */
+export function saveHootieInstructions(layer: InstructionLayerName, text: string) {
+  return request<Record<string, InstructionLayerState>>(`/hootie/instructions/${layer}`, { method: "PUT", body: JSON.stringify({ text }) });
+}
+
+/** Publish the organization's draft the admin was shown (its `version` and
+ *  `text`); a draft saved since is refused with 409. */
+export function publishHootieInstructions(version: number, text: string) {
+  return request<{ organization: InstructionLayerState }>("/hootie/instructions/organization/publish", { method: "POST", body: JSON.stringify({ version, text }) });
+}
+
+export function hootieInstructionsHistory(layer: InstructionLayerName) {
+  return request<{ versions: InstructionVersion[] }>(`/hootie/instructions/history?layer=${layer}`);
 }
 
 // ─── Boards (saved Board views) ─────────────────────────────────────────
@@ -5689,7 +6236,7 @@ export interface MetacognitionAgentConfig {
   scope: { read: string[]; propose: string[] };
   caps: { max_steps: number; max_tokens: number; max_seconds: number; max_proposals: number; max_comments?: number };
   feeds: Array<{ name: string; url: string }>;
-  mcp_servers: Array<{ name: string; url: string; allowed_tools: string[]; auth_env?: string }>;
+  mcp_servers: Array<{ name: string; url: string; allowed_tools: string[]; auth_env?: string; hootie_use?: "write" | "read"; read_tools?: string[] }>;
   model: string | null;
   /** Who it may notify (CU-wdqcq05rkq). Empty recipients = off. */
   notify?: MetacognitionNotifyConfig;
@@ -6025,6 +6572,36 @@ export const disconnectSurfacesInstall = (id: string) =>
 /** Browser navigations (the server answers with a redirect to Slack). */
 export const slackOAuthStartUrl = (installId: string) => `/surfaces/slack/installs/${encodeURIComponent(installId)}/oauth/start`;
 export const slackHostedOAuthStartUrl = (homeNestId: string) => `/surfaces/slack/hosted/oauth/start?home_nest_id=${encodeURIComponent(homeNestId)}`;
+/** Connect Slack (PO-1762): the person's own Slack link, per connected workspace. */
+export type SlackConnectionState = "connected" | "not_connected" | "needs_reconnect";
+export interface SlackWorkspaceConnection {
+  install_id: string;
+  team_id: string | null;
+  team_name: string | null;
+  state: SlackConnectionState;
+  connection: {
+    link_id: string;
+    slack_user_id: string;
+    slack_name: string;
+    method: string;
+    approvals_dm: boolean;
+    since: string;
+  } | null;
+}
+export interface SlackConnection {
+  available: boolean;
+  workspaces: SlackWorkspaceConnection[];
+}
+export const getSlackConnection = () => request<SlackConnection>("/surfaces/slack/connection");
+export const setSlackApprovalsDm = (installId: string, on: boolean) =>
+  request<{ link_id: string; approvals_dm: boolean }>("/surfaces/slack/connection", {
+    method: "PATCH",
+    body: JSON.stringify({ install_id: installId, approvals_dm: on }),
+  });
+export const disconnectSlack = (installId: string) =>
+  request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
+/** A browser navigation: the server answers with a redirect to Sign in with Slack. */
+export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
 export const listSlackChannels = (installId: string) =>
   request<{ channels: SurfacesChannel[]; truncated: boolean }>(`/surfaces/slack/installs/${encodeURIComponent(installId)}/channels`);
 export const previewSurfacesBinding = (b: { install_id: string; conversation_id: string; nest_id: string; ext_capture_enabled?: boolean }) =>
@@ -6209,13 +6786,17 @@ export const letAgentGo = (nestId: string, kind: HireKind, handle: string) =>
 export interface DistillJobView {
   id: string;
   nest_id: string;
+  /** The locator of the source: a URL for a site or a repository. */
   url: string;
+  source_kind: string;
   status: "running" | "done" | "failed";
   phase: "fetching" | "extracting" | "organizing" | "writing" | "done" | "failed";
   done_steps: number;
   total_steps: number;
   nodes: Array<{ id: string; title: string }>;
   error: string | null;
+  error_code: string | null;
+  created_at: string;
 }
 
 export type DistillStart =
@@ -6232,9 +6813,105 @@ export const createMyNest = (name?: string, recipe?: string) =>
   });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
   request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
+/** The Distill page: a typed source, and the last runs of the caller. */
+export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
+  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
+export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
+/** A saved distill with a schedule (src/distill/schedules.ts). */
+export interface DistillScheduleView {
+  id: string;
+  name: string;
+  nest_id: string;
+  source: { kind: string } & Record<string, unknown>;
+  locator: string;
+  every_minutes: number | null;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
+  enabled: boolean;
+  /** active: on; inactive: paused (by its owner or after 3 failed runs); deleted: kept until restored or deleted for good. */
+  status: "active" | "inactive" | "deleted";
+  deleted_at: string | null;
+  next_due_at: string | null;
+  last_run_at: string | null;
+  last_success_at: string | null;
+  last_job_id: string | null;
+  /** The drafts of the last good run. 0: nothing new. */
+  last_drafts: number | null;
+  last_error: string | null;
+  failures: number;
+  created_at: string;
+}
+type ScheduleTimingBody = { every_minutes: number } | { at_time: string; time_zone: string; weekday: number | null };
+export const listDistillSchedules = () => request<{ schedules: DistillScheduleView[] }>("/distill/schedules");
+export const createDistillSchedule = (body: { name: string; nest_id: string; source: { kind: string } & Record<string, unknown> } & ScheduleTimingBody) =>
+  request<{ schedule: DistillScheduleView }>("/distill/schedules", { method: "POST", body: JSON.stringify(body) });
+export const updateDistillSchedule = (id: string, body: { name?: string; enabled?: boolean } & Partial<ScheduleTimingBody>) =>
+  request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+/** The first delete moves a schedule to Deleted; a delete of a deleted one removes it for good (`permanent`). */
+export const deleteDistillSchedule = (id: string) => request<{ deleted: true; permanent: boolean }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** A distill schedule that writes into a nest, as the people who edit that nest see it. */
+export interface NestDistillScheduleView {
+  id: string;
+  name: string;
+  status: "active" | "inactive";
+  every_minutes: number | null;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
+  next_due_at: string | null;
+  source_kind: string;
+  mine: boolean;
+  /** The owner's name, for a schedule of someone else. */
+  owner_name: string | null;
+  /** The source, for your own schedule only. */
+  locator: string | null;
+  last_success_at: string | null;
+  last_drafts: number | null;
+}
+export const listNestDistillSchedules = (nestId: string) =>
+  request<{ schedules: NestDistillScheduleView[] }>(`/nests/${encodeURIComponent(nestId)}/distill-schedules`);
+/** The last 20 runs of one of your schedules, newest first. */
+export const listDistillScheduleRuns = (id: string) => request<{ jobs: DistillJobView[] }>(`/distill/schedules/${encodeURIComponent(id)}/runs`);
+export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
+export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
+/** One source provider and the connection of the caller to it. */
+export interface ConnectionView {
+  id: string;
+  /** The server has the credentials and this caller can use them. */
+  enabled: boolean;
+  connected: boolean;
+  account_label: string | null;
+  verified_at: string | null;
+  /** The last check is too old for a private read. */
+  stale: boolean;
+  error: string | null;
+  manage_url: string | null;
+}
+export interface ConnectedRepo {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+export const listConnections = () => request<{ providers: ConnectionView[] }>("/connections");
+export const disconnectProvider = (provider: string) => request<{ ok: true }>(`/connections/${encodeURIComponent(provider)}`, { method: "DELETE" });
+export const listConnectedRepos = (q: string) => request<{ repos: ConnectedRepo[]; total: number; truncated: boolean }>(`/connections/github/repos?q=${encodeURIComponent(q)}`);
+/** A folder or a readable file of the Google Drive of the caller. */
+export interface DriveFileView {
+  id: string;
+  name: string;
+  kind: "folder" | "file";
+  modified_at: string;
+  /** Someone shared it with the caller, or it is in a shared drive. */
+  shared: boolean;
+}
+export const listDriveFiles = (q: string) => request<{ files: DriveFileView[] }>(`/connections/google/files?q=${encodeURIComponent(q)}`);
+/** A browser navigation (OAuth redirect), not a fetch. */
+export const connectUrl = (provider: string, returnTo: string) => `/connections/${encodeURIComponent(provider)}/start?return_to=${encodeURIComponent(returnTo)}`;
 /** A browser navigation (OAuth redirect), not a fetch. */
 export const slackConnectUrl = (nestId: string) => `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`;
 

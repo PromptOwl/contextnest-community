@@ -85,7 +85,7 @@ export function OrgContributionsSetting({
           <p className="text-xs text-muted-foreground">
             People who can read this nest may suggest new documents and edits without being added.
             Every suggestion is a draft that goes to review. Nothing they write is published until a
-            reviewer approves it, and they can't approve, delete, move or change settings.
+            reviewer publishes it, and they can't publish, delete, move or change settings.
             {sharedDeployment
               ? " This server hosts several organizations, so only people whose verified email is on one of your domains can suggest."
               : ""}
@@ -190,8 +190,8 @@ export function SuggestDialog({
       await qc.invalidateQueries({ queryKey: ["my-contributions", nestId] });
       setDone(
         edit
-          ? "Your edit was sent to review. The document stays as it is until a reviewer approves it."
-          : "Your document was sent to review. It will be published once a reviewer approves it.",
+          ? "Your edit was sent to review. The document stays as it is until a reviewer publishes it."
+          : "Your document was sent to review. It goes live once a reviewer publishes it.",
       );
       onDone?.();
     } catch (err: any) {
@@ -208,7 +208,7 @@ export function SuggestDialog({
           <DialogTitle>{edit ? "Suggest an edit" : "Suggest a document"}</DialogTitle>
           <DialogDescription data-testid="suggest-goes-to-review">
             This will go to review. You're contributing as a member of the organization, so a
-            reviewer approves it before anyone else sees it.
+            reviewer publishes it before anyone else sees it.
           </DialogDescription>
         </DialogHeader>
         {done ? (
@@ -294,7 +294,7 @@ export function OrgContributorPanel({ nestId }: { nestId: string }) {
           </p>
           <p className="text-xs text-muted-foreground">
             Anyone in your organization can suggest documents and edits here. Your suggestions go to
-            review and are published once a reviewer approves them.
+            review and go live once a reviewer publishes them.
           </p>
         </div>
         <Button size="sm" onClick={() => setOpen(true)} data-testid="suggest-document">

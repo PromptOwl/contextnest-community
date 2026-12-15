@@ -119,6 +119,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
   });
 
@@ -130,6 +131,7 @@ describe("doc page prefs", () => {
       commentsOpen: true,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     writeDocPagePrefs(s, { sidebarCollapsed: true });
     expect(readDocPagePrefs(s)).toEqual({
@@ -137,10 +139,22 @@ describe("doc page prefs", () => {
       commentsOpen: true,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     writeDocPagePrefs(s, { closedGroups: ["admin"] });
     expect(readDocPagePrefs(s).closedGroups).toEqual(["admin"]);
     expect(s.map.has(DOC_PAGE_PREFS_KEY)).toBe(true);
+  });
+
+  it("PO-1755 EX-4: a table document's Table | CSV choice is kept; the default is Table", () => {
+    const s = memory();
+    expect(readDocPagePrefs(s).tableView).toBe("table");
+    writeDocPagePrefs(s, { tableView: "csv" });
+    expect(readDocPagePrefs(s).tableView).toBe("csv");
+    writeDocPagePrefs(s, { commentsOpen: true });
+    expect(readDocPagePrefs(s).tableView).toBe("csv");
+    s.setItem(DOC_PAGE_PREFS_KEY, JSON.stringify({ tableView: "grid" }));
+    expect(readDocPagePrefs(s).tableView).toBe("table");
   });
 
   it("ignores garbage in storage and a storage that throws", () => {
@@ -153,6 +167,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     const throwing = {
       getItem: () => {
@@ -167,6 +182,7 @@ describe("doc page prefs", () => {
       commentsOpen: false,
       viewsOpen: false,
       closedGroups: [],
+      tableView: "table",
     });
     expect(() => writeDocPagePrefs(throwing, { commentsOpen: true })).not.toThrow();
   });
@@ -179,7 +195,7 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
 
   it("gives an editor every view, workflows only when the plane is on", () => {
     expect(ids(nestSidebarViews(full, governed))).toEqual([
-      "documents", "review", "board", "graph", "definitions", "workflows", "structure",
+      "documents", "stream", "board", "graph", "definitions", "workflows", "structure",
     ]);
     expect(ids(nestSidebarViews(full, { ...governed, workflowPlaneEnabled: false }))).not.toContain("workflows");
   });
@@ -199,17 +215,19 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
     expect(ids(nestSidebarViews(reader, { ...governed, agentStreamEnabled: true }))).not.toContain("channels");
   });
 
-  it("shows the review queue only where NestView shows its tab: governed, or something pending", () => {
-    // Same rule as NestView's showReviewTab — an editor on an ungoverned nest
-    // with nothing waiting would otherwise get a row that lands on Documents.
-    expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true }))).not.toContain("review");
-    expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true, hasPending: true }))).toContain("review");
-    expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true, stewardshipEnabled: true }))).toContain("review");
+  it("lists Stream, not a share-grant-only reader's: the server gives them no Stream", () => {
+    expect(ids(nestSidebarViews(full, governed))).toContain("stream");
+    expect(ids(nestSidebarViews(full, { ...governed, grantOnly: true }))).not.toContain("stream");
   });
 
-  it("hides the review queue and workflows from a read-only caller", () => {
+  it("has no Review queue row: drafts in review are in the nest's Stream (PO-1629)", () => {
+    expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true, hasPending: true }))).not.toContain("review");
+    expect(ids(nestSidebarViews(full, { workflowPlaneEnabled: true, stewardshipEnabled: true }))).not.toContain("review");
+  });
+
+  it("hides workflows from a read-only caller", () => {
     const v = ids(nestSidebarViews({ ...full, isReadOnly: true, canEditDocs: false }, governed));
-    expect(v).toEqual(["documents", "board", "graph", "definitions", "structure"]);
+    expect(v).toEqual(["documents", "stream", "board", "graph", "definitions", "structure"]);
   });
 
   it("leaves a public reader in reader mode with Documents only", () => {
@@ -219,9 +237,9 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
     expect(v).toEqual(["documents"]);
   });
 
-  it("keeps Documents and the review queue at the top and folds the rest under Views", () => {
+  it("keeps Documents and Stream at the top and folds the rest under Views", () => {
     const v = nestSidebarViews(full, governed);
-    expect(v.filter((x) => !x.group).map((x) => x.id)).toEqual(["documents", "review"]);
+    expect(v.filter((x) => !x.group).map((x) => x.id)).toEqual(["documents", "stream"]);
     expect(v.filter((x) => x.group === "views").map((x) => x.id)).toEqual([
       "board", "graph", "definitions", "workflows", "structure",
     ]);
@@ -229,7 +247,7 @@ describe("nestSidebarViews — the nest's views under its name in the sidebar", 
 
   it("targets the nest page tabs and the top-level pages App knows", () => {
     const v = nestSidebarViews(full, governed);
-    expect(v.find((x) => x.id === "review")).toMatchObject({ page: "nest", tab: "review" });
+    expect(v.find((x) => x.id === "documents")).toMatchObject({ page: "nest", tab: "documents" });
     expect(v.find((x) => x.id === "graph")).toMatchObject({ page: "ontology-graph" });
     expect(v.find((x) => x.id === "board")).toMatchObject({ page: "board" });
   });

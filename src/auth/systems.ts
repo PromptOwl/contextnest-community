@@ -42,6 +42,8 @@ import {
 import { resolveNestPermission, permissionLevel } from "../shared/access.js";
 import { trackEvent } from "../telemetry/tracker.js";
 
+import { isSystemNest, SYSTEM_NEST_NOT_SHARED } from "../nests/system-nest-guard.js";
+
 /** Placeholder password hash. Not bcrypt and not the legacy "<salt>:<sha256>"
  *  shape, so verifyPassword can never accept anything (same idea as the
  *  headless access-key identities' "!"). */
@@ -368,6 +370,8 @@ export async function createSystem(opts: {
     if (!(await isNestAdmin(n, opts.actorId))) {
       return fail(403, `You must be an owner or admin of every nest you grant (${n}).`);
     }
+    // No integration key into Hootie's system nest (rollup 6 red team F-3).
+    if (await isSystemNest(n)) return fail(400, SYSTEM_NEST_NOT_SHARED);
   }
 
   const db = getDb();
@@ -467,6 +471,7 @@ export async function addSystemNest(opts: {
   if (bad) return bad;
   const nestId = typeof opts.nestId === "string" ? opts.nestId.trim() : "";
   if (!nestId) return fail(400, "nest_id is required.");
+  if (await isSystemNest(nestId)) return fail(400, SYSTEM_NEST_NOT_SHARED);
   const row = await getSystemRow(opts.systemId);
   // You must already manage the system (admin of one of its nests) — otherwise
   // anyone could adopt a system they merely know the id of.

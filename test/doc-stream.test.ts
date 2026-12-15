@@ -329,7 +329,8 @@ describe("doc stream: access-filtered, newest first, faceted", () => {
       [nestA, draftDoc],
     );
     const item = (await stream("")).data.items.find((i: any) => i.nodeId === draftDoc);
-    expect(item.rejection).toEqual({ by: "alice@acme.com", note: "cite a source" });
+    // By display name, with how it ended (a NULL kind reads as changes), #768 W-3.
+    expect(item.rejection).toEqual({ by: "Alice", note: "cite a source", kind: "changes" });
     const gerd = (await stream("")).data.items.find((i: any) => i.nodeId === gerdDoc);
     expect(gerd.rejection).toBeNull();
   });
@@ -641,6 +642,15 @@ describe("doc stream: license gate (license module NOT mocked)", () => {
     const res = await app.request("/me/stream");
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual(feedBody);
+  });
+
+  it("503s the nest's Stream (GET /nests/:id/stream) with that same body: it holds the review queue and the feed (red team 2026-12-07)", async () => {
+    const feedBody = await (await app.request("/nests/some-nest/feed")).json();
+    for (const qs of ["", "?filter=needs", "?count=1"]) {
+      const res = await app.request(`/nests/some-nest/stream${qs}`);
+      expect(res.status, qs).toBe(503);
+      expect(await res.json()).toEqual(feedBody);
+    }
   });
 
   it("still 404s when the switch is off, licensed or not", async () => {

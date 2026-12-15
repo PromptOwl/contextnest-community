@@ -21,7 +21,7 @@
  */
 import { isChannelNode } from "../channels/channel-service.js";
 import { Hono } from "hono";
-import MarkdownIt from "markdown-it";
+import { renderMarkdown } from "../site/markdown.js";
 import { normalizeEmail } from "../shared/email.js";
 import { isEmailish } from "../config.js";
 import { applyArtifactSandboxHeaders, isHtmlBody } from "../shared/artifact-sandbox.js";
@@ -81,11 +81,6 @@ const COMMENT_MAX_CHARS = 4000;
 
 // The link-preview image, per link per IP.
 const OG_IMAGE_LIMIT = { max: 120, windowMs: 10 * 60_000 };
-
-// Markdown nodes are rendered server-side so a published document reads like the
-// editor rather than as raw source. `html: false` keeps inline HTML escaped —
-// belt and braces, since the page already runs under the artifact sandbox.
-const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
 
 /** Reader styling for a rendered markdown document: one column, generous
  *  measure, and the same indigo headings the app uses. */
@@ -458,6 +453,7 @@ async function renderPublished(
   row: PublishRow,
   viewerEmail: string | null,
   chrome: PageChrome | null = null,
+  framed = false,
 ) {
   let artifact: Awaited<ReturnType<typeof readArtifact>>;
   try {
@@ -561,7 +557,15 @@ async function renderPublished(
   const brandCss = brand
     ? `body{background:var(--cn-page-bg,#fff)}h1,h2,h3,h4,a{color:var(--cn-accent-text,#142a80)}`
     : "";
-  const shell = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${docTitle}</title>${preview}<style>${PROSE_CSS}</style>${brandHead(brand, brandCss)}</head><body>${brandBar(brand)}${brandHero(brand)}<main>${heading}${markdown.render(body)}</main>${brandFooter(brand)}${strip}${overlays}</body></html>`;
+  // `[[links]]` and document links resolve the way the app resolves them, but
+  // only to documents that are themselves public in this nest; anything else
+  // keeps just the label written in the source (PO-1641).
+  const resolve = await publish.publicLinkResolver(row.nest_id);
+  let rendered = renderMarkdown(body, { resolve, keepH1: true }).html;
+  // In the comment shell's frame a link would load the other page inside the
+  // frame, under this page's comment button: open it in a new tab instead.
+  if (framed) rendered = rendered.replaceAll('<a href="/p/', '<a target="_blank" rel="noopener" href="/p/');
+  const shell = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${docTitle}</title>${preview}<style>${PROSE_CSS}</style>${brandHead(brand, brandCss)}</head><body>${brandBar(brand)}${brandHero(brand)}<main>${heading}${rendered}</main>${brandFooter(brand)}${strip}${overlays}</body></html>`;
   return c.body(shell, 200, { "Content-Type": "text/html; charset=utf-8" });
 }
 
@@ -921,7 +925,7 @@ publishRenderRoutes.get("/:slug/view", async (c) => {
   if (!publish.isLivePublish(row)) return c.html(unavailablePage(), 404);
   const viewer = await resolveViewer(c, row);
   if (!viewer) return c.html(unavailablePage(), 404);
-  return renderPublished(c, row, viewer.email);
+  return renderPublished(c, row, viewer.email, null, true);
 });
 
 // POST /p/:slug/comments — file a comment against the document.

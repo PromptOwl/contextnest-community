@@ -50,12 +50,14 @@ import {
 } from "../governance";
 import { PublishDialog } from "../PublishDialog";
 import { shareDocumentLink } from "../../lib/share-link";
+import { usePublicLinkConfirm } from "../SharePublicLinkConfirm";
 import { ShareTargetDialog } from "../ShareTargetDialog";
 import { folderGrantTarget } from "../../lib/folder-target";
 import { checkFolderPath } from "../../lib/folder-path";
 import type { NestCaps } from "../../lib/nest-caps";
 import { NodeTypeIcon } from "./NodeTypeIcon";
 import { DocPinControl } from "./DocPins";
+import { pinTileProps } from "../../lib/app-pins";
 import { typePill, byPathSegments, folderOfNode, STATUS_LABELS, DATE_LABELS, TYPE_LABELS } from "./node-display";
 
 import { Badge } from "@/components/ui/badge";
@@ -258,6 +260,8 @@ export function DocumentsTab({
   }, [deletionRequests]);
 
   const [publishNode, setPublishNode] = useState<any | null>(null);
+  // Share public link asks before a document becomes public (PO-1631).
+  const { confirmPublic, dialog: publicLinkDialog } = usePublicLinkConfirm();
   // Share's Manage opens the Publish dialog on its Links tab.
   const [publishTab, setPublishTab] = useState<"new" | "links">("new");
   const [submitNode, setSubmitNode] = useState<any | null>(null);
@@ -1225,7 +1229,7 @@ export function DocumentsTab({
                   const actionMenu = (
                     <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
                       {/* Same pin control the list rows and document header use (CU-wdqcq06256). */}
-                      <DocPinControl nestId={nestId} nodeId={node.id} />
+                      <DocPinControl nestId={nestId} nodeId={node.id} {...pinTileProps(node.type)} />
                       <DropdownMenu modal={false}>
                         <DropdownMenuTrigger asChild>
                           <Button
@@ -1292,6 +1296,7 @@ export function DocumentsTab({
                                     setPublishTab("links");
                                     setPublishNode(node);
                                   },
+                                  confirmPublic,
                                 })
                               }
                             >
@@ -1428,8 +1433,8 @@ export function DocumentsTab({
                               className="shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/30"
                               title={
                                 typeof node.prime === "boolean"
-                                  ? "Prime: flagged on this document. Always requires steward approval."
-                                  : "Prime: inherited from a prime tag. Always requires steward approval."
+                                  ? "Prime: flagged on this document. Every change goes to a reviewer."
+                                  : "Prime: inherited from a prime tag. Every change goes to a reviewer."
                               }
                               data-testid={`prime-badge-${node.id}`}
                             >
@@ -1580,7 +1585,7 @@ export function DocumentsTab({
                               <FolderInput className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          <DocPinControl nestId={nestId} nodeId={node.id} />
+                          <DocPinControl nestId={nestId} nodeId={node.id} {...pinTileProps(node.type)} />
                           <Button variant="ghost" size="sm" onClick={() => openVersions(node)} title="History">
                             <History className="h-3.5 w-3.5" />
                           </Button>
@@ -2260,6 +2265,7 @@ export function DocumentsTab({
         />
       )}
 
+      {publicLinkDialog}
       {publishNode && (
         <PublishDialog
           nestId={nestId}

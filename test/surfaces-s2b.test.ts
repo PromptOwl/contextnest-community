@@ -297,6 +297,15 @@ async function bind(channel: string, nestId = N, key = alice.apiKey, extra: Reco
   return r.data.binding.id as string;
 }
 
+/** Alice owns the nests, so she is an eligible reviewer (PO-1630). Put her at
+ *  her daily card limit so a card names one of the reviewer stewards. */
+async function aliceAtLimit() {
+  await db().run(
+    "INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 1000) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 1000",
+    [alice.userId, S.budget.orgDay(Date.now(), "UTC")],
+  );
+}
+
 /** Drive one window through the judge; returns the newest proposal row. */
 async function makeProposal(channel: string, opts: { n?: number; over?: Array<Record<string, unknown>>; user?: string } = {}) {
   modelImpl = proposeN(opts.n ?? 1, opts.over);
@@ -556,6 +565,9 @@ describe("cards", () => {
 
   it("AC-CRD-06: one window with 3 passing items → exactly one merged card (checkboxes, Approve selected, Edit, Reject all), counted once against the reviewer", async () => {
     const before = slack.posted.filter((x) => x.blocks).length;
+    // Alice owns Revenue and may approve (PO-1630); she can also edit, so put
+    // her at her daily limit and the card names a reviewer who can't edit.
+    await aliceAtLimit();
     const p = await makeProposal("C2", { n: 3 });
     expect(slack.posted.filter((x) => x.blocks).length - before).toBe(1);
     expect(p.card_kind).toBe("merged");
@@ -566,7 +578,7 @@ describe("cards", () => {
     expect(s).toMatch(/Reject all/);
     // R2 item 5: Edit appears only when the named reviewer can edit (they can't here).
     expect(s).not.toMatch(/"text":"Edit"/);
-    const usage = await all("SELECT * FROM surface_reviewer_usage");
+    const usage = await all("SELECT * FROM surface_reviewer_usage WHERE user_id <> ?", [alice.userId]);
     expect(usage.reduce((a, r) => a + Number(r.cards_posted), 0)).toBe(1);
   });
 
@@ -612,7 +624,7 @@ describe("cards", () => {
     expect(note).not.toMatch(/U_FRANK|frank@/);
     // Pure: nobody eligible present → nobody named.
     slack.responses = [];
-    slack.convs.get("C8")!.members = ["U_ALICE", "U_BOB", "UBOT"];
+    slack.convs.get("C8")!.members = ["U_BOB", "UBOT"]; // Alice owns Revenue, so she is an approver too (PO-1630)
     await click("U_BOB", "nest_approve", p.id, { channel: "C8" });
     expect(notesText()).toMatch(/A Revenue reviewer can approve it from their My pending\./);
     expect(notesText()).not.toMatch(/<@/);
@@ -620,7 +632,7 @@ describe("cards", () => {
   });
 
   it("AC-CRD-09 (N2): a forced 🧠 card for a reviewer at their limit carries no budget, queue or workload text", async () => {
-    for (const u of [dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2)", [u.userId, S.budget.orgDay(Date.now(), "UTC")]);
+    for (const u of [alice, dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, S.budget.orgDay(Date.now(), "UTC")]);
     modelImpl = proposeN(1);
     const ts = await say("C3", "U_BOB", "we decided the launch review moves to thursdays");
     await event({ type: "reaction_added", user: "U_DANA", reaction: "brain", item: { type: "message", channel: "C3", ts }, item_user: "U_BOB", event_ts: nextTs() });
@@ -973,7 +985,7 @@ describe("budgets and the queue", () => {
 
   it("AC-BUD-01, AC-BUD-02: all eligible reviewers at 2 → the 3rd organic is queued for 09:00 next day (not posted); the release posts it in its thread and counts it, overflow stays queued", async () => {
     const day = S.budget.orgDay(Date.now(), "UTC");
-    for (const u of [dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2)", [u.userId, day]);
+    for (const u of [alice, dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
     const posts = slack.posted.length;
     const p = await makeProposal("C6");
     expect(p.state).toBe("queued");
@@ -1001,16 +1013,17 @@ describe("budgets and the queue", () => {
 
   it("AC-BUD-03: with 10 queued for a reviewer, an 11th drops the lowest-confidence one (queue_overflow), draft purged, no hold", async () => {
     const day = S.budget.orgDay(Date.now(), "UTC");
-    for (const u of [dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
-    // A nest where Dana is the only reviewer, so every proposal queues for her.
+    for (const u of [alice, dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
+    // A nest where Alice, its owner, is the only reviewer (an owner approves
+    // other people's drafts, PO-1630), so every proposal queues for her. Dana
+    // only reads it.
     await db().run("UPDATE surface_proposals SET state = 'withdrawn' WHERE state = 'queued'");
     const N4 = (await jsonRequest(app, "POST", "/nests", { name: "Queue" }, alice.apiKey)).data.nest.id;
     await jsonRequest(app, "POST", `/nests/${N4}/collaborators`, { email: dana.email, permission: "read" }, alice.apiKey);
     await jsonRequest(app, "POST", `/nests/${N4}/collaborators`, { email: bob.email, permission: "read" }, alice.apiKey);
-    await jsonRequest(app, "POST", `/nests/${N4}/stewards`, { scope: "nest", users: [{ email: dana.email, role: "reviewer" }] }, alice.apiKey);
     setChannel("CQ", ["U_ALICE", "U_DANA", "U_BOB", "UBOT"]);
     await bind("CQ", N4);
-    const named = dana.userId;
+    const named = alice.userId;
     for (let i = 0; i < 10; i++) {
       const p = await makeProposal("CQ", { over: [{ confidence: i === 0 ? 0.71 : 0.95 }] });
       expect(p.state).toBe("queued");
@@ -1042,7 +1055,7 @@ describe("budgets and the queue", () => {
 
   it("AC-BUD-05: a forced proposal posts at once regardless of reviewer or conversation budget, and doesn't count", async () => {
     const day = S.budget.orgDay(Date.now(), "UTC");
-    for (const u of [dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
+    for (const u of [alice, dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
     await db().run("INSERT INTO surface_conversation_usage (binding_id, day, cards_posted) VALUES (?, ?, 3) ON CONFLICT (binding_id, day) DO UPDATE SET cards_posted = 3", [bound.C5, day]);
     modelImpl = proposeN(1);
     const ts = await say("C5", "U_BOB", "we decided the office closes early on fridays");
@@ -1055,7 +1068,9 @@ describe("budgets and the queue", () => {
   });
 
   it("AC-BUD-07: explicit public bind with no approver among members → held, not posted; in My pending of every approver who reads the nest, and on Surfaces", async () => {
-    setChannel("CPUB", ["U_BOB", "U_ALICE", "UBOT"], { is_private: false, is_channel: true, is_group: false });
+    // Alice owns Revenue, so she may approve (PO-1630): she stays out of this
+    // channel, which must have no approver among its members.
+    setChannel("CPUB", ["U_BOB", "UBOT"], { is_private: false, is_channel: true, is_group: false });
     const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "CPUB", nest_id: N, explicit_public_bind: true }, root.apiKey);
     expect(r.status).toBe(201);
     bound.CPUB = r.data.binding.id;
@@ -1119,10 +1134,10 @@ describe("App Home: My pending", () => {
 
   it("AC-HOM-05: queued items show 'Queued for you (n) · posting tomorrow at 9 AM' and the limit line; no DM nudge is ever sent", async () => {
     const day = S.budget.orgDay(Date.now(), "UTC");
-    for (const u of [dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
+    for (const u of [alice, dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
     const dmsBefore = slack.calls.filter((c) => c.method === "conversations.open").length;
     const p = await makeProposal("C6");
-    const who = p.named_reviewer_user_id === dana.userId ? "U_DANA" : p.named_reviewer_user_id === erin.userId ? "U_ERIN" : "U_FRANK";
+    const who = p.named_reviewer_user_id === alice.userId ? "U_ALICE" : p.named_reviewer_user_id === dana.userId ? "U_DANA" : p.named_reviewer_user_id === erin.userId ? "U_ERIN" : "U_FRANK";
     const install = await one("SELECT * FROM surface_installs WHERE id = ?", [installId]);
     const s = textOfBlocks((await S.home.buildHomeView(install, who)).blocks);
     expect(s).toMatch(/Queued for you \(\d+\) · posting tomorrow at 9 AM/);
@@ -1207,7 +1222,7 @@ describe("expiry and withdrawal", () => {
   it("AC-EXP-02: queued and held items created 7 days ago expire the same way, with no card update", async () => {
     const p = await makeProposal("CPUB"); // held
     const day = S.budget.orgDay(Date.now(), "UTC");
-    for (const u of [dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
+    for (const u of [alice, dana, erin, frank]) await db().run("INSERT INTO surface_reviewer_usage (user_id, org_id, day, cards_posted) VALUES (?, 'default', ?, 2) ON CONFLICT (user_id, day) DO UPDATE SET cards_posted = 2", [u.userId, day]);
     const q = await makeProposal("C6"); // queued
     expect([p.state, q.state]).toEqual(["held", "queued"]);
     const updates = slack.updates.length;
@@ -1677,6 +1692,7 @@ describe("round 2", () => {
   });
 
   it("R2-5: a reviewer without edit rights gets Approve/Reject but no Edit button (card and App Home); a crafted Edit click opens no dialog", async () => {
+    await aliceAtLimit(); // the owner can edit; name a reviewer who can't (PO-1630)
     const p = await makeProposal("C1");
     const bl = blocksOf(cardFor(p)!);
     const btns = bl.filter((b: any) => b.type === "actions").flatMap((b: any) => b.elements.map((e: any) => e.text?.text));
@@ -3433,6 +3449,83 @@ describe("po-1186 control room: the decision ledger over real listener windows",
   });
 });
 
+// ═══ PO-1554: cold start story 6, the same behaviour in Slack ═══════════════
+// Each test names the ticket's example id. The Slack Web API is the in-file
+// fake (fakeFetch); nothing is posted to a real workspace.
+
+describe("PO-1554 cold start 6: the same behaviour in Slack", () => {
+  it("EX-2: someone joins a connected channel → told once, privately, that an agent listens and how to stop it", async () => {
+    setChannel("C_JOIN", [...slack.convs.get("C1")!.members].filter((m) => m !== "U_MAL"));
+    await bind("C_JOIN");
+    const before = slack.ephemerals.length;
+    slack.convs.get("C_JOIN")!.members.push("U_MAL");
+    await event({ type: "member_joined_channel", channel: "C_JOIN", user: "U_MAL" });
+    const mine = slack.ephemerals.slice(before).filter((e) => e.user === "U_MAL" && e.channel === "C_JOIN");
+    expect(mine.length).toBe(1);
+    expect(mine[0].text).toMatch(/listens in this channel for Revenue/);
+    expect(mine[0].text).toMatch(/skip me/);
+    expect(mine[0].text).toMatch(/\/nest leave/);
+    // Leave and come back: not told twice.
+    await event({ type: "member_left_channel", channel: "C_JOIN", user: "U_MAL" });
+    await event({ type: "member_joined_channel", channel: "C_JOIN", user: "U_MAL" });
+    expect(slack.ephemerals.slice(before).filter((e) => e.user === "U_MAL" && e.channel === "C_JOIN").length).toBe(1);
+    // The bot joining is not a person.
+    await event({ type: "member_joined_channel", channel: "C_JOIN", user: "UBOT" });
+    expect(slack.ephemerals.slice(before).filter((e) => e.user === "UBOT").length).toBe(0);
+  });
+
+  it("EX-3 (denied): a Slack user with no nest account taps Approve → told how to link; nothing is saved", async () => {
+    const p = await makeProposal("C1");
+    slack.responses = [];
+    slack.ephemerals = [];
+    await click("U_NEW", "nest_approve", p.id);
+    expect(notesText()).toMatch(/Link your ContextNest account first/);
+    expect(notesText()).toMatch(/Nothing was approved/);
+    const [it0] = await itemsOf(p.id);
+    expect(it0.state).toBe("pending");
+    expect((await all("SELECT * FROM surface_commits WHERE proposal_item_id = ?", [it0.id])).length).toBe(0);
+  });
+
+  it("EX-5: approved in Slack → in the nest, one document, the same people named (who said it, who approved it)", async () => {
+    const p = await makeProposal("C1");
+    const [it0] = await itemsOf(p.id);
+    await click("U_DANA", "nest_approve", p.id);
+    const rr = await one("SELECT * FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [N, it0.node_id]);
+    expect(rr.status).toBe("approved");
+    expect(rr.resolved_by).toBe(dana.email);
+    const n = await jsonRequest(app, "GET", `/nests/${N}/nodes/${it0.node_id}`, undefined, dana.apiKey);
+    expect(n.status).toBe(200);
+    const body = String(n.data.node?.content ?? n.data.content ?? n.data.node?.body ?? "");
+    // The same words the in-app card uses: who said it.
+    expect(body).toMatch(/From what Bob Reader said/);
+    expect(body).toMatch(/Source: Slack/);
+    // One document: the title is not filed twice.
+    const title = it0.title ?? (await one("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [N, it0.node_id])).title;
+    expect(Number((await one("SELECT COUNT(*) AS n FROM node_index WHERE nest_id = ? AND LOWER(title) = LOWER(?)", [N, title])).n)).toBe(1);
+  });
+
+  it("EX-6: a Slack Connect channel shared with an outside company → refused by default, and the reason says so", async () => {
+    setChannel("C_EXT", [...slack.convs.get("C1")!.members], { is_ext_shared: true });
+    const r = await jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_EXT", nest_id: N }, alice.apiKey);
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(r.data)).toMatch(/shared with another organization/);
+    expect(JSON.stringify(r.data)).toMatch(/external capture/i);
+  });
+
+  it("EX-6: a connected channel that becomes shared later → paused, and the channel is told the real reason", async () => {
+    setChannel("C_LATER", [...slack.convs.get("C1")!.members]);
+    const id = await bind("C_LATER");
+    const before = slack.posted.length;
+    slack.convs.get("C_LATER")!.info.is_ext_shared = true;
+    await event({ type: "channel_shared", channel: "C_LATER", connected_team_id: "T_OUT" });
+    await S.runner.runGuardSweep();
+    await S.work.waitForSurfacesWork();
+    expect((await one("SELECT status FROM surface_bindings WHERE id = ?", [id])).status).toBe("paused_guard");
+    const told = slack.posted.slice(before).filter((p) => p.channel === "C_LATER" && !p.blocks);
+    expect(told.map((p) => p.text).join("\n")).toMatch(/now shared with another organization/);
+  });
+});
+
 describe("audit, parity, disconnect", () => {
   it("AC-SRF-01: an approved item's audit row (REST and MCP) shows the approver, surface, Slack user id, window + message count, proposal and 'proposed by Nest listener'", async () => {
     const p = await makeProposal("C1");
@@ -3573,4 +3666,5 @@ describe("audit, parity, disconnect", () => {
     delete process.env.NOTIFY_EMAIL_FROM;
   });
 });
+
 

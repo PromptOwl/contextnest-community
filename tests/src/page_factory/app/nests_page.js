@@ -6,7 +6,7 @@
  *
  * The nests dashboard is the Community Dashboard: the server-info banner, the
  * whole-brain "Connect all my nests" strip, the create/import actions, the
- * nest-card grid with its filter/scope/sort controls, pending invites,
+ * nest-card grid with its filter/scope/sort controls, invites (shown at once),
  * unsynced-folder cards, and the archived list behind a switch.
  *
  * Only a handful of elements carry `data-testid` (see tests/TEST_IDS.md); the
@@ -32,7 +32,8 @@ class NestsPage {
     // ── Server info banner ────────────────────────────────────────────────
     this.serverBanner = page
       .locator('div')
-      .filter({ has: page.getByText('Your Community Server', { exact: true }) })
+      // Headed with the community's name (PO-1642), so find it by its URL line.
+      .filter({ has: page.getByText(/^Running at/) })
       .last();
     this.serverUrlCode = this.serverBanner.locator('code').first();
     // CopyInline (page.tsx) — an icon-only button beside the URL, no label.
@@ -107,12 +108,6 @@ class NestsPage {
     this.browseDiscovered = page.getByTestId('nest-browse-discovered');
     this.showMore = page.getByTestId('nest-show-more');
 
-    // ── Pending invites ───────────────────────────────────────────────────
-    this.pendingInvitesCard = page
-      .locator('div')
-      .filter({ has: page.getByText('Pending invites', { exact: true }) })
-      .last();
-
     // ── Archived section ──────────────────────────────────────────────────
     this.archivedSwitch = page.getByTestId('nest-archived-switch');
     this.archivedSection = page.getByTestId('archived-nests');
@@ -162,11 +157,12 @@ class NestsPage {
   // ── Navigation ──────────────────────────────────────────────────────────
 
   /**
-   * Navigate to the nests dashboard (authenticated root)
+   * Navigate to All nests, the nest list (PO-1628: Home at / is Chat plus a
+   * rail; the list is its own page).
    */
   async goto() {
-    logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to nests dashboard`);
-    await this.page.goto('/');
+    logger.info(`${this.roleAlias ? `[${this.roleAlias}] ` : ''}Navigating to All nests`);
+    await this.page.goto('/all-nests');
     await this.pageTitle.waitFor({ state: 'visible' });
     logger.info('Nests dashboard loaded');
   }
@@ -498,28 +494,6 @@ class NestsPage {
     await this.restoreDialog.waitFor({ state: 'visible' });
     await this.restoreConfirm.click();
     await this.restoreDialog.waitFor({ state: 'hidden' });
-  }
-
-  // ── Pending invites ─────────────────────────────────────────────────────
-
-  /**
-   * One pending-invite row, located by nest name. The row's text also carries
-   * the invite message and both buttons, so the name is matched as a substring
-   * — AUTO_ names are unique enough for that to be unambiguous.
-   */
-  inviteRow(name) {
-    return this.pendingInvitesCard
-      .locator('div.rounded-md.border')
-      .filter({ hasText: name })
-      .first();
-  }
-
-  inviteAccept(name) {
-    return this.inviteRow(name).getByRole('button', { name: 'Accept' });
-  }
-
-  inviteDecline(name) {
-    return this.inviteRow(name).getByRole('button', { name: 'Decline' });
   }
 
   // ── Unsynced folders ────────────────────────────────────────────────────

@@ -130,11 +130,11 @@ test.describe('Nest overview', () => {
     await api.submitForReview(nest.id, pending.id);
 
     await page.gotoNest(nest.id);
-    await expect.poll(() => page.factTexts(), WRITE).toEqual(['1 document', '1 edited this week', '0 AI ready', '1 pending review']);
+    await expect.poll(() => page.factTexts(), WRITE).toEqual(['1 document', '1 edited this week', '0 AI ready', '1 in review']);
     // "0 AI ready" carries no green dot — a zero mustn't look healthy.
     await expect(page.facts.locator('.bg-emerald-500')).toHaveCount(0);
 
-    await page.factLink('1 pending review').click();
+    await page.factLink('1 in review').click();
     // The review queue is My Work now: the link leaves the nest for it.
     await expect(page.page).toHaveURL(/my-work/);
     await expect(page.page.getByTestId('my-work-filter-chips')).toBeVisible();
@@ -372,7 +372,7 @@ test.describe('Nest overview', () => {
     await expect(page.page).toHaveURL(/[?&]doc=nodes%2Fold%2Ffirst/);
   });
 
-  test('CN-OVR-017: Verify that an empty nest shows “Add the first page” with New document, Import files and Add with AI', async ({
+  test('CN-OVR-017 / PO-1853 EX-6: Verify that an empty nest says what a nest holds, with New document, Import files, Add with AI and Invite people', async ({
     primary_user,
     commonFunction,
   }) => {
@@ -380,8 +380,8 @@ test.describe('Nest overview', () => {
 
     await page.gotoNest(nest.id);
     await expect(page.emptyDescription).toHaveText(DESCRIPTION);
-    await expect(page.emptyHeading).toBeVisible();
-    for (const option of ['New document', 'Import files', 'Add with AI']) {
+    await expect(page.emptyHeading).toContainText('A nest holds your team');
+    for (const option of ['New document', 'Import files', 'Add with AI', 'Invite people']) {
       await expect(page.emptyAction(option)).toBeVisible();
     }
     await expect(page.dropHint).toBeVisible();

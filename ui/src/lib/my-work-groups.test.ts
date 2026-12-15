@@ -56,6 +56,25 @@ describe("waitingOnMeCount (the My Work badge)", () => {
   it("is zero before the read lands", () => {
     expect(waitingOnMeCount(undefined)).toBe(0);
   });
+
+  // PO-1679: the count reads /me/work?limit=1, which returns one row per
+  // section; the server's totals are the real numbers.
+  it("PO-1679 EX-3 uses the server's totals, not the length of one-row lists", () => {
+    expect(
+      waitingOnMeCount({
+        waiting_on_me_total: 2,
+        pagination: page(2),
+        assigned: [task("a")],
+        notifications: [{}],
+        assigned_open_total: 50,
+        notifications_unread_total: 4,
+      }),
+    ).toBe(56);
+  });
+
+  it("PO-1679 EX-4 falls back to the list lengths when an older server sends no totals", () => {
+    expect(waitingOnMeCount({ waiting_on_me_total: 2, assigned: [task("a"), task("b")], notifications: [{}] })).toBe(5);
+  });
 });
 
 describe("nothingWaitingOnMe (the all-caught-up state)", () => {

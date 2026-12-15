@@ -1,10 +1,11 @@
 /**
  * The harness's non-content states (PO-1200, AC-C3-09): skeletons in the
- * shape of the final layout, an empty state that says what to do next, and a
- * failure named as one with Retry. A failed read is never "nothing here".
+ * shape of the final layout, and a failure named as one with Retry. A failed
+ * read is never "nothing here". The empty state is the app's one EmptyState
+ * (components/EmptyState.tsx, PO-1853).
  */
 import type { ReactNode } from "react";
-import { AlertCircle, type LucideIcon } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -102,32 +103,6 @@ export function ErrorState({
           {children}
         </div>
       </div>
-    </div>
-  );
-}
-
-export function EmptyState({
-  icon: Icon,
-  title,
-  hint,
-  children,
-  className,
-}: {
-  icon: LucideIcon;
-  title: string;
-  /** What to do next. */
-  hint: string;
-  children?: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={cn("flex flex-col items-center justify-center px-6 py-12 text-center", className)} data-testid="chat-empty">
-      <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-        <Icon className="h-5 w-5" aria-hidden />
-      </span>
-      <p className="mt-3 text-sm font-medium">{title}</p>
-      <p className="mt-1 max-w-xs text-sm text-muted-foreground">{hint}</p>
-      {children && <div className="mt-4 flex justify-center">{children}</div>}
     </div>
   );
 }

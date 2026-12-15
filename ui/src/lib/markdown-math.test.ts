@@ -90,3 +90,81 @@ describe("unescapeMathSpans", () => {
     expect(unescapeMathSpans("$E=mc^2$")).toBe("$E=mc^2$");
   });
 });
+
+// PO-1651: the rule for single-dollar inline math. Currency is told by
+// whitespace just inside either dollar, or a digit right after the closing
+// one. A digit after the OPENING dollar is not a signal: `$2x + 3$` is math.
+describe("currency rule (PO-1651)", () => {
+  it("EX-1 drops the span in '$100 per person (was $80)'", () => {
+    expect(mathNodes("Client dinners up to $100 per person (was $80).")).toEqual([]);
+  });
+
+  it("EX-3 drops '$100perperson$80' (closing $ followed by a digit)", () => {
+    expect(mathNodes("Up to $100perperson$80 now.")).toEqual([]);
+  });
+
+  it("drops a span whose closing $ is followed by a digit", () => {
+    expect(mathNodes("from $a to b$5 later")).toEqual([]);
+  });
+
+  it("keeps math that only looks close to currency", () => {
+    expect(mathNodes("Area $x^2$, energy $E=mc^2$.")).toEqual(["x^2", "E=mc^2"]);
+  });
+
+  it("does not apply the single-dollar rule to $$ spans", () => {
+    expect(mathNodes("Inline $$2x$$ here.")).toEqual(["2x"]);
+  });
+
+  it("EX-7 never unescapes inside a currency span", () => {
+    expect(unescapeMathSpans("Up to $100\\_a\\_b$80")).toBe("Up to $100\\_a\\_b$80");
+    expect(unescapeMathSpans("Up to $100 per \\_x (was $80)")).toBe(
+      "Up to $100 per \\_x (was $80)",
+    );
+  });
+});
+
+describe("editor round-trip shape (PO-1651)", () => {
+  it("EX-6 keeps a display block the editor wrote back on one line", () => {
+    // TipTap has no math node: a `$$` block comes back as one paragraph,
+    // padded inside the fences. It must still typeset in the Preview.
+    expect(mathNodes("$$ \\int_0^1 x^2 dx $$")).toEqual(["\\int_0^1 x^2 dx"]);
+  });
+});
+
+// Red team 2026-12-07: the leading-digit rule turned real math into text.
+describe("inline math that starts with a digit (PO-1651 fix)", () => {
+  // Plain loops, not it.each: vitest reads `$name` in an each-title as a field.
+  for (const value of ["2x + 3", "0 < x < 1", "1/2", "10^{-3}"]) {
+    it(`typesets ${value} between single dollars`, () => {
+      expect(mathNodes(`So $${value}$ holds.`)).toEqual([value]);
+    });
+  }
+
+  it("restores < > & the editor wrote as entities inside math (found by the e2e run: $0 < x < 1$ in Preview)", () => {
+    expect(unescapeMathSpans("So $0 &lt; x &lt; 1$ holds.")).toBe("So $0 < x < 1$ holds.");
+    expect(unescapeMathSpans("$a &gt; b$ and $$p &amp; q$$")).toBe("$a > b$ and $$p & q$$");
+    // Prose keeps its entities; so does a price line.
+    expect(unescapeMathSpans("a &lt; b, costs $5 &lt; $10")).toBe("a &lt; b, costs $5 &lt; $10");
+    expect(mathNodes(unescapeMathSpans("So $0 &lt; x &lt; 1$ holds."))).toEqual(["0 < x < 1"]);
+  });
+
+  it("unescapes editor escapes inside digit-led math", () => {
+    expect(unescapeMathSpans("$2x\\_1 + 3$")).toBe("$2x_1 + 3$");
+  });
+
+  const prices = [
+    "Costs $5 and $10 today.",
+    "Client dinners up to $100 per person (was $80).",
+    "Up to $100perperson$80 now.",
+    "From $1,200 to $3,000 a month.",
+    "Tickets are $5-$10 at the door.",
+    "Lunch $12, dinner $30, taxi $8.50.",
+    "A single $20 bill.",
+  ];
+  prices.forEach((md, i) => {
+    it(`still reads price sentence ${i + 1} as text`, () => {
+      expect(mathNodes(md)).toEqual([]);
+      expect(unescapeMathSpans(md)).toBe(md);
+    });
+  });
+});

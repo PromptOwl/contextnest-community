@@ -1,4 +1,6 @@
 /** DocumentEditor — create/edit view; `nodeId === "new"` → POST, else PATCH. Server enforces 403. */
+import { opensInEditor, showsEditingControls } from "../lib/document-mode";
+import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
 import {
   useCallback,
   useDeferredValue,
@@ -10,9 +12,11 @@ import {
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../lib/api";
+import { DOCUMENT_SHARED_EVENT, type DocumentShared } from "../lib/mention-invite";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
+import { prefetchedNode } from "../lib/source-prefetch";
 import { readDraft, writeDraft, clearDraft } from "../lib/draft";
 import { canSaveTagsAlone, saveOutcome } from "../lib/save-outcome";
 import { stripLeadingTitle } from "../lib/reader";
@@ -88,7 +92,9 @@ import {
   Activity,
   LayoutPanelTop,
   FileDiff,
+  AppWindow,
 } from "lucide-react";
+import { viewTypeLabel } from "@/lib/app-starter";
 import { Switch } from "@/components/ui/switch";
 import { OverflowMenu, type OverflowAction } from "@/components/ui/overflow-menu";
 import { documentActions } from "../lib/document-actions";
@@ -116,6 +122,7 @@ import { FolderSelect } from "./FolderSelect";
 import { ShareNestDialog } from "./ShareNestDialog";
 import { PublishDialog } from "./PublishDialog";
 import { shareDocumentLink } from "../lib/share-link";
+import { usePublicLinkConfirm } from "./SharePublicLinkConfirm";
 import { ShareTargetDialog } from "./ShareTargetDialog";
 import { DocPinControl } from "./nest/DocPins";
 import { AnnotationsPanel } from "./AnnotationsPanel";
@@ -140,7 +147,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { SubmitForReviewModal, ReasonDialog, ReviewActions, ExternalEditBanner, VersionHistoryModal, DiffViewer, LifecycleStatusBadge, isDocumentLifecycleStatus } from "./governance";
-import { lifecycleStatusHint } from "@/lib/lifecycle-status";
+import { isSentBack, lifecycleStatusHint, statusWord } from "@/lib/lifecycle-status";
 import { unifiedDiff } from "./governance/diff-util";
 import {
   DropdownMenu,
@@ -157,7 +164,6 @@ import { versionAuthorShort, clientTitle, lastEditParts, type LastEdit } from ".
 import { TaskActivityTimeline } from "./TaskActivityTimeline";
 import { relatedDocs } from "../lib/related";
 import { copyTextWithToast } from "../lib/clipboard";
-import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
 import { ViewAppFullScreen, ViewAppPanel, ViewModeControls, ViewNodePage, useViewAppMode } from "./ViewNodePage";
 import { hasAppDefaultTag, toggleAppDefaultTag } from "../lib/view-app-mode";
@@ -243,6 +249,9 @@ interface DocumentEditorProps {
    *  emphasized in the rail, and its anchored quote scrolled into view.
    *  Set by the nest activity feed / ?thread= deep link. */
   initialThreadId?: string;
+  /** Open in the read view even for someone who can edit — a source Hootie
+   *  cited (PO-1649). The Edit button still opens the editor. */
+  startInRead?: boolean;
   /** Prior wiki-link hops, oldest first; rendered as clickable chips. */
   breadcrumb?: BreadcrumbEntry[];
   /** Jump to ancestor at `index`; drops entries after it. */
@@ -259,7 +268,7 @@ const TITLE_MAX = 200;
 
 /** Shown when nobody but the submitter could approve (CU-wdqcq02t1r). */
 const NO_APPROVER_COPY =
-  "No one else can approve this. Add a reviewer steward, or turn on “Auto-publish owner & admin edits” in Nest settings.";
+  "No one else can publish this. Add a reviewer steward, or turn on “Auto-publish owner & admin edits” in Nest settings.";
 
 export function DocumentEditor({
   nestId,
@@ -267,6 +276,7 @@ export function DocumentEditor({
   nodeId,
   initialFolder,
   initialThreadId,
+  startInRead = false,
   isOwner = false,
   onBack,
   onSaved,
@@ -305,6 +315,8 @@ export function DocumentEditor({
   // Which tab the Publish dialog opens on: "links" from Share's Manage, where
   // the link already exists and the job is to change or remove it.
   const [showPublish, setShowPublish] = useState<false | "new" | "links">(false);
+  // Share public link asks before a document becomes public (PO-1631).
+  const { confirmPublic, dialog: publicLinkDialog } = usePublicLinkConfirm();
   // The edit actions (Publish, Save draft, Submit) go in the app top bar, after
   // New document, where the bar shows (md and up). On a phone the top bar is
   // hidden, so they stay in the sticky bar at the bottom. One place at a time.
@@ -409,6 +421,8 @@ export function DocumentEditor({
   const [taskPriority, setTaskPriority] = useState<string | undefined>(undefined);
   const [taskDue, setTaskDue] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | null>(null);
+  // How the last review ended, for the badge: Sent back or Rejected (W-3).
+  const [resolutionKind, setResolutionKind] = useState<"changes" | "reject" | null>(null);
   // Creator + everyone else with a hand in the doc (version authors ∪
   // document-scope grantees) — server-resolved on GET /nodes/:id.
   const [author, setAuthor] = useState<string | null>(null);
@@ -590,11 +604,8 @@ export function DocumentEditor({
   const isRunnable = isNew
     ? newType === "agent" || newType === "skill"
     : nodeType === "agent" || nodeType === "skill";
-  // Orchestrator fetch URL for this nest's runnable nodes — shown inline on
-  // agent/skill nodes so the user sees how an external scheduler pulls them.
-  const serverOrigin =
-    typeof window !== "undefined" ? window.location.origin : "";
-  const runnablesUrl = `${serverOrigin}/nests/${nestId}/runnables`;
+  // No orchestrator URL on the page (PO-1652): the runnables API is
+  // developer API, documented in API.md §9, not something every reader sees.
   // Inline anchored comments (annotations) parked beside the doc. commentMode
   // forces the rendered read view + highlight overlay even for editors, so
   // select-to-comment and painted highlights are reachable without TipTap
@@ -978,6 +989,19 @@ export function DocumentEditor({
   const loadedTitleRef = useRef<string>("");
 
   const [loading, setLoading] = useState(!isNew);
+  // A source opened to be read usually arrives from the press's own fetch:
+  // its loading line waits 200 ms so a quick load does not flash "Loading…"
+  // (PO-1662). Every other open shows the line at once, as it always did.
+  const [slowLoad, setSlowLoad] = useState(false);
+  const showLoadingLine = !startInRead || slowLoad;
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoad(false);
+      return;
+    }
+    const t = setTimeout(() => setSlowLoad(true), 200);
+    return () => clearTimeout(t);
+  }, [loading]);
   // Cached nest node list (with content) — feeds both the backlinks panel
   // and wiki-link hover previews from one fetch. Best-effort.
   const [nestNodes, setNestNodes] = useState<
@@ -1182,7 +1206,9 @@ export function DocumentEditor({
     setLoading(true);
     setLoadFailed(false);
     try {
-      const { node } = await qc.fetchQuery(reads.node(nestId, nodeId));
+      // Opened to be read (a cited source, PO-1649): a copy fetched moments
+      // ago when the pointer rested on it is used as is (PO-1662).
+      const { node } = await qc.fetchQuery(startInRead ? prefetchedNode(nestId, nodeId) : reads.node(nestId, nodeId));
       // Coerce to strings — YAML frontmatter can parse `title: 123` as a
       // number, and `title.trim()` later would throw "trim is not a function".
       const loadedTitle = node?.title == null ? "" : String(node.title);
@@ -1221,6 +1247,7 @@ export function DocumentEditor({
       setTaskPriority((node as any)?.priority ?? undefined);
       setTaskDue((node as any)?.due ?? undefined);
       setStatus(node?.status ?? null);
+      setResolutionKind(((node as any)?.resolutionKind as "changes" | "reject" | undefined) ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
       setAuthor(node?.author ?? null);
       setAgentAuthor((node as any)?.author_name ?? null);
@@ -1269,7 +1296,7 @@ export function DocumentEditor({
     } finally {
       setLoading(false);
     }
-  }, [isNew, nestId, nodeId]);
+  }, [isNew, nestId, nodeId, startInRead]);
 
   const loadVersions = useCallback(async () => {
     if (isNew) {
@@ -1289,6 +1316,18 @@ export function DocumentEditor({
     if (isNew) return;
     loadNode();
   }, [isNew, loadNode]);
+
+  // The add-person popup shared this document with someone: they join its
+  // people now, without a reload (walk-through W-6).
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<DocumentShared>).detail;
+      if (!d || d.nestId !== nestId || d.nodeId !== nodeId) return;
+      setCollaborators((prev) => (prev.some((c) => c.toLowerCase() === d.email.toLowerCase()) ? prev : [...prev, d.email]));
+    };
+    window.addEventListener(DOCUMENT_SHARED_EVENT, on);
+    return () => window.removeEventListener(DOCUMENT_SHARED_EVENT, on);
+  }, [nestId, nodeId]);
 
   useEffect(() => {
     if (isNew || !updatedAt || updatedAt === loadedUpdatedAtRef.current) return;
@@ -1330,7 +1369,7 @@ export function DocumentEditor({
       // entry point gets that, not just this one.
       const res = await api.discardDraft(nestId, nodeId);
       if (res.deleted) {
-        toast.success("Never approved — document deleted");
+        toast.success("Never published — document deleted");
         onBack();
         return;
       }
@@ -1789,7 +1828,7 @@ export function DocumentEditor({
     // A plain save of someone else's pending submission is refused (locked);
     // the reviewer's edits only land through Save & approve.
     if (reviewerEditing) {
-      setError("Use Save & approve to publish your edits, or Cancel to drop them.");
+      setError("Use Save & publish to publish your edits, or Cancel to drop them.");
       return;
     }
     if (!canSave) {
@@ -1960,9 +1999,15 @@ export function DocumentEditor({
   // Inline reviewer actions; server still enforces permission.
   const handleApprove = async (note?: string) => {
     if (isNew) return;
-    await api.approveNode(nestId, nodeId, note);
+    try {
+      await api.approveNode(nestId, nodeId, note, baseVersion);
+    } catch (err: any) {
+      // The author saved since this loaded: show their text before a retry.
+      if (err?.body?.code === "version_changed" && !isDirty) await loadNode();
+      throw err;
+    }
     if (onReviewed) {
-      toast.success("Approved");
+      toast.success(statusWord("published"));
       onReviewed();
     } else await loadNode();
   };
@@ -1980,7 +2025,7 @@ export function DocumentEditor({
       clearDraft(nestId, nodeId);
       setTouched(false);
       setReviewerEditing(false);
-      toast.success("Edited and approved — the author is notified");
+      toast.success("Edited and published — the author is notified");
       // The edits are on the server; leaving must not ask about them.
       bypassNavGuard(() => (onReviewed ? onReviewed() : void loadNode()));
     } catch (err: any) {
@@ -1995,11 +2040,11 @@ export function DocumentEditor({
     setReviewerEditing(false);
     await loadNode();
   };
-  const handleReject = async (note: string) => {
+  const handleReject = async (note: string, kind: "changes" | "reject" = "changes") => {
     if (isNew) return;
-    await api.rejectNode(nestId, nodeId, note);
+    await api.rejectNode(nestId, nodeId, note, kind);
     if (onReviewed) {
-      toast.success("Rejected");
+      toast.success(kind === "reject" ? "Rejected" : "Sent back to the author");
       onReviewed();
     } else await loadNode();
   };
@@ -2039,7 +2084,7 @@ export function DocumentEditor({
   // Mirrors server-side canUserApprove:
   //   admin (collaborator/steward) -> approve anything
   //   reviewer steward             -> approve
-  //   bare owner                   -> ONLY when the nest allows self-approve
+  //   bare owner                   -> approve others' work (PO-1630)
   // SoD: you can't approve a review YOU submitted — unless you're the owner
   // and the nest allows self-approve (the seeding switch).
   const isOwnSubmission = isOwnPendingReview;
@@ -2059,7 +2104,7 @@ export function DocumentEditor({
   const effectivePrime = effectiveAlwaysInclude || (prime === null ? primeByTag : prime);
   const canFlagPrime = isOwner || hasAdminApprove;
   const canApproveCapability =
-    hasAdminApprove || hasReviewerRole || (isOwner && allowSelfApprove);
+    hasAdminApprove || hasReviewerRole || isOwner;
   // Mirrors the server's canDecideExternalEdit (PO-1193): on a governed nest
   // an edit made outside the app is decided by whoever may approve the
   // document, on an open nest by whoever may edit it. Everyone else still
@@ -2106,10 +2151,24 @@ export function DocumentEditor({
   // straight into the live editor instead of view → click → edit, which
   // remounts DocumentViewer→MarkdownEditor and loses the caret/reflows.
   // Read-only sessions (view-only / locked / reviewer) keep the rendered view.
+  // Opened to be read: the type picker and the Prime / Always include
+  // switches wait for Edit too (PO-1649).
+  const editingControls = showsEditingControls({ readFirst: startInRead, mode });
+  // A document opened to be read (a source Hootie cited) stays in the
+  // rendered view until the person presses Edit (PO-1649). It also waits for
+  // this document's steward rows: before they load a reviewer-only steward
+  // with nest write access looked like an editor (#768 walk-through W-6).
   useEffect(() => {
-    if (loading || mode === "edit" || commentMode || isPdfNode) return;
-    if (!isViewOnly && !isLocked && !isReviewerOnly) setMode("edit");
-  }, [loading, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode]);
+    // canEditContent too: without it a reader the nest flags don't catch (a
+    // steward not shared on the nest) flipped edit -> view -> edit forever.
+    if (!rolesLoaded || !canEditContent) return;
+    if (opensInEditor({ loading, mode, commentMode, isPdfNode, isViewOnly, isLocked, isReviewerOnly, readFirst: startInRead })) setMode("edit");
+  }, [loading, rolesLoaded, canEditContent, isViewOnly, isLocked, isReviewerOnly, mode, commentMode, isPdfNode, startInRead]);
+  // Someone who can't edit this document never stays in the editor: its
+  // controls are absent for them, not merely refused (#768 walk-through W-6).
+  useEffect(() => {
+    if (!isNew && rolesLoaded && mode === "edit" && !canEditContent) setMode("view");
+  }, [isNew, rolesLoaded, mode, canEditContent]);
 
   // A doc can become locked while already in edit mode (e.g. the user just
   // submitted it for review). Kick back to read-only view so the editor
@@ -2139,7 +2198,7 @@ export function DocumentEditor({
     !isNew &&
     stewardshipEnabled &&
     !isReviewerOnly &&
-    (isDirty ? outcome === "draft" : status === "draft");
+    (isDirty ? outcome === "draft" : status === "draft" || status === "rejected");
 
   // Own pending submission: edits save themselves to it once typing pauses.
   useEffect(() => {
@@ -2262,6 +2321,7 @@ export function DocumentEditor({
                 nodeId,
                 title: title.trim() || "Untitled",
                 onManage: () => setShowPublish("links"),
+                confirmPublic,
               }),
           };
         case "publish":
@@ -2483,6 +2543,7 @@ export function DocumentEditor({
           }}
         />
       )}
+      {publicLinkDialog}
       {showPublish && (
         <PublishDialog
           nestId={nestId}
@@ -2502,6 +2563,28 @@ export function DocumentEditor({
       )}
     </>
   );
+
+  // The view-app hook runs before any early return (rules of hooks): a load
+  // that fails after a render that called it would otherwise crash the page
+  // (React #300) instead of showing "Document not found".
+  // Artifact nodes are hosted HTML, not markdown — render the sandboxed
+  // viewer + annotation surface instead of the editor. Gated on a loaded node
+  // so all hooks above still run unconditionally (rules-of-hooks).
+  // App mode for a view with an app (an html block). Writers see their own
+  // draft: the app exists when the block list they are editing has an html
+  // block, and the default follows the tags they are editing.
+  const viewHasApp =
+    effectiveType === "view" &&
+    !isNew &&
+    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
+  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
+  const viewApp_ = useViewAppMode({
+    nestId,
+    nodeId,
+    userEmail: adminStatus?.me?.email ?? null,
+    available: viewHasApp && !loading,
+    authorDefault: viewAppDefault,
+  });
 
   if (!isNew && !loading && loadFailed) {
     return (
@@ -2528,24 +2611,6 @@ export function DocumentEditor({
     );
   }
 
-  // Artifact nodes are hosted HTML, not markdown — render the sandboxed
-  // viewer + annotation surface instead of the editor. Gated on a loaded node
-  // so all hooks above still run unconditionally (rules-of-hooks).
-  // App mode for a view with an app (an html block). Writers see their own
-  // draft: the app exists when the block list they are editing has an html
-  // block, and the default follows the tags they are editing.
-  const viewHasApp =
-    effectiveType === "view" &&
-    !isNew &&
-    (viewMeta ? viewMeta.blocks.some((b) => !!b && typeof b === "object" && "html" in b) : !!viewApp?.available);
-  const viewAppDefault = viewMeta ? hasAppDefaultTag(tags) : !!viewApp?.default;
-  const viewApp_ = useViewAppMode({
-    nestId,
-    nodeId,
-    userEmail: adminStatus?.me?.email ?? null,
-    available: viewHasApp && !loading,
-    authorDefault: viewAppDefault,
-  });
 
   if (!isNew && !loading && nodeType === ARTIFACT_NODE_TYPE) {
     return (
@@ -2568,6 +2633,8 @@ export function DocumentEditor({
           // keeps its own History button, so that entry is left out here.
           onShareNest={canShare && !isArchived ? () => setShowShare(true) : undefined}
           visibilityControl={visibilityControl}
+          // PO-1634: an artifact (a dashboard, a deck) pins as a tile.
+          pinControl={<DocPinControl nestId={nestId} nodeId={nodeId} isApp label="this artifact" />}
           actions={buildMoreActions({ includeVersionHistory: false })}
         />
         {moreActionDialogs}
@@ -2669,10 +2736,13 @@ export function DocumentEditor({
             {!isNew && isDocumentLifecycleStatus(status) && (
               <LifecycleStatusBadge
                 status={status}
+                resolutionKind={resolutionKind}
                 className="shrink-0 whitespace-nowrap cursor-help"
                 title={lifecycleStatusHint(status, {
-                  submittedBy: pendingReviewBy,
+                  // By name, as every other line names people (#768 W3-9).
+                  submittedBy: pendingReviewBy && displayNameFor(pendingReviewBy, roster?.people).split("@")[0],
                   stewardship: stewardshipEnabled,
+                  sentBack: isSentBack(status, resolutionKind),
                 })}
                 data-testid={`document-status-${status}`}
               />
@@ -2760,7 +2830,7 @@ export function DocumentEditor({
                     setCommentMode(false);
                     setReviewerEditing(true);
                   }}
-                  title="Fix it yourself, then approve — instead of sending it back"
+                  title="Fix it yourself, then publish — instead of sending it back"
                   data-testid="document-editor-review-edit"
                 >
                   <Pencil className="h-4 w-4 sm:mr-1.5" />
@@ -2803,7 +2873,15 @@ export function DocumentEditor({
             </Button>
           )}
           {/* Experimental document pins — nothing while the switch is off. */}
-          {!isNew && <DocPinControl nestId={nestId} nodeId={nodeId} isApp={!!viewApp?.available} />}
+          {/* PO-1634: views and tables pin as tiles too; documents as a list. */}
+          {!isNew && (
+            <DocPinControl
+              nestId={nestId}
+              nodeId={nodeId}
+              isApp={!!viewApp?.available || nodeType === "view" || nodeType === "table"}
+              label={viewApp?.available ? "this app" : nodeType === "view" ? "this view" : nodeType === "table" ? "this table" : undefined}
+            />
+          )}
           {/* A view with an app: Page | App, and Full screen. */}
           <ViewModeControls vm={viewApp_} />
           {/* Comments — toggles the rail. The count is open threads. Closing
@@ -2943,7 +3021,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setShowSubmitModal(true)}
                   data-testid="document-editor-submit"
-                  title="Requires steward approval — with stewardship on, publishing in this nest submits the document for steward review."
+                  title="Changes in this nest are reviewed before they go live: a reviewer publishes it."
                 >
                   <Send className="h-4 w-4 sm:mr-1.5" />
                   <span className="hidden sm:inline">Submit for review</span>
@@ -2972,7 +3050,7 @@ export function DocumentEditor({
                   className="h-8"
                   onClick={() => setSuggestOpen(true)}
                   data-testid="document-editor-suggest-edit"
-                  title="Suggest a change. It goes to review; the document stays as it is until a reviewer approves it."
+                  title="Suggest a change. It goes to review; the document stays as it is until a reviewer publishes it."
                 >
                   <Pencil className="h-4 w-4 mr-1.5" />
                   Suggest an edit
@@ -3022,6 +3100,7 @@ export function DocumentEditor({
           title={title}
           version={viewMeta ? baseVersion : null}
           onClose={viewApp_.closeFullScreen}
+          withHootie={viewApp_.withHootie}
         />
       )}
       {/* Body: a reading-width column (the document) with the comments rail
@@ -3105,9 +3184,13 @@ export function DocumentEditor({
             )}
 
             {loading ? (
-              <div className="flex items-center justify-center py-20 text-muted-foreground">
-                <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                Loading document...
+              <div className="flex items-center justify-center py-20 text-muted-foreground" aria-busy="true">
+                {showLoadingLine && (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                    Loading document...
+                  </>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -3128,8 +3211,8 @@ export function DocumentEditor({
                   <Alert>
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
-                      This document is locked while it awaits steward review. Editing
-                      is disabled until the review is approved or rejected.
+                      This document is in review, so it can't be edited until a reviewer
+                      publishes it or sends it back.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -3138,7 +3221,7 @@ export function DocumentEditor({
                   <Alert data-testid="document-editor-review-edit-banner">
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
-                      You're editing a submission that's waiting for review. Save &amp; approve
+                      You're editing a submission that's waiting for review. Save &amp; publish
                       publishes your edits with the author's; the history shows your edit and
                       the author is notified. Cancel drops your edits.
                     </AlertDescription>
@@ -3152,8 +3235,8 @@ export function DocumentEditor({
                       <span className="flex-1 min-w-[16rem]">
                         {blockedOnOthers && (
                           <>
-                            <strong>You can't approve your own changes.</strong> A steward
-                            or admin on this nest must approve.{" "}
+                            <strong>You can't publish your own changes.</strong> A steward
+                            or admin on this nest must publish them.{" "}
                           </>
                         )}
                         This is still under review. Your edits update the same pending
@@ -3162,7 +3245,7 @@ export function DocumentEditor({
                         {blockedOnOthers && approvers && (
                           approvers.length > 0 ? (
                             <span className="mt-1 block" data-testid="document-editor-approvers">
-                              Can approve:{" "}
+                              Can publish:{" "}
                               {approvers.slice(0, 5).map((a) => a.name || a.email).join(", ")}
                               {approvers.length > 5 && ` and ${approvers.length - 5} more`}
                             </span>
@@ -3220,7 +3303,7 @@ export function DocumentEditor({
                       className="text-4xl font-bold leading-tight tracking-tight text-foreground"
                       data-testid="document-editor-title"
                     >
-                      {title || (loading ? "Loading…" : "Untitled")}
+                      {title || (loading ? (showLoadingLine ? "Loading…" : "") : "Untitled")}
                     </h1>
                   ) : (
                       <input
@@ -3248,7 +3331,7 @@ export function DocumentEditor({
                                 ?.focus();
                           }
                         }}
-                        placeholder={loading ? "Loading…" : "Untitled"}
+                        placeholder={loading ? (showLoadingLine ? "Loading…" : "") : "Untitled"}
                         // A hard stop here so the server's 400 is unreachable from the UI.
                         // maxLength never truncates an existing longer value, so
                         // grandfathered titles still load and save.
@@ -3591,15 +3674,15 @@ export function DocumentEditor({
                 {/* Always in the layout (not only while editing): a row that
               appears on the first click shoves the whole page down under
               the cursor. One compact line, the full wording on hover. */}
-                {stewardshipEnabled && canFlagPrime && (
+                {editingControls && stewardshipEnabled && canFlagPrime && (
                   <div className="flex items-start justify-between gap-4 py-1">
                     <div className="space-y-0.5">
                       <span
                         className="flex items-center gap-1.5 text-sm font-medium"
                         title={
                           primeByTag && prime === null
-                            ? "Inherited from a prime tag on this document — it always needs steward approval."
-                            : "Always require steward approval for this document, even from an owner or admin with auto-publish on."
+                            ? "Inherited from a prime tag on this document — every change to it goes to a reviewer."
+                            : "Every change to this document goes to a reviewer, even from an owner or admin with auto-publish on."
                         }
                       >
                         <Star className="h-4 w-4" />
@@ -3607,7 +3690,7 @@ export function DocumentEditor({
                         <span className="text-xs font-normal text-muted-foreground">
                           {primeByTag && prime === null
                             ? "Inherited from a prime tag"
-                            : "Every change needs steward approval"}
+                            : "Every change goes to a reviewer"}
                         </span>
                       </span>
                       {primeByTag && prime === false && !effectiveAlwaysInclude && (
@@ -3647,7 +3730,7 @@ export function DocumentEditor({
                 {/* Always include — any nest, owner/admin only. It reaches every
               agent and model, governed or not; in a governed nest it also
               makes the document prime. */}
-                {canFlagPrime && (
+                {editingControls && canFlagPrime && (
                   <div className="flex items-start justify-between gap-4 py-1">
                     <div className="space-y-0.5">
                       <span
@@ -3655,9 +3738,9 @@ export function DocumentEditor({
                         title={
                           (alwaysIncludeByTag && alwaysInclude === null
                             ? "Inherited from an always-include tag on this document."
-                            : "Send this document's approved text to every agent and model that works in this nest — MCP connections, Hootie, agents and workflow runs.") +
+                            : "Send this document's published text to every agent and model that works in this nest — MCP connections, Hootie, agents and workflow runs.") +
                           (stewardshipEnabled
-                            ? " It is also prime: every change to it needs steward approval."
+                            ? " It is also prime: every change to it goes to a reviewer."
                             : "")
                         }
                       >
@@ -3688,8 +3771,10 @@ export function DocumentEditor({
                   </div>
                 )}
 
-                {/* Collaborator chips (version authors ∪ document grantees,
-              server-resolved). Created by and Last edited by sit under the title. */}
+                {/* People chips (version authors ∪ document grantees,
+              server-resolved). Not "Collaborators": in the glossary that is
+              nest-wide access, and these are mostly document shares
+              (walk-through W-6). Created by and Last edited by sit under the title. */}
                 {!isNew && collaborators.length > 0 && (
                   <div className="flex flex-col items-start gap-1 text-xs text-muted-foreground">
                     {collaborators.length > 0 && (
@@ -3697,7 +3782,7 @@ export function DocumentEditor({
                         className="inline-flex items-center gap-1.5"
                         title={collaborators.join(", ")}
                       >
-                        Collaborators:
+                        People:
                         <AuthorshipChips
                           collaborators={collaborators}
                           max={5}
@@ -3829,7 +3914,7 @@ export function DocumentEditor({
               picking another type opens the re-type confirmation (through the
               leave guard — the server re-types the SAVED body). Schedule shows
               for any agent/skill node. */}
-                {canEditContent && (isNew || isRunnable || canTurnIntoHere) && (
+                {editingControls && canEditContent && (isNew || isRunnable || canTurnIntoHere) && (
                   <div className="flex flex-col sm:flex-row gap-4 w-full">
                     {(isNew || canTurnIntoHere) && (
                       <div className="flex-1 min-w-0">
@@ -3904,8 +3989,12 @@ export function DocumentEditor({
                                 ]
                                 : []),
                             ] as const
-                          ).map(({ value, label, Icon, on }, i) => {
+                          ).map(({ value, label: typeLabel, Icon: TypeIcon, on }, i) => {
                             const active = currentTypeValue === value;
+                            // A view whose layout has an html block is an app (PO-1617).
+                            const isApp = value === "view" && viewHasApp;
+                            const label = value === "view" ? viewTypeLabel(isApp) : typeLabel;
+                            const Icon = isApp ? AppWindow : TypeIcon;
                             return (
                               <button
                                 key={value}
@@ -3922,7 +4011,9 @@ export function DocumentEditor({
                                         : value === "tool"
                                           ? "Tool — the body is code an agent can call"
                                           : value === "view"
-                                            ? "View — a layout of blocks over other nodes"
+                                            ? isApp
+                                              ? "App — a view whose layout has an html block"
+                                              : "View — a layout of blocks over other nodes"
                                             : `${label} (runnable)`
                                 }
                                 onClick={() => {
@@ -4027,34 +4118,6 @@ export function DocumentEditor({
                   </div>
                 )}
 
-                {/* Runnable-node discovery hint: where an orchestrator fetches this
-              node (+ every other agent/skill in the nest). Shown for agent/skill
-              nodes, including read-only viewers, so the API surface is
-              discoverable from the doc itself. */}
-                {isRunnable && (
-                  <div className="w-full rounded-md border border-dashed bg-muted/40 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-xs font-medium text-muted-foreground">
-                        Orchestrator fetch — this {nodeType === "skill" || newType === "skill" ? "skill" : "agent"} appears here
-                      </span>
-                      <CopyButton
-                        text={runnablesUrl}
-                        variant="ghost"
-                        className="h-6 px-2 shrink-0"
-                        title="Copy URL"
-                      />
-                    </div>
-                    <code className="block text-[11px] font-mono break-all text-foreground/80">
-                      GET {runnablesUrl}
-                    </code>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      Returns every runnable node (approved agent/skill) with its
-                      schedule + content, so an external scheduler can discover what to
-                      run and when.
-                    </p>
-                  </div>
-                )}
-
                 {/* Document + ever-present comments rail (Notion/Docs-style):
               editor left, comments a sticky panel on the right. */}
                 <div className="flex flex-col lg:flex-row gap-6 items-start">
@@ -4105,7 +4168,7 @@ export function DocumentEditor({
                             ? "Artifact HTML"
                             : effectiveType === "tool"
                               ? "Tool source (code)"
-                              : "Table data (CSV)"}
+                              : "Table data"}
                         </div>
                       )}
                       {compareVersion != null ? (
@@ -4323,14 +4386,11 @@ export function DocumentEditor({
                               Preview
                             </div>
                             {artifactPreview.trim() ? (
-                              <iframe
-                                srcDoc={artifactPreview}
+                              <ArtifactPreviewFrame
+                                html={artifactPreview}
                                 title="Artifact preview"
-                                // Same isolation as the hosted viewer: no
-                                // allow-same-origin → opaque origin, no host storage.
-                                sandbox="allow-scripts allow-popups allow-modals"
                                 className="w-full flex-1 bg-white"
-                                data-testid="artifact-draft-preview"
+                                testId="artifact-draft-preview"
                               />
                             ) : (
                               <p className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
@@ -4609,7 +4669,7 @@ export function DocumentEditor({
                       >
                         Cancel
                       </Button>
-                      <span className="inline-flex" title={isDirty ? "Publishes your edits with theirs; the author is notified." : "No changes yet — use Approve if it's fine as is."}>
+                      <span className="inline-flex" title={isDirty ? "Publishes your edits with theirs; the author is notified." : "No changes yet — use Publish if it's fine as is."}>
                         <Button
                           size="sm"
                           className="h-8"
@@ -4619,7 +4679,7 @@ export function DocumentEditor({
                           data-testid="document-editor-save-approve"
                         >
                           {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Check className="h-4 w-4 mr-1.5" />}
-                          Save &amp; approve
+                          Save &amp; publish
                         </Button>
                       </span>
                     </>
@@ -4655,7 +4715,7 @@ export function DocumentEditor({
                         onClick={() => setShowSubmitModal(true)}
                         aria-label="Submit for review"
                         data-testid="document-editor-submit"
-                        title="Saves your changes and sends them to a steward for approval."
+                        title="Saves your changes and sends them to a reviewer."
                       >
                         <Send className="h-4 w-4 sm:mr-1.5" />
                         <span className="hidden sm:inline bar-max-xl:hidden">Submit for review</span>
@@ -4994,8 +5054,8 @@ export function DocumentEditor({
               Discard the draft of "{title || nodeId}"?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              The document goes back to its last approved version. If it was
-              never approved, it is deleted instead. This can't be undone.
+              The document goes back to its last published version. If it was
+              never published, it is deleted instead. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

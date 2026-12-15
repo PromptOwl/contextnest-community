@@ -9,6 +9,7 @@
  * ancestors) over the body-free node listing, so it costs no extra shape and
  * stays consistent with the Documents tab.
  */
+import { channelNestLine } from "../lib/channel-nest";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -16,6 +17,7 @@ import {
   FolderOpen,
   Globe,
   Building2,
+  House,
   LayoutGrid,
   Lock,
   Plus,
@@ -38,7 +40,7 @@ import {
 } from "../lib/doc-page";
 import { FolderTree, type KnownFolder } from "./FolderTree";
 import { NestPinButton } from "./NestPinButton";
-import { railNestRows } from "../lib/nest-pin";
+import { railNestRows, railNestDepth } from "../lib/nest-pin";
 import { appRail, type AppPage } from "../lib/pages";
 import { cn } from "@/lib/utils";
 
@@ -107,11 +109,11 @@ export function DocumentSidebar({
   // One rail everywhere: the nest list is the same on the dashboard as inside
   // a nest. Only the current nest is unfolded.
   const nests = useQuery({ ...reads.nestList() });
-  const { isAdmin, authMode, navColor, hootieEnabled, runnerKeyConfigured, docStreamEnabled } = useAuth();
+  const { isAdmin, authMode, navColor, hootieEnabled, docStreamEnabled } = useAuth();
   const rail = navRail(navColor);
   // Chat is here for a member somewhere, for anyone who can ask Hootie, and
-  // for a reader who only has Updates.
-  const chatAvailable = (chat.data?.nests.length ?? 0) > 0 || docStreamEnabled || (hootieEnabled && (runnerKeyConfigured || isAdmin));
+  // for a reader who only has Stream (Chat's cross-nest feed).
+  const chatAvailable = (chat.data?.nests.length ?? 0) > 0 || docStreamEnabled || hootieEnabled;
   // Which nests are unfolded. The current one always is; others open on click
   // and load their tree on demand.
   const [openNests, setOpenNests] = useState<Set<string>>(
@@ -152,14 +154,25 @@ export function DocumentSidebar({
         isSuperadmin={isAdmin && authMode !== "open"}
         onOpen={onOpenDashboardTab}
       />
+      {/* Home (PO-1628): Chat with Hootie and the rail of tasks, decisions,
+          apps and pinned nests. */}
+      <RailRow
+        icon={House}
+        label="Home"
+        active={nestId === null && dashboardTab === "home"}
+        onClick={onOpenDashboard}
+        className="mx-2 mt-1.5 w-auto"
+        title="Home"
+        data-testid="document-sidebar-home"
+      />
       {/* The nests page (create, import, archive, connect) is one row away
           from every page, in or out of a nest. */}
       <RailRow
         icon={LayoutGrid}
         label="All nests"
         active={nestId === null && dashboardTab === "nests"}
-        onClick={onOpenDashboard}
-        className="mx-2 mt-1.5 w-auto"
+        onClick={() => (onOpenDashboardTab ? onOpenDashboardTab("nests") : onOpenDashboard())}
+        className="mx-2 mt-0.5 w-auto"
         title="All nests"
         data-testid="document-sidebar-all-nests"
       />
@@ -205,8 +218,17 @@ export function DocumentSidebar({
           const open = openNests.has(n.id);
           const current = n.id === nestId;
           const relation = nestRelation(n);
+          // A private channel's own nest (PO-1555) sits under its nest.
+          const channelNest = railNestDepth(n, nests.data?.nests ?? []) === 1;
+          const channelLine = n.channel_of
+            ? channelNestLine(n.channel_of)
+            : null;
           return (
-            <div key={n.id} className={cn("mb-1", current && "mb-3")}>
+            <div
+              key={n.id}
+              className={cn("mb-1", current && "mb-3", channelNest && "ml-3 border-l border-border/60 pl-1")}
+              data-testid={n.channel_of ? "document-sidebar-channel-nest" : undefined}
+            >
               <RailNestHeading
                 name={n.name}
                 open={open}
@@ -222,11 +244,11 @@ export function DocumentSidebar({
                 onOpen={() => onOpenNest(nestTarget(n))}
                 // Readable only through its visibility tier — not mine, not shared.
                 nameClassName={relation === "discovered" ? "italic opacity-70" : undefined}
-                title={[`Open ${n.name}`, nestRelationText(n)].filter(Boolean).join(" — ")}
+                title={[`Open ${n.name}`, channelLine ?? nestRelationText(n)].filter(Boolean).join(" — ")}
                 nameProps={{ "data-relation": relation }}
                 glyphs={
                   <>
-                    {relation === "shared" && (
+                    {relation === "shared" && !n.channel_of && (
                       <Users className="h-3 w-3 shrink-0 text-blue-600" aria-label="Shared with you" />
                     )}
                     <VisibilityGlyph visibility={n.visibility} />

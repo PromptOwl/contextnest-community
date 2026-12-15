@@ -31,6 +31,10 @@ export interface RenderOptions {
   resolve: (target: string) => LinkTarget | null;
   /** Glossary terms to link at their first mention on the page. */
   terms?: Array<{ term: string; href: string }>;
+  /** Keep a body `# H1` as an <h1>. The site's page template owns the one
+   *  <h1>, so it demotes them; a published page (/p) has no template title
+   *  when the body brings its own. */
+  keepH1?: boolean;
 }
 
 /** "Configure the CLI" → "configure-the-cli". */
@@ -252,7 +256,7 @@ export function renderMarkdown(
     const tokens = state.tokens;
     for (let i = 0; i < tokens.length; i++) {
       // The page template owns the one <h1>; a body H1 reads as a section.
-      if ((tokens[i].type === "heading_open" || tokens[i].type === "heading_close") && tokens[i].tag === "h1") {
+      if (!opts.keepH1 && (tokens[i].type === "heading_open" || tokens[i].type === "heading_close") && tokens[i].tag === "h1") {
         tokens[i].tag = "h2";
       }
       if (tokens[i].type !== "heading_open") continue;

@@ -113,11 +113,13 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 
 ## Confirming a price increase
 
-A change that moves someone to a higher-priced role asks first, even when the plan has room (and on unlimited plans). Moving a **Viewer** to **Editor**, or anyone to **User**, opens a confirmation that names each person with their current and new role. Nothing is saved until you choose **Confirm and save**. Cancel leaves everything as it was.
+A change that gives someone a priced role asks first, even when the plan has room (and on unlimited plans). Making someone an **Editor** or a **User** opens a confirmation that names each person with the role this change starts from and the new one. Nothing is saved until you choose **Confirm**. Cancel leaves everything as it was.
 
-This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access and lowering a role never ask. The plan limit is checked first, so a change the plan can't fit is refused without asking.
+The confirmation is about this change, not about the person: it asks even when the person already holds that role somewhere else on the server, and it looks the same whether or not they have an account yet. A server can host several organizations, and a prompt that changed with someone's role elsewhere would tell one organization about another's people. Billing does not change: each person is billed once, at their highest role, so confirming a role someone already pays for costs nothing.
 
-Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "userId", "email", "from", "to" }] }`, where `from` / `to` are `viewer`, `subscriber` (Editor) or `user`. Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
+This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
+
+Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, where `from` / `to` are `viewer`, `subscriber` (Editor) or `user`, and `from` is where this grant starts (`viewer` for a new one). Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
 
 ---
 
@@ -137,6 +139,8 @@ Does the license include "byok" (Enterprise)?
 └── no  → use PromptOwl credits (any own key is kept but ignored)
 ```
 
+**Distill is different.** It never uses PromptOwl credits, on any plan. It uses the nest's own model key, then the server's model gateway (Settings → Hootie → Model gateway). With neither, it gives a prompt for your own agent, and a private repository cannot be distilled. On the PromptOwl-hosted server (`DISTILL_SERVER_KEY_ONLY=true`), it uses only the server's model gateway.
+
 ### PromptOwl credits (every plan)
 
 - With the license, PromptOwl gives your server its own **model gateway key**. The server stores it **encrypted** and never shows it in any API response. If the license stops being valid, the key is dropped.
@@ -149,7 +153,7 @@ Does the license include "byok" (Enterprise)?
 - Your own key is used for its provider. Calls with no own key still use PromptOwl credits.
 - Or run every call through **your own model gateway** (LiteLLM in front of Bedrock, Azure, Ollama or any provider): set its URL and key in **Settings → Hootie → Model gateway** (`ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY`). Hootie and agent runs then never use PromptOwl's gateway, so prompts and nest content stay on your network. The key is checked against your gateway when you save and stays on this server.
 - A nest's key and base URL always come **as a pair**. If a nest sets only a base URL, no key is sent there.
-- On other plans the Model keys and Model gateway cards are hidden, and the server refuses to save a key or gateway URL (`403`).
+- On other plans the Model keys card is hidden, and the server refuses to save a provider key (`403`). The Model gateway card shows on every plan, but only the distill uses it there. A nest can also hold its own Anthropic key on every plan; only the distill uses it there.
 
 ### Choosing the model
 

@@ -17,6 +17,7 @@ import { ValidationError, NotFoundError, ForbiddenError } from "../shared/errors
 import { OWN_KEY_ENV, resolveModelCredential } from "../shared/model-credential.js";
 import { promptOwlFallbackFor } from "../shared/model-route.js";
 import { hasEntitlement } from "../auth/entitlements.js";
+import { config } from "../config.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { requireWorkflowPlane } from "./edge-type-routes.js";
 import {
@@ -76,7 +77,10 @@ envRoutes.put("/", requireWorkflowPlane, async (c) => {
   if (typeof body.value !== "string" || !body.value) {
     throw new ValidationError("value is required");
   }
-  if ((OWN_KEY_ENV as readonly string[]).includes(key) && !hasEntitlement("byok")) {
+  // Every plan may set one for the distill (distillCredential); without byok
+  // agent runs still use PromptOwl's key (envValues). The PromptOwl-hosted
+  // server's distill ignores it, so there it stays Enterprise only.
+  if ((OWN_KEY_ENV as readonly string[]).includes(key) && !hasEntitlement("byok") && config.DISTILL_SERVER_KEY_ONLY) {
     throw new ForbiddenError(
       "Models on this server are supplied by PromptOwl. Using your own model key is an Enterprise feature.",
     );

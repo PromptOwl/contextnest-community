@@ -41,9 +41,25 @@ export function assertMetacognitionEnabled(): void {
   if (!metacognitionEnabled()) throw new NotFoundError(NOT_ENABLED);
 }
 
+/** Who runs a nest's metacognition agents: its owner and admins. */
+export function managesMetacognition(perm: NestPermission | null | undefined): boolean {
+  return perm === "owner" || perm === "admin";
+}
+
+/**
+ * The keep-current agents whose schedules and inbound hooks this caller may
+ * not see, change or remove (PO-1725): none for the owner or an admin, all of
+ * the nest's for anyone else. To them those rows are not there: not listed,
+ * and a change or delete answers like a missing row. One read per request.
+ */
+export async function agentsHiddenFrom(nestId: string, perm: NestPermission | null | undefined): Promise<Set<string>> {
+  if (managesMetacognition(perm)) return new Set();
+  return new Set((await listAgents(nestId)).map((a) => a.node_id));
+}
+
 /** Owner or admin on the nest, or refuse. */
 export function requireMetacognitionAdmin(perm: NestPermission | null | undefined): void {
-  if (perm !== "owner" && perm !== "admin") throw new ForbiddenError(ADMIN_ONLY);
+  if (!managesMetacognition(perm)) throw new ForbiddenError(ADMIN_ONLY);
 }
 
 /**
@@ -180,6 +196,18 @@ export async function configureAgent(opts: {
 }
 
 async function saveAgentConfig(opts: { nestId: string; nodeId: string; body: Record<string, unknown>; savedBy: string }) {
+  // Pause or resume: a body of only `enabled` switches a saved agent on or
+  // off and keeps every setting (nothing to re-send, nothing re-validated).
+  const keys = Object.keys(opts.body);
+  if (keys.length === 1 && typeof opts.body.enabled === "boolean") {
+    const nodeId = assertSafeNodeId(opts.nodeId);
+    const saved = await getAgent(opts.nestId, nodeId);
+    if (saved) {
+      await assertNotManaged(opts.nestId, nodeId);
+      const agent = await upsertAgent({ nestId: opts.nestId, nodeId, config: saved.config, enabled: opts.body.enabled, savedBy: opts.savedBy, ownerUsable: (email) => ownerCanRun(opts.nestId, email) });
+      return { ...agentView(agent), owner_changed: agent.ownerChanged };
+    }
+  }
   // The channels it watches (team chat C6) are set through the channel
   // watch route, so a settings save that doesn't mention them keeps them.
   // Same for the monthly cost limit (PO-1558): only an explicit null clears it.
@@ -225,7 +253,7 @@ export async function removeAgent(nestId: string, rawNodeId: string): Promise<vo
 }
 
 /** Start a run: the same one-at-a-time 409 and hourly start limit wherever it is triggered. */
-export async function runAgent(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown; dryRun?: boolean }) {
+export async function startAgentRun(opts: { nestId: string; nodeId: string; triggeredBy: string; inputs?: unknown; dryRun?: boolean }) {
   // Loaded on use, as run-routes, hooks and the scheduler do: the run loop
   // pulls in the model client, which nothing that only gates needs.
   const { startMetacognitionRun } = await import("./service.js");

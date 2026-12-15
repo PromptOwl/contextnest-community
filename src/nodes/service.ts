@@ -67,8 +67,10 @@ import {
   documentPrimeFlag,
   documentAlwaysIncludeFlag,
 } from "../governance/prime-service.js";
-import { getPendingReview, repointPendingReview } from "../governance/review-service.js";
+import { getPendingReview, repointPendingReview, withdrawReviewForRejectedFile } from "../governance/review-service.js";
 import { notifyMentions as sendMentions } from "../governance/mention-notify.js";
+import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
+import { newMentions } from "../shared/mentions.js";
 import {
   resolveUserRoles,
   stewardDocumentCreator,
@@ -79,7 +81,8 @@ import {
   resolveCallerEmail,
   filterAccessible,
   canReadNode,
-  readsWholeNest,
+  wholeNestRead,
+  isChatFolder,
   ownDraftIds,
 } from "../governance/access-guard.js";
 import { isPublicReader } from "../shared/access.js";
@@ -106,6 +109,7 @@ import {
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
 import { nestDoneTagSet, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
+import { isSystemNest } from "../nests/system-nest-guard.js";
 import { validateInstructions, writeInstructions } from "../nests/instructions-service.js";
 import {
   applyExclusiveNamespaces,
@@ -514,6 +518,62 @@ export function bodyOnly(nodeId: string, raw: string): string {
     return parseDocument(`${nodeId}.md`, raw, nodeId).body ?? "";
   } catch {
     return raw;
+  }
+}
+
+/**
+ * The reviewable properties of a document (PO-1678): what the review pane
+ * compares beside the body. Read through toNodeResponse so tags and titles are
+ * normalized exactly as every other read shows them.
+ */
+export type VersionProperties = Pick<NodeResponse, "title" | "type" | "tags" | "description" | "fields"> & {
+  /** Every other frontmatter key a person can change, by key. */
+  other?: Record<string, unknown>;
+};
+
+/** Frontmatter the server stamps on a save, or that `propertiesOfNode` names
+ *  itself: never a reviewable change. Anything not listed here is compared, so
+ *  a key added later shows up in review rather than reading as "unchanged". */
+const NOT_REVIEWED_FRONTMATTER = new Set([
+  "title", "type", "tags", "description", "metadata",
+  "status", "version", "author", "created_at", "updated_at", "checksum",
+]);
+const NOT_REVIEWED_METADATA = new Set(["fields", "assigned_at", "moved_at", "completed_at"]);
+
+function otherFrontmatter(fm: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const take = (source: unknown, skip: Set<string>) => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return;
+    for (const [k, v] of Object.entries(source as Record<string, unknown>)) {
+      if (skip.has(k) || v === undefined || v === null) continue;
+      // YAML reads a bare 2026-10-10 as a Date — the day is what was written.
+      out[k] = v instanceof Date ? v.toISOString().slice(0, 10) : v;
+    }
+  };
+  take(fm, NOT_REVIEWED_FRONTMATTER);
+  take(fm.metadata, NOT_REVIEWED_METADATA);
+  return out;
+}
+
+export function propertiesOfNode(node: ContextNode): VersionProperties {
+  const r = toNodeResponse(node);
+  const other = otherFrontmatter(node.frontmatter as unknown as Record<string, unknown>);
+  return {
+    title: r.title,
+    type: r.type,
+    tags: r.tags,
+    ...(r.description != null ? { description: r.description } : {}),
+    ...(r.fields ? { fields: r.fields } : {}),
+    ...(Object.keys(other).length > 0 ? { other } : {}),
+  };
+}
+
+/** propertiesOfNode for raw version bytes; unparseable → null. */
+export function propertiesOfRaw(nodeId: string, raw: string): VersionProperties | null {
+  try {
+    return propertiesOfNode(parseDocument(`${nodeId}.md`, raw, nodeId));
+  } catch {
+    return null;
   }
 }
 
@@ -1553,6 +1613,18 @@ async function vaultFolderPaths(
 }
 
 /**
+ * The folders the directory walk adds to a whole-nest tree, document or not —
+ * less the chat container folders: those are named only by a chat the caller
+ * can read in them (the counts below), never as an empty folder (PO-1636).
+ */
+async function emptyFolderPaths(
+  nestId: string,
+  opts: { folder?: string; recursive?: boolean } = {},
+): Promise<string[]> {
+  return (await vaultFolderPaths(nestId, opts)).filter((p) => !isChatFolder(p));
+}
+
+/**
  * Direct document counts per folder over only the documents this caller can
  * read — the narrowed counterpart of `indexedFolderCounts`. Same document set
  * and exclusions as the census, so the two trees agree for every caller.
@@ -1604,17 +1676,19 @@ export async function listNestFolders(
   if (opts.folder !== undefined) assertSafeFolder(opts.folder);
   await ensureNodeIndex(nestId);
   const counts = new Map<string, number>();
-  const narrowed =
-    opts.caller !== undefined &&
-    !(await readsWholeNest(nestId, opts.caller.userId, opts.caller.userEmail));
+  const whole = opts.caller ? await wholeNestRead(nestId, opts.caller.userId, opts.caller.userEmail) : null;
+  const narrowed = opts.caller !== undefined && !whole;
+  // Counted over what the caller can read; a member who reads every document
+  // keeps the indexed count, less the DMs and private channels they are not in
+  // (PO-1636).
   const folderCounts = narrowed
     ? await readableFolderCounts(nestId, opts.caller!.userId, opts.caller!.userEmail)
-    : await indexedFolderCounts(nestId);
+    : await indexedFolderCounts(nestId, whole?.hiddenChat);
   // Directories first, so a folder holding nothing is still a folder; the
   // mirror's counts below win wherever it knows the folder. Not for a narrowed
   // caller: an empty or wholly-restricted folder says nothing they may read.
   if (!narrowed) {
-    for (const path of await vaultFolderPaths(nestId, opts)) counts.set(path, 0);
+    for (const path of await emptyFolderPaths(nestId, opts)) counts.set(path, 0);
   }
   for (const { path, count } of folderCounts) {
     counts.set(path, count);
@@ -1726,11 +1800,11 @@ export async function nestCensus(
   // only for a caller who reads every document. For anyone narrowed (a public
   // reader, a scoped steward) the walk would name folders that hold only what
   // they cannot open, so their tree is the folders of `visible` alone; same
-  // rule as listNestFolders, and the same readsWholeNest predicate, so a
+  // rule as listNestFolders, and the same wholeNestRead predicate, so a
   // narrowed caller who happens to reach every existing document still gets the
   // same tree here as from /folders.
-  if (await readsWholeNest(nestId, userId, userEmail)) {
-    for (const path of await vaultFolderPaths(nestId)) paths.add(path);
+  if (await wholeNestRead(nestId, userId, userEmail)) {
+    for (const path of await emptyFolderPaths(nestId)) paths.add(path);
   }
   // Same roll-up the folders endpoint uses — the two describe the same tree
   // and must not drift.
@@ -2004,6 +2078,16 @@ export interface WriteOptions {
    */
   publishOnly?: boolean;
   /**
+   * The caller's own rule has already approved this write — a person's own
+   * Hootie instructions, Hootie's first-run seed, a server admin publishing
+   * the organization's instructions (src/hootie/system-nest.ts): publish it
+   * as ONE version, whatever the nest's posture, and pin it approved. The
+   * value is the reason, stamped on the version like the posture's reasons.
+   * (Submitting and then approving would seal the draft and publish the
+   * next number: two versions for one save — rollup 6 walk-through W-1.)
+   */
+  publishReason?: string;
+  /**
    * A reviewer's edit to someone else's pending submission, made on the way
    * to approving it (POST …/approve-with-edits, CU-wdqcq04wnw). Lifts the
    * pending-review lock exactly as an author's own edit does: drafts a new
@@ -2028,6 +2112,9 @@ async function assertHead(nestId: string, nodeId: string, expectHead: number | u
 export interface NodeMutationResult {
   node: ContextNode;
   version: number;
+  /** PO-1625: people the write newly named who cannot open the document, and
+   *  the explicit invite the writer may send or ask for. Null or absent when none. */
+  inviteOffer?: InviteOffer | null;
 }
 
 /**
@@ -2094,7 +2181,9 @@ async function autoPublishReason(
   // Board work moves column many times a day; gating every drag behind a
   // reviewer would make a project board unusable. Prime still wins (above):
   // a steward who flags a task prime has asked for review on purpose.
-  if (doc.type === TASK_NODE_TYPE) return AUTO_PUBLISH_REASONS.task;
+  // Not in Hootie's system nest: there a document of any type is what Hootie
+  // is told, and only Publish makes it so (rollup 6 red team F-3).
+  if (doc.type === TASK_NODE_TYPE && !(await isSystemNest(nestId))) return AUTO_PUBLISH_REASONS.task;
   // Creator-reviews (a create, in a nest with the posture on): the author is
   // this document's reviewer, so v1 is theirs to publish. Only v1 — every
   // later edit, theirs included, is a change to a reviewed document and goes
@@ -2461,7 +2550,7 @@ async function createNodeOnce(
     try {
       const publishReason = opts.alwaysDraft
         ? null
-        : await autoPublishReason(
+        : opts.publishReason ?? await autoPublishReason(
             nestId,
             userEmail,
             { tags, metadata, type: input.type },
@@ -2609,6 +2698,7 @@ async function createNodeOnce(
       });
     }
     // Everything a new document mentions is new.
+    let inviteOffer: InviteOffer | null = null;
     if (opts.notifyMentions !== false) {
       await notifyMentions({
         nestId,
@@ -2617,8 +2707,11 @@ async function createNodeOnce(
         nextBody: node.body || "",
         actorEmail: userEmail,
       });
+      // PO-1625/PO-1788: who it named (or assigned) that lacks access. Reported, never granted.
+      const named = newMentions("", node.body || "");
+      inviteOffer = await mentionInviteOffer({ nestId, nodeId: id, names: createdAssignee ? [...named, createdAssignee] : named, actorEmail: userEmail });
     }
-    return { node, version: savedVersion };
+    return { node, version: savedVersion, inviteOffer };
   });
 }
 
@@ -3421,7 +3514,7 @@ export async function updateNode(
       // Resolved from the POST-patch tags and metadata — so an edit that adds
       // a prime tag gates itself, and one that clears the doc flag can't
       // un-gate a prime-tagged doc.
-      const publishReason = opts.alwaysDraft ? null : await autoPublishReason(nestId, userEmail, {
+      const publishReason = opts.alwaysDraft ? null : opts.publishReason ?? await autoPublishReason(nestId, userEmail, {
         tags: currentTags,
         metadata: node.frontmatter.metadata,
         // A task only if it is one before AND after this edit: converting a
@@ -3453,7 +3546,7 @@ export async function updateNode(
       }
       if (pendingReview && !isAuthorEditingOwnReview) {
         throw new LockedError(
-          "This document is awaiting steward review and is locked. Approve or reject the pending review before editing."
+          "This document is awaiting steward review and is locked. Publish, send back or reject the pending review before editing."
         );
       }
 
@@ -3465,6 +3558,7 @@ export async function updateNode(
         );
       }
 
+      const markedRejected = patch.status !== undefined && normalizeStatus(patch.status) === "rejected";
       let responseVersion: number;
       // Author editing their own pending review always drafts a new version
       // (never auto-publishes past the reviewer), then repoints the review.
@@ -3525,7 +3619,7 @@ export async function updateNode(
         });
         // Author revised their own pending submission: move the open review
         // onto this fresh version so the steward approves the edited content.
-        if (isAuthorEditingOwnReview) {
+        if (isAuthorEditingOwnReview && !markedRejected) {
           await repointPendingReview({ nestId, nodeId, newVersion });
         }
         // The working file keeps the last published frontmatter status; the
@@ -3590,6 +3684,11 @@ export async function updateNode(
         responseVersion = publishedVersion;
       }
 
+      // The author marked it rejected: an open review is withdrawn with it,
+      // so Approve can't publish what they pulled (PO-1724). Under this
+      // node's lock, like the write above.
+      if (markedRejected) await withdrawReviewForRejectedFile({ nestId, nodeId, by: userEmail });
+
       const retagged = patch.tags ? tagChangeDetail(priorTags, currentTags) : null;
       if (retagged) {
         // The write already landed: a missing history line must not fail it.
@@ -3618,6 +3717,7 @@ export async function updateNode(
       }
       // Awaited, like the other inbox fan-outs: it swallows its own failures,
       // and a local insert is cheaper than a save that returns before it lands.
+      let inviteOffer: InviteOffer | null = null;
       if (opts.notifyMentions !== false) {
         await notifyMentions({
           nestId,
@@ -3626,9 +3726,13 @@ export async function updateNode(
           nextBody: node.body || "",
           actorEmail: userEmail,
         });
+        // PO-1625/PO-1788: who the save newly named (or assigned) that lacks access.
+        const named = newMentions(previousBody, node.body || "");
+        const assigned = nextAssignee && nextAssignee !== priorAssignee ? [nextAssignee] : [];
+        inviteOffer = await mentionInviteOffer({ nestId, nodeId, names: [...named, ...assigned], actorEmail: userEmail });
       }
 
-      return { node, version: responseVersion };
+      return { node, version: responseVersion, inviteOffer };
     } catch (err) {
       // One boundary: domain errors (NotFound/Locked/Validation) pass through
       // with their intended messages; engine/internal faults become a generic
@@ -3659,7 +3763,7 @@ async function assertNotReviewLocked(
   if (!(await getPendingReview(nestId, nodeId))) return;
   if (canApproveWith(await resolveUserRoles(nestId, userEmail, { nodeId }))) return;
   throw new LockedError(
-    `This document is awaiting steward review and is locked. Approve or reject the pending review before ${action}, or ask a reviewer to.`,
+    `This document is awaiting steward review and is locked. Publish, send back or reject the pending review before ${action}, or ask a reviewer to.`,
   );
 }
 
@@ -4161,7 +4265,7 @@ export function archiveNode(
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     // Refused for reviewers too: approving later could not publish it.
     if (await getPendingReview(nestId, nodeId)) {
-      throw new LockedError("This document is awaiting review. Approve or reject it before archiving.");
+      throw new LockedError("This document is awaiting review. Publish, send back or reject it before archiving.");
     }
     // One cap for REST and MCP alike; the engine stores whatever it is given.
     const reason = opts.reason?.trim().slice(0, ARCHIVE_REASON_MAX);

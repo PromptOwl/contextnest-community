@@ -9,6 +9,8 @@ import { getDb } from "../db/client.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import {
   canUserAccess,
+  canUserApprove,
+  getPendingReviewRequester,
   resolveStewardsForNode,
   resolveNestWideRoles,
   stewardCoverageForUser,
@@ -92,6 +94,30 @@ export async function canReadNode(
   // access elsewhere in the nest is unchanged.
   if ((isChannelId(nodeId) || isConversationId(nodeId)) && (await resolveNestAccess(nestId, userId)).serverAdmin) return false;
   return canReadNodeBase(nestId, nodeId, userId, userEmail);
+}
+
+/**
+ * Whether a review decision (approve, send back, withdraw) on this document
+ * may be answered to this caller at all: they can read it, or they are party
+ * to its open review: the person who submitted it, or someone who may decide
+ * it. The second half is for a pending Surfaces draft, which a read-only
+ * reviewer decides without the document being readable to them. Anyone else
+ * gets the answer a missing document gets (PO-1722).
+ */
+export async function canSeeToDecide(
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+): Promise<boolean> {
+  if (await canReadNode(nestId, nodeId, userId, userEmail)) return true;
+  // A DM or channel is never decided by someone outside it, admin or not:
+  // the decider exception below is for Surfaces drafts only (red team R2-F1).
+  if (isChannelId(nodeId) || isConversationId(nodeId)) return false;
+  const requestedBy = await getPendingReviewRequester(nestId, nodeId);
+  if (!requestedBy) return false;
+  if (requestedBy.toLowerCase() === userEmail.toLowerCase()) return true;
+  return (await canUserApprove(nestId, nodeId, userEmail, { requestedBy, ignoreAdminFolders: true })).allowed;
 }
 
 async function canReadNodeBase(
@@ -296,19 +322,71 @@ export async function canRequestDeletion(params: {
   return (await resolveNodeGrant(nestId, userId, nodeId)) === "write";
 }
 
+/** The folders chat containers live in (`nodes/conversations/<uuid>`,
+ *  `nodes/channels/<name>`). */
+const CHAT_FOLDERS = ["conversations", "channels"] as const;
+
 /**
- * True when the caller can read every document in the nest — the cases where
- * `filterAccessible` returns its input untouched, answered without listing the
- * nest. False means "possibly narrowed", not "narrowed": callers fall back to
- * `filterAccessible` for the exact set. Lets whole-nest views (folder tree,
- * comment counts) stay cheap for members and narrow only for restricted
- * callers. Keep in step with `filterAccessible` below.
+ * True for a chat container folder or anything under it. Such a folder is
+ * named to a caller only by a chat they can read in it, never as an empty
+ * folder: an empty "conversations" folder tells a member who is in no DM that
+ * a DM exists (PO-1636, recording 04). Whole-nest folder trees (/folders,
+ * /census) drop these from the directory walk.
  */
-export async function readsWholeNest(
+export function isChatFolder(path: string): boolean {
+  return CHAT_FOLDERS.some((f) => path === f || path.startsWith(`${f}/`));
+}
+
+/** What a caller who reads every document in the nest still may not read. */
+export interface WholeNestRead {
+  /** Chat containers (conversations, private channels; every channel for a
+   *  server admin never added to the nest) this caller is not in. Reading
+   *  every document is not reading every chat: a whole-nest view drops these,
+   *  from its rows and from its counts. Empty in a nest with no chat. */
+  hiddenChat: Set<string>;
+  /** The chat containers this caller is in: what may name a chat folder. */
+  readableChat: Set<string>;
+}
+
+/** Every node id under a chat folder, from the index: one small indexed query. */
+export async function chatContainerIds(nestId: string): Promise<string[]> {
+  const rows = (await getDb().all(
+    `SELECT node_id AS id FROM node_index
+      WHERE nest_id = ? AND (${CHAT_FOLDERS.map(() => "node_id LIKE ?").join(" OR ")})`,
+    [nestId, ...CHAT_FOLDERS.map((f) => `nodes/${f}/%`)],
+  )) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Non-null when the caller can read every DOCUMENT in the nest — the cases
+ * where `filterAccessible` keeps every document — answered without listing
+ * the nest. null means "possibly narrowed", not "narrowed": callers fall back
+ * to `filterAccessible` for the exact set. Lets whole-nest views (folder tree,
+ * comment counts, the stream, the bundle export) stay cheap for members.
+ *
+ * The answer carries `hiddenChat`, the one thing `filterAccessible` still
+ * drops for such a caller, so a view that skips the filter cannot skip the
+ * chat member rule with it (PO-1636: comment counts, the bundle export and
+ * folder counts did). Keep in step with `filterAccessible` below.
+ */
+export async function wholeNestRead(
   nestId: string,
   userId: string,
   userEmail: string,
-): Promise<boolean> {
+): Promise<WholeNestRead | null> {
+  if (!(await readsEveryDocument(nestId, userId, userEmail))) return null;
+  // Only the chat containers are run past the guard, and nothing more in a
+  // nest that has no chat.
+  const chat = (await chatContainerIds(nestId)).map((id) => ({ id }));
+  if (chat.length === 0) return { hiddenChat: new Set(), readableChat: new Set() };
+  const readable = new Set((await filterAccessible(nestId, userId, userEmail, chat)).map((n) => n.id));
+  return { hiddenChat: new Set(chat.map((n) => n.id).filter((id) => !readable.has(id))), readableChat: readable };
+}
+
+/** Not exported: on its own this is the shortcut that skipped the chat member
+ *  rule. Ask `wholeNestRead`. */
+async function readsEveryDocument(nestId: string, userId: string, userEmail: string): Promise<boolean> {
   if (await isPublicReader(nestId, userId)) return false;
   if (!(await isStewardshipEnabled(nestId))) {
     if ((await listUserGrants(nestId, userId)).length === 0) return true;
@@ -416,8 +494,29 @@ export async function readableDeletionRequests<
   const whole =
     documents.length < requests.length &&
     requests.some((r) => r.targetType !== "document") &&
-    (await readsWholeNest(nestId, userId, userEmail));
+    (await wholeNestRead(nestId, userId, userEmail)) !== null;
   return requests.filter((r) =>
     r.targetType === "document" ? readable.has(r.nodeId) : whole,
   );
+}
+
+/**
+ * Access requests about what this caller may read (red team R1-F1): a request
+ * on a DM or a private channel names it (title, id, the asker's note), so a
+ * nest owner outside it is not shown it, the same rule as deletion requests.
+ * Node targets are run past the guard; a folder or nest target needs a
+ * whole-nest read. Rows may span nests.
+ */
+export async function readableAccessRequests<
+  T extends { nest_id: string; target_type: string; target_id: string },
+>(userId: string, userEmail: string, requests: T[]): Promise<T[]> {
+  if (requests.length === 0) return requests;
+  const kept = new Set<T>();
+  for (const nestId of new Set(requests.map((r) => r.nest_id))) {
+    const rows = requests
+      .filter((r) => r.nest_id === nestId)
+      .map((r) => ({ r, nodeId: r.target_id, targetType: r.target_type === "node" ? "document" : r.target_type }));
+    for (const row of await readableDeletionRequests(nestId, userId, userEmail, rows)) kept.add(row.r);
+  }
+  return requests.filter((r) => kept.has(r));
 }

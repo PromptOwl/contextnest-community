@@ -50,6 +50,20 @@ describe("nest-url views", () => {
   });
 });
 
+describe("nest-url ?tab=chat (PO-1627 EX-1)", () => {
+  it("an old ?tab=chat link names the Chat view, like /nest/<id>/chat", () => {
+    expect(nestViewFromLocation({ pathname: "/nest/abc", search: "?tab=chat" })).toBe("chat");
+    expect(nestViewFromLocation({ pathname: "/", search: "?nest=abc&tab=chat" })).toBe("chat");
+  });
+
+  it("the path segment and ?view= still win, and other ?tab= values are not views", () => {
+    expect(nestViewFromLocation({ pathname: "/nest/abc/board", search: "?tab=chat" })).toBe("board");
+    expect(nestViewFromLocation({ pathname: "/nest/abc", search: "?view=graph&tab=chat" })).toBe("graph");
+    expect(nestViewFromLocation({ pathname: "/nest/abc", search: "?tab=activity" })).toBeNull();
+    expect(nestViewFromLocation({ pathname: "/nest/abc", search: "?tab=documents" })).toBeNull();
+  });
+});
+
 describe("nest-url unknown view segment", () => {
   it("keeps the nest id when the view segment is not one the registry knows", () => {
     const loc = { pathname: "/nest/abc/My_View", search: "" };

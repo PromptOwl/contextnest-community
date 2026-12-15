@@ -56,6 +56,10 @@ export async function setNestVisibility(
   if (visibility !== "private" && visibility !== "org" && visibility !== "public") {
     return { ok: false, status: 400, error: "visibility must be private, org or public" };
   }
+  const guard = await import("./system-nest-guard.js");
+  if (visibility !== "private" && (await guard.isSystemNest(nestId))) {
+    return { ok: false, status: 400, error: guard.SYSTEM_NEST_NOT_SHARED };
+  }
   const db = getDb();
   const nest = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as
     | { visibility: NestVisibility }
