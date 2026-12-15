@@ -6,7 +6,7 @@
  *
  *   nest owner      creates a nest on All nests, writes the first document,
  *                   turns review on and invites a member as an editor
- *   invited member  accepts the invite on All nests and connects an agent
+ *   invited member  finds the nest in All nests (no Accept step) and connects an agent
  *                   with an API key
  *   agent           reads the approved document over MCP, proposes an edit and
  *                   submits it for review — and keeps reading the approved
@@ -114,18 +114,16 @@ test.describe('Golden path', { tag: ['@regression', '@area-keys-connect-and-head
       cleanups.push(() => owner.settleNotificationsFor(nest.id));
     });
 
-    await test.step('invited member: accepts the invite on All nests', async () => {
+    await test.step('invited member: finds the nest in All nests at once, with no Accept step', async () => {
       await secondary_user.initialize();
       const member = secondary_user.readerModeApi;
       cleanups.push(() => member.settleNotificationsFor(nest.id));
       const nests = secondary_user.nestsPage;
-      // The dashboard can come up before the new invite on a loaded server.
+      // Being added is membership (PO-1853 EX-12); on a loaded server the list can lag.
       await expect(async () => {
         await nests.goto();
-        await expect(nests.inviteRow(nestName)).toBeVisible({ timeout: 10_000 });
+        await expect(nests.nestCard(nestName)).toBeVisible({ timeout: 10_000 });
       }).toPass({ timeout: 60_000, intervals: [1_000, 3_000, 5_000] });
-      await nests.inviteAccept(nestName).click();
-      await expect(nests.nestCard(nestName)).toBeVisible(WRITE);
     });
 
     await test.step('invited member: connects an agent with an API key', async () => {
