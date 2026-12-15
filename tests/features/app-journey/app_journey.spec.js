@@ -99,7 +99,7 @@ async function inMyWork(page, queue, title) {
   return (await page.getByTestId('my-work').getByTestId('my-work-row').filter({ hasText: title }).count()) > 0;
 }
 
-test.describe('The whole-app journey', () => {
+test.describe('The whole-app journey', { tag: ['@regression', '@area-quality-rails-e2e-and-ci'] }, () => {
   // One walk: a failed step skips the examples after it.
   test.describe.configure({ mode: 'serial' });
   test.skip(!owner || !reader, 'primary_user and secondary_user must be configured. See tests/env.template.');
