@@ -6,7 +6,7 @@
  * sink: an SSE stream, a posted reply, a helper's answer.
  */
 import { noModelKeyReason } from "../shared/model-key-copy.js";
-import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
+import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute, assertCredits } from "../shared/model-credential.js";
 import { ModelRoute } from "../shared/model-route.js";
 import { AppError } from "../shared/errors.js";
 import { hasEntitlement } from "../auth/entitlements.js";
@@ -24,7 +24,8 @@ export interface HootieRoute {
 /**
  * The one model setup (po-1419): the admin's pick; on PromptOwl's gateway, a
  * provider the admin added their own key for runs on that key and falls back
- * to the gateway when it fails. Null: no model credential at all.
+ * to the gateway when it fails. Null: no model credential at all. Throws
+ * OutOfCreditsError when the call would spend an empty credit wallet.
  */
 export async function hootieRoute(): Promise<HootieRoute | null> {
   const base = resolveModelCredential();
@@ -34,6 +35,8 @@ export async function hootieRoute(): Promise<HootieRoute | null> {
   const own = base.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
   const credential = own?.credential ?? base;
   const model = own?.model ?? gatewayModel;
+  // Refused here, before anything streams: one 402 for every Hootie surface.
+  assertCredits(credential);
   console.log(`[hootie] model=${picked} call=${model} ${credentialLabel(credential)}`);
   return { picked, route: new ModelRoute(credential, model, own ? { fallbackModel: gatewayModel } : {}) };
 }

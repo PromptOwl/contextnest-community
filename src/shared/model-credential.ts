@@ -1,5 +1,6 @@
 import { config } from "../config.js";
-import { getModelGateway, getOwnGateway, OWN_KEY_PROVIDERS, setOwnProviderKey, validateLicense } from "../auth/license.js";
+import { getCredits, getModelGateway, getOwnGateway, OWN_KEY_PROVIDERS, setOwnProviderKey, validateLicense } from "../auth/license.js";
+import { OutOfCreditsError } from "./errors.js";
 import { persistSetting } from "../db/settings.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import { scriptedCredential } from "../hootie/scripted-model.js";
@@ -68,6 +69,16 @@ export function resolveModelCredential(
     ? { apiKey: gateway.key, baseUrl: gateway.baseUrl, source: "promptowl", defaultModel: gateway.defaultModel }
     : // Test servers only (HOOTIE_SCRIPTED_MODEL): the scripted model, last.
       scriptedCredential();
+}
+
+/**
+ * The one credits gate (S2): a call that would spend PromptOwl credits while
+ * the licence owner's wallet is empty is refused before it is made. Own keys
+ * (a nest's, the server's gateway, own-provider keys) never are, and no
+ * wallet from PromptOwl (an older one) gates nothing.
+ */
+export function assertCredits(credential: ModelCredential): void {
+  if (credential.source === "promptowl" && getCredits()?.empty) throw new OutOfCreditsError();
 }
 
 /**

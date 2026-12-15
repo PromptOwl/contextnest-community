@@ -249,6 +249,53 @@ function parseOwnGateway(raw: unknown): OwnGateway | null {
   return { baseUrl: base.baseUrl, key: base.key, models, providers };
 }
 
+// ─── Credit wallet ──────────────────────────────────────────────────────
+// The licence owner's one PromptOwl credit balance, from the licence check.
+// Cached with the licence like `features`; dropped once invalid, like the
+// gateway. null = a PromptOwl that sends none: nothing is gated.
+
+export interface Credits {
+  balance: number;
+  low: boolean;
+  empty: boolean;
+  /** Where the owner tops up: PromptOwl's link (http(s) only), else its licence page. */
+  topUpUrl: string;
+}
+
+let currentCredits: Credits | null = null;
+
+export function getCredits(): Credits | null {
+  return currentCredits;
+}
+
+/** PromptOwl's page for the installed key; `?key=` is the last 4 only. */
+export function licensePageUrl(query: Record<string, string> = {}): string | null {
+  if (!config.PROMPTOWL_KEY) return null;
+  const params = new URLSearchParams({ ...query, key: config.PROMPTOWL_KEY.slice(-4) });
+  return `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?${params}`;
+}
+
+function parseCredits(raw: unknown): Credits | null {
+  const c = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  if (typeof c.balance !== "number" || !Number.isFinite(c.balance)) return null;
+  if (typeof c.low !== "boolean" || typeof c.empty !== "boolean") return null;
+  const topUpUrl =
+    typeof c.top_up_url === "string" && /^https?:\/\/[^\s"'<>]+$/i.test(c.top_up_url)
+      ? c.top_up_url
+      : (licensePageUrl() ?? "");
+  return { balance: c.balance, low: c.low, empty: c.empty, topUpUrl };
+}
+
+function cachedCredits(json: string | null | undefined): Credits | null {
+  if (!json) return null;
+  try {
+    const c = JSON.parse(json) as Credits;
+    return parseCredits({ balance: c.balance, low: c.low, empty: c.empty, top_up_url: c.topUpUrl });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Admin = the PromptOwl account that owns the currently-installed
  * license. We derive this live on every request rather than trusting a
@@ -610,6 +657,7 @@ type CachedLicenseRow = {
   features_json?: string | null;
   gateway_json?: string | null;
   own_gateway_json?: string | null;
+  credits_json?: string | null;
 };
 
 /** Longest feature key accepted from PromptOwl; longer entries are dropped. */
@@ -656,6 +704,7 @@ async function fromCache(cached: CachedLicenseRow): Promise<LicenseInfo> {
   if (cached.owner_email) lastOwnerEmail = cached.owner_email;
   currentGateway = await gatewayFromCache(cached.gateway_json, parseGateway);
   setOwnGateway(await gatewayFromCache(cached.own_gateway_json, parseOwnGateway));
+  currentCredits = cachedCredits(cached.credits_json);
   return withMeta({
     valid: true,
     tier: cached.tier,
@@ -686,6 +735,7 @@ export async function validateLicense(
     offlineSince = null; // the lock only ever holds a cached valid license
     currentGateway = null;
     setOwnGateway(null);
+    currentCredits = null;
   }
   return info;
 }
@@ -884,13 +934,14 @@ async function _validateLicenseImpl(
       const ownGatewayJson = currentOwnGateway
         ? await encryptSecret(JSON.stringify(currentOwnGateway))
         : null;
+      currentCredits = parseCredits(data.credits);
       await db.run(
         insertOrReplace(
           db,
-          `INSERT INTO license_cache (key, tier, org, limits_json, owner_email, features_json, gateway_json, own_gateway_json, validated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${nowExpr(db)})`,
+          `INSERT INTO license_cache (key, tier, org, limits_json, owner_email, features_json, gateway_json, own_gateway_json, credits_json, validated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowExpr(db)})`,
           ["key"],
-          `tier = excluded.tier, org = excluded.org, limits_json = excluded.limits_json, owner_email = excluded.owner_email, features_json = excluded.features_json, gateway_json = excluded.gateway_json, own_gateway_json = excluded.own_gateway_json, validated_at = ${nowExpr(db)}`,
+          `tier = excluded.tier, org = excluded.org, limits_json = excluded.limits_json, owner_email = excluded.owner_email, features_json = excluded.features_json, gateway_json = excluded.gateway_json, own_gateway_json = excluded.own_gateway_json, credits_json = excluded.credits_json, validated_at = ${nowExpr(db)}`,
         ),
         [
           key,
@@ -901,6 +952,7 @@ async function _validateLicenseImpl(
           features ? JSON.stringify(features) : null,
           gatewayJson,
           ownGatewayJson,
+          currentCredits ? JSON.stringify(currentCredits) : null,
         ],
       );
     }

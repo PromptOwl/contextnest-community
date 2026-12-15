@@ -46,6 +46,8 @@ import { Proposals, propose, registerExecutor } from "./confirm.js";
 import { previewFrom } from "./instructions.js";
 import { shapedCard } from "./shaped.js";
 import { isServerAdminUserId } from "../shared/access.js";
+import { OutOfCreditsError } from "../shared/errors.js";
+import { outOfCreditsBody } from "../auth/license-copy.js";
 
 import { AccessLostError } from "./agent.js";
 import { failureText, hootieRoute, NoModelKeyError, runTurn } from "./runner.js";
@@ -305,9 +307,9 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         answer += line;
         await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
       } else {
-        const text = failureText(err, route);
         console.error("[hootie] model call failed", nestId, err);
-        await stream.writeSSE({ event: "error", data: JSON.stringify({ error: text }) });
+        const data = err instanceof OutOfCreditsError ? await outOfCreditsBody(userId) : { error: failureText(err, route) };
+        await stream.writeSSE({ event: "error", data: JSON.stringify(data) });
         return;
       }
     }

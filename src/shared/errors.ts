@@ -1,3 +1,5 @@
+import { OUT_OF_CREDITS_MEMBER } from "./credits-copy.js";
+
 export class AppError extends Error {
   constructor(
     public statusCode: number,
@@ -72,6 +74,21 @@ export class BillingConfirmError extends AppError {
   ) {
     super(409, "This change gives someone a billed role. Confirm it to continue.");
     this.name = "BillingConfirmError";
+  }
+}
+
+/**
+ * A model call on PromptOwl credits while the licence owner's wallet is empty
+ * (S2): before the call (credits.empty) or from the gateway mid-call (a
+ * LiteLLM budget error). 402 out_of_credits; the words and the top-up link
+ * depend on who asked, so the API error handler and the MCP tool seam fill
+ * them in (license-copy.ts outOfCreditsBody).
+ */
+export class OutOfCreditsError extends AppError {
+  readonly code = "out_of_credits";
+  constructor() {
+    super(402, OUT_OF_CREDITS_MEMBER);
+    this.name = "OutOfCreditsError";
   }
 }
 

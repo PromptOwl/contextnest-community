@@ -3168,6 +3168,14 @@ export function runMigrations(db: Database.Database): void {
     })();
     recordMigration("114_distill_job_schedule");
   }
+
+  // 121: license_cache.credits_json — the licence owner's PromptOwl credit
+  //   wallet (balance, low, empty, top-up link), cached like features_json.
+  if (!hasMigration("121_license_cache_credits")) {
+    const cols = (db.prepare("PRAGMA table_info(license_cache)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes("credits_json")) db.exec("ALTER TABLE license_cache ADD COLUMN credits_json TEXT");
+    recordMigration("121_license_cache_credits");
+  }
 }
 
 /**

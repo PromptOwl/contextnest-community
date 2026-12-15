@@ -42,7 +42,6 @@
  */
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
-import { resolveModelCredential } from "../shared/model-credential.js";
 import type { ModelRouteTrace } from "../shared/model-route.js";
 import { failureText, hootieRoute, runTurn as runRounds, NoModelKeyError } from "../hootie/runner.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
@@ -50,7 +49,7 @@ import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
 import { extractMentions, stripMentions } from "../shared/mentions.js";
 import { tryConsume } from "../shared/rate-limit.js";
-import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { AppError, ConflictError, ForbiddenError, NotFoundError, OutOfCreditsError, ValidationError } from "../shared/errors.js";
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { citedNodes } from "../hootie/citations.js";
@@ -304,8 +303,8 @@ interface TurnOptions {
 /**
  * One Hootie turn as the caller: retrieval, the tool loop (the nest's tools;
  * writes become proposals), citations. Throws AccessLostError when the caller lost
- * the nest mid-turn; every other failure becomes `failed: true` with the
- * reason as the answer.
+ * the nest mid-turn, OutOfCreditsError when the credit wallet ran out; every
+ * other failure becomes `failed: true` with the reason as the answer.
  */
 async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal, opts: TurnOptions = {}): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
@@ -343,7 +342,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
     });
     answer = out.answer;
   } catch (err) {
-    if (err instanceof AccessLostError) throw err;
+    if (err instanceof AccessLostError || err instanceof OutOfCreditsError) throw err;
     if (signal.aborted) {
       turn.exhausted = true;
       return { answer: `${answer.trim() ? `${answer}\n\n` : ""}${stoppedLine(turn)}`, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false };
@@ -452,12 +451,14 @@ function track<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
 /**
  * Ask the nest from a conversation, as the caller (REST POST /ask and MCP
  * context_ask_nest). Throws NotFound (switch or Hootie off, not a member,
- * unreadable place), NoModelKeyError (503), AppError 429 (over budget),
+ * unreadable place), NoModelKeyError (503), OutOfCreditsError (402),
+ * AppError 429 (over budget),
  * ValidationError (no question).
  */
 export async function askNest(caller: AskCaller, input: AskInput): Promise<AskResult> {
   if (!config.EXPERIMENTAL_AGENT_STREAM || !config.HOOTIE_ENABLED) throw new NotFoundError("Not found");
-  if (!resolveModelCredential()) throw new NoModelKeyError();
+  // Refused before anything else: no model key (503), an empty credit wallet (402).
+  if (!(await hootieRoute())) throw new NoModelKeyError();
   const place = await resolvePlace(caller, input);
   const question = questionOf(typeof input.question === "string" ? input.question : "");
   if (!question) throw new ValidationError("question is required");

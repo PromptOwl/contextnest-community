@@ -20,13 +20,20 @@
  * fallen back, the rest of the run stays on PromptOwl's gateway rather than
  * paying a failed round trip per turn.
  *
+ * Credits (S2): a call on PromptOwl's gateway while the licence owner's
+ * credit wallet is empty is refused before it is made (assertCredits), and
+ * the gateway's budget error mid-call becomes the same OutOfCreditsError.
+ * An empty wallet is never a fallback target.
+ *
  * The pair rule holds: the fallback credential is the licence gateway's own
  * key and URL, built from getModelGateway() alone. The source credential's
  * key is never sent to PromptOwl.
  */
 import { config } from "../config.js";
-import { getModelGateway } from "../auth/license.js";
-import { bareModelName, credentialLabel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
+import { getCredits, getModelGateway } from "../auth/license.js";
+import { assertCredits, bareModelName, credentialLabel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
+import { isBudgetExceededError } from "./credits-copy.js";
+import { OutOfCreditsError } from "./errors.js";
 
 /**
  * An out-of-credit / billing refusal. Anthropic answers 400 "Your credit
@@ -163,12 +170,17 @@ export class ModelRoute {
 
   /** One call; on a fallback reason, the same call once more on PromptOwl's gateway. */
   async call<T>(run: (credential: ModelCredential, model: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    assertCredits(this.credential);
     try {
       return await run(this.credential, this.model);
     } catch (err) {
-      if (!(await this.switchFor(err, signal))) throw err;
+      if (!(await this.switchFor(err, signal))) throw this.outOfCredits(err);
     }
-    return run(this.credential, this.model);
+    try {
+      return await run(this.credential, this.model);
+    } catch (err) {
+      throw this.outOfCredits(err);
+    }
   }
 
   /**
@@ -180,6 +192,7 @@ export class ModelRoute {
     open: (credential: ModelCredential, model: string) => AsyncGenerator<Y, R>,
     signal?: AbortSignal,
   ): AsyncGenerator<Y, R> {
+    assertCredits(this.credential);
     let yielded = false;
     try {
       const first = open(this.credential, this.model);
@@ -190,9 +203,18 @@ export class ModelRoute {
         yield next.value;
       }
     } catch (err) {
-      if (yielded || !(await this.switchFor(err, signal))) throw err;
+      if (yielded || !(await this.switchFor(err, signal))) throw this.outOfCredits(err);
     }
-    return yield* open(this.credential, this.model);
+    try {
+      return yield* open(this.credential, this.model);
+    } catch (err) {
+      throw this.outOfCredits(err);
+    }
+  }
+
+  /** PromptOwl's gateway refusing the call for a spent budget (LiteLLM) is out of credits too. */
+  private outOfCredits(err: unknown): unknown {
+    return this.credential.source === "promptowl" && isBudgetExceededError(err) ? new OutOfCreditsError() : err;
   }
 
   /** Spread into a run trace: `model_route` only when the route fell back. */
@@ -210,7 +232,8 @@ export class ModelRoute {
     const reason = fallbackReason(err);
     if (!reason) return false;
     const target = promptOwlFallbackFor(this.credential);
-    if (!target) return false;
+    // An empty wallet is no fallback: the own key's own error stands.
+    if (!target || getCredits()?.empty) return false;
     const model = this.opts.fallbackModel ?? (await resolveGatewayModel(target, bareModelName(this.model)));
     const status = httpStatusOf(err);
     console.warn(

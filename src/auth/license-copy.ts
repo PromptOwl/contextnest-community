@@ -1,7 +1,8 @@
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { isServerAdminUserId } from "../shared/access.js";
-import { getLicenseOwnerEmail } from "./license.js";
+import { getCredits, getLicenseOwnerEmail, licensePageUrl } from "./license.js";
+import { outOfCreditsMessage } from "../shared/credits-copy.js";
 
 /**
  * What a licensing problem says, and to whom.
@@ -41,4 +42,18 @@ export async function canSeeLicenseDetail(
   } catch {
     return false;
   }
+}
+
+/**
+ * The out_of_credits answer for this caller (S2), REST body and MCP data
+ * alike: the admin message and the top-up link for whoever can top up (the
+ * licence owner, server admins; everyone in open mode), the member message
+ * and no link for everyone else.
+ */
+export async function outOfCreditsBody(
+  userId: string | null | undefined,
+): Promise<{ code: "out_of_credits"; error: string; top_up_url?: string }> {
+  const forAdmin = await canSeeLicenseDetail(userId);
+  const url = forAdmin ? (getCredits()?.topUpUrl ?? licensePageUrl()) : null;
+  return { code: "out_of_credits", error: outOfCreditsMessage(forAdmin), ...(url ? { top_up_url: url } : {}) };
 }
