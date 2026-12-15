@@ -95,6 +95,8 @@ export const keys = {
   channelTimeline: (nestId: string, name: string) =>
     [...keys.channels(nestId), "timeline", name] as const,
   channelWatch: (nestId: string, name: string) => [...keys.channels(nestId), "watch", name] as const,
+  /** Approve always in one channel (cold start story 4, PO-1552). */
+  approveAlways: (nestId: string, name: string) => [...keys.channels(nestId), "approve-always", name] as const,
   channelThread: (nestId: string, name: string, threadId: string) =>
     [...keys.channels(nestId), "thread", name, threadId] as const,
   // C2 (PO-1197): conversations, a container's members, presence, my
@@ -196,7 +198,6 @@ export const keys = {
   licenseStatus: () => [...keys.license, "status"] as const,
 
   me: ["me"] as const,
-  unreadNotifications: () => [...keys.me, "notifications", "unread"] as const,
   /** What browser alerts watch (PO-1542), per person; re-read on a work event. */
   alertFeedAll: () => [...keys.me, "alert-feed"] as const,
   alertFeed: (me: string) => [...keys.me, "alert-feed", me] as const,
@@ -1207,12 +1208,6 @@ export const reads = {
     }),
 
   // ── Server-wide ────────────────────────────────────────────────────────
-  unreadNotifications: () =>
-    queryOptions({
-      queryKey: keys.unreadNotifications(),
-      queryFn: () => api.listUnreadNotifications(),
-      staleTime: STALE.listing,
-    }),
   health: () =>
     queryOptions({
       queryKey: keys.health,

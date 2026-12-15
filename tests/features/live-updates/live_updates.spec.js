@@ -50,7 +50,7 @@ async function openInMyWork(page, title) {
   await expect(page.getByTestId('review-pane-approve')).toBeVisible({ timeout: 15_000 });
 }
 
-test.describe('Live updates', () => {
+test.describe('Live updates', { tag: ['@regression', '@area-stream-and-pins'] }, () => {
   test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
 
   test('CN-LIVE-001 #767 W-1: a change withdrawn while its pane is open loses Publish at once', async ({ primary_user, secondary_user, commonFunction }) => {
@@ -150,7 +150,9 @@ test.describe('Live updates', () => {
 
   test('CN-LIVE-004 #767 W-4: six chat tabs keep the app answering, and a post reaches every tab', async ({ primary_user, secondary_user, commonFunction }) => {
     const { owner, author, nest } = await seed(primary_user, secondary_user, commonFunction, 'w4');
-    await owner.expectOk('POST', `/nests/${nest.id}/channels`, { name: 'general', purpose: 'Team talk' });
+    // Every nest starts with #general (PO-1853 EX-1); a server with it off still gets one here.
+    const made = await owner.request('POST', `/nests/${nest.id}/channels`, { name: 'general', purpose: 'Team talk' });
+    expect(made.ok || made.status === 409, `channel: HTTP ${made.status}`).toBe(true);
     const ctx = primary_user.context;
     const tabs = [primary_user.page];
     for (let i = 1; i < 6; i++) tabs.push(await ctx.newPage());

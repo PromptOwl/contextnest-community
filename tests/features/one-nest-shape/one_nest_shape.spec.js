@@ -131,7 +131,7 @@ async function chatOffered(page, nestId) {
 
 // ── Cases ───────────────────────────────────────────────────────────────────
 
-test.describe('One nest shape', () => {
+test.describe('One nest shape', { tag: ['@regression', '@area-nest-home-and-information-architecture'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-SHAPE-001 (PO-1629 EX-7, EX-10; PO-1628 EX-20): a decision on Home opens the nest\'s Stream on Needs your decision; Publish moves it to Earlier, the filter stays, and Home drops it', async ({ primary_user, secondary_user, commonFunction }) => {

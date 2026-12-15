@@ -114,15 +114,21 @@ export function withoutChannelsInOverview<O extends { nodes?: Array<Tagged & { t
   };
 }
 
-/** The nest graph without channel nodes and without the links that touch them. */
-export function withoutChannelsInGraph<G extends { nodes?: Tagged[]; links?: Array<{ source: unknown; target: unknown }>; totalNodes?: number }>(graph: G): G {
-  const gone = new Set((graph.nodes ?? []).filter(isChannelDoc).map((n) => n.id));
-  if (gone.size === 0) return graph;
+/** The nest graph without channel nodes, the links that touch them, and the
+ *  tag counts they brought (no "#channel" node on an empty nest, walk W-2). */
+export function withoutChannelsInGraph<
+  G extends { nodes?: Tagged[]; links?: Array<{ source: unknown; target: unknown }>; totalNodes?: number; tags?: Array<{ name: string; count: number }> },
+>(graph: G): G {
+  const removed = (graph.nodes ?? []).filter(isChannelDoc);
+  if (removed.length === 0) return graph;
+  const gone = new Set(removed.map((n) => n.id));
   const end = (v: unknown) => (typeof v === "string" ? v : String((v as { id?: unknown } | null)?.id ?? ""));
+  const tags = graph.tags && lowered(Object.fromEntries(graph.tags.map((t) => [t.name, t.count])), removed.flatMap(tagsOf), sameTag);
   return {
     ...graph,
     nodes: (graph.nodes ?? []).filter((n) => !gone.has(n.id)),
     links: (graph.links ?? []).filter((l) => !gone.has(end(l.source)) && !gone.has(end(l.target))),
     ...(typeof graph.totalNodes === "number" ? { totalNodes: Math.max(0, graph.totalNodes - gone.size) } : {}),
+    ...(tags ? { tags: graph.tags!.filter((t) => t.name in tags).map((t) => ({ ...t, count: tags[t.name] })) } : {}),
   };
 }

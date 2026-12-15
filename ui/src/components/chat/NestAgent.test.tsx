@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ChannelOpener, ChannelSuggestion, ChannelWatchState } from "../../lib/api";
+import type { ApproveAlwaysView, ChannelOpener, ChannelSuggestion, ChannelWatchState } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { ChannelNavProvider } from "./channel-nav";
-import { AgentLine, AgentOffNotice, AgentReadsNotice, EMPTY_STARTS, OpenerCard, SuggestionCard, agentLineState, agentLineText } from "./NestAgent";
+import { AgentChecksPausedNotice, AgentLine, AgentOffNotice, AgentReadsNotice, ApproveAlwaysRow, checksLine, EMPTY_STARTS, OpenerCard, SuggestionCard, agentLineState, agentLineText } from "./NestAgent";
 
 // Cold start in channels, story 1 (PO-1549): the first message as a reader sees it.
 const base: ChannelOpener = {
@@ -237,5 +237,78 @@ describe("PO-1551 the suggestion card (UI)", () => {
 
   it("EX-21: the buttons wrap on a phone (no sideways scroll)", () => {
     expect(renderCard(card())).toMatch(/flex flex-wrap items-center gap-2/);
+  });
+});
+
+// Story 4 (PO-1552): Approve always, on a short leash.
+const aaView = (over: Partial<ApproveAlwaysView> = {}): ApproveAlwaysView => ({
+  channel: "launch",
+  on: false,
+  mine: false,
+  holder_name: null,
+  since: null,
+  expires_at: null,
+  can_turn_on: false,
+  can_turn_off: false,
+  refusal: null,
+  saved_last_hour: 0,
+  limit_per_hour: 5,
+  days: 90,
+  ...over,
+});
+
+describe("PO-1552 Approve always (UI)", () => {
+  it("EX-1: offered on the card to a person who may approve; a card it saved says so, with Undo", () => {
+    expect(renderCard(card({ can_approve_always: true }))).toContain('data-testid="suggestion-approve-always"');
+    const html = renderCard(card({ status: "approved", auto: { by: "priya@fernhill.test", at: "2026-12-04T09:44:00Z" }, auto_by_name: "Priya Shah", can_undo: true }));
+    expect(html).toContain("Saved by Approve always for Priya Shah");
+    expect(html).toContain('data-testid="suggestion-undo"');
+    expect(html).not.toContain('data-testid="suggestion-approve"');
+  });
+
+  it("EX-7 (denied): Dana cannot approve → Approve always is not offered; no Undo for someone else", () => {
+    const html = renderCard(card({ can_approve_always: false }));
+    expect(html).not.toContain("Approve always here");
+    const saved = renderCard(card({ status: "approved", auto: { by: "priya@fernhill.test", at: "2026-12-04T09:44:00Z" }, auto_by_name: "Priya Shah", can_undo: false }));
+    expect(saved).not.toContain('data-testid="suggestion-undo"');
+  });
+
+  it("EX-9: undone → the document is archived, its history kept; no Undo, no Open", () => {
+    const html = renderCard(card({ status: "approved", auto: { by: "p", at: "2026-12-04T09:44:00Z" }, undone: { by: "p", at: "2026-12-04T10:00:00Z" }, can_undo: false }));
+    expect(html).toContain("Undone. The document is archived; its history is kept.");
+    expect(html).not.toContain("Open document");
+  });
+
+  it("EX-2, EX-8, EX-12, EX-16: Approve always was on but this one asks → the card says why", () => {
+    const html = renderCard(card({ auto_note: "Approve always stopped: Priya Shah can no longer approve here. A person decides this one." }));
+    expect(html).toContain("Approve always stopped: Priya Shah can no longer approve here.");
+    expect(html).toContain('data-testid="suggestion-approve"');
+  });
+
+  it("EX-11, EX-14: the agent's panel shows who has it and offers Off; off says each suggestion waits", () => {
+    const on = renderToStaticMarkup(<ApproveAlwaysRow view={aaView({ on: true, mine: true, holder_name: "Priya Shah", since: "2026-12-04T09:00:00Z", expires_at: "2027-03-04T09:00:00Z", can_turn_off: true, saved_last_hour: 2 })} busy={false} onSet={() => {}} />);
+    expect(on).toContain("On for you");
+    expect(on).toContain("2 of 5 saves used this hour");
+    expect(on).toContain("Turn off Approve always");
+    const off = renderToStaticMarkup(<ApproveAlwaysRow view={aaView({ refusal: "You cannot approve documents in this nest, so Approve always is not offered." })} busy={false} onSet={() => {}} />);
+    expect(off).toContain("Off. Each suggestion waits for a person.");
+    expect(off).not.toContain("Approve always here");
+  });
+});
+
+describe("PO-1553 a cheap check every few turns (UI)", () => {
+  const checks = { on: true, every: 3, per_day: 200, used_today: 200, today: { checks: 12, yes: 2, failed: 0, full_runs: 2, proposals: 1 }, cost_usd_today: 0.0123, limit_reached: true, resets_at: "2026-12-05T00:00:00.000Z" };
+  it("EX-5: the header says the daily limit was reached, when it resets, and that asking still works", () => {
+    const html = renderToStaticMarkup(<AgentChecksPausedNotice name="Fernhill agent" perDay={200} resetsAt={checks.resets_at} />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain("used today&#x27;s 200 checks");
+    expect(html).toContain("It starts again at");
+    expect(html).toContain("Asking it to remember still works");
+  });
+  it("the panel's counter: checks against suggestions; cost only when the server sends it (owners and admins)", () => {
+    expect(checksLine(checks)).toBe("Checks every 3 messages. Today here: 12 checks, 2 said yes, 1 suggestion. About $0.01 today.");
+    expect(checksLine({ ...checks, cost_usd_today: null })).toBe("Checks every 3 messages. Today here: 12 checks, 2 said yes, 1 suggestion.");
+    expect(checksLine({ ...checks, on: false })).toBeNull();
+    expect(checksLine(undefined)).toBeNull();
   });
 });

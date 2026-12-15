@@ -13,8 +13,9 @@ describe("appsEmptyActions", () => {
   it("EX-1: an editor with no apps and Hootie on gets both actions", () => {
     expect(appsEmptyActions(on)).toEqual({ askHootie: true, newApp: true });
   });
-  it("EX-4 (denied): a reader gets ask Hootie only, never New → App", () => {
-    expect(appsEmptyActions({ ...on, canWrite: false })).toEqual({ askHootie: true, newApp: false });
+  it("EX-4 (denied), PO-1853 EX-7: a reader gets no build-an-app line at all", () => {
+    // PO-1853 EX-7 (FR-13): a reader is not offered building an app at all.
+    expect(appsEmptyActions({ ...on, canWrite: false })).toBeNull();
   });
   it("EX-5 (hidden): Hootie off leaves New → App only", () => {
     expect(appsEmptyActions({ ...on, hootieEnabled: false })).toEqual({ askHootie: false, newApp: true });

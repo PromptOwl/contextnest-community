@@ -223,7 +223,7 @@ export async function answerDmNest(caller: Caller, raw: unknown, yes: unknown): 
     const askerName = row.asked_by === me ? p.me.name : p.other.name;
     const answererName = row.asked_by === me ? p.other.name : p.me.name;
     const name = await uniqueNestName(asker.id, `${askerName} and ${answererName}`);
-    const nest = await createNest(asker.id, name, `The shared nest of a one-on-one between ${askerName} and ${answererName}. Only they can read it.`);
+    const nest = await createNest(asker.id, name, `The shared nest of a one-on-one between ${askerName} and ${answererName}. Only they can read it.`, { general: false });
     try {
       await getDb().run(
         `INSERT INTO container_nests (nest_id, parent_nest_id, container_id, kind, created_by, created_at, sync_pending)

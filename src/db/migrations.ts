@@ -3170,23 +3170,57 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("114_distill_job_schedule");
   }
 
-  // 121: Approvals in Slack (PO-1762, PRD §A–C, E). One row per DM the Nest
+  // 121: account-level inbox notices (PR #774 walk 1, W-1). A notice that is
+  //   about the person, not about a nest they can still open ("You no longer
+  //   have access to Juniper…"), is a notifications row with no nest. SQLite
+  //   cannot drop NOT NULL in place, so the table is rebuilt; nothing
+  //   references notifications, and its indexes are recreated as 116 left them.
+  if (!hasMigration("121_account_notices")) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE notifications_new (
+          id TEXT PRIMARY KEY,
+          nest_id TEXT REFERENCES nests(id) ON DELETE CASCADE,
+          user_email TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          subject_id TEXT,
+          message TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          read_at TEXT
+        );
+        INSERT INTO notifications_new (id, nest_id, user_email, kind, subject_id, message, created_at, read_at)
+          SELECT id, nest_id, user_email, kind, subject_id, message, created_at, read_at FROM notifications;
+        DROP TABLE notifications;
+        ALTER TABLE notifications_new RENAME TO notifications;
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+          ON notifications(LOWER(user_email), read_at, created_at);
+        CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      `);
+    })();
+    recordMigration("121_account_notices");
+  }
+  // 122: #general for every ordinary nest (PO-1853 EX-4). It writes channel
+  //   nodes through the engine, so it runs at boot for both databases from
+  //   channels/general.ts (migrateGeneralChannels), recorded under
+  //   122 (GENERAL_MIGRATION in channels/general.ts).
+  // 123: Approvals in Slack (PO-1762, PRD §A–C, E). One row per DM the Nest
   //   app sends about a review (the request with its buttons, a burst
   //   summary, the submitter's verdict), and the admin switch "Send approvals
   //   to people in Slack" (on by default). Shared DDL with Postgres
   //   (src/surfaces/schema-ddl-approvals.ts).
   //   Was 118_surface_approval_dms on this PR's preview builds; renumbered
-  //   after the stack's 118 (rollup 5), 119 (rollup 7) and 120 (rollup 4).
+  //   after the stack's 118 (rollup 5), 119 (rollup 7), 120 (rollup 4),
+  //   121 (account notices) and 122 (#general channels).
   //   The DDL is IF NOT EXISTS and the column is checked before it is added,
   //   so a database that ran it under the old id re-runs it harmlessly.
-  if (!hasMigration("121_surface_approval_dms")) {
+  if (!hasMigration("123_surface_approval_dms")) {
     db.transaction(() => {
       db.exec(approvalDmsDdl("(datetime('now'))"));
       const [table, column, type] = APPROVAL_DM_SETTINGS_COLUMN;
       const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     })();
-    recordMigration("121_surface_approval_dms");
+    recordMigration("123_surface_approval_dms");
   }
 }
 

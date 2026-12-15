@@ -36,7 +36,7 @@ function priceList() {
   return lines.join('\n');
 }
 
-test.describe('Table documents', () => {
+test.describe('Table documents', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   const cleanups = [];

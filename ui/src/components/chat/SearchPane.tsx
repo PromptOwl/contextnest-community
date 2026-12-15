@@ -13,7 +13,8 @@ import { authorOf, channelLabel } from "../../lib/channels";
 import { excerptPieces } from "../../lib/chat-messages";
 import { relTime } from "../../lib/dates";
 import { reads } from "../../lib/queries";
-import { EmptyState, ErrorState } from "./States";
+import { ErrorState } from "./States";
+import { EmptyState } from "../EmptyState";
 import { ChannelIcon } from "./ChannelIcon";
 
 export function SearchPane({ nestId, query, channel, onOpen, onClose }: { nestId: string; query: string; channel: { name: string; private?: boolean | null } | null; onOpen: (hit: MessageSearchHit) => void; onClose: () => void }) {

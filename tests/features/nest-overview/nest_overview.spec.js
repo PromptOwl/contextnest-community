@@ -54,7 +54,7 @@ const STANDARD = {
 const numbered = (prefix, n, folder) =>
   Array.from({ length: n }, (_, i) => ({ title: `${prefix} ${i + 1}`, ...(folder ? { folder } : {}) }));
 
-test.describe('Nest overview', () => {
+test.describe('Nest overview', { tag: ['@regression', '@area-nest-home-and-information-architecture'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.
@@ -372,7 +372,7 @@ test.describe('Nest overview', () => {
     await expect(page.page).toHaveURL(/[?&]doc=nodes%2Fold%2Ffirst/);
   });
 
-  test('CN-OVR-017: Verify that an empty nest shows “Add the first page” with New document, Import files and Add with AI', async ({
+  test('CN-OVR-017 / PO-1853 EX-6: Verify that an empty nest says what a nest holds, with New document, Import files, Add with AI and Invite people', async ({
     primary_user,
     commonFunction,
   }) => {
@@ -380,8 +380,8 @@ test.describe('Nest overview', () => {
 
     await page.gotoNest(nest.id);
     await expect(page.emptyDescription).toHaveText(DESCRIPTION);
-    await expect(page.emptyHeading).toBeVisible();
-    for (const option of ['New document', 'Import files', 'Add with AI']) {
+    await expect(page.emptyHeading).toContainText('A nest holds your team');
+    for (const option of ['New document', 'Import files', 'Add with AI', 'Invite people']) {
       await expect(page.emptyAction(option)).toBeVisible();
     }
     await expect(page.dropHint).toBeVisible();

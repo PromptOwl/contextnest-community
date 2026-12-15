@@ -18,6 +18,9 @@
  *     { "enabled": false }          leave the suite out of the full run
  *     { "standalone": false }       no shortcut project
  *     { "baseURL": "https://…" }    run against another server
+ *     { "tags": ["@area-…"] }       the suite's product areas, for regression
+ *                                   selection (scripts/regression/tag.mjs
+ *                                   writes them onto the spec's describe)
  *
  * - Folders in `ignore` are not suites. The config ignores `global-cleanup`,
  *   which holds the orphan sweep and the teardown it wires up by hand.
@@ -68,7 +71,7 @@ export const ESTABLISHED_ORDER = Object.freeze([
 
 export const SUITE_FILE = 'suite.json';
 
-const SUITE_KEYS = ['mode', 'enabled', 'independent', 'standalone', 'baseURL'];
+const SUITE_KEYS = ['mode', 'enabled', 'independent', 'standalone', 'baseURL', 'tags'];
 const MODES = ['serial', 'parallel'];
 
 /**
@@ -104,6 +107,10 @@ export function readSuiteSettings(suiteDir) {
   }
   if ('baseURL' in settings && (typeof settings.baseURL !== 'string' || !/^https?:\/\/\S+$/.test(settings.baseURL))) {
     throw new Error(`${file}: "baseURL" must be an http(s) URL`);
+  }
+  // The vocabulary is checked by `npm run regression:tag -- --check`; here only the shape.
+  if ('tags' in settings && (!Array.isArray(settings.tags) || !settings.tags.every((t) => typeof t === 'string' && /^@\S+$/.test(t)))) {
+    throw new Error(`${file}: "tags" must be a list of @tags`);
   }
   return settings;
 }

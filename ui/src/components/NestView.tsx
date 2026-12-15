@@ -41,6 +41,7 @@ import { GenerateContextModal } from "./GenerateContextModal";
 import { groupNodesByFolder } from "@/lib/nest-overview";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { NestSettingsModal } from "./NestSettingsModal";
+import { ApproveAlwaysPanel } from "./nest/ApproveAlwaysPanel";
 import { PushConfirmationModal } from "./PushConfirmationModal";
 import { untilTime } from "../lib/dates";
 import { ReaderView } from "./ReaderView";
@@ -61,6 +62,7 @@ import { RenameNestDialog } from "./RenameNestDialog";
 import { NestPinButton } from "./NestPinButton";
 import { NestDistillBadge } from "./distill/NestDistillBadge";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
+import type { NestRole } from "@/lib/empty-state";
 import {
   DEFAULT_NEST_TAB,
   nestLandingView,
@@ -371,6 +373,7 @@ export function NestView({
   const [nestArchivedAt, setNestArchivedAt] = useState<string | null>(null);
   // Caller's nest-level permission (from GET /nests/:id).
   const [permission, setPermission] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
   // Stewardship is governance of the commons / one's own nests, not a tool
   // server admins impose on other users' nests. So the steward roster,
   // assign-steward UI, and Settings modal are hidden when an admin views a
@@ -891,6 +894,9 @@ export function NestView({
   // canReviewNode for scope resolution, so it isn't destructured here.
   const { canManage, collabCanWrite, canEditDocs, isReadOnly, isReaderView } =
     caps;
+  // The caller's role for an empty screen's next steps (PO-1853 EX-6 to EX-8):
+  // what the header's gates already say, as one word.
+  const role: NestRole = isReadOnly ? "read" : canManage ? "admin" : canEditDocs ? "write" : "read";
 
   // Reader Mode shows the whole nest at once: the nav lists every folder's
   // pages without a click, and a home page outside the first folder still
@@ -1305,7 +1311,7 @@ export function NestView({
     setCreatingApp(true);
     setAppError(null);
     try {
-      const made = await createStarterApp((p) => api.createNode(nestId, p), appName, {
+      const made = await createStarterApp((p) => api.createNode(nestId, p, { untracked: true }), appName, {
         folder: activeTab === "documents" && folderFilter ? folderFilter : undefined,
       });
       setImportMenuOpen(false);
@@ -1740,13 +1746,13 @@ export function NestView({
           </Button>
         )}
         {canManage && !systemNest && (
-          // Inside the nest, Invite opens the Collaborators tab — one surface
-          // for visibility, people and teams (CU-wdqcpzzzy6). On a phone it
-          // is the ⋮ menu's first item instead.
+          // Invite opens the people dialog on Person, the cursor in the
+          // address box (PO-1853 EX-11), not the whole Setup page.
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setActiveTab("collaborators")}
+            onClick={() => setInviteOpen(true)}
+            data-testid="nest-invite"
           >
             <Users className="h-3.5 w-3.5 sm:mr-1.5" />
             <span className="max-sm:sr-only">Invite</span>
@@ -1920,11 +1926,12 @@ export function NestView({
           />
           {shellReady && censusSettled && stats.total === 0 && knownFolders.length === 0 ? (
             <EmptyNest
-              canWrite={!isReadOnly && canEditDocs}
+              role={role}
               onNewDocument={() => onOpenDocument("new")}
+              // The header's own gates, so the two entry points never disagree.
               onImport={canEditDocs && !isReadOnly ? () => setImportMenuOpen(true) : undefined}
-              // Same gate as the header's Add with AI button.
-              onAddWithAI={!isReadOnly ? () => setShowGenerate(true) : undefined}
+              onAddWithAI={!isReadOnly && !systemNest ? () => setShowGenerate(true) : undefined}
+              onInvite={systemNest ? undefined : () => setInviteOpen(true)}
             />
           ) : (
           <Suspense fallback={<div className="py-12 text-center text-muted-foreground">Loading...</div>}>
@@ -2143,6 +2150,8 @@ export function NestView({
             <Suspense fallback={null}>
               <NestChatPanel nestId={nestId} canManage={canManageGovernance && !isReadOnly} />
             </Suspense>
+            {/* Cold start story 4 (PO-1552, EX-14): every Approve always in the nest (owner/admin), or your own, with Off. */}
+            {!isReadOnly && <ApproveAlwaysPanel nestId={nestId} />}
             {!grantOnly && (
               <section className="space-y-2" aria-labelledby="settings-fields">
                 <h2 id="settings-fields" className="text-base font-semibold">Fields and task rules</h2>
@@ -2248,6 +2257,16 @@ export function NestView({
         />
       )}
 
+      {inviteOpen && (
+        <ShareNestDialog
+          nestId={nestId}
+          nestName={editableName || nestName}
+          stewardshipEnabled={stewardshipEnabled}
+          initialTab="people"
+          onClose={() => setInviteOpen(false)}
+          onChanged={() => void fetchData()}
+        />
+      )}
 
       {showSettings && (
         <NestSettingsModal

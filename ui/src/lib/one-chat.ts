@@ -7,7 +7,7 @@ export type ChatPlace =
   | { kind: "updates" }
   | { kind: "mentions" }
   | { kind: "agents" }
-  | { kind: "channel"; nestId: string; nestName: string; channel: string; thread: string | null };
+  | { kind: "channel"; nestId: string; nestName: string; channel: string; thread: string | null; message?: string | null };
 
 export interface ChatRow {
   key: string;

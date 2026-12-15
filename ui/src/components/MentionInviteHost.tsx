@@ -6,25 +6,30 @@
  * response). The naming itself granted nothing. For each person the writer
  * picks one of the choices open to them:
  *   - Add to this document: the document share (POST /grants), edit level.
- *   - Add to the nest: the ordinary nest share at the offer's level. A new
- *     person is POST /collaborators; a collaborator who reads gets the level
- *     change (PATCH /collaborators/:id). Billing confirm, notification and
- *     the escalation cap all apply: these are the Collaborators tab's calls.
+ *   - Add to the nest: the one add-to-the-nest step (lib/add-to-nest.ts,
+ *     PO-1853 EX-9): the ordinary nest share at the offer's level, and into
+ *     the channel when the offer came from one. Billing confirm,
+ *     notification and the escalation cap all apply.
  *   - Ask an owner: when no add choice is open (an access request).
  *   - Not now: nothing; the popup does not come back for them on that
  *     document this session.
  * Several people named at once share one card, with "Apply to all".
  *
  * A small card above the composer, at the right, not a modal: the write
- * already went out, and Not now (or Escape) leaves things as they are.
+ * already went out, and Not now (or Escape) leaves things as they are. A
+ * surface that claims the offer (the channel Members sheet, walk W-1) shows
+ * the same card, InviteOfferCard, in place instead.
  */
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
+import { addToNest } from "@/lib/add-to-nest";
+import { cn } from "@/lib/utils";
 import {
   MENTION_INVITE_EVENT,
+  isClaimed,
   DOCUMENT_SHARED_EVENT,
   type DocumentShared,
   isNotNow,
@@ -35,18 +40,22 @@ import {
   type ShareChoice,
 } from "@/lib/mention-invite";
 
-interface Row {
+export interface OfferRow {
   nestId: string;
   nodeId: string;
   nestLevel: "read" | "write";
   person: NamedPerson;
 }
 
+/** An offer as the card's rows, one per person. */
+export const offerRows = (offer: MentionInviteOffer): OfferRow[] =>
+  offer.people.map((person) => ({ nestId: offer.nestId, nodeId: offer.nodeId, nestLevel: offer.nestLevel, person }));
+
 type Choice = ShareChoice | "ask";
 
-const rowKey = (r: Row) => `${r.nestId}\n${r.nodeId}\n${r.person.email.toLowerCase()}`;
-const choicesOf = (r: Row): Choice[] => (r.person.can_add.length ? r.person.can_add : ["ask"]);
-const isDocument = (r: Row) => r.nestLevel === "write";
+const rowKey = (r: OfferRow) => `${r.nestId}\n${r.nodeId}\n${r.person.email.toLowerCase()}`;
+const choicesOf = (r: OfferRow): Choice[] => (r.person.can_add.length ? r.person.can_add : ["ask"]);
+const isDocument = (r: OfferRow) => r.nestLevel === "write";
 
 const LABEL: Record<Choice, string> = {
   document: "Add to this document",
@@ -54,9 +63,10 @@ const LABEL: Record<Choice, string> = {
   ask: "Ask an owner",
 };
 
-async function run(r: Row, choice: Choice): Promise<string> {
+async function run(r: OfferRow, choice: Choice): Promise<string> {
   const { nestId, nodeId, person } = r;
   const name = shortName(person);
+  if (choice === "nest") return addToNest({ nestId, nodeId, level: r.nestLevel, person });
   // The billing confirm names them as this popup does (walk-through W-7).
   const names = api.namesOf([{ email: person.email, name: person.display_name }]);
   if (choice === "document") {
@@ -64,38 +74,23 @@ async function run(r: Row, choice: Choice): Promise<string> {
     window.dispatchEvent(new CustomEvent<DocumentShared>(DOCUMENT_SHARED_EVENT, { detail: { nestId, nodeId, email: person.email } }));
     return `${name} can now edit this document`;
   }
-  if (choice === "nest") {
-    const level = r.nestLevel;
-    // A collaborator who reads gets the level change; anyone else a new share.
-    const row = person.in_nest
-      ? ((await api.listCollaborators(nestId)).collaborators ?? []).find(
-          (c: { email?: string }) => (c.email || "").toLowerCase() === person.email.toLowerCase(),
-        )
-      : undefined;
-    if (row?.id) await api.updateCollaborator(nestId, row.id, level, names);
-    else await api.addCollaborator(nestId, { email: person.email, permission: level }, names);
-    return `${name} can now ${level === "write" ? "view and edit" : "view"} this nest`;
-  }
   // Someone already in the nest: ask that they may edit this document (PO-1788).
   await api.requestInvite(nestId, person.email, undefined, person.in_nest ? nodeId : undefined);
   return `Asked an owner about ${name}`;
 }
 
+/** The page-level card, for offers no open surface has claimed (lib/mention-invite). */
 export function MentionInviteHost() {
-  const [rows, setRows] = useState<Row[]>([]);
-  const [busy, setBusy] = useState(false);
-  // Which button is working, for its spinner: "<row key>\n<choice>" or "all\n<choice>".
-  const [working, setWorking] = useState<string | null>(null);
+  const [rows, setRows] = useState<OfferRow[]>([]);
 
   useEffect(() => {
     const on = (e: Event) => {
       const offer = (e as CustomEvent<MentionInviteOffer>).detail;
-      if (!offer) return;
+      // A claimed offer is shown where it was made (the Members sheet, walk W-1).
+      if (!offer || isClaimed(offer)) return;
       setRows((q) => {
         const have = new Set(q.map(rowKey));
-        const add = offer.people
-          .map((person) => ({ nestId: offer.nestId, nodeId: offer.nodeId, nestLevel: offer.nestLevel, person }))
-          .filter((r) => !have.has(rowKey(r)) && !isNotNow(r.nestId, r.nodeId, r.person.email));
+        const add = offerRows(offer).filter((r) => !have.has(rowKey(r)) && !isNotNow(r.nestId, r.nodeId, r.person.email));
         return add.length ? [...q, ...add] : q;
       });
     };
@@ -103,34 +98,58 @@ export function MentionInviteHost() {
     return () => window.removeEventListener(MENTION_INVITE_EVENT, on);
   }, []);
 
-  const drop = useCallback((done: Row[]) => {
+  const drop = useCallback((done: OfferRow[]) => {
     const gone = new Set(done.map(rowKey));
     setRows((q) => q.filter((r) => !gone.has(rowKey(r))));
   }, []);
 
   const notNow = useCallback(
-    (which: Row[]) => {
+    (which: OfferRow[]) => {
       for (const r of which) markNotNow(r.nestId, r.nodeId, r.person.email);
       drop(which);
     },
     [drop],
   );
 
+  return <InviteOfferCard rows={rows} onDone={drop} onNotNow={notNow} className="fixed bottom-28 right-6 z-50 w-[min(92vw,480px)] shadow-lg" />;
+}
+
+/**
+ * The card itself: per person the choices open to the writer, Not now, and
+ * "Apply to all" for two or more. Rendered by the host at page level, or in
+ * place by a surface that claimed the offer. Escape is Not now for everyone.
+ */
+export function InviteOfferCard({
+  rows,
+  onDone,
+  onNotNow,
+  className,
+}: {
+  rows: OfferRow[];
+  /** The rows whose choice went through. */
+  onDone: (done: OfferRow[]) => void;
+  onNotNow: (which: OfferRow[]) => void;
+  className?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  // Which button is working, for its spinner: "<row key>\n<choice>" or "all\n<choice>".
+  const [working, setWorking] = useState<string | null>(null);
+
   useEffect(() => {
     if (rows.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) notNow(rows);
+      if (e.key === "Escape" && !busy) onNotNow(rows);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rows, busy, notNow]);
+  }, [rows, busy, onNotNow]);
 
   if (rows.length === 0) return null;
 
-  const act = async (targets: Row[], choice: Choice, from: string) => {
+  const act = async (targets: OfferRow[], choice: Choice, from: string) => {
     setBusy(true);
     setWorking(`${from}\n${choice}`);
-    const done: Row[] = [];
+    const done: OfferRow[] = [];
     try {
       for (const r of targets) {
         try {
@@ -141,7 +160,7 @@ export function MentionInviteHost() {
         }
       }
     } finally {
-      drop(done);
+      onDone(done);
       setBusy(false);
       setWorking(null);
     }
@@ -160,7 +179,7 @@ export function MentionInviteHost() {
       role="region"
       aria-label="Add someone you named"
       data-testid="mention-invite-prompt"
-      className="fixed bottom-28 right-6 z-50 w-[min(92vw,480px)] rounded-lg border bg-background p-4 shadow-lg"
+      className={cn("rounded-lg border bg-background p-4", className)}
     >
       <div className="flex items-start gap-3">
         <UserPlus className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -195,7 +214,7 @@ export function MentionInviteHost() {
                       {LABEL[c]}
                     </Button>
                   ))}
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => notNow([r])} data-testid="mention-invite-skip">
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => onNotNow([r])} data-testid="mention-invite-skip">
                     Not now
                   </Button>
                 </div>
@@ -224,7 +243,7 @@ export function MentionInviteHost() {
         <button
           type="button"
           aria-label="Not now for everyone"
-          onClick={() => notNow(rows)}
+          onClick={() => onNotNow(rows)}
           disabled={busy}
           data-testid="mention-invite-dismiss"
           className="rounded p-0.5 text-muted-foreground hover:text-foreground"

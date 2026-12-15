@@ -32,16 +32,18 @@
  *
  * Who is told: only a writer who may see the nest's roster (canSeeRoster). A
  * visitor to a public nest is told nothing, or "Sal isn't in this nest" would
- * let anyone probe who is on it. Someone outside the nest is reported only
- * with the people directory on (PEOPLE_SUGGEST_ALL_USERS): with it off a typed
- * address never resolves to an account, so the answer would confirm that an
- * account exists. Someone on the roster is reported either way: the writer can
- * see the roster already. An agent or a service or system account is never
+ * let anyone probe who is on it. Someone outside the nest, named by a NAME, is
+ * reported only with the people directory on (PEOPLE_SUGGEST_ALL_USERS). A
+ * full email ADDRESS the writer typed is reported either way (PO-1853 EX-9,
+ * friction audit FR-3): the answer is the same whether or not an account
+ * exists, so it confirms nothing, and "add them" is the ordinary invite.
+ * Someone on the roster is reported either way: the writer can see the
+ * roster already. An agent or a service or system account is never
  * reported, and is never told: the share routes and Ask an owner are a
  * person's, so a system key would be pointed at a follow-up it cannot take.
  */
 import { getDb } from "../db/client.js";
-import { config } from "../config.js";
+import { config, isEmailish } from "../config.js";
 import { canSeeRoster, findDirectoryPerson, listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { MAX_MENTION_RECIPIENTS, resolveMention } from "../shared/mentions.js";
@@ -95,6 +97,14 @@ async function isPersonAccount(userId: string): Promise<boolean> {
 }
 
 /**
+ * A full address the writer typed, as a person outside the nest. No account
+ * is looked up: the answer must not say whether one exists (EX-9).
+ */
+function typedAddress(name: string): Pick<NestPerson, "email" | "name" | "userId"> | undefined {
+  return isEmailish(name) ? { email: name.trim().toLowerCase(), name: null, userId: null } : undefined;
+}
+
+/**
  * The people a write named who lack the access it implies, and what the
  * writer may do about each. Null when there is nothing to say (or nothing the
  * writer may be told).
@@ -141,16 +151,19 @@ export async function mentionInviteOffer(params: {
       if (out.length >= MAX_MENTION_RECIPIENTS) break;
       const member = resolveMention(roster, name);
       if (member && chat) continue;
-      const person: NestPerson | undefined = member ?? (config.PEOPLE_SUGGEST_ALL_USERS ? await findDirectoryPerson(name) : undefined);
-      if (!person?.userId) continue;
+      const person: Pick<NestPerson, "email" | "name" | "userId"> | undefined =
+        member ?? (config.PEOPLE_SUGGEST_ALL_USERS ? await findDirectoryPerson(name) : undefined) ?? typedAddress(name);
+      if (!person) continue;
       const key = person.email.toLowerCase();
       if (key === actor || seen.has(key)) continue;
       seen.add(key);
-      if (!(await isPersonAccount(person.userId))) continue;
-      const enough = chat
-        ? await canOpenNode(nestId, nodeId, person.userId, person.email)
-        : (await canUserEdit(nestId, nodeId, person.email)).allowed;
-      if (enough) continue;
+      if (person.userId) {
+        if (!(await isPersonAccount(person.userId))) continue;
+        const enough = chat
+          ? await canOpenNode(nestId, nodeId, person.userId, person.email)
+          : (await canUserEdit(nestId, nodeId, person.email)).allowed;
+        if (enough) continue;
+      }
       const row = member
         ? await getDb().get("SELECT 1 AS x FROM nest_collaborators WHERE nest_id = ? AND user_id = ?", [nestId, person.userId])
         : undefined;

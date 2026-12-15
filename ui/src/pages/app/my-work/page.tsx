@@ -2,6 +2,7 @@
  * MyWorkPage — My Work (/my-work): tasks assigned to you, the cross-nest review inbox, what you are waiting on, and watcher notifications.
  */
 import { useState, useEffect, type ReactNode } from "react";
+import { EmptyState } from "../../../components/EmptyState";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import {
@@ -93,7 +94,7 @@ export default function MyWorkPage() {
     const m = new Map<string, string>();
     for (const w of [...rawWork.items, ...rawWork.waiting]) m.set(w.nest_id, w.nest_name);
     for (const a of rawWork.assigned ?? []) m.set(a.nest_id, a.nest_name);
-    for (const n of rawWork.notifications ?? []) m.set(n.nest_id, n.nest_name);
+    for (const n of rawWork.notifications ?? []) if (n.nest_id) m.set(n.nest_id, n.nest_name ?? n.nest_id);
     for (const x of rawWork.mentions ?? []) m.set(x.nest_id, x.nest_name);
     return [...m].sort((a, b) => a[1].localeCompare(b[1]));
   })();
@@ -103,7 +104,8 @@ export default function MyWorkPage() {
     items: rawWork.items.filter((w) => inNest(w.nest_id)),
     waiting: rawWork.waiting.filter((w) => inNest(w.nest_id)),
     assigned: (rawWork.assigned ?? []).filter((a) => inNest(a.nest_id)),
-    notifications: (rawWork.notifications ?? []).filter((n) => inNest(n.nest_id)),
+    // An account-level notice (no nest) shows under every filter: it is about the person.
+    notifications: (rawWork.notifications ?? []).filter((n) => !n.nest_id || inNest(n.nest_id)),
     mentions: rawWork.mentions?.filter((m) => inNest(m.nest_id)),
   };
   // Gates the "My Work" empty state — without it, the empty message flashes
@@ -227,12 +229,12 @@ export default function MyWorkPage() {
   const openMention = (m: api.MentionItem) => {
     const conv = m.kind === "conversation" ? keyOfConversationId(m.node_id) : null;
     if (conv) {
-      openChannel(m.nest_id, m.nest_name, conv, m.thread_id);
+      openChannel(m.nest_id, m.nest_name, conv, m.thread_id, m.comment_id);
       return;
     }
     if (m.kind === "channel" && m.channel) {
       // In-app, like every other row: no full page load (PO-1189).
-      openChannel(m.nest_id, m.nest_name, m.channel, m.thread_id);
+      openChannel(m.nest_id, m.nest_name, m.channel, m.thread_id, m.comment_id);
       return;
     }
     onOpenReview(m.nest_id, m.nest_name, m.node_id, { thread: m.thread_id });
@@ -561,9 +563,11 @@ export default function MyWorkPage() {
       ...prev,
       notifications: dismissNotification(prev.notifications ?? [], n.id),
     }));
+    // An account-level notice has no nest to open: reading it is the whole action.
+    if (!n.nest_id) return;
     const target = notificationTarget(n);
-    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name, target.nodeId);
-    else onSelectNest(n.nest_id, n.nest_name, false, false, undefined, target.tab);
+    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name ?? "", target.nodeId);
+    else onSelectNest(n.nest_id, n.nest_name ?? "", false, false, undefined, target.tab);
   };
 
   // After a write here: re-read the page on screen from the server. The live
@@ -1065,8 +1069,8 @@ export default function MyWorkPage() {
                   </Button>
                 </div>
               ) : !workLoading && !firstRow && (
-                <p className="px-4 py-10 text-center text-sm text-muted-foreground" data-testid="my-work-no-approvals">
-                  {
+                <EmptyState
+                  title={
                     {
                       review: "You're all caught up — nothing waiting on you.",
                       sent_back: "Nothing has been sent back to you.",
@@ -1074,7 +1078,16 @@ export default function MyWorkPage() {
                       mine: "You are not waiting on anyone.",
                     }[queue]
                   }
-                </p>
+                  hint={
+                    {
+                      review: "Changes someone sends you to review show up here.",
+                      sent_back: "A change a reviewer sends back to you shows up here, with their reason.",
+                      drafts: "A document you edit but have not sent for review shows up here.",
+                      mine: "A change you send for review shows up here until someone decides it.",
+                    }[queue]
+                  }
+                  testId="my-work-no-approvals"
+                />
               )}
               {(draftData?.pagination.total ?? 0) > (draftData?.drafts.length ?? 0) && (queue === "drafts" || queue === "sent_back") && (
                 <p className="px-4 py-3 text-xs text-muted-foreground">
@@ -1218,7 +1231,7 @@ export default function MyWorkPage() {
               onPage={goToMentionsPage}
             />
           ) : (
-            <p className="text-sm text-muted-foreground" data-testid="my-work-tab-empty">No mentions waiting on you.</p>
+            <EmptyState compact title="No mentions waiting on you." hint="When someone @mentions you in a document or a channel, it shows up here." testId="my-work-tab-empty" />
           ))}
           {tab === "notifications" && ((work.notifications?.length ?? 0) > 0 ? (
                 <div className="rounded-lg border border-amber-300/50 bg-amber-500/5">
@@ -1312,7 +1325,7 @@ export default function MyWorkPage() {
                   )}
                 </div>
           ) : (
-            <p className="text-sm text-muted-foreground" data-testid="my-work-tab-empty">No notifications.</p>
+            <EmptyState compact title="No notifications." hint="Nests you are added to, decisions on your changes and replies to you show up here." testId="my-work-tab-empty" />
           ))}
         </div>
       )}

@@ -799,6 +799,8 @@ export async function createNest(
   userId: string,
   name: string,
   description?: string,
+  /** `general: false`: a chat, DM, personal or system nest, which has no #general (PO-1853 EX-5). */
+  opts: { general?: boolean } = {},
 ): Promise<Nest> {
   await assertCanCreateNest(userId);
   const id = uuid();
@@ -836,6 +838,8 @@ export async function createNest(
   await storage.init(trimmed);
 
   trackEvent("nest.create", { nestId: id, userId });
+  // Chat works at once (PO-1853 EX-1): the nest's #general, its owner in it.
+  if (opts.general !== false) await (await import("../channels/general.js")).ensureGeneral(id, { fresh: true });
 
   return (await db.get("SELECT * FROM nests WHERE id = ?", [id])) as Nest;
 }

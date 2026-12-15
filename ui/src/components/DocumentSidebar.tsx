@@ -9,6 +9,7 @@
  * ancestors) over the body-free node listing, so it costs no extra shape and
  * stays consistent with the Documents tab.
  */
+import { channelNestLine } from "../lib/channel-nest";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -39,7 +40,7 @@ import {
 } from "../lib/doc-page";
 import { FolderTree, type KnownFolder } from "./FolderTree";
 import { NestPinButton } from "./NestPinButton";
-import { railNestRows } from "../lib/nest-pin";
+import { railNestRows, railNestDepth } from "../lib/nest-pin";
 import { appRail, type AppPage } from "../lib/pages";
 import { cn } from "@/lib/utils";
 
@@ -217,8 +218,17 @@ export function DocumentSidebar({
           const open = openNests.has(n.id);
           const current = n.id === nestId;
           const relation = nestRelation(n);
+          // A private channel's own nest (PO-1555) sits under its nest.
+          const channelNest = railNestDepth(n, nests.data?.nests ?? []) === 1;
+          const channelLine = n.channel_of
+            ? channelNestLine(n.channel_of)
+            : null;
           return (
-            <div key={n.id} className={cn("mb-1", current && "mb-3")}>
+            <div
+              key={n.id}
+              className={cn("mb-1", current && "mb-3", channelNest && "ml-3 border-l border-border/60 pl-1")}
+              data-testid={n.channel_of ? "document-sidebar-channel-nest" : undefined}
+            >
               <RailNestHeading
                 name={n.name}
                 open={open}
@@ -234,11 +244,11 @@ export function DocumentSidebar({
                 onOpen={() => onOpenNest(nestTarget(n))}
                 // Readable only through its visibility tier — not mine, not shared.
                 nameClassName={relation === "discovered" ? "italic opacity-70" : undefined}
-                title={[`Open ${n.name}`, nestRelationText(n)].filter(Boolean).join(" — ")}
+                title={[`Open ${n.name}`, channelLine ?? nestRelationText(n)].filter(Boolean).join(" — ")}
                 nameProps={{ "data-relation": relation }}
                 glyphs={
                   <>
-                    {relation === "shared" && (
+                    {relation === "shared" && !n.channel_of && (
                       <Users className="h-3 w-3 shrink-0 text-blue-600" aria-label="Shared with you" />
                     )}
                     <VisibilityGlyph visibility={n.visibility} />

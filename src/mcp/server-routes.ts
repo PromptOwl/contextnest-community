@@ -28,6 +28,7 @@
  * the per-nest endpoint only.
  */
 import { Hono } from "hono";
+import { DOCUMENTS_ONLY_SQL } from "../governance/stream-service.js";
 import { mcpNoStream } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
@@ -257,13 +258,14 @@ export async function buildNestIndex(
   if (rows.length) {
     try {
       const countRows = (await db.all(
-        `SELECT nest_id,
+        `SELECT v.nest_id AS nest_id,
                 COUNT(DISTINCT CASE
-                  WHEN ${suffixOf(db, "node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
-                  THEN node_id END) AS c
-           FROM node_versions
-          WHERE nest_id IN (${rows.map(() => "?").join(", ")})
-          GROUP BY nest_id`,
+                  WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
+                   AND ${DOCUMENTS_ONLY_SQL}
+                  THEN v.node_id END) AS c
+           FROM node_versions v
+          WHERE v.nest_id IN (${rows.map(() => "?").join(", ")})
+          GROUP BY v.nest_id`,
         [DERIVED_ANNOTATIONS_SUFFIX, ...rows.map((n) => n.id)],
       )) as Array<{ nest_id: string; c: number }>;
       // Number(): Postgres returns COUNT as a string.

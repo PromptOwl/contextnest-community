@@ -4,6 +4,7 @@
  * let which agent go, and the button shows only where it would be allowed.
  */
 import { useState } from "react";
+import { EmptyState } from "../EmptyState";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -48,7 +49,11 @@ export function NestAgents({ nestId, nestName, me, admin }: { nestId: string; ne
       {list.isError ? (
         <p className="text-sm text-muted-foreground">Couldn&rsquo;t load this nest&rsquo;s agents.</p>
       ) : hired.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{list.isLoading ? "Loading…" : "No agents in this nest yet."}</p>
+        list.isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <EmptyState compact title="Agents read, answer and draft in this nest for you." hint="None yet. Add an agent to give it a name and a key here." testId="empty-nest-agents" />
+        )
       ) : (
         <ul className="divide-y rounded-md border">
           {hired.map((a) => {

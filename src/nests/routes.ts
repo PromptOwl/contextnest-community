@@ -1,5 +1,6 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
+import { DOCUMENTS_ONLY_SQL } from "../governance/stream-service.js";
 import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
@@ -91,6 +92,7 @@ import { attributeRequest } from "../shared/client-metadata.js";
 import { parseStoredBranding } from "../shared/branding.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { nestChatEnabled } from "../chat/settings.js";
+import { channelOfNests } from "../chat/chat-nests.js";
 
 /**
  * Effective permission for a nest, honoring open-mode + anon-owned nests.
@@ -278,9 +280,14 @@ nestRoutes.get("/", async (c) => {
   // than inferred from an empty roles list (a public nest you're also an
   // editor of is yours).
   const memberIds = new Set([...owned, ...shared].map((n) => n.id));
+  // A private channel's own nest (PO-1555) names its channel and parent nest,
+  // so lists show it under that nest, not as one more nest. Every row here is
+  // readable by the caller, and a reader of a channel nest is in its parent.
+  const channelOf = await channelOfNests(deduped.map((n) => n.id));
   const out = (await Promise.all(deduped.map(annotate))).map((row) => ({
     ...row,
     discovered: !memberIds.has(row.id),
+    channel_of: channelOf.get(row.id) ?? null,
   }));
 
   // Tile metadata: per-nest document count + people (collaborators + active
@@ -303,13 +310,17 @@ nestRoutes.get("/", async (c) => {
   // cache looks like. A conditional COUNT rather than a WHERE, because
   // MAX(created_at) comes from the same scan and a comment IS activity on the
   // nest: dropping those rows would make a just-discussed nest look untouched.
+  // Channels and conversations are chat, not documents (the stream's
+  // DOCUMENTS_ONLY_SQL): every nest has #general (PO-1853), and a new one must
+  // still read "0 documents".
   const docRows = (await db.all(
-    `SELECT nest_id,
+    `SELECT v.nest_id AS nest_id,
             COUNT(DISTINCT CASE
-              WHEN ${suffixOf(db, "node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
-              THEN node_id END) AS c,
-            MAX(created_at) AS last_activity
-       FROM node_versions GROUP BY nest_id`,
+              WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
+               AND ${DOCUMENTS_ONLY_SQL}
+              THEN v.node_id END) AS c,
+            MAX(v.created_at) AS last_activity
+       FROM node_versions v GROUP BY v.nest_id`,
     [DERIVED_ANNOTATIONS_SUFFIX],
   )) as Array<{ nest_id: string; c: number; last_activity: string | null }>;
   const docByNest = new Map(docRows.map((r) => [r.nest_id, Number(r.c)]));

@@ -17,6 +17,7 @@
  * dialog), not in every place the collaborator roster renders.
  */
 import React, { useEffect, useRef, useState } from "react";
+import { ROLE_RANK } from "@/lib/empty-state";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -44,7 +45,6 @@ import { reads } from "../lib/queries";
 import { nestReviewerState } from "../lib/nest-reviewer";
 import type { Team, TeamMember } from "../lib/api";
 import { TeamCreateInline } from "./TeamCreateInline";
-import { useAuth } from "../auth/AuthContext";
 import { isEmailish } from "../lib/utils";
 import {
   removeCollaboratorConfirmCopy,
@@ -87,13 +87,10 @@ export const COLLAB_PERMISSIONS: {
   { value: "admin", label: ROLE_WORDS.admin, hint: "Full access except deleting the nest" },
 ];
 
-// Rank for the escalation cap — mirrors permissionLevel() in
-// src/shared/access.ts. The UI caps what a caller can grant/manage; the
-// server is the real gate (POST /collaborators is write+ and escalation-capped,
-// PATCH/DELETE stay admin).
-const PERM_RANK: Record<string, number> = {
-  read: 1, write: 2, admin: 3, owner: 4,
-};
+// Rank for the escalation cap (lib/empty-state ROLE_RANK). The UI caps what a
+// caller can grant/manage; the server is the real gate (POST /collaborators is
+// write+ and escalation-capped, PATCH/DELETE stay admin).
+const PERM_RANK: Record<string, number> = ROLE_RANK;
 
 interface CollaboratorManagerProps {
   nestId: string;
@@ -146,6 +143,12 @@ export function CollaboratorManager({
   const [invitePermission, setInvitePermission] =
     useState<Collaborator["permission"]>("read");
   const [adding, setAdding] = useState(false);
+  // After each send the cursor goes back to the address box for the next
+  // person (walk W-5): the box is disabled while a send runs, which drops focus.
+  const personInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!adding) personInput.current?.focus();
+  }, [adding]);
   const [error, setError] = useState<string | null>(null);
   const [inviteReviewer, setInviteReviewer] = useState(false);
   // The steward roster's read (shared cache) — backs each row's Reviewer switch.
@@ -155,14 +158,10 @@ export function CollaboratorManager({
   const makeReviewer = (email: string) =>
     api.assignSteward(nestId, { scope: "nest", users: [{ email, role: "reviewer" }] });
 
-  // Team-sharing state (only used when showTeams).
-  // On a shared deployment team sharing is how a nest reaches a group (org
-  // visibility there reaches every organization), so the add control opens
-  // on Team.
-  const { sharedDeployment } = useAuth();
-  const [addMode, setAddMode] = useState<"person" | "team">(
-    showTeams && sharedDeployment ? "team" : "person",
-  );
+  // Team-sharing state (only used when showTeams). The add control opens on
+  // Person everywhere (PO-1853 EX-11): inviting someone is the common case,
+  // and a team is one click away.
+  const [addMode, setAddMode] = useState<"person" | "team">("person");
   const addBoxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!showTeams || teamRequest === 0) return;
@@ -397,10 +396,12 @@ export function CollaboratorManager({
           )}
         </div>
 
-        {showTeams && addMode === "team" && myTeams.length === 0 ? (
-          <TeamCreateInline nestId={nestId} onShared={async () => { await loadTeams(); onChanged(); }} />
-        ) : showTeams && addMode === "team" ? (
+        {showTeams && addMode === "team" ? (
           <>
+            <TeamCreateInline nestId={nestId} me={self} onShared={async () => { await loadTeams(); onChanged(); }} />
+            {myTeams.length > 0 && (
+            <>
+            <p className="border-t pt-3 text-xs text-muted-foreground">Or share a team you already have:</p>
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="flex-1">
                 {/* Searchable: an org with dozens of teams can type to narrow
@@ -438,6 +439,8 @@ export function CollaboratorManager({
               Every member gets the role you gave them on the Teams page. Manage
               members there.
             </p>
+            </>
+            )}
           </>
         ) : (
           <form onSubmit={handleAdd} className="space-y-3">
@@ -455,6 +458,8 @@ export function CollaboratorManager({
                   .map((c) => c.email || "")
                   .filter(Boolean)}
                 testId="collab-person-input"
+                autoFocus
+                inputRef={personInput}
               />
               <Select
                 value={invitePermission}
@@ -474,7 +479,7 @@ export function CollaboratorManager({
                 </SelectContent>
               </Select>
               <Button type="submit" disabled={adding || !inviteEmail.trim()}>
-                {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add"}
+                {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : "Send invite"}
               </Button>
             </div>
             {reviewers && (

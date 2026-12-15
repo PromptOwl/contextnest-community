@@ -357,12 +357,19 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect((await get(sal, `/nests/${box}`)).status).toBe(404);
   });
 
-  it("EX-11: with the people directory off, a typed address confirms nothing", async () => {
+  // PO-1853 EX-9 (friction audit FR-3) changed this: a typed full address is
+  // offered "add them" with the directory off too, and the offer is the same
+  // whether or not an account exists, so it still confirms nothing.
+  it("EX-11 / PO-1853 EX-9: with the people directory off, a typed address confirms nothing (a real and a made-up one read alike)", async () => {
     process.env.PEOPLE_SUGGEST_ALL_USERS = "false";
     try {
-      const r = await postInBuilds(alex, `@${sal.email} ping`);
-      expect(r.needs_access).toBeUndefined();
-      expect(r).not.toHaveProperty("nest_level");
+      const made = "nobody-at-all@fernhill.test";
+      const r = await postInBuilds(alex, `@${sal.email} and @${made} ping`);
+      const strip = (o: Off | undefined) => (o ? { ...o, email: "", name: "", display_name: "" } : o);
+      const real = r.needs_access?.find((o) => o.email === sal.email);
+      const fake = r.needs_access?.find((o) => o.email === made);
+      expect(real).toBeDefined();
+      expect(strip(real)).toEqual(strip(fake));
     } finally {
       process.env.PEOPLE_SUGGEST_ALL_USERS = "true";
     }

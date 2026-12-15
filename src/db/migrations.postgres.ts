@@ -157,7 +157,8 @@ export const HISTORICAL_MIGRATIONS = [
   "112_distill_schedules",
   "113_distill_schedule_deleted",
   "114_distill_job_schedule",
-  "121_surface_approval_dms",
+  "121_account_notices",
+  "123_surface_approval_dms",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -167,6 +168,7 @@ const ONE_TIME_BACKFILLS = [
   "105_hired_agent_owner_id",
   "117_nest_slack_link_access",
   "120_orphan_chat_memberships",
+  "121_account_notices",
 ];
 
 /**
@@ -740,7 +742,7 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
       ON watchers(nest_id, node_id, user_email);
     CREATE TABLE IF NOT EXISTS notifications (
       id TEXT PRIMARY KEY,
-      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      nest_id TEXT REFERENCES nests(id) ON DELETE CASCADE,
       user_email TEXT NOT NULL,
       kind TEXT NOT NULL,
       subject_id TEXT,
@@ -1846,6 +1848,8 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 120 parity: chat membership rows left behind by people removed
   // from a private nest (rollup 4 walk-through W-2). Once.
   if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+  // Migration 121 parity: account-level inbox notices have no nest (W-1). Once.
+  if (pendingOnce.has("121_account_notices")) await db.exec("ALTER TABLE notifications ALTER COLUMN nest_id DROP NOT NULL");
 
   // Migration 110 parity: the distill page.
   for (const [name, type] of DISTILL_JOB_COLUMNS) {
@@ -1874,7 +1878,7 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
   );
 
-  // Migration 121 parity: Approvals in Slack (PO-1762). The DM rows and the
+  // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.
   await db.exec(approvalDmsPostgres(NOW));
 

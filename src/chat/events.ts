@@ -109,7 +109,9 @@ export function emitChatEvent(nestId: string, event: ChatEvent, opts: { only?: s
   }
   // A person's topic keeps no buffer: its events are bare "re-read" signals,
   // and every open of that stream re-reads anyway (ui/src/lib/work-events.ts).
-  if (!EPHEMERAL.has(String(event.type)) && !nestId.startsWith(PERSON_TOPIC)) {
+  // A streamed answer's interim write (`change: "stream"`, PO-1661) is
+  // superseded by the final `message.changed`: live only, like typing.
+  if (!EPHEMERAL.has(String(event.type)) && event.change !== "stream" && !nestId.startsWith(PERSON_TOPIC)) {
     let ring = rings.get(nestId);
     if (!ring) rings.set(nestId, (ring = []));
     ring.push(stored);

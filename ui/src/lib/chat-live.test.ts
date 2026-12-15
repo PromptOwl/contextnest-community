@@ -48,6 +48,10 @@ describe("AC-C3-12 live events", () => {
   it("a change re-reads its thread; a mark from another tab zeroes; lists refetch", () => {
     expect(chatEffects({ event: "message.changed", data: { conversation: "nodes/channels/ops", thread_id: "t1", message_id: "m" } }, ctx)).toEqual([{ kind: "reread", key: "ops", thread: "t1" }]);
     expect(chatEffects({ event: "read.marked", data: { conversation: "nodes/channels/ops" } }, ctx)).toEqual([{ kind: "zero", key: "ops" }]);
+    // PO-1661: a streamed Hootie write re-reads the open thread only.
+    expect(chatEffects({ event: "message.changed", data: { conversation: "nodes/channels/ops", thread_id: "t1", message_id: "m", change: "stream" } }, ctx)).toEqual([
+      { kind: "reread", key: "ops", thread: "t1", stream: true },
+    ]);
     expect(chatEffects({ event: "channel.created", data: { conversation: "nodes/channels/x", name: "x" } }, ctx)).toEqual([{ kind: "refetch", what: "channels" }]);
     expect(chatEffects({ event: "conversation.created", data: { conversation: "nodes/conversations/abc", kind: "dm", by: "a@x" } }, ctx)).toEqual([{ kind: "refetch", what: "conversations" }]);
     expect(chatEffects({ event: "reset", data: { reason: "buffer" } }, ctx)).toEqual([{ kind: "reset" }]);
@@ -138,5 +142,23 @@ describe("AC-C3-12 levels and unread", () => {
   it("the badge for one nest", () => {
     expect(unreadForNest({ total: 5, mentions: 1, nests: [{ nest_id: "n1", nest_name: "Team", unread: 3, mentions: 1, channels: [], conversations: [] }] }, "n1")).toBe(3);
     expect(unreadForNest(undefined, "n1")).toBe(0);
+  });
+});
+
+describe("a streamed Hootie answer with inline replies (PO-1661 + PO-1790)", () => {
+  it("re-reads the timeline too, since a collapsed thread's latest replies live there, and never cancels a read in flight", async () => {
+    const { rereadsFor } = await import("./chat-live");
+    const stream = { kind: "reread", key: "ops", thread: "t1", stream: true } as const;
+    expect(rereadsFor(stream, { selected: "ops", threadId: null })).toEqual([{ what: "timeline", cancelRefetch: false }]);
+    expect(rereadsFor(stream, { selected: "ops", threadId: "t1" })).toEqual([
+      { what: "timeline", cancelRefetch: false },
+      { what: "thread", cancelRefetch: false },
+    ]);
+    const settled = { kind: "reread", key: "ops", thread: "t1" } as const;
+    expect(rereadsFor(settled, { selected: "ops", threadId: "t1" })).toEqual([
+      { what: "timeline", cancelRefetch: true },
+      { what: "thread", cancelRefetch: true },
+    ]);
+    expect(rereadsFor(stream, { selected: "other", threadId: "t1" })).toEqual([]);
   });
 });
