@@ -16,7 +16,7 @@
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, isPrivateNest, permissionClass } from "../auth/seats.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import {
   docLink,
@@ -199,8 +199,9 @@ export async function createGrant(params: {
     [nestId, targetType, target, userId],
   )) as { id: string; role: string } | undefined;
   // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
+  const at = { privateNest: await isPrivateNest(nestId) };
   await assertCanGrant([
-    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
+    { userId, next: permissionClass(role, at), email: params.email, from: existing ? permissionClass(existing.role, at) : undefined },
   ]);
   const now = new Date().toISOString();
   if (existing) {

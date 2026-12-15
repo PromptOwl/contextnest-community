@@ -15,7 +15,7 @@ import {
 } from "../governance/stewardship-service.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { addCollaborator } from "./sharing-service.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, isPrivateNest, permissionClass } from "../auth/seats.js";
 import { listNestPeople, mentionablePeople, mayNameByUserId } from "./people-service.js";
 import { setReaderMode } from "./service.js";
 import { setNestVisibility } from "./visibility-service.js";
@@ -130,8 +130,9 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   }
   // `from` is this collaborator's level here, never their seat elsewhere (PO-1637).
   if (row) {
+    const at = { privateNest: await isPrivateNest(c.req.param("nestId")!) };
     await assertCanGrant([
-      { userId: row.user_id, next: permissionClass(body.permission), from: permissionClass(row.permission) },
+      { userId: row.user_id, next: permissionClass(body.permission, at), from: permissionClass(row.permission, at) },
     ]);
   }
   // Scope to the nest in the URL — the guard authorised the caller against

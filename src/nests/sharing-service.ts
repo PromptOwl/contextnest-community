@@ -19,7 +19,7 @@ import { ValidationError, ConflictError, ForbiddenError } from "../shared/errors
 import { isEmailish } from "../config.js";
 import { permissionLevel, type NestPermission } from "../shared/access.js";
 import type { NestCollaborator } from "../shared/types.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, isPrivateNest, permissionClass } from "../auth/seats.js";
 import { agentPrincipalOf, yieldAgentNameTo } from "../agents/principals.js";
 
 const VALID_PERMISSIONS = ["read", "write", "admin"] as const;
@@ -74,7 +74,8 @@ export async function addCollaborator(params: {
     ((params.email
       ? await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [params.email])
       : undefined) as { id: string } | undefined)?.id;
-  await assertCanGrant([{ userId: existing, next: permissionClass(params.permission), email: params.email }]);
+  const at = { privateNest: await isPrivateNest(params.nestId) };
+  await assertCanGrant([{ userId: existing, next: permissionClass(params.permission, at), email: params.email }]);
 
   // Resolve the target user, creating a placeholder for an unregistered email
   // (they claim it by registering with the same address — see auth claim flow).

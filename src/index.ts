@@ -150,7 +150,7 @@ async function main() {
     console.warn(`
   WARNING: No valid PromptOwl license key found.
   Free tier: writes, governance and teammate management stay open while
-  the server has ${FREE_TIER_MAX_USERS} or fewer users (viewers are free and never count).
+  the server has ${FREE_TIER_MAX_USERS} or fewer users (only owners, admins and reviewers count).
   Past that, writes return 503 until a key is installed.
 
   To activate:

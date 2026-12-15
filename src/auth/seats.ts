@@ -30,29 +30,98 @@ export const BILLING_CONFIRM_TOOLS: ReadonlySet<string> = new Set([
   "context_grant",
   "context_nest_teams",
   "context_resolve_access_request",
+  "context_set_visibility",
   "context_share_nest",
 ]);
 
 /**
  * Billing per person (pricing spec §3.3): each person bills once, at their
- * highest role on any nest. Owner, admin, reviewer or server admin = user;
- * editor = subscriber; everyone else = viewer (free).
+ * highest role on any nest. Owner, admin, reviewer or server admin = user.
+ * On a private nest (visibility not 'public') any grant is a user: "$10 a
+ * seat for everyone with access to your private nests" (S5). On a public
+ * nest editor = subscriber and reader = viewer (free). AI agents (service
+ * identities) never bill.
  */
 export type BillingClass = "user" | "subscriber" | "viewer";
 
 const RANK: Record<BillingClass, number> = { viewer: 0, subscriber: 1, user: 2 };
 const CLASSES: BillingClass[] = ["viewer", "subscriber", "user"];
 
+/** Where a grant is: on a private nest every grant is a full seat. */
+export interface GrantPlace {
+  privateNest?: boolean;
+}
+
 /** A nest permission (collaborator, team or grant) as a billing class. */
-export function permissionClass(permission: string | null | undefined): BillingClass {
-  if (permission === "admin" || permission === "owner") return "user";
+export function permissionClass(permission: string | null | undefined, at: GrantPlace = {}): BillingClass {
+  if (permission === "admin" || permission === "owner" || (at.privateNest && permission)) return "user";
   return permission === "write" ? "subscriber" : "viewer";
 }
 
 /** A steward role: reviewers and admins approve, so they are users. */
-export function stewardClass(role: string | null | undefined): BillingClass {
+export function stewardClass(role: string | null | undefined, at: GrantPlace = {}): BillingClass {
+  if (at.privateNest && role) return "user";
   if (role === "viewer") return "viewer";
   return role === "editor" ? "subscriber" : "user";
+}
+
+/** Is this nest private for billing (any visibility but 'public')? */
+export async function isPrivateNest(nestId: string): Promise<boolean> {
+  const row = (await getDb().get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as
+    | { visibility?: string }
+    | undefined;
+  return row?.visibility !== "public";
+}
+
+/**
+ * Every grant on a public nest that making it private (or org) would raise
+ * to a user (S5): read and write collaborators, document/folder grants,
+ * stewards, members of teams shared onto it. One change per grant, never a
+ * person's seat elsewhere (PO-1637); assertCanGrant counts each person once.
+ */
+export async function goingPrivateChanges(nestId: string): Promise<GrantChange[]> {
+  const db = getDb();
+  const [collabs, grants, stewards, nest] = await Promise.all([
+    db.all("SELECT user_id, permission FROM nest_collaborators WHERE nest_id = ?", [nestId]) as Promise<
+      Array<{ user_id: string; permission: string }>
+    >,
+    db.all("SELECT user_id, role FROM grants WHERE nest_id = ?", [nestId]) as Promise<
+      Array<{ user_id: string; role: string }>
+    >,
+    db.all(
+      `SELECT u.id AS user_id, s.user_email, s.role FROM stewards s
+         LEFT JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+        WHERE s.nest_id = ? AND s.is_active = 1 AND LOWER(s.assigned_by) != LOWER(s.user_email)`,
+      [nestId],
+    ) as Promise<Array<{ user_id: string | null; user_email: string; role: string }>>,
+    db.get("SELECT shared_teams FROM nests WHERE id = ?", [nestId]) as Promise<{ shared_teams?: string } | undefined>,
+  ]);
+  const priv = { privateNest: true };
+  const changes: GrantChange[] = [
+    ...collabs.map((c) => ({ userId: c.user_id, from: permissionClass(c.permission), next: permissionClass(c.permission, priv) })),
+    ...grants.map((g) => ({ userId: g.user_id, from: permissionClass(g.role), next: permissionClass(g.role, priv) })),
+    ...stewards.map((s) => ({ userId: s.user_id, email: s.user_email, from: stewardClass(s.role), next: stewardClass(s.role, priv) })),
+  ];
+  const teamIds = parseJsonArray(nest?.shared_teams).map((r) => r?.teamId).filter((id): id is string => typeof id === "string");
+  if (teamIds.length) {
+    const teams = (await db.all(`SELECT members FROM teams WHERE id IN (${teamIds.map(() => "?").join(",")})`, teamIds)) as Array<{
+      members: string | null;
+    }>;
+    for (const t of teams) {
+      for (const m of parseJsonArray(t.members)) {
+        const p = teamRoleToPermission(m?.role);
+        if (m?.userId) changes.push({ userId: m.userId, from: permissionClass(p), next: permissionClass(p, priv) });
+      }
+    }
+  }
+  return changes;
+}
+
+/** Count options. `privateNestSeats: false` is the count before S5 (private-nest
+ *  readers free, writers editors): the Free-tier write gate keeps it, so no
+ *  server goes read-only on upgrade. */
+export interface CountOptions {
+  privateNestSeats?: boolean;
 }
 
 /**
@@ -60,25 +129,31 @@ export function stewardClass(role: string | null | undefined): BillingClass {
  * resolve in one union query; shared-team rosters are JSON on the team row,
  * so they (and server admins, who live in config) are merged here.
  */
-export async function billingClasses(): Promise<Map<string, BillingClass>> {
+export async function billingClasses(opts: CountOptions = {}): Promise<Map<string, BillingClass>> {
   const db = getDb();
+  const seats = opts.privateNestSeats !== false;
+  // Any grant on a private nest is a user (2). A constant, never input.
+  const priv = seats ? "n.visibility != 'public'" : "1 = 0";
   const [rows, nests, users] = await Promise.all([
     db.all(
       `SELECT user_id, 2 AS r FROM nests
        UNION ALL
-       SELECT user_id, CASE permission WHEN 'admin' THEN 2 WHEN 'write' THEN 1 ELSE 0 END
-         FROM nest_collaborators
+       SELECT c.user_id, CASE WHEN c.permission = 'admin' OR ${priv} THEN 2 WHEN c.permission = 'write' THEN 1 ELSE 0 END
+         FROM nest_collaborators c JOIN nests n ON n.id = c.nest_id
        UNION ALL
-       SELECT u.id, CASE s.role WHEN 'viewer' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END
-         FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+       SELECT u.id, CASE WHEN ${priv} THEN 2 WHEN s.role = 'viewer' THEN 0 WHEN s.role = 'editor' THEN 1 ELSE 2 END
+         FROM stewards s
+         JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+         JOIN nests n ON n.id = s.nest_id
         WHERE s.is_active = 1
           -- a creator auto-stewarding their own document is not a reviewer grant
           AND LOWER(s.assigned_by) != LOWER(s.user_email)
        UNION ALL
-       SELECT user_id, CASE role WHEN 'write' THEN 1 ELSE 0 END FROM grants`,
+       SELECT g.user_id, CASE WHEN ${priv} THEN 2 WHEN g.role = 'write' THEN 1 ELSE 0 END
+         FROM grants g JOIN nests n ON n.id = g.nest_id`,
     ) as Promise<Array<{ user_id: string | null; r: number }>>,
-    db.all("SELECT shared_teams FROM nests WHERE shared_teams IS NOT NULL AND shared_teams != '[]'") as Promise<
-      Array<{ shared_teams: string }>
+    db.all("SELECT shared_teams, visibility FROM nests WHERE shared_teams IS NOT NULL AND shared_teams != '[]'") as Promise<
+      Array<{ shared_teams: string; visibility: string }>
     >,
     // People only: access-key service identities are never billed seats.
     db.all("SELECT id, email FROM users WHERE id != ? AND COALESCE(is_service, 0) = 0", [ANON_USER_ID]) as Promise<
@@ -93,17 +168,23 @@ export async function billingClasses(): Promise<Map<string, BillingClass>> {
   };
   for (const row of rows) bump(row.user_id, Number(row.r));
 
-  const teamIds = new Set<string>();
-  for (const n of nests) for (const ref of parseJsonArray(n.shared_teams)) if (ref?.teamId) teamIds.add(ref.teamId);
-  if (teamIds.size) {
-    const ids = [...teamIds];
+  // Team id → shared onto a private nest (members there are users).
+  const teamPrivate = new Map<string, boolean>();
+  for (const n of nests) {
+    for (const ref of parseJsonArray(n.shared_teams)) {
+      if (ref?.teamId) teamPrivate.set(ref.teamId, !!teamPrivate.get(ref.teamId) || (seats && n.visibility !== "public"));
+    }
+  }
+  if (teamPrivate.size) {
+    const ids = [...teamPrivate.keys()];
     const teams = (await db.all(
-      `SELECT members FROM teams WHERE id IN (${ids.map(() => "?").join(",")})`,
+      `SELECT id, members FROM teams WHERE id IN (${ids.map(() => "?").join(",")})`,
       ids,
-    )) as Array<{ members: string | null }>;
+    )) as Array<{ id: string; members: string | null }>;
     for (const t of teams) {
+      const at = { privateNest: teamPrivate.get(t.id) };
       for (const m of parseJsonArray(t.members)) {
-        bump(m?.userId, RANK[permissionClass(teamRoleToPermission(m?.role))]);
+        bump(m?.userId, RANK[permissionClass(teamRoleToPermission(m?.role), at)]);
       }
     }
   }
@@ -139,8 +220,8 @@ function tally(classes: Map<string, BillingClass>) {
 }
 
 /** Billed users and subscribers on this server — what the license poll reports. */
-export async function countBilled(): Promise<{ users: number; subscribers: number }> {
-  return tally(await billingClasses());
+export async function countBilled(opts: CountOptions = {}): Promise<{ users: number; subscribers: number }> {
+  return tally(await billingClasses(opts));
 }
 
 /**
@@ -266,7 +347,7 @@ export function planLimitMessage(
 ): string {
   const full =
     limit === "users"
-      ? `This server's plan includes ${max} ${max === 1 ? "user" : "users"} (nest owners, admins and reviewers), and all are in use.`
+      ? `This server's plan includes ${max} ${max === 1 ? "user" : "users"} (nest owners, admins, reviewers and everyone with access to a private nest), and all are in use.`
       : limit === "subscribers"
         ? max === 0
           ? "Editors aren't included in this server's plan."

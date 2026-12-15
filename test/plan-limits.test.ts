@@ -35,6 +35,9 @@ beforeAll(async () => {
   const n = await newNest(alice, "Alice");
   expect(n.status).toBe(201);
   nestId = n.data.id ?? n.data.nest?.id;
+  // Viewer/editor classes hold on a public nest; on a private one every grant is a user (private-nest-seats.test.ts).
+  const pub = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, alice.apiKey);
+  expect(pub.status).toBe(200);
 });
 
 afterAll(() => env.cleanup());

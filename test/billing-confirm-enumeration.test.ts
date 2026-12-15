@@ -70,6 +70,10 @@ beforeAll(async () => {
   expect((await req("POST", `/nests/${acmeNest}/collaborators`, { email: alice.email, permission: "write" }, aliceOwner, true)).status).toBe(201);
   const g = await req("POST", "/nests", { name: "Globex" }, carol, true);
   globexNest = JSON.parse(g.text).id ?? JSON.parse(g.text).nest?.id;
+  // Viewer/editor classes hold on public nests; on a private one every grant is a user (private-nest-seats.test.ts).
+  for (const [n, u] of [[acmeNest, aliceOwner], [globexNest, carol]] as const) {
+    expect((await req("PATCH", `/nests/${n}/visibility`, { visibility: "public", acknowledge_public: true }, u)).status).toBe(200);
+  }
 });
 
 afterAll(() => env.cleanup());

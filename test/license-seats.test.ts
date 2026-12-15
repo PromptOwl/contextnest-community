@@ -85,7 +85,7 @@ describe("seats are reported, never enforced", () => {
     process.env.PROMPTOWL_KEY = "pk_0123456789abcdef";
     try {
       const res = await jsonRequest(app, "GET", "/admin/license", undefined, owner.apiKey);
-      expect(res.data.manage_url).toMatch(/\/community-license\?key=cdef$/);
+      expect(res.data.manage_url).toMatch(/\/community-license\?plan=self-hosted&key=cdef$/);
       expect(res.data.manage_url).not.toContain("0123456789");
     } finally {
       if (before === undefined) delete process.env.PROMPTOWL_KEY;

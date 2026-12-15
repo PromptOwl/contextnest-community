@@ -38,7 +38,7 @@ import { canReadNode, filterAccessible } from "./access-guard.js";
 import { createGrant, resolveNodeGrant } from "./grants-service.js";
 import { canManageStewards, resolveStewardsForNode } from "./stewardship-service.js";
 import { addCollaborator } from "../nests/sharing-service.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, isPrivateNest, permissionClass } from "../auth/seats.js";
 import { inboxInsert, nestAdminEmails } from "./review-service.js";
 import { markNotificationsReadBySubject } from "./notify-service.js";
 import {
@@ -756,7 +756,8 @@ async function grantRequested(
     // Only ever an upgrade: approving "write" must not demote an admin who
     // asked while a cap was in force.
     if (permissionLevel(existing.permission) >= permissionLevel(level)) return;
-    await assertCanGrant([{ userId, next: permissionClass(level), from: permissionClass(existing.permission) }]);
+    const at = { privateNest: await isPrivateNest(nestId) };
+    await assertCanGrant([{ userId, next: permissionClass(level, at), from: permissionClass(existing.permission, at) }]);
     await db.run("UPDATE nest_collaborators SET permission = ? WHERE id = ?", [level, existing.id]);
     return;
   }

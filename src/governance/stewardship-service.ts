@@ -31,7 +31,7 @@ function personalVerdict(owner: PersonalNestOwner, userEmail: string): Permissio
     : { allowed: false, reason: personalNestRefusal(owner), role: "viewer" };
 }
 import { config, isEmailish } from "../config.js";
-import { assertCanGrant, stewardClass } from "../auth/seats.js";
+import { assertCanGrant, isPrivateNest, stewardClass } from "../auth/seats.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import {
   type EffectiveRole,
@@ -172,8 +172,9 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
     const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [
       current.user_email,
     ])) as { id: string } | undefined;
+    const at = { privateNest: await isPrivateNest(current.nest_id) };
     await assertCanGrant([
-      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+      { userId: u?.id, next: stewardClass(role, at), email: current.user_email, from: stewardClass(current.role, at) },
     ]);
   }
 
@@ -329,6 +330,7 @@ export async function createStewardRecord(params: {
   // role to themselves. Block both so the roster only holds delegated users.
   const actor = (params.assignedBy || "").trim().toLowerCase();
   const ownerEmail = (await getNestOwnerEmail(params.nestId) || "").toLowerCase();
+  const at = { privateNest: await isPrivateNest(params.nestId) };
 
   for (const user of params.users) {
     const email = user.email.trim().toLowerCase();
@@ -380,7 +382,7 @@ export async function createStewardRecord(params: {
       "SELECT id FROM users WHERE email = ?",
       [email],
     ) as { id: string } | undefined;
-    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
+    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer", at), email }]);
 
     // Mint an invited placeholder for an unregistered email — mirrors the
     // collaborator/grant/MCP provisioning paths. This gives the steward a real

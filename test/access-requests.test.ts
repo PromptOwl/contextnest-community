@@ -429,22 +429,29 @@ describe("request access on a denied write", () => {
   });
 
   it("an approval the plan refuses (402) leaves the request pending", async () => {
-    // A fresh viewer: someone who already holds a write share is already an
-    // editor seat, so the plan would have nothing new to refuse.
+    // A fresh viewer on a PUBLIC nest: a read share is free there, so a write
+    // approval is a new editor seat the plan can refuse. (On a private nest the
+    // read share already takes a full seat: private-nest-seats.test.ts.)
     await resetAuthRateLimit();
     const fresh = await registerUser(app, "plan-viewer@acme.com", "Plan Viewer");
+    const pubNest = (await jsonRequest(app, "POST", "/nests", { name: "Plan Vault" }, owner.apiKey)).data.nest.id as string;
+    const made = await jsonRequest(app, "PATCH", `/nests/${pubNest}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey);
+    expect(made.status).toBe(200);
+    const pubDoc = (
+      await jsonRequest(app, "POST", `/nests/${pubNest}/nodes`, { title: "Plan Doc", content: "# Plan Doc" }, owner.apiKey)
+    ).data.node.id as string;
     await jsonRequest(
       app,
       "POST",
-      `/nests/${nestId}/collaborators`,
+      `/nests/${pubNest}/collaborators`,
       { email: "plan-viewer@acme.com", permission: "read" },
       owner.apiKey,
     );
     const ask = await jsonRequest(
       app,
       "POST",
-      `/nests/${nestId}/access-requests`,
-      { target_type: "node", target_id: otherDocId, level: "write" },
+      `/nests/${pubNest}/access-requests`,
+      { target_type: "node", target_id: pubDoc, level: "write" },
       fresh.apiKey,
     );
     expect(ask.status).toBe(201);
@@ -453,7 +460,7 @@ describe("request access on a denied write", () => {
       const refused = await jsonRequest(
         app,
         "POST",
-        `/nests/${nestId}/access-requests/${ask.data.request.id}/approve`,
+        `/nests/${pubNest}/access-requests/${ask.data.request.id}/approve`,
         {},
         owner.apiKey,
       );
@@ -465,7 +472,8 @@ describe("request access on a denied write", () => {
       ask.data.request.id,
     ])) as { status: string; resolved_by: string | null };
     expect(row).toEqual({ status: "pending", resolved_by: null });
-    expect((await patch(fresh.apiKey, otherDocId, "# nope")).status).toBe(403);
+    const edit = await jsonRequest(app, "PATCH", `/nests/${pubNest}/nodes/${pubDoc}`, { content: "# nope" }, fresh.apiKey);
+    expect(edit.status).toBe(403);
   });
 
   it("an archived nest can't have access granted into it, but its requests can still be denied", async () => {

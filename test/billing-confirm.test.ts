@@ -80,6 +80,8 @@ beforeAll(async () => {
   const n = await req("POST", "/nests", { name: "Alice" }, alice);
   expect(n.status).toBe(201);
   nestId = n.data.id ?? n.data.nest?.id;
+  // Viewer/editor classes hold on a public nest; on a private one every grant is a user (private-nest-seats.test.ts).
+  expect((await req("PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, alice)).status).toBe(200);
 });
 
 afterAll(() => env.cleanup());

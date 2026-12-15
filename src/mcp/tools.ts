@@ -130,7 +130,8 @@ import {
   type FieldDefinition,
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
-import { AppError, BillingConfirmError } from "../shared/errors.js";
+import { AppError, BillingConfirmError, OutOfCreditsError, PlanLimitError } from "../shared/errors.js";
+import { outOfCreditsBody } from "../auth/license-copy.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listThreads } from "../annotations/service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
@@ -275,6 +276,8 @@ export function toolError(
     | "VAULT_BUSY"
     | "PENDING_CONFIRMATION"
     | "BILLING_CONFIRMATION_REQUIRED"
+    | "PLAN_LIMIT"
+    | "out_of_credits"
     | "INTERNAL",
   /** Extra machine-readable fields beside {code, message} — e.g. the access
    *  request hint a refused write carries. */
@@ -2384,6 +2387,18 @@ export async function handleToolCall(
         { changes: err.changes },
       );
     }
+    // Past the plan: typed, so an agent can tell it from a bad request.
+    if (err instanceof PlanLimitError) {
+      status = 402;
+      return toolError(err.message, "PLAN_LIMIT", { limit: err.limit, max: err.max });
+    }
+    // Out of PromptOwl credits (S2): the same words as REST, by audience;
+    // the top-up link for whoever can top up.
+    if (err instanceof OutOfCreditsError) {
+      status = 402;
+      const { error, code, ...extra } = await outOfCreditsBody(ctx.userId);
+      return toolError(error, code, extra);
+    }
     // Vault write-lock timeout: map to a typed, retryable tool error HERE —
     // one seam covering both MCP surfaces — before the SDK flattens the throw
     // into prose and loses the code. Everything else keeps rethrowing.
@@ -2711,7 +2726,7 @@ async function runNestTeamsTool(
     const refs = await teams.unshareTeamFromNest({ nestId: ctx.nestId, teamId });
     return { text: "Unshared the team from this nest.", data: { teams: refs } };
   } catch (err: any) {
-    if (err instanceof BillingConfirmError) throw err;
+    if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
     const status = err instanceof AppError ? err.statusCode : undefined;
     const code =
       status === 404 ? "DOCUMENT_NOT_FOUND" : status === 403 ? "UNAUTHORIZED_ACTION" : "VALIDATION_FAILED";
@@ -5573,7 +5588,7 @@ async function runTool(
 
         return `Assigned **${args.email}** as ${args.role || "reviewer"} for ${targetDesc}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to assign steward: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5607,7 +5622,7 @@ async function runTool(
               : "viewer";
         return `Shared this nest with **${args.email}** as ${label}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share nest: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5634,11 +5649,14 @@ async function runTool(
         if (!e) return "email is required.";
         // Confirm a billed grant before minting anyone (PO-1637): an unconfirmed
         // share leaves no placeholder behind and answers the same for every address.
-        const { assertCanGrant, permissionClass } = await import("../auth/seats.js");
+        const { assertCanGrant, isPrivateNest, permissionClass } = await import("../auth/seats.js");
         const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
           | { id: string }
           | undefined;
-        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        if (!known) {
+          const at = { privateNest: await isPrivateNest(ctx.nestId) };
+          await assertCanGrant([{ userId: null, next: permissionClass(role, at), email: e }]);
+        }
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
@@ -5652,7 +5670,7 @@ async function runTool(
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share: ${err.message}`, "VALIDATION_FAILED");
       }
     }

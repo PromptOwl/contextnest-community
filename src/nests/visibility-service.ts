@@ -5,12 +5,14 @@ import { isNestHeadless } from "../auth/headless.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
 import type { NestVisibility } from "../shared/types.js";
+import { assertCanGrant, goingPrivateChanges } from "../auth/seats.js";
 
 /**
  * Changing a nest's visibility — the service behind REST PATCH
  * /nests/:id/visibility (sharing-routes.ts), shared with the MCP twin
  * context_set_visibility so the two surfaces can't drift. Callers have already
- * checked the nest "admin" tier.
+ * checked the nest "admin" tier. Making a public nest private can raise
+ * seats: it throws BillingConfirmError / PlanLimitError like any grant.
  */
 
 const RANK: Record<NestVisibility, number> = { private: 0, org: 1, public: 2 };
@@ -114,6 +116,13 @@ export async function setNestVisibility(
       warning:
         "This server is shared: 'Organization' makes the nest readable by every account on this server, including other organizations — not just yours.",
     };
+  }
+
+  // Public → private or org: everyone with a grant here takes a full seat (S5).
+  // Asked first (409 billing_confirm), then the plan (402); both thrown, the
+  // nest stays public.
+  if (nest.visibility === "public" && visibility !== "public") {
+    await assertCanGrant(await goingPrivateChanges(nestId));
   }
 
   // A nest published headless (API-only, CU-wdqcq0314u) stays private: org or

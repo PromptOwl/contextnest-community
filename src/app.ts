@@ -199,6 +199,7 @@ import {
   PlanLimitError,
   BillingConfirmError,
   CodedError,
+  OutOfCreditsError,
   isVaultLockTimeout,
 } from "./shared/errors.js";
 import { config, isEmailish, isEmailListish, isInternalRunnerHost, OPENAI_APPS_CHALLENGE_RE } from "./config.js";
@@ -221,6 +222,8 @@ import {
   getEntitlement,
   getOwnGateway,
   getModelGateway,
+  getCredits,
+  licensePageUrl,
   setOwnProviderKey,
   validateLicense,
   OWN_KEY_PROVIDERS,
@@ -236,7 +239,7 @@ import {
   bareModelName,
   modelProvider,
 } from "./shared/model-credential.js";
-import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage } from "./auth/license-copy.js";
+import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage, outOfCreditsBody } from "./auth/license-copy.js";
 import { tryConsume } from "./shared/rate-limit.js";
 import { clientIp } from "./shared/request-ip.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, withinFreeTier, writesAllowed } from "./auth/free-tier.js";
@@ -284,6 +287,9 @@ function daysUntil(iso: string | null | undefined): number | null {
 /** License-term fields shared by /license/status, /admin/license and a
  *  rejected install: what the license is, when it ends, why PromptOwl last
  *  refused it, and who to talk to. */
+/** Buy Self-Hosted (S6): /admin/license's manage_url and an admin's plan_limit upgrade_url. */
+const buySelfHostedUrl = () => licensePageUrl({ plan: "self-hosted" });
+
 function licenseTerms(lic: LicenseInfo | null | undefined) {
   return {
     trial: !!lic?.trial,
@@ -957,6 +963,7 @@ export function createApp(): Hono<AuthEnv> {
     const licensed = ent.maxUsers;
     const billed = await countBilled();
     const used = billed.users;
+    const credits = getCredits();
     return c.json({
       plan: ent.plan,
       subscribers: { licensed: ent.maxSubscribers, used: billed.subscribers },
@@ -983,9 +990,11 @@ export function createApp(): Hono<AuthEnv> {
       last_checked_at: getLastLicenseCheck(),
       // Own model keys / LLM gateway (licence feature byok), for the License tab.
       byok: hasEntitlement("byok"),
-      // PromptOwl's page for this key (plan, Upgrade); ?key= is the last 4 only.
-      manage_url: config.PROMPTOWL_KEY
-        ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
+      // Buy Self-Hosted / Manage billing: PromptOwl's page for this key (S6).
+      manage_url: buySelfHostedUrl(),
+      // The licence owner's PromptOwl credit wallet (S1); null = none reported.
+      credits: credits
+        ? { balance: credits.balance, low: credits.low, empty: credits.empty, top_up_url: credits.topUpUrl }
         : null,
     });
   });
@@ -4452,10 +4461,20 @@ export function createApp(): Hono<AuthEnv> {
       // Only a server admin can change the plan; everyone else is told who to ask.
       const userId = (c as any).get?.("userId") as string | undefined;
       const forAdmin = !!userId && (await isServerAdminUserId(userId).catch(() => false));
+      const upgradeUrl = forAdmin ? buySelfHostedUrl() : null;
       return c.json(
-        { error: planLimitMessage(err.limit, err.max, forAdmin), code: "plan_limit", limit: err.limit, max: err.max },
+        {
+          error: planLimitMessage(err.limit, err.max, forAdmin),
+          code: "plan_limit",
+          limit: err.limit,
+          max: err.max,
+          ...(upgradeUrl ? { upgrade_url: upgradeUrl } : {}),
+        },
         402,
       );
+    }
+    if (err instanceof OutOfCreditsError) {
+      return c.json(await outOfCreditsBody((c as any).get?.("userId")), 402);
     }
     if (err instanceof BillingConfirmError) {
       return c.json({ error: err.message, code: "billing_confirm", changes: err.changes }, 409);
