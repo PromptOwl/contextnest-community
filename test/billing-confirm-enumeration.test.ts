@@ -138,6 +138,10 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
       expect(body.changes.filter((c: any) => c.email === null)).toHaveLength(1);
       expect(res.text).not.toContain(alice.email);
       expect(res.text).not.toContain(bob.email);
+      const tool = await mcp(carol.apiKey, globexNest, "context_set_visibility", { visibility: "org", acknowledge: true });
+      expect(tool.isError).toBe(true);
+      expect(tool.content[0].text).toMatch(/everyone else on this server \(viewer → user\)/);
+      expect(JSON.stringify(tool)).not.toContain(alice.email);
     } finally {
       delete process.env.SHARED_DEPLOYMENT;
     }

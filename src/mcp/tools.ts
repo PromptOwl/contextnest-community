@@ -2380,7 +2380,7 @@ export async function handleToolCall(
       // Same words as Settings → License and the UI dialog.
       const label: Record<string, string> = { viewer: "viewer", subscriber: "editor", user: "user" };
       const who = err.changes
-        .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
+        .map((c) => `${c.everyone ? "everyone else on this server" : (c.email ?? "a new person")} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
         `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
