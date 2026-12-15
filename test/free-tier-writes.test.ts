@@ -128,6 +128,21 @@ describe("no license, 10 or fewer people", () => {
     expect((await writeEverywhere()).restNode.status).toBe(201);
   });
 
+  it("PO-1868 EX-7: an org nest makes everyone a billed user, but never closes the gate", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const { countBilled } = await import("../src/auth/seats.js");
+    const db = getDb();
+    const before = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as { visibility: string };
+    await db.run("UPDATE nests SET visibility = 'org' WHERE id = ?", [nestId]);
+    try {
+      expect((await countBilled()).users).toBeGreaterThan(FREE_TIER_MAX_USERS); // reported and plan-checked
+      expect((await countBilled({ byRole: true })).users).toBe(FREE_TIER_MAX_USERS); // the gate's count
+      expect((await writeEverywhere()).restNode.status).toBe(201);
+    } finally {
+      await db.run("UPDATE nests SET visibility = ? WHERE id = ?", [before.visibility, nestId]);
+    }
+  });
+
   it("falls back to Free when a license has ended, so writes stay open", async () => {
     overrides.reason = "expired";
     try {

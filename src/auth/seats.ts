@@ -70,9 +70,12 @@ export function stewardClass(role: string | null | undefined): BillingClass {
  * resolve in one union query; shared-team rosters are JSON on the team row,
  * so they (and server admins, who live in config) are merged here.
  */
-export async function billingClasses(): Promise<Map<string, BillingClass>> {
+export async function billingClasses(opts: { byRole?: boolean } = {}): Promise<Map<string, BillingClass>> {
   const db = getDb();
   const sys = (await storedSystemNestId()) ?? "";
+  // byRole: the count before private nests took seats (the no-key Free gate).
+  const PAID = opts.byRole ? () => "1 = 0" : PAID_NEST;
+  const p = (n: number) => (opts.byRole ? [] : Array(n).fill(sys));
   const [rows, nests, users, org] = await Promise.all([
     db.all(
       `SELECT user_id, 2 AS r FROM nests
@@ -88,18 +91,20 @@ export async function billingClasses(): Promise<Map<string, BillingClass>> {
        UNION ALL
        SELECT g.user_id, CASE WHEN ${PAID("n")} THEN 2 WHEN g.role = 'write' THEN 1 ELSE 0 END
          FROM grants g JOIN nests n ON n.id = g.nest_id`,
-      [sys, sys, sys],
+      p(3),
     ) as Promise<Array<{ user_id: string | null; r: number }>>,
     db.all(
       `SELECT n.shared_teams, CASE WHEN ${PAID("n")} THEN 1 ELSE 0 END AS paid
          FROM nests n WHERE n.shared_teams IS NOT NULL AND n.shared_teams != '[]'`,
-      [sys],
+      p(1),
     ) as Promise<Array<{ shared_teams: string; paid: number }>>,
     // People only: access-key service identities are never billed seats.
     db.all("SELECT id, email FROM users WHERE id != ? AND COALESCE(is_service, 0) = 0", [ANON_USER_ID]) as Promise<
       Array<{ id: string; email: string }>
     >,
-    db.get(`SELECT 1 AS x FROM nests n WHERE n.visibility = 'org' AND ${PAID("n")} LIMIT 1`, [sys]) as Promise<
+    (opts.byRole
+      ? Promise.resolve(undefined)
+      : db.get(`SELECT 1 AS x FROM nests n WHERE n.visibility = 'org' AND ${PAID("n")} LIMIT 1`, [sys])) as Promise<
       { x: number } | undefined
     >,
   ]);
@@ -144,7 +149,7 @@ export async function billingClasses(): Promise<Map<string, BillingClass>> {
 }
 
 /** SQL: nest `n` bills every role as a user (private or org; not the system nest, not a channel's own nest). One `?` = the system nest id. */
-const PAID = (n: string) =>
+const PAID_NEST = (n: string) =>
   `(${n}.visibility IN ('private', 'org') AND ${n}.id != ? AND NOT EXISTS (SELECT 1 FROM container_nests cn WHERE cn.nest_id = ${n}.id))`;
 
 /** The first of these nests that bills every role as a user, or null. */
@@ -152,7 +157,7 @@ export async function paidNestOf(nestIds: Array<string | null | undefined>): Pro
   const ids = [...new Set(nestIds.filter((id): id is string => !!id))];
   if (!ids.length) return null;
   const row = (await getDb().get(
-    `SELECT n.id FROM nests n WHERE n.id IN (${ids.map(() => "?").join(",")}) AND ${PAID("n")} LIMIT 1`,
+    `SELECT n.id FROM nests n WHERE n.id IN (${ids.map(() => "?").join(",")}) AND ${PAID_NEST("n")} LIMIT 1`,
     [...ids, (await storedSystemNestId()) ?? ""],
   )) as { id: string } | undefined;
   return row?.id ?? null;
@@ -178,8 +183,8 @@ function tally(classes: Map<string, BillingClass>) {
 }
 
 /** Billed users and subscribers on this server — what the license poll reports. */
-export async function countBilled(): Promise<{ users: number; subscribers: number }> {
-  return tally(await billingClasses());
+export async function countBilled(opts: { byRole?: boolean } = {}): Promise<{ users: number; subscribers: number }> {
+  return tally(await billingClasses(opts));
 }
 
 /**

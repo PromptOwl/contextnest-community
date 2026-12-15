@@ -84,7 +84,7 @@ Some examples:
 - A team role counts only once the team is **shared onto a nest**. Until then it reaches no nest, so it costs nothing.
 - When you write a document, the server makes you its reviewer automatically. That row does **not** take a seat. A reviewer role that someone else gives you does.
 - **Access keys** (headless, API-only identities) never take a seat.
-- **Signing up never takes a seat.** A new account is a viewer until someone gives it a role.
+- **Signing up never takes a seat**, except while a nest is at `org` visibility: then every account, a new one too, can read that nest and takes a seat. A new account is a viewer until someone gives it a role.
 
 To see the live counts, open **Settings → License**. The **Users** and **Editors** rows show *used of allowed*, and the info icon next to each explains what is counted.
 
@@ -112,7 +112,7 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 
 - signing up, and inviting people;
 - giving anyone **viewer** access to a **public** nest;
-- **lowering** someone's role. This frees their seat right away.
+- **lowering** someone's role. This frees their seat right away, unless they still have access to a private or organization nest.
 - anything a server already has. A server that is over its plan (for example, after moving to a smaller plan) keeps every person and role it has. Only *new* raises are refused until the count is back under the limit.
 
 > The check is best-effort. If two people grant the very last seat at the same moment, both may go through. Nothing breaks; the server is simply one over, and the next raise is refused.
@@ -125,7 +125,7 @@ A change that gives someone a priced role asks first, even when the plan has roo
 
 The confirmation is about this change, not about the person: it asks even when the person already holds that role somewhere else on the server, and it looks the same whether or not they have an account yet. A server can host several organizations, and a prompt that changed with someone's role elsewhere would tell one organization about another's people. Billing does not change: each person is billed once, at their highest role, so confirming a role someone already pays for costs nothing.
 
-This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
+This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access on a public nest and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
 
 Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, where `from` / `to` are `viewer`, `subscriber` (Editor) or `user`, and `from` is where this grant starts (`viewer` for a new one). Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
 
