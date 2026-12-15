@@ -40,6 +40,8 @@ export interface LicenseNotice {
   offerInstall: boolean;
   /** Admins may hide it for DISMISS_DAYS — never within CHANGE_SOON_DAYS of a change. */
   dismissible: boolean;
+  /** Where the CTA goes when it isn't "talk to PromptOwl" (e.g. Top up). */
+  url?: string;
 }
 
 /** Days left inside which a paid license starts to mention its end date. */
@@ -275,4 +277,75 @@ export function isDismissed(
 ): boolean {
   if (!notice.dismissible || !dismissed) return false;
   return dismissed.id === notice.id && now - dismissed.at < DISMISS_DAYS * 86_400_000;
+}
+
+// ─── Seats, credits, buying (self-hosted pays for itself) ─────────────────
+
+/** How seats are billed, for every seat tooltip (S5). */
+export const SEAT_TOOLTIP =
+  "$10 a seat for everyone with access to your private nests. AI agents and public nests are free. " +
+  "Each person counts once, however many nests they can open. Own model keys (BYOK) are Enterprise only.";
+
+/** The server's out-of-credits copy (src/shared/credits-copy.ts); a test keeps them equal. */
+export const OUT_OF_CREDITS_ADMIN =
+  "This server has used all its PromptOwl credits. Top up to keep using AI. Nothing else is wrong.";
+export const OUT_OF_CREDITS_MEMBER = "AI is paused on this server until your admin adds credits. They've been told.";
+
+export interface LinkAction {
+  label: string;
+  url: string;
+  target?: "_blank";
+}
+
+const httpUrl = (u: unknown): u is string => typeof u === "string" && /^https?:\/\//i.test(u);
+
+/**
+ * A refused AI call (402 out_of_credits, or the same in a stream's error):
+ * the message as the server worded it for this person, and for admins (the
+ * body carries top_up_url) Top up and Turn on auto top-up. null = not this.
+ */
+export function outOfCreditsActions(
+  body: { code?: string; error?: string; top_up_url?: string } | null | undefined,
+): { message: string; actions: LinkAction[] } | null {
+  if (body?.code !== "out_of_credits") return null;
+  const url = body.top_up_url;
+  return {
+    message: body.error || OUT_OF_CREDITS_MEMBER,
+    actions: httpUrl(url)
+      ? [
+          { label: "Top up", url, target: "_blank" },
+          { label: "Turn on auto top-up", url, target: "_blank" },
+        ]
+      : [],
+  };
+}
+
+/** The admin banner's credits notice: low, or empty. Per state, so dismissing low never hides empty. */
+export function creditsNotice(lic: AdminLicense | null): LicenseNotice | null {
+  const c = lic?.credits;
+  if (!c || !(c.low || c.empty) || !httpUrl(c.top_up_url)) return null;
+  return {
+    id: c.empty ? "credits-empty" : "credits-low",
+    level: "warning",
+    title: c.empty ? "PromptOwl credits used up" : "PromptOwl credits running low",
+    body: c.empty ? OUT_OF_CREDITS_ADMIN : "This server's PromptOwl credits are running low. Top up so AI keeps working.",
+    cta: "Top up",
+    url: c.top_up_url,
+    contact: safeContact(lic?.contact),
+    offerInstall: false,
+    dismissible: !c.empty,
+  };
+}
+
+/** Settings → License: Upgrade to Self-Hosted on Free, Manage billing otherwise (S6). */
+export function billingLink(lic: AdminLicense | null): { label: string; url: string } | null {
+  if (!lic || !httpUrl(lic.manage_url)) return null;
+  return { label: lic.plan === "free" ? "Upgrade to Self-Hosted" : "Manage billing", url: lic.manage_url };
+}
+
+/** A 402 plan_limit: Buy seats, only when the body carries upgrade_url (admins). */
+export function planLimitAction(
+  body: { code?: string; upgrade_url?: string } | null | undefined,
+): { label: string; url: string } | null {
+  return body?.code === "plan_limit" && httpUrl(body.upgrade_url) ? { label: "Buy seats", url: body.upgrade_url } : null;
 }

@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { getAdminLicense, type AdminLicense, type LicenseStatus } from "../lib/api";
 import {
   adminLicenseNotice,
+  creditsNotice,
+  planLimitAction,
   DISMISS_DAYS,
   isDismissed,
   neutralReadOnlyNotice,
@@ -56,7 +58,7 @@ export function LicenseNoticeCard({
         <Icon className="h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate font-medium">{notice.title}</span>
         {notice.cta && (
-          <a href={notice.contact.url} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 underline">
+          <a href={notice.url ?? notice.contact.url} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 underline">
             {notice.cta}
             <ExternalLink className="h-3 w-3" />
           </a>
@@ -80,7 +82,7 @@ export function LicenseNoticeCard({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {notice.cta && (
                 <Button size="sm" asChild>
-                  <a href={notice.contact.url} target="_blank" rel="noreferrer">
+                  <a href={notice.url ?? notice.contact.url} target="_blank" rel="noreferrer">
                     {notice.cta}
                     <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
                   </a>
@@ -92,7 +94,7 @@ export function LicenseNoticeCard({
                   Install a new key
                 </Button>
               )}
-              {notice.cta && (
+              {notice.cta && !notice.url && (
                 <a
                   href={`mailto:${notice.contact.email}`}
                   className="inline-flex items-center gap-1 text-xs underline opacity-80 hover:opacity-100"
@@ -146,7 +148,7 @@ function readDismissal(): { id: string; at: number } | null {
  * App-wide license notice.
  *
  * Server admins and the key's owner see the specifics (trial days left, end of
- * a grace period, seats, a lapsed key) with a way to talk to PromptOwl. Anyone
+ * a grace period, seats, a lapsed key, credits running low) with a way to fix it. Anyone
  * else sees nothing at all — until the workspace actually becomes read-only,
  * and then only the neutral line. Admin notices can be hidden for
  * DISMISS_DAYS, except in the last few days before something changes.
@@ -173,20 +175,22 @@ export function LicenseBanner({
   const [dismissed, setDismissed] = useState(readDismissal);
 
   // A role grant hit the plan's limit (lib/api dispatches it). The dialog
-  // already shows why; an admin also gets the way to change plans.
-  const manageUrl = lic?.manage_url;
+  // already shows why; an admin (the 402 carries upgrade_url) also gets Buy seats.
   useEffect(() => {
-    if (!manageUrl) return;
-    const onLimit = () =>
+    const onLimit = (e: Event) => {
+      const buy = planLimitAction((e as CustomEvent).detail);
+      if (!buy) return;
       toast("Your plan's limit was reached", {
-        description: "Change your plan with PromptOwl to add more people.",
-        action: { label: "Manage plan", onClick: () => window.open(manageUrl, "_blank", "noopener") },
+        description: "Buy seats on PromptOwl to add more people.",
+        action: { label: buy.label, onClick: () => window.open(buy.url, "_blank", "noopener") },
       });
+    };
     window.addEventListener("license:plan-limit", onLimit);
     return () => window.removeEventListener("license:plan-limit", onLimit);
-  }, [manageUrl]);
+  }, []);
 
-  const notice = lic ? adminLicenseNotice(lic) : readOnly ? neutralReadOnlyNotice() : null;
+  // Credits low or used up come first for admins: AI is what stops.
+  const notice = lic ? (creditsNotice(lic) ?? adminLicenseNotice(lic)) : readOnly ? neutralReadOnlyNotice() : null;
   if (!notice || isDismissed(notice, dismissed)) return null;
   return (
     <LicenseNoticeCard

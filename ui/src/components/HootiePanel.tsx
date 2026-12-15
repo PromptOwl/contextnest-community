@@ -29,6 +29,7 @@ import {
   AlertCircle,
   FileText,
   PanelRightClose,
+  ExternalLink,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,7 @@ import { preloadDocumentPage, useSourcePrefetch } from "@/lib/source-prefetch";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import hootieIcon from "../assets/hootie.svg";
 import { hootieNoKeyCopy } from "../lib/model-key-copy";
+import { outOfCreditsActions, type LinkAction } from "../lib/license-messages";
 import {
   HOOTIE_PANEL_DEFAULT,
   clampPanelWidth,
@@ -95,6 +97,8 @@ interface Message {
   status?: string;
   /** Assistant only: the model call failed; content is the explanation. */
   failed?: boolean;
+  /** Assistant only, failed: what fixes it (out of credits: Top up, for admins). */
+  actions?: LinkAction[];
   /** Assistant only: answered without tools, and why. */
   answerOnly?: HootieAnswerOnly | null;
   /** Assistant only: answered on PromptOwl's gateway after the own key failed (po-1419). */
@@ -374,7 +378,10 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
             // PO-1657: what shaped it, drawn by the card renderer, closed.
             if (d.shaped) setMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, cards: [...(m.cards ?? []), d.shaped!] } : m)));
           },
-          error: (text) => patch({ content: text, failed: true, pending: false }),
+          error: (text, body) => {
+            const credits = outOfCreditsActions(body);
+            patch({ content: credits?.message ?? text, actions: credits?.actions, failed: true, pending: false });
+          },
         },
         ctrl.signal,
       );
@@ -387,8 +394,10 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
       if (ctrl.signal.aborted) {
         setMessages((prev) => prev.filter((m) => m.id !== answerId && m.id !== userId));
       } else {
+        const credits = outOfCreditsActions(e?.body);
         patch({
-          content: e?.message || `${name} couldn't answer that.`,
+          content: credits?.message ?? (e?.message || `${name} couldn't answer that.`),
+          actions: credits?.actions,
           failed: true,
           pending: false,
         });
@@ -841,7 +850,21 @@ export function AnswerBubble({
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>{message.content}</span>
+        <div className="min-w-0 space-y-2">
+          <span>{message.content}</span>
+          {!!message.actions?.length && (
+            <div className="flex flex-wrap gap-2">
+              {message.actions.map((a) => (
+                <Button key={a.label} size="sm" variant="outline" asChild>
+                  <a href={a.url} target={a.target} rel="noreferrer">
+                    {a.label}
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                  </a>
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     );
   }

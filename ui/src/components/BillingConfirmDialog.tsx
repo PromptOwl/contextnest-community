@@ -13,7 +13,7 @@ import { BILLING_CONFIRM_EVENT, type BillingChange, type BillingConfirmRequest }
 
 /** Each billing class in the words Settings → License uses (pricing spec v21). */
 export const BILLING_CLASS_LABEL: Record<BillingChange["from"], string> = {
-  viewer: "Viewer (free)",
+  viewer: "Viewer",
   subscriber: "Editor",
   user: "User (owner, admin or reviewer)",
 };
@@ -58,6 +58,13 @@ export function BillingConfirmHost() {
           <AlertDialogTitle>This gives someone a billed role</AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="space-y-2">
+              {current?.visibility && (
+                <p data-testid="billing-confirm-visibility">
+                  Making this nest private adds up to {current.changes.length}{" "}
+                  {current.changes.length === 1 ? "seat" : "seats"}: everyone with access to a private nest takes a
+                  $10 seat.
+                </p>
+              )}
               <p>
                 Each person is billed once, at their highest role, so someone who already holds this role is not
                 billed again. This change moves:

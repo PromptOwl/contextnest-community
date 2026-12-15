@@ -12,7 +12,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { LicenseNoticeCard, useAdminLicense } from "../../../components/LicenseNotice";
-import { adminLicenseNotice, safeContact } from "../../../lib/license-messages";
+import { adminLicenseNotice, billingLink, creditsNotice, safeContact, SEAT_TOOLTIP } from "../../../lib/license-messages";
 
 const TIER_LABELS: Record<string, string> = {
   community: "Community",
@@ -82,11 +82,6 @@ function Row({ label, children }: { label: React.ReactNode; children: React.Reac
   );
 }
 
-/**
- * Settings → License. What this server is licensed for and how it stands
- * against that, with one way to change any of it: talk to PromptOwl. Licenses
- * are sales-led, so there is nothing to buy here, only someone to reach.
- */
 /** Replace this server's key in place — e.g. after PromptOwl issues a new one. */
 function ReplaceKey({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
@@ -141,6 +136,11 @@ function ReplaceKey({ onDone }: { onDone: () => void }) {
   );
 }
 
+/**
+ * Settings → License. What this server is licensed for and how it stands
+ * against that: Upgrade to Self-Hosted (Free) or Manage billing on
+ * PromptOwl's page for this key, or talk to PromptOwl.
+ */
 export function LicensePanel() {
   const { lic, refresh } = useAdminLicense(true, 60 * 1000);
   if (!lic) {
@@ -150,8 +150,9 @@ export function LicensePanel() {
       </div>
     );
   }
-  const notice = adminLicenseNotice(lic);
+  const notice = creditsNotice(lic) ?? adminLicenseNotice(lic);
   const contact = safeContact(lic.contact);
+  const billing = billingLink(lic);
   const { licensed, used } = lic.seats;
   return (
     <div className="space-y-4">
@@ -179,7 +180,7 @@ export function LicensePanel() {
               label={
                 <Counted
                   label="Users"
-                  help={`${countLine(used, "users", licensed)} Each person counts once, at their highest role on any nest. Users are the license admin, superadmins, nest owners, and anyone who is an admin or reviewer on a nest. Invited people with no role and viewers are free and don't count. Over the limit nobody loses access; only making someone a user is blocked.`}
+                  help={`${countLine(used, "users", licensed)} ${SEAT_TOOLTIP} Users are the license admin, superadmins, nest owners, nest admins and reviewers, and everyone with access to a private nest. Over the limit nobody loses access; only new seats are blocked.`}
                 />
               }
             >
@@ -190,7 +191,7 @@ export function LicensePanel() {
                 label={
                   <Counted
                     label="Editors"
-                    help={`${countLine(lic.subscribers.used, "editors", lic.subscribers.licensed)} Editors are people whose highest role is editor: they can write but not approve. Someone who is also an admin or reviewer anywhere counts as a user instead. Viewers are free.${lic.subscribers.licensed === 0 ? " On this plan, adding an editor needs an upgrade." : ""}${lic.plan === "self_hosted" ? " On Self-Hosted, each editor is counted and billed per person." : ""}`}
+                    help={`${countLine(lic.subscribers.used, "editors", lic.subscribers.licensed)} Editors are people who can write on a public nest but not approve. Anyone with access to a private nest, or who is an admin or reviewer anywhere, counts as a user instead. ${SEAT_TOOLTIP}${lic.subscribers.licensed === 0 ? " On this plan, adding an editor needs an upgrade." : ""}`}
                   />
                 }
               >
@@ -213,6 +214,14 @@ export function LicensePanel() {
             </Row>
             {lic.grace_ends_at && (
               <Row label="Keeps working until">{fmt(lic.grace_ends_at)}</Row>
+            )}
+            {lic.credits && (
+              <Row label="PromptOwl credits">
+                <span data-testid="license-credits">
+                  {lic.credits.balance.toLocaleString()}
+                  {lic.credits.empty ? " (used up)" : lic.credits.low ? " (running low)" : ""}
+                </span>
+              </Row>
             )}
             <Row label="Own model keys or LLM gateway">
               <span data-testid="license-byok">{lic.byok ? "On" : "Off"}</span>
@@ -240,20 +249,21 @@ export function LicensePanel() {
         <CardHeader>
           <CardTitle className="text-base">Add seats, renew, or change plans</CardTitle>
           <CardDescription>
-            Licenses are arranged with the PromptOwl team: more seats, moving
-            from a trial to a paid license, Enterprise features such as SSO,
-            HIPAA or your own model keys, or anything about your terms.
+            Buy Self-Hosted seats or manage billing on PromptOwl's page for
+            this server. Talk to the PromptOwl team for Enterprise features
+            such as SSO, HIPAA or your own model keys (BYOK is Enterprise
+            only), or anything about your terms.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-3">
-          {lic.manage_url && (
+          {billing && (
             <Button asChild>
-              <a href={lic.manage_url} target="_blank" rel="noreferrer">
-                Manage plan <ExternalLink className="h-4 w-4 ml-1.5" />
+              <a href={billing.url} target="_blank" rel="noreferrer">
+                {billing.label} <ExternalLink className="h-4 w-4 ml-1.5" />
               </a>
             </Button>
           )}
-          <Button asChild variant={lic.manage_url ? "outline" : "default"}>
+          <Button asChild variant={billing ? "outline" : "default"}>
             <a href={contact.url} target="_blank" rel="noreferrer">
               Talk to PromptOwl <ExternalLink className="h-4 w-4 ml-1.5" />
             </a>

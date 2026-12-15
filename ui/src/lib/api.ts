@@ -104,7 +104,7 @@ async function request<T = any>(
       const ok = await new Promise<boolean>((resolve) => {
         const changes = ((data.changes ?? []) as BillingChange[]).map((c) => ({ ...c, name: (c.email && names?.[c.email.toLowerCase()]) || undefined }));
         const ev = new CustomEvent<BillingConfirmRequest>(BILLING_CONFIRM_EVENT, {
-          detail: { changes, resolve },
+          detail: { changes, resolve, visibility: /\/visibility$/.test(path) },
           cancelable: true,
         });
         if (window.dispatchEvent(ev)) resolve(false); // no host mounted
@@ -208,6 +208,8 @@ export interface BillingChange {
 export interface BillingConfirmRequest {
   changes: BillingChange[];
   resolve: (confirmed: boolean) => void;
+  /** Making a public nest private: everyone with access there takes a seat. */
+  visibility?: boolean;
 }
 export const BILLING_CONFIRM_EVENT = "billing:confirm";
 
@@ -751,8 +753,10 @@ export interface AdminLicense extends LicenseTerms {
   /** Editors in use and the cap (null = unlimited, 0 = needs a paid plan). */
   subscribers?: { licensed: number | null; used: number };
   max_account_owners?: number | null;
-  /** PromptOwl's page for this key: plan and Upgrade. */
+  /** Buy Self-Hosted / Manage billing: PromptOwl's page for this key. */
   manage_url?: string | null;
+  /** The licence owner's PromptOwl credit wallet; null = none reported. */
+  credits?: { balance: number; low: boolean; empty: boolean; top_up_url: string } | null;
 }
 
 export async function getAdminLicense() {
@@ -5800,7 +5804,8 @@ export async function chatWithHootie(
       /** PO-1657: what shaped this answer. */
       shaped?: import("../../../src/hootie/cards").ShapedCard;
     }) => void;
-    error?: (message: string) => void;
+    /** `body`: the whole error event (out_of_credits carries code and top_up_url). */
+    error?: (message: string, body?: { code?: string; error?: string; top_up_url?: string }) => void;
   },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -5850,7 +5855,7 @@ export async function chatWithHootie(
     else if (event === "status") on.status?.({ tool: String(payload.tool ?? ""), text: String(payload.text ?? "") });
     else if (event === "card") on.card?.(payload);
     else if (event === "done") on.done?.(payload);
-    else if (event === "error") on.error?.(payload.error ?? "Something went wrong.");
+    else if (event === "error") on.error?.(payload.error ?? "Something went wrong.", payload);
   };
   for (;;) {
     const { value, done } = await reader.read();
