@@ -50,7 +50,7 @@ const CHAIN = [
   ['Brand Voice', 'Plain and warm.'],
 ];
 
-test.describe('Graph: context pull replay', () => {
+test.describe('Graph: context pull replay', { tag: ['@regression', '@area-retrieval-visibility', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test.afterEach(async ({ primary_user }) => {

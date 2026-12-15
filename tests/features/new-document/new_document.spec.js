@@ -34,7 +34,7 @@ const WRITE = { timeout: 60_000 };
 /** The toast a new document's Publish shows. */
 const publishedToast = (title) => `"${title}" published — it's now live and available for use.`;
 
-test.describe('New document', () => {
+test.describe('New document', { tag: ['@regression', '@area-content-documents-tables-and-views', '@journey-invited-member', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

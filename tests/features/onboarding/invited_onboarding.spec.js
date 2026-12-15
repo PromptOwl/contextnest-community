@@ -58,7 +58,7 @@ async function signIn(page, account) {
   await expect(page.getByTestId('user-menu-trigger')).toBeVisible(SLOW);
 }
 
-test.describe('An invited person is not a first run', () => {
+test.describe('An invited person is not a first run', { tag: ['@regression', '@area-first-run-and-self-host', '@journey-invited-member'] }, () => {
   test.skip(!primaryRole, 'primary_user is needed. See tests/env.template.');
   test.describe.configure({ mode: 'serial' });
 

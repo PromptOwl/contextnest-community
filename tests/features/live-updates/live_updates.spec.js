@@ -50,7 +50,7 @@ async function openInMyWork(page, title) {
   await expect(page.getByTestId('review-pane-approve')).toBeVisible({ timeout: 15_000 });
 }
 
-test.describe('Live updates', () => {
+test.describe('Live updates', { tag: ['@regression', '@area-stream-and-pins'] }, () => {
   test.skip(!secondaryRole, NEEDS_SECOND_ACCOUNT);
 
   test('CN-LIVE-001 #767 W-1: a change withdrawn while its pane is open loses Publish at once', async ({ primary_user, secondary_user, commonFunction }) => {

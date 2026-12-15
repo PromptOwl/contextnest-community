@@ -23,7 +23,7 @@ import { samples } from '../../src/lib/roles.js';
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe('No friction: the walk of Rollup 13', () => {
+test.describe('No friction: the walk of Rollup 13', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@area-sharing-visibility-and-access'] }, () => {
   test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user must be configured. See tests/env.template.');
 
   let seeded = null;

@@ -89,7 +89,7 @@ function stubGrid(count, overrides = () => ({})) {
   );
 }
 
-test.describe('Community Dashboard', () => {
+test.describe('Community Dashboard', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // ══════════════════════════════════════════════════════════════════════════

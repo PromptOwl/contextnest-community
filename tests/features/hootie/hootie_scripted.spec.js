@@ -40,7 +40,7 @@ const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 const SLOW = { timeout: 30_000 };
 
-test.describe('Hootie on Home (scripted model)', () => {
+test.describe('Hootie on Home (scripted model)', { tag: ['@regression', '@area-hootie-nest-agent'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   const cleanups = [];
