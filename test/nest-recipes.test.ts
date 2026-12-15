@@ -397,6 +397,69 @@ describe("AC6: MCP nest_create {recipe} and context_recipes", () => {
   });
 });
 
+// ─── DEC-1 (decision 2026-12-15): one billing confirm per user action ────────
+//
+// A recipe adds no person but its creator (a manifest names nobody, AC10), and
+// the creator's own grants are made by the server (decision item 2): applying
+// a recipe never asks. Whatever a recipe raises, an unconfirmed apply is never
+// half-done: either the whole recipe applies, or ONE 409 billing_confirm comes
+// back before anything exists (no nest, no grants).
+
+describe("DEC-1: applying a recipe asks at most once, before anything is applied", () => {
+  /** POST /nests without X-Confirm-Billing (jsonRequest always sends it). */
+  const unconfirmedCreate = async (u: User, body: Record<string, unknown>) => {
+    const res = await app.request("/nests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${u.apiKey}` },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status as number, data: await res.json() };
+  };
+
+  it("DEC-1: REST create with a creator-only recipe, unconfirmed → 201 and the whole recipe applied (no billing_confirm)", async () => {
+    const r = await unconfirmedCreate(owner, { name: "DEC1 REST ideas", recipe: "ideation" });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    expect(r.data.recipe.status, JSON.stringify(r.data.recipe)).toBe("applied");
+    expect(r.data.recipe.items.filter((i: any) => i.action === "failed")).toEqual([]);
+    const ch = await jsonRequest(app, "GET", `/nests/${r.data.nest.id}/channels`, undefined, owner.apiKey);
+    expect(ch.data.channels.map((c: any) => c.name)).toContain("weekly-review");
+  });
+
+  it("DEC-1: an unconfirmed recipe create is never half-applied: 201 applied, or one 409 billing_confirm and no nest at all", async () => {
+    const name = "DEC1 all or nothing";
+    const r = await unconfirmedCreate(owner, { name, recipe: "product-factory" });
+    if (r.status === 409) {
+      expect(r.data.code).toBe("billing_confirm");
+      expect(Array.isArray(r.data.changes) && r.data.changes.length).toBeTruthy();
+      expect(await db.get("SELECT id FROM nests WHERE name = ?", [name])).toBeUndefined();
+    } else {
+      expect(r.status, JSON.stringify(r.data)).toBe(201);
+      expect(r.data.recipe.status, JSON.stringify(r.data.recipe)).toBe("applied");
+    }
+  });
+
+  it("DEC-1: MCP nest_create with a creator-only recipe never returns BILLING_CONFIRMATION_REQUIRED and applies the whole recipe", async () => {
+    const r = await rpc("/mcp", "nest_create", { name: "DEC1 MCP factory", recipe: "product-factory" }, owner.apiKey);
+    expect(r.text).not.toMatch(/confirm_billing|billed role/);
+    expect(r.text).toMatch(/Recipe product-factory: applied/);
+    const ch = await jsonRequest(app, "GET", `/nests/${r.data.nest.id}/channels`, undefined, owner.apiKey);
+    expect(ch.data.channels.map((c: any) => c.name)).toEqual(expect.arrayContaining(["builds", "releases"]));
+  });
+
+  it("DEC-1: MCP context_onboarding_update create_nest with a recipe never asks and applies it", async () => {
+    await resetAuthRateLimit();
+    const fresh = await registerUser(app, "nora@recipes.test", "Nora New"); // onboarding makes one nest per person
+    const r = await rpc("/mcp", "context_onboarding_update", { action: "create_nest", name: "DEC1 Nora ops", recipe: "operations" }, fresh.apiKey);
+    expect(r.text).not.toMatch(/confirm_billing|billed role/);
+    expect(r.text).toMatch(/Recipe operations: applied/);
+  });
+
+  it("DEC-1: the same MCP nest_create confirmed (confirm_billing: true) applies the whole recipe too", async () => {
+    const r = await rpc("/mcp", "nest_create", { name: "DEC1 MCP confirmed", recipe: "gtm-factory", confirm_billing: true }, owner.apiKey);
+    expect(r.text).toMatch(/Recipe gtm-factory: applied/);
+  });
+});
+
 // ─── AC7: suggested agents become recommendations ────────────────────────────
 
 describe("AC7: a recipe's suggested agents show as recommendations until hired", () => {

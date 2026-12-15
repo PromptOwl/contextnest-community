@@ -561,7 +561,8 @@ describe("AC-C2-06: leave and add a member (group only)", () => {
   it("AC-C2-06 MCP: leave and add through context_conversations", async () => {
     const left = await callTool(sam.apiKey, "context_conversations", { action: "leave", conversation: groupId });
     expect(left.isError, left.text).toBe(false);
-    const add = await callTool(alice.apiKey, "context_conversations", { action: "add", conversation: groupId, member: sam.email });
+    // Adding a person to a team chat on a private nest is a billed seat: one confirm per call (DEC-1).
+    const add = await callTool(alice.apiKey, "context_conversations", { action: "add", conversation: groupId, member: sam.email, confirm_billing: true });
     expect(add.isError, add.text).toBe(false);
     expect(add.data.conversation.members.map((m: any) => m.email)).toContain(sam.email);
   });
@@ -674,12 +675,14 @@ describe("AC-C2-08: private channels — create, invite, join, leave, members, m
     const m = await callTool(alice.apiKey, "context_channel_members", { channel: "mcp-private" });
     expect(m.isError, m.text).toBe(false);
     expect(m.data.members.map((x: any) => x.email)).toEqual([alice.email]);
-    const inv = await callTool(alice.apiKey, "context_channel_members", { action: "invite", channel: "mcp-private", member: rita.email });
+    // Creating the channel never asks about alice herself (a server-made grant, DEC-1 item 2);
+    // inviting a person on a private nest is a billed seat: confirmed with the call.
+    const inv = await callTool(alice.apiKey, "context_channel_members", { action: "invite", channel: "mcp-private", member: rita.email, confirm_billing: true });
     expect(inv.isError, inv.text).toBe(false);
     expect((await channel(rita, "mcp-private")).status).toBe(200);
     const nope = await callTool(sam.apiKey, "context_channel_members", { action: "join", channel: "mcp-private" });
     expect(nope.isError).toBe(true);
-    const join = await callTool(sam.apiKey, "context_channel_members", { action: "join", channel: "general" });
+    const join = await callTool(sam.apiKey, "context_channel_members", { action: "join", channel: "general", confirm_billing: true });
     expect(join.isError, join.text).toBe(false);
     const leave = await callTool(rita.apiKey, "context_channel_members", { action: "leave", channel: "mcp-private" });
     expect(leave.isError, leave.text).toBe(false);

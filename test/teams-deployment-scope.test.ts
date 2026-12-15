@@ -158,8 +158,9 @@ describe("MCP: context_nest_teams", () => {
   });
 
   it("shares and unshares a team at REST parity", async () => {
-    const shared = await callTeams(bobNest, { action: "share", team_id: financeId }, bob.apiKey);
-    expect(shared.isError).toBe(false);
+    // A team shared onto a private nest takes seats: one confirm for the call (DEC-1).
+    const shared = await callTeams(bobNest, { action: "share", team_id: financeId, confirm_billing: true }, bob.apiKey);
+    expect(shared.isError, shared.text).toBe(false);
     const rest = await jsonRequest(app, "GET", `/nests/${bobNest}/teams`, undefined, bob.apiKey);
     expect(rest.data.teams.map((t: any) => t.teamId)).toContain(financeId);
 

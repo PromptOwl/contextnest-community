@@ -144,7 +144,9 @@ async function chat(user: User, message: string) {
 }
 const confirmCard = (events: SseEvent[]) => events.filter((e) => e.event === "card" && e.data.kind === "confirm").map((e) => e.data);
 const resultsAfter = (round: number) => modelRounds[round + 1].messages.at(-1).content as any[];
-const confirm = (user: User, body: unknown) => post("/hootie/confirm", user, body);
+const confirm = (user: User, body: unknown, headers: Record<string, string> = {}) => post("/hootie/confirm", user, body, headers);
+/** A DM on a private nest adds a billed seat: the person confirms it with the card (DEC-1). */
+const BILLING_OK = { "X-Confirm-Billing": "true" };
 async function titles(nest: string): Promise<string[]> {
   const r = await jsonRequest(app, "GET", `/nests/${nest}/nodes?limit=200`, undefined, priya.apiKey);
   return (r.data.nodes ?? []).map((n: any) => n.title ?? n.frontmatter?.title);
@@ -620,7 +622,7 @@ describe("H-B10/H-B11: messages", () => {
     expect(card.actions[0].recipients[0]).toBe("Dana");
     expect(card.actions[0].fields[0]).toMatchObject({ key: "body", value: "Can you take the renewal terms? @Dana", editable: true });
 
-    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] }, BILLING_OK);
     expect(res.status).toBe(200);
     expect(res.data.results[0].ok, res.data.results[0].text).toBe(true);
     expect(mcpCalls.map((c) => c.tool)).toEqual(["context_conversations", "context_comment"]);
@@ -637,7 +639,7 @@ describe("H-B10/H-B11: messages", () => {
     const { events } = await chat(priya, "tell Olga the renewal terms are hers");
     const [card] = confirmCard(events);
     expect(card.actions[0].fields[0].value).toBe("Hey @Olga Petrova, the renewal terms are yours.");
-    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+    const res = await confirm(priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] }, BILLING_OK);
     expect(res.data.results[0].ok, res.data.results[0].text).toBe(true);
     expect(mcpCalls.find((c) => c.tool === "context_comment")!.args.body).toBe("Hey @(Olga Petrova), the renewal terms are yours.");
     // M-4: the text as edited on the card, full names still kept whole.
