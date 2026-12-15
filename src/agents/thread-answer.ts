@@ -60,6 +60,14 @@ export function wasAnswered(err: unknown): boolean {
   return !!(err && typeof err === "object" && (err as { answered?: boolean }).answered);
 }
 
+/** A settled answer's new time: now, so since-readers get it, unless it opens a
+ *  thread that has replies already (it stays first). For UPDATE annotation_comments. */
+export function settledAtExpr(db: ReturnType<typeof getDb>): string {
+  const t = "annotation_comments";
+  return `CASE WHEN NOT EXISTS (SELECT 1 FROM ${t} o WHERE o.thread_id = ${t}.thread_id AND o.created_at < ${t}.created_at)
+    AND EXISTS (SELECT 1 FROM ${t} o WHERE o.thread_id = ${t}.thread_id AND o.id <> ${t}.id) THEN ${t}.created_at ELSE ${nowMsExpr(db)} END`;
+}
+
 export class ThreadAnswer {
   private text_ = "";
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -157,7 +165,7 @@ export class ThreadAnswer {
   private async write(body: string, client: ClientMetadata, change: "stream" | undefined, settled = false): Promise<void> {
     const db = getDb();
     await db.run(
-      `UPDATE annotation_comments SET body = ?, client_json = ?${settled ? `, created_at = ${nowMsExpr(db)}` : ""} WHERE id = ? AND thread_id = ?`,
+      `UPDATE annotation_comments SET body = ?, client_json = ?${settled ? `, created_at = ${settledAtExpr(db)}` : ""} WHERE id = ? AND thread_id = ?`,
       [body, serializeClient(client), this.messageId, this.threadId],
     );
     this.changed(change);

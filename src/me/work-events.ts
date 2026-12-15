@@ -55,8 +55,6 @@ export type WorkChange = "work" | "chat";
 export function announceWork(userId: string, what: WorkChange): void {
   if (what === "chat") {
     invalidateChatUnread(userId);
-    // Their nest or channel access changed: ask again before the next chat event.
-    forgetHearing(userId);
   }
   oncePerBurst(`${what}:${userId}`, () => {
     emitChatEvent(personTopic(userId), { type: what === "work" ? "work.changed" : "chat.changed" });
@@ -192,8 +190,9 @@ export async function mayHearChat(ev: StoredChatEvent, userId: string): Promise<
   return cached(userId, key, async () => (await containerReadVerdict(ev.nestId, container, userId)) !== false);
 }
 
-/** Drop one person's cached answers (they were added to or removed from a nest). */
-function forgetHearing(userId: string): void {
+/** Drop one person's cached answers (they were added to or removed from a nest).
+ *  Only those paths call it: every chat message calling it emptied the cache. */
+export function forgetHearing(userId: string): void {
   hearCache.delete(userId);
   hearEpoch.set(userId, (hearEpoch.get(userId) ?? 0) + 1);
 }

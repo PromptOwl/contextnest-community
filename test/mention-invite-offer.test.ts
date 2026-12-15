@@ -132,8 +132,9 @@ describe("PO-1625: a mention of someone outside the nest offers an explicit invi
     expect(r.needs_access![0].display_name).toBe("Sal Outsider");
     expect(canShare(r, sal.email)).toBe(true);
     expect(r.nest_level).toBe("read");
-    expect(r).not.toHaveProperty("not_in_nest");
-    expect(r).not.toHaveProperty("invite_action");
+    // The pre-PO-1788 fields stay for outside clients, and agree with needs_access.
+    expect((r as any).not_in_nest.map((p: Off) => p.email)).toEqual([sal.email]);
+    expect((r as any).invite_action).toBe("share");
     expect(await collaborators()).not.toContain(sal.email);
     expect((await get(sal, `/nests/${nestId}`)).status).toBe(404);
   });

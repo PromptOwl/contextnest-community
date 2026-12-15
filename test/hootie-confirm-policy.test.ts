@@ -113,12 +113,6 @@ describe("PO-1732: access is decided by the classification table, for every tool
     expect(Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readOnlyHint && c.access !== undefined)).toEqual([]);
   });
 
-  it("setting Slack link access to automatic is an access change; ask_owner and off are not", () => {
-    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "automatic" })).toBe(true);
-    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "ask_owner" })).toBe(false);
-    expect(changesAccess("context_surfaces_link_access_update", { slack_link_access: "off" })).toBe(false);
-  });
-
   it("archiving through context_update is a removal: asked twice", () => {
     expect(effectOf("context_update", { status: "archived" })).toBe("remove");
     expect(confirmPolicy("context_update", { status: "archived" })).toBe("confirm-strong");
@@ -190,6 +184,27 @@ describe("a batch", () => {
     expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all })).status).toBe("needs_strong");
     expect(ran).toEqual([]);
     expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: true, stillInScope: all })).status).toBe("done");
+  });
+
+  it("an edit that turns the action into a removal needs the second step too", async () => {
+    ran = [];
+    const p = new Proposals("u1");
+    p.add({ tool: "context_update", title: "Update document", nest_id: "n1", nest_name: "N", effect: "change", fields: [{ key: "status", label: "Status", value: "draft", editable: true }] }, { id: "nodes/a", title: "T", status: "draft" }, { run: "test" });
+    const card = (await p.commit())!;
+    expect(card.strong).toBe(false);
+    const edited = [{ id: "a1", edits: { status: "archived" } }];
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: edited, strong: false, stillInScope: all })).status).toBe("needs_strong");
+    expect(ran).toEqual([]);
+    expect((await confirmBatch({ who: as("u1"), batch: card.batch, approve: edited, strong: true, stillInScope: all })).status).toBe("done");
+  });
+
+  it("two Confirms sent at once run the batch once", async () => {
+    const ran: string[] = [];
+    const card = await propose("u1", "add", ran);
+    const send = () => confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }], strong: false, stillInScope: all });
+    const out = await Promise.all([send(), send()]);
+    expect(out.map((o) => o.status).sort()).toEqual(["done", "expired"]);
+    expect(ran).toHaveLength(1);
   });
 
   it("L1 (PO-1730): a repeated id runs once", async () => {

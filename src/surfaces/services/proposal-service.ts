@@ -385,7 +385,7 @@ export async function retryWithdrawals(nowMs = Date.now()): Promise<number> {
 /** A speaker's name as plain text in a nest draft: no markdown (links, images,
  *  headings, emphasis), no HTML, one line, at most 60 characters (#688 review). */
 export function safeSpeakerName(name: string | null): string {
-  return (name ?? "a Slack member").replace(/[\r\n<>_*`|[\]()!#~\\]/g, " ").slice(0, 60);
+  return (name ?? "a Slack member").replace(/[\u0000-\u001f\u007f<>_*`|[\]()!#~\\]/g, " ").slice(0, 60);
 }
 
 /**

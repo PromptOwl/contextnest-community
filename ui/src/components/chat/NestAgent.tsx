@@ -22,7 +22,7 @@
  * may approve, EX-7), explained before it is on; a card it saved says so and
  * offers Undo (EX-1, EX-9); Undo after someone changed it shows what would be
  * lost and asks again (EX-10); `ApproveAlwaysRow` in the agent's panel shows
- * it and turns it off (EX-11); `ApproveAlwaysList` in nest settings (EX-14).
+ * it and turns it off (EX-11); `ApproveAlwaysPanel` in nest settings (EX-14).
  */
 import { useEffect, useState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";

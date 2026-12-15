@@ -37,6 +37,7 @@
  */
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
+import { withNodeWriteLock } from "../shared/node-write-lock.js";
 import { engineCache } from "../nodes/engine.js";
 import { archiveNode, canArchiveNode } from "../nodes/service.js";
 import { approve } from "../governance/review-service.js";
@@ -56,11 +57,8 @@ import { lineDiff, locateCard, refreshCard, rememberDismissal, saveMark, suggest
 const KIND = "approve_always";
 /** It ends by itself after this many days (PROPOSED in the ticket). */
 const APPROVE_ALWAYS_DAYS = 90;
-/** At most this many saves an hour per consent; past it, it asks (EX-16, PROPOSED). `CHANNEL_APPROVE_ALWAYS_PER_HOUR`, default 5. */
-export function approveAlwaysPerHour(): number {
-  const n = Number(process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR);
-  return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 5;
-}
+/** At most this many saves an hour per consent; past it, it asks (EX-16, PROPOSED). */
+export const approveAlwaysPerHour = (): number => config.CHANNEL_APPROVE_ALWAYS_PER_HOUR;
 /** Undo is offered for one day after a save (EX-9). */
 const UNDO_HOURS = 24;
 
@@ -255,9 +253,6 @@ export async function getApproveAlways(caller: Caller & Partial<Signed>, rawName
 export async function setApproveAlways(caller: Caller & Signed, rawName: unknown, enabled: unknown): Promise<{ approve_always: ApproveAlwaysView }> {
   if (typeof enabled !== "boolean") throw new ValidationError("enabled must be true or false");
   const { node, view } = await readableChannel(caller, rawName);
-  const { channelPostRefusal } = await import("./channel-service.js");
-  const refusal = await channelPostRefusal(caller.nestId, node.id, caller.userId, caller.userEmail);
-  if (refusal) throw new ForbiddenError(refusal.error);
   const current = await consentFor(caller.nestId, node.id);
   if (!enabled) {
     if (current) {
@@ -277,7 +272,10 @@ export async function setApproveAlways(caller: Caller & Signed, rawName: unknown
     }
     return { approve_always: await viewFor(caller, node.id, view.name, !!view.private) };
   }
-  // Turning on.
+  // Turning on. Turning off needs no post right: an admin ends it in an archived channel too.
+  const { channelPostRefusal } = await import("./channel-service.js");
+  const refusal = await channelPostRefusal(caller.nestId, node.id, caller.userId, caller.userEmail);
+  if (refusal) throw new ForbiddenError(refusal.error);
   if (await agentPrincipalOf(caller.userId)) throw new ForbiddenError(ONLY_SIGNED_IN);
   if (!caller.signedIn) throw new ForbiddenError(ONLY_SIGNED_IN);
   if (view.private || (await isPrivateContainer(caller.nestId, node.id))) throw new ValidationError("Approve always is for public channels only.");
@@ -285,8 +283,6 @@ export async function setApproveAlways(caller: Caller & Signed, rawName: unknown
   if (!may.ok) throw new ForbiddenError(may.reason ?? NOT_FOR_YOU);
   if (current && current.user_id !== caller.userId) throw new ConflictError(`${current.user_name} has Approve always here. One person per channel.`);
   if (!current) {
-    // The person joins the channel, so leaving it ends this (the ticket's scope).
-    await addPersonMember(caller.nestId, node.id, { email: caller.userEmail.toLowerCase(), userId: caller.userId }, caller.userEmail.toLowerCase()).catch(() => false);
     await getDb().run(
       `INSERT INTO stream_marks (user_id, nest_id, kind, ref, subject, at) VALUES (?, ?, '${KIND}', ?, ?, ?)
        ON CONFLICT (user_id, nest_id, kind, ref, subject) DO NOTHING`,
@@ -301,6 +297,8 @@ export async function setApproveAlways(caller: Caller & Signed, rawName: unknown
       await endConsent(caller.nestId, { user_id: caller.userId, channel_id: node.id, agent_node: NEST_AGENT_NODE } as Consent);
       throw new ConflictError(`${others[0].user_name} has Approve always here. One person per channel.`);
     }
+    // The person joins the channel, so leaving it ends this (the ticket's scope). After the 409, so a refusal leaves nothing.
+    await addPersonMember(caller.nestId, node.id, { email: caller.userEmail.toLowerCase(), userId: caller.userId }, caller.userEmail.toLowerCase()).catch(() => false);
   }
   return { approve_always: await viewFor(caller, node.id, view.name, false) };
 }
@@ -393,7 +391,7 @@ export async function maybeApproveAlways(opts: {
     await withCardLock(opts.messageId, async () => {
       const fresh = await locateCard(nestId, channelId, opts.messageId);
       if (!fresh.mark.withdrawn) await saveMark(fresh, { auto_note: why });
-    }).catch(() => {});
+    }).catch((err) => console.error("[approve-always] card note failed", err));
     return "asked" as const;
   };
   try {
@@ -438,42 +436,44 @@ export async function maybeApproveAlways(opts: {
     if (!(opts.sourceAuthors ?? []).some((a) => a.toLowerCase() === holder)) {
       return await ask(`Approve always saves only talk ${c.user_name} took part in. ${c.user_name} did not speak here, so a person who can approve decides this one.`);
     }
-    // EX-16: a limit per hour.
-    const limit = approveAlwaysPerHour();
-    if ((await savesInLastHour(nestId, channelId, c.user_email)) >= limit) {
-      return await ask(`Approve always paused: ${limit} saved in the last hour. A person decides this one.`);
-    }
-    if (approveAlwaysTestHooks.beforeSave) await approveAlwaysTestHooks.beforeSave();
-    // From here on, under the card's lock and on the card as it is now (red
-    // team, rollup 8): a person's Dismiss, or a withdrawal, that landed during
-    // the checks above wins, and nothing is written over it.
-    const outcome = await withCardLock(opts.messageId, async (): Promise<"saved" | "asked" | "withdrawn"> => {
-      loc = await locateCard(nestId, channelId, opts.messageId);
-      if (loc.mark.withdrawn) return "withdrawn";
-      // Already holding the lock: write the note directly (ask would wait on itself).
-      const askLocked = async (why: string) => {
-        await saveMark(loc, { auto_note: why }).catch(() => {});
-        return "asked" as const;
-      };
-      // EX-15: read again just before the save. Off wins.
-      const still = await consentFor(nestId, channelId);
-      if (!still || still.user_id !== c.user_id) return await askLocked("Approve always was turned off. A person decides this one.");
-      // Publish exactly the version the card showed (PO-1552 review). If the
-      // draft moved on, nothing is saved: the card is refreshed to the draft as
-      // it is now, and a person decides.
-      const now = await getCurrentVersion(nestId, opts.nodeId);
-      if (now !== loc.mark.version) {
-        await refreshCard(nestId, loc, {
-          auto_note: "The draft changed after this card was made, so Approve always did not save it. The card shows it as it is now: a person decides.",
-        }).catch(() => askLocked("The draft changed after this card was made, so Approve always did not save it. A person decides this one."));
-        return "asked";
+    // EX-16: a limit per hour. Count and save hold one lock per channel, so two cards at once cannot both pass it.
+    const outcome = await withNodeWriteLock(`approve-always::${nestId}::${channelId}`, async () => {
+      const limit = approveAlwaysPerHour();
+      if ((await savesInLastHour(nestId, channelId, c.user_email)) >= limit) {
+        return await ask(`Approve always paused: ${limit} saved in the last hour. A person decides this one.`);
       }
-      await approve({ nestId, nodeId: opts.nodeId, approvedBy: c.user_email, note: `Approved by Approve always for ${c.user_name} in #${c.channel}`, baseUrl: opts.baseUrl ?? config.PUBLIC_BASE_URL });
-      const at = new Date().toISOString();
-      // The version it saved: Undo compares against it (EX-10).
-      const savedVersion = await getCurrentVersion(nestId, opts.nodeId).catch(() => null);
-      await saveMark(loc, { auto: { by: c.user_email, at, version: savedVersion }, auto_note: undefined, error: undefined });
-      return "saved";
+      if (approveAlwaysTestHooks.beforeSave) await approveAlwaysTestHooks.beforeSave();
+      // From here on, under the card's lock and on the card as it is now (red
+      // team, rollup 8): a person's Dismiss, or a withdrawal, that landed during
+      // the checks above wins, and nothing is written over it.
+      return await withCardLock(opts.messageId, async (): Promise<"saved" | "asked" | "withdrawn"> => {
+        loc = await locateCard(nestId, channelId, opts.messageId);
+        if (loc.mark.withdrawn) return "withdrawn";
+        // Already holding the lock: write the note directly (ask would wait on itself).
+        const askLocked = async (why: string) => {
+          await saveMark(loc, { auto_note: why }).catch(() => {});
+          return "asked" as const;
+        };
+        // EX-15: read again just before the save. Off wins.
+        const still = await consentFor(nestId, channelId);
+        if (!still || still.user_id !== c.user_id) return await askLocked("Approve always was turned off. A person decides this one.");
+        // Publish exactly the version the card showed (PO-1552 review). If the
+        // draft moved on, nothing is saved: the card is refreshed to the draft as
+        // it is now, and a person decides.
+        const now = await getCurrentVersion(nestId, opts.nodeId);
+        if (now !== loc.mark.version) {
+          await refreshCard(nestId, loc, {
+            auto_note: "The draft changed after this card was made, so Approve always did not save it. The card shows it as it is now: a person decides.",
+          }).catch(() => askLocked("The draft changed after this card was made, so Approve always did not save it. A person decides this one."));
+          return "asked";
+        }
+        await approve({ nestId, nodeId: opts.nodeId, approvedBy: c.user_email, note: `Approved by Approve always for ${c.user_name} in #${c.channel}`, baseUrl: opts.baseUrl ?? config.PUBLIC_BASE_URL });
+        const at = new Date().toISOString();
+        // The version it saved: Undo compares against it (EX-10).
+        const savedVersion = await getCurrentVersion(nestId, opts.nodeId).catch(() => null);
+        await saveMark(loc, { auto: { by: c.user_email, at, version: savedVersion }, auto_note: undefined, error: undefined });
+        return "saved";
+      });
     });
     if (outcome === "withdrawn") return "none";
     if (outcome === "asked") return "asked";

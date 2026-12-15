@@ -42,6 +42,8 @@ export class Principal {
     /** An answer posted in a channel: what every member there can read
      *  narrows every read (audience.ts). Null: the person's own access. */
     readonly audience: ChannelAudience | null = null,
+    /** May contribute as an org contributor: false for a nest-scoped, read-only or agent key (context_ask_nest). */
+    readonly contributor: boolean = true,
   ) {
     this.nests = new Map(nests.map((n) => [n.id, n]));
   }
@@ -123,7 +125,7 @@ export async function resolvePrincipal(
   userId: string,
   email: string,
   baseUrl: string,
-  opts: { nestId?: string | null; sessionAlive?: () => Promise<boolean>; audience?: ChannelAudience | null } = {},
+  opts: { nestId?: string | null; sessionAlive?: () => Promise<boolean>; audience?: ChannelAudience | null; contributor?: boolean } = {},
 ): Promise<Principal> {
   const nestId = opts.nestId ?? null;
   if (nestId) {
@@ -132,12 +134,12 @@ export async function resolvePrincipal(
     const one: ReadableNest[] = admitted
       ? [{ id: nestId, name: nest!.name, permission: config.AUTH_MODE === "open" ? "owner" : access!.permission, pinned: false, document_count: null }]
       : [];
-    return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive, opts.audience ?? null);
+    return new Principal(userId, email, baseUrl, one, nestId, opts.sessionAlive, opts.audience ?? null, opts.contributor);
   }
   // Loaded on use: the MCP routes reach back into the conversation path.
   const { buildNestIndex } = await import("../mcp/server-routes.js");
   const [index, system] = await Promise.all([buildNestIndex(userId, null), systemNestId().catch(() => null)]);
   // Hootie's own system nest frames answers; it is never a source (PO-1656).
   const nests = index.filter((n) => n.id !== system).map(({ id, name, permission, pinned, document_count }) => ({ id, name, permission, pinned, document_count }));
-  return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive);
+  return new Principal(userId, email, baseUrl, nests, null, opts.sessionAlive, opts.audience ?? null, opts.contributor);
 }

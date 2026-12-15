@@ -328,3 +328,39 @@ describe("rollup 8: '@nest remember this' is the listener's ask, not a question 
     expect((r.data.mentions ?? []).some((m: any) => m.wake === "sent")).toBe(false);
   });
 });
+
+describe("review (rollup 8): a streamed answer's settle time", () => {
+  const place = (threadId: string | null) => ({ nestId, nodeId: GENERAL, threadId, author: "hootie", client: { model_answer: true }, askedBy: alice.email, authorName: "Hootie" });
+  const firstOf = async (threadId: string) => {
+    const { getDb } = await import("../src/db/client.js");
+    return ((await getDb().get("SELECT id FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC LIMIT 1", [threadId])) as { id: string }).id;
+  };
+
+  it("an answer that opens a thread stays first when someone replied while it streamed", async () => {
+    const { ThreadAnswer } = await import("../src/agents/thread-answer.js");
+    const a = await ThreadAnswer.open(place(null));
+    await sleep(5);
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${GENERAL}/annotations/${a.threadId}/comments`, { body: "me too" }, rita.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    await a.settle("Three tiers.");
+    expect(await firstOf(a.threadId)).toBe(a.messageId);
+  });
+
+  it("an answer whose process died is handed to a since-reader once it is past the longest turn", async () => {
+    const { ThreadAnswer } = await import("../src/agents/thread-answer.js");
+    const { LONGEST_TURN_MS } = await import("../src/hootie/turn.js");
+    const { getDb } = await import("../src/db/client.js");
+    const a = await ThreadAnswer.open(place(null)); // never settled: the process "died"
+    const old = new Date(Date.now() - LONGEST_TURN_MS - 60_000).toISOString().replace("T", " ").slice(0, 23);
+    await getDb().run("UPDATE annotation_comments SET created_at = ? WHERE id = ?", [old, a.messageId]);
+    const later = await post(alice, "a later post");
+    // The first read settles it at "now", which a since-read holds back one ms: the next read gets it.
+    const since = (s: string) => jsonRequest(app, "GET", `/nests/${nestId}/channels/general?since=${s}`, undefined, rita.apiKey).then((r) => r.data);
+    const first = await since(await firstOf(later.data.thread.id));
+    await sleep(5);
+    const read = { messages: [...first.messages, ...(await since(first.next_since)).messages] };
+    const got = read.messages.find((m: any) => m.id === a.messageId);
+    expect(got, JSON.stringify(read.messages.map((m: any) => m.id))).toBeTruthy();
+    expect(got.streaming).toBeUndefined();
+  });
+});

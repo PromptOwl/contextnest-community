@@ -12,6 +12,9 @@ import { z } from "zod";
 // vitest, where each test sets DATA_ROOT/PROMPTOWL_KEY before
 // vi.resetModules() re-imports this file; overriding would clobber
 // that test setup and the suite would all read the dev .env values.
+// E2E_SERVER is the same exception for the e2e launcher
+// (tests/e2e-server/start.mjs): a checkout .env would replace its DATA_ROOT
+// and PORT, and the test server would write to the dev database.
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const envCandidates = [
@@ -19,7 +22,7 @@ const envCandidates = [
   join(__dirname, "..", ".env"),
 ];
 const envFileLoaded = envCandidates.find((p) => existsSync(p)) || null;
-const isTestRun = !!process.env.VITEST;
+const isTestRun = !!process.env.VITEST || !!process.env.E2E_SERVER;
 if (envFileLoaded && !isTestRun) {
   dotenv.config({ path: envFileLoaded, override: true });
 }
@@ -839,13 +842,52 @@ export const config = {
   /**
    * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
    * https URL and writes nodes into the caller's nest with the default ontology
-   * prompt. Default ON: it only spends model credits when a model key is
-   * configured, and is rate limited per person. Off, or with no model key, the
-   * welcome screen hands the same prompt to the person's connected agent.
-   * Superadmin-editable at runtime via /admin/settings (distill_enabled).
+   * prompt. Default ON: it runs only with an own model key (distillCredential,
+   * never PromptOwl credits), and is rate limited per person. Off, or with no
+   * model key, the welcome screen hands the same prompt to the person's
+   * connected agent. Superadmin-editable at runtime via /admin/settings
+   * (distill_enabled).
    */
   get DISTILL_ENABLED(): boolean {
     return process.env.DISTILL_ENABLED !== "false";
+  },
+  /**
+   * The PromptOwl-hosted server (nest.promptowl.ai): the distill uses only
+   * the model gateway in Server settings and ignores a nest's own key.
+   */
+  get DISTILL_SERVER_KEY_ONLY(): boolean {
+    return process.env.DISTILL_SERVER_KEY_ONLY === "true";
+  },
+  /**
+   * The Google OAuth web client of this server, for the Distill page. A
+   * person connects Google Drive with it, so a Drive folder or file can be
+   * distilled. The feature is on when both are set. Editable via /admin/settings.
+   */
+  get GOOGLE_DRIVE_CLIENT_ID(): string | null {
+    return process.env.GOOGLE_DRIVE_CLIENT_ID || null;
+  },
+  get GOOGLE_DRIVE_CLIENT_SECRET(): string | null {
+    return process.env.GOOGLE_DRIVE_CLIENT_SECRET || null;
+  },
+  /**
+   * The GitHub App of this server, for the Distill page. A person connects a
+   * GitHub account with it, so a private repository can be distilled. The
+   * feature is on when all five are set. Editable via /admin/settings.
+   */
+  get GITHUB_APP_ID(): string | null {
+    return process.env.GITHUB_APP_ID || null;
+  },
+  get GITHUB_APP_SLUG(): string | null {
+    return process.env.GITHUB_APP_SLUG || null;
+  },
+  get GITHUB_APP_CLIENT_ID(): string | null {
+    return process.env.GITHUB_APP_CLIENT_ID || null;
+  },
+  get GITHUB_APP_CLIENT_SECRET(): string | null {
+    return process.env.GITHUB_APP_CLIENT_SECRET || null;
+  },
+  get GITHUB_APP_PRIVATE_KEY(): string | null {
+    return process.env.GITHUB_APP_PRIVATE_KEY || null;
   },
   /**
    * Self-serve Slack (PO-1185): any signed-in person may connect their own
@@ -1052,6 +1094,11 @@ export const config = {
   get CHANNEL_TURN_CHECK_PER_DAY(): number {
     const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_PER_DAY));
     return Number.isFinite(n) && n >= 1 && n <= 10_000 ? n : 200;
+  },
+  /** Approve always (PO-1552): most saves an hour per consent (1 to 100; default 5). Past it, it asks. */
+  get CHANNEL_APPROVE_ALWAYS_PER_HOUR(): number {
+    const n = Number(process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR);
+    return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 5;
   },
   /** The small model the check uses (the gateway resolves the name). */
   get CHANNEL_TURN_CHECK_MODEL(): string {
