@@ -112,17 +112,27 @@ test.describe('Collaborators', () => {
    * paid seat asks first ("This gives someone a billed role"); the case
    * confirms it, as the admin would.
    */
+  /** The billing confirm while it is open (a closing one fades out with data-state="closed"). */
+  const billingOpen = (page) => page.page.locator('[data-testid="billing-confirm-dialog"][data-state="open"]');
+
   async function addThroughUi(page, email, roleLabel) {
     await page.addPerson(email, roleLabel);
     const settle = () =>
       Promise.race([
         page.row(email).waitFor({ state: 'visible', ...WRITE }).then(() => 'added'),
         page.errorAlert.first().waitFor({ state: 'visible', ...WRITE }).then(() => 'error'),
-        page.billingDialog.waitFor({ state: 'visible', ...WRITE }).then(() => 'billing'),
+        billingOpen(page).waitFor({ state: 'visible', ...WRITE }).then(() => 'billing'),
       ]);
     let outcome = await settle();
-    if (outcome === 'billing') {
-      await page.billingConfirm.click();
+    // PO-1868: on a private nest the add itself takes a seat, and "Also make
+    // them a reviewer" asks again for the reviewer role: confirm each one.
+    // The next ask reuses the same dialog: wait for the confirmed request, then
+    // count the dialog only while it is open (not while it fades out).
+    for (let asked = 0; outcome === 'billing' && asked < 3; asked++) {
+      await Promise.all([
+        page.page.waitForResponse((r) => r.request().headers()['x-confirm-billing'] === 'true', WRITE),
+        page.billingConfirm.click(),
+      ]);
       outcome = await settle();
     }
     if (outcome === 'error') {
@@ -376,7 +386,14 @@ test.describe('Collaborators', () => {
     await owner.page.inviteReviewer.click();
     await addThroughUi(owner.page, email, 'Viewer');
 
-    await expect.poll(() => owner.api.isNestReviewer(owner.nest.id, email), WRITE).toBe(true);
+    // PO-1868: on a private nest the add and the reviewer role each ask; the
+    // second ask can open after the row shows, so confirm it when it does.
+    await expect
+      .poll(async () => {
+        if (await billingOpen(owner.page).isVisible()) await owner.page.billingConfirm.click().catch(() => {});
+        return owner.api.isNestReviewer(owner.nest.id, email);
+      }, WRITE)
+      .toBe(true);
     await expect(owner.page.rowReviewer(email)).toBeChecked(WRITE);
   });
 
@@ -466,6 +483,8 @@ test.describe('Collaborators', () => {
 
     await owner.page.goto(owner.nest.id);
     await owner.page.shareTeam(team.name);
+    // PO-1868: a team shared onto a private nest makes its members seats.
+    await owner.page.billingConfirm.click();
 
     await expect(owner.page.toasts.filter({ hasText: 'Team shared' })).toBeVisible(WRITE);
     const shared = (await owner.api.nestTeams(owner.nest.id)).find((t) => t.teamId === team.id);
@@ -689,6 +708,8 @@ test.describe('Collaborators', () => {
     if (!health.shared_deployment) {
       await owner.page.headerVisibility.click();
       await owner.page.headerVisibilityOption('org').click();
+      // PO-1868: an org nest makes every account a seat, so it asks first.
+      await owner.page.billingConfirm.click();
       await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
       await expect(owner.page.headerVisibility).toHaveText(/Organization/);
     }

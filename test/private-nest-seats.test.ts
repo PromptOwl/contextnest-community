@@ -303,6 +303,18 @@ describe("S5 grants, teams, MCP, over plan, visibility (unlimited unless set)", 
     }
   });
 
+  it("S5 an add the server refuses anyway is refused before the billing confirm", async () => {
+    const nest = await newNest("No-op adds");
+    expect((await share(reader.email, "read", nest)).status).toBe(201);
+    const again = await unconfirmed("POST", `/nests/${nest}/collaborators`, { email: reader.email, permission: "read" }, owner);
+    expect(again.status).toBe(409);
+    expect(again.data.code).not.toBe("billing_confirm");
+    expect(again.data.error).toMatch(/already has access/);
+    const self = await unconfirmed("POST", `/nests/${nest}/collaborators`, { email: owner.email, permission: "read" }, owner);
+    expect(self.data.code).not.toBe("billing_confirm");
+    expect(self.data.error).toMatch(/owner already has full access|can't add yourself/);
+  });
+
   it("S5 regression: on a public nest authors and approvers bill as before", async () => {
     const pub = await newNest("Public authors", "public");
     const w = await registerUser(app, mail("pub-writer"));

@@ -89,10 +89,12 @@ test.describe('No friction: the walk of Rollup 13', () => {
     await page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
 
-    // Add to the nest: one click, and they are in #general.
+    // Add to the nest: one click, and they are in #general. On a private nest
+    // the add takes a seat (PO-1868), so the billing confirm comes first.
     const card = await offer();
     await expect(page.getByTestId('mention-invite-prompt')).toHaveCount(1);
     await card.getByTestId('mention-invite-nest').click();
+    await page.getByTestId('billing-confirm').click();
     await expect(page.getByText(`${outsider} is in this nest and in #general`)).toBeVisible();
     await expect(sheet.getByTestId('mention-invite-prompt')).toHaveCount(0);
     const list = await primary_user.chatApi.listCollaborators(seeded.nestId);
@@ -118,6 +120,8 @@ test.describe('No friction: the walk of Rollup 13', () => {
     await expect(box).toBeFocused();
     await box.fill(`w5-${Date.now()}@outside.example.com`);
     await page.getByRole('button', { name: 'Send invite' }).click();
+    // PO-1868: a new person on a private nest takes a seat; confirm it.
+    await page.getByTestId('billing-confirm').click();
     await expect(box).toHaveValue('');
     await expect(box).toBeFocused();
   });
