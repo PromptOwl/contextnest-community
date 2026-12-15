@@ -10,7 +10,9 @@ import { recordOutbound, senderFor, type OutboundContext } from "./outbound-log.
 import { announceWorkTo } from "../me/work-events.js";
 
 export interface InboxRow {
-  nestId: string;
+  /** The nest the row is about; null for an account-level notice, which is
+   *  about the person and no nest (W-1: "You no longer have access to …"). */
+  nestId: string | null;
   userEmail: string;
   kind: string;
   subjectId: string;
@@ -55,7 +57,7 @@ export async function insertNotification(
     channel: "inbox",
     ...senderFor(from),
     ...rest,
-    nestId: rest.nestId ?? row.nestId,
+    nestId: rest.nestId ?? row.nestId ?? undefined,
     recipients: [email],
     subject: row.kind,
     body: row.message,

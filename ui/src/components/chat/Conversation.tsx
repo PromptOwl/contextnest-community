@@ -1,16 +1,18 @@
 /**
  * The conversation pane (PO-1200, AC-C3-03, AC-C3-04, AC-C3-09): the
- * channel's header, its posts oldest first in author groups with date lines
- * and the "New" line, "Load older" at the top, a "Jump to latest" pill while
- * scrolled up, and the composer pinned under the list. The list keeps its
- * place: new messages scroll it only when it was already at the end.
+ * channel's header, its posts oldest first with date lines and the "New"
+ * line, each post with its thread under it (`InlineThread`: newest replies,
+ * "N more replies", Reply in place; PO-1790), "Load older" at the top, a
+ * "Jump to latest" pill while scrolled up, and the composer pinned under the
+ * list. The list keeps its place: new messages scroll it only when it was
+ * already at the end.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, Loader2, Lock, MessagesSquare, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { AgentHandle, ChannelPost, ChannelSummary } from "../../lib/api";
+import type { AgentHandle, ChannelMessage, ChannelPost, ChannelSummary } from "../../lib/api";
 import { channelLabel, type TimelineState } from "../../lib/channels";
 import { buildConversation, newLineAnchor, sortChronological } from "../../lib/chat-grouping";
 import { messageFeatures } from "../../lib/chat-harness";
@@ -20,6 +22,7 @@ import type { MentionMember } from "../MarkdownEditor/picker-match";
 import { ChatComposer, MENTION_EXTRAS, PostRefusal } from "./ChatComposer";
 import { MessageRow, messageActions, type MessageAction, type MessageRowProps } from "./MessageRow";
 import { ConversationIcon } from "./Presence";
+import { InlineThread, type ThreadRead } from "./InlineThread";
 
 const NO_ONE: ReadonlySet<string> = new Set();
 import { EmptyState } from "./States";
@@ -35,16 +38,23 @@ export interface ConversationProps {
   canManage: boolean;
   people: MentionMember[];
   agents: AgentHandle[];
-  openThread: string | null;
+  /** The thread shown in full under its post (the address's `thread`). */
+  expanded: string | null;
+  /** That thread's read. */
+  thread: ThreadRead;
   /** A thread (or message) arrived at by link: scroll to it and flash it. */
   highlightThread: string | null;
+  /** The reply a link named: scrolled to and flashed once its thread shows. */
+  highlightMessage?: string | null;
   draft: string;
   onDraft: (next: string) => void;
   onPost: (body: string) => Promise<void>;
-  onOpenThread: (post: ChannelPost) => void;
+  onReply: (post: ChannelPost, body: string) => Promise<void>;
+  /** Show a thread in full where it is; null shows it collapsed again. */
+  onExpand: (post: ChannelPost | null) => void;
   onSetResolved: (post: ChannelPost, resolved: boolean) => void;
   onPromote: (post: ChannelPost) => void;
-  onCopyLink: (post: ChannelPost) => void;
+  onCopyLink: (post: ChannelPost, messageId?: string) => void;
   onLoadMore: () => Promise<void>;
   onOpenNode: (nodeId: string) => void;
   /** An owner or admin: the empty @-list offers to register an agent (PO-1557). */
@@ -65,12 +75,12 @@ export interface ConversationProps {
   onType?: () => void;
   /** Who is around now, by lowercased login (C2), for a dm's header. */
   online?: ReadonlySet<string>;
-  /** Extra per-post actions (C1: react, edit, delete, pin, save). */
-  extraActions?: (post: ChannelPost) => MessageAction[];
-  /** Rendered under a post's body (C1: reactions). */
-  renderUnder?: (post: ChannelPost) => ReactNode;
+  /** Extra per-message actions (C1: react, edit, delete, pin, save). */
+  extraActions?: (m: ChannelMessage | ChannelPost, isPost: boolean) => MessageAction[];
+  /** Rendered under a message's body (C1: reactions). */
+  renderUnder?: (m: ChannelMessage | ChannelPost) => ReactNode;
   /** Per-row state the page owns (C1: editing in place). */
-  rowProps?: (post: ChannelPost) => Partial<MessageRowProps>;
+  rowProps?: (m: ChannelMessage | ChannelPost) => Partial<MessageRowProps>;
 }
 
 export function Conversation(p: ConversationProps) {
@@ -89,7 +99,27 @@ export function Conversation(p: ConversationProps) {
   const anchor = useMemo(() => newLineAnchor(sortChronological(state.posts), p.unreadAtOpen, p.me), [state.posts, p.unreadAtOpen, p.me]);
   const newBefore = useRef<string | null>(null);
   if (newBefore.current === null && anchor) newBefore.current = anchor;
-  const rows = useMemo(() => buildConversation(state.posts, { newBefore: newBefore.current }), [state.posts]);
+  // A linked thread older than the loaded page still shows, in its place.
+  const linked = p.thread.data?.post;
+  const posts = useMemo(
+    () => (linked && linked.id === p.expanded && !state.posts.some((x) => x.id === linked.id) ? [...state.posts, linked] : state.posts),
+    [state.posts, linked, p.expanded],
+  );
+  // Every post heads itself: its thread and its Reply sit under it.
+  const rows = useMemo(
+    () => buildConversation(posts, { newBefore: newBefore.current }).map((r) => (r.kind === "message" ? { ...r, first: true, last: true } : r)),
+    [posts],
+  );
+  const canReply = channel.can_post && !channel.archived;
+  // One reply box open at a time; drafts are kept per post.
+  const [replying, setReplying] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const startReply = (post: ChannelPost) => {
+    setReplying(post.id);
+    requestAnimationFrame(() =>
+      listRef.current?.querySelector<HTMLElement>(`[data-thread="${CSS.escape(post.id)}"] [data-testid="inline-reply-composer"]`)?.scrollIntoView({ block: "nearest" }),
+    );
+  };
 
   const measure = useCallback(() => {
     const el = listRef.current;
@@ -130,6 +160,14 @@ export function Conversation(p: ConversationProps) {
     if (atEnd.current) toEnd();
     else setArrived((n) => n + added);
   }, [count, toEnd]);
+  // A reply grows its post in place: stay at the end when already there.
+  const replyTotal = state.posts.reduce((n, x) => n + x.reply_count, 0);
+  const lastReplies = useRef(replyTotal);
+  useLayoutEffect(() => {
+    const grew = replyTotal > lastReplies.current;
+    lastReplies.current = replyTotal;
+    if (grew && atEnd.current) toEnd();
+  }, [replyTotal, toEnd]);
 
   const onScroll = () => {
     const el = listRef.current;
@@ -160,6 +198,18 @@ export function Conversation(p: ConversationProps) {
     if (!p.highlightThread || !settled.current) return;
     listRef.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(p.highlightThread)}"]`)?.scrollIntoView({ block: "center" });
   }, [p.highlightThread]);
+
+  // A reply named by a link: scroll to it once its expanded thread has drawn it.
+  const shownReply = useRef<string | null>(null);
+  const expandedLoaded = !!p.thread.data;
+  useEffect(() => {
+    const id = p.highlightMessage;
+    if (!id || shownReply.current === id || !expandedLoaded) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-testid="chat-reply"][data-message="${CSS.escape(id)}"]`);
+    if (!el) return;
+    shownReply.current = id;
+    el.scrollIntoView({ block: "center" });
+  }, [p.highlightMessage, expandedLoaded]);
 
   const pill = jumpPill(distance, arrived);
 
@@ -247,33 +297,53 @@ export function Conversation(p: ConversationProps) {
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-primary">New</span>
                 </div>
               ) : (
-                <MessageRow
-                  key={row.key}
-                  message={row.message}
-                  first={row.first}
-                  last={row.last}
-                  testId="chat-post"
-                  highlight={p.highlightThread === row.message.id}
-                  threadOpen={p.openThread === row.message.id}
-                  onOpenThread={() => p.onOpenThread(row.message)}
-                  onOpenNode={p.onOpenNode}
-                  {...(p.rowProps?.(row.message) ?? {})}
-                  actions={[
-                    ...messageActions({
-                      canPost: channel.can_post,
-                      canManage: p.canManage,
-                      archived: channel.archived,
-                      post: row.message,
-                      onReply: () => p.onOpenThread(row.message),
-                      onPromote: () => p.onPromote(row.message),
-                      onCopyLink: () => p.onCopyLink(row.message),
-                      onSetResolved: (to) => p.onSetResolved(row.message, to),
-                    }),
-                    ...(p.extraActions?.(row.message) ?? []),
-                  ]}
-                >
-                  {p.renderUnder?.(row.message)}
-                </MessageRow>
+                <div key={row.key}>
+                  <MessageRow
+                    message={row.message}
+                    first={row.first}
+                    last={row.last}
+                    testId="chat-post"
+                    highlight={p.highlightThread === row.message.id}
+                    onOpenNode={p.onOpenNode}
+                    {...(p.rowProps?.(row.message) ?? {})}
+                    actions={[
+                      ...messageActions({
+                        canPost: channel.can_post,
+                        canManage: p.canManage,
+                        archived: channel.archived,
+                        post: row.message,
+                        onReply: canReply ? () => startReply(row.message) : undefined,
+                        onPromote: () => p.onPromote(row.message),
+                        onCopyLink: () => p.onCopyLink(row.message),
+                        onSetResolved: (to) => p.onSetResolved(row.message, to),
+                      }),
+                      ...(p.extraActions?.(row.message, true) ?? []),
+                    ]}
+                  >
+                    {p.renderUnder?.(row.message)}
+                  </MessageRow>
+                  <InlineThread
+                    post={row.message}
+                    expanded={p.expanded === row.message.id}
+                    read={p.expanded === row.message.id ? p.thread : null}
+                    onToggle={() => p.onExpand(p.expanded === row.message.id ? null : row.message)}
+                    canReply={canReply}
+                    replying={replying === row.message.id}
+                    onReplying={(open) => (open ? startReply(row.message) : setReplying(null))}
+                    draft={replyDrafts[row.message.id] ?? ""}
+                    onDraft={(next) => setReplyDrafts((d) => ({ ...d, [row.message.id]: next }))}
+                    onReply={(body) => p.onReply(row.message, body)}
+                    people={p.people}
+                    agents={p.agents}
+                    extras={features.broadcast ? MENTION_EXTRAS : undefined}
+                    highlightMessage={p.highlightMessage}
+                    onCopyLink={(messageId) => p.onCopyLink(row.message, messageId)}
+                    onOpenNode={p.onOpenNode}
+                    extraActions={p.extraActions}
+                    renderUnder={p.renderUnder}
+                    rowProps={p.rowProps}
+                  />
+                </div>
               ),
             )
           )}

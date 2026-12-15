@@ -22,7 +22,8 @@
 export type OpenRequest = "review" | "deletion" | "access";
 
 export interface CountedNotice {
-  nest_id: string;
+  /** Null for an account-level notice (no nest, so never a request). */
+  nest_id: string | null;
   kind: string;
   open_request?: OpenRequest | null;
 }
@@ -45,7 +46,7 @@ export function myWorkTotals(input: {
 }) {
   const tasksCounted = input.tasksCounted ?? true;
   const countedElsewhere = (n: CountedNotice) =>
-    (n.kind === "assigned" && tasksCounted) || (!!n.open_request && input.decides(n.open_request, n.nest_id));
+    (n.kind === "assigned" && tasksCounted) || (!!n.open_request && !!n.nest_id && input.decides(n.open_request, n.nest_id));
   return {
     waiting_on_me_total: input.decidable + input.openMentions,
     assigned_open_total: input.openTasks,

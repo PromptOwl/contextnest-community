@@ -8,6 +8,6 @@ export function pendingInviteNestIds(
   notifications: Pick<WatcherNotification, "kind" | "nest_id">[] | undefined,
 ): Set<string> {
   return new Set(
-    (notifications ?? []).filter((n) => n.kind === "nest_invite").map((n) => n.nest_id),
+    (notifications ?? []).flatMap((n) => (n.kind === "nest_invite" && n.nest_id ? [n.nest_id] : [])),
   );
 }
