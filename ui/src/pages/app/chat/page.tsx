@@ -7,6 +7,7 @@
  * agents what the agents that write under my login have said.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { EmptyState } from "../../../components/EmptyState";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlignLeft, AtSign, Bot, ListTodo, MessageSquare, PanelLeft, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -240,7 +241,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             {n.channels.map((r) => (
               <Row key={r.key} testId="one-chat-channel" icon={<ChannelIcon private={r.private} className={ICON} />} label={r.label} count={r.unread} active={current?.kind === "channel" && current.nestId === r.nestId && current.channel === r.channel} onClick={() => openRow(r)} />
             ))}
-            {n.channels.length === 0 && !query && <p className="px-2 py-1 text-xs text-muted-foreground">No channels yet.</p>}
+            {n.channels.length === 0 && !query && <EmptyState compact title="No open channel in this nest." hint="Open the nest's Chat to see its channels." testId="empty-chat-nest" />}
           </Section>
         ))}
         {summary.isError && (
@@ -384,7 +385,17 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
           </Pane>
         )}
         <AddAgentDialog open={registering} onOpenChange={setRegistering} nests={canRegisterIn} defaultNest={scoped === "all" ? null : scoped} />
-        {!current && <p className="p-8 text-sm text-muted-foreground">{summary.isLoading ? "Loading chat…" : "Nothing to talk in yet. Ask a nest owner to add you, or to turn chat on."}</p>}
+        {!current &&
+          (summary.isLoading ? (
+            <p className="p-8 text-sm text-muted-foreground">Loading chat…</p>
+          ) : (
+            <EmptyState
+              icon={MessageSquare}
+              title="Chat is where the people and agents of your nests talk."
+              hint="Pick a channel on the left. A nest's channels show up here once someone adds you to it, or you make a nest of your own."
+              testId="empty-chat-all"
+            />
+          ))}
       </main>
     </div>,
   );

@@ -85,12 +85,21 @@ import { NodeTypeIcon } from "./NestView";
 import { NestPageHeader } from "./NestPageHeader";
 import { RunCost } from "./MetacognitionPanel";
 import { WEEKDAYS } from "../lib/keep-current";
+import { asDocumentListing } from "../lib/queries";
 
 interface Props {
   nestId: string;
   nestName: string;
   onBack: () => void;
 }
+
+/** The nest's documents, as every document surface lists them: a channel
+ *  (#general) is chat, never a step to wire in (walk W-2). */
+const documentNodes = (nestId: string) =>
+  listNodes(nestId)
+    .then((r) => asDocumentListing(nestId, r))
+    .then((r) => r.nodes)
+    .catch(() => []);
 
 const statusVariant = (
   s: string,
@@ -262,7 +271,7 @@ function EdgesPanel({ nestId }: { nestId: string }) {
       const [e, t, n] = await Promise.all([
         listEdges(nestId),
         listEdgeTypes(nestId),
-        listNodes(nestId).then((r) => r.nodes).catch(() => []),
+        documentNodes(nestId),
       ]);
       setEdges(e);
       setTypes(t);
@@ -808,7 +817,7 @@ function RunsPanel({ nestId, focusRunId }: { nestId: string; focusRunId?: string
         // Wider window (server clamps to 500) so childCount/chainAgents see
         // more of the tree — the eligibility checks derive from this list.
         listRuns(nestId, undefined, 500),
-        listNodes(nestId).then((x) => x.nodes).catch(() => []),
+        documentNodes(nestId),
       ]);
       setRuns(r);
       setNodes(n);
@@ -1578,7 +1587,7 @@ function CanvasPanel({ nestId }: { nestId: string }) {
       const [e, t, n, s] = await Promise.all([
         listEdges(nestId),
         listEdgeTypes(nestId),
-        listNodes(nestId).then((r) => r.nodes).catch(() => []),
+        documentNodes(nestId),
         listSchedules(nestId).catch(() => []),
       ]);
       setEdges(e);
@@ -2616,7 +2625,7 @@ function SchedulesPanel({ nestId }: { nestId: string }) {
     try {
       const [s, n] = await Promise.all([
         listSchedules(nestId),
-        listNodes(nestId).then((x) => x.nodes).catch(() => []),
+        documentNodes(nestId),
       ]);
       setSchedules(s);
       setNodes(n);

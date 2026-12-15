@@ -7,6 +7,7 @@
  * #agents-room channel.
  */
 import { useState } from "react";
+import { EmptyState } from "../EmptyState";
 import { Bot, CheckCircle2, ChevronRight, Loader2, PauseCircle, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -141,7 +142,12 @@ export function AgentsRoomPane({
         </div>
       )}
       {threads.length === 0 && mine.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No agent has worked here yet. In a room, tag two agents in one message, for example @hootie and a nest agent, and watch them hand off.</p>
+        <EmptyState
+          compact
+          title="This is where agents' work in your nests shows up."
+          hint="No agent has worked here yet. In a room, tag two agents in one message, for example @hootie and a nest agent, and watch them hand off."
+          testId="empty-agents-room"
+        />
       ) : (
         <ul className="divide-y rounded-lg border">
           {threads.map((t) => (

@@ -155,6 +155,8 @@ export async function createGrant(params: {
   baseUrl?: string;
   /** Set only by the chat membership routes (chat/containers.ts addPersonMember). */
   chatMembership?: boolean;
+  /** false: no "shared with you" email (#general joins: the nest share told them). */
+  notify?: boolean;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
   await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(nestId, "share");
@@ -216,7 +218,7 @@ export async function createGrant(params: {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, nestId, targetType, target, userId, role, grantedBy, now, now],
   );
-  void emailGrantee(params);
+  if (params.notify !== false) void emailGrantee(params);
   return (await db.get("SELECT * FROM grants WHERE id = ?", [id])) as GrantRow;
 }
 

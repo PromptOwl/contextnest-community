@@ -1056,6 +1056,14 @@ export const config = {
     return process.env.CHANNEL_OPENER !== "false";
   },
   /**
+   * Every ordinary nest starts with an open #general that everyone added to
+   * the nest is in (PO-1853, channels/general.ts). Team chat on only. On
+   * unless `GENERAL_CHANNEL=false`.
+   */
+  get GENERAL_CHANNEL(): boolean {
+    return process.env.GENERAL_CHANNEL !== "false";
+  },
+  /**
    * Cold start in channels, story 2 (PO-1550; decision D3, PROPOSED): a new
    * public channel starts with the nest agent ON, in asks mode (it reads only
    * what is said after it is on and runs only when someone asks it to

@@ -14,10 +14,10 @@
 import NewDocumentApi from './new_document_api.js';
 
 class NewFolderApi extends NewDocumentApi {
-  /** GET /nests/:id/folders — every folder path with its document counts. */
+  /** GET /nests/:id/folders — every folder path with its document counts, minus chat's (#general, PO-1853). */
   async listFolders(nestId) {
     const data = await this.expectOk('GET', `/nests/${nestId}/folders`);
-    return data?.folders ?? [];
+    return (data?.folders ?? []).filter((f) => f.path !== 'channels' && f.path !== 'conversations');
   }
 
   /** The folder paths alone, sorted ("alpha", "gtm", "gtm/deals"). */

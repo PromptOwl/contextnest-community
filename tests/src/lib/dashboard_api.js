@@ -264,8 +264,8 @@ class DashboardApi {
   }
 
   /**
-   * Settle the invite a fresh share raised, so the nest leaves Pending invites
-   * and lands in the grid — which is where the shared-card tests look for it.
+   * Settle the invite a fresh share raised (mark the notice read). The nest is
+   * in the grid either way since PO-1853 EX-12.
    * @param {string} nestId
    */
   async settleInvitesFor(nestId) {
@@ -274,14 +274,6 @@ class DashboardApi {
       await this.markNotificationsRead(invites.map((i) => i.id));
     }
     return invites.length;
-  }
-
-  /** Nest ids with an unread `nest_invite` row — excluded from the grid. */
-  async pendingInviteNestIds() {
-    const rows = await this.notifications();
-    return new Set(
-      rows.filter((n) => n.kind === 'nest_invite' && !n.read_at).map((n) => n.nest_id)
-    );
   }
 
   // ── Unsynced folders (server-admin only outside open mode) ───────────────

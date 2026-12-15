@@ -143,6 +143,9 @@ async function request<T = any>(
     if (offer && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(ACCESS_OFFER_EVENT, { detail: offer }));
     }
+    // Someone named who is not in the nest (409 `not_in_nest`, PO-1853 EX-9):
+    // the same card a write that named them opens, below.
+    dispatchInviteOffer(path, options.method ?? "GET", data);
     throw err;
   }
   // Every successful mutation invalidates the cached reads its result affects.
@@ -154,11 +157,15 @@ async function request<T = any>(
   // A write that named someone who lacks access (PO-1625, PO-1788): one
   // listener (MentionInviteHost) asks right after it whether to add them. The
   // caller's own handling of the response is unchanged.
+  dispatchInviteOffer(path, method, data);
+  return data as T;
+}
+
+function dispatchInviteOffer(path: string, method: string, data: unknown): void {
   const invite = mentionInviteFrom(path, method, data);
   if (invite && typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(MENTION_INVITE_EVENT, { detail: invite }));
   }
-  return data as T;
 }
 
 // ─── Read-cache invalidation ─────────────────────────────────────────────
@@ -4900,6 +4907,15 @@ export async function shareNestWithTeam(nestId: string, teamId: string) {
   });
 }
 
+/** Make a team from people already in the nest and share the nest with it,
+ *  in one step (PO-1853 EX-10). Each keeps their nest role. */
+export async function createTeamFromNest(nestId: string, name: string, members: string[]) {
+  return request<{ team: Team; teams: Array<{ teamId: string; teamName: string }> }>(`/nests/${nestId}/teams`, {
+    method: "POST",
+    body: JSON.stringify({ name, members }),
+  });
+}
+
 export async function unshareNestTeam(nestId: string, teamId: string) {
   return request(`/nests/${nestId}/teams/${teamId}`, { method: "DELETE" });
 }
@@ -5573,13 +5589,7 @@ export async function removeNodeWatcher(nestId: string, nodeId: string, email: s
   return r.watchers;
 }
 
-export async function listUnreadNotifications() {
-  return request<{ notifications: WatcherNotification[] }>(
-    "/me/notifications?unread=true",
-  );
-}
-
-/** Decline a nest invite — removes the caller's own access to that nest. */
+/** Leave a nest someone shared with you: removes your own access to it. */
 export async function leaveNest(nestId: string) {
   return request<{ left: boolean }>(`/me/nests/${nestId}/leave`, { method: "POST" });
 }

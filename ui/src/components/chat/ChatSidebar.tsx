@@ -6,6 +6,7 @@
  * Mentions in this nest. The same component is the phone's sheet.
  */
 import { useState, type ReactNode } from "react";
+import { EmptyState } from "../EmptyState";
 import { Archive, AtSign, Bookmark, ChevronRight, Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChannelSummary, MentionItem } from "../../lib/api";
@@ -113,9 +114,19 @@ export function ChatSidebar(p: ChatSidebarProps) {
             )
           }
         >
-          {live.length === 0 && (
-            <p className="px-2 py-1 text-xs text-muted-foreground">{query ? "No channel matches." : "No channels yet."}</p>
-          )}
+          {live.length === 0 &&
+            (query ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground">No channel matches.</p>
+            ) : (
+              <EmptyState
+                compact
+                title="No open channel."
+                readerHint="Someone who can edit this nest can make one."
+                steps={[{ label: "New channel", onClick: p.onNew, need: "write" }]}
+                permission={p.canManage ? "write" : "read"}
+                testId="empty-channels"
+              />
+            ))}
           {live.map((c) => {
             const active = c.name === p.selected;
             return (

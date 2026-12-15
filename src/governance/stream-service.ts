@@ -222,7 +222,7 @@ export function summarize(body: string, title?: string): string {
  */
 /** Not a chat container: a conversation, or a #channel-tagged direct child of
  *  nodes/channels/ (a plain document filed under channels/ stays). */
-const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
+export const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
   AND NOT (v.node_id LIKE 'nodes/channels/%' AND v.node_id NOT LIKE 'nodes/channels/%/%'
     AND EXISTS (SELECT 1 FROM node_tag_index ct
                  WHERE ct.nest_id = v.nest_id AND ct.node_id = v.node_id AND ct.tag_name = 'channel')))`;

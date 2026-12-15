@@ -308,6 +308,17 @@ ${config.AUTH_MODE === "key" ? `
     createServer: lowercaseHostServer,
   });
 
+  // Migration 122 (PO-1853 EX-4): every ordinary nest gets its #general, once,
+  // in the background so a large deployment's boot is not held up by it.
+  void (async () => {
+    try {
+      const n = await (await import("./channels/general.js")).migrateGeneralChannels();
+      if (n) console.log(`  Gave ${n} nest(s) a #general channel`);
+    } catch (err) {
+      console.error("[migrate] #general channels failed:", err);
+    }
+  })();
+
   // Workflow-plane interval schedules → run rows (no-op unless the flag is on).
   startScheduler();
   startRunRetention();

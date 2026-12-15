@@ -16,6 +16,7 @@
  * — the caller gates.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "./EmptyState";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
@@ -328,9 +329,11 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
       ) : error ? (
         <div className="py-12 text-center text-sm text-destructive">{error}</div>
       ) : items.length === 0 ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">
-          {anyFilter ? "Nothing matches these filters." : "No document activity yet."}
-        </div>
+        <EmptyState
+          title={anyFilter ? "Nothing matches these filters." : "The stream shows what changes in your nests: new documents, edits and decisions."}
+          hint={anyFilter ? "Clear a filter to see more." : "Nothing has changed yet. It fills in as soon as someone writes or edits a document."}
+          testId="empty-home-stream"
+        />
       ) : (
         <ol className="divide-y border-y">
           {items.map((item) => (

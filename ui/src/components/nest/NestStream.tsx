@@ -18,6 +18,7 @@
  * reads in pages; Show more reads the next (lib/nest-stream-pages).
  */
 import { fieldChangeDetail, fieldChangeVerb } from "../../../../src/governance/stream-phrase";
+import { EmptyState } from "../EmptyState";
 import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, GitBranch, Loader2, Trash2 } from "lucide-react";
@@ -519,9 +520,11 @@ export function NestStream({ nestId, filter, onFilterChange, onOpenDocument, onR
             </section>
           )}
           {filter !== "needs" && pending.length === 0 && earlier.length === 0 && (
-            <p className="py-12 text-center text-sm text-muted-foreground" data-testid="nest-stream-empty">
-              Nothing here yet.
-            </p>
+            <EmptyState
+              title="The stream shows what changes in this nest: new documents, edits and decisions."
+              hint="Nothing has changed yet. It fills in as soon as someone writes or edits a document."
+              testId="nest-stream-empty"
+            />
           )}
           {stream.hasNextPage && (
             <div className="flex justify-center pt-3">

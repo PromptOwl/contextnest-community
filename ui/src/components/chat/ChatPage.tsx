@@ -40,7 +40,8 @@ import { noticeMentions, useMessageExtras } from "./MessageExtras";
 import { PinsButton } from "./PinsPanel";
 import { SavedPane } from "./SavedPane";
 import { SearchPane } from "./SearchPane";
-import { ConversationSkeleton, EmptyState, ErrorState, SidebarSkeleton } from "./States";
+import { ConversationSkeleton, ErrorState, SidebarSkeleton } from "./States";
+import { EmptyState } from "../EmptyState";
 import { useChannels } from "./useChannels";
 import { useChannelAgent } from "./NestAgent";
 
@@ -375,18 +376,17 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   ) : pane?.kind === "search" ? (
     <SearchPane nestId={nestId} query={pane.q} channel={features.pins ? channel : null} onOpen={openHit} onClose={() => setPane(null)} />
   ) : noChannels ? (
+    // Rare since every nest starts with #general (PO-1853): all its channels archived.
     <EmptyState
       icon={Hash}
-      title="No channels yet"
-      hint={list.canManage ? "Create the first one to give your team and its agents a place to talk." : "Someone who can edit this nest can create the first channel."}
+      title="Channels are where this nest's people and agents talk."
+      hint="Make one to start a conversation."
+      readerHint="There is no open channel here right now. Someone who can edit this nest can make one."
+      steps={[{ label: "New channel", onClick: () => setCreating(true), need: "write", testId: "chat-first-channel" }]}
+      permission={list.canManage ? "write" : "read"}
       className="h-full"
-    >
-      {list.canManage && (
-        <Button size="sm" onClick={() => setCreating(true)} data-testid="chat-first-channel">
-          New channel
-        </Button>
-      )}
-    </EmptyState>
+      testId="empty-chat"
+    />
   ) : timeline.error ? (
     <ErrorState
       title={timeline.notFound ? `There is no ${selectedLabel} here, or you can't open it` : `Couldn't load ${selectedLabel}`}
@@ -562,6 +562,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           people={data.roster.people}
           agents={data.roster.agents}
           inviteAgent={invitingAgent}
+          permission={permission}
           onAdd={async (member, confirmNest) => {
             await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });

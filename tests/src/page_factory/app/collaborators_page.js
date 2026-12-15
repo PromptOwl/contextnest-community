@@ -62,7 +62,7 @@ class CollaboratorsPage {
     this.personInput = page.getByTestId('collab-person-input');
     this.addForm = page.locator('form').filter({ has: this.personInput });
     this.roleSelect = this.addForm.getByRole('combobox').last();
-    this.addButton = this.addForm.getByRole('button', { name: 'Add', exact: true });
+    this.addButton = this.addForm.getByRole('button', { name: 'Send invite', exact: true });
     this.inviteReviewer = page.getByTestId('collab-invite-reviewer');
     this.personMode = page.getByRole('button', { name: 'Person', exact: true });
     this.teamMode = page.getByRole('button', { name: 'Team', exact: true });

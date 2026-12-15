@@ -313,7 +313,8 @@ async function changedSince(p: { userId: string; email: string; me: string; sinc
   const page = await streamForCaller({
     userId: p.userId,
     userEmail: p.email,
-    filters: { since: sqlTime(p.sinceMs) },
+    // Documents only, as the nest Stream: #general is chat, not a change (walk W-2).
+    filters: { since: sqlTime(p.sinceMs), documentsOnly: true },
     limit: 100,
     facets: false,
     ...(p.onlyNestId ? { onlyNest: p.onlyNestId } : {}),

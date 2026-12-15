@@ -13,7 +13,8 @@ import { authorOf } from "../../lib/channels";
 import { relTime } from "../../lib/dates";
 import { plainExcerpt } from "../../lib/plain-excerpt";
 import { keys, reads } from "../../lib/queries";
-import { EmptyState, ErrorState } from "./States";
+import { ErrorState } from "./States";
+import { EmptyState } from "../EmptyState";
 import { ChannelIcon } from "./ChannelIcon";
 
 export function SavedPane({ onOpen, onClose }: { onOpen: (item: SavedItem) => void; onClose: () => void }) {

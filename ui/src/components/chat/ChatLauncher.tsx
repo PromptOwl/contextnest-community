@@ -29,7 +29,8 @@ import { ConversationIcon } from "./Presence";
 import { Conversation } from "./Conversation";
 import { noticeMentions, useMessageExtras } from "./MessageExtras";
 import { PromoteDialog } from "./PromoteDialog";
-import { ConversationSkeleton, EmptyState, ErrorState } from "./States";
+import { ConversationSkeleton, ErrorState } from "./States";
+import { EmptyState } from "../EmptyState";
 import { useChannels } from "./useChannels";
 import { ChannelIcon } from "./ChannelIcon";
 
@@ -205,7 +206,7 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
                   {c.name === selected ? <Check className="ml-auto h-3.5 w-3.5" aria-label="Open" /> : <UnreadBadge count={c.unread} className="ml-auto" />}
                 </DropdownMenuItem>
               ))}
-              {ordered.length === 0 && <p className="px-2 py-1.5 text-xs text-muted-foreground">No channels yet.</p>}
+              {ordered.length === 0 && <EmptyState compact title="No open channel." hint="Open the full page to see this nest's chat." />}
               {dms.length > 0 && <DropdownMenuLabel className="mt-1 text-xs font-semibold text-muted-foreground">Direct messages</DropdownMenuLabel>}
               {dms.map((c) => {
                 return (
@@ -252,7 +253,7 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
           {list.error ? (
             <ErrorState title="Couldn't load channels" detail={list.error} onRetry={list.retry} className="m-4" />
           ) : list.data && list.live.length === 0 ? (
-            <EmptyState icon={Hash} title="No channels yet" hint="Open the full page to create the first one." className="h-full" />
+            <EmptyState icon={Hash} title="No open channel here." hint="Open the full page to see this nest's chat." className="h-full" testId="empty-chat-launcher" />
           ) : timeline.error ? (
             <ErrorState title={conv ? "Couldn't load this conversation" : `Couldn't load ${channelLabel({ name: selected ?? "", private: channel?.private })}`} detail={timeline.error} onRetry={timeline.retry} className="m-4" />
           ) : !channel || !timeline.state ? (

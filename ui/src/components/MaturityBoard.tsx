@@ -13,6 +13,7 @@
  * this file owns React state, localStorage, and running the plan against the API.
  */
 import { DocPinControl } from "./nest/DocPins";
+import { EmptyState } from "./EmptyState";
 import { boardPinId } from "../lib/app-pins";
 import { ticketOf, visibleTags } from "../lib/ticket";
 import { stageDot, universalTags } from "../lib/tones";
@@ -2653,34 +2654,27 @@ function MaturityBoardInner({
       ) : columns.length === 0 ? (
         // The tag board starts with no columns by design, so "no documents"
         // would be a lie — the documents are there, the columns aren't yet.
-        effectiveConfig.dimension === "folder" && canEditDocs ? (
-          <div
-            className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-12 text-center text-sm text-muted-foreground"
-            data-testid="board-first-run"
-          >
-            <p>
-              <span className="font-medium text-foreground">Add a column to get started.</span> A column is a folder; its
-              tasks show as cards.
-            </p>
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button size="sm" onClick={() => newColumnInput.current?.focus()}>
-                Add a column
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setAddingIn({ cell: UNCATEGORIZED, col: UNCATEGORIZED })}
-              >
-                Add your first task
-              </Button>
-            </div>
-          </div>
+        // PO-1853 EX-7: the line explains the board; the steps fit the role.
+        effectiveConfig.dimension === "folder" ? (
+          <EmptyState
+            title="A board shows this nest's tasks as cards, one column per stage."
+            hint="Add a column to get started. A column is a folder; its tasks show as cards."
+            readerHint="No tasks here yet. Cards appear as soon as someone adds a task."
+            steps={[
+              { label: "Add a column", onClick: () => newColumnInput.current?.focus(), need: "write" },
+              { label: "Add your first task", onClick: () => setAddingIn({ cell: UNCATEGORIZED, col: UNCATEGORIZED }), need: "write" },
+            ]}
+            permission={canEditDocs ? "write" : "read"}
+            className="rounded-lg border border-dashed"
+            testId="board-first-run"
+          />
         ) : (
-        <div className="text-sm text-muted-foreground py-8">
-          {effectiveConfig.dimension === "tag"
-            ? "No tag columns yet — add one above to start sorting documents into it, or a pattern like status* for every matching tag."
-            : "No documents to show."}
-        </div>
+          <EmptyState
+            compact
+            title="A tag board sorts documents into a column per tag."
+            hint={canEditDocs ? "Add a tag column above, or a pattern like status* for every matching tag." : "No tag columns yet."}
+            testId="board-empty-tags"
+          />
         )
       ) : viewMode === "list" ? (
         <BoardListView

@@ -120,7 +120,7 @@ export async function ensureSystemNest(byUserId: string): Promise<string> {
   if (have) return have;
   creating ??= (async () => {
     const owner = await ownerFor(byUserId);
-    const nest = await createNest(owner, SYSTEM_NEST_NAME, "What Hootie is told, as governed documents: instructions, prompts, tools, agents, skills and cards.");
+    const nest = await createNest(owner, SYSTEM_NEST_NAME, "What Hootie is told, as governed documents: instructions, prompts, tools, agents, skills and cards.", { general: false });
     await setStewardshipEnabled(nest.id, true);
     const db = getDb();
     // The stored id, when there is one, names a nest that is gone (systemNestId

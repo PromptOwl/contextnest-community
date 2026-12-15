@@ -78,19 +78,21 @@ describe("AC-NH-03: LastEditText (rows, cards and the feed)", () => {
   });
 });
 
-describe("AC-NH-05: an empty nest gets the start actions", () => {
-  it("Given a writer, then New, Import and Add with AI", () => {
-    const h = renderToStaticMarkup(
-      <EmptyNest canWrite onNewDocument={() => {}} onImport={() => {}} onAddWithAI={() => {}} />,
-    );
-    expect(h).toContain("New document");
-    expect(h).toContain("Import files");
-    expect(h).toContain("Add with AI");
+describe("AC-NH-05 / PO-1853 EX-6: an empty nest says what a nest holds, with the first steps for the role", () => {
+  const all = { onNewDocument: () => {}, onImport: () => {}, onAddWithAI: () => {}, onInvite: () => {} };
+  it("PO-1853 EX-6: Priya (owner) sees what a nest holds, New document and Invite people", () => {
+    const h = renderToStaticMarkup(<EmptyNest role="owner" {...all} />);
+    expect(h).toContain("A nest holds your team&#x27;s documents");
+    for (const s of ["New document", "Import files", "Add with AI", "Invite people"]) expect(h).toContain(s);
   });
-
-  it("Given a reader with no actions, then a plain 'No documents yet'", () => {
-    const h = renderToStaticMarkup(<EmptyNest canWrite={false} onNewDocument={() => {}} />);
-    expect(h).toContain("No documents yet.");
-    expect(h).not.toContain("New document");
+  it("Given an editor, the writing steps but not Invite people", () => {
+    const h = renderToStaticMarkup(<EmptyNest role="write" {...all} />);
+    expect(h).toContain("New document");
+    expect(h).not.toContain("Invite people");
+  });
+  it("PO-1853 EX-7: a reader gets the line and no step he cannot take", () => {
+    const h = renderToStaticMarkup(<EmptyNest role="read" {...all} />);
+    expect(h).toContain("Nothing has been written here yet.");
+    for (const s of ["New document", "Import files", "Add with AI", "Invite people"]) expect(h).not.toContain(s);
   });
 });

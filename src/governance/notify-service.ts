@@ -261,11 +261,14 @@ export async function notifyNestInvite(params: {
   nestName: string;
   /** Team the access came through, when it wasn't granted to the person directly. */
   viaTeam?: string;
+  /** Who added them, by name: the notice says so (PO-1853 EX-12, "Priya added you to Juniper"). */
+  by?: string | null;
 }): Promise<void> {
-  const { nestId, inviteeEmail, permission, nestName, viaTeam } = params;
+  const { nestId, inviteeEmail, permission, nestName, viaTeam, by } = params;
+  // A notice, not a gate: the nest is already theirs (EX-12).
   const message = viaTeam
     ? `Your team "${viaTeam}" was given access to "${nestName}" as ${permissionLabel(permission)}`
-    : `You were added to "${nestName}" as ${permissionLabel(permission)}`;
+    : `${by ? `${by} added you` : "You were added"} to "${nestName}" as ${permissionLabel(permission)}`;
   try {
     await insertNotification({
       nestId,
