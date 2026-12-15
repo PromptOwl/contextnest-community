@@ -376,7 +376,7 @@ export function planLimitMessage(
 ): string {
   const full =
     limit === "users"
-      ? `This server's plan includes ${max} ${max === 1 ? "user" : "users"} (nest owners, admins and reviewers), and all are in use.`
+      ? `This server's plan includes ${max} ${max === 1 ? "user" : "users"} (nest owners, admins, reviewers and everyone with access to a private nest), and all are in use.`
       : limit === "subscribers"
         ? max === 0
           ? "Editors aren't included in this server's plan."

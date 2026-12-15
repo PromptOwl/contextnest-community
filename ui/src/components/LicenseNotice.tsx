@@ -185,6 +185,8 @@ export function LicenseBanner({
       toast("Your plan's limit was reached", {
         description: upgradeUrl ? "Buy Self-Hosted seats on PromptOwl to add more people." : "Change your plan with PromptOwl to add more people.",
         action: { label: upgradeUrl ? "Buy seats" : "Manage plan", onClick: () => window.open(url, "_blank", "noopener") },
+        // Long enough to read the dialog's reason and still click the action.
+        duration: 15000,
       });
     window.addEventListener("license:plan-limit", onLimit);
     return () => window.removeEventListener("license:plan-limit", onLimit);
