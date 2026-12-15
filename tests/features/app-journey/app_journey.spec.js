@@ -99,7 +99,7 @@ async function inMyWork(page, queue, title) {
   return (await page.getByTestId('my-work').getByTestId('my-work-row').filter({ hasText: title }).count()) > 0;
 }
 
-test.describe('The whole-app journey', () => {
+test.describe('The whole-app journey', { tag: ['@regression', '@area-quality-rails-e2e-and-ci'] }, () => {
   // One walk: a failed step skips the examples after it.
   test.describe.configure({ mode: 'serial' });
   test.skip(!owner || !reader, 'primary_user and secondary_user must be configured. See tests/env.template.');
@@ -159,7 +159,9 @@ test.describe('The whole-app journey', () => {
     await step('EX-1 › the nest\'s Documents', async () => {
       await page.getByTestId('nest-view-documents').click();
       await expect(selected(page, 'nest-view-')).toHaveAttribute('data-testid', 'nest-view-documents', SLOW);
-      await expect(page.getByRole('heading', { name: 'Add the first page' })).toBeVisible(SLOW);
+      // A new nest has no documents: the empty state offers the owner New document.
+      await expect(page.getByTestId('nest-empty')).toBeVisible(SLOW);
+      await expect(page.getByTestId('nest-empty-new')).toBeVisible();
     });
 
     await step('EX-1 › the nest\'s Stream', async () => {
@@ -215,9 +217,9 @@ test.describe('The whole-app journey', () => {
 
     await step('EX-2 › submit it for review', async () => {
       await page.getByTestId('document-editor-submit').click();
-      const dialog = page.getByRole('dialog', { name: /requires approval/ });
+      const dialog = page.getByRole('dialog', { name: /for review$/ });
       await expect(dialog).toBeVisible(SLOW);
-      await dialog.getByRole('button', { name: 'Submit for approval' }).click();
+      await dialog.getByRole('button', { name: 'Submit for review', exact: true }).click();
       await expect(dialog).toHaveCount(0, WRITE);
     });
 
@@ -340,6 +342,8 @@ test.describe('The whole-app journey', () => {
     const name = `journey-${Date.now().toString(36)}`;
     const post = `Kickoff from the journey ${commonFunction.generateEntityName('msg')}`;
     const reply = 'A reply in the thread.';
+    const chat = primary_user.chatPage;
+    let postId = '';
 
     await step('EX-4 › seed two channels and share the nest with the reader', async () => {
       for (const n of [`${name}-general`, name]) {
@@ -383,22 +387,23 @@ test.describe('The whole-app journey', () => {
       await expect(page.getByTestId('chat-conversation').getByText(post)).toBeVisible(WRITE);
     });
 
-    await step('EX-4 › reply to it in its thread', async () => {
-      const message = page.getByTestId('chat-conversation').locator('[data-message]').filter({ hasText: post }).last();
-      await message.hover();
-      await message.getByRole('button', { name: 'Reply in thread' }).click();
-      const thread = page.getByTestId('chat-thread');
-      await expect(thread).toBeVisible(SLOW);
-      await thread.getByTestId('chat-composer').locator('textarea').fill(reply);
-      await thread.getByTestId('chat-send').click();
-      await expect(thread.getByTestId('thread-replies')).toContainText(reply, WRITE);
+    // Replies sit under their post (PO-1790): a Reply button opens a box in place.
+    await step('EX-4 › reply to it under the post', async () => {
+      postId = await chat.postByText(post).last().getAttribute('data-message');
+      expect(postId, 'the post carries its id').toBeTruthy();
+      await chat.clickReply(postId);
+      const box = chat.anyReplyBox.getByRole('textbox');
+      await expect(box).toBeFocused(SLOW);
+      await box.fill(reply);
+      await box.press('Enter');
+      await expect(chat.replies(postId).filter({ hasText: reply })).toHaveCount(1, WRITE);
     });
 
     await step('EX-4 › both show in the channel after a reload', async () => {
       await page.reload();
       const conversation = page.getByTestId('chat-conversation');
       await expect(conversation.getByText(post)).toBeVisible(SLOW);
-      await expect(conversation.getByTestId('post-thread-toggle').first()).toContainText(/1 repl/);
+      await expect(chat.replies(postId).filter({ hasText: reply })).toHaveCount(1, SLOW);
     });
   });
 

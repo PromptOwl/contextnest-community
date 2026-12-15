@@ -204,7 +204,7 @@ export const SURFACES_TOOL_DEFINITIONS = [
   {
     name: "context_surfaces_settings_update",
     description:
-      "Change Surfaces settings. Ranges: quiet_minutes 5–240, window_max_age_hours 1–12 and below buffer_ttl_hours, buffer_ttl_hours 1–24, min_meaningful_chars 1–50, propose_threshold 0.5–0.95. dm_capture (default false) turns DM capture on or off for connected workspaces; turning it off deletes every DM buffer and withdraws pending DM proposals. signin_alerts (default true) sends sealed-nest owners a Slack DM and email on new sign-ins and on sign-in or email configuration changes; turning it off notifies every sealed-nest owner. default_seed is the seed a DM private nest gets; seed_library_nests marks nests as seed libraries. Server admin only.",
+      "Change Surfaces settings. Ranges: quiet_minutes 5–240, window_max_age_hours 1–12 and below buffer_ttl_hours, buffer_ttl_hours 1–24, min_meaningful_chars 1–50, propose_threshold 0.5–0.95. dm_capture (default false) turns DM capture on or off for connected workspaces; turning it off deletes every DM buffer and withdraws pending DM proposals. signin_alerts (default true) sends sealed-nest owners a Slack DM and email on new sign-ins and on sign-in or email configuration changes; turning it off notifies every sealed-nest owner. approvals_dm (default true) sends review requests to reviewers as Slack DMs with Approve, Request changes and Reject. default_seed is the seed a DM private nest gets; seed_library_nests marks nests as seed libraries. Server admin only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -216,6 +216,7 @@ export const SURFACES_TOOL_DEFINITIONS = [
         reviewer_daily_cards: { type: "number", description: "Most proposal cards a reviewer gets a day, 1–10 (default 2)." },
         dm_capture: { type: "boolean", description: "DM capture on (true) or off (false, the default)." },
         signin_alerts: { type: "boolean", description: "Sign-in alerts for sealed-nest owners on (true, the default) or off; turning off notifies every owner." },
+        approvals_dm: { type: "boolean", description: "Review requests as Slack DMs to reviewers on (true, the default) or off. Each person can also turn theirs off on the Account page." },
         conversation_daily_cards: { type: "number", description: "Most proposal cards a conversation gets a day, 1–20 (default 3)." },
         max_auto_judges: { type: "number", description: "Most automatic judge runs at once across all servers, 1–20 (default 3). Explicit asks are never held back." },
         timezone: { type: "string", description: 'IANA time zone name, e.g. "Europe/Berlin" (default "UTC").' },
@@ -513,7 +514,7 @@ export async function runSurfacesTool(toolName: string, args: Record<string, any
       case "context_surfaces_settings_update": {
         await requireOrgAdmin(ctx);
         const patch: Record<string, unknown> = {};
-        for (const k of ["quiet_minutes", "window_max_age_hours", "buffer_ttl_hours", "min_meaningful_chars", "propose_threshold", "reviewer_daily_cards", "conversation_daily_cards", "max_auto_judges", "timezone", "dm_capture", "signin_alerts", "default_seed", "seed_library_nests"]) {
+        for (const k of ["quiet_minutes", "window_max_age_hours", "buffer_ttl_hours", "min_meaningful_chars", "propose_threshold", "reviewer_daily_cards", "conversation_daily_cards", "max_auto_judges", "timezone", "dm_capture", "signin_alerts", "approvals_dm", "default_seed", "seed_library_nests"]) {
           if (args[k] !== undefined) patch[k] = args[k];
         }
         try {
