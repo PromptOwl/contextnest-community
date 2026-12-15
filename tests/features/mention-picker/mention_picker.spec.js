@@ -12,7 +12,7 @@ import { samples } from '../../src/lib/roles.js';
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe('Mention picker', () => {
+test.describe('Mention picker', { tag: ['@regression', '@area-agent-team-stream-and-chat', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user must be configured. See tests/env.template.');
 
   /** @type {{ api: any, nestId: string, docId: string } | null} */

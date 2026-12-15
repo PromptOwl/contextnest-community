@@ -20,7 +20,7 @@ import { samples } from '../../src/lib/roles.js';
 const primaryRole = samples.primary_user ?? null;
 const SLOW = { timeout: 20_000 };
 
-test.describe('Pin anything you open', () => {
+test.describe('Pin anything you open', { tag: ['@regression', '@area-nest-home-and-information-architecture'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test.afterEach(async ({ primary_user }) => {

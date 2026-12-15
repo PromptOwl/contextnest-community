@@ -47,7 +47,7 @@ const NEXT_TITLE = 'Second Page';
 const NEXT_BODY = 'More reading on the second page.';
 const ROLE_LABEL = { read: 'Viewer', write: 'Editor', admin: 'Admin' };
 
-test.describe('Reader mode', () => {
+test.describe('Reader mode', { tag: ['@regression', '@area-public-links-and-reader', '@journey-invited-member', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

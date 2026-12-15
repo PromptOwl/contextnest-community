@@ -78,7 +78,7 @@ const provider = (patch = {}) => ({
   ...patch,
 });
 
-test.describe('Distill page', () => {
+test.describe('Distill page', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   let nest;

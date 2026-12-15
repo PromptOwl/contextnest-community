@@ -40,7 +40,7 @@ let turnedOn = false;
 /** Any case in this file that did not pass — keeps the data for debugging. */
 let anyFailed = false;
 
-test.describe('Metacognition agents', () => {
+test.describe('Metacognition agents', { tag: ['@regression', '@area-agents-hire-metacognition-and-plugins'] }, () => {
   test.describe.configure({ mode: 'serial' });
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 

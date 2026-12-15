@@ -39,7 +39,7 @@ const DESCRIPTION = 'Document Version History suite (safe to delete)';
 /** The three seeded bodies, oldest first. */
 const LINES = ['Alpha line', 'Beta line', 'Gamma line'];
 
-test.describe('Document version history', () => {
+test.describe('Document version history', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.
