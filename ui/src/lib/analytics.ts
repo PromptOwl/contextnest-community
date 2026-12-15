@@ -32,6 +32,8 @@ const pending: Array<[string, Props | undefined]> = [];
 const MAX_PENDING = 50;
 /** The identity last sent (normalized email), so a re-render is a no-op. */
 let identified: string | null = null;
+/** This server's origin, set at init: the scrub origin and the email-hash salt. */
+let origin = "";
 
 const TITLE_KEYS = new Set(["title", "$title"]);
 const ID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f-]{4,}$/i;
@@ -78,7 +80,7 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
     return;
   }
   if (ready) return;
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  origin = typeof window !== "undefined" ? window.location.origin : "";
   ready = import("posthog-js")
     .then(({ default: posthog }) => {
       posthog.init(key, {
@@ -139,7 +141,7 @@ export function identifyUser(email: string | null | undefined) {
   identified = next;
   void ready.then(async (ph) => {
     if (!ph) return;
-    if (next) ph.identify(await hashEmail(next, window.location.origin));
+    if (next) ph.identify(await hashEmail(next, origin));
     // PostHog keeps the identity across reloads, so ask it, not only this page.
     else if (previous || ph.get_property?.("$user_state") === "identified") ph.reset();
   });

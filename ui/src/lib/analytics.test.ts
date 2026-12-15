@@ -80,7 +80,7 @@ describe("analytics", () => {
   it("identifies a signed-in person by an email hash, never the email", async () => {
     initAnalytics("phc_test");
     identifyUser("Ada@Example.com ");
-    const hash = await hashEmail("ada@example.com", window.location.origin);
+    const hash = await hashEmail("ada@example.com");
     await vi.waitFor(() => expect(identify).toHaveBeenCalledWith(hash));
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(identify.mock.calls)).not.toContain("example.com");
