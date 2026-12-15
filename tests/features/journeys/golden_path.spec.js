@@ -11,7 +11,7 @@
  *   agent           reads the approved document over MCP, proposes an edit and
  *                   submits it for review — and keeps reading the approved
  *                   version until a person decides
- *   reviewer        approves the change from My Work
+ *   reviewer        publishes (approves) the change from My Work
  *   agent           now reads the approved change
  *   public reader   opens the document's public link without an account and
  *                   sees the approved text, not who wrote it
@@ -165,22 +165,27 @@ test.describe('Golden path', { tag: ['@regression', '@area-keys-connect-and-head
       expect(text).not.toContain(proposedLine);
     });
 
-    await test.step('reviewer: approves the change from My Work', async () => {
+    await test.step('reviewer: publishes the change from My Work', async () => {
       const myWork = primary_user.myWorkPage;
       await expect(async () => {
         await myWork.goto();
         await expect(myWork.workRow(docTitle)).toBeVisible({ timeout: 10_000 });
       }).toPass({ timeout: 60_000, intervals: [1_000, 3_000, 5_000] });
 
+      // Since #769 every review screen says Publish, never Approve. The row's
+      // Publish confirms this one row through the batch route; the review is
+      // approved.
       await myWork.rowApprove(docTitle).click();
-      const confirm = myWork.reasonDialog('Approve 1 document?');
+      const confirm = myWork.reasonDialog('Publish 1 document?');
       await expect(confirm).toBeVisible();
       await myWork.reasonConfirm.click();
-      await expect(myWork.toast('1 document approved')).toBeVisible(WRITE);
+      await expect(myWork.toast('1 document published')).toBeVisible(WRITE);
       await expect(myWork.workRow(docTitle)).toHaveCount(0);
 
+      await expect
+        .poll(async () => (await owner.latestReview(nest.id, doc.id))?.status ?? null, WRITE)
+        .toBe('approved');
       const verdict = await owner.latestReview(nest.id, doc.id);
-      expect(verdict.status).toBe('approved');
       expect(verdict.resolvedBy).toBe(ownerRole.email);
     });
 
