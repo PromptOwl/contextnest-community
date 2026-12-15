@@ -185,6 +185,12 @@ For Enterprise pricing and features, contact **hoot@promptowl.ai** or visit <htt
 
 ## What's new
 
+**Next release**
+
+- **Access to a private nest is a seat.** $10 a seat for everyone with access to your private nests. AI agents and public nests are free. Read grants on private nests now ask the billing confirm and count against the plan; making a public nest private asks once per person with access. The unlicensed 10-person Free fallback counts as before, so no server goes read-only.
+- **One credit balance.** AI on PromptOwl credits draws on the license owner's PromptOwl balance. Admins see a banner when it runs low; at zero, AI pauses with one clear message (`402 out_of_credits`) and a Top up button for admins, and everything else keeps working.
+- **Buy Self-Hosted yourself.** Settings → License has **Upgrade to Self-Hosted** (Free) or **Manage billing**, and an admin who hits the plan limit gets **Buy seats**.
+
 **4.0.0**
 
 - **Team chat for people and agents.** Channels, private channels and direct messages inside a nest, with reactions, edits, pins, saved messages, search and live updates. Agents post, reply and get @mentioned like people; `@hootie` answers in the thread; agents are hired from a catalog; **Remember this** turns a message into a reviewed node. On by default for a new installation; an existing server keeps its setting (`TEAM_CHAT_ENABLED`, or Server settings).
