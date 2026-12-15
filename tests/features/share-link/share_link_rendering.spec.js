@@ -21,7 +21,14 @@
  * - The public page is opened in a fresh browser context with no session, the
  *   way a stranger opens it.
  * - /health is polled from the test process, outside the browser, as any
- *   other client of the server would.
+ *   other client of the server would. Only what happens while the server is
+ *   rendering the page is held against the render: from the moment the page
+ *   is asked for until its answer arrives. The server renders the whole page
+ *   before it answers, so a render that holds the event loop holds every
+ *   /health asked meanwhile until it ends, and that wait falls inside the
+ *   span. After the answer the render is over and the browser is laying out
+ *   700 KB of text; a slow /health then reflects the shared server's other
+ *   load (the other workers' tests), not this document.
  */
 
 import { test, expect } from '../../src/lib/base_test.js';
@@ -48,6 +55,17 @@ const PAGE_LIMIT_MS = 2_000;
 const HEALTH_LIMIT_MS = 2_000;
 /** How often /health is asked while the page loads (a sampling period, not a wait). */
 const HEALTH_EVERY_MS = 50;
+
+/**
+ * How long the server kept a /health waiting while it rendered the page: the
+ * part of the probe's wait inside [asked, answered], the span from the page
+ * being asked for to its answer arriving.
+ * @param {{sent: number, back: number}} probe
+ * @param {number} asked
+ * @param {number} answered
+ */
+const heldDuring = (probe, asked, answered) =>
+  Math.max(0, Math.min(probe.back, answered) - Math.max(probe.sent, asked));
 
 test.describe('Public link rendering', { tag: ['@regression', '@area-public-links-and-reader', '@journey-invited-member', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
@@ -135,39 +153,48 @@ test.describe('Public link rendering', { tag: ['@regression', '@area-public-link
     const pub = new PublicDocumentPage(stranger);
 
     // While a stranger opens the link, another client keeps asking /health.
-    /** @type {{ms: number, status: number}[]} */
-    const waits = [];
+    /** @type {{sent: number, back: number, status: number}[]} */
+    const probes = [];
     let loading = true;
     const poller = (async () => {
       while (loading) {
-        const started = Date.now();
+        const sent = Date.now();
         const status = await fetch(health).then((r) => r.status, () => 0);
-        waits.push({ ms: Date.now() - started, status });
+        probes.push({ sent, back: Date.now(), status });
         await new Promise((resolve) => setTimeout(resolve, HEALTH_EVERY_MS));
       }
     })();
 
     // When the stranger opens the public link.
     let res;
-    let pageMs;
+    let asked = 0;
+    let answered = 0;
     try {
-      ({ res, ms: pageMs } = await pub.openTimed(link, { timeout: 60_000 }));
+      ({ res, startedAt: asked, answeredAt: answered } = await pub.openTimed(link, { timeout: 60_000 }));
       await expect(pub.main).toContainText('Last readable line.', { timeout: 60_000 });
     } finally {
       loading = false;
       await poller;
     }
+    const pageMs = answered - asked;
+    // Each probe as sent+waited, in ms from the moment the page was asked for.
+    const timeline = `the page answered at ${pageMs} ms; /health probes (sent+waited, ms): ${probes.map((p) => `${p.sent - asked}+${p.back - p.sent}`).join(', ')}`;
 
-    // Then the page loads within the limit, whole.
+    // Then the page answers,
     expect(res?.status(), 'the public page answers').toBe(200);
+
+    // and /health kept answering while the server rendered it. (Checked before
+    // the page's own time: a render that holds the server fails here, naming
+    // the hold; one that is slow without holding it fails on the time below.)
+    const during = probes.filter((p) => p.sent < answered && p.back > asked);
+    expect(during.length, `/health was asked while the server rendered the page; ${timeline}`).toBeGreaterThan(0);
+    const held = Math.max(...during.map((p) => heldDuring(p, asked, answered)));
+    expect(held, `/health was held up to ${held} ms while the server rendered the page (limit ${HEALTH_LIMIT_MS} ms); ${timeline}`).toBeLessThan(HEALTH_LIMIT_MS);
+    expect(probes.filter((p) => p.status !== 200), `/health answers other than 200 while the page loaded; ${timeline}`).toEqual([]);
+
+    // And the page answers within the limit, whole.
     expect(pageMs, `the public page took ${pageMs} ms to answer (limit ${PAGE_LIMIT_MS} ms)`).toBeLessThan(PAGE_LIMIT_MS);
     await expect(pub.main).toContainText('First readable line.');
-
-    // And /health kept answering while it rendered.
-    const slowest = Math.max(...waits.map((w) => w.ms));
-    expect(waits.length, '/health was asked while the page loaded').toBeGreaterThan(0);
-    expect(slowest, `/health took up to ${slowest} ms while the page rendered (limit ${HEALTH_LIMIT_MS} ms); waits: ${waits.map((w) => w.ms).join(', ')}`).toBeLessThan(HEALTH_LIMIT_MS);
-    expect(waits.filter((w) => w.status !== 200), '/health answers other than 200').toEqual([]);
 
     // And the "mailto:" run is shown as text, not turned into links.
     const seen = await summarize(pub.main);

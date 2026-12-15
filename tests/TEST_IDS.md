@@ -106,6 +106,9 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `document-editor-start-edit` | View mode: Edit (switches to the Rich editor) |
 | `markdown-editor-content` | Edit mode: the Rich editor's content (TipTap) |
 | `document-editor-markdown-toggle` | Edit mode: Rich editor → raw markdown, at the toolbar's end |
+| `review-actions-publish` | Top bar, a reviewer on a document awaiting review: Publish (opens "Publish document"; stored as `approved`) — `governance/ReviewActions.tsx` |
+| `review-actions-request-changes` | Top bar, same: Request changes (sends it back to the author) — `governance/ReviewActions.tsx` |
+| `review-actions-reject` | Top bar, same: Reject (declines it for good) — `governance/ReviewActions.tsx` |
 
 ## Annotations (`ui/src/components/ArtifactViewer.tsx`, `HighlightedTextarea.tsx`)
 

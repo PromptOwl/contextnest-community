@@ -9,7 +9,8 @@
  *                   password it carries
  *   nest owner      makes them the nest's reviewer and asks for a review
  *   reviewer        gets one "awaiting review" email, opens the document from
- *                   its link and approves it
+ *                   its link and publishes it (Publish since #769; the stored
+ *                   review status is still `approved`)
  *
  * PO-1811 upgrades nodemailer (address parsing, the envelope, header encoding
  * and the transport), so this is the journey e2e for EX-3. The REST-level
@@ -26,7 +27,7 @@
  * - primary_user is the server admin and the nest's owner. The invited person
  *   is a new account (an AUTO_ address at example.com), removed at the end.
  * - The UI is driven where a person acts (Teammates, the sign-in form, the
- *   emailed links, Approve); the nest, the steward role and the review request
+ *   emailed links, Publish); the nest, the steward role and the review request
  *   are preconditions and go through REST.
  * - The nest is an AUTO_ name in the entity registry and is deleted after the
  *   test; the owner's inbox is settled for this nest only.
@@ -156,14 +157,15 @@ test.describe('Mail journey', { tag: ['@regression', '@area-keys-connect-and-hea
       expect(new URL(reviewLink).origin).toBe(new URL(baseURL).origin);
     });
 
-    await test.step('reviewer: opens the document from the emailed link and approves it', async () => {
+    await test.step('reviewer: opens the document from the emailed link and publishes it', async () => {
       const review = new DocumentReviewPage(person);
       await review.openLink(reviewLink);
       await expect(review.title).toContainText(title);
-      await expect(review.approveButton).toBeVisible(WRITE);
+      // The link lands on the review: the reviewer's decision is on screen.
+      await expect(review.publishButton).toBeVisible(WRITE);
       await expect(review.rejectButton).toBeVisible();
-      await review.approve();
-      // Stored: the review is approved.
+      await review.publish();
+      // Stored: the review is approved (Publish is the approval).
       await expect.poll(async () => (await owner.latestReview(nest.id, doc.id))?.status ?? null, WRITE).toBe('approved');
     });
   });

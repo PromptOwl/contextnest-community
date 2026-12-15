@@ -2,10 +2,14 @@
  * Document Review Page Object Model
  *
  * Page location: ui/src/components/DocumentEditor.tsx (the document's top
- * bar) and ui/src/components/governance/ReviewActions.tsx (Approve / Reject
- * and their confirmation dialog).
+ * bar) and ui/src/components/governance/ReviewActions.tsx (the reviewer's
+ * decision: Publish / Request changes / Reject, and the confirmation dialog
+ * each opens).
  * Route: the document's link, /nest/<nestId>?doc=<nodeId> (as the review
  * email links it), opened by a reviewer of a document awaiting review.
+ *
+ * Since #769 every review screen says Publish, never Approve. The stored
+ * review status of a published change is still `approved`.
  */
 
 /** The first paint of a document on a loaded server. */
@@ -20,12 +24,12 @@ class DocumentReviewPage {
 
     // The title renders once the document has loaded (mounted twice on some layouts).
     this.title = page.getByTestId('document-editor-title').first();
-    // The reviewer's decision, in the top bar.
-    this.approveButton = page.getByRole('button', { name: 'Approve', exact: true }).first();
-    this.rejectButton = page.getByRole('button', { name: 'Reject', exact: true }).first();
-    // The confirmation Approve opens.
-    this.approveDialog = page.getByRole('dialog').filter({ hasText: 'Approve Document' });
-    this.approveConfirm = this.approveDialog.getByRole('button', { name: 'Approve', exact: true });
+    // The reviewer's decision, in the top bar (the copy on screen, if mounted twice).
+    this.publishButton = page.getByTestId('review-actions-publish').filter({ visible: true }).first();
+    this.rejectButton = page.getByTestId('review-actions-reject').filter({ visible: true }).first();
+    // The confirmation Publish opens.
+    this.publishDialog = page.getByRole('dialog').filter({ hasText: 'Publish document' });
+    this.publishConfirm = this.publishDialog.getByRole('button', { name: 'Publish', exact: true });
   }
 
   /** Open a link (e.g. from an email) and wait for the document. */
@@ -34,12 +38,12 @@ class DocumentReviewPage {
     await this.title.waitFor({ state: 'visible', ...LOAD });
   }
 
-  /** Approve, confirming in the dialog. */
-  async approve() {
-    await this.approveButton.click();
-    await this.approveDialog.waitFor({ state: 'visible' });
-    await this.approveConfirm.click();
-    await this.approveDialog.waitFor({ state: 'hidden', ...LOAD });
+  /** Publish the change under review, confirming in the dialog. */
+  async publish() {
+    await this.publishButton.click();
+    await this.publishDialog.waitFor({ state: 'visible' });
+    await this.publishConfirm.click();
+    await this.publishDialog.waitFor({ state: 'hidden', ...LOAD });
   }
 }
 
