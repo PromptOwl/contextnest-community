@@ -15,7 +15,7 @@ import { BILLING_CONFIRM_EVENT, type BillingChange, type BillingConfirmRequest }
 export const BILLING_CLASS_LABEL: Record<BillingChange["from"], string> = {
   viewer: "Viewer",
   subscriber: "Editor",
-  user: "User (owner, admin or reviewer)",
+  user: "User (a $10 seat: owners, admins, reviewers and everyone with access to a private nest)",
 };
 
 function ChangeLine({ c }: { c: BillingChange }) {
