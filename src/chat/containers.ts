@@ -33,6 +33,7 @@ import { getDb } from "../db/client.js";
 import { engineCache } from "../nodes/engine.js";
 import { updateNode } from "../nodes/service.js";
 import { createGrant } from "../governance/grants-service.js";
+import { assertCanGrant, billingConfirmed, isPrivateNest, permissionClass } from "../auth/seats.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { hasTag, isChannelId, readChannelDoc, tagsOf } from "../channels/channel-node.js";
 import { knownAgents, normHandle } from "../channels/message-meta.js";
@@ -222,11 +223,42 @@ export async function assertRoom(nestId: string, container: string): Promise<voi
 }
 
 /** Add a person as a member: a read grant on the node (grants-service; it
- *  emails nobody who is already on the nest). False when already a member. */
+ *  emails nobody who is already on the nest). False when already a member.
+ *  The acting person's own membership (creating, joining) is a grant the
+ *  server makes: it never asks for a billing confirm, and still counts
+ *  toward the plan (decision 2026-12-15, item 2). */
 export async function addPersonMember(nestId: string, container: string, person: { email: string; userId: string }, addedBy: string): Promise<boolean> {
   if (await isContainerMember(nestId, container, person.userId)) return false;
-  await createGrant({ nestId, targetType: "document", target: container, userId: person.userId, role: "read", grantedBy: addedBy.toLowerCase(), chatMembership: true });
+  const grant = () =>
+    createGrant({ nestId, targetType: "document", target: container, userId: person.userId, role: "read", grantedBy: addedBy.toLowerCase(), chatMembership: true });
+  await (isSelf(person, addedBy) ? billingConfirmed.run(true, grant) : grant());
   return true;
+}
+
+const isSelf = (person: { email: string }, addedBy: string) => person.email.toLowerCase() === addedBy.toLowerCase();
+
+/**
+ * One billing confirm per user action (decision 2026-12-15, item 1): every
+ * person the action adds to `container` (null = not made yet) is asked about
+ * in ONE assertCanGrant, before anything is written; then `write` runs with
+ * the check passed, so an unconfirmed action changes nothing.
+ */
+export async function withMembersBilled<T>(
+  nestId: string,
+  container: string | null,
+  people: Array<{ email: string; userId: string }>,
+  addedBy: string,
+  write: () => Promise<T>,
+): Promise<T> {
+  const added: typeof people = [];
+  for (const p of people) {
+    if (!isSelf(p, addedBy) && !(container && (await isContainerMember(nestId, container, p.userId)))) added.push(p);
+  }
+  if (added.length) {
+    const next = permissionClass("read", { privateNest: await isPrivateNest(nestId) });
+    await assertCanGrant(added.map((p) => ({ userId: p.userId, email: p.email, next })));
+  }
+  return billingConfirmed.run(true, write);
 }
 
 export async function removePersonMember(nestId: string, container: string, userId: string): Promise<void> {

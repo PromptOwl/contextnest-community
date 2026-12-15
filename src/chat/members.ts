@@ -46,6 +46,7 @@ import {
   PRIVATE_TAG,
   removePersonMember,
   resolveMemberSpecs,
+  withMembersBilled,
   type MemberView,
 } from "./containers.js";
 
@@ -123,12 +124,14 @@ export async function inviteChannelMember(
   const me = caller.userEmail.toLowerCase();
   let added: string | null = null;
   const newPeople: string[] = [];
-  for (const p of people) {
-    if (await addPersonMember(caller.nestId, node.id, p, me)) {
-      added = p.email;
-      newPeople.push(p.email);
+  await withMembersBilled(caller.nestId, node.id, people, me, async () => {
+    for (const p of people) {
+      if (await addPersonMember(caller.nestId, node.id, p, me)) {
+        added = p.email;
+        newPeople.push(p.email);
+      }
     }
-  }
+  });
   for (const h of agents) if (await addAgentMember(caller.nestId, node.id, h, me)) added = `@${h}`;
   if (added) emitChatEvent(caller.nestId, { type: "membership.changed", conversation: node.id, action: "added", member: added, by: me });
   if (own && newPeople.length) {

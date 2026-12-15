@@ -60,6 +60,7 @@ import {
   PRIVATE_TAG,
   removePersonMember,
   resolveMemberSpecs,
+  withMembersBilled,
   type MemberView,
 } from "./containers.js";
 
@@ -180,19 +181,22 @@ export async function findOrCreateConversation(caller: Caller, rawMembers: unkno
   const kind = people.length + agents.length === 2 ? "dm" : "group";
   const names = await displayNamesOf(people.map((p) => p.email));
   const label = [...people.map((p) => names.get(p.email) ?? p.email), ...agents.map((h) => `@${h}`)].join(", ");
-  await createNode(
-    caller.nestId,
-    {
-      id,
-      title: label.slice(0, 180),
-      content: `${kind === "dm" ? "Direct message" : "Group conversation"} between ${label}. Messages are its threads; members are its shares.`,
-      type: "document",
-      tags: [`#${CONVERSATION_TAG}`, `#${CONVERSATION_TAG}:${kind}`, `#${PRIVATE_TAG}`, ...agents.map((h) => `#${agentTag(h)}`)],
-    },
-    me,
-    { notifyMentions: false, creatorReviews: false },
-  );
-  for (const p of people) await addPersonMember(caller.nestId, id, p, me);
+  // One billing confirm for everyone it adds, before the node exists (DEC-1).
+  await withMembersBilled(caller.nestId, null, people, me, async () => {
+    await createNode(
+      caller.nestId,
+      {
+        id,
+        title: label.slice(0, 180),
+        content: `${kind === "dm" ? "Direct message" : "Group conversation"} between ${label}. Messages are its threads; members are its shares.`,
+        type: "document",
+        tags: [`#${CONVERSATION_TAG}`, `#${CONVERSATION_TAG}:${kind}`, `#${PRIVATE_TAG}`, ...agents.map((h) => `#${agentTag(h)}`)],
+      },
+      me,
+      { notifyMentions: false, creatorReviews: false },
+    );
+    for (const p of people) await addPersonMember(caller.nestId, id, p, me);
+  });
   const node = await readChannelDoc(caller.nestId, id);
   if (!node) throw new NotFoundError(NOT_FOUND);
   emitChatEvent(caller.nestId, { type: "conversation.created", conversation: id, kind, by: me });
@@ -289,7 +293,9 @@ export async function addConversationMember(caller: Caller, raw: unknown, member
   await assertRoom(caller.nestId, node.id);
   const me = caller.userEmail.toLowerCase();
   let added: string | null = null;
-  for (const p of people) if (await addPersonMember(caller.nestId, node.id, p, me)) added = p.email;
+  await withMembersBilled(caller.nestId, node.id, people, me, async () => {
+    for (const p of people) if (await addPersonMember(caller.nestId, node.id, p, me)) added = p.email;
+  });
   for (const h of agents) if (await addAgentMember(caller.nestId, node.id, h, me)) added = `@${h}`;
   if (added) emitChatEvent(caller.nestId, { type: "membership.changed", conversation: node.id, action: "added", member: added, by: me });
   const fresh = (await readChannelDoc(caller.nestId, node.id)) ?? node;
