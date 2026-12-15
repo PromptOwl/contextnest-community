@@ -354,8 +354,11 @@ describe("review (rollup 8): a streamed answer's settle time", () => {
     const old = new Date(Date.now() - LONGEST_TURN_MS - 60_000).toISOString().replace("T", " ").slice(0, 23);
     await getDb().run("UPDATE annotation_comments SET created_at = ? WHERE id = ?", [old, a.messageId]);
     const later = await post(alice, "a later post");
+    // The first read settles it at "now", which a since-read holds back one ms: the next read gets it.
+    const since = (s: string) => jsonRequest(app, "GET", `/nests/${nestId}/channels/general?since=${s}`, undefined, rita.apiKey).then((r) => r.data);
+    const first = await since(await firstOf(later.data.thread.id));
     await sleep(5);
-    const read = (await jsonRequest(app, "GET", `/nests/${nestId}/channels/general?since=${await firstOf(later.data.thread.id)}`, undefined, rita.apiKey)).data;
+    const read = { messages: [...first.messages, ...(await since(first.next_since)).messages] };
     const got = read.messages.find((m: any) => m.id === a.messageId);
     expect(got, JSON.stringify(read.messages.map((m: any) => m.id))).toBeTruthy();
     expect(got.streaming).toBeUndefined();

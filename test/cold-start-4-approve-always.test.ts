@@ -696,6 +696,7 @@ describe("red team (rollup 8): Approve always saves under the card lock", () => 
 
 describe("review (rollup 8): turning Approve always off needs no post right", () => {
   it("the owner turns off Alex's consent in an archived channel", async () => {
+    await turnOff(priya); // whoever an earlier test left holding it: one person per channel
     await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/join`, {}, alex.apiKey);
     expect((await turnOn(alex)).status).toBe(200);
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/archive`, {}, priya.apiKey)).status).toBe(200);
