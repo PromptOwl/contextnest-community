@@ -6,14 +6,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Pin } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { PinnedMessage } from "../../lib/api";
-import { authorOf } from "../../lib/channels";
+import { authorOf, channelLabel } from "../../lib/channels";
 import { relTime } from "../../lib/dates";
 import { plainExcerpt } from "../../lib/plain-excerpt";
 import { reads } from "../../lib/queries";
 import { ErrorState } from "./States";
 
-export function PinsButton({ nestId, channel, onOpen }: { nestId: string; channel: string; onOpen: (pin: PinnedMessage) => void }) {
-  const pins = useQuery({ ...reads.channelPins(nestId, channel) });
+export function PinsButton({ nestId, channel, onOpen }: { nestId: string; channel: { name: string; private?: boolean | null }; onOpen: (pin: PinnedMessage) => void }) {
+  const pins = useQuery({ ...reads.channelPins(nestId, channel.name) });
   const count = pins.data?.pins.length ?? 0;
   return (
     <Popover>
@@ -30,7 +30,7 @@ export function PinsButton({ nestId, channel, onOpen }: { nestId: string; channe
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-0" data-testid="pins-panel">
-        <div className="flex h-9 items-center border-b px-3 text-xs font-semibold text-muted-foreground">Pinned in #{channel}</div>
+        <div className="flex h-9 items-center border-b px-3 text-xs font-semibold text-muted-foreground">Pinned in {channelLabel(channel)}</div>
         {pins.isError ? (
           <ErrorState title="Couldn't load pins" detail={(pins.error as Error)?.message} onRetry={() => void pins.refetch()} className="m-2" />
         ) : count === 0 ? (

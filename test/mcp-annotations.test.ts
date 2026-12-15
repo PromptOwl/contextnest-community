@@ -49,6 +49,8 @@ const READ_ONLY = [
   "context_channel_knowledge",
   // My Work (PO-1180): the caller's own queue.
   "context_my_work",
+  // The nest's Setup page (PO-1635): a read.
+  "context_nest_setup",
   // Hire (PO-1201): the catalog and the hired list are derived views.
   "context_hire_catalog",
   "context_hired_agents",
@@ -62,6 +64,8 @@ const READ_ONLY = [
   "context_review_queue",
   "context_my_drafts",
   "context_stream",
+  // The nest's Stream (PO-1629).
+  "context_nest_stream",
   "context_versions",
   "context_pull_log",
   "context_unsynced_list",
@@ -99,6 +103,8 @@ const READ_ONLY = [
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
   "context_appearance_update",
+  // PO-1656: saves a new version of the caller's (or the organization's) instructions.
+  "context_hootie_instructions",
   // Templates admin (PO-1620): the server-wide library list.
   "context_template_library_add",
   "context_template_library_remove",
@@ -121,10 +127,15 @@ const DESTRUCTIVE = [
   "context_sync_folder",
   "context_headless",
   "context_set_visibility",
+  // Where the nest opens (PO-1627): set replaces the nest's choice.
+  "context_opens_on",
+  // Accepting an outside edit replaces the document's content (PO-1629).
+  "context_external_edit_decide",
   "context_nest_teams",
   "context_systems",
   "context_metacognition_configure",
   "context_metacognition_run",
+  "context_metacognition_schedule",
   "context_metacognition_remove",
   "workflow_run_close",
   "workflow_edge_delete",
@@ -273,6 +284,9 @@ async function allDefinedNames(): Promise<string[]> {
   const { MEMORY_TOOL_DEFINITIONS } = await import("../src/mcp/memory-tools.js");
   const { NEST_AGENT_TOOL_DEFINITIONS } = await import("../src/mcp/nest-agent-tools.js");
   const { HIRE_TOOL_DEFINITIONS } = await import("../src/mcp/hire-tools.js");
+  const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
+  const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
+  const { NEST_SETUP_TOOL_DEFINITION } = await import("../src/mcp/nest-setup-tool.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -281,6 +295,9 @@ async function allDefinedNames(): Promise<string[]> {
     ...HIRE_TOOL_DEFINITIONS,
     ...MY_WORK_TOOL_DEFINITIONS,
     ...STREAM_TOOL_DEFINITIONS,
+    OPENS_ON_TOOL_DEFINITION,
+    ...NEST_STREAM_TOOL_DEFINITIONS,
+    NEST_SETUP_TOOL_DEFINITION,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,
@@ -388,6 +405,19 @@ describe("the classification", () => {
     expect(pick("readOnlyHint")).toEqual([...READ_ONLY].sort());
     expect(pick("destructiveHint")).toEqual([...DESTRUCTIVE].sort());
     expect(pick("openWorldHint")).toEqual([...OPEN_WORLD].sort());
+  });
+
+  it("names a read action only where the tool's own schema declares it (PO-1728)", async () => {
+    const { TOOL_CLASSIFICATION } = await import("../src/mcp/annotations.js");
+    const { mcpRegistry } = await import("../src/hootie/mcp-provider.js");
+    const schemas = new Map(mcpRegistry().map((e) => [e.name, (e.write_schema ?? e.input_schema) as { properties?: Record<string, { enum?: unknown[] }> }]));
+    const withReads = Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readActions);
+    expect(withReads.map(([n]) => n).sort()).toEqual(["context_nest_teams", "context_systems"]);
+    for (const [name, c] of withReads) {
+      expect(c.readOnlyHint, name).toBe(false);
+      const declared = schemas.get(name)?.properties?.action?.enum ?? [];
+      for (const action of c.readActions!) expect(declared, `${name} ${action}`).toContain(action);
+    }
   });
 
   it("never calls a tool both read-only and destructive", async () => {

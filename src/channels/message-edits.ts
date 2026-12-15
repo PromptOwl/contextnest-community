@@ -17,7 +17,7 @@
  * rows, reactions, pins and saves go at once, so it leaves My Work and
  * search; its edit history is deleted with it.
  */
-import { mentionInviteOffer, type InviteAction, type OffNestPerson } from "../mentions/invite-offer.js";
+import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
@@ -51,13 +51,11 @@ export const MAX_MESSAGE_LENGTH = 20_000;
 
 const NOT_YOURS = "Only the person who wrote a message can change it (an agent, only what it wrote itself).";
 
-export interface EditedMessage {
+export interface EditedMessage extends Partial<InviteOffer> {
   message: ChannelNewMessage;
   /** What each @name in the new text reaches; `notified` only for names the edit added. */
   mentions: MentionOutcome[];
-  /** PO-1625: people the edit ADDED who are not in the nest, and the invite on offer. */
-  not_in_nest?: OffNestPerson[];
-  invite_action?: InviteAction;
+  // PO-1625/PO-1788: the people the edit ADDED who lack access (mentions/invite-offer.ts).
 }
 
 export async function editMessage(

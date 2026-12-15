@@ -287,7 +287,9 @@ describe("one-time link", () => {
     expect(await activeLink("U_BOB4")).toBeUndefined();
   });
 
-  it("linking from a nest's card shares that nest as Viewer; the link page has a way back to the app", async () => {
+  it("linking from a nest's card shares that nest as Viewer when the nest is set to automatic; the link page has a way back to the app", async () => {
+    // PO-1624: a new nest defaults to ask_owner; automatic is the PO-1576 share.
+    await DB.getDb().run("UPDATE nests SET slack_link_access = 'automatic' WHERE id = ?", [homeNest]);
     const who = await person("Share Me");
     fake.profiles.set("U_SHARE", profile("U_SHARE", { email: who.email, email_confirmed: true }));
     const tok = await I.issueLinkToken({ installId, surfaceUserId: "U_SHARE", nestId: homeNest });

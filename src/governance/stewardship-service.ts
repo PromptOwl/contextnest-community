@@ -172,7 +172,9 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
     const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [
       current.user_email,
     ])) as { id: string } | undefined;
-    await assertCanGrant([{ userId: u?.id, next: stewardClass(role), email: current.user_email }]);
+    await assertCanGrant([
+      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+    ]);
   }
 
   await db.run(
@@ -264,7 +266,7 @@ async function enrichWithTitles(
   const titleByNodeId = await buildTitleMap(nestId);
   for (const s of stewards) {
     if (s.scope === "document" && s.nodePattern) {
-      s.nodeTitle = titleByNodeId.get(s.nodePattern);
+      s.nodeTitle = titleByNodeId.get(s.nodePattern) || undefined;
     }
   }
   return stewards;
@@ -338,7 +340,7 @@ export async function createStewardRecord(params: {
     // Owner check first: an owner adding themselves gets the owner message.
     if (ownerEmail && email === ownerEmail) {
       throw new ValidationError(
-        "The nest owner already holds full stewardship and approval authority over all documents. Steward roles are for delegating authority to other team members.",
+        "The nest owner already holds full stewardship and review authority over all documents. Steward roles are for delegating authority to other team members.",
       );
     }
     if (email === actor) {
@@ -921,7 +923,7 @@ export async function canUserEdit(
   if (userId && (await resolveNodeGrant(nestId, userId, nodeId)) === "write") {
     return { allowed: true, reason: "write share on this document", role: "editor" };
   }
-  return { allowed: false, reason: "no editor role on this node", role: null };
+  return { allowed: false, reason: "You can't edit this document.", role: null };
 }
 
 async function getCurrentVersionAuthor(
@@ -944,7 +946,7 @@ async function getCurrentVersionAuthor(
  * asking for approval, so SoD should block them — not whoever happened
  * to write an earlier edit. Returns null when no pending review exists.
  */
-async function getPendingReviewRequester(
+export async function getPendingReviewRequester(
   nestId: string,
   nodeId: string,
 ): Promise<string | null> {
@@ -963,7 +965,7 @@ async function getPendingReviewRequester(
  *  is a person's, so an agent can never approve its own card. */
 const AGENT_DECIDES_NOTHING: PermissionResult = {
   allowed: false,
-  reason: "An agent can't approve or reject a review. A person decides.",
+  reason: "An agent can't publish, send back or reject a review. A person decides.",
   role: "viewer",
 };
 
@@ -1153,7 +1155,7 @@ function decideApproval(
       return {
         allowed: false,
         reason:
-          "You submitted this version for review, so you can't approve it yourself. Ask another reviewer to approve it (separation of duties).",
+          "You submitted this version for review, so you can't publish it yourself. Ask another reviewer to publish it (separation of duties).",
         role: roles.includes("admin") ? "admin" : "reviewer",
       };
     }
@@ -1175,7 +1177,7 @@ function decideApproval(
       return {
         allowed: false,
         reason:
-          "You submitted this version for review, so you can't approve it yourself while self-approve is off. Ask a reviewer or admin to approve it, or enable self-approve in nest settings (e.g. while seeding).",
+          "You submitted this version for review, so you can't publish it yourself while auto-publish is off. Ask a reviewer or admin to publish it, or turn on “Auto-publish owner & admin edits” in nest settings (e.g. while seeding).",
         role: "owner",
       };
     }
@@ -1195,7 +1197,7 @@ function decideApproval(
     return {
       allowed: false,
       reason:
-        "Approvals go to assigned reviewers while self-approve is off. Enable self-approve in nest settings to approve directly (e.g. while seeding), or add a reviewer steward.",
+        "Reviews go to assigned reviewers while auto-publish is off. Turn on “Auto-publish owner & admin edits” in nest settings to publish directly (e.g. while seeding), or add a reviewer steward.",
       role: "super_admin",
     };
   }
@@ -1205,8 +1207,10 @@ function decideApproval(
   return {
     allowed: false,
     reason: held
-      ? `You're a "${held}" on this document — only reviewers (or admins) can approve. Ask the nest owner to grant you the reviewer steward role.`
-      : "You're not a steward on this document, so you can't approve it. Ask the nest owner to add you as a reviewer.",
+      // Answers publish, send back and reject alike, so it names the decision
+      // rather than one verb (#768 W3-15: a refused reject said "approve").
+      ? `You're a "${held}" on this document — only reviewers (or admins) can publish, send back or reject it. Ask the nest owner to grant you the reviewer steward role.`
+      : "You're not a steward on this document, so you can't publish, send back or reject it. Ask the nest owner to add you as a reviewer.",
     role: held,
   };
 }

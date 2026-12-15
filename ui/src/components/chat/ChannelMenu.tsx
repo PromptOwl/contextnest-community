@@ -24,6 +24,7 @@ import { channelMenu } from "../../lib/chat-harness";
 import { LEVELS, levelFor, type NotifyLevel } from "../../lib/chat-live";
 import { keys, reads } from "../../lib/queries";
 import { BrowserAlertsMenuItem } from "../BrowserAlertsSetting";
+import { channelLabel } from "../../lib/channels";
 
 const fail = (fallback: string) => (e: unknown) => {
   toast.error((e as Error | undefined)?.message || fallback);
@@ -121,17 +122,17 @@ export function ChannelMenu({
           </DropdownMenuItem>
         )}
         {has("join") && (
-          <DropdownMenuItem onSelect={() => void onJoin().then(() => toast.success(`Joined #${channel.name}`)).catch(fail("Could not join"))} className="gap-2" data-testid="channel-join">
+          <DropdownMenuItem onSelect={() => void onJoin().then(() => toast.success(`Joined ${channelLabel(channel)}`)).catch(fail("Could not join"))} className="gap-2" data-testid="channel-join">
             <LogIn className="h-4 w-4 text-muted-foreground" aria-hidden /> Join channel
           </DropdownMenuItem>
         )}
         {has("make-private") && (
-          <DropdownMenuItem onSelect={() => void onSetPrivate(true).then(() => toast.success(`#${channel.name} is private now`)).catch(fail("Could not make it private"))} className="gap-2" data-testid="channel-make-private">
+          <DropdownMenuItem onSelect={() => void onSetPrivate(true).then(() => toast.success(`${channel.name} is private now`)).catch(fail("Could not make it private"))} className="gap-2" data-testid="channel-make-private">
             <Lock className="h-4 w-4 text-muted-foreground" aria-hidden /> Make private
           </DropdownMenuItem>
         )}
         {has("make-public") && (
-          <DropdownMenuItem onSelect={() => void onSetPrivate(false).then(() => toast.success(`#${channel.name} is open to the nest now`)).catch(fail("Could not make it public"))} className="gap-2" data-testid="channel-make-public">
+          <DropdownMenuItem onSelect={() => void onSetPrivate(false).then(() => toast.success(`${channelLabel({ name: channel.name })} is open to the nest now`)).catch(fail("Could not make it public"))} className="gap-2" data-testid="channel-make-public">
             <Globe className="h-4 w-4 text-muted-foreground" aria-hidden /> Make public
           </DropdownMenuItem>
         )}

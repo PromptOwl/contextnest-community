@@ -60,12 +60,7 @@ export function folderOfNode(id: string): string {
 }
 
 /** Human-readable labels for the document filters and chips. */
-export const STATUS_LABELS: Record<string, string> = {
-  draft: "Draft",
-  pending_review: "Pending",
-  published: "Published",
-  rejected: "Rejected",
-};
+export { STATUS_FILTER_WORDS as STATUS_LABELS } from "../../lib/lifecycle-status";
 export const DATE_LABELS: Record<string, string> = {
   "7d": "Last 7 days",
   "30d": "Last 30 days",

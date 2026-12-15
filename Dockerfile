@@ -19,6 +19,8 @@ ENV PORT=3838
 # they are set; a no-op otherwise. See CONFIGURATION.md → Corporate egress proxy.
 ENV NODE_USE_ENV_PROXY=1
 ENV DATA_ROOT=/data
+# A production server: test-only switches (HOOTIE_SCRIPTED_MODEL) are refused at boot.
+ENV NODE_ENV=production
 
 # Run as the image's built-in non-root `node` user (uid/gid 1000), which owns
 # /data. The ownership must be set before VOLUME: changes to a volume path

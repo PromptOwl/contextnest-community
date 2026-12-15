@@ -20,8 +20,13 @@ interface Props {
   title?: ReactNode;
   /** Status chips (visibility, imported) rendered after the title. */
   badges?: ReactNode;
+  /** The nest's Chat / Documents / Stream switch (PO-1627), after the name. */
+  switcher?: ReactNode;
   /** Right-aligned, view-specific actions. */
   children?: ReactNode;
+  /** Kept mounted but not shown: the Setup page has its own title row and
+   *  the breadcrumb names the nest (PO-1635, mock frame 5). */
+  concealed?: boolean;
 }
 
 export function NestPageHeader({
@@ -29,10 +34,12 @@ export function NestPageHeader({
   onBack,
   title,
   badges,
+  switcher,
   children,
+  concealed,
 }: Props) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div className={concealed ? "hidden" : "flex flex-wrap items-center justify-between gap-3 mb-4"}>
       {/* flex-wrap: on a phone the status chips drop under the name rather
           than squeezing it to a single letter. */}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -54,6 +61,8 @@ export function NestPageHeader({
           </h1>
         )}
         {badges}
+        {/* On a phone the switch takes its own row under the name. */}
+        {switcher && <div className="max-sm:order-last max-sm:w-full sm:ml-3">{switcher}</div>}
       </div>
       {/* ml-auto, not just the parent's justify-between: once the actions wrap
           onto their own line they're the only item on it, and justify-between

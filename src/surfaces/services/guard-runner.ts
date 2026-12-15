@@ -46,6 +46,11 @@ export async function handleSurfaceSignal(installId: string, signal: SurfaceSign
         );
       }
       if (signal.conversation) await invalidateConversationGuards(installId, signal.conversation);
+      // PO-1554 (EX-2): a person who joins is told once, privately, that Nest listens and how to stop it.
+      if (signal.kind === "member_joined" && signal.conversation && signal.user) {
+        const { noticeJoiner } = await import("./notice-service.js");
+        await noticeJoiner(installId, signal.conversation, signal.user).catch((err) => logCaught("guard", err, { install: installId, call: "join_notice" }, "warn"));
+      }
       return;
     case "conversation_shared":
     case "conversation_unshared":

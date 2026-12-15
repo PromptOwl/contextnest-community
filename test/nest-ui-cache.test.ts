@@ -208,7 +208,7 @@ describe("write invalidation scope @unit", () => {
       qc.fetchQuery(reads.settings("n1")),
       qc.fetchQuery(reads.commentCounts("n1")),
       qc.fetchQuery(reads.reviewQueue("n1")),
-      qc.fetchQuery(reads.externalEdits("n1")),
+      qc.fetchQuery(reads.nestDecisionCount("n1")),
       qc.fetchQuery(reads.node("n1", "nodes/deep/doc")),
       qc.fetchQuery(reads.globalSearch("revenue", 8)),
     ]);
@@ -257,7 +257,7 @@ describe("write invalidation scope @unit", () => {
     await api.approveExternalEdit("n1", "nodes/deep/doc", "sug-123");
 
     expect(isStale(reads.node("n1", "nodes/deep/doc").queryKey)).toBe(true);
-    expect(isStale(reads.externalEdits("n1").queryKey)).toBe(true);
+    expect(isStale(reads.nestDecisionCount("n1").queryKey)).toBe(true);
     expect(isStale(reads.connectors("n1").queryKey)).toBe(false);
   });
 
@@ -265,7 +265,7 @@ describe("write invalidation scope @unit", () => {
     await api.rejectExternalEdit("n1", "nodes/deep/doc", "sug-123", "no");
 
     expect(isStale(reads.node("n1", "nodes/deep/doc").queryKey)).toBe(true);
-    expect(isStale(reads.externalEdits("n1").queryKey)).toBe(true);
+    expect(isStale(reads.nestDecisionCount("n1").queryKey)).toBe(true);
   });
 
   it("approving a document invalidates the review queue it just left", async () => {

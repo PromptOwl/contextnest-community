@@ -4,15 +4,41 @@ import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
+import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
+import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
+import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
 /** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
 export const HIRED_AGENT_OWNER_BACKFILL = `
   UPDATE hired_agents SET hired_by_user_id = (
     SELECT MIN(u.id) FROM users u WHERE LOWER(u.email) = LOWER(hired_agents.hired_by) AND COALESCE(u.is_service, 0) = 0
   ) WHERE kind = 'key' AND hired_by_user_id IS NULL;`;
+
+/**
+ * PO-1624: nests already bound to a Slack channel keep the old behaviour (a
+ * Slack account link makes the person a reader) as `automatic`; every other
+ * nest keeps the column default, `ask_owner`. Runs once, under migration 117 (was 114).
+ * Decision to flip: drop this UPDATE and every existing nest asks the owner.
+ */
+export const SLACK_LINK_ACCESS_BACKFILL = `
+  UPDATE nests SET slack_link_access = 'automatic'
+   WHERE id IN (SELECT nest_id FROM surface_bindings WHERE status <> 'removed');`;
+
+/**
+ * Migrations renumbered when the rollups were stacked on development whose
+ * re-run would be unsafe: the new id → the ids it was applied under before.
+ * Ids are matched by their full string, so without this a database that ran
+ * one under its old id would run it again. Shared with Postgres. (A renumber
+ * whose DDL is IF NOT EXISTS needs no entry: a re-run is harmless.)
+ */
+export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
+  // ADD COLUMN, and a backfill that must run once.
+  "117_nest_slack_link_access": ["109_nest_slack_link_access", "114_nest_slack_link_access"],
+};
 
 export function runMigrations(db: Database.Database): void {
   db.exec(`
@@ -319,6 +345,13 @@ export function runMigrations(db: Database.Database): void {
     db
       .prepare("INSERT OR IGNORE INTO schema_migrations (id) VALUES (?)")
       .run(id);
+
+  // A migration that ran under an old id is recorded under its new one too,
+  // before anything runs: it is not run again, and the status page's
+  // migration head (ops/status.ts) is not left behind.
+  for (const [id, before] of Object.entries(RENUMBERED_MIGRATIONS)) {
+    if (!hasMigration(id) && before.some(hasMigration)) recordMigration(id);
+  }
 
   // 002: PromptOwl parity — role set, tag/email normalization, node_tag_index
   if (!hasMigration("002_steward_parity")) {
@@ -2984,6 +3017,191 @@ export function runMigrations(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_access_requests_invited_by ON access_requests(nest_id, invited_by) WHERE invited_by IS NOT NULL;");
     recordMigration("111_access_request_invited_by");
   }
+
+  // 115: which of a nest's three views, Chat, Documents or Stream, it opens on
+  //   (PO-1627, One nest shape). One column, kept like chat_enabled; NULL is
+  //   the default, Documents.
+  if (!hasMigration("115_nest_opens_on")) {
+    const nestCols115 = (db.prepare("PRAGMA table_info(nests)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!nestCols115.includes("opens_on")) db.exec("ALTER TABLE nests ADD COLUMN opens_on TEXT");
+    recordMigration("115_nest_opens_on");
+  }
+
+  // 116: indexes for the review path (PO-1685). Every notifications query
+  //   matches the person with LOWER(user_email), which idx_notifications_user
+  //   (raw column) could not serve, so it is replaced; approve clears a
+  //   review's inbox rows by subject_id inside the node write lock; and the
+  //   document stream pages node_versions newest-first. Each was a full scan
+  //   that grew with the server's history. Renumbered from 113 when it was
+  //   stacked on development (115); ids are matched by their full string.
+  if (!hasMigration("116_review_path_indexes")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_notifications_user;
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+        ON notifications(LOWER(user_email), read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      CREATE INDEX IF NOT EXISTS idx_versions_created ON node_versions(created_at, id);
+    `);
+    recordMigration("116_review_path_indexes");
+  }
+
+  // 117: Connect Slack (PO-1762). A person links their own Slack account with
+  //   Sign in with Slack: link method `oauth`, the per-person DM switch, the
+  //   sign-in state's purpose, nonce hash and PKCE verifier, the workspace
+  //   name, and a unique index for one active link per person in a
+  //   workspace. Same rebuild pattern as 103 for the CHECK.
+  if (!hasMigration("117_surface_connect_slack")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_identity_links'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes(`'${IDENTITY_LINK_NEWEST_METHOD}'`)) db.exec(identityLinksRebuildSqlite("(datetime('now'))"));
+      for (const [table, column, type] of CONNECT_SLACK_SQLITE_COLUMNS) {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+        if (cols.length && !cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+      if (t?.sql) ensureActiveLinkPerUserIndexSqlite(db);
+    })();
+    recordMigration("117_surface_connect_slack");
+  }
+
+  // 117: what a Slack account link does to nest access (PO-1624): ask_owner
+  //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
+  //   PR, then 114; renumbered after rollup 3's 116 when the rollups were
+  //   stacked (RENUMBERED_MIGRATIONS keeps a database that ran 114 from
+  //   adding the column twice or re-running the backfill).
+  if (!hasMigration("117_nest_slack_link_access")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE nests ADD COLUMN slack_link_access TEXT NOT NULL DEFAULT 'ask_owner'; ${SLACK_LINK_ACCESS_BACKFILL}`);
+    })();
+    recordMigration("117_nest_slack_link_access");
+  }
+
+  // 118: Hootie's confirm cards (F8): a proposal is data, so a batch survives
+  //   a restart and confirms on any instance until it expires.
+  //   Was 108, 111, then 116_hootie_batches on preview builds; renumbered
+  //   after rollups 3 and 4 (116, 117) when the rollups were stacked. The
+  //   DDL is IF NOT EXISTS, so a database that ran it under an old id
+  //   re-runs it harmlessly.
+  if (!hasMigration("118_hootie_batches")) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS hootie_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      items_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
+    `);
+    recordMigration("118_hootie_batches");
+  }
+
+  // 119: Home's per-person state for Hootie's briefing (PO-1654), on the
+  //   person's existing Home row (user_onboarding): the last two Home visits
+  //   (the "since your last visit" window), whether Hootie speaks first
+  //   ('on' / 'off'; NULL = the server default HOOTIE_PROACTIVE), and the
+  //   one cached summary paragraph with the key of the facts it was written
+  //   from (served only while the facts hash to the same key).
+  //   Was 107, then 119_hootie_home on preview builds; renumbered after
+  //   118 when the rollups were stacked. A column a preview database already
+  //   has (it ran an old id) is skipped, so it migrates again cleanly.
+  if (!hasMigration("119_hootie_home")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    for (const col of ["home_seen_at", "home_prev_seen_at", "hootie_proactive", "brief_key", "brief_text"]) {
+      if (!have.has(col)) db.exec(`ALTER TABLE user_onboarding ADD COLUMN ${col} TEXT`);
+    }
+    recordMigration("119_hootie_home");
+  }
+  // 120: chat membership rows left behind by people removed from a private
+  //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
+  //   person's list as a share; every removal path now drops them as it
+  //   happens (nests/lost-access.ts), and this clears the ones already there
+  //   (walk-through 2 B-1: public-channel rows the person joined themselves too).
+  //   Numbered after the stack's 118 (rollup 5) and 119 (rollup 7).
+  if (!hasMigration("120_orphan_chat_memberships")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("120_orphan_chat_memberships");
+  }
+
+  // 110: the distill page. `source_kind` and `error_code` on distill_jobs.
+  if (!hasMigration("110_distill_sources")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_JOB_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
+      }
+    })();
+    recordMigration("110_distill_sources");
+  }
+
+  // 111: source connections (GitHub) and the state of a connect round.
+  //   Shared DDL with Postgres (src/connections/schema-ddl.ts).
+  if (!hasMigration("111_source_connections")) {
+    db.exec(CONNECTIONS_DDL);
+    recordMigration("111_source_connections");
+  }
+
+  // 112: saved distills with a schedule (src/distill/schedules.ts).
+  //   Shared DDL with Postgres (src/distill/schema-ddl.ts).
+  if (!hasMigration("112_distill_schedules")) {
+    db.exec(DISTILL_SCHEDULES_DDL);
+    recordMigration("112_distill_schedules");
+  }
+
+  // 113: a deleted distill schedule is kept until restored or deleted for good.
+  if (!hasMigration("113_distill_schedule_deleted")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_schedules)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_SCHEDULE_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_schedules ADD COLUMN ${name} ${type}`);
+      }
+    })();
+    recordMigration("113_distill_schedule_deleted");
+  }
+
+  // 114: the schedule that started a distill job, for the run history of a schedule.
+  if (!hasMigration("114_distill_job_schedule")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_JOB_SCHEDULE_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
+      }
+      db.exec(DISTILL_JOB_SCHEDULE_INDEX);
+    })();
+    recordMigration("114_distill_job_schedule");
+  }
+
+  // 121: account-level inbox notices (PR #774 walk 1, W-1). A notice that is
+  //   about the person, not about a nest they can still open ("You no longer
+  //   have access to Juniper…"), is a notifications row with no nest. SQLite
+  //   cannot drop NOT NULL in place, so the table is rebuilt; nothing
+  //   references notifications, and its indexes are recreated as 116 left them.
+  if (!hasMigration("121_account_notices")) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE notifications_new (
+          id TEXT PRIMARY KEY,
+          nest_id TEXT REFERENCES nests(id) ON DELETE CASCADE,
+          user_email TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          subject_id TEXT,
+          message TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          read_at TEXT
+        );
+        INSERT INTO notifications_new (id, nest_id, user_email, kind, subject_id, message, created_at, read_at)
+          SELECT id, nest_id, user_email, kind, subject_id, message, created_at, read_at FROM notifications;
+        DROP TABLE notifications;
+        ALTER TABLE notifications_new RENAME TO notifications;
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_lower
+          ON notifications(LOWER(user_email), read_at, created_at);
+        CREATE INDEX IF NOT EXISTS idx_notifications_subject ON notifications(subject_id);
+      `);
+    })();
+    recordMigration("121_account_notices");
+  }
+  // 122: #general for every ordinary nest (PO-1853 EX-4). It writes channel
+  //   nodes through the engine, so it runs at boot for both databases from
+  //   channels/general.ts (migrateGeneralChannels), recorded under
+  //   122 (GENERAL_MIGRATION in channels/general.ts).
 }
 
 /**

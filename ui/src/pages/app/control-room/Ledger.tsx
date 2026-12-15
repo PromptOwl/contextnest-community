@@ -26,7 +26,8 @@ import {
   type LedgerEntry,
   type VerdictFilter,
 } from "../../../lib/control-room-overview";
-import { AgentIcon, Card, EmptyState, ErrorLine, Loading, ToneBadge } from "./parts";
+import { AgentIcon, Card, ErrorLine, Loading, ToneBadge } from "./parts";
+import { EmptyState } from "@/components/EmptyState";
 import { useRead, type ControlRoomScope } from "./scope";
 import { TraceSheet } from "./TraceSheet";
 import { cn } from "@/lib/utils";
@@ -137,11 +138,14 @@ export function Ledger({
       {first.error && !first.data && <ErrorLine text={first.error} />}
       {!first.data && !first.error && <Loading what="the ledger" />}
       {first.data && noData && (
-        <EmptyState icon={FileText} title="No agent actions yet" testId="cr-empty-ledger">
-          <p>
-            Every time an agent looks at something and decides, it lands here, including the times it decides to do nothing. Listeners start writing rows once a channel is on. Your own agents can report through the API.
-          </p>
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
+        <EmptyState
+          icon={FileText}
+          title="No agent actions yet"
+          hint="Every time an agent looks at something and decides, it lands here, including the times it decides to do nothing. Listeners start writing rows once a channel is on. Your own agents can report through the API."
+          testId="cr-empty-ledger"
+          className="rounded-lg border border-dashed py-8"
+        >
+          <div className="flex flex-wrap justify-center gap-2">
             {onSetup && <Button onClick={onSetup}>Set up Slack</Button>}
             <Button variant="outline" onClick={onAgents}>
               Connect an agent

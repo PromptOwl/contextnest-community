@@ -271,7 +271,7 @@ describe("version history: drafts and identities stay with members", () => {
   // version), v3 ed's unsubmitted draft. Each case below works from the
   // numbers the member's own view reports, never from hard-coded ones.
 
-  type Chain = { approved: number; draft: number; versions: Array<{ version: number; status: string }> };
+  type Chain = { approved: number; draft: number; versions: Array<{ version: number; status: string; resolutionStatus?: string }> };
   const chains: Record<string, Chain> = {};
   /** Versions a visibility-only reader should see: approved snapshots up to
    *  the approved version — no draft, pending or rejected one. */
@@ -285,7 +285,7 @@ describe("version history: drafts and identities stay with members", () => {
   it("setup: the approved and draft versions are what the Given says", async () => {
     const load = async (key: string, nest: string, id: string) => {
       const l = await memberList(nest, id);
-      const versions = l.versions.map((v: any) => ({ version: Number(v.version), status: v.status }));
+      const versions = l.versions.map((v: any) => ({ version: Number(v.version), status: v.status, resolutionStatus: v.resolutionStatus }));
       const drafts = versions.filter((v: any) => v.status === "draft" || v.status === "pending_review");
       chains[key] = {
         approved: l.approvedVersion,
@@ -306,7 +306,8 @@ describe("version history: drafts and identities stay with members", () => {
     expect(pricing.versions.find((v: any) => v.version === chains.pub.draft).status).toBe("draft");
 
     const rev = await load("rev", pubNest, REVISIONS);
-    const rejected = rev.versions.find((v: any) => v.status === "rejected");
+    // A send-back stores a draft; the review row says it was turned down.
+    const rejected = rev.versions.find((v: any) => v.resolutionStatus === "rejected");
     expect(rejected).toBeTruthy();
     expect(rejected.version).toBeLessThan(rev.approvedVersion);
     const rejBody = await req("GET", pubNest, `/nodes/${REVISIONS}/versions/${rejected.version}`, undefined, owner.apiKey);
@@ -366,7 +367,7 @@ describe("version history: drafts and identities stay with members", () => {
   // ── REST, sent-back version between two approvals ────────────────────────
 
   it("EX-5 anonymous public reader cannot see a version sent back for changes", async () => {
-    const rejected = chains.rev.versions.find((v) => v.status === "rejected")!.version;
+    const rejected = chains.rev.versions.find((v: any) => v.resolutionStatus === "rejected")!.version;
     const body = await anon(app, `/nests/${pubNest}/nodes/${REVISIONS}/versions/${rejected}`);
     expect(body.text).not.toContain("REJECTED-V2");
     expect(body.status).toBe(404);

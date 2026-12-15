@@ -8,11 +8,13 @@
  * swaps in the approved bytes for public readers so the single-node read,
  * `/context`, and `/export` can't drift on what a public agent sees.
  */
+import { parseDocument, type ContextNode } from "@promptowl/contextnest-engine";
 import { engineCache } from "./engine.js";
-import { bodyOnly } from "./service.js";
+import { toNodeResponse, type NodeResponse } from "./service.js";
 import { isPublicReader } from "../shared/access.js";
 import { isStewardshipEnabled } from "../nests/service.js";
-import { getApprovedVersion, getApprovedVersions } from "../governance/version-service.js";
+import { getApprovedVersion, getApprovedVersions, SYSTEM_AUTHOR_LIKE } from "../governance/version-service.js";
+import { getDb } from "../db/client.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { liveVersions } from "../governance/access-log.js";
 import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, hiddenSurfaceEdits, isHidden as isSurfaceHidden, anyHidden as anySurfaceHidden } from "../surfaces/draft-visibility.js";
@@ -47,15 +49,35 @@ export async function approvedReadableBody(nestId: string, nodeId: string): Prom
 
 /** The approved version's body, or null when there is none / it won't replay. */
 export async function approvedBodyOrNull(nestId: string, nodeId: string): Promise<string | null> {
+  return (await approvedNodeOrNull(nestId, nodeId))?.body ?? null;
+}
+
+/** The approved version as a whole document (frontmatter and body), or null
+ *  when there is none / it won't replay. */
+async function approvedNodeOrNull(nestId: string, nodeId: string): Promise<ContextNode | null> {
   const approved = await getApprovedVersion(nestId, nodeId);
   if (approved == null) return null;
   try {
     const { versions } = await engineCache.get(nestId);
     const { raw } = await reconstructApproved(versions, nestId, nodeId, approved);
-    return bodyOnly(nodeId, raw);
+    return parseDocument(`${nodeId}.md`, raw, nodeId);
   } catch {
     return null;
   }
+}
+
+/**
+ * The version of an agent or skill that RUNS (rollup 6, W-11): what an
+ * orchestrator pulls from /runnables. Approved only, for every caller — the
+ * owner's key included — because whoever pulls it executes it, and "an
+ * unapproved edit never takes effect". The working copy only where there is
+ * no approval at all (an ungoverned nest), no pending Surfaces edit and no
+ * unapproved version on top (workingCopyIsPublished). Null: nothing approved to run.
+ */
+export async function runnableVersion(nestId: string, node: NodeResponse, governed: boolean, hidden: Awaited<ReturnType<typeof hiddenSurfaceEdits>>): Promise<NodeResponse | null> {
+  if (!governed && !isSurfaceHidden(hidden, node.id) && (await workingCopyIsPublished(nestId, node.id))) return node;
+  const approved = await approvedNodeOrNull(nestId, node.id);
+  return approved ? toNodeResponse(approved) : null;
 }
 
 /**
@@ -75,25 +97,35 @@ export async function agentInstructionsBody(nestId: string, nodeId: string, work
  *
  * - Governed nest: return the approved version's body, or `null` when the node
  *   has no approved version yet (caller-agnostic — the node is dropped).
- * - Ungoverned nest: no approval workflow exists, so the working copy IS the
- *   published state — return it as-is.
+ * - Ungoverned nest: the working copy is the published state — unless a
+ *   writer that always drafts (an org contributor's suggestion, an agent's
+ *   proposal) left an unapproved version on top (workingCopyIsPublished;
+ *   rollup 6 red team F-1). Then the approved body.
  */
 export async function resolveExportBody(
   nestId: string,
   nodeId: string,
   workingBody: string,
 ): Promise<string | null> {
-  if (!(await isStewardshipEnabled(nestId))) return workingBody;
-  const approved = await getApprovedVersion(nestId, nodeId);
-  if (approved == null) return null;
-  try {
-    const { versions } = await engineCache.get(nestId);
-    const { raw } = await reconstructApproved(versions, nestId, nodeId, approved);
-    return bodyOnly(nodeId, raw);
-  } catch {
-    return null;
-  }
+  if (!(await isStewardshipEnabled(nestId)) && (await workingCopyIsPublished(nestId, nodeId))) return workingBody;
+  return approvedBodyOrNull(nestId, nodeId);
 }
+
+/**
+ * Is the working copy the published version? On an ungoverned nest every
+ * ordinary write publishes, but a writer that always drafts leaves a newest
+ * version that is a draft, in review or sent back. Anything else (no version
+ * rows, as in a nest imported before rows were kept; a published newest row)
+ * is its working copy.
+ */
+export async function workingCopyIsPublished(nestId: string, nodeId: string): Promise<boolean> {
+  const row = (await getDb().get(
+    `SELECT status FROM node_versions WHERE nest_id = ? AND node_id = ? AND author NOT LIKE ? ESCAPE '\\' ORDER BY version DESC LIMIT 1`,
+    [nestId, nodeId, SYSTEM_AUTHOR_LIKE],
+  )) as { status: string } | undefined;
+  return !row || !UNPUBLISHED.has(row.status);
+}
+const UNPUBLISHED = new Set(["draft", "pending_review", "rejected"]);
 
 /**
  * For a caller below write, swap the working copy of every node with a

@@ -57,8 +57,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
-| `my-work-access-approve` | Access-request row: Approve (grants the access) |
-| `my-work-access-deny` | Access-request row: Deny (opens the note dialog) |
+| `my-work-access-approve` | Access-request row: Give access (grants the access) |
+| `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 
@@ -80,7 +80,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 
 | Test ID | Element |
 |---|---|
-| `workflows-agents-tab` | Workflows → Agents tab (shown when `/health` says `metacognition_enabled` and the caller owns or administers the nest) — `ui/src/components/WorkflowsView.tsx` |
+| `nest-setup-section-agents` | Setup → Agents that keep it current (was Workflows → Agents, PO-1635; the metacognition panel for owners and admins when `/health` says `metacognition_enabled`) — `ui/src/components/nest/NestSetupPage.tsx` |
+| `nest-setup-more` | Setup → More settings (team chat, fields and task rules, activity log, delete) — `ui/src/components/nest/NestSetupPage.tsx` |
 | `metacognition-panel` | The Agents panel |
 | `metacognition-agent-row` | One configured agent: persona, scope, last run |
 | `metacognition-run-now` | Run now button on a row |
@@ -115,6 +116,60 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `graph-pull-hud` | Step readout over the canvas during a replay |
 | `graph-pull-edges` | The edges the replayed pull walked |
 | `graph-node` | A document node on the canvas (`data-node-id`, `data-pulled="true"` when lit) |
+
+## Distill (`ui/src/pages/app/distill/page.tsx`, `ui/src/components/distill/`, `ui/src/components/connections/`)
+
+| Test ID | Element |
+|---|---|
+| `distill-page` | The Distill page |
+| `distill-nest-select` | Nest picker |
+| `distill-new-nest-name` | Name of the new nest, when the picker is on "Create a new nest"; empty uses the name of the source |
+| `distill-tab-{kind}` | Source tab (`github`, `site`, `gdrive`, `mcp`) |
+| `distill-form` | The shared distill form: the Repeat box, the tabs, the progress (also on the welcome screen) |
+| `distill-form-card` | Distill tab card: Nest, When and Source |
+| `distill-repeat` | The When part: Run once now or Repeat on a schedule (name, how often, time and day); not shown on the MCP tab |
+| `distill-when-once` / `distill-when-repeat` | The two choices of When |
+| `distill-mcp-endpoint` | MCP tab: the server MCP endpoint, the Claude Code command and example asks |
+| `distill-gdrive-off` | Google Drive tab when the server has no Google client |
+| `distill-gdrive-files` | List of the Drive folders and files that match the search: the first 5 |
+| `distill-gdrive-files-more` | "Show all N" button when there are more than 5 |
+| `distill-gdrive-files-all` | All the matches, in the dialog |
+| `distill-gdrive-files-search` / `distill-gdrive-files-sort` | Search and Sort by in the dialog |
+| `distill-gdrive-files-filter-{id}` | Quick filter chips in the dialog (`all`, and per list: `private`, `public`; `mine`, `shared`, `folders`) |
+| `distill-gdrive-picked` | The Drive folder or file to distill, with Change |
+| `distill-job` | The job on show: its source, progress and drafts |
+| `distill-view-{view}` | Page tab: `distill` (the form and the recent runs) or `schedules` |
+| `distill-schedules-tab` | Schedules tab: the filter and the list |
+| `distill-schedules-filter` | Filter chips: Active, Inactive, Deleted, All (each with its count) |
+| `distill-schedules-filter-{value}` | One filter chip (`active`, `inactive`, `deleted`, `all`) |
+| `distill-schedules-new` | New schedule: opens the Distill tab with Repeat on |
+| `distill-schedule-toggle` | The head of a schedule card: opens and closes its run history |
+| `distill-schedule-runs` | The run history of a schedule (the last 20 runs) |
+| `distill-schedule-run` | One run in the history, with Open |
+| `distill-schedule-edit` | Edit button of a schedule card |
+| `distill-schedule-edit-dialog` / `distill-schedule-edit-save` | The Edit dialog (name and timing) and its Save |
+| `distill-schedules` | The schedules that the filter shows |
+| `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
+| `distill-schedules-empty` | Text when the filter shows no schedule |
+| `distill-schedule-nest` | The nest of a schedule card, as a link that opens the nest |
+| `nest-distill-schedules` | Nest header badge: "Scheduled (n)" or "Schedules paused"; shown to editors when schedules write into the nest |
+| `nest-distill-schedule-list` | The badge's list of those schedules, with a link to the Schedules tab |
+| `welcome-distill` | Welcome screen card with the distill form |
+| `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
+| `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
+| `distill-github-repos` | List of the connected repositories: the first 5 |
+| `distill-github-repos-more` | "Show all N" button when there are more than 5 repositories |
+| `distill-github-repos-all` | All the repositories, in the dialog |
+| `distill-github-repos-search` / `distill-github-repos-sort` | Search and Sort by in the dialog |
+| `distill-github-repos-filter-{id}` | Quick filter chips in the dialog (`all`, and per list: `private`, `public`; `mine`, `shared`, `folders`) |
+| `distill-private-notice` | Notice for a private repository |
+| `distill-error` | Refusal of the last start |
+| `distill-next-step` | Next step for a refusal (connect, refresh or reconnect) |
+| `distill-progress` | Progress of the job (also on the welcome screen) |
+| `distill-result` | Links to the drafts |
+| `distill-agent-prompt` | Prompt for the person's own agent |
+| `distill-agent-connect` | MCP URL of the nest and the Connect dialog, next to the agent prompt |
+| `distill-recent-runs` | The last 10 runs |
 
 ## Table documents (`ui/src/components/TableViewer.tsx`, `TableSourceEditor.tsx`)
 

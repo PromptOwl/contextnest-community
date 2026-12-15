@@ -90,7 +90,7 @@ describe("PO-1630: with self-approve off and no stewards, the owner approves oth
     expect(await queueVerdict(id, priya)).toBe(false);
     const res = await approve(id, priya);
     expect(res.status).toBe(403);
-    expect(res.data.error).toMatch(/self-approve/i);
+    expect(res.data.error).toMatch(/auto-publish/i);
   });
 
   it("EX-9 an editor's submission lists the owner as someone who can approve", async () => {

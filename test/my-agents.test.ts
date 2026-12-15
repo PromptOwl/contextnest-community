@@ -55,8 +55,13 @@ describe("my agents", () => {
     expect((await mine(ed)).threads[0].excerpt).toBe("from Ed's grok");
   });
   it("EX-12 nobody else sees my agents", async () => {
-    expect(JSON.stringify(await mine(sal))).toBe(JSON.stringify({ agents: [], threads: [] }));
-    expect(JSON.stringify(await mine(ed))).not.toContain("Tiers conflict");
+    // My agents are mine; the Agents room beside them (PO-1655) shows agent threads by what each reader can read.
+    const s = await mine(sal);
+    expect(JSON.stringify({ agents: s.agents, threads: s.threads })).toBe(JSON.stringify({ agents: [], threads: [] }));
+    const e = await mine(ed);
+    expect(JSON.stringify({ agents: e.agents, threads: e.threads })).not.toContain("Tiers conflict");
+    // The room is by readability, not ownership: Ed reads #general, so he may watch an agent's thread there.
+    expect(e.room.threads.every((t: any) => t.channel === "general")).toBe(true);
   });
   it("EX-13 a private channel or a nest I lost takes its rows with it", async () => {
     const add = await jsonRequest(app, "POST", `/nests/${nest}/channels/leads/members`, { member: ed.email }, misha.apiKey);
@@ -71,7 +76,7 @@ describe("my agents", () => {
     const left = await mine(ed);
     const still = await jsonRequest(app, "GET", `/nests/${nest}/channels`, undefined, ed.apiKey);
     expect(still.status).toBeGreaterThanOrEqual(400);
-    expect(left).toEqual({ agents: [], threads: [] });
+    expect(left).toEqual({ agents: [], threads: [], room: { rooms: [], threads: [], runs: [], health: [] } });
   });
   it("EX-1 a document comment by my agent is listed as one", async () => {
     const doc = (await jsonRequest(app, "POST", `/nests/${nest}/nodes`, { title: "Event", content: "x" }, misha.apiKey)).data.node.id;

@@ -160,7 +160,7 @@ async function saveLibraries(next: string[], userId: string): Promise<string[]> 
 export async function addTemplateLibrary(nestId: string, userId: string): Promise<string[]> {
   await assertServerAdmin(userId);
   if (!(await getDb().get("SELECT 1 AS x FROM nests WHERE id = ?", [nestId]))) throw new NotFoundError("Nest not found");
-  if (!(await isStewardshipEnabled(nestId))) throw new UnprocessableError("A template library must be a nest with review turned on, so its templates are approved text.");
+  if (!(await isStewardshipEnabled(nestId))) throw new UnprocessableError("A template library must be a nest with review turned on, so its templates are published text.");
   const cur = (await getSettings()).seed_library_nests;
   return cur.includes(nestId) ? cur : saveLibraries([...cur, nestId], userId);
 }

@@ -57,6 +57,9 @@ export function setupTestEnv() {
   // A new channel's first message (PO-1549) would add a post to every channel
   // older suites create; the cold-start suites turn it on themselves.
   process.env.CHANNEL_OPENER = "false";
+  // Every new nest's #general (PO-1853) would be a channel older suites make
+  // themselves; the PO-1853 suite turns it on.
+  process.env.GENERAL_CHANNEL = "false";
   // Suites create nests as ordinary users; the admins-only gate has its own test.
   process.env.NEST_CREATION = "everyone";
   // Default tests to SQLite regardless of any DB_DRIVER/DATABASE_URL set in

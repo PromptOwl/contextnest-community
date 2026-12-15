@@ -33,7 +33,7 @@ import { MAX_MENTION_RECIPIENTS, extractMentions, resolveMention } from "../shar
 import { canOpenNode } from "../governance/mention-notify.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { isChannelId, CHANNEL_TAG } from "../channels/channel-node.js";
-import { isConversationId } from "../chat/containers.js";
+import { isConversationId, isPrivateContainer } from "../chat/containers.js";
 import { nestChatEnabled } from "../chat/settings.js";
 import { displayNames, namedActor, normHandle, writerHandlesOf } from "../channels/message-meta.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
@@ -181,6 +181,8 @@ export interface MentionItem {
   title: string;
   /** The channel's name for a channel post, else null. */
   channel: string | null;
+  /** A channel post in a private channel: named with a lock, never "#" (PO-1639). */
+  channel_private?: boolean;
   thread_id: string;
   /** The message that carries the (latest unanswered) mention. */
   comment_id: string;
@@ -394,6 +396,7 @@ export async function listOpenMentions(params: {
       node_id: r.node_id,
       title: conversation ? "Conversation" : r.title || r.node_id.split("/").pop() || r.node_id,
       channel,
+      ...(channel ? { channel_private: await isPrivateContainer(r.nest_id, r.node_id).catch(() => false) } : {}),
       thread_id: r.thread_id,
       comment_id: r.comment_id,
       excerpt: excerptOf(r.body),

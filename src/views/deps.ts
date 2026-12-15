@@ -28,7 +28,9 @@ import { queryTableNode } from "../tables/query.js";
 import { summarizeNodes } from "./summary.js";
 import { NotFoundError, ForbiddenError, ValidationError } from "../shared/errors.js";
 import { blockIdOf, blockKindOf, resolveBlocks, servedBlocks } from "./core.js";
-import type { AuthorInfo, ErrorCode, NodeSummary, Principal, TableRows, ViewDeps } from "./core.js";
+import type { AuthorInfo, ErrorCode, FrameViewer, NodeSummary, Principal, TableRows, ViewDeps } from "./core.js";
+import { hasViewTag, VIEW_VIEWER_TAG } from "./app-mode.js";
+import { displayNames } from "../channels/message-meta.js";
 
 /** Version rows that were releases when they were cut. */
 const SEALED = new Set(["published", "approved"]);
@@ -274,11 +276,19 @@ export async function viewerPrincipal(nestId: string, userId: string): Promise<P
   };
 }
 
+/** The viewer as a `view:viewer` frame sees them: display name, else email. */
+export async function frameViewer(p: Principal): Promise<FrameViewer> {
+  const names = await displayNames([p.email]);
+  return { id: p.userId, email: p.email, name: names.get(p.email.toLowerCase()) ?? p.email };
+}
+
 export interface ViewVersion {
   title: string;
   body: string;
   /** The parsed layout, or null when the stored block fails the engine schema. */
   meta: ViewMeta | null;
+  /** This version carries the `view:viewer` tag (PO-1770). */
+  viewer: boolean;
 }
 
 function viewVersionOf(nodeId: string, doc: { frontmatter: Record<string, unknown>; body?: string }): ViewVersion {
@@ -287,6 +297,7 @@ function viewVersionOf(nodeId: string, doc: { frontmatter: Record<string, unknow
     title: String(doc.frontmatter.title || nodeId),
     body: doc.body ?? "",
     meta: parsed.success ? parsed.data : null,
+    viewer: hasViewTag(doc.frontmatter.tags, VIEW_VIEWER_TAG),
   };
 }
 

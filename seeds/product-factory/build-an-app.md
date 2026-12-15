@@ -45,6 +45,14 @@ window.addEventListener("message", function (e) {
 
 Other operations: `{ op: "update", key, set: { … } }` and `{ op: "delete", key }`.
 
+Know who is using the app (optional). Add the tag `view:viewer` to the view, and the page gets the signed-in person:
+
+```js
+var meEl = document.getElementById("nest-viewer"); // absent without the tag, or for a public visitor
+var me = meEl ? JSON.parse(meEl.textContent) : null;  // { id, email, name }
+// e.g. assign a task to them: { op: "append", row: { id: "r" + Date.now(), title: "…", assignee: me.email } }
+```
+
 ## What an app can and cannot do
 
 - Table rows: read and write.
