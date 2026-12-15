@@ -32,12 +32,19 @@ export async function canSeeLicenseDetail(
   if (!userId) return false;
   try {
     if (await isServerAdminUserId(userId)) return true;
-    const owner = getLicenseOwnerEmail();
-    if (!owner) return false;
-    const row = (await getDb().get("SELECT email FROM users WHERE id = ?", [
-      userId,
-    ])) as { email?: string } | undefined;
-    return !!row?.email && row.email.toLowerCase() === owner.toLowerCase();
+  } catch {
+    return false;
+  }
+  return isLicenseOwnerUser(userId);
+}
+
+/** Is this account the license key's owner (not merely a server admin)? */
+export async function isLicenseOwnerUser(userId: string | null | undefined): Promise<boolean> {
+  const owner = getLicenseOwnerEmail()?.toLowerCase();
+  if (!owner || !userId) return false;
+  try {
+    const row = (await getDb().get("SELECT email FROM users WHERE id = ?", [userId])) as { email?: string } | undefined;
+    return row?.email?.toLowerCase() === owner;
   } catch {
     return false;
   }

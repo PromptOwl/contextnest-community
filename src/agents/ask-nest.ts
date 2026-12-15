@@ -45,6 +45,7 @@ import { getDb } from "../db/client.js";
 import { resolveModelCredential } from "../shared/model-credential.js";
 import type { ModelRouteTrace } from "../shared/model-route.js";
 import { failureText, hootieRoute, runTurn as runRounds, NoModelKeyError } from "../hootie/runner.js";
+import { OutOfCreditsError } from "../shared/out-of-credits.js";
 import type { ContextNodeSummary } from "../nodes/context-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { addComment, createThread, syncAnnotationsNode } from "../annotations/service.js";
@@ -131,6 +132,8 @@ export interface AskResult {
   trail: { searches: number; reads: number; stopped: boolean };
   /** What shaped the answer (PO-1657). */
   shaped?: ShapedCard;
+  /** PromptOwl's gateway is out of the owner's credits (PO-1865): `answer` is the neutral line. */
+  out_of_credits?: true;
 }
 
 // ─── Addressing ─────────────────────────────────────────────────────────
@@ -274,6 +277,8 @@ interface TurnOutcome {
   trail: { searches: number; reads: number; stopped: boolean };
   /** The turn ended in a model or tool failure: `answer` is the short reason. */
   failed: boolean;
+  /** The failure was PromptOwl's gateway out of credits (PO-1865). */
+  outOfCredits?: boolean;
   /** The channel's audience couldn't read enough: `answer` is the decline, posted as is. */
   declined?: boolean;
   /** po-1419: the turn was answered on PromptOwl's gateway after the own key failed. */
@@ -364,6 +369,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       return { answer: `${answer.trim() ? `${answer}\n\n` : ""}${stoppedLine(turn)}`, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false };
     }
     const text = failureText(err, route);
+    if (err instanceof OutOfCreditsError) return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true, outOfCredits: true };
     console.error("[ask-nest] model call failed", nestId, err);
     return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true };
   }
@@ -517,7 +523,10 @@ export async function askNest(caller: AskCaller, input: AskInput): Promise<AskRe
     releaseSlot(caller.nestId);
     throw new AppError(429, "Too many questions in a short time — give it a few minutes.");
   }
-  return track((signal) => answerAndMaybePost(caller, place, question, null, input.post === true, signal).finally(() => releaseSlot(caller.nestId)));
+  const result = await track((signal) => answerAndMaybePost(caller, place, question, null, input.post === true, signal).finally(() => releaseSlot(caller.nestId)));
+  // REST answers 402 and MCP OUT_OF_CREDITS, with the caller's own text (PO-1865).
+  if (result.out_of_credits) throw new OutOfCreditsError();
+  return result;
 }
 
 export async function answerAndMaybePost(
@@ -614,7 +623,7 @@ export async function answerAndMaybePost(
       run?.finish(outcome.failed ? "failed" : "done", first.message_id);
     }
     const proposals = proposed.map((x) => ({ ...x, status }));
-    return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail, ...(outcome.shaped ? { shaped: outcome.shaped } : {}) };
+    return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail, ...(outcome.shaped ? { shaped: outcome.shaped } : {}), ...(outcome.outOfCredits ? { out_of_credits: true as const } : {}) };
   } catch (err) {
     // The working reply never stays "Looking in the nest…": removed when the
     // asker lost the nest (nothing retrieved for them stays), else it says why.

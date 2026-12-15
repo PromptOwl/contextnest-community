@@ -179,7 +179,7 @@ export function LicensePanel() {
               label={
                 <Counted
                   label="Users"
-                  help={`${countLine(used, "users", licensed)} Each person counts once, at their highest role on any nest. Users are the license admin, superadmins, nest owners, and anyone who is an admin or reviewer on a nest. Invited people with no role and viewers are free and don't count. Over the limit nobody loses access; only making someone a user is blocked.`}
+                  help={`${countLine(used, "users", licensed)} Each person counts once, at their highest role on any nest. Users are the license admin, superadmins, nest owners, anyone who is an admin or reviewer on a nest, and everyone with access to a private nest. Readers of public nests and invited people with no role are free and don't count. Over the limit nobody loses access; only making someone a user is blocked.`}
                 />
               }
             >
@@ -190,7 +190,7 @@ export function LicensePanel() {
                 label={
                   <Counted
                     label="Editors"
-                    help={`${countLine(lic.subscribers.used, "editors", lic.subscribers.licensed)} Editors are people whose highest role is editor: they can write but not approve. Someone who is also an admin or reviewer anywhere counts as a user instead. Viewers are free.${lic.subscribers.licensed === 0 ? " On this plan, adding an editor needs an upgrade." : ""}${lic.plan === "self_hosted" ? " On Self-Hosted, each editor is counted and billed per person." : ""}`}
+                    help={`${countLine(lic.subscribers.used, "editors", lic.subscribers.licensed)} Editors are people whose highest role is editor: they can write but not approve. Someone who is also an admin or reviewer anywhere, or who has access to a private nest, counts as a user instead. Readers of public nests are free.${lic.subscribers.licensed === 0 ? " On this plan, adding an editor needs an upgrade." : ""}${lic.plan === "self_hosted" ? " On Self-Hosted, each editor is counted and billed per person." : ""}`}
                   />
                 }
               >
@@ -217,6 +217,43 @@ export function LicensePanel() {
             <Row label="Own model keys or LLM gateway">
               <span data-testid="license-byok">{lic.byok ? "On" : "Off"}</span>
             </Row>
+            {/* The key owner's one PromptOwl balance (PO-1865, PO-1871). */}
+            {lic.credits && (
+              <Row label="PromptOwl credits">
+                <span data-testid="license-credits">
+                  {lic.credits.balance.toLocaleString()} left
+                  {lic.credits.state === "out" ? " (AI is paused)" : lic.credits.state === "low" ? " (running low)" : ""}
+                </span>{" "}
+                <a href={lic.credits.top_up_url} target="_blank" rel="noreferrer" className="underline" data-testid="license-top-up">
+                  Top up
+                </a>
+              </Row>
+            )}
+            {lic.credits && (
+              <Row label="Auto top-up">
+                <span data-testid="license-auto-top-up">
+                  {lic.credits.auto_top_up.failed
+                    ? "Off: the card was declined"
+                    : lic.credits.auto_top_up.enabled
+                      ? `On: $${lic.credits.auto_top_up.amount_usd} when under ${lic.credits.auto_top_up.threshold.toLocaleString()} credits, up to $${lic.credits.auto_top_up.monthly_cap_usd} a month`
+                      : "Off"}
+                </span>
+                {lic.is_owner && (lic.credits.fix_payment_url || lic.auto_top_up_url) && (
+                  <>
+                    {" "}
+                    <a
+                      href={(lic.credits.auto_top_up.failed && lic.credits.fix_payment_url) || lic.auto_top_up_url || undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                      data-testid="license-auto-top-up-change"
+                    >
+                      {lic.credits.auto_top_up.failed ? "Fix payment" : "Change on PromptOwl"}
+                    </a>
+                  </>
+                )}
+              </Row>
+            )}
             <Row label="Status">
               {!lic.valid
                 ? "Read-only until the license is restored"
@@ -240,20 +277,35 @@ export function LicensePanel() {
         <CardHeader>
           <CardTitle className="text-base">Add seats, renew, or change plans</CardTitle>
           <CardDescription>
-            Licenses are arranged with the PromptOwl team: more seats, moving
-            from a trial to a paid license, Enterprise features such as SSO,
-            HIPAA or your own model keys, or anything about your terms.
+            Buy Self-Hosted seats on PromptOwl ($10 a seat a month, 30 seats or
+            more) with no call. Talk to the PromptOwl team for Enterprise
+            features such as SSO, HIPAA or your own model keys, or anything
+            about your terms.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-3">
-          {lic.manage_url && (
+          {lic.upgrade_url && (
             <Button asChild>
+              <a href={lic.upgrade_url} target="_blank" rel="noreferrer" data-testid="license-upgrade-self-hosted">
+                Upgrade to Self-Hosted <ExternalLink className="h-4 w-4 ml-1.5" />
+              </a>
+            </Button>
+          )}
+          {lic.manage_url && (
+            <Button asChild variant={lic.upgrade_url ? "outline" : "default"}>
               <a href={lic.manage_url} target="_blank" rel="noreferrer">
                 Manage plan <ExternalLink className="h-4 w-4 ml-1.5" />
               </a>
             </Button>
           )}
-          <Button asChild variant={lic.manage_url ? "outline" : "default"}>
+          {lic.is_owner && lic.credits && (
+            <Button asChild variant="outline">
+              <a href={lic.credits.manage_billing_url} target="_blank" rel="noreferrer" data-testid="license-manage-billing">
+                Manage billing <ExternalLink className="h-4 w-4 ml-1.5" />
+              </a>
+            </Button>
+          )}
+          <Button asChild variant={lic.manage_url || lic.upgrade_url ? "outline" : "default"}>
             <a href={contact.url} target="_blank" rel="noreferrer">
               Talk to PromptOwl <ExternalLink className="h-4 w-4 ml-1.5" />
             </a>

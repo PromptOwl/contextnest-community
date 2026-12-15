@@ -49,6 +49,7 @@ import { isServerAdminUserId } from "../shared/access.js";
 
 import { AccessLostError } from "./agent.js";
 import { failureText, hootieRoute, NoModelKeyError, runTurn } from "./runner.js";
+import { OutOfCreditsError, outOfCreditsBody } from "../shared/out-of-credits.js";
 import { notASession } from "./session-only.js";
 import { CHAT_BUDGET, stoppedLine, turnDeadline } from "./turn.js";
 import { isNodeIdShaped } from "../shared/node-id.js";
@@ -304,6 +305,10 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         const line = `${answer.trim() ? "\n\n" : ""}${stoppedLine(turn)}`;
         answer += line;
         await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
+      } else if (err instanceof OutOfCreditsError) {
+        // Not a fault (PO-1865): admins get the top-up link, everyone else one neutral line.
+        await stream.writeSSE({ event: "error", data: JSON.stringify(await outOfCreditsBody(userId)) });
+        return;
       } else {
         const text = failureText(err, route);
         console.error("[hootie] model call failed", nestId, err);

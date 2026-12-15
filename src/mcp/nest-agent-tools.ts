@@ -27,6 +27,7 @@ import { config } from "../config.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { askNest, askText } from "../agents/ask-nest.js";
 import { NoModelKeyError } from "../hootie/runner.js";
+import { OutOfCreditsError, outOfCreditsBody } from "../shared/out-of-credits.js";
 import { agentsText, agentText, getAgent, listAgents, setAgentDescription } from "../agents/profiles.js";
 import { createHandoff, handoffText, updateHandoff } from "../agents/handoffs.js";
 import { mentionsLine } from "../channels/post-message.js";
@@ -168,6 +169,10 @@ export async function runNestAgentTool(toolName: string, args: Record<string, an
     }
     return toolError(`Unknown tool: ${toolName}`, "VALIDATION_FAILED");
   } catch (err) {
+    if (err instanceof OutOfCreditsError) {
+      const { error, code: _code, ...links } = await outOfCreditsBody(ctx.userId);
+      return toolError(error, "OUT_OF_CREDITS", links);
+    }
     return refusal(err);
   }
 }

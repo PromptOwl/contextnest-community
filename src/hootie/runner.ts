@@ -8,6 +8,7 @@
 import { noModelKeyReason } from "../shared/model-key-copy.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute } from "../shared/model-route.js";
+import { OUT_OF_CREDITS_NEUTRAL, OutOfCreditsError } from "../shared/out-of-credits.js";
 import { AppError } from "../shared/errors.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import { runAgent, type AgentEvent, type HootieTool } from "./agent.js";
@@ -52,6 +53,8 @@ export class NoModelKeyError extends AppError {
 
 /** What the person is told when a model round fails: the same words on every surface. */
 export function failureText(err: unknown, route: HootieRoute["route"]): string {
+  // Out of credits: the neutral line, because a thread or channel reply is read by everyone.
+  if (err instanceof OutOfCreditsError) return OUT_OF_CREDITS_NEUTRAL;
   return err instanceof ModelRefusedError ? err.message : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
 }
 

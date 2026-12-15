@@ -173,7 +173,7 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
       current.user_email,
     ])) as { id: string } | undefined;
     await assertCanGrant([
-      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role), nestId: current.nest_id },
     ]);
   }
 
@@ -380,7 +380,7 @@ export async function createStewardRecord(params: {
       "SELECT id FROM users WHERE email = ?",
       [email],
     ) as { id: string } | undefined;
-    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
+    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email, nestId: params.nestId }]);
 
     // Mint an invited placeholder for an unregistered email — mirrors the
     // collaborator/grant/MCP provisioning paths. This gives the steward a real

@@ -131,7 +131,7 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   // `from` is this collaborator's level here, never their seat elsewhere (PO-1637).
   if (row) {
     await assertCanGrant([
-      { userId: row.user_id, next: permissionClass(body.permission), from: permissionClass(row.permission) },
+      { userId: row.user_id, next: permissionClass(body.permission), from: permissionClass(row.permission), nestId: c.req.param("nestId")! },
     ]);
   }
   // Scope to the nest in the URL — the guard authorised the caller against

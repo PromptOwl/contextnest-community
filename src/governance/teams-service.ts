@@ -20,7 +20,7 @@ import { sendEmailToRecipient } from "../notify/email.js";
 import { nestName, docLink } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
 import { collabPermToRole, teamRoleToPermission } from "./roles.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, paidNestOf, permissionClass } from "../auth/seats.js";
 import { settleGainedAccess, settleGainedTeamAccess, settleLostTeamAccess } from "../nests/lost-access.js";
 
 /** Plan-limit check for team roles. A team only bills once it is shared onto
@@ -29,6 +29,8 @@ async function assertTeamRolesFit(
   teamId: string,
   members: Array<{ userId?: string | null; email?: string | null; role: string }>,
   force = false,
+  /** The nest a share puts the team on (PO-1868: on a private nest every member is a seat). */
+  shareNestId?: string,
 ): Promise<void> {
   // A member's role already on this team is where their change starts — never
   // their seat elsewhere on the server (PO-1637). A share (force) is new to the
@@ -40,13 +42,12 @@ async function assertTeamRolesFit(
       | undefined;
     for (const m of parseMembers(row?.members)) current.set(m.userId, m.role);
   }
-  if (!force) {
-    const shared = await getDb().get(
-      "SELECT 1 AS x FROM nests WHERE shared_teams LIKE ? LIMIT 1",
-      [`%${teamId}%`],
-    );
-    if (!shared) return;
-  }
+  // The team's nests: a private one among them makes every member a seat.
+  const nestIds = ((await getDb().all("SELECT id FROM nests WHERE shared_teams LIKE ?", [`%${teamId}%`])) as Array<{ id: string }>).map(
+    (n) => n.id,
+  );
+  if (!force && !nestIds.length) return;
+  const nestId = (await paidNestOf([shareNestId, ...nestIds])) ?? undefined;
   const changes = [];
   for (const m of members) {
     let userId = m.userId ?? null;
@@ -62,6 +63,7 @@ async function assertTeamRolesFit(
       next: permissionClass(teamRoleToPermission(m.role)),
       email: m.email ?? undefined,
       from: was ? permissionClass(teamRoleToPermission(was)) : undefined,
+      nestId,
     });
   }
   await assertCanGrant(changes);
@@ -661,7 +663,7 @@ export async function shareTeamWithNest(params: {
     | undefined;
   // Made from the nest's own people, each at the role they already hold there:
   // nobody's billed role rises, so there is nothing to confirm (walk W-4).
-  if (roster && !params.fromNestMembers) await assertTeamRolesFit(params.teamId, parseMembers(roster.members), true);
+  if (roster && !params.fromNestMembers) await assertTeamRolesFit(params.teamId, parseMembers(roster.members), true, params.nestId);
   const refs = await db.transaction(async (tx) => {
     const team = (await tx.get(
       "SELECT id, name, owner_id, members FROM teams WHERE id = ?",

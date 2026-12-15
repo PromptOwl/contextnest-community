@@ -38,6 +38,7 @@ import { reads } from "@/lib/queries";
 import {
   chatWithHootie,
   type HootieAnswerOnly,
+  type HootieErrorDetail,
   type HootieNode,
   type HootieTurn,
   type HootieCard as HootieCardData,
@@ -96,6 +97,8 @@ interface Message {
   status?: string;
   /** Assistant only: the model call failed; content is the explanation. */
   failed?: boolean;
+  /** Assistant only: out of PromptOwl credits, with the links this person may use. */
+  credits?: HootieErrorDetail;
   /** Assistant only: answered without tools, and why. */
   answerOnly?: HootieAnswerOnly | null;
   /** Assistant only: answered on PromptOwl's gateway after the own key failed (po-1419). */
@@ -375,7 +378,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
             // PO-1657: what shaped it, drawn by the card renderer, closed.
             if (d.shaped) setMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, cards: [...(m.cards ?? []), d.shaped!] } : m)));
           },
-          error: (text) => patch({ content: text, failed: true, pending: false }),
+          error: (text, detail) => patch({ content: text, failed: true, pending: false, credits: detail }),
         },
         ctrl.signal,
       );
@@ -845,6 +848,39 @@ export function AnswerBubble({
   useEffect(() => {
     if (hasSources) void preloadDocumentPage();
   }, [hasSources]);
+  if (message.failed && message.credits) {
+    // Out of credits is not a fault (PO-1865): calm, with the way out for admins.
+    const c = message.credits;
+    return (
+      <div
+        className="flex flex-col gap-2 rounded-2xl rounded-tl-md border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 text-sm text-amber-900 dark:text-amber-200"
+        data-testid="hootie-out-of-credits"
+      >
+        <div className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{message.content}</span>
+        </div>
+        {(c.top_up_url || c.auto_top_up_url) && (
+          <div className="flex flex-wrap gap-2 pl-6">
+            {c.top_up_url && (
+              <Button size="sm" asChild>
+                <a href={c.top_up_url} target="_blank" rel="noreferrer" data-testid="hootie-top-up">
+                  Top up
+                </a>
+              </Button>
+            )}
+            {c.auto_top_up_url && (
+              <Button size="sm" variant="outline" asChild>
+                <a href={c.auto_top_up_url} target="_blank" rel="noreferrer" data-testid="hootie-auto-top-up">
+                  Turn on auto top-up
+                </a>
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
   if (message.failed) {
     return (
       <div className="flex items-start gap-2 rounded-2xl rounded-tl-md border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">

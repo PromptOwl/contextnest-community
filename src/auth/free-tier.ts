@@ -8,7 +8,7 @@ import { countBilled } from "./seats.js";
  * servers", so a server with no valid license keeps accepting writes while it
  * has FREE_TIER_MAX_USERS or fewer billed users — counted exactly as a Free
  * key counts them (countBilled: owners, admins, reviewers, server admins).
- * Viewers are free and never count, so sign-ups alone can't close the gate.
+ * Readers of public nests are free and never count, so sign-ups alone can't close the gate.
  * Past that, the license gate applies exactly as before.
  *
  * Every write gate (REST nest routes, server-level and per-nest MCP, workflow

@@ -66,10 +66,15 @@ beforeAll(async () => {
   await resetAuthRateLimit();
   const a = await req("POST", "/nests", { name: "Acme" }, aliceOwner, true);
   acmeNest = JSON.parse(a.text).id ?? JSON.parse(a.text).nest?.id;
+  expect((await req("PATCH", `/nests/${acmeNest}/visibility`, { visibility: "public", acknowledge_public: true }, aliceOwner, true)).status).toBe(200);
   // Alice holds a paid editor seat, in Acme.
   expect((await req("POST", `/nests/${acmeNest}/collaborators`, { email: alice.email, permission: "write" }, aliceOwner, true)).status).toBe(201);
   const g = await req("POST", "/nests", { name: "Globex" }, carol, true);
   globexNest = JSON.parse(g.text).id ?? JSON.parse(g.text).nest?.id;
+  // PO-1868: on a private nest every role is a seat; these are the public-nest classes.
+  for (const [id, u] of [[acmeNest, aliceOwner], [globexNest, carol]] as const) {
+    expect((await req("PATCH", `/nests/${id}/visibility`, { visibility: "public", acknowledge_public: true }, u, true)).status).toBe(200);
+  }
 });
 
 afterAll(() => env.cleanup());
