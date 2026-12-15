@@ -114,6 +114,35 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     expect(a.status).toBe(201);
   });
 
+  it("PO-1868: on a private nest a viewer share asks, and an account and a new address get the same 409", async () => {
+    const created = JSON.parse((await req("POST", "/nests", { name: "Globex private" }, carol, true)).text);
+    const privateNest = created.id ?? created.nest?.id;
+    const probe = (email: string) => req("POST", `/nests/${privateNest}/collaborators`, { email, permission: "read" }, carol);
+    const existing = await probe(alice.email);
+    const missing = await probe(NOBODY);
+    expect(existing.status).toBe(409);
+    expect(missing.status).toBe(409);
+    expect(blank(existing.text, alice.email)).toBe(blank(missing.text, NOBODY));
+    expect(existing.text).not.toContain(alice.userId);
+  });
+
+  it("PO-1868: org on a shared deployment confirms with one 'everyone else' line, never a head count", async () => {
+    process.env.SHARED_DEPLOYMENT = "true";
+    try {
+      const res = await req("PATCH", `/nests/${globexNest}/visibility`, { visibility: "org", acknowledge_public: true }, carol);
+      expect(res.status).toBe(409);
+      const body = JSON.parse(res.text);
+      expect(body.code).toBe("billing_confirm");
+      const everyone = body.changes.filter((c: any) => c.everyone);
+      expect(everyone).toEqual([{ email: null, from: "viewer", to: "user", everyone: true }]);
+      expect(body.changes.filter((c: any) => c.email === null)).toHaveLength(1);
+      expect(res.text).not.toContain(alice.email);
+      expect(res.text).not.toContain(bob.email);
+    } finally {
+      delete process.env.SHARED_DEPLOYMENT;
+    }
+  });
+
   it("EX-3: MCP context_share_nest answers the same for both", async () => {
     const existing = await mcp(carol.apiKey, globexNest, "context_share_nest", { email: alice.email, permission: "write" });
     const missing = await mcp(carol.apiKey, globexNest, "context_share_nest", { email: NOBODY, permission: "write" });

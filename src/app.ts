@@ -998,7 +998,14 @@ export function createApp(): Hono<AuthEnv> {
           ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?plan=self-hosted&key=${config.PROMPTOWL_KEY.slice(-4)}`
           : null,
       // The key owner's PromptOwl credits (PO-1865, PO-1871): balance, auto top-up, links.
-      credits: getCreditState(),
+      // The billing links open the owner's own Stripe portal: an admin who is
+      // not the owner gets the balance read-only, without them.
+      credits: (() => {
+        const c = getCreditState();
+        if (!c || isOwner) return c;
+        const { manage_billing_url: _m, fix_payment_url: _f, ...rest } = c;
+        return rest;
+      })(),
       // Credit warnings and "Change on PromptOwl" are the key owner's (PO-1865 EX-5).
       is_owner: isOwner,
       auto_top_up_url: isOwner && getCreditState() ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/credits?autotopup=1` : null,

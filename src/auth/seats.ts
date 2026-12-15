@@ -202,6 +202,8 @@ export interface GrantChange {
   from?: BillingClass;
   /** The nest the grant is on: on a private or org nest every role is a user (PO-1868). */
   nestId?: string;
+  /** One of "everyone else on this server" (org on a shared deployment): the confirm shows one line for all of them, never a count. */
+  everyone?: true;
 }
 
 /**
@@ -268,8 +270,14 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
       for (const r of rows) emails.set(r.id, r.email);
     }
     const seen = new Set<string>();
-    const asked: Array<{ email: string | null; from: BillingClass; to: BillingClass }> = [];
+    const asked: Array<{ email: string | null; from: BillingClass; to: BillingClass; everyone?: true }> = [];
     for (const r of raises) {
+      if (r.everyone) {
+        if (seen.has("everyone")) continue;
+        seen.add("everyone");
+        asked.push({ email: null, from: "viewer", to: r.next, everyone: true });
+        continue;
+      }
       const email = r.email ?? (r.userId ? emails.get(r.userId) : undefined) ?? null;
       const key = r.userId ?? `email:${(email ?? "").toLowerCase()}`;
       if (seen.has(key)) continue;
@@ -358,7 +366,7 @@ export async function assertCanChangeVisibility(nestId: string, from: NestVisibi
       id: string;
     }>;
     for (const { id } of people) {
-      if (!here.has(id)) changes.push({ userId: id, next: "user", ...(config.SHARED_DEPLOYMENT ? { email: null } : {}) });
+      if (!here.has(id)) changes.push({ userId: id, next: "user", ...(config.SHARED_DEPLOYMENT ? { email: null, everyone: true as const } : {}) });
     }
   }
   await assertCanGrant(changes);

@@ -222,6 +222,8 @@ export interface BillingChange {
   name?: string;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";
+  /** Everyone else on the server (org on a shared deployment): one line, no count. */
+  everyone?: true;
 }
 export interface BillingConfirmRequest {
   changes: BillingChange[];
@@ -798,7 +800,7 @@ export interface CreditState {
   state: "ok" | "low" | "out";
   balance: number;
   top_up_url: string;
-  manage_billing_url: string;
+  manage_billing_url?: string; // the owner only
   auto_top_up: { enabled: boolean; threshold: number; amount_usd: number; monthly_cap_usd: number; failed: boolean };
   fix_payment_url?: string;
 }

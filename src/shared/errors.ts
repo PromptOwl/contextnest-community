@@ -84,7 +84,7 @@ export class PlanLimitError extends AppError {
 export class BillingConfirmError extends AppError {
   constructor(
     /** The grant's own change only: never a user id, never a seat held elsewhere (PO-1637). */
-    public changes: Array<{ email: string | null; from: string; to: string }>,
+    public changes: Array<{ email: string | null; from: string; to: string; everyone?: true }>,
   ) {
     super(409, "This change gives someone a billed role. Confirm it to continue.");
     this.name = "BillingConfirmError";

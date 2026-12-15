@@ -123,6 +123,20 @@ describe("license client: credits from PromptOwl", () => {
     expect(creditState(lic)).toBeNull();
   });
 
+  it("S2 license: a new key never keeps the last key's credits", async () => {
+    process.env.PROMPTOWL_KEY = "pk_test_credits_6";
+    const gateway = { baseUrl: "https://llm.po.test", key: "sk-test", defaultModel: "default-claude/claude-sonnet-5" };
+    mockFetch({ body: { valid: true, tier: "community", org: "Acme", gateway, credits: { ...CREDITS, state: "out", balance: 0 } } });
+    const lic = await loadLicense();
+    await lic.validateLicense();
+    expect((creditState(lic) as any)?.state).toBe("out");
+    // The admin installs another owner's key; PromptOwl could not read its balance this time.
+    process.env.PROMPTOWL_KEY = "pk_test_credits_7";
+    mockFetch({ body: { valid: true, tier: "community", org: "Other", gateway } });
+    await lic.validateLicense({ forceFresh: true });
+    expect(creditState(lic)).toBeNull();
+  });
+
   it("S2 license: credits on an invalid answer are never kept", async () => {
     process.env.PROMPTOWL_KEY = "pk_test_credits_4";
     mockFetch({ body: { valid: false, credits: CREDITS } });
@@ -178,6 +192,8 @@ describe("license routes: credits, upgrade_url, ai_paused", () => {
     expect(r.status).toBe(200);
     expect(r.data.credits?.auto_top_up).toEqual(CREDITS.auto_top_up);
     expect(r.data.credits?.balance).toBe(CREDITS.balance);
+    expect(r.data.credits).not.toHaveProperty("manage_billing_url"); // the owner's own billing portal
+    expect(r.data.credits).not.toHaveProperty("fix_payment_url");
   });
 
   it("S7 Settings → License: the owner gets the Manage billing link", async () => {

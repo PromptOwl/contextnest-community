@@ -175,6 +175,8 @@ export interface CreditState {
 }
 
 let currentCredits: CreditState | null = null;
+/** The license key `currentCredits` belongs to: a new key never inherits the last key's balance. */
+let creditsKey: string | null = null;
 
 export function getCreditState(): CreditState | null {
   return currentCredits;
@@ -709,6 +711,7 @@ async function fromCache(cached: CachedLicenseRow): Promise<LicenseInfo> {
   currentGateway = await gatewayFromCache(cached.gateway_json, parseGateway);
   setOwnGateway(await gatewayFromCache(cached.own_gateway_json, parseOwnGateway));
   currentCredits = creditsFromCache(cached.credits_json);
+  creditsKey = config.PROMPTOWL_KEY; // the cache row is read by the current key
   return withMeta({
     valid: true,
     tier: cached.tier,
@@ -940,7 +943,9 @@ async function _validateLicenseImpl(
         : null;
       // PromptOwl leaves `credits` out when it could not read the balance this
       // time (a LiteLLM blip); keep the last state while the gateway stays.
-      currentCredits = data.credits === undefined && currentGateway ? currentCredits : parseCredits(data.credits);
+      currentCredits =
+        data.credits === undefined && currentGateway && creditsKey === key ? currentCredits : parseCredits(data.credits);
+      creditsKey = key;
       await db.run(
         insertOrReplace(
           db,
