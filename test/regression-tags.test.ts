@@ -210,7 +210,7 @@ describe("local run selection", () => {
     expect(() => plan({ changed: [], tier: "everything" })).toThrow(/--tier/);
   });
 
-  describe("PO-1812", () => {
+  describe("plan() for the review-task fetch script", () => {
     it("a change to the review's task parser runs the fetch tests", () => {
       // Given a change to scripts/fetch-review-tasks.mjs; When plan() runs.
       const p = plan({ changed: ["scripts/fetch-review-tasks.mjs"] });
