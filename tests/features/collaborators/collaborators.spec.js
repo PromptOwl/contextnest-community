@@ -768,7 +768,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     test.skip(!!health.shared_deployment, 'A shared deployment offers team sharing in place of Organization.');
   }
 
-  test('CN-COLLAB-038: Verify that the menu beside the name opens and stays open when clicked again right after a change, and lists Private, Organization and Public (PO-1856 EX-1, EX-4)', async ({ primary_user, commonFunction }) => {
+  test('CN-COLLAB-038: Verify that the menu beside the name opens and stays open when clicked again right after a change, and lists Private, Organization and Public (PO-1856 EX-1, EX-4)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-header-reopen');
     await skipOnSharedDeployment(primary_user);
     const header = owner.page.headerVisibility;
@@ -807,7 +807,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
   });
 
-  test('CN-COLLAB-039: Verify that the visibility menu on a document page opens and stays open when clicked again right after a change (PO-1856 EX-2)', async ({ primary_user, commonFunction }) => {
+  test('CN-COLLAB-039: Verify that the visibility menu on a document page opens and stays open when clicked again right after a change (PO-1856 EX-2)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-compact-reopen', { withDoc: true });
     await skipOnSharedDeployment(primary_user);
     const compact = owner.page.compactVisibility;
@@ -843,7 +843,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
   });
 
-  test('CN-COLLAB-040: Verify that the visibility menu does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', async ({ primary_user, commonFunction }) => {
+  test('CN-COLLAB-040: Verify that the visibility menu does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-header-saving');
     await skipOnSharedDeployment(primary_user);
     const page = primary_user.page;
