@@ -693,3 +693,18 @@ describe("red team (rollup 8): Approve always saves under the card lock", () => 
     expect(c.proposal.withdrawn).toBe("dismissed");
   });
 });
+
+describe("review (rollup 8): turning Approve always off needs no post right", () => {
+  it("the owner turns off Alex's consent in an archived channel", async () => {
+    await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/join`, {}, alex.apiKey);
+    expect((await turnOn(alex)).status).toBe(200);
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/archive`, {}, priya.apiKey)).status).toBe(200);
+    try {
+      const off = await turnOff(priya);
+      expect(off.status, JSON.stringify(off.data)).toBe(200);
+      expect(off.data.approve_always.on).toBe(false);
+    } finally {
+      await jsonRequest(app, "POST", `/nests/${nestId}/channels/launch/archive`, { archived: false }, priya.apiKey);
+    }
+  });
+});

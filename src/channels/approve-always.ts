@@ -56,11 +56,8 @@ import { lineDiff, locateCard, refreshCard, rememberDismissal, saveMark, suggest
 const KIND = "approve_always";
 /** It ends by itself after this many days (PROPOSED in the ticket). */
 const APPROVE_ALWAYS_DAYS = 90;
-/** At most this many saves an hour per consent; past it, it asks (EX-16, PROPOSED). `CHANNEL_APPROVE_ALWAYS_PER_HOUR`, default 5. */
-export function approveAlwaysPerHour(): number {
-  const n = Number(process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR);
-  return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 5;
-}
+/** At most this many saves an hour per consent; past it, it asks (EX-16, PROPOSED). */
+export const approveAlwaysPerHour = (): number => config.CHANNEL_APPROVE_ALWAYS_PER_HOUR;
 /** Undo is offered for one day after a save (EX-9). */
 const UNDO_HOURS = 24;
 
@@ -255,9 +252,6 @@ export async function getApproveAlways(caller: Caller & Partial<Signed>, rawName
 export async function setApproveAlways(caller: Caller & Signed, rawName: unknown, enabled: unknown): Promise<{ approve_always: ApproveAlwaysView }> {
   if (typeof enabled !== "boolean") throw new ValidationError("enabled must be true or false");
   const { node, view } = await readableChannel(caller, rawName);
-  const { channelPostRefusal } = await import("./channel-service.js");
-  const refusal = await channelPostRefusal(caller.nestId, node.id, caller.userId, caller.userEmail);
-  if (refusal) throw new ForbiddenError(refusal.error);
   const current = await consentFor(caller.nestId, node.id);
   if (!enabled) {
     if (current) {
@@ -277,7 +271,10 @@ export async function setApproveAlways(caller: Caller & Signed, rawName: unknown
     }
     return { approve_always: await viewFor(caller, node.id, view.name, !!view.private) };
   }
-  // Turning on.
+  // Turning on. Turning off needs no post right: an admin ends it in an archived channel too.
+  const { channelPostRefusal } = await import("./channel-service.js");
+  const refusal = await channelPostRefusal(caller.nestId, node.id, caller.userId, caller.userEmail);
+  if (refusal) throw new ForbiddenError(refusal.error);
   if (await agentPrincipalOf(caller.userId)) throw new ForbiddenError(ONLY_SIGNED_IN);
   if (!caller.signedIn) throw new ForbiddenError(ONLY_SIGNED_IN);
   if (view.private || (await isPrivateContainer(caller.nestId, node.id))) throw new ValidationError("Approve always is for public channels only.");

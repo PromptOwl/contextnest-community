@@ -1087,6 +1087,11 @@ export const config = {
     const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_PER_DAY));
     return Number.isFinite(n) && n >= 1 && n <= 10_000 ? n : 200;
   },
+  /** Approve always (PO-1552): most saves an hour per consent (1 to 100; default 5). Past it, it asks. */
+  get CHANNEL_APPROVE_ALWAYS_PER_HOUR(): number {
+    const n = Number(process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR);
+    return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 5;
+  },
   /** The small model the check uses (the gateway resolves the name). */
   get CHANNEL_TURN_CHECK_MODEL(): string {
     return process.env.CHANNEL_TURN_CHECK_MODEL || "claude-haiku-4-5";

@@ -86,6 +86,7 @@ import { openerForReader, openerText, postOpener, type OpenerMark, type OpenerVi
 import { applyDefaultWatch, watchActive } from "../memory/watcher.js";
 import { dbTimeMs } from "../shared/db-time.js";
 import { LONGEST_TURN_MS } from "../hootie/turn.js";
+import { settledAtExpr } from "../agents/thread-answer.js";
 import {
   assertMayCreateChannelNest,
   chatNestForContainer,
@@ -1149,6 +1150,15 @@ export async function readChannel(
 
   if (input.since !== undefined && input.since !== null && input.since !== "") {
     const raw = String(input.since).trim();
+    // An answer whose process died stays "streaming" forever: past the longest
+    // turn it is settled here, so a since-reader still gets it.
+    const stale = new Date(Date.now() - LONGEST_TURN_MS).toISOString().replace("T", " ").slice(0, 23);
+    await db.run(
+      `UPDATE annotation_comments SET client_json = REPLACE(client_json, '"streaming":true', '"streaming":false'), created_at = ${settledAtExpr(db)}
+        WHERE client_json LIKE '%"streaming":true%' AND created_at < ?
+          AND thread_id IN (SELECT id FROM annotation_threads WHERE nest_id = ? AND node_id = ?)`,
+      [stale, caller.nestId, node.id],
+    );
     const cursor = await sinceCursor(caller.nestId, node.id, raw);
     const rows = (await db.all(
       `SELECT ${MESSAGE_COLUMNS}
