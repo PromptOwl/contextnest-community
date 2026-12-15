@@ -16,5 +16,6 @@ describe("a speaker's name in a draft is plain text", () => {
     expect(safeSpeakerName("Dana Kim")).toBe("Dana Kim");
     expect(safeSpeakerName(null)).toBe("a Slack member");
     expect(safeSpeakerName("x".repeat(80))).toHaveLength(60);
+    expect(safeSpeakerName("Dana\u0007\u001b[31mKim\u007f")).not.toMatch(/[\u0000-\u001f\u007f]/);
   });
 });

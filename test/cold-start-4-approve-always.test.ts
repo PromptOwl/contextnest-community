@@ -315,6 +315,15 @@ describe("PO-1552 cold start 4: Approve always, on a short leash", () => {
     expect(paused.length).toBeGreaterThan(0);
     const view = (await jsonRequest(app, "GET", aaPath(), undefined, priya.apiKey)).data.approve_always;
     expect(view.saved_last_hour).toBe(APPROVE_ALWAYS_PER_HOUR);
+    // Two paused cards at once with room for one: exactly one is saved (review: count and save are one step).
+    await ask(priya, "one more", { verdict: "propose", reason: "x", items: [newItem("Race item", "Race.")] });
+    const two = (await cards()).filter((p) => p.proposal.status === "pending" && /paused/.test(p.proposal.auto_note ?? "")).slice(0, 2);
+    expect(two).toHaveLength(2);
+    process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR = String(APPROVE_ALWAYS_PER_HOUR + 1);
+    const { maybeApproveAlways } = await import("../src/channels/approve-always.js");
+    const { NEST_AGENT_NODE } = await import("../src/channels/nest-agent.js");
+    const race = await Promise.all(two.map((p) => maybeApproveAlways({ nestId, agentNode: NEST_AGENT_NODE, channelId: "nodes/channels/launch", messageId: p.message_id, kind: "new", nodeId: p.proposal.node_id, sourceAuthors: [priya.email] })));
+    expect(race.sort()).toEqual(["asked", "saved"]);
     // The rest of the suite is not about the limit.
     process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR = "100";
   });
