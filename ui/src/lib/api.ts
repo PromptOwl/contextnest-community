@@ -26,6 +26,7 @@ import {
   type AccessTarget,
 } from "./access-requests";
 import type { NestBranding } from "./branding";
+import { track } from "./analytics";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -51,6 +52,16 @@ export function clearLegacyLocalStorage() {
   } catch {
     // Private mode / disabled storage — nothing to clean up.
   }
+}
+
+/** Resolve with the call's result, and on success only, record a product
+ *  funnel event (see lib/analytics.ts — kinds only, never names or content). */
+function tracked<T>(call: Promise<T>, event: string, props?: Record<string, unknown>): Promise<T> {
+  return call.then((result) => {
+    if (props) track(event, props);
+    else track(event);
+    return result;
+  });
 }
 
 /** A request, plus the names the caller already shows for the people it may
@@ -240,10 +251,13 @@ export async function login(email: string, password: string) {
 }
 
 export async function register(email: string, password: string, name?: string) {
-  return request<{ user: AuthedUser }>("/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email, password, name }),
-  });
+  return tracked(
+    request<{ user: AuthedUser }>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ email, password, name }),
+    }),
+    "account_created",
+  );
 }
 
 export async function logout() {
@@ -815,7 +829,7 @@ export async function listTeammates() {
 }
 
 export async function inviteTeammate(email: string) {
-  return request<{
+  return tracked(request<{
     temporary_password: string;
     user: { id: string; email: string };
     /** PromptOwl sign-in is open to everyone, so the teammate can use it too. */
@@ -826,7 +840,7 @@ export async function inviteTeammate(email: string) {
   }>("/auth/invite", {
     method: "POST",
     body: JSON.stringify({ email }),
-  });
+  }), "teammate_invited");
 }
 
 // ─── Superadmins (server admins) ────────────────────────────────────────
@@ -1492,10 +1506,14 @@ export async function listNests(opts?: { archived?: boolean }) {
 
 /** Create a nest, optionally from a recipe (an id from GET /recipes; PO-1411). */
 export async function createNest(name: string, description?: string, recipe?: string) {
-  return request<{ nest: any; recipe?: RecipeApplied }>("/nests", {
-    method: "POST",
-    body: JSON.stringify({ name, description, ...(recipe ? { recipe } : {}) }),
-  });
+  return tracked(
+    request<{ nest: any; recipe?: RecipeApplied }>("/nests", {
+      method: "POST",
+      body: JSON.stringify({ name, description, ...(recipe ? { recipe } : {}) }),
+    }),
+    "nest_created",
+    { recipe: recipe || "blank" },
+  );
 }
 
 /** The recipe catalog a new nest can start from, Blank last. */
@@ -2256,11 +2274,14 @@ export async function createNode(
     /** type: view only. */
     view?: unknown;
   },
+  /** untracked: the app made it, not the person (starter apps, setup agents). */
+  opts: { untracked?: boolean } = {},
 ) {
-  return request<{ node: any; stewards?: any[] }>(`/nests/${nestId}/nodes`, {
+  const call = request<{ node: any; stewards?: any[] }>(`/nests/${nestId}/nodes`, {
     method: "POST",
     body: JSON.stringify(data),
   });
+  return opts.untracked ? call : tracked(call, "doc_created", { type: data.type || "document" });
 }
 
 // ── Org contributions (CU-wdqcq05rz6) ─────────────────────────────────────
@@ -2349,6 +2370,8 @@ export async function createPdfNode(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `PDF upload failed: ${res.status}`);
+  // A new version of an existing PDF is not a new document.
+  if (!opts.nodeId) track("doc_created", { type: "pdf" });
   return data as { node: any; version: number; stewards?: any[] };
 }
 
@@ -2374,6 +2397,7 @@ export async function createOfficeNode(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Upload failed: ${res.status}`);
+  track("doc_created", { type: "office" });
   return data as { node: any; version: number; stewards?: any[] };
 }
 
@@ -4652,11 +4676,15 @@ export async function addCollaborator(
   data: { email?: string; user_id?: string; permission: string },
   names?: Record<string, string>,
 ) {
-  return request(`/nests/${nestId}/collaborators`, {
-    method: "POST",
-    body: JSON.stringify(data),
-    names,
-  });
+  return tracked(
+    request(`/nests/${nestId}/collaborators`, {
+      method: "POST",
+      body: JSON.stringify(data),
+      names,
+    }),
+    "collaborator_added",
+    { permission: data.permission },
+  );
 }
 
 export async function updateCollaborator(

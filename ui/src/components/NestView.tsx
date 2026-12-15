@@ -1311,7 +1311,7 @@ export function NestView({
     setCreatingApp(true);
     setAppError(null);
     try {
-      const made = await createStarterApp((p) => api.createNode(nestId, p), appName, {
+      const made = await createStarterApp((p) => api.createNode(nestId, p, { untracked: true }), appName, {
         folder: activeTab === "documents" && folderFilter ? folderFilter : undefined,
       });
       setImportMenuOpen(false);
