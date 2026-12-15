@@ -106,6 +106,23 @@ describe("license client: credits from PromptOwl", () => {
     expect(creditState(lic)).toBeNull();
   });
 
+  it("S2 license: an answer with the gateway but no credits keeps the last state", async () => {
+    process.env.PROMPTOWL_KEY = "pk_test_credits_5";
+    const gateway = { baseUrl: "https://llm.po.test", key: "sk-test", defaultModel: "default-claude/claude-sonnet-5" };
+    mockFetch({ body: { valid: true, tier: "community", org: "Acme", gateway, credits: CREDITS } });
+    const lic = await loadLicense();
+    await lic.validateLicense();
+    expect(creditState(lic)).toEqual(CREDITS);
+    // PromptOwl could not read the balance this time (a LiteLLM blip).
+    mockFetch({ body: { valid: true, tier: "community", org: "Acme", gateway } });
+    await lic.validateLicense({ forceFresh: true });
+    expect(creditState(lic)).toEqual(CREDITS);
+    // No gateway at all: no credits to show.
+    mockFetch({ body: { valid: true, tier: "community", org: "Acme" } });
+    await lic.validateLicense({ forceFresh: true });
+    expect(creditState(lic)).toBeNull();
+  });
+
   it("S2 license: credits on an invalid answer are never kept", async () => {
     process.env.PROMPTOWL_KEY = "pk_test_credits_4";
     mockFetch({ body: { valid: false, credits: CREDITS } });

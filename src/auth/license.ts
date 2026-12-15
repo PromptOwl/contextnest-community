@@ -938,7 +938,9 @@ async function _validateLicenseImpl(
       const ownGatewayJson = currentOwnGateway
         ? await encryptSecret(JSON.stringify(currentOwnGateway))
         : null;
-      currentCredits = parseCredits(data.credits);
+      // PromptOwl leaves `credits` out when it could not read the balance this
+      // time (a LiteLLM blip); keep the last state while the gateway stays.
+      currentCredits = data.credits === undefined && currentGateway ? currentCredits : parseCredits(data.credits);
       await db.run(
         insertOrReplace(
           db,
