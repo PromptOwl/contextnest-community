@@ -8,6 +8,8 @@
  * finish is {known:false} (AC-CON-02); MPIMs are never enumerable.
  */
 import type {
+  ApprovalMessage,
+  ApprovalMessageRef,
   BindingRef,
   CardRef,
   FetchedMessage,
@@ -26,7 +28,8 @@ import { getSecret } from "../../services/secret-store.js";
 import { getInstall } from "../../services/install-store.js";
 import { getProfile, warmNow } from "../../services/identity-service.js";
 import { mapBatched } from "../../../shared/batch.js";
-import { slackCall } from "./api.js";
+import { slackCall, slackErrorCode } from "./api.js";
+import { approvalBlocksValid, renderApproval, slackDate } from "./approval-blocks.js";
 import { verifySlackSignature } from "./verify.js";
 import { renderCard, renderCardText } from "./card.js";
 import { cardFallback, renderCardBlocks, validateBlocks, escapeMrkdwn } from "./blockkit.js";
@@ -360,6 +363,30 @@ export function createSlackConnector(): SurfaceConnector {
       if (!ch) return;
       await slackCall("chat.postMessage", { channel: ch, text, unfurl_links: false, unfurl_media: false }, { token: tk });
     },
+
+    // ─── Approvals (PO-1762): only ever the bot's DM with the person (G1) ───
+    async sendApproval(install: SurfaceInstallRef, surfaceUserId: string, message: ApprovalMessage, replyTo?: ApprovalMessageRef | null): Promise<ApprovalMessageRef> {
+      const { text, blocks } = renderApproval(message);
+      if (!approvalBlocksValid(blocks)) throw new Error("blocks_over_limits");
+      const tk = await token(install.id);
+      const channel = replyTo?.conversation_id || String((await slackCall("conversations.open", { users: surfaceUserId }, { token: tk })).channel?.id ?? "");
+      if (!channel) throw new Error("no_im_channel");
+      const r = await slackCall(
+        "chat.postMessage",
+        { channel, text, blocks: JSON.stringify(blocks), unfurl_links: false, unfurl_media: false, ...(replyTo ? { thread_ts: replyTo.message_id } : {}) },
+        { token: tk },
+      );
+      return { conversation_id: String(r.channel ?? channel), message_id: String(r.ts ?? "") };
+    },
+
+    async updateApproval(install: SurfaceInstallRef, ref: ApprovalMessageRef, message: ApprovalMessage): Promise<void> {
+      const { text, blocks } = renderApproval(message);
+      if (!approvalBlocksValid(blocks)) throw new Error("blocks_over_limits");
+      await slackCall("chat.update", { channel: ref.conversation_id, ts: ref.message_id, text, blocks: JSON.stringify(blocks) }, { token: await token(install.id) });
+    },
+
+    formatDate: slackDate,
+    errorCode: slackErrorCode,
 
     async sendNote(binding: BindingRef, surfaceUserId: string, text: string, threadRef?: string | null): Promise<void> {
       await slackCall(

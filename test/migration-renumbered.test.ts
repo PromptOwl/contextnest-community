@@ -48,6 +48,20 @@ describe("renumbered migrations", () => {
     db.close();
   });
 
+  // 123 needs no RENUMBERED_MIGRATIONS entry: its tables and indexes are IF NOT
+  // EXISTS and its column is checked before it is added, so it can run again.
+  it("a database that ran the Slack approvals migration as 118 boots again on 123", () => {
+    const db = new Database(":memory:");
+    runMigrations(db);
+    db.prepare("DELETE FROM schema_migrations WHERE id = '123_surface_approval_dms'").run();
+    db.prepare("INSERT INTO schema_migrations (id) VALUES ('118_surface_approval_dms')").run();
+    expect(() => runMigrations(db)).not.toThrow();
+    expect(ids(db)).toContain("123_surface_approval_dms");
+    const cols = db.prepare("PRAGMA table_info(surface_settings)").all() as Array<{ name: string }>;
+    expect(cols.filter((c) => c.name === "approvals_dm")).toHaveLength(1);
+    db.close();
+  });
+
   it("Postgres treats a one-time backfill that ran under an old id as done", () => {
     const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
     expect(pg).toMatch(/Object\.entries\(RENUMBERED_MIGRATIONS\)/);
