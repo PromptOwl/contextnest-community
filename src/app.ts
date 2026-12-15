@@ -221,12 +221,14 @@ import {
   getEntitlement,
   getOwnGateway,
   getModelGateway,
+  getCreditState,
   setOwnProviderKey,
   validateLicense,
   OWN_KEY_PROVIDERS,
   DEFAULT_LICENSE_CONTACT,
   type LicenseInfo,
 } from "./auth/license.js";
+import { OutOfCreditsError, outOfCreditsBody } from "./shared/out-of-credits.js";
 import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
@@ -236,7 +238,7 @@ import {
   bareModelName,
   modelProvider,
 } from "./shared/model-credential.js";
-import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage } from "./auth/license-copy.js";
+import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, isLicenseOwnerUser, offlineLockMessage } from "./auth/license-copy.js";
 import { tryConsume } from "./shared/rate-limit.js";
 import { clientIp } from "./shared/request-ip.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, withinFreeTier, writesAllowed } from "./auth/free-tier.js";
@@ -942,6 +944,8 @@ export function createApp(): Hono<AuthEnv> {
       suspended_reason: lic?.suspendedReason || null,
       limits: lic?.limits || null,
       setup_required: !lic?.valid && !getLicenseOwnerEmail(),
+      // Out of PromptOwl credits (PO-1865). No balance or links: this is public.
+      ai_paused: getCreditState()?.state === "out",
     });
   });
 
@@ -957,6 +961,7 @@ export function createApp(): Hono<AuthEnv> {
     const licensed = ent.maxUsers;
     const billed = await countBilled();
     const used = billed.users;
+    const isOwner = await isLicenseOwnerUser(c.get("userId"));
     return c.json({
       plan: ent.plan,
       subscribers: { licensed: ent.maxSubscribers, used: billed.subscribers },
@@ -987,6 +992,23 @@ export function createApp(): Hono<AuthEnv> {
       manage_url: config.PROMPTOWL_KEY
         ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
         : null,
+      // Free or trial: "Upgrade to Self-Hosted" / "Buy seats" opens the checkout for this key (PO-1869 EX-3).
+      upgrade_url:
+        config.PROMPTOWL_KEY && (ent.plan === "free" || ent.plan === "trial")
+          ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?plan=self-hosted&key=${config.PROMPTOWL_KEY.slice(-4)}`
+          : null,
+      // The key owner's PromptOwl credits (PO-1865, PO-1871): balance, auto top-up, links.
+      // The billing links open the owner's own Stripe portal: an admin who is
+      // not the owner gets the balance read-only, without them.
+      credits: (() => {
+        const c = getCreditState();
+        if (!c || isOwner) return c;
+        const { manage_billing_url: _m, fix_payment_url: _f, ...rest } = c;
+        return rest;
+      })(),
+      // Credit warnings and "Change on PromptOwl" are the key owner's (PO-1865 EX-5).
+      is_owner: isOwner,
+      auto_top_up_url: isOwner && getCreditState() ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/credits?autotopup=1` : null,
     });
   });
 
@@ -4461,6 +4483,10 @@ export function createApp(): Hono<AuthEnv> {
     }
     if (err instanceof BillingConfirmError) {
       return c.json({ error: err.message, code: "billing_confirm", changes: err.changes }, 409);
+    }
+    if (err instanceof OutOfCreditsError) {
+      // A REST call that ran a model on PromptOwl's gateway with no credits left (PO-1865).
+      return c.json(await outOfCreditsBody((c as any).get?.("userId") as string | undefined), 402);
     }
     if (err instanceof CodedError) {
       return c.json({ ...err.extra, error: err.message, code: err.code }, err.statusCode as any, err.headers);

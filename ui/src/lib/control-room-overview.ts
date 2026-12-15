@@ -154,6 +154,7 @@ const REASON_TEXT: Record<string, string> = {
   model_rejected: "The model refused the request",
   model_unavailable: "This model isn't available to the model key",
   model_error: "The model call failed",
+  out_of_credits: "PromptOwl credits ran out",
   slack_fetch_failed: "Couldn't reach Slack",
   nest_read_failed: "Couldn't read the nest",
   invalid_output: "The model's decision was invalid",

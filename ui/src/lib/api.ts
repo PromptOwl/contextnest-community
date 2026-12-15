@@ -222,6 +222,8 @@ export interface BillingChange {
   name?: string;
   from: "viewer" | "subscriber" | "user";
   to: "viewer" | "subscriber" | "user";
+  /** Everyone else on the server (org on a shared deployment): one line, no count. */
+  everyone?: true;
 }
 export interface BillingConfirmRequest {
   changes: BillingChange[];
@@ -747,6 +749,15 @@ export async function getLicenseStatus() {
   return request<LicenseStatus>("/license/status");
 }
 
+/** A Hootie answer that stopped because PromptOwl credits ran out (PO-1865). */
+export interface HootieErrorDetail {
+  code: "out_of_credits";
+  /** Admins only. */
+  top_up_url?: string;
+  /** The license owner only (PO-1871 EX-7). */
+  auto_top_up_url?: string;
+}
+
 /** Admin-only license detail (Settings → License, the admin banner). */
 export interface AdminLicense extends LicenseTerms {
   valid: boolean;
@@ -774,6 +785,24 @@ export interface AdminLicense extends LicenseTerms {
   max_account_owners?: number | null;
   /** PromptOwl's page for this key: plan and Upgrade. */
   manage_url?: string | null;
+  /** Free or trial: the Self-Hosted checkout for this key (PO-1869). */
+  upgrade_url?: string | null;
+  /** The key owner's PromptOwl credits (PO-1865, PO-1871); null without a gateway. */
+  credits?: CreditState | null;
+  /** The signed-in account owns the license key (credit warnings, auto top-up). */
+  is_owner?: boolean;
+  /** The owner's auto top-up settings on PromptOwl; null for everyone else. */
+  auto_top_up_url?: string | null;
+}
+
+/** The key owner's one PromptOwl balance, as PromptOwl last reported it. */
+export interface CreditState {
+  state: "ok" | "low" | "out";
+  balance: number;
+  top_up_url: string;
+  manage_billing_url?: string; // the owner only
+  auto_top_up: { enabled: boolean; threshold: number; amount_usd: number; monthly_cap_usd: number; failed: boolean };
+  fix_payment_url?: string;
 }
 
 export async function getAdminLicense() {
@@ -5915,7 +5944,8 @@ export async function chatWithHootie(
       /** PO-1657: what shaped this answer. */
       shaped?: import("../../../src/hootie/cards").ShapedCard;
     }) => void;
-    error?: (message: string) => void;
+    /** `detail`: out of PromptOwl credits (PO-1865), with links for admins only. */
+    error?: (message: string, detail?: HootieErrorDetail) => void;
   },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -5965,7 +5995,13 @@ export async function chatWithHootie(
     else if (event === "status") on.status?.({ tool: String(payload.tool ?? ""), text: String(payload.text ?? "") });
     else if (event === "card") on.card?.(payload);
     else if (event === "done") on.done?.(payload);
-    else if (event === "error") on.error?.(payload.error ?? "Something went wrong.");
+    else if (event === "error")
+      on.error?.(
+        payload.error ?? "Something went wrong.",
+        payload.code === "out_of_credits"
+          ? { code: "out_of_credits", top_up_url: payload.top_up_url, auto_top_up_url: payload.auto_top_up_url }
+          : undefined,
+      );
   };
   for (;;) {
     const { value, done } = await reader.read();

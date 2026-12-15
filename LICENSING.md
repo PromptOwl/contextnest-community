@@ -15,10 +15,11 @@ Setting the key up for the first time is covered in [README.md → License setup
 ## The short version
 
 - Every server runs on a **PromptOwl Community License key** (`pk_...`). The key decides the **plan**. A server with no key behaves like **Free**: it accepts writes while it has 10 or fewer users, and goes read-only past that until a key is installed.
-- The plan sets how many **users**, **editors** and **Account Owners** the server may have. **Viewers are always free.**
+- The plan sets how many **users**, **editors** and **Account Owners** the server may have. **Readers of public nests are free. Everyone with access to a private nest takes a seat.**
 - Each person is counted **once**, at their **highest role on any nest**.
 - When a change would take the server past its plan, that change is refused. **Nothing you already have is ever taken away.**
-- **AI models** (Hootie, workflow agents) run on **PromptOwl credits** by default. Enterprise servers may use their own model key instead.
+- **AI models** (Hootie, workflow agents) run on **PromptOwl credits** by default. The credits are one balance on the license owner's PromptOwl account, bought as needed. Enterprise servers may use their own model key instead.
+- **Self-Hosted is bought online**, with no call: $10 a seat a month, 30 seats or more.
 - The server re-checks its license with PromptOwl **every minute**. A plan change made at PromptOwl reaches the server on its own, with no restart.
 
 ---
@@ -27,12 +28,12 @@ Setting the key up for the first time is covered in [README.md → License setup
 
 | | **Free** | **Self-Hosted** | **Enterprise** |
 |---|---|---|---|
-| Price | $0, no card | Per user (talk to us) | Talk to us |
-| **Users** (nest owners, admins, reviewers, Account Owners) | 10 | The number you bought (30 by default) | Unlimited |
+| Price | $0, no card | $10 a seat a month, 30 seats or more ([buy online](#getting-a-key-and-changing-plan)) | Talk to us |
+| **Users** (nest owners, admins, reviewers, Account Owners, everyone with access to a private nest) | 10 | The number of seats you bought | Unlimited |
 | **Account Owners** (license owner + server admins) | 1 | Unlimited | Unlimited |
 | **Editors** | None | Billed per person, $1 each | Unlimited |
-| **Viewers** | Unlimited, free | Unlimited, free | Unlimited, free |
-| **Model credits** per user, per month | 1,000 | 5,000 | 5,000 |
+| **Readers of public nests** | Unlimited, free | Unlimited, free | Unlimited, free |
+| **PromptOwl credits** | Buy as needed (from $10) | Buy as needed (from $10) | Buy as needed, or your own model key |
 | **Your own model key** (BYOK) | No | No | Yes |
 | **Sign-in** with email or Google | Yes | Yes | Yes |
 | **Enterprise single sign-on** (Entra ID, Okta, any OIDC provider; licence feature `sso`) | No | No | Yes |
@@ -48,8 +49,10 @@ A **trial** key behaves like Self-Hosted until it ends, but nobody is billed dur
 ### Getting a key and changing plan
 
 1. Sign in at <https://app.promptowl.ai>, open **Overview → Community License**, and create a key. A new key is **Free**. It never expires and never asks for a card.
-2. To move to Self-Hosted or Enterprise, use **Upgrade** on that same page, or **Manage plan** in your server's **Settings → License**. Both put you in touch with PromptOwl.
-3. **The upgrade happens in place.** You keep the same key. PromptOwl changes the plan on its side, and your server picks it up within a minute. There is nothing to reinstall.
+2. To buy Self-Hosted, click **Buy Self-Hosted** on that same page, or **Upgrade to Self-Hosted** in your server's **Settings → License**. Choose the number of seats (30 or more) and pay with a card. With no key yet, the page asks you to create one first.
+3. **The upgrade happens in place.** You keep the same key. Your server shows Self-Hosted within a minute. There is nothing to reinstall.
+4. To change the number of seats, change the card, see invoices or cancel, click **Manage billing** on the same page. A cancelled plan stays active until the end of the paid month, then the [14-day grace period](#when-a-trial-or-paid-plan-ends) starts.
+5. For Enterprise, click **Talk to us**.
 
 ### When a trial or paid plan ends
 
@@ -65,20 +68,23 @@ Each person is counted **once**, at the highest role they hold on **any** nest o
 
 | Counts as | Roles |
 |---|---|
-| **User** | Owns a nest, nest admin, steward **reviewer** or **admin**, server admin (superadmin), license owner |
-| **Editor** (subscriber) | Nest collaborator with **write**, steward **editor**, a **write** grant |
-| **Viewer** (free) | Read-only access, or no role at all |
+| **User** | Owns a nest, nest admin, steward **reviewer** or **admin**, server admin (superadmin), license owner, **any role on a private or organization nest** |
+| **Editor** (subscriber) | On a **public** nest: collaborator with **write**, steward **editor**, a **write** grant |
+| **Viewer** (free) | On a **public** nest: read-only access. Or no role at all |
 
 On **Self-Hosted**, editors have no limit, but each one is counted and billed per person. PromptOwl bills them from the counts your server sends on each [license check](#what-each-check-sends).
 
+**Private and organization nests.** Everyone with access to a nest at `private` or `org` visibility takes a user seat, whatever their role: a reader, a document grant, a steward, or a member of a team shared onto the nest. A nest at `org` is readable by every account on the server, so while one nest is at `org`, every account takes a seat. Hootie's own system nest and the private nest of a channel or a direct message do not count this way.
+
 Some examples:
 
+- Someone who can read one private nest is **one** user.
 - Someone who reviews on three nests is **one** user.
 - Someone who edits on one nest and reviews on another is **one user**, since reviewer is higher.
 - A team role counts only once the team is **shared onto a nest**. Until then it reaches no nest, so it costs nothing.
 - When you write a document, the server makes you its reviewer automatically. That row does **not** take a seat. A reviewer role that someone else gives you does.
 - **Access keys** (headless, API-only identities) never take a seat.
-- **Signing up never takes a seat.** A new account is a viewer until someone gives it a role.
+- **Signing up never takes a seat**, except while a nest is at `org` visibility: then every account, a new one too, can read that nest and takes a seat. A new account is a viewer until someone gives it a role.
 
 To see the live counts, open **Settings → License**. The **Users** and **Editors** rows show *used of allowed*, and the info icon next to each explains what is counted.
 
@@ -90,12 +96,14 @@ Limits are checked **when a role is raised**, never at sign-up. These actions ar
 
 - making someone a nest owner (creating a nest), nest admin, steward reviewer or steward admin;
 - making someone an editor (write collaborator, steward editor, write grant);
+- giving someone any access to a private or organization nest (a collaborator, a grant, a steward, or a team shared onto it);
+- making a public nest private, or making any nest organization-wide. The people whose seat rises are counted. Past the plan, the nest keeps its visibility;
 - adding someone to a team that is shared onto a nest, or sharing a team onto a nest;
 - adding a server admin (superadmin). This uses both the **Account Owner** limit and the **user** limit, because a server admin is also a user.
 
 If the change would go past the plan, it is refused and the person sees why:
 
-- **A server admin** reads that the plan is full, with a pointer to **Settings → License** to upgrade.
+- **A server admin** reads that the plan is full, with a pointer to **Settings → License** to upgrade. On Free or a trial, the message has a **Buy seats** button that opens the Self-Hosted checkout for this key.
 - **Anyone else** reads that the plan is full and that they should ask their server admin.
 
 Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | "subscribers" | "account_owners", "max": <n> }`.
@@ -103,8 +111,8 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 **Never refused:**
 
 - signing up, and inviting people;
-- giving anyone **viewer** access;
-- **lowering** someone's role. This frees their seat right away.
+- giving anyone **viewer** access to a **public** nest;
+- **lowering** someone's role. This frees their seat right away, unless they still have access to a private or organization nest.
 - anything a server already has. A server that is over its plan (for example, after moving to a smaller plan) keeps every person and role it has. Only *new* raises are refused until the count is back under the limit.
 
 > The check is best-effort. If two people grant the very last seat at the same moment, both may go through. Nothing breaks; the server is simply one over, and the next raise is refused.
@@ -117,7 +125,7 @@ A change that gives someone a priced role asks first, even when the plan has roo
 
 The confirmation is about this change, not about the person: it asks even when the person already holds that role somewhere else on the server, and it looks the same whether or not they have an account yet. A server can host several organizations, and a prompt that changed with someone's role elsewhere would tell one organization about another's people. Billing does not change: each person is billed once, at their highest role, so confirming a role someone already pays for costs nothing.
 
-This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
+This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access on a public nest and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
 
 Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, where `from` / `to` are `viewer`, `subscriber` (Editor) or `user`, and `from` is where this grant starts (`viewer` for a new one). Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
 
@@ -144,7 +152,10 @@ Does the license include "byok" (Enterprise)?
 ### PromptOwl credits (every plan)
 
 - With the license, PromptOwl gives your server its own **model gateway key**. The server stores it **encrypted** and never shows it in any API response. If the license stops being valid, the key is dropped.
-- Every call made with that key draws on your server's **monthly credit budget**: credits per user × the plan's user count. The budget resets every 30 days. If you change plan in the middle of a period, the new budget takes effect right away, and the credits you've already used still count.
+- Every call made with that key draws on **one balance**: the credits on the license owner's PromptOwl account. The owner's PromptOwl app and every server on their keys share it. There is no monthly allowance. Buy credits at <https://app.promptowl.ai/credits> in packs or any amount from $10.
+- **When the balance is empty, AI pauses and nothing else does.** Reading, search and writing keep working. A server admin who asks Hootie sees "This server has used all its PromptOwl credits" with a **Top up** button. Everyone else sees one neutral line. MCP tools that call a model return `OUT_OF_CREDITS`, and REST calls that run a model return `402` with `code: "out_of_credits"`. The first call after a top-up works again; there is nothing to reset.
+- **Warnings.** The license owner gets an email and a banner on the server at 80 % used and when the balance is empty.
+- **Auto top-up.** The license owner can turn on auto top-up on PromptOwl: when the balance falls below a level, PromptOwl charges the saved card for a fixed amount, never more than a monthly limit. If the card is declined, auto top-up turns off and the owner gets a **Fix payment** email and banner. Settings → License shows the balance and the auto top-up state to every server admin; only the owner can change them.
 - You don't need to set any key or URL yourself.
 
 ### Your own key (Enterprise only)
@@ -206,7 +217,10 @@ When the license stops being valid, a server with more than 10 users goes **read
 | You want to… | Go to |
 |---|---|
 | See the plan, the counts and the limits | **Settings → License** |
-| Upgrade or change plan | **Settings → License → Manage plan**, or app.promptowl.ai → Community License |
+| Buy Self-Hosted | **Settings → License → Upgrade to Self-Hosted**, or app.promptowl.ai → Community License → **Buy Self-Hosted** |
+| Change seats, the card or cancel | app.promptowl.ai → Community License → **Manage billing** |
+| See the credit balance and auto top-up | **Settings → License** |
+| Buy credits or set auto top-up (license owner) | app.promptowl.ai → **Credits** |
 | Pick the Hootie model | **Settings → Hootie** |
 | Set your own model key (Enterprise) | **Settings → Hootie → Model keys**, or a nest's env settings |
 | Turn on Google sign-in (every plan) or Entra / Okta SSO (Enterprise) | **Settings → Features → Single sign-on**, then the **Single sign-on** tab |
@@ -214,7 +228,9 @@ When the license stops being valid, a server with more than 10 users goes **read
 
 ## Questions
 
-**We hit the user limit. Can existing people still work?** Yes. Only new role raises are refused. Everyone keeps their current role, and viewers can still be added.
+**We hit the user limit. Can existing people still work?** Yes. Only new role raises are refused. Everyone keeps their current role, and readers of public nests can still be added.
+
+**Our credits ran out. Is our data safe?** Yes. Only AI pauses. Everything else works, and AI works again on the first call after a top-up.
 
 **We moved to a smaller plan and are now over it. What happens?** Nothing is removed. New raises are refused until enough roles are lowered to bring the count under the limit.
 

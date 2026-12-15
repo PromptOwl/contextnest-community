@@ -161,6 +161,59 @@ async function gatewayFromCache<T>(
   }
 }
 
+// ─── Credits (PO-1865, PO-1871) ─────────────────────────────────────────
+// The key owner's one PromptOwl balance, as the last valid answer gave it.
+// Admins see it; everyone else only learns whether AI is paused.
+
+export interface CreditState {
+  state: "ok" | "low" | "out";
+  balance: number;
+  top_up_url: string;
+  manage_billing_url: string;
+  auto_top_up: { enabled: boolean; threshold: number; amount_usd: number; monthly_cap_usd: number; failed: boolean };
+  fix_payment_url?: string;
+}
+
+let currentCredits: CreditState | null = null;
+/** The license key `currentCredits` belongs to: a new key never inherits the last key's balance. */
+let creditsKey: string | null = null;
+
+export function getCreditState(): CreditState | null {
+  return currentCredits;
+}
+
+const httpUrl = (v: unknown): v is string => typeof v === "string" && /^https?:\/\/[^\s"'<>]+$/i.test(v);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function parseCredits(raw: unknown): CreditState | null {
+  const c = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
+  if (!["ok", "low", "out"].includes(c.state) || !httpUrl(c.top_up_url) || !httpUrl(c.manage_billing_url)) return null;
+  const a = (c.auto_top_up && typeof c.auto_top_up === "object" ? c.auto_top_up : {}) as Record<string, unknown>;
+  return {
+    state: c.state,
+    balance: Math.max(0, Math.floor(num(c.balance))),
+    top_up_url: c.top_up_url,
+    manage_billing_url: c.manage_billing_url,
+    auto_top_up: {
+      enabled: a.enabled === true,
+      threshold: num(a.threshold),
+      amount_usd: num(a.amount_usd),
+      monthly_cap_usd: num(a.monthly_cap_usd),
+      failed: a.failed === true,
+    },
+    ...(httpUrl(c.fix_payment_url) ? { fix_payment_url: c.fix_payment_url } : {}),
+  };
+}
+
+function creditsFromCache(json: string | null | undefined): CreditState | null {
+  if (!json) return null;
+  try {
+    return parseCredits(JSON.parse(json));
+  } catch {
+    return null;
+  }
+}
+
 /** The licence's own-provider key (byok): only the models it lists go through it. */
 export interface OwnGateway {
   baseUrl: string;
@@ -610,6 +663,7 @@ type CachedLicenseRow = {
   features_json?: string | null;
   gateway_json?: string | null;
   own_gateway_json?: string | null;
+  credits_json?: string | null;
 };
 
 /** Longest feature key accepted from PromptOwl; longer entries are dropped. */
@@ -656,6 +710,8 @@ async function fromCache(cached: CachedLicenseRow): Promise<LicenseInfo> {
   if (cached.owner_email) lastOwnerEmail = cached.owner_email;
   currentGateway = await gatewayFromCache(cached.gateway_json, parseGateway);
   setOwnGateway(await gatewayFromCache(cached.own_gateway_json, parseOwnGateway));
+  currentCredits = creditsFromCache(cached.credits_json);
+  creditsKey = config.PROMPTOWL_KEY; // the cache row is read by the current key
   return withMeta({
     valid: true,
     tier: cached.tier,
@@ -686,6 +742,7 @@ export async function validateLicense(
     offlineSince = null; // the lock only ever holds a cached valid license
     currentGateway = null;
     setOwnGateway(null);
+    currentCredits = null;
   }
   return info;
 }
@@ -884,13 +941,18 @@ async function _validateLicenseImpl(
       const ownGatewayJson = currentOwnGateway
         ? await encryptSecret(JSON.stringify(currentOwnGateway))
         : null;
+      // PromptOwl leaves `credits` out when it could not read the balance this
+      // time (a LiteLLM blip); keep the last state while the gateway stays.
+      currentCredits =
+        data.credits === undefined && currentGateway && creditsKey === key ? currentCredits : parseCredits(data.credits);
+      creditsKey = key;
       await db.run(
         insertOrReplace(
           db,
-          `INSERT INTO license_cache (key, tier, org, limits_json, owner_email, features_json, gateway_json, own_gateway_json, validated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${nowExpr(db)})`,
+          `INSERT INTO license_cache (key, tier, org, limits_json, owner_email, features_json, gateway_json, own_gateway_json, credits_json, validated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowExpr(db)})`,
           ["key"],
-          `tier = excluded.tier, org = excluded.org, limits_json = excluded.limits_json, owner_email = excluded.owner_email, features_json = excluded.features_json, gateway_json = excluded.gateway_json, own_gateway_json = excluded.own_gateway_json, validated_at = ${nowExpr(db)}`,
+          `tier = excluded.tier, org = excluded.org, limits_json = excluded.limits_json, owner_email = excluded.owner_email, features_json = excluded.features_json, gateway_json = excluded.gateway_json, own_gateway_json = excluded.own_gateway_json, credits_json = excluded.credits_json, validated_at = ${nowExpr(db)}`,
         ),
         [
           key,
@@ -901,6 +963,7 @@ async function _validateLicenseImpl(
           features ? JSON.stringify(features) : null,
           gatewayJson,
           ownGatewayJson,
+          currentCredits ? JSON.stringify(currentCredits) : null,
         ],
       );
     }

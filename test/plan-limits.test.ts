@@ -35,6 +35,9 @@ beforeAll(async () => {
   const n = await newNest(alice, "Alice");
   expect(n.status).toBe(201);
   nestId = n.data.id ?? n.data.nest?.id;
+  // PO-1868: on a private nest every role is a seat; these are the public-nest classes.
+  const v = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, alice.apiKey);
+  expect(v.status).toBe(200);
 });
 
 afterAll(() => env.cleanup());

@@ -16,7 +16,7 @@
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, billingConfirmed, permissionClass } from "../auth/seats.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import {
   docLink,
@@ -201,9 +201,13 @@ export async function createGrant(params: {
     [nestId, targetType, target, userId],
   )) as { id: string; role: string } | undefined;
   // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
-  await assertCanGrant([
-    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
-  ]);
+  const check = () =>
+    assertCanGrant([
+      { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined, nestId },
+    ]);
+  // A channel membership is bookkeeping for someone already in the nest: no
+  // confirm to ask, but a private nest's plan still holds (PO-1868).
+  await (params.chatMembership ? billingConfirmed.run(true, check) : check());
   const now = new Date().toISOString();
   if (existing) {
     await db.run(

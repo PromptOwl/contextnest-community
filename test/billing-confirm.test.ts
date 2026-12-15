@@ -80,6 +80,8 @@ beforeAll(async () => {
   const n = await req("POST", "/nests", { name: "Alice" }, alice);
   expect(n.status).toBe(201);
   nestId = n.data.id ?? n.data.nest?.id;
+  // PO-1868: on a private nest every role is a seat; these are the public-nest classes.
+  expect((await req("PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, alice)).status).toBe(200);
 });
 
 afterAll(() => env.cleanup());

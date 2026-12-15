@@ -21,7 +21,7 @@ export const BILLING_CLASS_LABEL: Record<BillingChange["from"], string> = {
 function ChangeLine({ c }: { c: BillingChange }) {
   return (
     <>
-      <strong>{c.name ?? c.email ?? "A person without an account yet"}</strong>: {BILLING_CLASS_LABEL[c.from]} →{" "}
+      <strong>{c.everyone ? "Everyone else on this server" : (c.name ?? c.email ?? "A person without an account yet")}</strong>: {BILLING_CLASS_LABEL[c.from]} →{" "}
       {BILLING_CLASS_LABEL[c.to]}
     </>
   );

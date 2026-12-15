@@ -1,4 +1,4 @@
-import type { AdminLicense, LicenseContact } from "./api";
+import type { AdminLicense, CreditState, LicenseContact } from "./api";
 
 /**
  * What the license means for the people on this server, in plain words.
@@ -275,4 +275,30 @@ export function isDismissed(
 ): boolean {
   if (!notice.dismissible || !dismissed) return false;
   return dismissed.id === notice.id && now - dismissed.at < DISMISS_DAYS * 86_400_000;
+}
+
+/**
+ * The app banner for the key owner's PromptOwl credits (PO-1865 EX-5, PO-1871
+ * EX-5). The license owner only: a server admin sees the state in Settings →
+ * License, and everyone else only learns that AI is paused when they ask.
+ */
+export function creditNotice(
+  credits: CreditState | null | undefined,
+  isOwner: boolean,
+): { text: string; action: string; url: string } | null {
+  if (!credits || !isOwner) return null;
+  if (credits.auto_top_up.failed && credits.fix_payment_url) {
+    return { text: "Auto top-up is off: the card was declined.", action: "Fix payment", url: credits.fix_payment_url };
+  }
+  if (credits.state === "out") {
+    return {
+      text: "This server has used all its PromptOwl credits. Top up to keep using AI. Nothing else is wrong.",
+      action: "Top up",
+      url: credits.top_up_url,
+    };
+  }
+  if (credits.state === "low") {
+    return { text: "You have used 80 % of this server's PromptOwl credits.", action: "Top up", url: credits.top_up_url };
+  }
+  return null;
 }

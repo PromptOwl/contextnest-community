@@ -333,6 +333,10 @@ async function finishRun(id: string, outcome: RunOutcome): Promise<void> {
         JSON.stringify(seen),
         id,
       ]);
+    } else if (outcome.outOfCredits) {
+      // Out of credits is not the schedule's fault (PO-1865: never latched).
+      // It shows the reason and does not count toward the pause.
+      await db.run("UPDATE distill_schedules SET last_error = ? WHERE id = ?", [outcome.error, id]);
     } else await recordFailure(id, outcome.error);
   } catch (err) {
     console.error(`[distill-schedule] ${id}: could not record the run`, err);

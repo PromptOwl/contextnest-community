@@ -5,6 +5,7 @@ import { isNestHeadless } from "../auth/headless.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
 import type { NestVisibility } from "../shared/types.js";
+import { assertCanChangeVisibility } from "../auth/seats.js";
 
 /**
  * Changing a nest's visibility — the service behind REST PATCH
@@ -123,6 +124,9 @@ export async function setNestVisibility(
   if (visibility !== "private" && (await isNestHeadless(nestId))) {
     return { ok: false, status: 409, error: headlessRefusal };
   }
+  // PO-1868: public -> private (or anything -> org) makes readers paid seats.
+  // Confirm (409) and plan (402) are thrown before anything changes.
+  await assertCanChangeVisibility(nestId, nest.visibility, visibility);
   // Widening is conditional on the nest not being headless (CU-wdqcq0314u), so
   // a headless toggle racing this request can't leave it both public and
   // headless — and on the tier the cap was checked against, so a concurrent

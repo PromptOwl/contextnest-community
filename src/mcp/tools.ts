@@ -275,6 +275,8 @@ export function toolError(
     | "VAULT_BUSY"
     | "PENDING_CONFIRMATION"
     | "BILLING_CONFIRMATION_REQUIRED"
+    // PromptOwl's gateway is out of the owner's credits (PO-1865); community-only, like the billing code.
+    | "OUT_OF_CREDITS"
     | "INTERNAL",
   /** Extra machine-readable fields beside {code, message} — e.g. the access
    *  request hint a refused write carries. */
@@ -2378,7 +2380,7 @@ export async function handleToolCall(
       // Same words as Settings → License and the UI dialog.
       const label: Record<string, string> = { viewer: "viewer", subscriber: "editor", user: "user" };
       const who = err.changes
-        .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
+        .map((c) => `${c.everyone ? "everyone else on this server" : (c.email ?? "a new person")} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
         `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
@@ -5653,7 +5655,7 @@ async function runTool(
         const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
           | { id: string }
           | undefined;
-        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e, nestId: ctx.nestId }]);
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({

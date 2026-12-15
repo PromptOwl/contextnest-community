@@ -74,7 +74,10 @@ export async function addCollaborator(params: {
     ((params.email
       ? await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [params.email])
       : undefined) as { id: string } | undefined)?.id;
-  await assertCanGrant([{ userId: existing, next: permissionClass(params.permission), email: params.email }]);
+  // An add the server refuses anyway (the owner, yourself, someone already
+  // here) is refused before the billing confirm, not after it.
+  if (existing) await refuseNoOpAdd(nestId, existing, params);
+  await assertCanGrant([{ userId: existing, next: permissionClass(params.permission), email: params.email, nestId }]);
 
   // Resolve the target user, creating a placeholder for an unregistered email
   // (they claim it by registering with the same address — see auth claim flow).
@@ -110,41 +113,7 @@ export async function addCollaborator(params: {
     throw new ValidationError("That is a hired agent, not a person. Agents join a nest by being hired there (POST /nests/:id/hire).");
   }
 
-  // The nest owner already has full access — never add them as a collaborator
-  // (a redundant grant whose role would just shadow ownership). And whoever is
-  // granting access can't add themselves. Both keep the roster to delegated users.
-  const ownerRow = (await db.get(
-    "SELECT user_id FROM nests WHERE id = ?",
-    [nestId],
-  )) as { user_id: string } | undefined;
-  if (!ownerRow) {
-    throw new ValidationError("Nest not found");
-  }
-  if (ownerRow.user_id === userId) {
-    throw new ValidationError(
-      "The nest owner already has full access and can't be added as a collaborator.",
-    );
-  }
-  const selfByEmail =
-    !!params.email &&
-    !!params.grantedByEmail &&
-    params.email.trim().toLowerCase() === params.grantedByEmail.trim().toLowerCase();
-  const selfById = !!params.grantedByUserId && params.grantedByUserId === userId;
-  if (selfByEmail || selfById) {
-    throw new ValidationError("You can't add yourself as a collaborator.");
-  }
-
-  // One row per (nest, user) — block duplicates. To change someone's level,
-  // update their permission instead of adding a second row.
-  const dupe = (await db.get(
-    "SELECT id FROM nest_collaborators WHERE nest_id = ? AND user_id = ?",
-    [nestId, userId],
-  )) as { id: string } | undefined;
-  if (dupe) {
-    throw new ConflictError(
-      `${params.email || "This user"} already has access to this nest. Change their permission instead of adding them again.`,
-    );
-  }
+  const ownerId = await refuseNoOpAdd(nestId, userId, params);
 
   // granted_by is NOT NULL → resolve the granter from id, then email, then
   // fall back to the nest owner (e.g. open-mode "admin@localhost" has no row).
@@ -158,7 +127,7 @@ export async function addCollaborator(params: {
         )?.id
       : undefined;
   const granterId =
-    params.grantedByUserId || granterByEmail || ownerRow.user_id;
+    params.grantedByUserId || granterByEmail || ownerId;
 
   const collabId = uuid();
   await db.run(
@@ -229,4 +198,49 @@ export async function addCollaborator(params: {
     "SELECT * FROM nest_collaborators WHERE id = ?",
     [collabId],
   )) as NestCollaborator;
+}
+
+/** Refuse adding the nest owner, yourself, or someone who already has a collaborator row. Returns the owner's id. */
+async function refuseNoOpAdd(
+  nestId: string,
+  userId: string,
+  params: { email?: string | null; grantedByEmail?: string | null; grantedByUserId?: string | null },
+): Promise<string> {
+  const db = getDb();
+  // The nest owner already has full access — never add them as a collaborator
+  // (a redundant grant whose role would just shadow ownership). And whoever is
+  // granting access can't add themselves. Both keep the roster to delegated users.
+  const ownerRow = (await db.get(
+    "SELECT user_id FROM nests WHERE id = ?",
+    [nestId],
+  )) as { user_id: string } | undefined;
+  if (!ownerRow) {
+    throw new ValidationError("Nest not found");
+  }
+  if (ownerRow.user_id === userId) {
+    throw new ValidationError(
+      "The nest owner already has full access and can't be added as a collaborator.",
+    );
+  }
+  const selfByEmail =
+    !!params.email &&
+    !!params.grantedByEmail &&
+    params.email.trim().toLowerCase() === params.grantedByEmail.trim().toLowerCase();
+  const selfById = !!params.grantedByUserId && params.grantedByUserId === userId;
+  if (selfByEmail || selfById) {
+    throw new ValidationError("You can't add yourself as a collaborator.");
+  }
+
+  // One row per (nest, user) — block duplicates. To change someone's level,
+  // update their permission instead of adding a second row.
+  const dupe = (await db.get(
+    "SELECT id FROM nest_collaborators WHERE nest_id = ? AND user_id = ?",
+    [nestId, userId],
+  )) as { id: string } | undefined;
+  if (dupe) {
+    throw new ConflictError(
+      `${params.email || "This user"} already has access to this nest. Change their permission instead of adding them again.`,
+    );
+  }
+  return ownerRow.user_id;
 }

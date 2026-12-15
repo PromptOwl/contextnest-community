@@ -27,6 +27,7 @@
 import { config } from "../config.js";
 import { getModelGateway } from "../auth/license.js";
 import { bareModelName, credentialLabel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
+import { isOutOfCredits, OutOfCreditsError } from "./out-of-credits.js";
 
 /**
  * An out-of-credit / billing refusal. Anthropic answers 400 "Your credit
@@ -45,7 +46,9 @@ export type ModelFailureCode =
   | "model_timeout"
   | "model_rejected"
   | "model_unavailable"
-  | "model_error";
+  | "model_error"
+  // PromptOwl's gateway: the owner's credits are spent (PO-1865). Never a fallback reason.
+  | "out_of_credits";
 
 /** Every message the error carries (the SDK puts the API's under error.error.message). */
 export function messagesOf(err: unknown): string {
@@ -80,6 +83,7 @@ export function isBillingError(err: unknown): boolean {
 
 /** A failed model call's reason code: the judge's model-stage classification. */
 export function modelFailureCode(err: unknown): ModelFailureCode {
+  if (err instanceof OutOfCreditsError) return "out_of_credits";
   const name = errorNameOf(err);
   const status = httpStatusOf(err);
   if (TIMEOUT_NAMES.has(name)) return "model_timeout";
@@ -91,7 +95,7 @@ export function modelFailureCode(err: unknown): ModelFailureCode {
   return "model_error";
 }
 
-export type FallbackReason = Exclude<ModelFailureCode, "model_rejected" | "model_unavailable">;
+export type FallbackReason = Exclude<ModelFailureCode, "model_rejected" | "model_unavailable" | "out_of_credits">;
 
 /**
  * Whether this failure is about the account or the endpoint, so PromptOwl's
@@ -166,9 +170,13 @@ export class ModelRoute {
     try {
       return await run(this.credential, this.model);
     } catch (err) {
-      if (!(await this.switchFor(err, signal))) throw err;
+      if (!(await this.switchFor(err, signal))) throw this.credits(err);
     }
-    return run(this.credential, this.model);
+    try {
+      return await run(this.credential, this.model);
+    } catch (err) {
+      throw this.credits(err);
+    }
   }
 
   /**
@@ -190,9 +198,18 @@ export class ModelRoute {
         yield next.value;
       }
     } catch (err) {
-      if (yielded || !(await this.switchFor(err, signal))) throw err;
+      if (yielded || !(await this.switchFor(err, signal))) throw this.credits(err);
     }
-    return yield* open(this.credential, this.model);
+    try {
+      return yield* open(this.credential, this.model);
+    } catch (err) {
+      throw this.credits(err);
+    }
+  }
+
+  /** PromptOwl's gateway out of the owner's credits (PO-1865): one error every surface knows. */
+  private credits(err: unknown): unknown {
+    return isOutOfCredits(err, this.credential.source) && !(err instanceof OutOfCreditsError) ? new OutOfCreditsError(err) : err;
   }
 
   /** Spread into a run trace: `model_route` only when the route fell back. */
