@@ -31,7 +31,7 @@ const WRITE = { timeout: 30_000 };
 const DOC_TITLE = 'Share Probe';
 const DOC_BODY = '# Share Probe\n\nShared words for the preview excerpt.\n';
 
-test.describe('Share a document', () => {
+test.describe('Share a document', { tag: ['@regression', '@area-public-links-and-reader', '@journey-invited-member', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   const cleanups = [];

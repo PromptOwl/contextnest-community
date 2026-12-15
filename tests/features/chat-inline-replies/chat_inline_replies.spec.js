@@ -27,7 +27,7 @@ import { samples } from '../../src/lib/roles.js';
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe('Chat: inline replies', () => {
+test.describe('Chat: inline replies', { tag: ['@regression', '@area-agent-team-stream-and-chat'] }, () => {
   test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user must be configured. See tests/env.template.');
 
   /**

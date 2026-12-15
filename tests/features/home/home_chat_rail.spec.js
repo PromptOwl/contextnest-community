@@ -24,7 +24,7 @@ test.afterEach(async () => {
   while (cleanups.length) await cleanups.pop()().catch(() => {});
 });
 
-test.describe('Home — Chat plus a rail', () => {
+test.describe('Home — Chat plus a rail', { tag: ['@regression', '@area-nest-home-and-information-architecture'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-HOME-001 (EX-20): Home is the chat with the rail beside it, sections in order', async ({ primary_user }) => {

@@ -46,7 +46,7 @@ async function openAccount(role) {
   return guard;
 }
 
-test.describe('Account', () => {
+test.describe('Account', { tag: ['@regression', '@area-first-run-and-self-host'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // CN-ACCT-001 fails on dev since #582: the account menu is mounted twice, so the user-menu wait matches two elements (fix in PR #585).

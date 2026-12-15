@@ -12,7 +12,8 @@ import type { Querier } from "../db/adapter.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
-import { CodedError, ConflictError, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { CodedError, ConflictError, ReviewMoved, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 import { assertDeletionRequestable } from "../structure/writes.js";
 import {
   notifyReviewRequested,
@@ -329,6 +330,9 @@ export async function submitForReview(params: {
     );
   }
 
+  // Approvals in Slack (PO-1762 A1): each eligible reviewer with a linked
+  // Slack account gets a DM. Background; never fails the submission.
+  surfacesReviewEvent({ type: "requested", reviewId: id, baseUrl: params.baseUrl });
   void announceReviewChange(params.nestId, params.requestedBy);
   return (await getReviewRequest(id))!;
 }
@@ -378,6 +382,43 @@ export async function repointPendingReview(params: {
       [params.nestId, params.nodeId, params.newVersion],
     );
   });
+
+  // Approvals in Slack (PO-1762 B2): reviewer DMs move to the new version.
+  surfacesReviewEvent({ type: "moved", reviewId: pending.id });
+}
+
+/**
+ * Approvals in Slack (PO-1762 B2/B3): a decision bound to one review and
+ * version refuses a review that has moved on. Runs inside the node lock, so
+ * an author edit can't land between this check and the decision.
+ */
+export interface ExpectedReview {
+  reviewId: string;
+  version: number;
+}
+/**
+ * Runs before the "not in review" check on purpose: a caller that names a
+ * review (a Slack DM) must hear that it was decided or moved (ReviewMoved,
+ * which updates the DM) rather than the generic NOT_IN_REVIEW refusal.
+ * Without `expect` it does nothing, so other callers see no change.
+ */
+function assertExpectedReview(
+  pending: { id: string; version: number } | undefined,
+  current: number,
+  expect: ExpectedReview | undefined,
+): void {
+  if (!expect) return;
+  if (!pending || pending.id !== expect.reviewId) {
+    throw new ReviewMoved("decided", null, "This review was already decided or withdrawn.");
+  }
+  // A decision acts on the document's current version (approve publishes it).
+  // The review row follows it: author and reviewer edits repoint it under this
+  // lock. Checked against the current version alone, so a row that ever lagged
+  // could still be decided once the person has seen the current version.
+  const now = Number(current || pending.version);
+  if (now !== expect.version) {
+    throw new ReviewMoved("version", now, `Updated to v${now}. Review again.`);
+  }
 }
 
 // ─── Approve ────────────────────────────────────────────────────────────
@@ -398,6 +439,8 @@ export async function approve(params: {
   withEdits?: boolean;
   /** The API key the decision came on (null: a session). Tells an agent's own key from its hirer's login. */
   deciderKeyId?: string | null;
+  /** Act only on this review at this version (Approvals in Slack, PO-1762 B2/B3); else ReviewMoved. */
+  expect?: ExpectedReview;
   /** The version the reviewer was shown. Approve publishes the current
    *  version, so a different one is refused: nobody read it (PO-1736). */
   baseVersion?: number;
@@ -432,6 +475,7 @@ async function approveInner(params: Parameters<typeof approve>[0]): Promise<Revi
       [params.nestId, params.nodeId],
     )) as any;
 
+    assertExpectedReview(pending, version, params.expect);
     if (!pending) {
       throw new ReviewRefusal(NOT_IN_REVIEW, "NOT_IN_REVIEW");
     }
@@ -923,6 +967,10 @@ async function notifyApproved(p: {
       note: p.note || null,
     }, { nestId: p.nestId });
   }
+
+  // Approvals in Slack (PO-1762 C1, C2): reviewer DMs update in place; the
+  // submitter, if linked, hears the verdict.
+  surfacesReviewEvent({ type: "resolved", reviewId: p.pending.id, baseUrl: p.baseUrl });
 }
 
 // ─── Reject ─────────────────────────────────────────────────────────────
@@ -940,6 +988,8 @@ export async function reject(params: {
   /** Request origin, for building the notification's document link. */
   baseUrl?: string;
   deciderKeyId?: string | null;
+  /** Act only on this review at this version (Approvals in Slack, PO-1762 B2/B3); else ReviewMoved. */
+  expect?: ExpectedReview;
 }): Promise<ReviewRequest> {
   const kind = params.kind === "reject" ? "reject" : "changes";
   // Same lock as approve: serialize against a concurrent author edit so the
@@ -953,6 +1003,7 @@ export async function reject(params: {
       [params.nestId, params.nodeId],
     )) as any;
 
+    assertExpectedReview(pending, version, params.expect);
     if (!pending) {
       throw new ReviewRefusal(NOT_IN_REVIEW, "NOT_IN_REVIEW");
     }
@@ -1027,6 +1078,9 @@ export async function reject(params: {
     reviewId: pending.id,
     label: rejectCtx.label,
   });
+
+  // Approvals in Slack (PO-1762 C1, C2).
+  surfacesReviewEvent({ type: "resolved", reviewId: pending.id, baseUrl: params.baseUrl });
 
   return (await getReviewRequest(pending.id))!;
 }
@@ -1113,6 +1167,8 @@ export async function cancelReview(params: {
   });
   // After every write, outside the lock, same as approve and reject.
   if (cancelled) void announceReviewChange(params.nestId, cancelled.requestedBy);
+  // Approvals in Slack (PO-1762 C1): withdrawn, so reviewer DMs say so.
+  if (cancelled) surfacesReviewEvent({ type: "resolved", reviewId: cancelled.id });
   return cancelled;
 }
 
@@ -1154,6 +1210,7 @@ export async function withdrawReviewAsSystem(params: {
   });
   // After every write, outside the lock, same as approve and reject.
   if (withdrawn) void announceReviewChange(params.nestId, withdrawn.requestedBy);
+  if (withdrawn) surfacesReviewEvent({ type: "resolved", reviewId: params.reviewId });
   return withdrawn;
 }
 

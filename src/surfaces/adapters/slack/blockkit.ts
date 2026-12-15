@@ -62,9 +62,14 @@ export const ACTION = {
   invite: "home_invite",
   allowBack: "nest_allow_back",
   compare: "nest_compare",
+  // Approvals in Slack (PO-1762): a review request DM.
+  reviewApprove: "review_approve",
+  reviewChanges: "review_changes",
+  reviewReject: "review_reject",
+  reviewOpen: "review_open",
 } as const;
 
-export const VIEW = { edit: "nest_edit_modal", reject: "nest_reject_modal", boot: "nest_boot_modal" } as const;
+export const VIEW = { edit: "nest_edit_modal", reject: "nest_reject_modal", boot: "nest_boot_modal", reviewNote: "review_note_modal" } as const;
 
 export function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

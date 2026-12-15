@@ -37,7 +37,7 @@ const primaryRole = samples.primary_user ?? null;
 /** An import on a shared server can take a while to land. */
 const WRITE = { timeout: 90_000 };
 
-test.describe('Import Folder', () => {
+test.describe('Import Folder', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Nests this test's imports created — deleted afterwards, whatever happened.
