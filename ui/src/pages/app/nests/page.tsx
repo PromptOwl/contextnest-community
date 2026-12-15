@@ -13,7 +13,7 @@ import { nestChat } from "../../../lib/chat-harness";
 import { ChatCount, useChatSummary } from "../../../components/chat/ChatEntry";
 import {
   FileText, Plus, Database, Bot, Monitor, Globe, Trash2, Loader2, Users, Eye, Pencil, Shield, FolderInput, CheckCircle2, FolderSync, Folder, Archive, ArchiveRestore, Building2, UserCheck,
-  MessagesSquare, Lock,
+  MessagesSquare, Lock, LogOut,
 } from "lucide-react";
 import { ANON_USER_ID } from "../../../lib/constants";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -294,6 +294,20 @@ function NestList() {
   const [renameTarget, setRenameTarget] = useState<
     { id: string; name: string; description: string | null } | null
   >(null);
+  // A shared nest the person asked to leave — drives the confirm dialog.
+  const [leaveTarget, setLeaveTarget] = useState<{ id: string; name: string } | null>(null);
+  const leave = async (target: { id: string; name: string }) => {
+    try {
+      const { left } = await api.leaveNest(target.id);
+      if (left) toast.success(`You left ${target.name}`);
+      else toast.info(`${target.name} was shared with your team, so it stays in your list.`);
+      await refetchNests();
+    } catch (e: any) {
+      toast.error(e?.message || "Couldn't leave this nest");
+    } finally {
+      setLeaveTarget(null);
+    }
+  };
   // Unsynced folder pending discard — drives the confirm dialog.
   const [discardTarget, setDiscardTarget] = useState<
     { name: string; label: string } | null
@@ -1266,6 +1280,21 @@ function NestList() {
                             angle and read as clutter beside the upright pencil
                             and bin. Not a star either — that already means
                             "prime document" elsewhere in the app. */}
+                        {isShared && (
+                          <button
+                            type="button"
+                            aria-label={`Leave nest ${nest.name}`}
+                            title="Leave nest"
+                            data-testid="nest-leave"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLeaveTarget({ id: nest.id, name: nest.name });
+                            }}
+                            className="p-1.5 rounded-md text-muted-foreground hover:text-red-600 hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <LogOut className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <NestPinButton nestId={nest.id} nest={nest} variant="card" />
                       </div>
 
@@ -1593,6 +1622,23 @@ function NestList() {
 
       {/* Bulk delete: irreversible, so typed confirmation like the single
           delete — the count, since there is no one name to type. */}
+      <AlertDialog open={!!leaveTarget} onOpenChange={(open) => !open && setLeaveTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave {leaveTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You lose access to its documents and channels. An owner or admin can add you again.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => leaveTarget && void leave(leaveTarget)} data-testid="nest-leave-confirm">
+              Leave nest
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={bulkDeleteOpen} onOpenChange={(open) => !bulkBusy && setBulkDeleteOpen(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>

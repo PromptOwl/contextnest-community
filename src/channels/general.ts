@@ -27,6 +27,8 @@ import { SYSTEM_NEST_SETTING } from "../nests/system-nest-guard.js";
 import { insertOrIgnore, jsonTextValues } from "../db/sql.js";
 import { readChannelDoc } from "./channel-node.js";
 import { channelIdFor, createChannel } from "./channel-service.js";
+import { nestChatEnabled } from "../chat/settings.js";
+import { ConflictError } from "../shared/errors.js";
 
 const GENERAL = "general";
 const GENERAL_ID = channelIdFor(GENERAL);
@@ -55,6 +57,8 @@ const logFailure = (nestId: string, err: unknown) =>
 
 /** ensureGeneral's work, throwing on error (migration 122 must know). */
 async function makeGeneral(nestId: string, opts: { fresh?: boolean } = {}): Promise<boolean> {
+  // A nest whose owner turned chat off gets it when chat is turned on (setNestChat).
+  if (!(await nestChatEnabled(nestId))) return false;
   let made = false;
   if (!(await readChannelDoc(nestId, GENERAL_ID))) {
     const owner = (await getDb().get("SELECT u.id, u.email FROM nests n JOIN users u ON u.id = n.user_id WHERE n.id = ?", [nestId])) as
@@ -62,10 +66,16 @@ async function makeGeneral(nestId: string, opts: { fresh?: boolean } = {}): Prom
       | undefined;
     if (!owner) return false;
     // No opener: the nest agent's "nothing matches #general yet" is noise on day one (FR-11).
-    await createChannel({ nestId, userId: owner.id, userEmail: owner.email, client: { agent: "general" } }, { name: GENERAL, purpose: PURPOSE }, { opener: false });
-    made = true;
+    try {
+      await createChannel({ nestId, userId: owner.id, userEmail: owner.email, client: { agent: "general" } }, { name: GENERAL, purpose: PURPOSE }, { opener: false });
+      made = true;
+    } catch (err) {
+      // Another boot or createNest made it between the check and here: it exists, carry on.
+      if (!(err instanceof ConflictError)) throw err;
+    }
     // A nest just made has one person, its owner, and createChannel put them in.
-    if (opts.fresh) return true;
+    if (made && opts.fresh) return true;
+    if (!made && (await isPrivateContainer(nestId, GENERAL_ID))) return false;
   } else if (await isPrivateContainer(nestId, GENERAL_ID)) return false;
   const people = (await listNestPeople(nestId)).filter((p) => p.userId && addedToNest(p));
   await addMembers(nestId, people.map((p) => ({ userId: p.userId!, email: p.email })));
@@ -76,11 +86,16 @@ async function makeGeneral(nestId: string, opts: { fresh?: boolean } = {}): Prom
 export async function joinGeneral(nestId: string, userIds: Iterable<string>): Promise<void> {
   if (!on()) return;
   const ids = [...new Set(userIds)].filter(Boolean);
-  if (!ids.length || !(await readChannelDoc(nestId, GENERAL_ID)) || (await isPrivateContainer(nestId, GENERAL_ID))) return;
-  // One bound JSON array, not one `?` per id: a big team share stays under the parameter cap.
-  const db = getDb();
-  const rows = (await db.all(`SELECT id AS "userId", email FROM users WHERE id IN (${jsonTextValues(db)})`, [JSON.stringify(ids)])) as Array<{ userId: string; email: string }>;
-  await addMembers(nestId, rows);
+  // Best effort: it runs after the access change committed, which must not fail over it.
+  try {
+    if (!ids.length || !(await readChannelDoc(nestId, GENERAL_ID)) || (await isPrivateContainer(nestId, GENERAL_ID))) return;
+    // One bound JSON array, not one `?` per id: a big team share stays under the parameter cap.
+    const db = getDb();
+    const rows = (await db.all(`SELECT id AS "userId", email FROM users WHERE id IN (${jsonTextValues(db)})`, [JSON.stringify(ids)])) as Array<{ userId: string; email: string }>;
+    await addMembers(nestId, rows);
+  } catch (err) {
+    logFailure(nestId, err);
+  }
 }
 
 /** Put people in the public #general; addPersonMember adds nobody twice. */

@@ -95,11 +95,19 @@ export function isNotNow(nestId: string, nodeId: string, email: string): boolean
  * node's offers to it, so the card never opens behind a modal sheet.
  * Returns the release.
  */
-const claimed = new Set<string>();
+// A count, not a set: two open surfaces on one node each hold their own claim.
+const claimed = new Map<string, number>();
 export function claimInviteOffers(nestId: string, nodeId: string): () => void {
   const k = nodeKey(nestId, nodeId);
-  claimed.add(k);
-  return () => claimed.delete(k);
+  claimed.set(k, (claimed.get(k) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const n = (claimed.get(k) ?? 1) - 1;
+    if (n > 0) claimed.set(k, n);
+    else claimed.delete(k);
+  };
 }
 export function isClaimed(offer: Pick<MentionInviteOffer, "nestId" | "nodeId">): boolean {
   return claimed.has(nodeKey(offer.nestId, offer.nodeId));

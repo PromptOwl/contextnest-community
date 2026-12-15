@@ -669,6 +669,17 @@ describe("W-1: the offer from channel Members opens in the sheet, not behind it"
     expect(byTestId("mention-invite-prompt")).toHaveLength(1);
   });
 
+  it("review (rollup 13): two surfaces on one node each hold a claim; closing one keeps the other's", async () => {
+    const { isClaimed } = await import("@/lib/mention-invite");
+    const a = claimInviteOffers("n1", "nodes/channels/general");
+    const b = claimInviteOffers("n1", "nodes/channels/general");
+    a();
+    a();
+    expect(isClaimed({ nestId: "n1", nodeId: "nodes/channels/general" })).toBe(true);
+    b();
+    expect(isClaimed({ nestId: "n1", nodeId: "nodes/channels/general" })).toBe(false);
+  });
+
   async function inPlace(rows: OfferRow[]) {
     const done = vi.fn();
     const notNow = vi.fn();

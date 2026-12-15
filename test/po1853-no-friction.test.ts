@@ -387,3 +387,59 @@ describe("PO-1853 EX-2: joinGeneral stays under the SQL parameter limit", () => 
     expect(await members(nest)).toContain(ed.email);
   });
 });
+
+describe("review (rollup 13): #general is best effort and follows the nest's chat switch", () => {
+  it("joinGeneral does not throw when it fails: the access change it follows stands", async () => {
+    const { vi } = await import("vitest");
+    const gen = await import("../src/channels/general.js");
+    const channelNode = await import("../src/channels/channel-node.js");
+    const spy = vi.spyOn(channelNode, "readChannelDoc").mockRejectedValue(new Error("transient"));
+    try {
+      await expect(gen.joinGeneral(juniper, [ed.userId])).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a #general made by someone else between the check and the create is kept, and migration 122 is recorded", async () => {
+    const { vi } = await import("vitest");
+    const gen = await import("../src/channels/general.js");
+    const channelNode = await import("../src/channels/channel-node.js");
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("DELETE FROM schema_migrations WHERE id = ?", [gen.GENERAL_MIGRATION]);
+    const real = channelNode.readChannelDoc;
+    // Juniper has #general, but the first check misses it (another boot made it meanwhile).
+    let missed = false;
+    const spy = vi.spyOn(channelNode, "readChannelDoc").mockImplementation(async (nestId: string, id: string) => {
+      if (nestId === juniper && !missed) return (missed = true), null;
+      return real(nestId, id);
+    });
+    try {
+      await gen.migrateGeneralChannels();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await getDb().get("SELECT id FROM schema_migrations WHERE id = ?", [gen.GENERAL_MIGRATION])).toBeTruthy();
+    expect((await channels(priya)).list.filter((c) => c.name === "general")).toHaveLength(1);
+  });
+
+  it("a nest with chat turned off gets no #general; turning chat on makes it", async () => {
+    const gen = await import("../src/channels/general.js");
+    const channelNode = await import("../src/channels/channel-node.js");
+    const { getDb } = await import("../src/db/client.js");
+    process.env.GENERAL_CHANNEL = "false";
+    let quiet: string;
+    try {
+      quiet = (await post(priya, "/nests", { name: "Quiet nest" })).data.nest.id;
+    } finally {
+      process.env.GENERAL_CHANNEL = "true";
+    }
+    const id = (await import("../src/channels/channel-service.js")).channelIdFor("general");
+    expect((await jsonRequest(app, "PATCH", `/nests/${quiet!}/chat/settings`, { chat: false }, priya.apiKey)).status).toBe(200);
+    await getDb().run("DELETE FROM schema_migrations WHERE id = ?", [gen.GENERAL_MIGRATION]);
+    await gen.migrateGeneralChannels();
+    expect(await channelNode.readChannelDoc(quiet!, id)).toBeFalsy();
+    expect((await jsonRequest(app, "PATCH", `/nests/${quiet!}/chat/settings`, { chat: true }, priya.apiKey)).status).toBe(200);
+    expect(await channelNode.readChannelDoc(quiet!, id)).toBeTruthy();
+  });
+});

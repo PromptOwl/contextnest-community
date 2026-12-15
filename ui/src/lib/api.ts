@@ -5589,6 +5589,11 @@ export async function removeNodeWatcher(nestId: string, nodeId: string, email: s
   return r.watchers;
 }
 
+/** Leave a nest someone shared with you: removes your own access to it. */
+export async function leaveNest(nestId: string) {
+  return request<{ left: boolean }>(`/me/nests/${nestId}/leave`, { method: "POST" });
+}
+
 export async function markNotificationsRead(ids: string[] | "all") {
   return request<{ ok: boolean }>("/me/notifications/read", {
     method: "POST",
