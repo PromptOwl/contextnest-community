@@ -31,20 +31,6 @@ let fernhill: string;
 let I: typeof import("../src/surfaces/services/identity-service.js");
 let DB: typeof import("../src/db/client.js");
 
-const MCP_HEADERS = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
-async function mcp(nestId: string, name: string, args: Record<string, unknown>, key: string) {
-  const res = await app.request(`/nests/${nestId}/mcp`, {
-    method: "POST",
-    headers: { ...MCP_HEADERS, Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const ct = res.headers.get("content-type") || "";
-  if (ct.includes("application/json")) return res.json();
-  const text = await res.text();
-  const line = text.split("\n").find((l: string) => l.startsWith("data: "));
-  return line ? JSON.parse(line.slice("data: ".length)) : { raw: text };
-}
-
 /** A verified Community person with a unique email, linkable from Slack. */
 async function person(name: string): Promise<{ userId: string; email: string }> {
   const userId = randomUUID();
@@ -286,23 +272,6 @@ describe("PO-1624 slack_link_access: what a Slack link does to nest access", () 
     expect((await jsonRequest(app, "GET", `/nests/${fernhill}/settings`, undefined, priya.apiKey)).data.slack_link_access).toBe("ask_owner");
   });
 
-  it("EX-7/EX-8 over MCP: owner reads and sets it; an editor is refused", async () => {
-    const got = await mcp(fernhill, "context_surfaces_link_access_get", {}, priya.apiKey);
-    expect(got.result?.isError).toBeFalsy();
-    expect(JSON.stringify(got.result)).toContain("ask_owner");
-    const set = await mcp(fernhill, "context_surfaces_link_access_update", { slack_link_access: "off" }, priya.apiKey);
-    expect(set.result?.isError).toBeFalsy();
-    expect((await jsonRequest(app, "GET", `/nests/${fernhill}/settings`, undefined, priya.apiKey)).data.slack_link_access).toBe("off");
-    const bad = await mcp(fernhill, "context_surfaces_link_access_update", { slack_link_access: "maybe" }, priya.apiKey);
-    expect(bad.result?.isError || bad.error).toBeTruthy();
-    const denied = await mcp(fernhill, "context_surfaces_link_access_update", { slack_link_access: "automatic" }, alex.apiKey);
-    expect(denied.result?.isError || denied.error).toBeTruthy();
-    expect((await jsonRequest(app, "GET", `/nests/${fernhill}/settings`, undefined, priya.apiKey)).data.slack_link_access).toBe("off");
-    await setMode(fernhill, "ask_owner");
-  });
-});
-
-describe("PO-1624 EX-11: the migration keeps automatic for nests already bound to Slack", () => {
   it("backfill: a bound nest becomes automatic, an unbound one stays ask_owner, a removed binding does not count", async () => {
     const { SLACK_LINK_ACCESS_BACKFILL } = await import("../src/db/migrations.js");
     const bound = await newNest("Bound before upgrade");

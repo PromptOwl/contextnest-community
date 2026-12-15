@@ -450,6 +450,22 @@ export interface AdminSettings {
   /** Write-only: set, or null to clear. */
   surfaces_slack_hosted_client_secret?: string | null;
   surfaces_slack_hosted_signing_secret?: string | null;
+  /** The GitHub App of the Distill page. Ready when all five values are set. */
+  github_app_ready?: boolean;
+  github_app_id?: string;
+  github_app_slug?: string;
+  github_app_client_id?: string;
+  github_app_client_secret_set?: boolean;
+  github_app_private_key_set?: boolean;
+  /** Write-only: set, or null to clear. */
+  github_app_client_secret?: string | null;
+  github_app_private_key?: string | null;
+  /** The Google OAuth client of the Drive source. Ready when both values are set. */
+  google_drive_ready?: boolean;
+  google_drive_client_id?: string;
+  google_drive_client_secret_set?: boolean;
+  /** Write-only: set, or null to clear. */
+  google_drive_client_secret?: string | null;
   /** Experimental cross-nest document stream (EXPERIMENTAL_DOC_STREAM). */
   experimental_doc_stream_enabled: boolean;
   /** Experimental document pins (EXPERIMENTAL_DOC_PINS). */
@@ -6517,6 +6533,36 @@ export const disconnectSurfacesInstall = (id: string) =>
 /** Browser navigations (the server answers with a redirect to Slack). */
 export const slackOAuthStartUrl = (installId: string) => `/surfaces/slack/installs/${encodeURIComponent(installId)}/oauth/start`;
 export const slackHostedOAuthStartUrl = (homeNestId: string) => `/surfaces/slack/hosted/oauth/start?home_nest_id=${encodeURIComponent(homeNestId)}`;
+/** Connect Slack (PO-1762): the person's own Slack link, per connected workspace. */
+export type SlackConnectionState = "connected" | "not_connected" | "needs_reconnect";
+export interface SlackWorkspaceConnection {
+  install_id: string;
+  team_id: string | null;
+  team_name: string | null;
+  state: SlackConnectionState;
+  connection: {
+    link_id: string;
+    slack_user_id: string;
+    slack_name: string;
+    method: string;
+    approvals_dm: boolean;
+    since: string;
+  } | null;
+}
+export interface SlackConnection {
+  available: boolean;
+  workspaces: SlackWorkspaceConnection[];
+}
+export const getSlackConnection = () => request<SlackConnection>("/surfaces/slack/connection");
+export const setSlackApprovalsDm = (installId: string, on: boolean) =>
+  request<{ link_id: string; approvals_dm: boolean }>("/surfaces/slack/connection", {
+    method: "PATCH",
+    body: JSON.stringify({ install_id: installId, approvals_dm: on }),
+  });
+export const disconnectSlack = (installId: string) =>
+  request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
+/** A browser navigation: the server answers with a redirect to Sign in with Slack. */
+export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
 export const listSlackChannels = (installId: string) =>
   request<{ channels: SurfacesChannel[]; truncated: boolean }>(`/surfaces/slack/installs/${encodeURIComponent(installId)}/channels`);
 export const previewSurfacesBinding = (b: { install_id: string; conversation_id: string; nest_id: string; ext_capture_enabled?: boolean }) =>
@@ -6701,13 +6747,17 @@ export const letAgentGo = (nestId: string, kind: HireKind, handle: string) =>
 export interface DistillJobView {
   id: string;
   nest_id: string;
+  /** The locator of the source: a URL for a site or a repository. */
   url: string;
+  source_kind: string;
   status: "running" | "done" | "failed";
   phase: "fetching" | "extracting" | "organizing" | "writing" | "done" | "failed";
   done_steps: number;
   total_steps: number;
   nodes: Array<{ id: string; title: string }>;
   error: string | null;
+  error_code: string | null;
+  created_at: string;
 }
 
 export type DistillStart =
@@ -6724,9 +6774,105 @@ export const createMyNest = (name?: string, recipe?: string) =>
   });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
   request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
+/** The Distill page: a typed source, and the last runs of the caller. */
+export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
+  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
+export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
+/** A saved distill with a schedule (src/distill/schedules.ts). */
+export interface DistillScheduleView {
+  id: string;
+  name: string;
+  nest_id: string;
+  source: { kind: string } & Record<string, unknown>;
+  locator: string;
+  every_minutes: number | null;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
+  enabled: boolean;
+  /** active: on; inactive: paused (by its owner or after 3 failed runs); deleted: kept until restored or deleted for good. */
+  status: "active" | "inactive" | "deleted";
+  deleted_at: string | null;
+  next_due_at: string | null;
+  last_run_at: string | null;
+  last_success_at: string | null;
+  last_job_id: string | null;
+  /** The drafts of the last good run. 0: nothing new. */
+  last_drafts: number | null;
+  last_error: string | null;
+  failures: number;
+  created_at: string;
+}
+type ScheduleTimingBody = { every_minutes: number } | { at_time: string; time_zone: string; weekday: number | null };
+export const listDistillSchedules = () => request<{ schedules: DistillScheduleView[] }>("/distill/schedules");
+export const createDistillSchedule = (body: { name: string; nest_id: string; source: { kind: string } & Record<string, unknown> } & ScheduleTimingBody) =>
+  request<{ schedule: DistillScheduleView }>("/distill/schedules", { method: "POST", body: JSON.stringify(body) });
+export const updateDistillSchedule = (id: string, body: { name?: string; enabled?: boolean } & Partial<ScheduleTimingBody>) =>
+  request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+/** The first delete moves a schedule to Deleted; a delete of a deleted one removes it for good (`permanent`). */
+export const deleteDistillSchedule = (id: string) => request<{ deleted: true; permanent: boolean }>(`/distill/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** A distill schedule that writes into a nest, as the people who edit that nest see it. */
+export interface NestDistillScheduleView {
+  id: string;
+  name: string;
+  status: "active" | "inactive";
+  every_minutes: number | null;
+  at_time: string | null;
+  weekday: number | null;
+  time_zone: string | null;
+  next_due_at: string | null;
+  source_kind: string;
+  mine: boolean;
+  /** The owner's name, for a schedule of someone else. */
+  owner_name: string | null;
+  /** The source, for your own schedule only. */
+  locator: string | null;
+  last_success_at: string | null;
+  last_drafts: number | null;
+}
+export const listNestDistillSchedules = (nestId: string) =>
+  request<{ schedules: NestDistillScheduleView[] }>(`/nests/${encodeURIComponent(nestId)}/distill-schedules`);
+/** The last 20 runs of one of your schedules, newest first. */
+export const listDistillScheduleRuns = (id: string) => request<{ jobs: DistillJobView[] }>(`/distill/schedules/${encodeURIComponent(id)}/runs`);
+export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
+export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
+/** One source provider and the connection of the caller to it. */
+export interface ConnectionView {
+  id: string;
+  /** The server has the credentials and this caller can use them. */
+  enabled: boolean;
+  connected: boolean;
+  account_label: string | null;
+  verified_at: string | null;
+  /** The last check is too old for a private read. */
+  stale: boolean;
+  error: string | null;
+  manage_url: string | null;
+}
+export interface ConnectedRepo {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+export const listConnections = () => request<{ providers: ConnectionView[] }>("/connections");
+export const disconnectProvider = (provider: string) => request<{ ok: true }>(`/connections/${encodeURIComponent(provider)}`, { method: "DELETE" });
+export const listConnectedRepos = (q: string) => request<{ repos: ConnectedRepo[]; total: number; truncated: boolean }>(`/connections/github/repos?q=${encodeURIComponent(q)}`);
+/** A folder or a readable file of the Google Drive of the caller. */
+export interface DriveFileView {
+  id: string;
+  name: string;
+  kind: "folder" | "file";
+  modified_at: string;
+  /** Someone shared it with the caller, or it is in a shared drive. */
+  shared: boolean;
+}
+export const listDriveFiles = (q: string) => request<{ files: DriveFileView[] }>(`/connections/google/files?q=${encodeURIComponent(q)}`);
+/** A browser navigation (OAuth redirect), not a fetch. */
+export const connectUrl = (provider: string, returnTo: string) => `/connections/${encodeURIComponent(provider)}/start?return_to=${encodeURIComponent(returnTo)}`;
 /** A browser navigation (OAuth redirect), not a fetch. */
 export const slackConnectUrl = (nestId: string) => `/onboarding/slack/start?nest_id=${encodeURIComponent(nestId)}`;
 

@@ -4,7 +4,10 @@ import { surfacesS1Ddl, surfacesBindingHistoryDdl } from "../surfaces/schema-ddl
 import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
+import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
+import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
+import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
@@ -34,7 +37,7 @@ export const SLACK_LINK_ACCESS_BACKFILL = `
  */
 export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
   // ADD COLUMN, and a backfill that must run once.
-  "117_nest_slack_link_access": ["114_nest_slack_link_access"],
+  "117_nest_slack_link_access": ["109_nest_slack_link_access", "114_nest_slack_link_access"],
 };
 
 export function runMigrations(db: Database.Database): void {
@@ -3042,6 +3045,24 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("116_review_path_indexes");
   }
 
+  // 117: Connect Slack (PO-1762). A person links their own Slack account with
+  //   Sign in with Slack: link method `oauth`, the per-person DM switch, the
+  //   sign-in state's purpose, nonce hash and PKCE verifier, the workspace
+  //   name, and a unique index for one active link per person in a
+  //   workspace. Same rebuild pattern as 103 for the CHECK.
+  if (!hasMigration("117_surface_connect_slack")) {
+    db.transaction(() => {
+      const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='surface_identity_links'").get() as { sql?: string } | undefined;
+      if (t?.sql && !t.sql.includes(`'${IDENTITY_LINK_NEWEST_METHOD}'`)) db.exec(identityLinksRebuildSqlite("(datetime('now'))"));
+      for (const [table, column, type] of CONNECT_SLACK_SQLITE_COLUMNS) {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+        if (cols.length && !cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+      if (t?.sql) ensureActiveLinkPerUserIndexSqlite(db);
+    })();
+    recordMigration("117_surface_connect_slack");
+  }
+
   // 117: what a Slack account link does to nest access (PO-1624): ask_owner
   //   (default), automatic (the PO-1576 behaviour) or off. Was 109 on its own
   //   PR, then 114; renumbered after rollup 3's 116 when the rollups were
@@ -3098,6 +3119,54 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("120_orphan_chat_memberships")) {
     db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
     recordMigration("120_orphan_chat_memberships");
+  }
+
+  // 110: the distill page. `source_kind` and `error_code` on distill_jobs.
+  if (!hasMigration("110_distill_sources")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_JOB_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
+      }
+    })();
+    recordMigration("110_distill_sources");
+  }
+
+  // 111: source connections (GitHub) and the state of a connect round.
+  //   Shared DDL with Postgres (src/connections/schema-ddl.ts).
+  if (!hasMigration("111_source_connections")) {
+    db.exec(CONNECTIONS_DDL);
+    recordMigration("111_source_connections");
+  }
+
+  // 112: saved distills with a schedule (src/distill/schedules.ts).
+  //   Shared DDL with Postgres (src/distill/schema-ddl.ts).
+  if (!hasMigration("112_distill_schedules")) {
+    db.exec(DISTILL_SCHEDULES_DDL);
+    recordMigration("112_distill_schedules");
+  }
+
+  // 113: a deleted distill schedule is kept until restored or deleted for good.
+  if (!hasMigration("113_distill_schedule_deleted")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_schedules)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_SCHEDULE_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_schedules ADD COLUMN ${name} ${type}`);
+      }
+    })();
+    recordMigration("113_distill_schedule_deleted");
+  }
+
+  // 114: the schedule that started a distill job, for the run history of a schedule.
+  if (!hasMigration("114_distill_job_schedule")) {
+    db.transaction(() => {
+      const cols = new Set((db.prepare("PRAGMA table_info(distill_jobs)").all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of DISTILL_JOB_SCHEDULE_COLUMNS) {
+        if (!cols.has(name)) db.exec(`ALTER TABLE distill_jobs ADD COLUMN ${name} ${type}`);
+      }
+      db.exec(DISTILL_JOB_SCHEDULE_INDEX);
+    })();
+    recordMigration("114_distill_job_schedule");
   }
 
   // 121: account-level inbox notices (PR #774 walk 1, W-1). A notice that is

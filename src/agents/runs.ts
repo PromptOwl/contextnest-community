@@ -218,16 +218,19 @@ async function list(who: RunViewer, filter: { threadId?: string | null; containe
   return out;
 }
 
-/** Stop a running run: its asker, or anyone who may post where it runs. NotFound for anyone who can't see it. */
+/** Its asker, or anyone who sees it and may post where it runs. */
+async function mayStop(r: Run, who: RunViewer): Promise<boolean> {
+  if (!(await maySee(r, who))) return false;
+  if (r.askedByUserId === who.userId) return true;
+  if (!r.container) return false;
+  const { channelPostRefusal } = await import("../channels/channel-service.js");
+  return !(await channelPostRefusal(who.nestId, r.container, who.userId, who.userEmail));
+}
+
+/** Stop a running run. NotFound for anyone who may not stop it. */
 async function stopRun(who: RunViewer, runId: string, byName: string): Promise<AgentRunView> {
   const r = runs.get(String(runId ?? ""));
-  if (!r || !(await maySee(r, who))) throw new NotFoundError("Run not found");
-  if (r.askedByUserId !== who.userId) {
-    if (!r.container) throw new NotFoundError("Run not found");
-    const { channelPostRefusal } = await import("../channels/channel-service.js");
-    const refusal = await channelPostRefusal(who.nestId, r.container, who.userId, who.userEmail);
-    if (refusal) throw new NotFoundError("Run not found");
-  }
+  if (!r || !(await mayStop(r, who))) throw new NotFoundError("Run not found");
   if (r.status === "running") {
     r.status = "stopped";
     r.stopped_by = byName;
@@ -241,6 +244,8 @@ async function stopRun(who: RunViewer, runId: string, byName: string): Promise<A
 /** Stop every agent working in this thread (a run is a thread's work). NotFound when none is visible to this viewer. */
 async function stopThread(who: RunViewer, threadId: string, byName: string): Promise<number> {
   const live = [...runs.values()].filter((r) => r.thread_id === threadId && r.nest_id === who.nestId && r.status === "running");
+  // Every run is checked before any stops: a refusal never leaves the thread half stopped.
+  for (const r of live) if (!(await mayStop(r, who))) throw new NotFoundError("Not found");
   let n = 0;
   for (const r of live) {
     await stopRun(who, r.id, byName);

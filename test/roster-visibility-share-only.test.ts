@@ -260,7 +260,7 @@ describe("W-2 migration 120: membership rows already left behind are cleared onc
     runMigrations(db);
     db.prepare("DELETE FROM schema_migrations WHERE id = '120_orphan_chat_memberships'").run();
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO users (id, email, name, password_hash) VALUES ('o','o@x.test','O','x'),('m','m@x.test','M','x'),('r','r@x.test','R','x')").run();
+    db.prepare("INSERT INTO users (id, email, name, password_hash) VALUES ('o','o@x.test','O','x'),('m','m@x.test','M','x'),('r','r@x.test','R','x'),('s','s@x.test','S','x')").run();
     db.prepare("INSERT INTO nests (id, name, slug, user_id) VALUES ('n','N','n','o')").run();
     db.prepare("INSERT INTO nest_collaborators (id, nest_id, user_id, permission, granted_by, granted_at) VALUES ('c','n','m','write','o',?)").run(now);
     const grant = db.prepare(
@@ -279,9 +279,12 @@ describe("W-2 migration 120: membership rows already left behind are cleared onc
       "INSERT INTO grants (id, nest_id, target_type, target, user_id, role, granted_by, created_at, updated_at) VALUES ('g6', 'n', 'document', 'nodes/channels/builds', 'r', 'read', 'R@x.test', ?, ?)",
     ).run(now, now);
     db.prepare("INSERT INTO node_tag_index (nest_id, node_id, tag_name) VALUES ('n', 'nodes/channels/leads', 'private')").run();
+    // s is a document-scope steward, so still on the nest (addedToNest): their DM stays.
+    db.prepare("INSERT INTO stewards (id, nest_id, scope, node_pattern, user_email, role, assigned_by) VALUES ('st', 'n', 'document', 'nodes/handover', 's@x.test', 'reviewer', 'o@x.test')").run();
+    grant.run("g7", "nodes/conversations/11111111-1111-1111-1111-111111111111", "s", now, now);
     runMigrations(db);
     const ids = (db.prepare("SELECT id FROM grants ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
-    expect(ids).toEqual(["g3", "g4", "g5"]);
+    expect(ids).toEqual(["g3", "g4", "g5", "g7"]);
     db.close();
   });
 });

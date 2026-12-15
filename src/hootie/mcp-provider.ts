@@ -352,7 +352,7 @@ export async function callAs(
   name: string,
   args: Record<string, unknown>,
   nest: ReadableNest | null,
-  ctx: { principal: Pick<Principal, "userId" | "email" | "baseUrl"> & { nestId?: string | null }; turn: { turnId: string }; client: RegistryContext["client"] },
+  ctx: { principal: Pick<Principal, "userId" | "email" | "baseUrl"> & { nestId?: string | null; contributor?: boolean }; turn: { turnId: string }; client: RegistryContext["client"] },
   capability: "read" | "write",
 ): Promise<ToolResult> {
   const client = { ...ctx.client, turn_id: ctx.turn.turnId };
@@ -372,7 +372,7 @@ export async function callAs(
       apiKeyId: null,
       client,
       capability,
-      contributorCredential: true,
+      contributorCredential: ctx.principal.contributor !== false,
     });
   }
   if (isMyWorkTool(name) && !nest) {
@@ -393,8 +393,8 @@ export async function callAs(
       false,
       capability,
       // The person's own session — the credential an org contributor may
-      // contribute with (CU-wdqcq05rz6).
-      true,
+      // contribute with (CU-wdqcq05rz6) — unless the turn came from a key.
+      ctx.principal.contributor !== false,
     );
 }
 

@@ -37,11 +37,20 @@ import {
   isMetacognitionAgent,
 } from "../metacognition/manage.js";
 import type { McpToolContext, ToolResult } from "./tools.js";
+import { z } from "zod";
+import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 
 const AGENT_REF = {
   type: "string",
   description: 'Node id of the agent document, e.g. "nodes/archivist" (context_metacognition_list shows them).',
 } as const;
+
+// A zod schema, not an inline literal (lint:mcp-schemas).
+const ScheduleInput = z.object({
+  agent: z.string().describe(AGENT_REF.description),
+  every_minutes: z.number().int().optional().describe("Minutes between runs, 5 to 10080"),
+  enabled: z.boolean().optional().describe("false pauses the schedule; the agent can still be run now"),
+});
 
 /** The PUT body's fields — also the allow-list of what configure passes to parseConfig. */
 const CONFIG_PROPERTIES = {
@@ -158,15 +167,7 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
       "Read or set a metacognition agent's schedule (the same row as /nests/:id/schedules). With only agent, returns its schedule " +
       "(every_minutes, enabled, last_run_at, next_due_at) or none. With every_minutes (5 to 10080; 1440 = daily, 10080 = weekly) and/or enabled, " +
       "creates or changes it: every scheduled run calls the model and spends the nest's budget. Owner/admin only.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        agent: AGENT_REF,
-        every_minutes: { type: "integer", description: "Minutes between runs, 5 to 10080" },
-        enabled: { type: "boolean", description: "false pauses the schedule; the agent can still be run now" },
-      },
-      required: ["agent"],
-    },
+    inputSchema: mcpInputSchema(ScheduleInput),
   },
   {
     name: "context_metacognition_remove",

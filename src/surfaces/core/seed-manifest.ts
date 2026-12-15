@@ -80,7 +80,7 @@ export const SEED_AGENT_KINDS = ["hootie", "watcher", "webhook", "key"] as const
 export type SeedAgentKind = (typeof SEED_AGENT_KINDS)[number];
 /** The tag namespace a seed board groups by (`stage:intent`, `stage:build`). */
 export const STAGE_NAMESPACE = "stage";
-/** Where a seed's distill ontology lands: the node the onboarding distill reads (src/onboarding/distill.ts ONTOLOGY_SLUG; a test keeps the two equal). */
+/** Where a seed's distill ontology lands: the node the onboarding distill reads (src/distill/service.ts ONTOLOGY_SLUG; a test keeps the two equal). */
 export const DISTILL_TARGET = "distill/default-ontology";
 export const SEED_MAX_BOARDS = 5;
 export const SEED_MAX_STAGES = 12;

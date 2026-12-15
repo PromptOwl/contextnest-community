@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { v4 as uuid } from "uuid";
 import type { AuthEnv } from "../auth/middleware.js";
 import { getDb } from "../db/client.js";
+import { config } from "../config.js";
 import { engineCache } from "../nodes/engine.js";
 import { ValidationError, NotFoundError, ConflictError } from "../shared/errors.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
@@ -122,6 +123,8 @@ export async function setAgentSchedule(
   patch: { every_minutes?: unknown; enabled?: unknown },
   by: string,
 ): Promise<ReturnType<typeof toResponse>> {
+  // The same switch as the schedule routes (requireWorkflowPlane): off, nothing is scheduled.
+  if (!config.FEATURE_WORKFLOW_PLANE) throw new ValidationError("Schedules are not turned on for this server (FEATURE_WORKFLOW_PLANE).");
   if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw new ValidationError("enabled must be true or false");
   const db = getDb();
   const row = (await db.get("SELECT * FROM schedules WHERE nest_id = ? AND agent_node = ?", [nestId, agentNode])) as ScheduleRow | undefined;
