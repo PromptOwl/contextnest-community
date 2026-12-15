@@ -2274,15 +2274,14 @@ export async function createNode(
     /** type: view only. */
     view?: unknown;
   },
+  /** untracked: the app made it, not the person (starter apps, setup agents). */
+  opts: { untracked?: boolean } = {},
 ) {
-  return tracked(
-    request<{ node: any; stewards?: any[] }>(`/nests/${nestId}/nodes`, {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-    "doc_created",
-    { type: data.type || "document" },
-  );
+  const call = request<{ node: any; stewards?: any[] }>(`/nests/${nestId}/nodes`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return opts.untracked ? call : tracked(call, "doc_created", { type: data.type || "document" });
 }
 
 // ── Org contributions (CU-wdqcq05rz6) ─────────────────────────────────────

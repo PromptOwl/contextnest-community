@@ -39,6 +39,9 @@ describe("funnel events", () => {
     await api.createNode("n1", { title: "Notes", content: "x" });
     expect(track).toHaveBeenNthCalledWith(1, "doc_created", { type: "task" });
     expect(track).toHaveBeenNthCalledWith(2, "doc_created", { type: "document" });
+    // A node the app makes on its own is not a document someone created.
+    await api.createNode("n1", { title: "t", content: "c", type: "table" }, { untracked: true });
+    expect(track).toHaveBeenCalledTimes(2);
   });
 
   it("doc_created for an uploaded PDF or Office file, but not a new PDF version", async () => {

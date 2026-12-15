@@ -64,7 +64,7 @@ export function keepCurrentOps(nestId: string): KeepCurrentOps {
   return {
     createAgentDoc: async (title, content) => {
       try {
-        const r = (await createNode(nestId, { title, content, type: "agent", folder: "agents" })) as any;
+        const r = (await createNode(nestId, { title, content, type: "agent", folder: "agents" }, { untracked: true })) as any;
         const node = r?.node ?? r;
         return { id: node.id, status: node.status };
       } catch (e) {

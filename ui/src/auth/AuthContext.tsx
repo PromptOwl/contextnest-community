@@ -432,6 +432,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const ssoSession = document.cookie
       .split(";")
       .some((c) => c.trim().startsWith("cnst_sso_session="));
+    // Forget the analytics identity before the page goes away.
+    identifyUser(null);
     if (ssoSession) {
       window.location.assign("/auth/oidc/logout");
       return;

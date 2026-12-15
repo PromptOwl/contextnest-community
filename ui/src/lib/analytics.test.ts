@@ -4,7 +4,8 @@ const capture = vi.fn();
 const init = vi.fn();
 const identify = vi.fn();
 const reset = vi.fn();
-vi.mock("posthog-js", () => ({ default: { init, capture, identify, reset } }));
+const get_property = vi.fn();
+vi.mock("posthog-js", () => ({ default: { init, capture, identify, reset, get_property } }));
 
 import {
   initAnalytics,
@@ -21,6 +22,7 @@ beforeEach(() => {
   init.mockClear();
   identify.mockClear();
   reset.mockClear();
+  get_property.mockReset();
   resetAnalyticsForTests();
 });
 
@@ -65,6 +67,8 @@ describe("analytics", () => {
     expect(opts).toMatchObject({
       autocapture: false,
       disable_session_recording: true,
+      capture_performance: false,
+      capture_exceptions: false,
       capture_pageview: false,
       mask_all_text: true,
       mask_all_element_attributes: true,
@@ -76,7 +80,7 @@ describe("analytics", () => {
   it("identifies a signed-in person by an email hash, never the email", async () => {
     initAnalytics("phc_test");
     identifyUser("Ada@Example.com ");
-    const hash = await hashEmail("ada@example.com");
+    const hash = await hashEmail("ada@example.com", window.location.origin);
     await vi.waitFor(() => expect(identify).toHaveBeenCalledWith(hash));
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(identify.mock.calls)).not.toContain("example.com");
@@ -86,6 +90,14 @@ describe("analytics", () => {
     identifyUser(null);
     await vi.waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
     expect(identify).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets an identity PostHog kept from before a reload", async () => {
+    // A new page knows nobody, but PostHog's storage still holds the last person.
+    get_property.mockReturnValue("identified");
+    initAnalytics("phc_test");
+    identifyUser(null);
+    await vi.waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
   });
 
   it("does nothing on identify while analytics is off", async () => {
@@ -119,6 +131,18 @@ describe("scrubEvent", () => {
     expect(out.$referrer).toBe("https://www.google.com/search?q=x");
     expect((out.$set_once as any).$initial_current_url).toBe(`${origin}/nest/:id`);
     expect(JSON.stringify(out)).not.toMatch(/secret-plan|Acme|0918c6ae/);
+  });
+
+  it("cuts URLs nested in any object, such as a web-vitals entry", () => {
+    const event = {
+      properties: { $web_vitals_LCP_event: { name: "LCP", $current_url: `${origin}/nest/abc?doc=nodes%2Fsecret-plan` } },
+    };
+    const out = scrubEvent(event, origin)!.properties!;
+    expect((out.$web_vitals_LCP_event as any).$current_url).toBe(`${origin}/nest/:id`);
+  });
+
+  it("salts the email hash, so two servers give two ids", async () => {
+    expect(await hashEmail("ada@example.com", "https://a.test")).not.toBe(await hashEmail("ada@example.com", "https://b.test"));
   });
 
   it("keeps plain routes and passes a dropped event through", () => {

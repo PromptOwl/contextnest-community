@@ -12,13 +12,15 @@
  * recording, no autocapture, no page text or element attributes, no page
  * title, and every same-origin URL is cut to its route shape (`/nest/:id`, no
  * query or fragment, where document ids live). A signed-in person is
- * identified by a SHA-256 hash of their email, never the email, with no person
+ * identified by a SHA-256 hash of this server's origin and their email (never
+ * the email, and not linkable across servers), with no person
  * properties. Events carry kinds and counts only, never names or titles.
  */
 type Loaded = {
   capture: (e: string, p?: Record<string, unknown>) => void;
   identify: (id: string) => void;
   reset: () => void;
+  get_property?: (key: string) => unknown;
 };
 
 type Props = Record<string, unknown>;
@@ -57,12 +59,13 @@ function scrubProps(props: Props, origin: string) {
     if (TITLE_KEYS.has(key)) delete props[key];
     else if (typeof v === "string" && (v.startsWith(origin) || (key.endsWith("pathname") && v.startsWith("/"))))
       props[key] = routeShape(v, origin);
-    else if ((key === "$set" || key === "$set_once") && v && typeof v === "object") scrubProps(v as Props, origin);
+    // Nested objects too: $set, and web-vitals entries carry their own $current_url.
+    else if (v && typeof v === "object") scrubProps(v as Props, origin);
   }
 }
 
 /** PostHog `before_send`: drop titles and cut every same-origin URL in the
- *  event, including its $set / $set_once person properties, to its route. */
+ *  event, at any depth, to its route. */
 export function scrubEvent<T extends { properties?: Props } | null>(event: T, origin: string): T {
   if (event?.properties) scrubProps(event.properties, origin);
   return event;
@@ -87,12 +90,15 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         capture_pageview: false,
         capture_pageleave: false,
         // Nothing that could carry nest content: no clicks with their text,
-        // no recordings, no heatmaps, no surveys.
+        // no recordings, no heatmaps, no surveys. Web vitals and exception
+        // capture can be turned on from the PostHog project, so pin them off.
         autocapture: false,
         disable_session_recording: true,
         enable_heatmaps: false,
         capture_dead_clicks: false,
         disable_surveys: true,
+        capture_performance: false,
+        capture_exceptions: false,
         mask_all_text: true,
         mask_all_element_attributes: true,
         before_send: (event) => scrubEvent(event, origin),
@@ -116,9 +122,9 @@ export function track(event: string, props?: Props) {
   void ready.then((ph) => ph?.capture(event, props));
 }
 
-/** Hex SHA-256 of the trimmed, lower-cased email. */
-export async function hashEmail(email: string): Promise<string> {
-  const bytes = new TextEncoder().encode(email.trim().toLowerCase());
+/** Hex SHA-256 of the salt and the trimmed, lower-cased email. */
+export async function hashEmail(email: string, salt = ""): Promise<string> {
+  const bytes = new TextEncoder().encode(salt + "\n" + email.trim().toLowerCase());
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -128,13 +134,14 @@ export async function hashEmail(email: string): Promise<string> {
 export function identifyUser(email: string | null | undefined) {
   if (!ready) return;
   const next = email ? email.trim().toLowerCase() : null;
-  if (next === identified) return;
+  if (next && next === identified) return;
   const previous = identified;
   identified = next;
   void ready.then(async (ph) => {
     if (!ph) return;
-    if (next) ph.identify(await hashEmail(next));
-    else if (previous) ph.reset();
+    if (next) ph.identify(await hashEmail(next, window.location.origin));
+    // PostHog keeps the identity across reloads, so ask it, not only this page.
+    else if (previous || ph.get_property?.("$user_state") === "identified") ph.reset();
   });
 }
 
