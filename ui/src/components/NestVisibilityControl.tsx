@@ -29,7 +29,7 @@
  * admins (/health nest_public_visibility / nest_org_visibility). A blocked
  * tier is shown disabled with the reason; the server refuses it regardless.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -67,6 +67,7 @@ import {
   visibilityConfirmCopy,
   visibilityPickerOptions,
   settleVisibilityChange,
+  pressIsOnTrigger,
   type VisibilityPickerValue,
 } from "../lib/visibility-confirm";
 import { OrgContributionsSetting } from "./OrgContribution";
@@ -104,6 +105,9 @@ export function NestVisibilityControl({
   // for 'public', and for 'org' on a shared deployment. Holds the tier being
   // confirmed; null = closed.
   const [confirming, setConfirming] = useState<"org" | "public" | null>(null);
+  // The menu's trigger (header or compact), so the menu can tell a press on
+  // it from a press outside it (PO-1856).
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const { sharedDeployment, nestPublicVisibility, nestOrgVisibility, isAdmin, authMode } =
     useAuth();
   const ctx = { sharedDeployment };
@@ -267,6 +271,7 @@ export function NestVisibilityControl({
               // The nest header's outlined badge button (CU-wdqcpztgwk), now
               // a menu of all three tiers instead of a private <-> public flip.
               <Button
+                ref={triggerRef}
                 variant="outline"
                 size="sm"
                 disabled={saving}
@@ -281,6 +286,7 @@ export function NestVisibilityControl({
               </Button>
             ) : (
               <button
+                ref={triggerRef}
                 type="button"
                 disabled={saving}
                 className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-60"
@@ -294,7 +300,18 @@ export function NestVisibilityControl({
               </button>
             )}
           </DropdownMenuTrigger>
-          <DropdownMenuContent align={variant === "header" ? "start" : "end"} className="w-64">
+          <DropdownMenuContent
+            align={variant === "header" ? "start" : "end"}
+            className="w-64"
+            // After a choice the menu fades out for a moment, and during the
+            // fade it still closes on any press outside it. A press on the
+            // trigger in that moment reopens the menu; without this the fading
+            // menu counts that press as outside and closes the menu again at
+            // once (PO-1856). The trigger's own toggle still opens and closes.
+            onPointerDownOutside={(e) => {
+              if (pressIsOnTrigger(triggerRef.current, e.target)) e.preventDefault();
+            }}
+          >
             {options.map((o) => (
               <DropdownMenuItem
                 key={o.value}
