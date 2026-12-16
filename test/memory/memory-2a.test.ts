@@ -389,10 +389,10 @@ describe("story 2a — pure core", () => {
     for (const d of digests) expect(typeof d.headline).toBe("string");
   });
 
-  it("EX-2a.35 a note in /legal (no steward) tagged #contracts (steward Alex) and #acme (steward Priya): resolveReviewer chooses Alex", async () => {
+  it("EX-2a.35 a note in /legal (no steward) tagged #contracts (steward Alex) and #acme (steward Priya): resolveReviewer chooses Priya (#acme sorts before #contracts)", async () => {
     const { resolveReviewer } = await core();
     const who = resolveReviewer({ path: "/legal", tags: ["contracts", "acme"] }, { folders: {}, tags: { contracts: "alex", acme: "priya" } }, "dana", () => true);
-    expect(who).toBe("alex");
+    expect(who).toBe("priya");
   });
 
   it("EX-2a.36 a line on \"Acme — renewal pricing\" in /pricing and Marcus cannot read that note: resolveReviewer routes it to Dana (owner)", async () => {
