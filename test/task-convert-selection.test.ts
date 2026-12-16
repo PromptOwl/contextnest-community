@@ -1,0 +1,417 @@
+/**
+ * PO-1854: make tasks and documents from a selection — the server half.
+ *
+ * One server "convert" operation makes the task (or document) nodes and
+ * rewrites the source lines in one write, shared by the UI and the MCP tool
+ * `context_convert` ({ id, lines | heading, to: "task" | "document" }).
+ * Each `EX-n` below is the ticket's row of the same id, at the layer that
+ * proves its data, access and storage rules. The menu, the toast, Undo and
+ * the checkbox journeys are the e2e suite `tests/features/make-tasks/`.
+ *
+ * Nest Fernhill: Priya Raman owns it, Dana Cole edits, Vic reads. The plan
+ * "Q1 launch plan" has five checklist lines under "Before launch" and a
+ * section "Launch day runbook" with one paragraph. Fernhill publishes edits
+ * directly unless a row says otherwise.
+ *
+ * Contract this file assumes (from the ticket's MCP parity section):
+ *   - `lines` is the selected source lines as they stand in the document
+ *     (`- [ ] Book the venue for the launch event`); `heading` is the
+ *     heading's text.
+ *   - A converted line is stored as `- [ ] [[<task id>]]` or, per the approved
+ *     decision 1, `- [ ] [[<task id>|<title>]]`. Both are accepted here.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  setupTestEnv,
+  createTestApp,
+  registerUser,
+  jsonRequest,
+  resetAuthRateLimit,
+  settleSeals,
+} from "./helpers.js";
+
+const MCP_HEADERS = {
+  "Content-Type": "application/json",
+  Accept: "application/json, text/event-stream",
+};
+
+type User = { apiKey: string; userId: string; email: string };
+
+let env: ReturnType<typeof setupTestEnv>;
+let app: any;
+let priya: User, dana: User, vic: User, outsider: User, sully: User;
+let rpc = 1;
+
+const SUPER = "sully@fernhill.test";
+const enc = encodeURIComponent;
+const PLAN_TITLE = "Q1 launch plan";
+const FOLDER = "plans";
+const TASKS = [
+  "Book the venue for the launch event",
+  "Send Juniper the renewal",
+  "Draft the press note",
+  "Order the launch banners",
+  "Brief the support team",
+];
+const RUNBOOK_PARAGRAPH = "Doors open at nine. Priya opens, Dana runs the demo table, and the press call is at eleven.";
+const PLAN_BODY = [
+  `# ${PLAN_TITLE}`,
+  "",
+  "## Before launch",
+  "",
+  ...TASKS.map((t) => `- [ ] ${t}`),
+  "",
+  "## Launch day runbook",
+  "",
+  RUNBOOK_PARAGRAPH,
+  "",
+].join("\n");
+const line = (t: string) => `- [ ] ${t}`;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** `- [ ] [[<id>]]` or `- [ ] [[<id>|<title>]]` — the stored form of a converted line. */
+const LINKED_LINE = /^- \[ \] \[\[([^\]|]+)(?:\|([^\]]*))?\]\]\s*$/;
+
+async function mcp(
+  apiKey: string,
+  nestId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ text: string; data: any; isError: boolean }> {
+  const res = await app.request(`/nests/${nestId}/mcp`, {
+    method: "POST",
+    headers: { ...MCP_HEADERS, Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpc++, method: "tools/call", params: { name, arguments: args } }),
+  });
+  const ct = res.headers.get("content-type") || "";
+  const body = ct.includes("application/json")
+    ? await res.json()
+    : res.status === 200
+      ? JSON.parse((await res.text()).split("\n").find((l: string) => l.startsWith("data: "))!.slice(6))
+      : { error: { message: `HTTP ${res.status}` } };
+  if (body.error) return { text: String(body.error.message ?? ""), data: undefined, isError: true };
+  const r = body.result;
+  return {
+    text: (r.content ?? []).map((c: any) => c.text ?? "").join(""),
+    data: r.structuredContent,
+    isError: r.isError === true,
+  };
+}
+
+const get = (u: User, path: string) => jsonRequest(app, "GET", path, undefined, u.apiKey);
+
+async function nodeOf(u: User, nestId: string, id: string) {
+  const r = await get(u, `/nests/${nestId}/nodes/${enc(id)}`);
+  return { status: r.status, node: r.data?.node };
+}
+
+async function bodyOf(u: User, nestId: string, id: string): Promise<string> {
+  const { status, node } = await nodeOf(u, nestId, id);
+  expect(status, `read ${id}`).toBe(200);
+  return String(node.content ?? "");
+}
+
+async function versionsOf(nestId: string, id: string): Promise<number> {
+  const r = await get(priya, `/nests/${nestId}/nodes/${enc(id)}/versions`);
+  expect(r.status).toBe(200);
+  return r.data.versions.length;
+}
+
+async function taskIds(nestId: string): Promise<string[]> {
+  const r = await get(priya, `/nests/${nestId}/nodes?content=0`);
+  expect(r.status).toBe(200);
+  return r.data.nodes.filter((n: any) => n.type === "task").map((n: any) => n.id).sort();
+}
+
+/** The node ids every converted line of `body` links to, in order. */
+function linkedIds(body: string): string[] {
+  return body
+    .split("\n")
+    .map((l) => l.match(LINKED_LINE))
+    .filter((m): m is RegExpMatchArray => !!m)
+    .map((m) => m[1]);
+}
+
+/** A fresh Fernhill: Dana edits, Vic reads, the plan in folder `plans/`. */
+async function fernhill(name: string, { review = false } = {}) {
+  const nestId = (await jsonRequest(app, "POST", "/nests", { name }, priya.apiKey)).data.nest.id as string;
+  for (const [u, permission] of [
+    [dana, "write"],
+    [vic, "read"],
+  ] as const) {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission }, priya.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+  }
+  const plan = await jsonRequest(
+    app,
+    "POST",
+    `/nests/${nestId}/nodes`,
+    { title: PLAN_TITLE, content: PLAN_BODY, folder: FOLDER },
+    priya.apiKey,
+  );
+  expect(plan.status, JSON.stringify(plan.data)).toBe(201);
+  const planId = plan.data.node.id as string;
+  if (review) {
+    // Fernhill sends edits to review: Priya reviews the whole nest.
+    const nestPath = join(env.dataDir, "nests", nestId);
+    mkdirSync(nestPath, { recursive: true });
+    writeFileSync(join(nestPath, "stewards.yaml"), `nest:\n  - email: ${priya.email}, role: reviewer, can_approve: true\n`);
+    const s = await jsonRequest(app, "POST", `/nests/${nestId}/stewards/sync`, {}, priya.apiKey);
+    expect(s.status, JSON.stringify(s.data)).toBeLessThan(300);
+  }
+  await settleSeals();
+  return { nestId, planId };
+}
+
+/** A key that reads Fernhill only: a read-only key of the nest's owner. */
+async function readOnlyKey(nestId: string): Promise<string> {
+  const k = await jsonRequest(app, "POST", "/auth/keys", { label: "read only", nest_id: nestId, capability: "read" }, priya.apiKey);
+  expect(k.status, JSON.stringify(k.data)).toBe(201);
+  return k.data.api_key;
+}
+
+/** A write key scoped to Fernhill, the kind an agent connects with. */
+async function writeKey(nestId: string): Promise<string> {
+  const k = await jsonRequest(app, "POST", "/auth/keys", { label: "planning agent", nest_id: nestId }, priya.apiKey);
+  expect(k.status, JSON.stringify(k.data)).toBe(201);
+  return k.data.api_key;
+}
+
+beforeAll(async () => {
+  env = setupTestEnv();
+  app = await createTestApp("key", { superAdmins: [SUPER] });
+  priya = await registerUser(app, "priya@fernhill.test", "Priya Raman");
+  dana = await registerUser(app, "dana@fernhill.test", "Dana Cole");
+  vic = await registerUser(app, "vic@fernhill.test", "Vic");
+  await resetAuthRateLimit();
+  outsider = await registerUser(app, "otto@elsewhere.test", "Otto Outsider");
+  sully = await registerUser(app, SUPER, "Sully Super");
+  await resetAuthRateLimit();
+}, 60_000);
+
+afterAll(() => env.cleanup());
+
+describe("PO-1854 context_convert: checklist lines become tasks", () => {
+  it("EX-17 an agent's write key converts 3 lines in one call: 3 unassigned tasks in To do, the lines link them, and the result lists the ids and titles", async () => {
+    // Given: an agent with a write key for Fernhill.
+    const { nestId, planId } = await fernhill("Fernhill EX-17");
+    // The Board's create path: a task with no tags lands in the nest's default stage.
+    const rules = await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { task_rules: { default_stage_tag: "stage:todo" } }, priya.apiKey);
+    expect(rules.status, JSON.stringify(rules.data)).toBeLessThan(300);
+    const key = await writeKey(nestId);
+    const before = await versionsOf(nestId, planId);
+    const picked = TASKS.slice(0, 3);
+
+    // When: it calls context_convert with the plan, the 3 lines and to: task.
+    const r = await mcp(key, nestId, "context_convert", { id: planId, lines: picked.map(line), to: "task" });
+
+    // Then: the result matches EX-1 in one call …
+    expect(r.isError, r.text).toBe(false);
+    const body = await bodyOf(priya, nestId, planId);
+    const ids = linkedIds(body);
+    expect(ids, body).toHaveLength(3);
+    // … every picked line now reads `- [ ] [[<task id>]]`, the other two are as typed …
+    for (const t of picked) expect(body).not.toContain(line(t));
+    for (const t of TASKS.slice(3)) expect(body).toContain(line(t));
+    // … each id is a new task with that title, unassigned, not done, in To do,
+    // in the same folder as the plan …
+    const folderOf = (id: string) => id.slice(0, id.lastIndexOf("/"));
+    for (const [i, id] of ids.entries()) {
+      const { status, node } = await nodeOf(priya, nestId, id);
+      expect(status, id).toBe(200);
+      expect(node.type).toBe("task");
+      expect(node.title).toBe(picked[i]);
+      expect(node.assignee ?? null).toBeNull();
+      expect(node.completed_at ?? null).toBeNull();
+      expect((node.tags ?? []).map((t: string) => t.replace(/^#/, ""))).toContain("stage:todo");
+      expect(folderOf(id)).toBe(folderOf(planId));
+    }
+    expect(await taskIds(nestId)).toEqual([...ids].sort());
+    // … the plan took one write …
+    expect(await versionsOf(nestId, planId)).toBe(before + 1);
+    // … and the result lists the 3 task ids and titles.
+    const listed = r.text + JSON.stringify(r.data ?? {});
+    for (const [i, id] of ids.entries()) {
+      expect(listed).toContain(id);
+      expect(listed).toContain(picked[i]);
+    }
+  });
+
+  it("EX-10 (MCP parity) to: document turns the heading and its paragraph into a document in the plan's folder, and the section becomes one link line", async () => {
+    const { nestId, planId } = await fernhill("Fernhill EX-10");
+    const r = await mcp(priya.apiKey, nestId, "context_convert", { id: planId, heading: "Launch day runbook", to: "document" });
+    expect(r.isError, r.text).toBe(false);
+    const body = await bodyOf(priya, nestId, planId);
+    expect(body).not.toContain("## Launch day runbook");
+    expect(body).not.toContain(RUNBOOK_PARAGRAPH);
+    const docLine = body.split("\n").find((l) => /^\[\[[^\]]+\]\]\s*$/.test(l));
+    expect(docLine, body).toBeDefined();
+    const docId = docLine!.match(/^\[\[([^\]|]+)/)![1];
+    const { status, node } = await nodeOf(priya, nestId, docId);
+    expect(status).toBe(200);
+    expect(node.title).toBe("Launch day runbook");
+    expect(node.type ?? "document").toBe("document");
+    expect(String(node.content)).toContain(RUNBOOK_PARAGRAPH);
+    expect(docId.slice(0, docId.lastIndexOf("/"))).toBe(planId.slice(0, planId.lastIndexOf("/")));
+    // The checklist is untouched.
+    for (const t of TASKS) expect(body).toContain(line(t));
+  });
+
+  it("EX-4 (server) of 2 checklist lines and 1 bullet line, only the 2 checklist lines become tasks and the bullet line is unchanged", async () => {
+    const { nestId, planId } = await fernhill("Fernhill EX-4");
+    await jsonRequest(
+      app,
+      "PATCH",
+      `/nests/${nestId}/nodes/${enc(planId)}`,
+      { content: PLAN_BODY.replace(line(TASKS[2]), `- ${TASKS[2]}`) },
+      priya.apiKey,
+    );
+    const r = await mcp(priya.apiKey, nestId, "context_convert", {
+      id: planId,
+      lines: [line(TASKS[0]), line(TASKS[1]), `- ${TASKS[2]}`],
+      to: "task",
+    });
+    expect(r.isError, r.text).toBe(false);
+    const body = await bodyOf(priya, nestId, planId);
+    expect(linkedIds(body)).toHaveLength(2);
+    expect(body).toContain(`- ${TASKS[2]}`);
+    expect(await taskIds(nestId)).toHaveLength(2);
+  });
+
+  it("EX-5 (server) a line that already links a task is left as it is: 3 lines with 1 task make 2 new tasks", async () => {
+    const { nestId, planId } = await fernhill("Fernhill EX-5");
+    const first = await mcp(priya.apiKey, nestId, "context_convert", { id: planId, lines: [line(TASKS[0])], to: "task" });
+    expect(first.isError, first.text).toBe(false);
+    const [existing] = linkedIds(await bodyOf(priya, nestId, planId));
+    const existingLine = (await bodyOf(priya, nestId, planId)).split("\n").find((l) => l.includes(existing))!;
+
+    const r = await mcp(priya.apiKey, nestId, "context_convert", {
+      id: planId,
+      lines: [existingLine, line(TASKS[1]), line(TASKS[2])],
+      to: "task",
+    });
+    expect(r.isError, r.text).toBe(false);
+    const body = await bodyOf(priya, nestId, planId);
+    const ids = linkedIds(body);
+    expect(ids).toHaveLength(3);
+    expect(ids[0]).toBe(existing);
+    expect(await taskIds(nestId)).toHaveLength(3);
+  });
+
+  it("EX-16 (server) an empty checklist line makes no task and stays in the plan", async () => {
+    const { nestId, planId } = await fernhill("Fernhill EX-16");
+    await jsonRequest(
+      app,
+      "PATCH",
+      `/nests/${nestId}/nodes/${enc(planId)}`,
+      { content: PLAN_BODY.replace(line(TASKS[1]), "- [ ]") },
+      priya.apiKey,
+    );
+    const r = await mcp(priya.apiKey, nestId, "context_convert", {
+      id: planId,
+      lines: [line(TASKS[0]), "- [ ]", line(TASKS[2])],
+      to: "task",
+    });
+    expect(r.isError, r.text).toBe(false);
+    const body = await bodyOf(priya, nestId, planId);
+    expect(linkedIds(body)).toHaveLength(2);
+    expect(body.split("\n")).toContain("- [ ]");
+    expect(await taskIds(nestId)).toHaveLength(2);
+  });
+});
+
+describe("PO-1854 context_convert: review rules", () => {
+  it("EX-13 with review on, Dana's tasks follow Fernhill's rules like + Add task, the plan's change is her draft, and Vic sees the published plan without the links", async () => {
+    // Given: Fernhill sends edits to review, the plan is published.
+    const { nestId, planId } = await fernhill("Fernhill EX-13", { review: true });
+    const published = await get(vic, `/nests/${nestId}/nodes/${enc(planId)}?approved_only=1`);
+    expect(published.status).toBe(200);
+    expect(String(published.data.node.content)).toContain(line(TASKS[0]));
+    // "+ Add task" on the Board, as Dana: the rule the converted tasks must follow.
+    const control = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Control task", content: "\n", type: "task" }, dana.apiKey);
+    expect(control.status, JSON.stringify(control.data)).toBe(201);
+    const controlStatus = control.data.node.status;
+
+    // When: Dana makes 2 tasks in the plan.
+    const r = await mcp(dana.apiKey, nestId, "context_convert", { id: planId, lines: [line(TASKS[0]), line(TASKS[1])], to: "task" });
+
+    // Then: the tasks follow Fernhill's rules, the same as "+ Add task" …
+    expect(r.isError, r.text).toBe(false);
+    const danaBody = await bodyOf(dana, nestId, planId);
+    const ids = linkedIds(danaBody);
+    expect(ids).toHaveLength(2);
+    for (const id of ids) expect((await nodeOf(dana, nestId, id)).node.status).toBe(controlStatus);
+    // … the plan's change is in Dana's draft …
+    const plan = (await nodeOf(priya, nestId, planId)).node;
+    expect(plan.status).toBe("draft");
+    // … and Vic sees the published plan, without the links, until it is approved.
+    // (REST serves a member the working copy; the published plan is the
+    // approved version, which is what the document page shows a reader.)
+    const vicRead = await get(vic, `/nests/${nestId}/nodes/${enc(planId)}?approved_only=1`);
+    expect(vicRead.status).toBe(200);
+    const vicBody = String(vicRead.data.node.content ?? "");
+    expect(vicBody).toContain(line(TASKS[0]));
+    expect(vicBody).toContain(line(TASKS[1]));
+    expect(linkedIds(vicBody)).toHaveLength(0);
+  });
+});
+
+describe("PO-1854 context_convert: access", () => {
+  it("EX-18 a read-only key is refused with \"You can't edit Q1 launch plan\" and nothing is made", async () => {
+    const { nestId, planId } = await fernhill("Fernhill EX-18");
+    const key = await readOnlyKey(nestId);
+    const before = await versionsOf(nestId, planId);
+    // The tool exists for a writer (otherwise this row proves nothing).
+    const tools = await app.request(`/nests/${nestId}/mcp`, {
+      method: "POST",
+      headers: { ...MCP_HEADERS, Authorization: `Bearer ${priya.apiKey}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: rpc++, method: "tools/list", params: {} }),
+    });
+    const listed = await tools.text();
+    expect(listed).toContain("context_convert");
+
+    const r = await mcp(key, nestId, "context_convert", { id: planId, lines: TASKS.slice(0, 3).map(line), to: "task" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("You can't edit Q1 launch plan");
+    expect(await taskIds(nestId)).toEqual([]);
+    expect(await bodyOf(priya, nestId, planId)).toBe(PLAN_BODY);
+    expect(await versionsOf(nestId, planId)).toBe(before);
+  });
+
+  it("EX-12 (access) Vic, a reader, can't convert over MCP: refused, nothing made, and a converted plan's task lines can't be ticked by him", async () => {
+    const { nestId, planId } = await fernhill("Fernhill EX-12");
+    const made = await mcp(priya.apiKey, nestId, "context_convert", { id: planId, lines: [line(TASKS[0])], to: "task" });
+    expect(made.isError, made.text).toBe(false);
+    const [taskId] = linkedIds(await bodyOf(priya, nestId, planId));
+
+    const r = await mcp(vic.apiKey, nestId, "context_convert", { id: planId, lines: [line(TASKS[1])], to: "task" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("You can't edit Q1 launch plan");
+    expect(await taskIds(nestId)).toEqual([taskId]);
+    // Ticking writes the task's done tag: Vic can't make that write.
+    const tick = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${enc(taskId)}`, { tags: ["done"] }, vic.apiKey);
+    expect(tick.status).toBeGreaterThanOrEqual(403);
+    expect((await nodeOf(priya, nestId, taskId)).node.completed_at ?? null).toBeNull();
+  });
+
+  for (const [label, who] of [
+    ["an outsider", () => outsider],
+    ["a server admin who was never added to Fernhill", () => sully],
+  ] as const) {
+    it(`access: ${label} can't convert and learns nothing of the plan (a member's control call converts)`, async () => {
+      const { nestId, planId } = await fernhill(`Fernhill ${label}`);
+      // Control: a member can.
+      const ok = await mcp(priya.apiKey, nestId, "context_convert", { id: planId, lines: [line(TASKS[4])], to: "task" });
+      expect(ok.isError, ok.text).toBe(false);
+      const afterControl = await bodyOf(priya, nestId, planId);
+
+      const r = await mcp(who().apiKey, nestId, "context_convert", { id: planId, lines: [line(TASKS[0])], to: "task" });
+      expect(r.isError, r.text).toBe(true);
+      for (const t of TASKS) expect(r.text).not.toContain(t);
+      expect(r.text).not.toContain(RUNBOOK_PARAGRAPH);
+      expect(await taskIds(nestId)).toHaveLength(1);
+      expect(await bodyOf(priya, nestId, planId)).toBe(afterControl);
+    });
+  }
+});
