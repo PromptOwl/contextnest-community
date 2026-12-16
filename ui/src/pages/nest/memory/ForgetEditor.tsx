@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import * as api from "../../../lib/api";
+import { SampleVerdicts } from "./SampleVerdicts";
 
 type Unit = "day" | "week" | "quarter";
 
@@ -20,7 +21,6 @@ export function ForgetEditor({ nestId, onCancel, onSaved }: { nestId: string; on
   const [unit, setUnit] = useState<Unit>("week");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [samples, setSamples] = useState<Array<{ title: string; verdict: string; reason: string }> | null>(null);
 
   const config = () => ({
     scope: { folders: folders.split(",").map((f) => f.trim()).filter(Boolean).map((f) => (f.startsWith("/") ? f : `/${f}`)), tags: [] },
@@ -75,23 +75,11 @@ export function ForgetEditor({ nestId, onCancel, onSaved }: { nestId: string; on
           <option value="quarter">Every quarter, first Monday, 06:00 UTC</option>
         </select>
       </label>
-      {samples && (
-        <ul className="space-y-1 rounded-md bg-muted/40 p-2" data-testid="memory-forget-samples">
-          {samples.length === 0 && <li className="text-muted-foreground">Nothing is due today, so nothing was judged.</li>}
-          {samples.map((s) => (
-            <li key={s.title}>
-              <span className="font-medium capitalize">{s.verdict}</span> “{s.title}” · <span className="text-muted-foreground">{s.reason}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <SampleVerdicts nestId={nestId} config={config} />
       {error && <p className="text-destructive" role="alert">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={busy || !name.trim()} onClick={() => void run(async () => onSaved((await api.createMemoryRule(nestId, { kind: "forget", name: name.trim(), config: config() })).rule_id))}>
           Save for review
-        </Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => setSamples((await api.previewMemoryRule(nestId, config())).samples ?? []))}>
-          Show 3 sample verdicts
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
           Cancel

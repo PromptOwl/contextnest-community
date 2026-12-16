@@ -6983,14 +6983,12 @@ export interface MemorySettings {
   callout?: string;
 }
 
+/** A starter on an empty Forget table (questions.md Q26): exactly these fields. */
 export interface MemoryStarter {
   id: string;
-  name?: string;
-  title?: string;
-  text?: string;
-  due?: number;
-  match_count?: number;
-  config?: unknown;
+  title: string;
+  match_count: number;
+  config: unknown;
 }
 
 export interface MemoryScreenData {
@@ -7062,5 +7060,8 @@ export const decideForgetDigest = (nestId: string, requestId: string, approveLin
     body: JSON.stringify({ approve_line_ids: approveLineIds }),
   });
 /** Control room › Memory: every nest's rules (superadmins). */
+/** A superadmin who isn't a member asks the nest's owner for access (EX-1.26, EX-4.2). */
+export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
+
 export const getControlRoomMemory = (filter?: string) =>
   request<{ rows: MemoryRuleRow[]; total: number; strip: Record<string, unknown> }>(`/control-room/memory${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);

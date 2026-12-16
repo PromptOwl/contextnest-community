@@ -48,11 +48,10 @@ export const costCell = (s: Pick<MemorySettings, "cost_this_month_usd" | "cost_c
 export const budgetCell = (s: Pick<MemorySettings, "used_this_week" | "weekly_review_budget" | "left_this_week">) =>
   `Review budget this week ${s.used_this_week} of ${s.weekly_review_budget} digest lines · ${s.left_this_week} left`;
 
-/** "Watch expired review_by dates · 12 notes past their review_by date" */
+/** "Retire meeting notes older than 180 days · 84 notes match today", from the starter's title and count. */
 export function starterText(s: MemoryStarter): string {
-  if (s.text) return s.text;
-  const n = s.match_count ?? s.due ?? 0;
-  return `${s.title ?? s.name ?? "Starter"} · ${n} ${n === 1 ? "note matches" : "notes match"} today`;
+  const n = s.match_count;
+  return `${s.title} · ${n} ${n === 1 ? "note matches" : "notes match"} today`;
 }
 
-export const starterName = (s: MemoryStarter) => s.name ?? s.title ?? "Starter";
+export const starterName = (s: MemoryStarter) => s.title;

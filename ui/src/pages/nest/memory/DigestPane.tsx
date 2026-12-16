@@ -1,7 +1,7 @@
 /**
- * My Work › Forget digests (PRD Story 3): the digests a Forget rule filed to
- * you, one row each ("Forget digest · <rule> · N lines"), and the pane that
- * decides one. Every line starts ticked; Approve archives the ticked notes
+ * A Forget digest's pane (PRD Story 3). Its row ("Forget digest · <rule> · N
+ * lines") is a deletion-request row in My Work's Reviews inbox, counted in
+ * Needs your decision (EX-3.1); this is the pane that row opens. Every line starts ticked; Approve archives the ticked notes
  * (Restore brings them back) and keeps the rest. Nothing here removes a note
  * for good.
  *
@@ -16,57 +16,14 @@ import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import { keys } from "../../../lib/queries";
 
-const digestsKey = [...keys.me, "forget-digests"] as const;
+export const digestsKey = [...keys.me, "forget-digests"] as const;
 const VERDICT: Record<string, string> = { retire: "Retire", refresh: "Refresh", merge: "Merge" };
 const NOT_APPROVED = "Couldn't approve. Nothing was changed. Try again.";
 
-const titleOf = (d: api.MemoryDigest) => `Forget digest · ${d.rule_name} · ${d.lines.length} ${d.lines.length === 1 ? "line" : "lines"}`;
+export const digestTitle = (d: api.MemoryDigest) => `Forget digest · ${d.rule_name} · ${d.lines.length} ${d.lines.length === 1 ? "line" : "lines"}`;
 const tickable = (l: api.MemoryDigestLine) => l.can_tick !== false && !l.withdrawn && !l.outcome;
 
-/** The Forget digests section of My Work. Renders nothing when there are none. */
-export function ForgetDigests() {
-  const q = useQuery({ queryKey: digestsKey, queryFn: api.getMyForgetDigests, retry: false });
-  const [open, setOpen] = useState<string | null>(null);
-  const list = q.data?.requests ?? [];
-  if (q.isPending) {
-    return (
-      <section className="space-y-2" aria-label="Forget digests">
-        <h2 className="text-sm font-semibold">Forget digests</h2>
-        <PaneSkeleton />
-      </section>
-    );
-  }
-  if (q.isError) {
-    return (
-      <p role="alert" className="text-sm text-muted-foreground">
-        Forget digests couldn't load.{" "}
-        <button type="button" className="underline" onClick={() => void q.refetch()}>
-          Retry
-        </button>
-      </p>
-    );
-  }
-  if (!list.length) return null;
-  const current = list.find((d) => d.id === open) ?? null;
-  return (
-    <section className="space-y-2" aria-label="Forget digests">
-      <h2 className="text-sm font-semibold">Forget digests</h2>
-      <ul className="divide-y rounded-lg border">
-        {list.map((d) => (
-          <li key={d.id}>
-            <button type="button" onClick={() => setOpen(d.id === open ? null : d.id)} aria-expanded={d.id === open} className={cn("w-full px-3 py-2 text-left text-sm hover:bg-muted/40", d.id === open && "bg-muted/40")}>
-              <span className="font-medium">{titleOf(d)}</span>
-              {d.nest_name ? <span className="text-muted-foreground"> · {d.nest_name}</span> : null}
-            </button>
-          </li>
-        ))}
-      </ul>
-      {current && <DigestPane key={current.id} summary={current} onDone={() => setOpen(null)} />}
-    </section>
-  );
-}
-
-function PaneSkeleton() {
+export function PaneSkeleton() {
   return (
     <div className="space-y-3 rounded-lg border p-4" data-testid="memory-digest-pane">
       <div data-testid="memory-digest-skeleton" className="space-y-3" aria-hidden>
@@ -83,7 +40,73 @@ function PaneSkeleton() {
 }
 
 /** One digest: its lines, ticks and the one decision. */
-export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onDone?: () => void }) {
+type Outcome = { line_id: string; node_id: string; outcome: string; text?: string };
+
+/** One merge line: both notes, one excerpt each, which goes and which stays (EX-3.6). */
+function MergeNotes({ merge }: { merge: { archived: { title: string; excerpt: string; label: string }; stays: { title: string | null; excerpt: string; label: string } } }) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2" data-testid="memory-digest-merge">
+      {[merge.archived, merge.stays].map((m) => (
+        <div key={m.label} className="rounded border bg-muted/30 p-2 text-xs">
+          <p className="font-medium">{m.label}</p>
+          <p>“{m.title}”</p>
+          {m.excerpt && <p className="text-muted-foreground">{m.excerpt}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** After the decision: what was archived, each with Restore, and what was filed (EX-3.4). */
+function Decided({ nestId, d, outcomes }: { nestId: string; d: api.MemoryDigest; outcomes: Outcome[] }) {
+  const qc = useQueryClient();
+  const [restored, setRestored] = useState<Set<string>>(new Set());
+  const line = (o: Outcome) => d.lines.find((l) => l.id === o.line_id);
+  const archived = outcomes.filter((o) => o.outcome === "approved" && ["retire", "merge"].includes(String(line(o)?.verdict)));
+  const filed = outcomes.filter((o) => o.outcome === "approved" && line(o)?.verdict === "refresh");
+  const kept = outcomes.length - archived.length - filed.length;
+  return (
+    <div className="space-y-3" data-testid="memory-digest-done">
+      <p className="font-medium">
+        Done. {archived.length} archived{filed.length ? `, ${filed.length} refresh${filed.length === 1 ? "" : "es"} filed` : ""}
+        {kept ? `, ${kept} kept` : ""}.
+      </p>
+      {archived.length > 0 && (
+        <ul className="space-y-1">
+          {archived.map((o) => (
+            <li key={o.line_id} className="flex items-center justify-between gap-2" data-testid="memory-digest-archived">
+              <span>“{line(o)?.title ?? o.node_id}”</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={restored.has(o.node_id)}
+                onClick={async () => {
+                  try {
+                    await api.restoreRetiredNote(nestId, o.node_id);
+                    setRestored((cur) => new Set(cur).add(o.node_id));
+                    toast.success("Restored");
+                    void qc.invalidateQueries({ queryKey: keys.me });
+                  } catch (err) {
+                    toast.error((err as Error).message || "That didn't go through. Nothing was changed.");
+                  }
+                }}
+              >
+                {restored.has(o.node_id) ? "Restored" : "Restore"}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {filed.map((o) => (
+        <p key={o.line_id} className="text-muted-foreground">
+          “{line(o)?.title}”: {o.text ?? "Filed as a draft for review"}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onDone?: (id: string) => void }) {
   const qc = useQueryClient();
   const nestId = summary.nest_id ?? "";
   const detail = useQuery({
@@ -103,6 +126,7 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
   }, [d, seeded]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
 
   if (!d) return detail.isError ? <p role="alert" className="text-sm text-destructive">This digest couldn't load.</p> : <PaneSkeleton />;
 
@@ -120,11 +144,11 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
     setSending(true);
     setError(null);
     try {
-      await api.decideForgetDigest(nestId, d.id, live.filter((l) => ticked.has(l.id)).map((l) => l.id));
-      toast.success(n > 0 ? `Approved ${n}. Restore brings any of them back.` : "Kept them all.");
-      await qc.invalidateQueries({ queryKey: digestsKey });
+      const res = await api.decideForgetDigest(nestId, d.id, live.filter((l) => ticked.has(l.id)).map((l) => l.id));
+      // The pane stays, as the success pane; the row reads "Done" (EX-3.4).
+      setOutcomes(Array.isArray(res?.outcomes) ? (res.outcomes as Outcome[]) : live.map((l) => ({ line_id: l.id, node_id: l.node_id, outcome: ticked.has(l.id) ? "approved" : "unticked" })));
+      onDone?.(d.id);
       void qc.invalidateQueries({ queryKey: keys.me });
-      onDone?.();
     } catch {
       setError(NOT_APPROVED);
     } finally {
@@ -157,6 +181,14 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
                 {l.path ? <span className="text-muted-foreground"> · {l.path}</span> : null}
               </p>
               <p className="text-muted-foreground">{l.withdrawn_text ?? l.reason}</p>
+              {l.merge ? <MergeNotes merge={l.merge as Parameters<typeof MergeNotes>[0]["merge"]} /> : null}
+              {l.verdict === "refresh" && typeof l.proposed_content === "string" && (
+                // The judge's new text in full, before anyone approves it (S3). Approving files it as a draft for the nest's review.
+                <div className="space-y-1" data-testid="memory-digest-refresh">
+                  <p className="text-xs font-medium">Proposed text · approving files it as a draft for review</p>
+                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded border bg-muted/30 p-2 text-xs">{l.proposed_content}</pre>
+                </div>
+              )}
               {typeof l.outcome_text === "string" && <p className="text-muted-foreground">{l.outcome_text}</p>}
             </div>
           </li>
@@ -167,7 +199,8 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
           {error}
         </p>
       )}
-      {decidable && (
+      {outcomes && <Decided nestId={nestId} d={d} outcomes={outcomes} />}
+      {decidable && !outcomes && (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => void decide()} disabled={sending} data-testid="memory-digest-approve">
             {label}

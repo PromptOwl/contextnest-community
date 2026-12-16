@@ -86,6 +86,7 @@ import { NestSetupPage } from "./nest/NestSetupPage";
 import { copyTextWithToast } from "../lib/clipboard";
 import { MetacognitionPanel } from "./MetacognitionPanel";
 import { MemoryScreen } from "../pages/nest/memory/MemoryScreen";
+import { takeMemoryLinkOpened } from "../pages/nest/memory/link";
 // Each tab is its own chunk, loaded when first opened.
 const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
 const FieldsTab = lazyChunk(() => import("./nest/FieldsTab").then((m) => ({ default: m.FieldsTab })));
@@ -1047,6 +1048,7 @@ export function NestView({
   // Chat is a view only for someone who has this nest's chat, and only where
   // the shell can open it.
   const chatAvailable = chatOn && !!onOpenChat;
+  const [memoryNotFound, setMemoryNotFound] = useState(false);
   const tabVisible: Record<string, boolean> = {
     documents: true,
     // Stream is one of the three views: what changed, and what waits on you.
@@ -1059,6 +1061,8 @@ export function NestView({
     // nest) following an old ?tab=settings link still gets the nest's fields,
     // read-only where they can't change them: the Fields dialog over Documents.
     if (activeTab === "setup" && setupSection === "settings") setFieldsOpen(true);
+    // A Memory link (/nest/<id>/setup/memory) for someone without Setup: the page isn't there for them (EX-1.16).
+    if (activeTab === "setup" && takeMemoryLinkOpened(nestId)) setMemoryNotFound(true);
     setActiveTab(DEFAULT_NEST_TAB);
   }, [initialLoad, activeTab, tabVisible[activeTab]]);
   // A link into Setup (?section=agents, an old ?tab=collaborators) scrolls to
@@ -1898,6 +1902,15 @@ export function NestView({
             phone the actions sit above the tabs so the underline meets the
             rule. */}
         <TabsContent value="documents" className="space-y-4">
+          {memoryNotFound && (
+            // The standard not-found page, for a Memory link this viewer has no Setup for (EX-1.16).
+            <div className="mx-auto max-w-xl space-y-4 py-16 text-center" data-testid="memory-not-found" role="alert">
+              <h2 className="text-xl font-semibold">Page not found</h2>
+              <p className="text-sm text-muted-foreground">Nothing lives at this address in this nest. The link may be stale, or the page may not be open to you.</p>
+              <Button onClick={() => setMemoryNotFound(false)}>Back to documents</Button>
+            </div>
+          )}
+          {!memoryNotFound && <>
           {/* An org contributor's way in (CU-wdqcq05rz6); renders nothing for
               anyone else. */}
           <OrgContributorPanel nestId={nestId} />
@@ -1981,6 +1994,7 @@ export function NestView({
             />
           </Suspense>
           )}
+          </>}
         </TabsContent>
 
         {/* Stream (PO-1627, PO-1629): what changed, and what waits on a

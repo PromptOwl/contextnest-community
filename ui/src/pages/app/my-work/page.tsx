@@ -45,7 +45,7 @@ import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
-import { ForgetDigests, MemoryNotices } from "../../nest/memory/DigestPane";
+import { DigestPane, MemoryNotices, digestTitle, digestsKey } from "../../nest/memory/DigestPane";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
 const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
@@ -340,7 +340,20 @@ export default function MyWorkPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUserEmail]);
 
-  // Memory's digests and notices have their own section above the inbox (DigestPane.tsx).
+  // A Forget digest is a deletion-request row in the inbox (EX-3.1), read with
+  // the digest's lines from /deletion-requests/digests; Memory's notices sit above it.
+  const digestsQ = useQuery({ queryKey: digestsKey, queryFn: api.getMyForgetDigests, retry: false });
+  const [openDigest, setOpenDigest] = useState<string | null>(null);
+  // A digest decided here stays in the list as "Done" until the page is left (EX-3.4).
+  const [doneDigests, setDoneDigests] = useState<api.MemoryDigest[]>([]);
+  const digestRows = [
+    ...(digestsQ.data?.requests ?? []).filter((d) => inNest(d.nest_id ?? "") && !doneDigests.some((x) => x.id === d.id)),
+    ...doneDigests,
+  ];
+  const pendingDigests = digestRows.filter((d) => !doneDigests.some((x) => x.id === d.id)).length;
+  const openDigestRow = digestRows.find((d) => d.id === openDigest) ?? null;
+  // The pane shows a digest only on its own queue and while no review is open.
+  const shownDigest = queue === "review" && !openRev ? openDigestRow : null;
   const isMemoryItem = (w: api.WorkItem) => (w.target_type as string | undefined) === "document_archive" || (w.type as string) === "memory";
   const memoryNotices = work.items.filter((w) => (w.type as string) === "memory") as unknown as Array<Record<string, unknown>>;
   const { reviews: reviewItems, requests: requestItems } = splitWorkItems(work.items.filter((w) => !isMemoryItem(w)));
@@ -626,8 +639,8 @@ export default function MyWorkPage() {
   const onePage = !work.pagination || work.pagination.total <= work.pagination.limit;
   const reviewCount =
     onePage || nestFilter !== "all"
-      ? listItems.length
-      : reviewQueueTotal(work.waiting_on_me_total, work.pagination!.total, mentionCount);
+      ? listItems.length + pendingDigests
+      : reviewQueueTotal(work.waiting_on_me_total, work.pagination!.total, mentionCount) + pendingDigests;
   const queues: Array<{ key: ReviewQueueKey; label: string; count: number }> = [
     { key: "review", label: "Needs your decision", count: reviewCount },
     { key: "sent_back", label: "Sent back", count: sentBack.length },
@@ -647,7 +660,10 @@ export default function MyWorkPage() {
   const isOpen = (w: { nest_id: string; node_id: string }, requestId?: string) =>
     openRev?.nestId === w.nest_id && openRev.nodeId === w.node_id && (openRev.requestId ?? "") === (requestId ?? "");
   const rowRequestId = (w: api.WorkItem) => (w.type === "review" ? undefined : w.request_id);
-  const openRow = (w: api.WorkItem) => setOpenRev({ nestId: w.nest_id, nodeId: w.node_id, requestId: rowRequestId(w) });
+  const openRow = (w: api.WorkItem) => {
+    setOpenDigest(null);
+    setOpenRev({ nestId: w.nest_id, nodeId: w.node_id, requestId: rowRequestId(w) });
+  };
   const openItem = openRev
     ? [...work.items, ...work.waiting].find((w) => isOpen(w, rowRequestId(w))) ?? null
     : null;
@@ -660,11 +676,11 @@ export default function MyWorkPage() {
   const firstRow = queue === "review" || queue === "mine" ? workRows[0] : draftList[0];
   const firstKey = firstRow ? `${firstRow.nest_id}:${firstRow.node_id}` : "";
   useEffect(() => {
-    if (openRev || !firstRow || tab !== "reviews" || !window.matchMedia("(min-width: 1024px)").matches) return;
+    if (openRev || openDigest || !firstRow || tab !== "reviews" || !window.matchMedia("(min-width: 1024px)").matches) return;
     if ("request_id" in firstRow || "requested_by" in firstRow) openRow(firstRow as api.WorkItem);
     else setOpenRev({ nestId: firstRow.nest_id, nodeId: firstRow.node_id });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openRev, firstKey, queue, tab]);
+  }, [openRev, openDigest, firstKey, queue, tab]);
 
   // A draft that was submitted or discarded has left its queue: let go of it.
   useEffect(() => {
@@ -822,7 +838,6 @@ export default function MyWorkPage() {
   return (
     <div className="-mx-8 -my-6 flex flex-col lg:h-[calc(100dvh-var(--my-work-top,64px))]" ref={fitTop} data-testid="my-work">
       <div className="space-y-3 border-b px-4 py-3 empty:hidden">
-        <ForgetDigests />
         <MemoryNotices items={memoryNotices} />
       </div>
       {/* One thin line: what kind of work, and which nest. */}
@@ -887,7 +902,7 @@ export default function MyWorkPage() {
       {tab === "reviews" ? (
         <div className="min-h-0 flex-1 lg:grid lg:grid-cols-[300px_minmax(0,1fr)]">
           <div
-            className={cn("min-h-0 flex-col border-r lg:flex", openRev ? "hidden" : "flex")}
+            className={cn("min-h-0 flex-col border-r lg:flex", openRev || shownDigest ? "hidden" : "flex")}
             data-testid="my-work-approvals"
           >
             {/* Wraps rather than spill over the pane: "Needs your decision"
@@ -996,8 +1011,34 @@ export default function MyWorkPage() {
                 <div className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" /> Loading your work…
                 </div>
-              ) : queue === "review" || queue === "mine" ? (
-                workRows.map((w) => {
+              ) : queue === "review" || queue === "mine" ? (<>
+                {queue === "review" && digestsQ.isError && (
+                  <p role="alert" className="border-b px-3 py-2 text-sm text-muted-foreground">
+                    Forget digests couldn't load.{" "}
+                    <button type="button" className="underline" onClick={() => void digestsQ.refetch()}>
+                      Retry
+                    </button>
+                  </p>
+                )}
+                {queue === "review" &&
+                  digestRows.map((d) => {
+                    const done = doneDigests.some((x) => x.id === d.id);
+                    return (
+                      <QueueRow
+                        key={`digest:${d.id}`}
+                        title={digestTitle(d)}
+                        who={d.nest_name ?? ""}
+                        when={done ? "Done" : "Forget rule"}
+                        badge={done ? <span className="rounded bg-green-600/10 px-1.5 text-xs text-green-700">Done</span> : undefined}
+                        selected={openDigest === d.id}
+                        onOpen={() => {
+                          setOpenRev(null);
+                          setOpenDigest(d.id);
+                        }}
+                      />
+                    );
+                  })}
+                {workRows.map((w) => {
                   const key = workKey(w);
                   const stale = w.type === "review" && w.up_to_date === false;
                   const inReview = queue === "review" && w.type === "review";
@@ -1056,7 +1097,8 @@ export default function MyWorkPage() {
                       }
                     />
                   );
-                })
+                })}
+              </>
               ) : (
                 draftList.map((d) => (
                   <QueueRow
@@ -1076,7 +1118,7 @@ export default function MyWorkPage() {
                     Retry
                   </Button>
                 </div>
-              ) : !workLoading && !firstRow && (
+              ) : !workLoading && !firstRow && !(queue === "review" && digestRows.length) && (
                 <EmptyState
                   title={
                     {
@@ -1137,10 +1179,16 @@ export default function MyWorkPage() {
             </div>
           </div>
           <div
-            className={cn("min-h-0 min-w-0 overflow-y-auto bg-muted/20 px-5 py-5 lg:block", !openRev && "hidden")}
+            className={cn("min-h-0 min-w-0 overflow-y-auto bg-muted/20 px-5 py-5 lg:block", !openRev && !shownDigest && "hidden")}
             data-testid="my-work-review-pane"
           >
-            {!openRev ? (
+            {shownDigest ? (
+              <DigestPane
+                key={shownDigest.id}
+                summary={shownDigest}
+                onDone={() => setDoneDigests((cur) => (cur.some((x) => x.id === shownDigest.id) ? cur : [...cur, shownDigest]))}
+              />
+            ) : !openRev ? (
               <div className="mx-auto mt-24 max-w-sm rounded-lg border border-dashed bg-background px-6 py-8 text-center">
                 <Inbox className="mx-auto mb-3 h-6 w-6 text-muted-foreground" aria-hidden />
                 <p className="text-sm font-medium">Select an item to review</p>

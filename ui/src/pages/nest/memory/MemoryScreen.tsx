@@ -68,6 +68,12 @@ export function MemoryScreen({ nestId, nestName, agentSettings }: { nestId: stri
   const loading = q.isPending && !data;
   const refresh = () => void qc.invalidateQueries({ queryKey: memoryKey(nestId) });
 
+  // A superadmin who isn't a member (EX-1.26): who to ask, and where the rules' metadata is. Never a Retry that can't work.
+  const denied = q.isError ? ((q.error as api.ApiError | null)?.body as Record<string, unknown> | undefined) : undefined;
+  if (q.isError && (q.error as api.ApiError | null)?.status === 403 && denied?.error === "not_a_member") {
+    return <NoAccess nestId={nestId} nestName={String(denied.nest_name ?? nestName)} ownerName={typeof denied.owner_name === "string" ? denied.owner_name : null} />;
+  }
+
   if (ruleId) {
     return (
       <div data-testid="memory-page">
@@ -290,3 +296,39 @@ function RuleRow({ r, stale, forget, onOpen, onAct }: { r: api.MemoryRuleRow; st
   );
 }
 
+/** Not a member of this nest (a superadmin): ask the owner, or see the metadata in Control room. */
+function NoAccess({ nestId, nestName, ownerName }: { nestId: string; nestName: string; ownerName: string | null }) {
+  const [asked, setAsked] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const owner = ownerName ?? "the owner";
+  return (
+    <div className="mx-auto max-w-md space-y-3 py-10 text-center" data-testid="memory-page">
+      <div data-testid="memory-no-access" className="space-y-3">
+        <h3 className="text-lg font-semibold">You're not a member of {nestName}</h3>
+        <p className="text-sm text-muted-foreground">Its rules and notes are for its members. Control room shows the rules' names and spend, without their content.</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button
+            size="sm"
+            disabled={busy || !!asked}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                setAsked((await api.askMemoryAccess(nestId)).text);
+              } catch (err) {
+                toast.error((err as Error).message || "That didn't go through. Nothing was changed.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {asked ? "Asked" : `Ask ${owner} for access`}
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <a href="/control-room?section=memory">Open Control room › Memory</a>
+          </Button>
+        </div>
+        {asked && <p className="text-sm text-muted-foreground">{asked}</p>}
+      </div>
+    </div>
+  );
+}

@@ -6,6 +6,7 @@
  */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
@@ -18,6 +19,60 @@ const FILTERS = [
   { id: "attention", label: "Needs attention" },
 ] as const;
 const COLUMNS = ["Nest", "Rule", "Owner", "Last run", "Next run", "Proposals this month", "Approved all time", "Cost this month", "Backlog"];
+
+const HIDDEN_COPY = "Reasons and note titles are hidden: you're not a member of this private nest.";
+const VISIBILITY: Record<string, string> = { private: "Private", org: "Organization", public: "Public" };
+const firstName = (name: unknown) => (typeof name === "string" && name ? name.split(" ")[0] : "the owner");
+
+/** Rows in order, with a nest you're not a member of gathered under one header (EX-4.2). */
+function groups(rows: api.MemoryRuleRow[]): Array<{ head: api.MemoryRuleRow | null; rows: api.MemoryRuleRow[] }> {
+  const out: Array<{ head: api.MemoryRuleRow | null; rows: api.MemoryRuleRow[] }> = [];
+  for (const r of rows) {
+    const last = out[out.length - 1];
+    if (r.metadata_only === true) {
+      if (last?.head && last.head.nest_id === r.nest_id) last.rows.push(r);
+      else out.push({ head: r, rows: [r] });
+    } else if (last && !last.head) last.rows.push(r);
+    else out.push({ head: null, rows: [r] });
+  }
+  return out;
+}
+
+/** "<Nest> · Private · metadata only", with one "Ask <owner> for access" for the group. */
+function GroupHead({ row, span }: { row: api.MemoryRuleRow; span: number }) {
+  const [asked, setAsked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <tr className="border-t bg-muted/20" data-testid="control-room-memory-group">
+      <td colSpan={span} className="px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">
+            {String(row.nest)} · {VISIBILITY[String(row.nest_visibility ?? "private")] ?? "Private"} · metadata only
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || asked}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const r = await api.askMemoryAccess(String(row.nest_id));
+                setAsked(true);
+                toast.success(r.text);
+              } catch (err) {
+                toast.error((err as Error).message || "That didn't go through. Nothing was changed.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {asked ? "Asked" : `Ask ${firstName(row.nest_owner)} for access`}
+          </Button>
+        </div>
+      </td>
+    </tr>
+  );
+}
 
 export function MemoryTab() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
@@ -71,7 +126,9 @@ export function MemoryTab() {
                   ))}
                 </tr>
               ))}
-            {rows.map((r) => {
+            {groups(rows).map(({ head, rows: groupRows }) => [
+              head && <GroupHead key={`head:${head.nest_id}`} row={head} span={COLUMNS.length} />,
+              ...groupRows.map((r) => {
               const key = `${r.nest_id}:${r.rule_id ?? r.id}`;
               return (
                 <tr key={key} data-testid="control-room-memory-row" className={cn("border-t align-top", open === key && "bg-muted/30")}>
@@ -87,6 +144,7 @@ export function MemoryTab() {
                     ))}
                     {open === key && (
                       <div className="mt-1 space-y-1 text-xs">
+                        {r.metadata_only === true && <p className="text-muted-foreground">{HIDDEN_COPY}</p>}
                         {typeof r.reason === "string" && <p className="text-muted-foreground">{r.reason}</p>}
                         {typeof r.open_url === "string" && (
                           <a href={r.open_url} className="text-primary underline-offset-2 hover:underline">
@@ -105,7 +163,8 @@ export function MemoryTab() {
                   <td className="px-3 py-2 text-muted-foreground">{r.backlog_display ?? "–"}</td>
                 </tr>
               );
-            })}
+            }),
+            ])}
           </tbody>
         </table>
       </div>
