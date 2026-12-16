@@ -182,6 +182,7 @@ export const TOOLS: Anthropic.Tool[] = [
         content: { type: "string", description: "Markdown body." },
         tags: { type: "array", items: { type: "string" } },
         note: { type: "string", description: "Why this document should exist, for the reviewer." },
+        review_by: { type: "string", description: "YYYY-MM-DD: when its content stops being true (a contract end, a price valid until). A Forget rule looks at it then." },
       },
       required: ["folder", "title", "content", "note"],
       additionalProperties: false,
@@ -736,12 +737,14 @@ export async function proposeNewDraft(ctx: ToolContext, input: Record<string, un
   const tags = Array.isArray(input.tags)
     ? input.tags.filter((t): t is string => typeof t === "string" && t.length <= 60).slice(0, 10)
     : undefined;
+  // review_by (Memory): the date the content stops being true, a custom field.
+  const reviewBy = typeof input.review_by === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.review_by) ? input.review_by : null;
   const persona = ctx.agent.persona.email;
   let created;
   try {
     created = await createNode(
       ctx.nestId,
-      { title, content, ...(reserved ? { id: reserved } : { folder: folder || undefined }), ...(tags?.length ? { tags } : {}) },
+      { title, content, ...(reserved ? { id: reserved } : { folder: folder || undefined }), ...(tags?.length ? { tags } : {}), ...(reviewBy ? { fields: { review_by: reviewBy } } : {}) },
       persona,
       { alwaysDraft: true, creatorReviews: false, notifyMentions: false },
     );

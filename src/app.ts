@@ -26,6 +26,7 @@ import { agentWebhookRoutes } from "./stream/agent-webhook-routes.js";
 import { hireRoutes, recommendationRoutes } from "./hire/routes.js";
 import { promoteRoutes } from "./stream/promote-routes.js";
 import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
+import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
@@ -3089,6 +3090,11 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.get("/:nestId/mcp", nestPageRedirect);
   nestsApp.get("/:nestId/context", nestPageRedirect);
 
+  // Memory (Setup › Memory, its digests' decide, the Control room tab) answers
+  // every principal with its own access codes, so it sits ahead of the
+  // generic auth and access gate below (src/memory/rule-routes.ts).
+  mountMemoryRuleRoutes(nestsApp, app, flexAuthMiddleware);
+
   // Use flexible auth: open mode = no key needed, key mode = key required.
   // Three per-nest paths additionally honor PromptOwl service tickets —
   // POST :id/context (deterministic retrieval for prompt data sources),
@@ -3317,10 +3323,18 @@ export function createApp(): Hono<AuthEnv> {
       // body-reading strategy upstream ever changes, id echoing degrades to
       // null — never a thrown error.
       let id: string | number | null = null;
+      let tool: unknown;
       try {
-        id = (await c.req.json())?.id ?? null;
+        const body = await c.req.json();
+        id = body?.id ?? null;
+        tool = body?.params?.name;
       } catch {
         /* unparseable body — id stays null */
+      }
+      // context_memory_rules answers no access, and another nest's key, as a
+      // missing nest with its own code (Memory access table §7.3).
+      if (tool === "context_memory_rules" && (status === 404 || (nestScope && nestScope !== nestId))) {
+        return c.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "not_found: Nest not found." } }, 404);
       }
       // Fold the human-facing `reason` into the message — the envelope's
       // `message` string is all most MCP clients display.

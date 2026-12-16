@@ -1,0 +1,410 @@
+/**
+ * Memory rules — the run (§11.4) and the preview (§11.5).
+ *
+ * The only place Memory calls the model. One judge call per note through the
+ * metacognition model seam (`createTurn`); the judge may use six read-or-propose
+ * tools and nothing else. Before every call the run checks the nest's monthly
+ * cap against an upper-bound estimate of that call, so the cap is never passed.
+ * Lines go to reviewers as digests (service.fileDigests); a person decides each.
+ */
+import { createTurn, estimateCostUsd } from "../metacognition/model.js";
+import { hootieModel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "../shared/model-credential.js";
+import { storedEnvValues } from "../workflow/env-routes.js";
+import * as core from "./core.js";
+import {
+  activeForgetCount,
+  autoPauseOf,
+  capState,
+  fileDigests,
+  gate,
+  loadNotes,
+  MemoryError,
+  openLineNodeIds,
+  personById,
+  runNowUsed,
+  syncApproval,
+  usedThisWeek,
+  type Caller,
+  type FiledLine,
+  type NestNote,
+} from "./service.js";
+import { addEvent, getRule, getSettings, nowIso, putSettings, releaseRunLock, saveRule, takeRunLock, type RuleRec } from "./store.js";
+import { getDb } from "../db/client.js";
+
+export const JUDGE_TOOLS = [
+  { name: "search_nest", description: "Search the nest's notes by text. Returns ids and titles.", input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
+  { name: "list_nodes", description: "List notes in a folder. Returns ids and titles.", input_schema: { type: "object", properties: { folder: { type: "string" } } } },
+  { name: "read_node", description: "Read one note's text (first 4000 characters).", input_schema: { type: "object", properties: { node_id: { type: "string" } }, required: ["node_id"] } },
+  {
+    name: "propose_edit",
+    description: "Propose refreshed text for the note being judged (a refresh verdict).",
+    input_schema: { type: "object", properties: { content: { type: "string" }, reason: { type: "string" } }, required: ["content", "reason"] },
+  },
+  {
+    name: "propose_retire",
+    description: "Propose retiring the note being judged; name the newer note that replaces it, if any.",
+    input_schema: { type: "object", properties: { reason: { type: "string" }, newer_node_id: { type: "string" } }, required: ["reason"] },
+  },
+  {
+    name: "propose_merge",
+    description: "Propose merging the note being judged into another note, which stays.",
+    input_schema: { type: "object", properties: { reason: { type: "string" }, into_node_id: { type: "string" } }, required: ["reason", "into_node_id"] },
+  },
+] as const;
+
+const MAX_TURNS = 4;
+const OVERHEAD_CHARS = 2400;
+
+interface Judge {
+  credential: ModelCredential;
+  model: string;
+  price: core.ModelPrice;
+}
+
+async function judgeModel(nestId: string): Promise<Judge> {
+  const credential = resolveModelCredential(await storedEnvValues(nestId));
+  if (!credential) throw new MemoryError(409, "no_model", "No model is configured for this nest. Add a model key in Settings.");
+  const picked = hootieModel(credential);
+  const model = credential.source === "promptowl" ? await resolveGatewayModel(credential, picked) : picked;
+  const unit = estimateCostUsd(model, { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }) ?? 3;
+  const out = estimateCostUsd(model, { input_tokens: 0, output_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }) ?? 15;
+  return { credential, model, price: { input: unit, output: out } };
+}
+
+const callCost = (j: Judge, usage: Record<string, number | null | undefined> | undefined) =>
+  estimateCostUsd(j.model, {
+    input_tokens: Number(usage?.input_tokens ?? 0),
+    output_tokens: Number(usage?.output_tokens ?? 0),
+    cache_read_input_tokens: Number(usage?.cache_read_input_tokens ?? 0),
+    cache_creation_input_tokens: Number(usage?.cache_creation_input_tokens ?? 0),
+  }) ?? 0;
+
+/** Notes that link to the candidate (by id or [[title]]), newest first. */
+function linkingNotes(candidate: NestNote, notes: NestNote[]): core.NoteFull[] {
+  const id = candidate.meta.id;
+  const title = candidate.meta.title;
+  return notes
+    .filter((n) => n.meta.id !== id && !n.meta.archived && (n.full.body.includes(id) || n.full.body.includes(`[[${title}]]`)))
+    .map((n) => n.full);
+}
+
+export class JudgeFailed extends Error {}
+
+/** One note, judged: the verdict and what it cost. Throws JudgeFailed on a model error. */
+async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule: core.ForgetRuleConfig): Promise<{ verdict: core.Verdict; cost: number; calls: number }> {
+  const req = core.buildJudgeRequest(candidate.full, linkingNotes(candidate, notes), rule.prompt);
+  const messages: any[] = [{ role: "user", content: `${req.instruction}\n\n${req.data}` }];
+  let cost = 0;
+  let calls = 0;
+  let proposed: core.Verdict | null = null;
+  for (let turn = 0; turn < MAX_TURNS; turn++) {
+    let res;
+    try {
+      calls++;
+      res = await createTurn({
+        credential: j.credential,
+        request: { model: j.model, system: req.system, messages, tools: JUDGE_TOOLS as any, max_tokens: rule.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS },
+      });
+    } catch (err) {
+      throw new JudgeFailed((err as Error).message || "model error");
+    }
+    cost += callCost(j, res.usage as any);
+    const content = (res.content ?? []) as any[];
+    const uses = content.filter((b) => b?.type === "tool_use");
+    if (!uses.length) {
+      const text = content.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join("\n");
+      if (proposed) return { verdict: proposed, cost, calls };
+      const v = core.parseVerdict(text);
+      return { verdict: "error" in v ? { verdict: "keep", reason: "No clear verdict; looked at again later." } : v, cost, calls };
+    }
+    messages.push({ role: "assistant", content });
+    const results = [];
+    for (const u of uses) {
+      const out = runJudgeTool(u.name, u.input ?? {}, candidate, notes);
+      if (out.verdict) proposed = out.verdict;
+      results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out.result) });
+    }
+    messages.push({ role: "user", content: results });
+  }
+  return { verdict: proposed ?? { verdict: "keep", reason: "No clear verdict; looked at again later." }, cost, calls };
+}
+
+const reason280 = (s: unknown) => String(s ?? "").trim().slice(0, 280) || "No reason given.";
+
+function runJudgeTool(name: string, input: any, candidate: NestNote, notes: NestNote[]): { result: unknown; verdict?: core.Verdict } {
+  const live = notes.filter((n) => !n.meta.archived);
+  switch (name) {
+    case "search_nest": {
+      const q = String(input.query ?? "").toLowerCase();
+      return { result: live.filter((n) => q && (n.meta.title.toLowerCase().includes(q) || n.full.body.toLowerCase().includes(q))).slice(0, 10).map((n) => ({ id: n.meta.id, title: n.meta.title })) };
+    }
+    case "list_nodes": {
+      const f = String(input.folder ?? "/");
+      return { result: live.filter((n) => core.inScope(n.meta, { folders: [f.startsWith("/") ? f : `/${f}`], tags: [] })).slice(0, 50).map((n) => ({ id: n.meta.id, title: n.meta.title })) };
+    }
+    case "read_node": {
+      const n = live.find((x) => x.meta.id === input.node_id);
+      return { result: n ? { id: n.meta.id, title: n.meta.title, body: n.full.body.slice(0, 4000) } : { error: "not_found" } };
+    }
+    case "propose_edit":
+      return { result: { ok: true }, verdict: { verdict: "refresh", reason: reason280(input.reason), proposedContent: String(input.content ?? "") } };
+    case "propose_retire":
+      return { result: { ok: true }, verdict: { verdict: "retire", reason: reason280(input.reason), ...(input.newer_node_id ? { newerNodeId: String(input.newer_node_id) } : {}) } };
+    case "propose_merge":
+      return { result: { ok: true }, verdict: { verdict: "merge", reason: reason280(input.reason), survivorNodeId: String(input.into_node_id ?? "") } };
+    default:
+      void candidate;
+      return { result: { error: "unknown_tool", message: `${name} is not a tool here. Tools: ${JUDGE_TOOLS.map((t) => t.name).join(", ")}.` } };
+  }
+}
+
+const usd = (n: number) => (n === 0 ? "$0" : core.money(n));
+const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
+
+export interface RunResult {
+  run_id: string;
+  rule_id: string;
+  status: string;
+  due: number;
+  judged: number;
+  lines: number;
+  auto_retired: number;
+  model_calls: number;
+  cost_usd: number;
+  backlog: number;
+  request_ids: string[];
+  text: string;
+  message: string;
+}
+
+/**
+ * Run a rule now (a person, Run now) or at its scheduled time (caller null).
+ * A scheduled run that cannot spend records why; Run now answers 409 instead.
+ */
+export async function runRule(nestId: string, ruleId: string, caller: Caller | null, slot?: string): Promise<RunResult> {
+  const ctx = caller ? await gate(nestId, caller, "run") : null;
+  const rule = await getRule(nestId, ruleId);
+  if (!rule || rule.removedAt) throw new MemoryError(404, "not_found", "Rule not found.");
+  const now = nowIso();
+  const trigger = caller ? "run_now" : "schedule";
+  if ((await syncApproval(rule, now)).inReview) throw new MemoryError(409, "rule_in_review", "In review · Runs after approval");
+  if (caller) {
+    if (rule.state.paused) throw new MemoryError(409, "rule_paused", "This rule is paused. Resume it to run.");
+    if (await autoPauseOf(rule, now)) throw new MemoryError(409, "rule_auto_paused", "This rule paused itself: review its open digest first.");
+    const cap = await capState(nestId, now);
+    if (cap.hit) throw new MemoryError(409, "cap_reached", `Monthly cap reached (${core.money(cap.spent)} of ${core.money(cap.cap)}). No model calls until ${core.shortDate(core.nextMonthStart(now))} or a higher cap.`);
+  }
+  if (!(await takeRunLock(rule.id, now))) throw new MemoryError(409, "already_running", "This rule is already running. Wait for it to finish.");
+  try {
+    return await runLocked(rule, ctx, trigger, now, slot);
+  } finally {
+    await releaseRunLock(rule.id);
+  }
+}
+
+async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | null, trigger: "run_now" | "schedule", now: string, slot?: string): Promise<RunResult> {
+  const nestId = rule.nestId;
+  const settings = await getSettings(nestId);
+  const notes = await loadNotes(nestId);
+  const open = await openLineNodeIds(nestId);
+  const { candidates } = core.selectCandidates(notes.map((n) => n.meta), rule.config, rule.state, open, now);
+  const due = candidates.length;
+  const used = await usedThisWeek(nestId, now);
+  const runNow = await runNowUsed(nestId, rule.id, now);
+  const k = await activeForgetCount(nestId, now);
+  const autopilot = !!rule.state.autopilot?.on;
+  const alloc = core.allocateBudget({
+    weeklyBudget: settings.weeklyBudget,
+    usedThisWeek: used,
+    trigger,
+    activeForgetRules: k,
+    runNowUsedThisWeek: runNow,
+    autopilot,
+    due: due + rule.state.held.length,
+    shareExempt: !!ctx?.manager,
+  });
+  const resets = core.weekResets(now);
+  if (alloc.refusal && trigger === "run_now") {
+    if (alloc.refusal === "review_budget_used") {
+      throw new MemoryError(409, "review_budget_used", `Review budget used until ${core.dayDate(resets)}. Scheduled runs wait at $0.`, { resets_at: resets });
+    }
+    const share = core.runNowShare(settings.weeklyBudget, k);
+    throw new MemoryError(409, "run_now_share_used", `This rule's Run now share is used until ${core.dayDate(resets)} (${Math.min(runNow, share)} of ${share}). Scheduled runs continue.`, { resets_at: resets });
+  }
+  const byId = new Map(notes.map((n) => [n.meta.id, n]));
+  const versions: Record<string, number> = {};
+  for (const n of notes) if (!n.meta.archived) versions[n.meta.id] = n.meta.version;
+  const plan = core.planRun(candidates, rule.state.held, versions, alloc);
+  const judge = alloc.refusal || !plan.toJudge.length ? null : await judgeModel(nestId);
+
+  let status: "ok" | "quiet" | "budget" | "cap" | "failed" = due === 0 && !plan.sendHeld.length ? "quiet" : "ok";
+  if (alloc.refusal) status = "budget";
+  const lines: FiledLine[] = plan.sendHeld.map((h) => {
+    const n = byId.get(h.nodeId)!;
+    return { nodeId: h.nodeId, title: n.meta.title, path: n.meta.path, tags: n.meta.tags, verdict: h.verdict as FiledLine["verdict"], reason: h.reason, version: h.version, newerNodeId: h.newerNodeId, survivorNodeId: h.survivorNodeId, proposedContent: h.proposedContent };
+  });
+  let judged = 0;
+  let calls = 0;
+  let cost = 0;
+  let error: string | null = null;
+  const newHeld: core.HeldVerdict[] = [];
+  const autoRetire: FiledLine[] = [];
+  const cap = judge ? await capState(nestId, now) : null;
+  const linesAllowed = alloc.linesAllowed;
+  for (const c of plan.toJudge) {
+    if (!judge) break;
+    if (!autopilot && lines.length >= linesAllowed) break;
+    const note = byId.get(c.nodeId)!;
+    const estimate = core.estimateJudgeCost(note.full.body.length + note.full.title.length + rule.config.prompt.length + OVERHEAD_CHARS, rule.config.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS, judge.price);
+    if (cap!.spent + cost + estimate > cap!.cap) {
+      status = "cap";
+      break;
+    }
+    let verdict: core.Verdict;
+    try {
+      const out = await judgeNote(judge, note, notes, rule.config);
+      verdict = out.verdict;
+      cost += out.cost;
+      calls += out.calls;
+    } catch (err) {
+      calls++;
+      status = "failed";
+      error = "model error";
+      void err;
+      break;
+    }
+    judged++;
+    if (verdict.verdict === "keep") {
+      rule.state.nextLooks[note.meta.id] = { nextLook: core.nextLookDate(core.isoDay(now), rule.config.keep_days ?? core.DEFAULT_KEEP_DAYS, verdict.nextLook), reason: verdict.reason, keptAt: now, reviewBy: note.meta.reviewBy };
+      continue;
+    }
+    const line: FiledLine = {
+      nodeId: note.meta.id,
+      title: note.meta.title,
+      path: note.meta.path,
+      tags: note.meta.tags,
+      verdict: verdict.verdict,
+      reason: verdict.reason,
+      version: note.meta.version,
+      ...(verdict.newerNodeId ? { newerNodeId: verdict.newerNodeId } : {}),
+      ...(verdict.survivorNodeId ? { survivorNodeId: verdict.survivorNodeId } : {}),
+      ...(verdict.proposedContent ? { proposedContent: verdict.proposedContent } : {}),
+    };
+    if (autopilot && verdict.verdict === "retire") autoRetire.push(line);
+    else lines.push(line);
+  }
+  if (status === "cap") {
+    const s = await getSettings(nestId);
+    await putSettings(nestId, { ...s, capHitAt: now });
+  }
+  cost = round4(cost);
+
+  // A failed run files nothing: its verdicts are held for the next run (§11.4 step 9).
+  let filed = { ids: [] as string[], reviewers: [] as string[] };
+  let autoRetired = 0;
+  if (status === "failed") {
+    for (const l of lines) newHeld.push({ nodeId: l.nodeId, version: l.version, verdict: l.verdict, reason: l.reason, newerNodeId: l.newerNodeId, survivorNodeId: l.survivorNodeId, proposedContent: l.proposedContent });
+    for (const l of autoRetire) newHeld.push({ nodeId: l.nodeId, version: l.version, verdict: l.verdict, reason: l.reason, newerNodeId: l.newerNodeId });
+    lines.length = 0;
+  } else {
+    const nest = (await getDb().get("SELECT name, user_id FROM nests WHERE id = ?", [nestId])) as { name: string; user_id: string };
+    filed = await fileDigests({ nestId, nestName: nest.name, ownerId: nest.user_id, rule, ruleName: rule.name, requestedBy: ctx?.email ?? (await personById(rule.ownerId))?.email ?? "memory", lines, source: "run", runId: null, at: now });
+    autoRetired = await applyAutopilot(rule, autoRetire, now);
+  }
+  const sentHeld = new Set(plan.sendHeld.map((h) => h.nodeId));
+  rule.state.held = [...rule.state.held.filter((h) => !sentHeld.has(h.nodeId) && !plan.dropHeld.includes(h.nodeId)), ...newHeld];
+  if (trigger === "schedule") rule.state.lastSlot = slot ?? now;
+  await saveRule(rule);
+
+  const backlog = Math.max(0, due - judged - (status === "failed" ? 0 : 0));
+  const reviewers = [...new Set(filed.reviewers)];
+  const reviewerName = reviewers.length === 1 ? (await personById(reviewers[0]))?.name ?? null : reviewers.length ? `${reviewers.length} reviewers` : null;
+  const text = runText({ status, due, judged, lines: lines.length, reviewerName, cost, backlog, held: rule.state.held.length });
+  const runId = await addEvent({
+    nestId,
+    ruleId: rule.id,
+    kind: "run",
+    at: now,
+    userId: ctx?.userId ?? null,
+    data: { trigger, status, due, judged, lines: lines.length, reviewer: reviewers[0] ?? null, cost_usd: cost, model_calls: calls, auto_retired: autoRetired, backlog, error, text, request_ids: filed.ids },
+  });
+  return { run_id: runId, rule_id: rule.id, status, due, judged, lines: lines.length, auto_retired: autoRetired, model_calls: calls, cost_usd: cost, backlog, request_ids: filed.ids, text, message: text };
+}
+
+function runText(r: { status: string; due: number; judged: number; lines: number; reviewerName: string | null; cost: number; backlog: number; held: number }): string {
+  if (r.status === "budget") return "Review budget used · all wait at $0";
+  if (r.status === "quiet") return "0 due · $0 · no model called";
+  if (r.status === "failed") return `Failed · model error · ${r.held} verdicts saved; they go out with the next run`;
+  const waiting = r.backlog ? ` · ${r.backlog} waiting at $0` : "";
+  const cap = r.status === "cap" ? " · stopped at the monthly cap" : "";
+  if (!r.lines) return `${r.judged} judged · nothing to review · ${usd(r.cost)}${waiting}${cap}`;
+  return `${r.lines} ${r.lines === 1 ? "line" : "lines"} sent to ${r.reviewerName ?? "the reviewers"}${waiting}${cap}`;
+}
+
+/** Approve always: retires are archived at once, recorded as decided by Approve always (§11.9). */
+async function applyAutopilot(rule: RuleRec, lines: FiledLine[], now: string): Promise<number> {
+  if (!lines.length) return 0;
+  const { archiveNode } = await import("../nodes/service.js");
+  const owner = await personById(rule.ownerId);
+  let n = 0;
+  for (const l of lines) {
+    try {
+      await archiveNode(rule.nestId, l.nodeId, owner?.email ?? "memory", { reason: `Forget rule "${rule.name}" (Approve always): ${l.reason}`.slice(0, 280) });
+    } catch (err) {
+      console.error("[memory] autopilot archive failed", l.nodeId, err instanceof Error ? err.message : err);
+      continue;
+    }
+    await addEvent({ nestId: rule.nestId, ruleId: rule.id, kind: "retired", userId: core.APPROVE_ALWAYS, at: now, data: { node_id: l.nodeId, title: l.title, reason: l.reason, verdict: "retire" } });
+    n++;
+  }
+  return n;
+}
+
+// ─── Preview (§11.5) ────────────────────────────────────────────────────
+
+export async function previewRule(nestId: string, caller: Caller, body: { draft?: unknown; config?: unknown; sample_size?: unknown }) {
+  await gate(nestId, caller, "manage");
+  const raw = body.draft ?? body.config;
+  let config: core.ForgetRuleConfig;
+  try {
+    config = core.parseRuleConfig(raw);
+  } catch (err) {
+    if (err instanceof core.RuleConfigError) throw new MemoryError(422, "invalid_rule", err.message, { field: err.field });
+    throw err;
+  }
+  const now = nowIso();
+  const notes = await loadNotes(nestId);
+  const { candidates, matched } = core.selectCandidates(notes.map((n) => n.meta), config, { epoch: 0, nextLooks: {} }, await openLineNodeIds(nestId), now);
+  const s = await getSettings(nestId);
+  const left = Math.max(0, s.weeklyBudget - (await usedThisWeek(nestId, now)));
+  const due = candidates.length;
+  if (!due) {
+    return { matched, due: 0, lines_left_this_week: left, samples: [], estimated_run_cost_usd: 0, text: `${matched} match · 0 due today · nothing to judge · no model called · $0` };
+  }
+  const size = Math.max(1, Math.min(5, Number(body.sample_size) || 5));
+  const judge = await judgeModel(nestId);
+  const byId = new Map(notes.map((n) => [n.meta.id, n]));
+  const cap = await capState(nestId, now);
+  const samples = [];
+  let cost = 0;
+  for (const c of candidates.slice(0, size)) {
+    const note = byId.get(c.nodeId)!;
+    const estimate = core.estimateJudgeCost(note.full.body.length + OVERHEAD_CHARS, config.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS, judge.price);
+    if (cap.spent + cost + estimate > cap.cap) break;
+    try {
+      const out = await judgeNote(judge, note, notes, config);
+      cost += out.cost;
+      samples.push({ node_id: note.meta.id, title: note.meta.title, path: note.meta.path, verdict: out.verdict.verdict, reason: out.verdict.reason });
+    } catch {
+      break;
+    }
+  }
+  cost = round4(cost);
+  if (cost > 0 || samples.length) await addEvent({ nestId, ruleId: null, kind: "cost", at: now, userId: caller.userId, data: { usd: cost, source: "preview", calls: samples.length } });
+  const judgeable = Math.min(due, 2 * left);
+  const perNote = samples.length ? cost / samples.length : 0;
+  const estimated = round4(perNote * judgeable);
+  const waits = Math.max(0, due - left);
+  const text = `${matched} match · ${due} due today · ${left} left this week${waits ? ` · the other ${waits} waits` : ""} · about ${usd(estimated)} a run`;
+  return { matched, due, lines_left_this_week: left, samples, sample_cost_usd: cost, estimated_run_cost_usd: estimated, text };
+}
