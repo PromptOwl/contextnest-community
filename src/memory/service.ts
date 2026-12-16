@@ -1558,3 +1558,25 @@ export async function ruleCard(nestId: string, caller: Caller, body: { name?: un
   };
   return { ctx, config, name, lines };
 }
+
+// ─── The digest pane (My Work) ──────────────────────────────────────────
+
+/** The caller's open Forget digests, across nests: what My Work's digest pane lists. */
+export async function myDigests(caller: Caller) {
+  if (!caller.userId) throw new MemoryError(401, "unauthenticated", "Sign in to see your Forget digests.");
+  const out = [];
+  for (const d of await listDigests({ status: "pending" })) {
+    if (d.reviewerId !== caller.userId) continue;
+    if (caller.nestScope && caller.nestScope !== d.nestId) continue;
+    out.push({ ...(await digestView(d, caller.userId)), nest_name: (await nestRow(d.nestId))?.name ?? null });
+  }
+  return { requests: out };
+}
+
+/** One digest, for its reviewer or the nest's owners and admins. */
+export async function digestDetail(nestId: string, requestId: string, caller: Caller) {
+  const ctx = await gate(nestId, caller, "read");
+  const d = await getDigest(requestId);
+  if (!d || d.nestId !== nestId || (!ctx.manager && d.reviewerId !== ctx.userId)) throw new MemoryError(404, "not_found", "Digest not found.");
+  return { request: await digestView(d, ctx.userId) };
+}

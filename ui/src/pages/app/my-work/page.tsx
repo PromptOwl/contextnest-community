@@ -45,6 +45,7 @@ import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
+import { ForgetDigests, MemoryNotices } from "../../nest/memory/DigestPane";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
 const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
@@ -339,7 +340,10 @@ export default function MyWorkPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUserEmail]);
 
-  const { reviews: reviewItems, requests: requestItems } = splitWorkItems(work.items);
+  // Memory's digests and notices have their own section above the inbox (DigestPane.tsx).
+  const isMemoryItem = (w: api.WorkItem) => (w.target_type as string | undefined) === "document_archive" || (w.type as string) === "memory";
+  const memoryNotices = work.items.filter((w) => (w.type as string) === "memory") as unknown as Array<Record<string, unknown>>;
+  const { reviews: reviewItems, requests: requestItems } = splitWorkItems(work.items.filter((w) => !isMemoryItem(w)));
   const workKey = (w: api.WorkItem) => `${w.nest_id}:${w.node_id}`;
   const listItems = [...reviewItems, ...requestItems];
   const openTaskCount = openTasks(work.assigned).length;
@@ -817,6 +821,10 @@ export default function MyWorkPage() {
 
   return (
     <div className="-mx-8 -my-6 flex flex-col lg:h-[calc(100dvh-var(--my-work-top,64px))]" ref={fitTop} data-testid="my-work">
+      <div className="space-y-3 border-b px-4 py-3 empty:hidden">
+        <ForgetDigests />
+        <MemoryNotices items={memoryNotices} />
+      </div>
       {/* One thin line: what kind of work, and which nest. */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-2" data-testid="my-work-filter-chips">
         {goBack && (

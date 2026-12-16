@@ -6942,3 +6942,123 @@ export async function getDmNest(nestId: string, conversationId: string) {
 export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
   return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
 }
+
+// ─── Memory: Learn and Forget rules (Setup › Memory) ────────────────────
+
+/** One Learn or Forget row as GET /nests/:id/memory answers it. Loose on purpose: Learn and Forget rows share the table. */
+export interface MemoryRuleRow {
+  id: string;
+  name: string;
+  kind?: "learn" | "forget";
+  type?: string;
+  owner?: { name: string } | string | null;
+  state: string;
+  state_lines?: string[];
+  last_run?: { at: string; status: string; due?: number; judged?: number; lines?: number; reviewer?: string | null; cost_usd?: number } | null;
+  next_run?: string | null;
+  proposals_this_month?: number | null;
+  approved_display?: string | null;
+  cost_this_month_usd?: number | null;
+  backlog?: number | null;
+  backlog_display?: string | null;
+  can_pause?: boolean;
+  can_resume?: boolean;
+  can_run?: boolean;
+  can_edit?: boolean;
+  [k: string]: unknown;
+}
+
+export interface MemorySettings {
+  weekly_review_budget: number;
+  used_this_week: number;
+  left_this_week: number;
+  week_resets_at?: string;
+  cost_cap_usd: number;
+  cost_this_month_usd: number;
+  can_change_budget?: boolean;
+  can_change_cap?: boolean;
+  owner_name?: string | null;
+  callout?: string;
+}
+
+export interface MemoryStarter {
+  id: string;
+  name?: string;
+  title?: string;
+  text?: string;
+  due?: number;
+  match_count?: number;
+  config?: unknown;
+}
+
+export interface MemoryScreenData {
+  settings: MemorySettings;
+  strip?: Record<string, unknown>;
+  learn: MemoryRuleRow[];
+  forget: MemoryRuleRow[];
+  starters?: MemoryStarter[];
+  can_manage?: boolean;
+  [k: string]: unknown;
+}
+
+export interface MemoryDigestLine {
+  id: string;
+  node_id: string;
+  verdict: "retire" | "refresh" | "merge" | string;
+  title: string;
+  path?: string;
+  reason: string;
+  ticked?: boolean;
+  can_tick?: boolean;
+  withdrawn?: boolean;
+  withdrawn_text?: string | null;
+  outcome?: string | null;
+  [k: string]: unknown;
+}
+
+export interface MemoryDigest {
+  id: string;
+  nest_id?: string;
+  nest_name?: string | null;
+  status: string;
+  rule_name: string;
+  headline: string;
+  routed_as?: string;
+  came_to_you?: string;
+  can_decide?: boolean;
+  lines: MemoryDigestLine[];
+  [k: string]: unknown;
+}
+
+const memoryPath = (nestId: string, rest = "") => `/nests/${encodeURIComponent(nestId)}/memory${rest}`;
+
+export const getMemory = (nestId: string) => request<MemoryScreenData>(memoryPath(nestId));
+export const getMemoryRule = (nestId: string, ruleId: string) => request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}`));
+export const getMemoryRuleList = (nestId: string, ruleId: string, list: "runs" | "kept" | "retired") =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/${list}`));
+export const createMemoryRule = (nestId: string, body: { kind: "forget"; name: string; config: unknown }) =>
+  request<{ rule_id: string; state: string }>(memoryPath(nestId, "/rules"), { method: "POST", body: JSON.stringify(body) });
+export const previewMemoryRule = (nestId: string, draft: unknown) =>
+  request<any>(memoryPath(nestId, "/preview"), { method: "POST", body: JSON.stringify({ draft, sample_size: 3 }) });
+export const memoryRuleAction = (nestId: string, ruleId: string, action: "run" | "pause" | "resume" | "remove") =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/${action}`), { method: "POST", body: "{}" });
+export const memoryLearnAction = (nestId: string, scheduleId: string, action: "pause" | "resume") =>
+  request<any>(memoryPath(nestId, `/learn/${encodeURIComponent(scheduleId)}/${action}`), { method: "POST", body: "{}" });
+export const setMemoryAutopilot = (nestId: string, ruleId: string, on: boolean) =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/autopilot`), { method: "PUT", body: JSON.stringify({ on }) });
+export const restoreRetiredNote = (nestId: string, nodeId: string) =>
+  request<any>(memoryPath(nestId, `/retired/${encodeURIComponent(nodeId)}/restore`), { method: "POST", body: "{}" });
+export const askRestoreRetiredNote = (nestId: string, nodeId: string, note?: string) =>
+  request<any>(memoryPath(nestId, `/retired/${encodeURIComponent(nodeId)}/ask-restore`), { method: "POST", body: JSON.stringify({ note }) });
+/** The caller's open Forget digests across nests (My Work's digest pane). */
+export const getMyForgetDigests = () => request<{ requests: MemoryDigest[] }>("/deletion-requests/digests");
+export const getForgetDigest = (nestId: string, requestId: string) =>
+  request<{ request: MemoryDigest }>(`/nests/${encodeURIComponent(nestId)}/deletion-requests/${encodeURIComponent(requestId)}`);
+export const decideForgetDigest = (nestId: string, requestId: string, approveLineIds: string[]) =>
+  request<any>(`/nests/${encodeURIComponent(nestId)}/deletion-requests/${encodeURIComponent(requestId)}/decide`, {
+    method: "POST",
+    body: JSON.stringify({ approve_line_ids: approveLineIds }),
+  });
+/** Control room › Memory: every nest's rules (superadmins). */
+export const getControlRoomMemory = (filter?: string) =>
+  request<{ rows: MemoryRuleRow[]; total: number; strip: Record<string, unknown> }>(`/control-room/memory${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);

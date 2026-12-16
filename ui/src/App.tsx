@@ -91,6 +91,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { useAuth } from "./auth/AuthContext";
+import { noteMemoryPath } from "./pages/nest/memory/link";
 
 /** One ancestor in the wiki-link nav chain. */
 export interface BreadcrumbEntry {
@@ -721,7 +722,12 @@ export default function App() {
           // review and external-edits open Stream; settings, collaborators
           // and instructions open Setup on that section.
           ...(() => {
-            const target = nestTabTarget(params.get("tab"), params.get("section"));
+            // /nest/<id>/setup[/memory[/<rule>]] opens Setup (on Memory, PRD Story 1).
+            const memory = noteMemoryPath(window.location.pathname);
+            const target =
+              sub === "setup"
+                ? nestTabTarget("setup", memory ? "memory" : params.get("section"))
+                : nestTabTarget(params.get("tab"), params.get("section"));
             return target ? { tab: target.tab, ...(target.section ? { section: target.section } : {}) } : {};
           })(),
           // ?tab=review&review=<node> (the link in a review email or Slack

@@ -464,7 +464,7 @@ export function ConfirmCardView({
               data-testid="hootie-confirm"
             >
               <Check className="mr-1 h-3.5 w-3.5" aria-hidden />
-              {many ? `Confirm ${chosen.size}` : "Confirm"}
+              {many ? `Confirm ${chosen.size} changes` : "Confirm"}
             </Button>
           )}
           {card.actions.some((a) => a.fields.some((f) => f.editable)) && (

@@ -15,6 +15,7 @@ import { ANON_USER_ID } from "../shared/constants.js";
 import { config } from "../config.js";
 import * as svc from "./service.js";
 import { previewRule, runRule } from "./runner.js";
+import { getDigest } from "./store.js";
 
 type C = Context<AuthEnv>;
 
@@ -86,8 +87,14 @@ export function mountMemoryRuleRoutes(nestsApp: { get: Function; post: Function;
   nestsApp.post(`${base}/learn/:scheduleId/resume`, a, handle((c) => svc.pauseLearn(n(c), c.req.param("scheduleId")!, callerOf(c), false)));
   nestsApp.post(`${base}/retired/:node/restore`, a, handle((c) => svc.restoreNote(n(c), node(c), callerOf(c))));
   nestsApp.post(`${base}/retired/:node/ask-restore`, a, handle(async (c) => svc.askRestore(n(c), node(c), callerOf(c), (await body(c)).note)));
+  nestsApp.get("/:nestId/deletion-requests/:requestId", a, async (c: C, next: () => Promise<void>) => {
+    // Only a Forget digest is answered here; any other request id is the governance routes'.
+    if (!(await getDigest(c.req.param("requestId")!))) return next();
+    return handle((cc) => svc.digestDetail(n(cc), cc.req.param("requestId")!, callerOf(cc)))(c);
+  });
   nestsApp.post("/:nestId/deletion-requests/:requestId/decide", a, handle(async (c) => svc.decideDigest(n(c), c.req.param("requestId")!, callerOf(c), (await body(c)).approve_line_ids)));
 
+  rootApp.get("/deletion-requests/digests", a, handle((c) => svc.myDigests(callerOf(c))));
   rootApp.get("/control-room/memory", a, handle((c) => svc.controlRoom(callerOf(c), c.req.query())));
 
   // context_memory_rules with no credential: the access table's 401 code, in

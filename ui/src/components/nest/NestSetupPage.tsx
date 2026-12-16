@@ -116,7 +116,8 @@ function Step({
       >
         {done ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : n}
       </span>
-      <div className="min-w-0 flex-1">
+      {/* Numbered too (nest-setup-section-3 is Memory for an owner): links and tests name either. */}
+      <div className="min-w-0 flex-1" data-testid={`nest-setup-section-${n}`}>
         <h2 id={`setup-${id}-title`} className="mt-0.5 text-[15px] font-semibold leading-snug">
           {title}
         </h2>
@@ -341,7 +342,7 @@ export function NestSetupPage(props: Props) {
           {...common}
           lead={
             <span className="leading-relaxed">
-              They read the nest and propose changes. Nothing publishes without the review you set. ·{" "}
+              What keeps this nest current, and what retires old notes. Nothing publishes or retires without the review you set. ·{" "}
               <Toggle open={part === "instructions"} onClick={() => toggle("instructions")} testId="nest-setup-instructions">
                 Instructions for agents
               </Toggle>

@@ -85,6 +85,7 @@ import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
 import { NestSetupPage } from "./nest/NestSetupPage";
 import { copyTextWithToast } from "../lib/clipboard";
 import { MetacognitionPanel } from "./MetacognitionPanel";
+import { MemoryScreen } from "../pages/nest/memory/MemoryScreen";
 // Each tab is its own chunk, loaded when first opened.
 const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
 const FieldsTab = lazyChunk(() => import("./nest/FieldsTab").then((m) => ({ default: m.FieldsTab })));
@@ -2046,17 +2047,24 @@ export function NestView({
                 activity: canManageGovernance,
               })}
               agents={
-                !metacognitionEnabled ? (
-                  <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
-                    Agents that keep a nest current are off on this server. A server admin can turn them on.
-                  </p>
-                ) : setupCanAdminister ? (
-                  <MetacognitionPanel nestId={nestId} embedded />
-                ) : (
-                  <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-editor">
-                    An owner or admin sets up the agents that keep {editableName || nestName} current.
-                  </p>
-                )
+                // Setup › Memory: Learn and Forget rules; the agents' own settings sit inside it.
+                <MemoryScreen
+                  nestId={nestId}
+                  nestName={editableName || nestName}
+                  agentSettings={
+                    !metacognitionEnabled ? (
+                      <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
+                        Agents that keep a nest current are off on this server. A server admin can turn them on.
+                      </p>
+                    ) : setupCanAdminister ? (
+                      <MetacognitionPanel nestId={nestId} embedded />
+                    ) : (
+                      <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-editor">
+                        An owner or admin sets up the agents that keep {editableName || nestName} current.
+                      </p>
+                    )
+                  }
+                />
               }
               people={
                 (showAccess || showStewards) ? (
