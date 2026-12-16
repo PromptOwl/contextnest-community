@@ -179,7 +179,7 @@ export function LicensePanel() {
               label={
                 <Counted
                   label="Seats"
-                  help={`${countLine(used, "seats", licensed)} A seat is anyone who writes or approves: the license admin, superadmins, nest owners, and anyone who is an admin, reviewer or editor on a nest. Each person counts once. Viewers, invited people with no role, agents and access keys are free and don't count. Over the limit nobody loses access; only giving someone a new seat is blocked.`}
+                  help={`${countLine(used, "seats", licensed)} A seat is anyone who writes or approves: the license admin, superadmins, nest owners, and nest admins, reviewers and editors. Each person counts once. Viewers, invited people with no role, agents and access keys are free and don't count. Over the limit nobody loses access; only giving someone a new seat is blocked.`}
                 />
               }
             >
