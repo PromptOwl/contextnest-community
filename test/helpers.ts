@@ -161,7 +161,6 @@ export async function createTestApp(
         plan: "enterprise",
         maxUsers: null,
         maxAccountOwners: null,
-        maxSubscribers: null,
         ...(opts.entitlement ?? {}),
       }),
       // isLicenseAdminEmail reads the module-internal currentLicense, which

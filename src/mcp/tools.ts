@@ -2376,7 +2376,7 @@ export async function handleToolCall(
     if (err instanceof BillingConfirmError) {
       status = 409;
       // Same words as Settings → License and the UI dialog.
-      const label: Record<string, string> = { viewer: "viewer", subscriber: "editor", user: "user" };
+      const label: Record<string, string> = { viewer: "viewer", user: "seat" };
       const who = err.changes
         .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");

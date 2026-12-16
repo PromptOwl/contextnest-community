@@ -71,7 +71,7 @@ export class PayloadTooLargeError extends AppError {
 /** A role change would take the server past its pricing plan (402). */
 export class PlanLimitError extends AppError {
   constructor(
-    public limit: "users" | "subscribers" | "account_owners",
+    public limit: "users" | "account_owners",
     public max: number,
     message: string,
   ) {
