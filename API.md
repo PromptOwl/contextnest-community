@@ -1789,7 +1789,7 @@ Response (201): `{ "stewards": [...] }` (multi) or `{ "steward": {...} }` (legac
 Soft-removes (`is_active = 0`).
 
 ### POST `/nests/:nestId/stewards/sync`
-Re-imports stewards from `<nest>/.context/stewards.yaml` if present. Response: `{ "synced": N }`.
+Re-imports stewards from `<nest>/.context/stewards.yaml` if present. Response: `{ "synced": N }`. Every editor, reviewer or admin entry that gives someone a new seat goes through the billing confirm (`409 billing_confirm`) and the plan limit (`402 plan_limit`) before anything changes; a refused sync leaves the stewards as they were. Re-syncing the same roles and adding viewers never asks.
 
 ### GET `/nests/:nestId/nodes/:nodeId/stewards`
 Resolved stewards for one node (priority `document(1) > tag(2) > nest(3)`).

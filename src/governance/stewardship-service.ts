@@ -31,7 +31,7 @@ function personalVerdict(owner: PersonalNestOwner, userEmail: string): Permissio
     : { allowed: false, reason: personalNestRefusal(owner), role: "viewer" };
 }
 import { config, isEmailish } from "../config.js";
-import { assertCanGrant, stewardClass } from "../auth/seats.js";
+import { assertCanGrant, stewardClass, type BillingClass, type GrantChange } from "../auth/seats.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import {
   type EffectiveRole,
@@ -1245,6 +1245,28 @@ export async function syncFromConfig(
 ): Promise<number> {
   const db = getDb();
   let count = 0;
+
+  // Seat check before anything changes (po-1807): a refused sync leaves the roster as it was.
+  // `from` is the person's current steward level here, so re-syncing the same file raises nothing.
+  const current = (await db.all(
+    "SELECT LOWER(user_email) AS email, role FROM stewards WHERE nest_id = ? AND is_active = 1",
+    [nestId],
+  )) as Array<{ email: string; role: string }>;
+  const held = new Map<string, BillingClass>();
+  for (const r of current) if (stewardClass(r.role) === "user") held.set(r.email, "user");
+  const all = [
+    ...(config.nest ?? []),
+    ...Object.values(config.tags ?? {}).flat(),
+    ...Object.values(config.documents ?? {}).flat(),
+  ];
+  const changes: GrantChange[] = [];
+  for (const entry of all) {
+    const email = entry.email.toLowerCase();
+    const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+    const raw = (entry.role || "reviewer") as string;
+    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email) ?? "viewer" });
+  }
+  await assertCanGrant(changes);
 
   // Deactivate existing stewards for this nest (will re-create from config)
   await db.run(
