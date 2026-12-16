@@ -35,6 +35,9 @@ export async function settleLostAccess(nestId: string, userIds: Iterable<string>
     forgetHearing(userId); // their cached "may hear" answers are stale now (PO-1681)
     announceWork(userId, "chat");
   }
+  // Memory rules they owned pass to the nest owner, who is told (Memory §11.12).
+  const { ownerLeft } = await import("../memory/service.js");
+  for (const userId of people) await ownerLeft(nestId, userId);
   await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
 }
 

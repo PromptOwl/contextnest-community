@@ -9,6 +9,7 @@ import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
+import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
@@ -3221,6 +3222,19 @@ export function runMigrations(db: Database.Database): void {
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     })();
     recordMigration("123_surface_approval_dms");
+  }
+  // 124: Memory rules (one Memory screen). Shared DDL with Postgres
+  //   (src/memory/schema-ddl.ts): the rules, the nest budget and cap, the
+  //   ledger; a digest's lines on its deletion request; a distill's source nest.
+  if (!hasMigration("124_memory_rules")) {
+    db.transaction(() => {
+      db.exec(MEMORY_DDL);
+      for (const [table, column, type] of MEMORY_COLUMNS) {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+        if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+    })();
+    recordMigration("124_memory_rules");
   }
 }
 

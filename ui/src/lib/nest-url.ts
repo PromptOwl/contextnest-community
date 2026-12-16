@@ -8,7 +8,8 @@
 // The view segment accepts anything: an unknown or misspelt view must still
 // resolve the nest — the registry decides what the segment means and falls
 // back to the nest page when it means nothing.
-const NEST_PATH = /^\/nest\/([^/]+)(?:\/([^/]+))?\/?$/;
+// Setup › Memory rides one level deeper: /nest/<id>/setup/memory[/<rule>].
+const NEST_PATH = /^\/nest\/([^/]+)(?:\/([^/]+)(?:\/memory(?:\/[^/]+)?)?)?\/?$/;
 
 function decodeSegment(raw: string): string {
   // A malformed escape (a truncated paste ending in "%") throws here; keep

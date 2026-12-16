@@ -38,6 +38,7 @@ import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
+import { MEMORY_RULE_TOOL_DEFINITIONS, MEMORY_READ_KEY_TOOL_VIEWS } from "./memory-rules-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { NEST_AGENT_TOOL_DEFINITIONS } from "./nest-agent-tools.js";
@@ -110,6 +111,8 @@ export function nestToolDefinitions() {
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).
     NEST_SETUP_TOOL_DEFINITION,
+    // Setup › Memory (Learn and Forget rules) and the agents' retire / merge / new proposals.
+    ...MEMORY_RULE_TOOL_DEFINITIONS,
     // Memory snowball (team chat C6, PO-1199): remember / correct / the
     // decision ledger always (document threads too); the channel knowledge
     // view and the watcher follow the channels switch.
@@ -179,7 +182,7 @@ function createMcpServerForNest(
     // can do with it: a narrower schema and read-only hints (AC-AX-06).
     const view =
       capability === "read"
-        ? (READ_KEY_TOOL_VIEWS[tool.name] ?? CHAT_READ_KEY_TOOL_VIEWS[tool.name] ?? HIRE_READ_KEY_TOOL_VIEWS[tool.name])
+        ? (READ_KEY_TOOL_VIEWS[tool.name] ?? CHAT_READ_KEY_TOOL_VIEWS[tool.name] ?? HIRE_READ_KEY_TOOL_VIEWS[tool.name] ?? MEMORY_READ_KEY_TOOL_VIEWS[tool.name])
         : undefined;
     // `client` is validated against the engine's own schema in handleToolCall.
     const shape = toolShape(tool.name, view?.schema ?? tool.inputSchema);

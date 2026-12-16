@@ -58,7 +58,7 @@ const home = (ctx: ProviderContext) => ctx.principal.nestId === null;
 /** Loaded on first use: the MCP registry's modules reach back into the
  *  conversation path, so nothing here is imported at module load. */
 async function load(): Promise<Provider[]> {
-  const [mcp, plate, people, message, external, view, skills, docs, apps, task, handoff] = await Promise.all([
+  const [mcp, plate, people, message, external, view, skills, docs, apps, task, handoff, memory] = await Promise.all([
     import("../mcp-provider.js"),
     import("../plate-provider.js"),
     import("../people.js"),
@@ -70,6 +70,7 @@ async function load(): Promise<Provider[]> {
     import("../app-provider.js"),
     import("../task-provider.js"),
     import("../../agents/handoff-provider.js"),
+    import("../memory-card.js"),
   ]);
   // Tools that are documents (tool-docs.ts), bound to MCP ops or primitives:
   // the app file ops, and a crew lead's hand_off.
@@ -87,6 +88,8 @@ async function load(): Promise<Provider[]> {
   // tool documents as Home, scoped to that one nest (principal.ts).
   return [
     mcp.provider,
+    // Memory rules (context_memory_rules) as a tool of their own, with their card lines.
+    memory.provider,
     { ...plate.provider, enabled: home },
     { ...people.provider, enabled: home },
     { ...message.provider, enabled: (ctx) => home(ctx) && config.TEAM_CHAT_ENABLED },
