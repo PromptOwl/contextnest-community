@@ -20,6 +20,7 @@ import { getPendingReview, submitForReview, approve as approveReview, withdrawRe
 import { listAgents } from "../metacognition/store.js";
 import { storedFieldsOf } from "../nodes/custom-fields.js";
 import { LockedError } from "../shared/errors.js";
+import { writesAllowed } from "../auth/free-tier.js";
 import * as core from "./core.js";
 import {
   addEvent,
@@ -120,6 +121,13 @@ async function memberRole(nestId: string, userId: string): Promise<{ role: strin
 }
 
 /** The access gate every service function starts with (access table 7.3). */
+/** Throws 503 read_only, worded like the server MCP's refusal, when the server takes no writes. */
+export async function assertWritable(userId: string): Promise<void> {
+  if (await writesAllowed()) return;
+  const { readOnlyMessage } = await import("../mcp/server-routes.js");
+  throw new MemoryError(503, "read_only", await readOnlyMessage(userId), { read_only: true });
+}
+
 export async function gate(
   nestId: string,
   caller: Caller,
@@ -139,6 +147,11 @@ export async function gate(
     ...extra,
   });
   if (denial) throw fail(denial);
+  // Read-only server (suspended, offline-locked, or unlicensed past the Free
+  // tier): every Memory change is refused, whichever way it comes in (REST,
+  // per-nest or server MCP, a Hootie card). The same predicate every other
+  // write asks; REST also meets the nest API's own 503 first (rule-routes.ts).
+  if (action !== "read") await assertWritable(caller.userId!);
   const me = (await personById(caller.userId))!;
   return { nestId, nestName: nest!.name, ownerId: nest!.ownerId, userId: me.id, email: me.email, name: me.name, role, manager: role === "owner" || role === "admin" };
 }
@@ -1056,8 +1069,40 @@ export async function memoryWorkItems(userId: string, nestNames: Map<string, str
 }
 
 /** A Learn distill paused or resumed from Memory (owner/admin, or its creator). */
+/** A keep-current agent's Learn row id (lrn_…) back to its node id, or null. */
+function agentOfLearnId(id: string): string | null {
+  if (!id.startsWith("lrn_")) return null;
+  try {
+    return Buffer.from(id.slice(4), "base64url").toString("utf8") || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pause or resume a Learn row in place. A distill (dsch_…) switches its
+ * schedule; a keep-current agent (lrn_…) switches the agent's own `enabled`
+ * flag through the metacognition settings save (a body of only `enabled`
+ * keeps every other setting), so it reads the same in the agent's settings.
+ */
 export async function pauseLearn(nestId: string, scheduleId: string, caller: Caller, paused: boolean) {
   const pre = await gate(nestId, caller, "read");
+  const agentNode = agentOfLearnId(scheduleId);
+  if (agentNode) {
+    const ctx = await gate(nestId, caller, "manage");
+    const agent = (await listAgents(nestId)).find((a) => a.node_id === agentNode);
+    if (!agent) throw new MemoryError(404, "not_found", "Rule not found.");
+    const { configureAgent } = await import("../metacognition/manage.js");
+    try {
+      await configureAgent({ nestId, nodeId: agentNode, body: { enabled: !paused }, savedBy: ctx.email });
+    } catch (err) {
+      // A managed agent (its settings come from elsewhere) says why, and nothing changes.
+      throw new MemoryError(409, "not_changed", err instanceof Error && err.message ? err.message : "This agent couldn't be paused here.");
+    }
+    const now = nowIso();
+    await addEvent({ nestId, ruleId: scheduleId, kind: "learn_paused", userId: ctx.userId, at: now, data: { paused } });
+    return (await learnRows(ctx, now)).find((r) => r.id === scheduleId);
+  }
   const row = (await getDb().get("SELECT * FROM distill_schedules WHERE id = ? AND nest_id = ? AND deleted_at IS NULL", [scheduleId, nestId])) as DistillRow | undefined;
   const ctx = row?.user_id === pre.userId ? await gate(nestId, caller, "run") : await gate(nestId, caller, "manage");
   if (!row) throw new MemoryError(404, "not_found", "Rule not found.");

@@ -3093,7 +3093,8 @@ export function createApp(): Hono<AuthEnv> {
   // Memory (Setup › Memory, its digests' decide, the Control room tab) answers
   // every principal with its own access codes, so it sits ahead of the
   // generic auth and access gate below (src/memory/rule-routes.ts).
-  mountMemoryRuleRoutes(nestsApp, app, flexAuthMiddleware);
+  // readOnlyDenial is defined below; it is only called once a request arrives.
+  mountMemoryRuleRoutes(nestsApp, app, flexAuthMiddleware, (userId) => readOnlyDenial(userId));
 
   // Use flexible auth: open mode = no key needed, key mode = key required.
   // Three per-nest paths additionally honor PromptOwl service tickets —

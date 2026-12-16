@@ -5892,6 +5892,8 @@ export async function chatWithHootie(
     preview?: { layer: "organization" | "person"; text: string };
     /** Home: the document a chip or Reassign is about, by id (PO-1706). */
     ref?: import("../../../src/hootie/briefing-types").NodeRef;
+    /** Setup › Memory: the starter "Set up with Hootie" was clicked on. */
+    memory_starter?: string;
   },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;

@@ -61,9 +61,34 @@ const handle =
     }
   };
 
+/** Why the server refuses writes right now (app.ts readOnlyDenial), or null. */
+export type WriteDenial = (userId: string) => Promise<{ error: string; extra: Record<string, unknown> } | null>;
+
+/**
+ * Auth (Memory's own 401), then the nest API's read-only gate on anything
+ * that is not a GET. These routes sit ahead of nestsApp's `use("*")`, so they
+ * ask the same readOnlyDenial and answer the same 503 body every other nest
+ * write does. Reads stay open.
+ */
+function signedInAndWritable(auth: MiddlewareHandler<AuthEnv>, denial: WriteDenial): MiddlewareHandler<AuthEnv> {
+  const signedIn = memoryAuth(auth);
+  return async (c, next) => {
+    let through = false;
+    const res = await signedIn(c, async () => {
+      through = true;
+    });
+    if (!through) return res;
+    if (c.req.method !== "GET") {
+      const d = await denial(c.get("userId"));
+      if (d) return c.json({ error: d.error, ...d.extra }, 503);
+    }
+    await next();
+  };
+}
+
 /** Registers Memory's routes on the nests app (before its `use("*")` gates) and the Control room on the root app. */
-export function mountMemoryRuleRoutes(nestsApp: { get: Function; post: Function; patch: Function; put: Function }, rootApp: { get: Function }, auth: MiddlewareHandler<AuthEnv>) {
-  const a = memoryAuth(auth);
+export function mountMemoryRuleRoutes(nestsApp: { get: Function; post: Function; patch: Function; put: Function }, rootApp: { get: Function }, auth: MiddlewareHandler<AuthEnv>, denial: WriteDenial) {
+  const a = signedInAndWritable(auth, denial);
   const n = (c: C) => c.req.param("nestId")!;
   const r = (c: C) => c.req.param("ruleId")!;
   const node = (c: C) => decodeURIComponent(c.req.param("node")!);

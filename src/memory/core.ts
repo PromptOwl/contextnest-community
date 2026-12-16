@@ -373,7 +373,13 @@ export function allocateBudget(input: {
   runNowUsedThisWeek: number;
   autopilot: boolean;
   due: number;
-  /** An owner or admin runs it: the nest budget is theirs to spend (no per-rule share). */
+  /**
+   * An owner or admin runs it: no per-rule Run-now share. Deliberate deviation
+   * from EX-3.1 (accepted by the orchestrator, Stage 6b round 2): the share
+   * exists so one editor's Run now can't spend the week for every rule, and
+   * the nest budget is the managers' own to spend. They stay inside it
+   * (`nestLeft` below) and inside the monthly cost cap (runner.ts capState).
+   */
   shareExempt?: boolean;
 }): Allocation {
   const n = input.weeklyBudget;

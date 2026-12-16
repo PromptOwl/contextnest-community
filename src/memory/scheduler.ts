@@ -10,10 +10,13 @@ import * as core from "./core.js";
 import { autoPauseOf, capState, managerIds, notify, syncApproval } from "./service.js";
 import { runRule } from "./runner.js";
 import { allLiveRules, nowIso, saveRule } from "./store.js";
+import { writesAllowed } from "../auth/free-tier.js";
 
 export async function tickMemoryScheduler(): Promise<Array<{ rule_id: string; run_id?: string; skipped?: string }>> {
   const now = nowIso();
   const out: Array<{ rule_id: string; run_id?: string; skipped?: string }> = [];
+  // A read-only server runs nothing, like scheduled distills (distill/schedules.ts).
+  if (!(await writesAllowed())) return out;
   for (const rule of await allLiveRules()) {
     try {
       if ((await syncApproval(rule, now)).inReview) continue;

@@ -221,6 +221,7 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
     runNowUsedThisWeek: runNow,
     autopilot,
     due: due + rule.state.held.length,
+    // Owners and admins skip the per-rule Run-now share, never the nest budget or the cost cap (core.allocateBudget, EX-3.1 deviation).
     shareExempt: !!ctx?.manager,
   });
   const resets = core.weekResets(now);

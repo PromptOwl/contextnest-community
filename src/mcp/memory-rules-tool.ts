@@ -185,9 +185,9 @@ export async function runMemoryTool(toolName: string, args: Record<string, any>,
       case "remove":
         return ok(await svc.removeRule(target, rid, caller));
       case "pause":
-        return ok(rid.startsWith("dsch_") ? await svc.pauseLearn(target, rid, caller, true) : await svc.pauseRule(target, rid, caller, true));
+        return ok(/^(dsch|lrn)_/.test(rid) ? await svc.pauseLearn(target, rid, caller, true) : await svc.pauseRule(target, rid, caller, true));
       case "resume":
-        return ok(rid.startsWith("dsch_") ? await svc.pauseLearn(target, rid, caller, false) : await svc.pauseRule(target, rid, caller, false));
+        return ok(/^(dsch|lrn)_/.test(rid) ? await svc.pauseLearn(target, rid, caller, false) : await svc.pauseRule(target, rid, caller, false));
       case "run":
         return ok(await runner.runRule(target, rid, caller));
       case "set_budget":

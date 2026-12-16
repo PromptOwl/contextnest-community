@@ -131,10 +131,8 @@ export function MemoryScreen({ nestId, nestName, agentSettings }: { nestId: stri
             </div>
           ) : (
             <RuleTable testId="memory-learn-table" columns={LEARN_COLUMNS} rows={data?.learn} loading={loading} stale={stale} onOpen={() => setSettingsOpen(true)} onAct={(r, a) =>
-              // A distill pauses here; an agent's switches are in its settings below.
-              r.type === "distill"
-                ? act(a === "pause" ? "Paused" : "Resumed", () => api.memoryLearnAction(nestId, r.id.replace(/^dsch_/, ""), a === "pause" ? "pause" : "resume"))
-                : setSettingsOpen(true)
+              // A distill or a keep-current agent, paused in place (service.pauseLearn).
+              act(a === "pause" ? "Paused" : "Resumed", () => api.memoryLearnAction(nestId, r.id, a === "pause" ? "pause" : "resume"))
             } />
           )}
         </section>
@@ -152,7 +150,7 @@ export function MemoryScreen({ nestId, nestName, agentSettings }: { nestId: stri
                     {(data.starters ?? []).map((s) => (
                       <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2">
                         <span>{starterText(s)}</span>
-                        <Button size="sm" variant="outline" onClick={() => window.dispatchEvent(hootieOpenEvent(`Set up with Hootie: ${starterName(s)}`))}>
+                        <Button size="sm" variant="outline" onClick={() => window.dispatchEvent(hootieOpenEvent(`Set up with Hootie: ${starterName(s)}`, s.id))}>
                           Set up with Hootie
                         </Button>
                       </li>

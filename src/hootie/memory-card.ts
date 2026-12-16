@@ -10,7 +10,7 @@
  * of them, so a rule and its review_by change apply together or not at all.
  */
 import * as core from "../memory/core.js";
-import { MemoryError, noteVersion, ruleCard } from "../memory/service.js";
+import { MemoryError, assertWritable, noteVersion, ruleCard } from "../memory/service.js";
 import { listRules } from "../memory/store.js";
 import { mcpEntryTool, mcpRegistry, admitted, callAs, type RegistryContext } from "./mcp-provider.js";
 import type { Proposal } from "./confirm.js";
@@ -181,11 +181,23 @@ registerExecutor(
     return failed(out) ? { text: text(out), isError: true } : text(out);
   },
   async (args, at) => {
+    const ro = await readOnlyReason(at.who.userId);
+    if (ro) return ro;
     const note = await noteVersion(at.nestId!, String(at.ref.node_id));
     if (!note || note.archived) return "That note is no longer there to change.";
     return DATE.test(reviewByArgs(args, String(at.ref.node_id)).fields.review_by) ? null : "review_by is a date, YYYY-MM-DD.";
   },
 );
+
+/** A read-only server refuses the change before anything runs (service.assertWritable). */
+async function readOnlyReason(userId: string): Promise<string | null> {
+  try {
+    await assertWritable(userId);
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : "This server is read-only.";
+  }
+}
 
 registerExecutor("memory_capture", async (args, at) => {
   const { review_by, ...rest } = args as Record<string, unknown> & { review_by?: unknown };
@@ -197,4 +209,4 @@ registerExecutor("memory_capture", async (args, at) => {
   else delete send.fields;
   const out = await callAs("context_create", send, { id: at.nestId! } as ReadableNest, who(at), "write");
   return failed(out) ? { text: text(out), isError: true } : text(out);
-});
+}, (_args, at) => readOnlyReason(at.who.userId));
