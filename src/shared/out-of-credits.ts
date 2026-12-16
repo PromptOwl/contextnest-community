@@ -5,17 +5,20 @@
  * latched: the next model call tries the gateway again, and the first one
  * after a top-up answers. Reads, search and writes never look at credits.
  *
- * Admins (server admins and the key's owner) get the admin text and the
- * top-up link; the owner also gets the auto top-up link; everyone else gets
- * one neutral line with no link.
+ * The key's owner gets the admin text with the Top up and auto top-up links.
+ * A server admin who is not the owner gets the admin text and the owner's
+ * email, with no link. Everyone else gets one neutral line with no link.
  */
 import { config } from "../config.js";
-import { getCreditState } from "../auth/license.js";
+import { getCreditState, getLicenseOwnerEmail } from "../auth/license.js";
 import { canSeeLicenseDetail, isLicenseOwnerUser } from "../auth/license-copy.js";
 
 export const OUT_OF_CREDITS_ADMIN =
   "This server has used all its PromptOwl credits. Top up to keep using AI. Nothing else is wrong.";
 export const OUT_OF_CREDITS_NEUTRAL = "AI is paused on this server until your admin adds credits. They've been told.";
+/** A server admin who is not the key's owner: PromptOwl tops up only the owner's account. */
+export const outOfCreditsNotOwner = (ownerEmail: string | null | undefined) =>
+  `${OUT_OF_CREDITS_ADMIN} Only the license owner${ownerEmail ? `, ${ownerEmail},` : ""} can top up.`;
 
 export class OutOfCreditsError extends Error {
   readonly code = "out_of_credits";
@@ -46,11 +49,13 @@ export async function outOfCreditsBody(userId: string | null | undefined): Promi
   auto_top_up_url?: string;
 }> {
   if (!(await canSeeLicenseDetail(userId))) return { code: "out_of_credits", error: OUT_OF_CREDITS_NEUTRAL };
+  // A server admin who is not the owner gets the facts and who can pay, with no link.
+  if (!(await isLicenseOwnerUser(userId))) return { code: "out_of_credits", error: outOfCreditsNotOwner(getLicenseOwnerEmail()) };
   const base = config.PROMPTOWL_API_URL.replace(/\/$/, "");
   return {
     code: "out_of_credits",
     error: OUT_OF_CREDITS_ADMIN,
     top_up_url: getCreditState()?.top_up_url ?? `${base}/credits?topup=open`,
-    ...((await isLicenseOwnerUser(userId)) ? { auto_top_up_url: `${base}/credits?autotopup=1` } : {}),
+    auto_top_up_url: `${base}/credits?autotopup=1`,
   };
 }

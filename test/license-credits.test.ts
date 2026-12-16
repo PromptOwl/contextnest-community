@@ -194,6 +194,11 @@ describe("license routes: credits, upgrade_url, ai_paused", () => {
     expect(r.data.credits?.balance).toBe(CREDITS.balance);
     expect(r.data.credits).not.toHaveProperty("manage_billing_url"); // the owner's own billing portal
     expect(r.data.credits).not.toHaveProperty("fix_payment_url");
+    // PromptOwl opens these for whoever is signed in: the admin would buy for their own account.
+    expect(r.data.credits).not.toHaveProperty("top_up_url");
+    expect(r.data.upgrade_url).toBeNull();
+    expect(r.data.manage_url).toBeNull();
+    expect(r.data.is_owner).toBe(false);
   });
 
   it("S7 Settings → License: the owner gets the Manage billing link", async () => {
@@ -202,13 +207,11 @@ describe("license routes: credits, upgrade_url, ai_paused", () => {
   });
 
   it("S6 EX-3 Settings → License on a Free server links Upgrade to Self-Hosted to the checkout for this key", async () => {
-    for (const u of [owner, admin]) {
-      const r = await jsonRequest(app, "GET", "/admin/license", undefined, u.apiKey);
-      expect(r.status).toBe(200);
-      expect(r.data.plan).toBe("free");
-      expect(r.data.upgrade_url).toBe(`${PO}/community-license?plan=self-hosted&key=wxyz`);
-      expect(r.data.upgrade_url).not.toContain("0123456789");
-    }
+    const r = await jsonRequest(app, "GET", "/admin/license", undefined, owner.apiKey);
+    expect(r.status).toBe(200);
+    expect(r.data.plan).toBe("free");
+    expect(r.data.upgrade_url).toBe(`${PO}/community-license?plan=self-hosted&key=wxyz`);
+    expect(r.data.upgrade_url).not.toContain("0123456789");
   });
 
   it("S2 /admin/license stays admin-only: a member gets 403 and no credits", async () => {
@@ -232,5 +235,32 @@ describe("license routes: credits, upgrade_url, ai_paused", () => {
     }
     const low = await jsonRequest(app, "GET", "/license/status");
     expect(low.data.ai_paused).toBe(false);
+  });
+});
+
+describe("license routes in OPEN mode", () => {
+  it("S2 OPEN mode has no accounts: its one local user gets the owner's billing links", async () => {
+    const env = setupTestEnv();
+    const saved = { key: process.env.PROMPTOWL_KEY, api: process.env.PROMPTOWL_API_URL };
+    process.env.PROMPTOWL_API_URL = PO;
+    try {
+      const app = await createTestApp("open", {
+        ownerEmail: "tst-s7-open-owner@promptowl.ai",
+        entitlement: { plan: "free", maxUsers: 10, maxAccountOwners: 1, maxSubscribers: 0 },
+        credits: JSON.parse(JSON.stringify(CREDITS)),
+      });
+      process.env.PROMPTOWL_KEY = "pk_0123456789abwxyz";
+      const r = await jsonRequest(app, "GET", "/admin/license");
+      expect(r.status).toBe(200);
+      expect(r.data.is_owner).toBe(true);
+      expect(r.data.credits?.top_up_url).toBe(CREDITS.top_up_url);
+      expect(r.data.upgrade_url).toBe(`${PO}/community-license?plan=self-hosted&key=wxyz`);
+    } finally {
+      for (const [k, v] of [["PROMPTOWL_KEY", saved.key], ["PROMPTOWL_API_URL", saved.api]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await env.cleanup();
+    }
   });
 });

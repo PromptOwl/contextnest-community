@@ -39,6 +39,9 @@ beforeAll(async () => {
     licenseLimits: limits,
     licenseOverrides: overrides,
     entitlement,
+    // No credit state, but the key's owner is owner@co.com, as on a real licence:
+    // only the owner gets PromptOwl's billing links.
+    credits: null,
   });
   owner = await registerUser(app, "owner@co.com");
   member = await registerUser(app, "member@co.com");

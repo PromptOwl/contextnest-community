@@ -38,8 +38,14 @@ export async function canSeeLicenseDetail(
   return isLicenseOwnerUser(userId);
 }
 
-/** Is this account the license key's owner (not merely a server admin)? */
+/**
+ * Is this account the license key's owner (not merely a server admin)? Only
+ * the owner gets the billing links: PromptOwl opens them for whoever is signed
+ * in there, so a server admin would buy for their own account. OPEN mode has
+ * no accounts: its one local user acts as the owner.
+ */
 export async function isLicenseOwnerUser(userId: string | null | undefined): Promise<boolean> {
+  if (config.AUTH_MODE === "open") return true;
   const owner = getLicenseOwnerEmail()?.toLowerCase();
   if (!owner || !userId) return false;
   try {

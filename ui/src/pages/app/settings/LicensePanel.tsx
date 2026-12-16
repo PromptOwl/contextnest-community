@@ -224,9 +224,15 @@ export function LicensePanel() {
                   {lic.credits.balance.toLocaleString()} left
                   {lic.credits.state === "out" ? " (AI is paused)" : lic.credits.state === "low" ? " (running low)" : ""}
                 </span>{" "}
-                <a href={lic.credits.top_up_url} target="_blank" rel="noreferrer" className="underline" data-testid="license-top-up">
-                  Top up
-                </a>
+                {lic.credits.top_up_url ? (
+                  <a href={lic.credits.top_up_url} target="_blank" rel="noreferrer" className="underline" data-testid="license-top-up">
+                    Top up
+                  </a>
+                ) : (
+                  <span className="text-muted-foreground" data-testid="license-top-up-owner-only">
+                    Only the license owner can top up.
+                  </span>
+                )}
               </Row>
             )}
             {lic.credits && (
@@ -284,6 +290,11 @@ export function LicensePanel() {
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-3">
+          {!lic.is_owner && (
+            <p className="w-full text-sm text-muted-foreground" data-testid="license-billing-owner-only">
+              Only the license owner{lic.owner_email ? `, ${lic.owner_email},` : ""} can buy seats or change the plan.
+            </p>
+          )}
           {lic.upgrade_url && (
             <Button asChild>
               <a href={lic.upgrade_url} target="_blank" rel="noreferrer" data-testid="license-upgrade-self-hosted">

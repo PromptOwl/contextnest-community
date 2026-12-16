@@ -7,8 +7,10 @@
  * Anthropic SDK and the real Hootie route call it; nothing else is mocked but
  * the licence (test/helpers.ts).
  *
- *  - admins (license owner, server admins) get the admin text and top_up_url;
- *    the owner also gets auto_top_up_url; everyone else gets the neutral line
+ *  - the license owner gets the admin text, top_up_url and auto_top_up_url; a
+ *    server admin who is not the owner gets the admin text, the owner's email
+ *    and no link (PromptOwl tops up whoever is signed in); everyone else gets
+ *    the neutral line
  *  - MCP: OUT_OF_CREDITS with the same text; REST: 402 with the same body
  *  - reads, search and writes never look at credits
  *  - never latched: the next call tries the gateway again
@@ -201,10 +203,11 @@ describe("S2 out of credits on PromptOwl's gateway", () => {
     expect(errorOf(events)).toMatchObject({ code: "out_of_credits", error: ADMIN_TEXT, top_up_url: TOP_UP });
   });
 
-  it("S2 EX-1 a server admin who is not the owner gets the admin message and top_up_url", async () => {
+  it("S2 EX-1 a server admin who is not the owner gets the admin message, the owner's email and no Top up link", async () => {
     const { events } = await chat(admin);
     const err = errorOf(events);
-    expect(err).toMatchObject({ code: "out_of_credits", error: ADMIN_TEXT, top_up_url: TOP_UP });
+    expect(err).toMatchObject({ code: "out_of_credits", error: `${ADMIN_TEXT} Only the license owner, ${OWNER}, can top up.` });
+    expect(err).not.toHaveProperty("top_up_url"); // PromptOwl would top up the admin's own account
   });
 
   it("S7 EX-7 the owner's out-of-credits message also offers Turn on auto top-up; a server admin's does not", async () => {
@@ -232,7 +235,7 @@ describe("S2 out of credits on PromptOwl's gateway", () => {
     }
   });
 
-  it("S2 EX-7 an MCP tool that calls a model returns OUT_OF_CREDITS; top_up_url only for an admin key", async () => {
+  it("S2 EX-7 an MCP tool that calls a model returns OUT_OF_CREDITS; top_up_url only for the owner's key", async () => {
     const asAdmin = await callTool(owner.apiKey, "context_ask_nest", { channel: "general", question: "What are the pricing tiers?" });
     expect(asAdmin.isError, asAdmin.text).toBe(true);
     expect(asAdmin.text).toBe(ADMIN_TEXT);

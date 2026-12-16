@@ -988,22 +988,24 @@ export function createApp(): Hono<AuthEnv> {
       last_checked_at: getLastLicenseCheck(),
       // Own model keys / LLM gateway (licence feature byok), for the License tab.
       byok: hasEntitlement("byok"),
+      // The billing links below open PromptOwl as whoever is signed in there,
+      // so only the key's owner gets them. A server admin who is not the owner
+      // gets a read-only view (PO-1865, PO-1867, PO-1871).
       // PromptOwl's page for this key (plan, Upgrade); ?key= is the last 4 only.
-      manage_url: config.PROMPTOWL_KEY
-        ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
-        : null,
+      manage_url:
+        isOwner && config.PROMPTOWL_KEY
+          ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
+          : null,
       // Free or trial: "Upgrade to Self-Hosted" / "Buy seats" opens the checkout for this key (PO-1869 EX-3).
       upgrade_url:
-        config.PROMPTOWL_KEY && (ent.plan === "free" || ent.plan === "trial")
+        isOwner && config.PROMPTOWL_KEY && (ent.plan === "free" || ent.plan === "trial")
           ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?plan=self-hosted&key=${config.PROMPTOWL_KEY.slice(-4)}`
           : null,
       // The key owner's PromptOwl credits (PO-1865, PO-1871): balance, auto top-up, links.
-      // The billing links open the owner's own Stripe portal: an admin who is
-      // not the owner gets the balance read-only, without them.
       credits: (() => {
         const c = getCreditState();
         if (!c || isOwner) return c;
-        const { manage_billing_url: _m, fix_payment_url: _f, ...rest } = c;
+        const { top_up_url: _t, manage_billing_url: _m, fix_payment_url: _f, ...rest } = c;
         return rest;
       })(),
       // Credit warnings and "Change on PromptOwl" are the key owner's (PO-1865 EX-5).

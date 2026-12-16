@@ -799,7 +799,7 @@ export interface AdminLicense extends LicenseTerms {
 export interface CreditState {
   state: "ok" | "low" | "out";
   balance: number;
-  top_up_url: string;
+  top_up_url?: string; // the owner only
   manage_billing_url?: string; // the owner only
   auto_top_up: { enabled: boolean; threshold: number; amount_usd: number; monthly_cap_usd: number; failed: boolean };
   fix_payment_url?: string;
