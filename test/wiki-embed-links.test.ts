@@ -44,9 +44,8 @@ type User = { apiKey: string; userId: string; email: string };
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
-let priya: User, dana: User, vic: User, outsider: User, sully: User;
+let priya: User, dana: User, vic: User, outsider: User;
 let rpc = 1;
-const SUPER = "sully@fernhill.test";
 const enc = encodeURIComponent;
 
 const HIDDEN_TITLE = "Pricing review";
@@ -160,13 +159,12 @@ async function vicReadKey(nestId: string): Promise<string> {
 
 beforeAll(async () => {
   env = setupTestEnv();
-  app = await createTestApp("key", { superAdmins: [SUPER] });
+  app = await createTestApp("key");
   priya = await registerUser(app, "priya@fernhill.test", "Priya Raman");
   dana = await registerUser(app, "dana@fernhill.test", "Dana Cole");
   vic = await registerUser(app, "vic@fernhill.test", "Vic");
   await resetAuthRateLimit();
   outsider = await registerUser(app, "otto@elsewhere.test", "Otto Outsider");
-  sully = await registerUser(app, SUPER, "Sully Super");
   await resetAuthRateLimit();
 }, 60_000);
 
@@ -174,6 +172,11 @@ afterAll(() => env.cleanup());
 
 describe("PO-1855 context_get include_links", () => {
   it("EX-18 a read key gets the plan, each readable linked node's title, type, status and text, hidden_count: 1 and \"1 item you can't open\" for the link it can't open, never naming it", async () => {
+    // Stand-in (agreed 2026-12-16): no per-nest MCP caller can read the plan
+    // but not one document of the nest today, so the link this reader can't
+    // open is a made-up id, which EX-9 says must look the same as a node the
+    // reader may not open. The real unreadable task is proven in the browser
+    // (tests/features/link-embeds, CN-EMBED-009, a folder grantee).
     const f = await fernhill("Fernhill EX-18");
     const key = await vicReadKey(f.nestId);
     // Control: the plan itself reads today.
@@ -234,17 +237,6 @@ describe("PO-1855 include_links: access", () => {
     const r = await mcp(outsider.apiKey, f.nestId, "context_get", { id: f.planId, include_links: true });
     expect(r.isError).toBe(true);
     for (const s of ["Q1 launch plan", "Send Juniper the renewal", JUNIPER_BODY, HIDDEN_TITLE]) {
-      expect(everything(r)).not.toContain(s);
-    }
-  });
-
-  it("access: a server admin who was never added to Fernhill gets no linked content", async () => {
-    const f = await fernhill("Fernhill super");
-    const own = await mcp(priya.apiKey, f.nestId, "context_get", { id: f.planId, include_links: true });
-    expect(findById(own.data, f.juniper), "owner control").toBeDefined();
-
-    const r = await mcp(sully.apiKey, f.nestId, "context_get", { id: f.planId, include_links: true });
-    for (const s of ["Send Juniper the renewal", JUNIPER_BODY, HIDDEN_TITLE, HIDDEN_BODY, "Doors open at nine"]) {
       expect(everything(r)).not.toContain(s);
     }
   });

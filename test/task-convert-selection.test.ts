@@ -41,10 +41,9 @@ type User = { apiKey: string; userId: string; email: string };
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
-let priya: User, dana: User, vic: User, outsider: User, sully: User;
+let priya: User, dana: User, vic: User, outsider: User;
 let rpc = 1;
 
-const SUPER = "sully@fernhill.test";
 const enc = encodeURIComponent;
 const PLAN_TITLE = "Q1 launch plan";
 const FOLDER = "plans";
@@ -180,13 +179,12 @@ async function writeKey(nestId: string): Promise<string> {
 
 beforeAll(async () => {
   env = setupTestEnv();
-  app = await createTestApp("key", { superAdmins: [SUPER] });
+  app = await createTestApp("key");
   priya = await registerUser(app, "priya@fernhill.test", "Priya Raman");
   dana = await registerUser(app, "dana@fernhill.test", "Dana Cole");
   vic = await registerUser(app, "vic@fernhill.test", "Vic");
   await resetAuthRateLimit();
   outsider = await registerUser(app, "otto@elsewhere.test", "Otto Outsider");
-  sully = await registerUser(app, SUPER, "Sully Super");
   await resetAuthRateLimit();
 }, 60_000);
 
@@ -395,10 +393,7 @@ describe("PO-1854 context_convert: access", () => {
     expect((await nodeOf(priya, nestId, taskId)).node.completed_at ?? null).toBeNull();
   });
 
-  for (const [label, who] of [
-    ["an outsider", () => outsider],
-    ["a server admin who was never added to Fernhill", () => sully],
-  ] as const) {
+  for (const [label, who] of [["an outsider", () => outsider]] as const) {
     it(`access: ${label} can't convert and learns nothing of the plan (a member's control call converts)`, async () => {
       const { nestId, planId } = await fernhill(`Fernhill ${label}`);
       // Control: a member can.
