@@ -3483,7 +3483,7 @@ async function runTool(
         if (!args.title && getId) {
           const archived = await getNodeForCaller(nestId, { id: getId }, ctx.userId, userEmail, { includeArchived: true }).catch(() => null);
           if (archived && isArchived(archived)) {
-            return toolError(`Node ${getId} is archived (retired). Restore it to read it.`, "DOCUMENT_NOT_FOUND", { archived: true });
+            return toolError(`Node ${getId} not found: it is archived (retired). Restore it to read it.`, "DOCUMENT_NOT_FOUND", { archived: true });
           }
         }
         // getNodeForCaller THROWS on a miss and on a denied id alike — both
