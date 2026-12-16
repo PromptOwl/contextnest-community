@@ -174,23 +174,29 @@ export function LicenseBanner({
   const [dismissed, setDismissed] = useState(readDismissal);
 
   // A role grant hit the plan's limit (lib/api dispatches it). The dialog
-  // already shows why; an admin also gets the way to buy seats: on Free or a
-  // trial the Self-Hosted checkout for this key (PO-1867 EX-7), else the plan page.
+  // already shows why; the key's owner also gets the way to buy seats: on Free
+  // or a trial the Self-Hosted checkout for this key (PO-1867 EX-7), else the plan page.
   const upgradeUrl = lic?.upgrade_url;
   const manageUrl = lic?.manage_url;
+  // The links are the key owner's only: another admin is told who can buy.
+  const ownerOnly = lic && !lic.is_owner ? (lic.owner_email ?? "") : null;
   useEffect(() => {
     const url = upgradeUrl || manageUrl;
-    if (!url) return;
+    if (!url && ownerOnly === null) return;
     const onLimit = () =>
       toast("Your plan's limit was reached", {
-        description: upgradeUrl ? "Buy Self-Hosted seats on PromptOwl to add more people." : "Change your plan with PromptOwl to add more people.",
-        action: { label: upgradeUrl ? "Buy seats" : "Manage plan", onClick: () => window.open(url, "_blank", "noopener") },
+        description: !url
+          ? `Only the license owner${ownerOnly ? `, ${ownerOnly},` : ""} can buy seats.`
+          : upgradeUrl
+            ? "Buy Self-Hosted seats on PromptOwl to add more people."
+            : "Change your plan with PromptOwl to add more people.",
+        ...(url ? { action: { label: upgradeUrl ? "Buy seats" : "Manage plan", onClick: () => window.open(url, "_blank", "noopener") } } : {}),
         // Long enough to read the dialog's reason and still click the action.
         duration: 15000,
       });
     window.addEventListener("license:plan-limit", onLimit);
     return () => window.removeEventListener("license:plan-limit", onLimit);
-  }, [upgradeUrl, manageUrl]);
+  }, [upgradeUrl, manageUrl, ownerOnly]);
 
   const credit = lic ? creditNotice(lic.credits, !!lic.is_owner) : null;
   const notice = lic ? adminLicenseNotice(lic) : readOnly ? neutralReadOnlyNotice() : null;
