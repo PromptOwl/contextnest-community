@@ -169,6 +169,7 @@ import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
+import { CONVERT_TOOL, runConvertTool } from "./convert-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -2434,7 +2435,7 @@ export async function handleToolCall(
  * recoverable from history. It now refuses like the rest: the message names
  * the candidate ids, which is a better answer than a coin flip.)
  */
-async function resolveTargetNode(
+export async function resolveTargetNode(
   ctx: Pick<McpToolContext, "storage" | "nestId" | "userId" | "userEmail">,
   args: Record<string, any>,
   /** For approve and send back: someone party to the document's open review
@@ -5759,6 +5760,10 @@ async function runTool(
       // The nest's Setup page, read (PO-1635): always registered.
       if (toolName === NEST_SETUP_TOOL) {
         return runNestSetupTool(args, ctx);
+      }
+      // Make tasks / a document from part of a document (PO-1854).
+      if (toolName === CONVERT_TOOL) {
+        return runConvertTool(args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

@@ -1,0 +1,281 @@
+/**
+ * Make tasks and documents from a selection (PO-1854).
+ *
+ * One operation, shared by the document page (POST …/nodes/:id/convert) and
+ * MCP (`context_convert`): it makes the nodes through the same create path as
+ * the Board's "+ Add task" (createNode: folder, task rules, review rules,
+ * unassigned) and rewrites the source lines in ONE write to the document.
+ * If any part fails, the nodes it made are removed again and the document is
+ * not touched.
+ *
+ * A converted line keeps its own prefix and becomes `[[<id>|<title>]]`
+ * (approved decision 1). The new nodes go in the source document's folder.
+ *
+ * Undo puts each converted line (or section) back and removes the nodes made,
+ * except one somebody changed since: that one stays linked, and the caller is
+ * told who changed it.
+ */
+import type { ContextNode } from "@promptowl/contextnest-engine";
+import { engineCache } from "./engine.js";
+import { createNode, deleteNodeIfUnchanged, derivedNodeId, updateNode } from "./service.js";
+import * as versions from "../governance/version-service.js";
+import * as stewardship from "../governance/stewardship-service.js";
+import { canReadNode } from "../governance/access-guard.js";
+import { displayNames } from "../channels/message-meta.js";
+import { assertSafeNodeId } from "../shared/node-id.js";
+import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import type { ClientMetadata } from "../shared/client-metadata.js";
+
+export type ConvertTo = "task" | "document";
+
+export interface ConvertRequest {
+  /** The selected source lines, as written (`- [ ] Book the venue`). */
+  lines?: string[];
+  /** The heading text of the section to turn into a document. */
+  heading?: string;
+  to: ConvertTo;
+}
+
+/** One node a conversion made, and what it replaced, so Undo can put it back. */
+export interface ConvertMade {
+  id: string;
+  title: string;
+  /** The node's version when it was made: Undo removes it only if still there. */
+  version: number;
+  /** The source text the link replaced (one line, or a whole section). */
+  source: string;
+  /** The line that now links it. */
+  link: string;
+}
+
+export interface Caller {
+  userId: string;
+  userEmail: string;
+  /** "read" for a read-only key: never allowed to convert. */
+  capability?: "read" | "write";
+  client?: ClientMetadata;
+}
+
+/** `- [ ] text` (any bullet, any indent, ticked or not): prefix and text. */
+const CHECKLIST = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*?)\s*$/;
+const LINK_ONLY = /^\[\[[^\]\n]+\]\]$/;
+const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+const FENCE = /^\s*(```|~~~)/;
+
+/** A line's text as a person reads it: links by their label, no emphasis marks. */
+function plain(s: string): string {
+  return s
+    .replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g, (_m, t: string, a?: string) => a ?? t)
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_~`\\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** A checklist line that can become a task: not a bullet, not empty, not already a link. */
+export function taskLine(line: string): { prefix: string; text: string } | null {
+  const m = CHECKLIST.exec(line);
+  if (!m || !m[2].trim() || LINK_ONLY.test(m[2].trim())) return null;
+  return { prefix: m[1], text: m[2] };
+}
+
+/** The document that holds the lines, if the caller may change it. */
+export async function editableSource(nestId: string, docId: string, caller: Caller): Promise<ContextNode> {
+  assertSafeNodeId(docId);
+  const { storage } = await engineCache.get(nestId);
+  const node = await storage.readDocument(docId).catch(() => null);
+  // A document the caller can't read is, to them, not there.
+  if (!node || !(await canReadNode(nestId, docId, caller.userId, caller.userEmail))) {
+    throw new NotFoundError(`Node not found: ${docId}`);
+  }
+  const mayEdit =
+    caller.capability !== "read" &&
+    (await stewardship.canUserEdit(nestId, docId, caller.userEmail)).allowed &&
+    (await stewardship.canCreateInNest(nestId, caller.userEmail));
+  if (!mayEdit) throw new ForbiddenError(`You can't edit ${node.frontmatter.title}.`);
+  return node;
+}
+
+/** The folder a document is in, as createNode takes it (`plans`, or "" at the root). */
+const folderOf = (docId: string) => docId.slice("nodes/".length, Math.max(docId.lastIndexOf("/"), "nodes".length));
+
+/** A free id for `title` in `docId`'s folder, or undefined to let create pick one. */
+async function freeIdNextTo(nestId: string, docId: string, title: string): Promise<string | undefined> {
+  const base = derivedNodeId(title, folderOf(docId));
+  if (!base) return undefined;
+  const { storage } = await engineCache.get(nestId);
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    if (!(await storage.readDocument(id).catch(() => null))) return id;
+  }
+}
+
+interface Planned {
+  /** Line index range [from, to] in the source the link replaces. */
+  from: number;
+  to: number;
+  prefix: string;
+  title: string;
+  content: string;
+}
+
+function planTasks(lines: string[], wanted: string[], docTitle: string): Planned[] {
+  const used = new Set<number>();
+  const out: Planned[] = [];
+  for (const w of wanted) {
+    const want = taskLine(w);
+    if (!want) continue; // a bullet, an empty line or a line already linked
+    const i = lines.findIndex((l, idx) => {
+      if (used.has(idx)) return false;
+      const have = taskLine(l);
+      return !!have && plain(have.text) === plain(want.text);
+    });
+    if (i < 0) throw new ValidationError(`"${plain(want.text)}" isn't in ${docTitle} any more. Reload it and try again.`);
+    used.add(i);
+    const have = taskLine(lines[i])!;
+    out.push({ from: i, to: i, prefix: have.prefix, title: plain(have.text), content: "\n" });
+  }
+  if (out.length === 0) throw new ValidationError("Nothing selected can become a task: pick checklist lines that are not tasks yet.");
+  return out;
+}
+
+function planDocument(lines: string[], heading: string, docTitle: string): Planned[] {
+  let fenced = false;
+  let start = -1;
+  let level = 0;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    if (FENCE.test(lines[i])) fenced = !fenced;
+    if (fenced) continue;
+    const m = HEADING.exec(lines[i]);
+    if (!m) continue;
+    if (start < 0 && plain(m[2]) === plain(heading)) {
+      start = i;
+      level = m[1].length;
+    } else if (start >= 0 && m[1].length <= level) {
+      end = i;
+      break;
+    }
+  }
+  if (start < 0) throw new ValidationError(`There is no heading "${plain(heading)}" in ${docTitle}.`);
+  let last = end - 1;
+  while (last > start && !lines[last].trim()) last--;
+  let first = start + 1;
+  while (first <= last && !lines[first].trim()) first++;
+  const body = lines.slice(first, last + 1).join("\n");
+  return [{ from: start, to: last, prefix: "", title: plain(HEADING.exec(lines[start])![2]), content: body || "\n" }];
+}
+
+/**
+ * Make the tasks (or the document) and rewrite the source in one write.
+ * Returns what was made, for the reply and for Undo.
+ */
+export async function convertSelection(
+  nestId: string,
+  docId: string,
+  req: ConvertRequest,
+  caller: Caller,
+): Promise<{ made: ConvertMade[]; version: number; content: string }> {
+  const doc = await editableSource(nestId, docId, caller);
+  const title = doc.frontmatter.title;
+  const head = await versions.getCurrentVersion(nestId, docId);
+  const lines = (doc.body || "").split("\n");
+  const planned =
+    req.to === "document"
+      ? planDocument(lines, String(req.heading ?? ""), title)
+      : planTasks(lines, Array.isArray(req.lines) ? req.lines.map(String) : [], title);
+
+  const made: ConvertMade[] = [];
+  try {
+    for (const p of planned) {
+      const { node, version } = await createNode(
+        nestId,
+        {
+          id: await freeIdNextTo(nestId, docId, p.title),
+          folder: folderOf(docId),
+          title: p.title,
+          content: p.content,
+          ...(req.to === "task" ? { type: "task" } : {}),
+          client: caller.client,
+        },
+        caller.userEmail,
+      );
+      made.push({
+        id: node.id,
+        title: p.title,
+        version,
+        source: lines.slice(p.from, p.to + 1).join("\n"),
+        link: `${p.prefix}[[${node.id}|${p.title}]]`,
+      });
+    }
+    // Back to front, so earlier ranges keep their line numbers.
+    const next = [...lines];
+    for (let i = planned.length - 1; i >= 0; i--) {
+      next.splice(planned[i].from, planned[i].to - planned[i].from + 1, made[i].link);
+    }
+    const content = next.join("\n");
+    const { version } = await updateNode(nestId, docId, { content, client: caller.client }, caller.userEmail, {
+      expectHead: head,
+    });
+    return { made, version, content };
+  } catch (err) {
+    for (const m of made) await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, m.version).catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Undo a conversion: put each line back and remove the nodes nobody changed.
+ * A node somebody changed since stays, linked; `kept` names who changed it.
+ */
+export async function undoConvert(
+  nestId: string,
+  docId: string,
+  made: ConvertMade[],
+  caller: Caller,
+): Promise<{ kept: Array<{ id: string; title: string; by: string }>; version: number; content: string }> {
+  const doc = await editableSource(nestId, docId, caller);
+  const head = await versions.getCurrentVersion(nestId, docId);
+  const kept: Array<{ id: string; title: string; by: string }> = [];
+  const restore: ConvertMade[] = [];
+  const lines = (doc.body || "").split("\n");
+  // Only what this document still links is undone: Undo can't name an
+  // arbitrary node to remove, or text to write that a conversion didn't take.
+  const linked = (m: ConvertMade) =>
+    typeof m?.id === "string" &&
+    typeof m.link === "string" &&
+    typeof m.source === "string" &&
+    m.link.includes(`[[${m.id}|`) &&
+    lines.some((l) => l.trim() === m.link.trim());
+  for (const m of made.filter(linked)) {
+    assertSafeNodeId(m.id);
+    const now = await versions.getCurrentVersion(nestId, m.id);
+    if (now !== 0 && now !== m.version) {
+      const by = (await versions.getVersionAttribution(nestId, m.id))?.editedBy ?? "";
+      kept.push({ id: m.id, title: m.title, by });
+      continue;
+    }
+    if (now !== 0) {
+      if (!(await stewardship.canUserEdit(nestId, m.id, caller.userEmail)).allowed) {
+        throw new ForbiddenError(`You can't remove ${m.title}.`);
+      }
+      await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, Number(m.version), { client: caller.client });
+    }
+    restore.push(m);
+  }
+  for (const m of restore) {
+    const i = lines.findIndex((l) => l.trim() === m.link.trim());
+    if (i >= 0) lines.splice(i, 1, m.source);
+  }
+  const content = lines.join("\n");
+  const { version } =
+    content === (doc.body || "")
+      ? { version: head }
+      : await updateNode(nestId, docId, { content, client: caller.client }, caller.userEmail, { expectHead: head });
+  const names = await displayNames(kept.map((k) => k.by));
+  return {
+    kept: kept.map((k) => ({ ...k, by: names.get(k.by.toLowerCase()) ?? k.by })),
+    version,
+    content,
+  };
+}

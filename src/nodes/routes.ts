@@ -16,6 +16,7 @@ import { ValidationError, NotFoundError } from "../shared/errors.js";
 // /nests/:nestId/nodes/:nodeId{.+} in app.ts — covers every node route across
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
+import { convertSelection, undoConvert } from "./convert.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -563,6 +564,28 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
 
   const { node, previousId } = await moveNode(nestId, nodeId, body.folder, userEmail);
   return c.json({ ok: true, node: toNodeResponse(node), previousId });
+});
+
+// POST /nests/:nestId/nodes/:nodeId/convert — Make N tasks / Make document
+// (PO-1854): { to: "task", lines } or { to: "document", heading }. Undo is the
+// same route with { undo: <made, as the convert returned it> }. The MCP twin
+// is context_convert; both call nodes/convert.ts.
+nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = c.req.param("nodeId")!;
+  const userId = c.get("userId");
+  const caller = {
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+    client: attributeRequest(c, undefined),
+  };
+  const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
+  if (Array.isArray(body.undo)) {
+    return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
+  }
+  if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
+  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading }, caller));
 });
 
 // Watchers — "tag a person to this node". Watchers of an agent hear when its
