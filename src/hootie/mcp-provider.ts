@@ -530,6 +530,7 @@ async function proposeEntry(
     if (memory.effect) effect = memory.effect;
     if (memory.args) args = memory.args;
   }
+  const samples = memory && "samples" in memory ? memory.samples : undefined;
   // What a call that can overwrite or remove is aimed at, as it stands now:
   // Confirm refuses if it has changed by then (headsOf).
   const heads = nest && TOOL_CLASSIFICATION[entry.name]?.destructiveHint !== false ? await headsOf(nest.id, namedNodes(args)) : {};
@@ -543,6 +544,7 @@ async function proposeEntry(
     ...(memory ? { run: memory.run, ref: { ...memory.ref, ...(Object.keys(heads).length ? { heads } : {}) } } : {}),
     ...(shown.caution ? { caution: shown.caution } : {}),
     ...(diff ? { diff } : {}),
+    ...(samples ? { samples } : {}),
     ...(!memory && Object.keys(heads).length ? { ref: { heads } } : {}),
   });
 }

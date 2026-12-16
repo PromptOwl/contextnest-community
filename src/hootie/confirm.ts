@@ -149,6 +149,8 @@ export interface Proposal {
   diff?: ConfirmAction["diff"];
   /** A page as it would open (the app tools). */
   preview?: ConfirmAction["preview"];
+  /** A Forget rule draft's sample verdicts, on request (memory-card.ts). */
+  samples?: ConfirmAction["samples"];
   caution?: string;
   /** Overrides the policy's effect (an outside tool's own annotations). */
   effect?: ConfirmAction["effect"];
@@ -185,6 +187,7 @@ export function propose(
       ...(p.recipients ? { recipients: p.recipients } : {}),
       ...(p.diff ? { diff: p.diff } : {}),
       ...(p.preview ? { preview: p.preview } : {}),
+      ...(p.samples ? { samples: p.samples } : {}),
     },
     p.args,
     { run: p.run ?? "mcp", ref: p.ref ?? {} },

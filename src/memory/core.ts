@@ -428,19 +428,30 @@ export const BODY_LIMIT = 8000;
 export const LINK_EXCERPT = 500;
 export const MAX_LINKING = 5;
 
+/**
+ * Note text as prompt data: any tag that would open or close a data block
+ * (<note>, </note>, <linking_note>, </linking_note>, in any case and spacing)
+ * has its "<" written as "&lt;", so a note cannot end its block early and
+ * speak outside it. Everything else is left as written (S5).
+ */
+export function neutraliseDelimiters(text: string): string {
+  return text.replace(/<(\s*\/?\s*)(linking_note|note)\b/gi, "&lt;$1$2");
+}
+
 export function buildJudgeRequest(candidate: NoteFull, linking: NoteFull[], prompt: string): { system: string; instruction: string; data: string } {
+  const d = neutraliseDelimiters;
   const newest = [...linking].sort((a, b) => (a.lastPublishedAt < b.lastPublishedAt ? 1 : a.lastPublishedAt > b.lastPublishedAt ? -1 : 0)).slice(0, MAX_LINKING);
   const data = [
     "<note>",
-    `id: ${candidate.id}`,
-    `title: ${candidate.title}`,
-    `path: ${candidate.path}`,
-    `review_by: ${candidate.reviewBy ?? "none"}`,
+    `id: ${d(candidate.id)}`,
+    `title: ${d(candidate.title)}`,
+    `path: ${d(candidate.path)}`,
+    `review_by: ${d(candidate.reviewBy ?? "none")}`,
     `last published: ${candidate.lastPublishedAt}`,
     "body:",
-    candidate.body.slice(0, BODY_LIMIT),
+    d(candidate.body.slice(0, BODY_LIMIT)),
     "</note>",
-    ...newest.flatMap((l) => ["<linking_note>", `id: ${l.id}`, `title: ${l.title}`, `path: ${l.path}`, `last published: ${l.lastPublishedAt}`, "excerpt:", l.body.slice(0, LINK_EXCERPT), "</linking_note>"]),
+    ...newest.flatMap((l) => ["<linking_note>", `id: ${d(l.id)}`, `title: ${d(l.title)}`, `path: ${d(l.path)}`, `last published: ${l.lastPublishedAt}`, "excerpt:", d(l.body.slice(0, LINK_EXCERPT)), "</linking_note>"]),
   ].join("\n");
   return { system: JUDGE_SYSTEM, instruction: `The rule's instructions, from its owner:\n${prompt}`, data };
 }
@@ -626,7 +637,8 @@ export function autopilotRecord(decisions: Decision[], restores: Restore[], rule
     selfApproved: decisions.filter((d) => self(d) && d.deciderId !== APPROVE_ALWAYS).length,
     restores30d: recent.length,
     eligible: recordOk && recent.length === 0,
-    eligibleFrom: recordOk && recent.length ? new Date(ms(recent[0].at) + 30 * DAY_MS).toISOString() : null,
+    // From the latest restore whenever there is one in 30 days, whether or not the rest of the record is met (EX-2a.41).
+    eligibleFrom: recent.length ? new Date(ms(recent[0].at) + 30 * DAY_MS).toISOString() : null,
   };
 }
 

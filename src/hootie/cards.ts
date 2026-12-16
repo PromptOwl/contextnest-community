@@ -75,6 +75,9 @@ export interface ConfirmAction {
    *  same opaque-origin sandbox an artifact draft previews in, with the
    *  table's rows in its nest-data and no write token. */
   preview?: { html: string };
+  /** A Forget rule draft: "Show 3 sample verdicts" asks the nest's preview
+   *  (POST /nests/:id/memory/preview) for this config. Nothing is written (EX-2b.10). */
+  samples?: { config: unknown };
 }
 
 export interface ConfirmCard {

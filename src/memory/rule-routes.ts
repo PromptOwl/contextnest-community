@@ -110,6 +110,7 @@ export function mountMemoryRuleRoutes(nestsApp: { get: Function; post: Function;
   nestsApp.put(`${base}/rules/:ruleId/autopilot`, a, handle(async (c) => svc.setAutopilot(n(c), r(c), callerOf(c), (await body(c)).on)));
   nestsApp.post(`${base}/learn/:scheduleId/pause`, a, handle((c) => svc.pauseLearn(n(c), c.req.param("scheduleId")!, callerOf(c), true)));
   nestsApp.post(`${base}/learn/:scheduleId/resume`, a, handle((c) => svc.pauseLearn(n(c), c.req.param("scheduleId")!, callerOf(c), false)));
+  nestsApp.post(`${base}/ask-access`, a, handle((c) => svc.askAccess(n(c), callerOf(c))));
   nestsApp.post(`${base}/retired/:node/restore`, a, handle((c) => svc.restoreNote(n(c), node(c), callerOf(c))));
   nestsApp.post(`${base}/retired/:node/ask-restore`, a, handle(async (c) => svc.askRestore(n(c), node(c), callerOf(c), (await body(c)).note)));
   nestsApp.get("/:nestId/deletion-requests/:requestId", a, async (c: C, next: () => Promise<void>) => {

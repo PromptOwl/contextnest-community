@@ -41,7 +41,7 @@ function reviewByOnly(args: Record<string, unknown>): string | null {
   return other.length ? null : fields.review_by;
 }
 
-type Overrides = { refused: string } | (Pick<Proposal, "title" | "fields" | "run" | "ref"> & Partial<Pick<Proposal, "effect" | "args">>) | null;
+type Overrides = { refused: string } | (Pick<Proposal, "title" | "fields" | "run" | "ref"> & Partial<Pick<Proposal, "effect" | "args" | "samples">>) | null;
 
 /**
  * The card lines for a memory change, or null for any other call (the generic
@@ -58,13 +58,14 @@ export async function memoryProposal(
   if (tool === MEMORY_TOOL && isRuleWrite(args)) {
     if (!managesNest(nest)) return { refused: cantSetUp(nest) };
     try {
-      const { lines, name } = await ruleCard(nest.id, callerOf(ctx), args);
+      const { lines, name, config } = await ruleCard(nest.id, callerOf(ctx), args);
       const update = String(args.action).toLowerCase() === "update";
       return {
         title: `${update ? "Change Forget rule" : "Forget rule"} · ${name}`,
         effect: update ? "change" : "add",
         run: "memory_rule",
         ref: {},
+        samples: { config },
         fields: [
           { key: "looks_at", label: "Looks at", value: lines.looks_at, editable: false },
           { key: "due_when", label: "Due when", value: lines.due_when, editable: false },
@@ -149,13 +150,16 @@ registerExecutor(
     const nest = { id: at.nestId! } as ReadableNest;
     const out = await callAs(MEMORY_TOOL, args, nest, who(at), "write");
     if (failed(out)) return { text: text(out), isError: true };
-    let ruleId: string | null = null;
+    let saved: { rule_id?: string; state?: string } = {};
     try {
-      ruleId = (typeof out !== "string" && (out.data as { rule_id?: string } | undefined)?.rule_id) || JSON.parse(text(out)).rule_id || null;
+      saved = (typeof out !== "string" && (out.data as typeof saved | undefined)) || JSON.parse(text(out)) || {};
     } catch {
-      ruleId = null;
+      saved = {};
     }
+    const ruleId = saved.rule_id ?? null;
     const link = ruleId ? `${at.who.baseUrl}/nest/${at.nestId}/setup/memory/${ruleId}` : `${at.who.baseUrl}/nest/${at.nestId}/setup/memory`;
+    // A nest without review publishes the rule at once: say so, not "goes to review".
+    if (saved.state === "active") return `Saved. The rule is on and runs on its schedule: ${link}`;
     return `Saved. The rule goes to review before it runs: ${link}`;
   },
   async (args, at) => {

@@ -3,8 +3,10 @@
  *
  * The only place Memory calls the model. One judge call per note through the
  * metacognition model seam (`createTurn`); the judge may use six read-or-propose
- * tools and nothing else. Before every call the run checks the nest's monthly
- * cap against an upper-bound estimate of that call, so the cap is never passed.
+ * tools and nothing else. Before a note is judged the run checks an upper bound
+ * of its first call, and before EVERY call (a note can take up to MAX_TURNS) it
+ * reserves that call's upper bound against the cap, shared by every run and
+ * preview of the nest (spend.ts), so the cap is never passed (S1, S2).
  * Lines go to reviewers as digests (service.fileDigests); a person decides each.
  */
 import { createTurn, estimateCostUsd } from "../metacognition/model.js";
@@ -30,6 +32,7 @@ import {
 } from "./service.js";
 import { addEvent, getRule, getSettings, nowIso, putSettings, releaseRunLock, saveRule, takeRunLock, type RuleRec } from "./store.js";
 import { getDb } from "../db/client.js";
+import { CapReached, SpendSession } from "./spend.js";
 
 export const JUDGE_TOOLS = [
   { name: "search_nest", description: "Search the nest's notes by text. Returns ids and titles.", input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
@@ -91,13 +94,19 @@ function linkingNotes(candidate: NestNote, notes: NestNote[]): core.NoteFull[] {
 export class JudgeFailed extends Error {}
 
 /** One note, judged: the verdict and what it cost. Throws JudgeFailed on a model error. */
-async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule: core.ForgetRuleConfig): Promise<{ verdict: core.Verdict; cost: number; calls: number }> {
+const TOOLS_CHARS = JSON.stringify(JUDGE_TOOLS).length;
+
+async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule: core.ForgetRuleConfig, spend: SpendSession): Promise<{ verdict: core.Verdict; cost: number; calls: number }> {
   const req = core.buildJudgeRequest(candidate.full, linkingNotes(candidate, notes), rule.prompt);
   const messages: any[] = [{ role: "user", content: `${req.instruction}\n\n${req.data}` }];
   let cost = 0;
   let calls = 0;
   let proposed: core.Verdict | null = null;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
+    // This call's upper bound, from what it really sends: the system text, the tools and the conversation so far.
+    const maxOut = rule.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS;
+    const estimate = core.estimateJudgeCost(req.system.length + TOOLS_CHARS + JSON.stringify(messages).length, maxOut, j.price);
+    if (!(await spend.reserve(estimate))) throw new CapReached();
     let res;
     try {
       calls++;
@@ -106,9 +115,12 @@ async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule:
         request: { model: j.model, system: req.system, messages, tools: JUDGE_TOOLS as any, max_tokens: rule.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS },
       });
     } catch (err) {
+      spend.settle(estimate, 0);
       throw new JudgeFailed((err as Error).message || "model error");
     }
-    cost += callCost(j, res.usage as any);
+    const actual = callCost(j, res.usage as any);
+    spend.settle(estimate, actual);
+    cost += actual;
     const content = (res.content ?? []) as any[];
     const uses = content.filter((b) => b?.type === "tool_use");
     if (!uses.length) {
@@ -195,17 +207,21 @@ export async function runRule(nestId: string, ruleId: string, caller: Caller | n
     if (cap.hit) throw new MemoryError(409, "cap_reached", `Monthly cap reached (${core.money(cap.spent)} of ${core.money(cap.cap)}). No model calls until ${core.shortDate(core.nextMonthStart(now))} or a higher cap.`);
   }
   if (!(await takeRunLock(rule.id, now))) throw new MemoryError(409, "already_running", "This rule is already running. Wait for it to finish.");
+  const spend = new SpendSession(nestId, now);
   try {
-    return await runLocked(rule, ctx, trigger, now, slot);
+    return await runLocked(rule, ctx, trigger, now, spend, slot);
   } finally {
+    // Its cost is recorded with the run (or nothing was spent): the nest stops holding it.
+    spend.close();
     await releaseRunLock(rule.id);
   }
 }
 
-async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | null, trigger: "run_now" | "schedule", now: string, slot?: string): Promise<RunResult> {
+async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | null, trigger: "run_now" | "schedule", now: string, spend: SpendSession, slot?: string): Promise<RunResult> {
   const nestId = rule.nestId;
   const settings = await getSettings(nestId);
-  const notes = await loadNotes(nestId);
+  // Only what the rule's owner can read: candidates, the judge's search and read tools, linked notes (§11.2 rule 6, S6).
+  const notes = await loadNotes(nestId, rule.ownerId);
   const open = await openLineNodeIds(nestId);
   const { candidates } = core.selectCandidates(notes.map((n) => n.meta), rule.config, rule.state, open, now);
   const due = candidates.length;
@@ -250,24 +266,28 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
   let error: string | null = null;
   const newHeld: core.HeldVerdict[] = [];
   const autoRetire: FiledLine[] = [];
-  const cap = judge ? await capState(nestId, now) : null;
   const linesAllowed = alloc.linesAllowed;
   for (const c of plan.toJudge) {
     if (!judge) break;
     if (!autopilot && lines.length >= linesAllowed) break;
     const note = byId.get(c.nodeId)!;
     const estimate = core.estimateJudgeCost(note.full.body.length + note.full.title.length + rule.config.prompt.length + OVERHEAD_CHARS, rule.config.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS, judge.price);
-    if (cap!.spent + cost + estimate > cap!.cap) {
+    if (!(await spend.fits(estimate))) {
       status = "cap";
       break;
     }
     let verdict: core.Verdict;
     try {
-      const out = await judgeNote(judge, note, notes, rule.config);
+      const out = await judgeNote(judge, note, notes, rule.config, spend);
       verdict = out.verdict;
       cost += out.cost;
       calls += out.calls;
     } catch (err) {
+      if (err instanceof CapReached) {
+        // A later turn of this note would pass the cap: it gets no verdict and waits.
+        status = "cap";
+        break;
+      }
       calls++;
       status = "failed";
       error = "model error";
@@ -363,6 +383,20 @@ async function applyAutopilot(rule: RuleRec, lines: FiledLine[], now: string): P
 
 // ─── Preview (§11.5) ────────────────────────────────────────────────────
 
+/** One sample verdict as the preview shows it; a retire or merge links the note it names (EX-2a.6). */
+function sampleOf(note: NestNote, v: core.Verdict, byId?: Map<string, NestNote>) {
+  const other = v.verdict === "retire" ? v.newerNodeId : v.verdict === "merge" ? v.survivorNodeId : undefined;
+  const linked = other ? byId?.get(other) : undefined;
+  return {
+    node_id: note.meta.id,
+    title: note.meta.title,
+    path: note.meta.path,
+    verdict: v.verdict,
+    reason: v.reason,
+    ...(other && linked ? { newer_node_id: other, newer_title: linked.meta.title } : {}),
+  };
+}
+
 export async function previewRule(nestId: string, caller: Caller, body: { draft?: unknown; config?: unknown; sample_size?: unknown }) {
   await gate(nestId, caller, "manage");
   const raw = body.draft ?? body.config;
@@ -374,7 +408,8 @@ export async function previewRule(nestId: string, caller: Caller, body: { draft?
     throw err;
   }
   const now = nowIso();
-  const notes = await loadNotes(nestId);
+  // The preview's caller is the would-be owner: it sees what their rule would (S6).
+  const notes = await loadNotes(nestId, caller.userId!);
   const { candidates, matched } = core.selectCandidates(notes.map((n) => n.meta), config, { epoch: 0, nextLooks: {} }, await openLineNodeIds(nestId), now);
   const s = await getSettings(nestId);
   const left = Math.max(0, s.weeklyBudget - (await usedThisWeek(nestId, now)));
@@ -385,23 +420,27 @@ export async function previewRule(nestId: string, caller: Caller, body: { draft?
   const size = Math.max(1, Math.min(5, Number(body.sample_size) || 5));
   const judge = await judgeModel(nestId);
   const byId = new Map(notes.map((n) => [n.meta.id, n]));
-  const cap = await capState(nestId, now);
+  const spend = new SpendSession(nestId, now);
   const samples = [];
   let cost = 0;
-  for (const c of candidates.slice(0, size)) {
-    const note = byId.get(c.nodeId)!;
-    const estimate = core.estimateJudgeCost(note.full.body.length + OVERHEAD_CHARS, config.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS, judge.price);
-    if (cap.spent + cost + estimate > cap.cap) break;
-    try {
-      const out = await judgeNote(judge, note, notes, config);
-      cost += out.cost;
-      samples.push({ node_id: note.meta.id, title: note.meta.title, path: note.meta.path, verdict: out.verdict.verdict, reason: out.verdict.reason });
-    } catch {
-      break;
+  try {
+    for (const c of candidates.slice(0, size)) {
+      const note = byId.get(c.nodeId)!;
+      const estimate = core.estimateJudgeCost(note.full.body.length + note.full.title.length + config.prompt.length + OVERHEAD_CHARS, config.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS, judge.price);
+      if (!(await spend.fits(estimate))) break;
+      try {
+        const out = await judgeNote(judge, note, notes, config, spend);
+        cost += out.cost;
+        samples.push(sampleOf(note, out.verdict, byId));
+      } catch {
+        break;
+      }
     }
+    cost = round4(cost);
+    if (cost > 0 || samples.length) await addEvent({ nestId, ruleId: null, kind: "cost", at: now, userId: caller.userId, data: { usd: cost, source: "preview", calls: samples.length } });
+  } finally {
+    spend.close();
   }
-  cost = round4(cost);
-  if (cost > 0 || samples.length) await addEvent({ nestId, ruleId: null, kind: "cost", at: now, userId: caller.userId, data: { usd: cost, source: "preview", calls: samples.length } });
   const judgeable = Math.min(due, 2 * left);
   const perNote = samples.length ? cost / samples.length : 0;
   const estimated = round4(perNote * judgeable);
