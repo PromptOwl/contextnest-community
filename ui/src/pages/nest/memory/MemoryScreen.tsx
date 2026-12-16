@@ -71,7 +71,7 @@ export function MemoryScreen({ nestId, nestName, agentSettings }: { nestId: stri
   // A superadmin who isn't a member (EX-1.26): who to ask, and where the rules' metadata is. Never a Retry that can't work.
   const denied = q.isError ? ((q.error as api.ApiError | null)?.body as Record<string, unknown> | undefined) : undefined;
   if (q.isError && (q.error as api.ApiError | null)?.status === 403 && denied?.error === "not_a_member") {
-    return <NoAccess nestId={nestId} nestName={String(denied.nest_name ?? nestName)} ownerName={typeof denied.owner_name === "string" ? denied.owner_name : null} />;
+    return <NoAccess nestId={nestId} nestName={String(denied.nest_name ?? nestName)} ownerName={typeof denied.owner_name === "string" ? denied.owner_name : null} alreadyAsked={denied.asked === true} />;
   }
 
   if (ruleId) {
@@ -296,11 +296,16 @@ function RuleRow({ r, stale, forget, onOpen, onAct }: { r: api.MemoryRuleRow; st
   );
 }
 
+/** Nests asked about in this page session: "Asked" holds even while a refetch is still on its way. */
+const askedHere = new Set<string>();
+
 /** Not a member of this nest (a superadmin): ask the owner, or see the metadata in Control room. */
-function NoAccess({ nestId, nestName, ownerName }: { nestId: string; nestName: string; ownerName: string | null }) {
-  const [asked, setAsked] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+function NoAccess({ nestId, nestName, ownerName, alreadyAsked }: { nestId: string; nestName: string; ownerName: string | null; alreadyAsked: boolean }) {
   const owner = ownerName ?? "the owner";
+  // The server says whether an ask is open (`asked` on the 403), so "Asked" survives a refetch or a reload (EX-1.26).
+  const [justAsked, setAsked] = useState<string | null>(null);
+  const asked = justAsked ?? (alreadyAsked || askedHere.has(nestId) ? `Asked ${owner} for access.` : null);
+  const [busy, setBusy] = useState(false);
   return (
     <div className="mx-auto max-w-md space-y-3 py-10 text-center" data-testid="memory-page">
       <div data-testid="memory-no-access" className="space-y-3">
@@ -313,7 +318,9 @@ function NoAccess({ nestId, nestName, ownerName }: { nestId: string; nestName: s
             onClick={async () => {
               setBusy(true);
               try {
-                setAsked((await api.askMemoryAccess(nestId)).text);
+                const r = await api.askMemoryAccess(nestId);
+                askedHere.add(nestId);
+                setAsked(r.text);
               } catch (err) {
                 toast.error((err as Error).message || "That didn't go through. Nothing was changed.");
               } finally {

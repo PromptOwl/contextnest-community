@@ -33,3 +33,6 @@ export function takeMemoryLinkOpened(nestId: string): boolean {
   opened = null;
   return true;
 }
+
+/** A note's address in the web app (opens the document). */
+export const docHref = (nestId: string, nodeId: string) => `/nest/${encodeURIComponent(nestId)}?doc=${encodeURIComponent(nodeId)}`;

@@ -91,7 +91,19 @@ function linkingNotes(candidate: NestNote, notes: NestNote[]): core.NoteFull[] {
     .map((n) => n.full);
 }
 
-export class JudgeFailed extends Error {}
+/** A model error on some turn. `cost`/`calls`: what this note's turns spent before it, the failed call counted. */
+export class JudgeFailed extends Error {
+  constructor(
+    message: string,
+    readonly cost = 0,
+    readonly calls = 0,
+  ) {
+    super(message);
+  }
+}
+
+/** What a judge error says this note already spent (R2-S1): recorded whether the note got a verdict or not. */
+const spentBy = (err: unknown) => (err instanceof CapReached || err instanceof JudgeFailed ? { cost: err.cost, calls: err.calls } : { cost: 0, calls: 1 });
 
 /** One note, judged: the verdict and what it cost. Throws JudgeFailed on a model error. */
 const TOOLS_CHARS = JSON.stringify(JUDGE_TOOLS).length;
@@ -106,7 +118,7 @@ async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule:
     // This call's upper bound, from what it really sends: the system text, the tools and the conversation so far.
     const maxOut = rule.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS;
     const estimate = core.estimateJudgeCost(req.system.length + TOOLS_CHARS + JSON.stringify(messages).length, maxOut, j.price);
-    if (!(await spend.reserve(estimate))) throw new CapReached();
+    if (!(await spend.reserve(estimate))) throw new CapReached(cost, calls);
     let res;
     try {
       calls++;
@@ -116,7 +128,7 @@ async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule:
       });
     } catch (err) {
       spend.settle(estimate, 0);
-      throw new JudgeFailed((err as Error).message || "model error");
+      throw new JudgeFailed((err as Error).message || "model error", cost, calls);
     }
     const actual = callCost(j, res.usage as any);
     spend.settle(estimate, actual);
@@ -125,9 +137,9 @@ async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule:
     const uses = content.filter((b) => b?.type === "tool_use");
     if (!uses.length) {
       const text = content.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join("\n");
-      if (proposed) return { verdict: proposed, cost, calls };
+      if (proposed) return { verdict: onlyKnown(proposed, candidate, notes), cost, calls };
       const v = core.parseVerdict(text);
-      return { verdict: "error" in v ? { verdict: "keep", reason: "No clear verdict; looked at again later." } : v, cost, calls };
+      return { verdict: "error" in v ? { verdict: "keep", reason: "No clear verdict; looked at again later." } : onlyKnown(v, candidate, notes), cost, calls };
     }
     messages.push({ role: "assistant", content });
     const results = [];
@@ -138,7 +150,24 @@ async function judgeNote(j: Judge, candidate: NestNote, notes: NestNote[], rule:
     }
     messages.push({ role: "user", content: results });
   }
-  return { verdict: proposed ?? { verdict: "keep", reason: "No clear verdict; looked at again later." }, cost, calls };
+  return { verdict: proposed ? onlyKnown(proposed, candidate, notes) : { verdict: "keep", reason: "No clear verdict; looked at again later." }, cost, calls };
+}
+
+/**
+ * The newer or surviving note a verdict names must be one of the notes this
+ * run could read (the rule owner's live list), never the judged note itself
+ * (R2-S2): a judge, or text in a note, can't point a digest at anything else.
+ * A retire keeps its verdict without the link; a merge into an unknown note is no merge.
+ */
+function onlyKnown(v: core.Verdict, candidate: NestNote, notes: NestNote[]): core.Verdict {
+  const known = (id: string | undefined) => !!id && id !== candidate.meta.id && notes.some((n) => n.meta.id === id && !n.meta.archived);
+  if (v.verdict === "retire" && v.newerNodeId && !known(v.newerNodeId)) {
+    const { newerNodeId: _drop, ...rest } = v;
+    void _drop;
+    return rest;
+  }
+  if (v.verdict === "merge" && !known(v.survivorNodeId)) return { verdict: "keep", reason: "Proposed a merge into a note this rule can't read; looked at again later." };
+  return v;
 }
 
 const reason280 = (s: unknown) => String(s ?? "").trim().slice(0, 280) || "No reason given.";
@@ -283,12 +312,15 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
       cost += out.cost;
       calls += out.calls;
     } catch (err) {
+      // The turns that already ran were paid for: count them before stopping.
+      const spent = spentBy(err);
+      cost += spent.cost;
+      calls += spent.calls;
       if (err instanceof CapReached) {
         // A later turn of this note would pass the cap: it gets no verdict and waits.
         status = "cap";
         break;
       }
-      calls++;
       status = "failed";
       error = "model error";
       void err;
@@ -423,6 +455,7 @@ export async function previewRule(nestId: string, caller: Caller, body: { draft?
   const spend = new SpendSession(nestId, now);
   const samples = [];
   let cost = 0;
+  let calls = 0;
   try {
     for (const c of candidates.slice(0, size)) {
       const note = byId.get(c.nodeId)!;
@@ -431,13 +464,17 @@ export async function previewRule(nestId: string, caller: Caller, body: { draft?
       try {
         const out = await judgeNote(judge, note, notes, config, spend);
         cost += out.cost;
+        calls += out.calls;
         samples.push(sampleOf(note, out.verdict, byId));
-      } catch {
+      } catch (err) {
+        const spent = spentBy(err);
+        cost += spent.cost;
+        calls += spent.calls;
         break;
       }
     }
     cost = round4(cost);
-    if (cost > 0 || samples.length) await addEvent({ nestId, ruleId: null, kind: "cost", at: now, userId: caller.userId, data: { usd: cost, source: "preview", calls: samples.length } });
+    if (cost > 0 || samples.length) await addEvent({ nestId, ruleId: null, kind: "cost", at: now, userId: caller.userId, data: { usd: cost, source: "preview", calls } });
   } finally {
     spend.close();
   }

@@ -5,7 +5,7 @@
  */
 import { personaNames } from "../metacognition/managed.js";
 import { adminFolderRefusal, adminFolderPathRefusal } from "../surfaces/admin-folders.js";
-import { surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
+import { seesSurfaceDrafts, surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "./readable-body.js";
 import { assertFolderCreatable, assertFolderMovable, assertMovable, folderDeleteOrder, ruleRefusal, scaffold } from "../structure/writes.js";
 import {
@@ -1665,6 +1665,9 @@ async function readableFolderCounts(
  * walk would otherwise name folders that hold nothing they may open, and the
  * mirror's counts would include documents they cannot see.
  */
+/** Where Memory keeps its rule documents (src/memory/service.ts createRule). */
+const MEMORY_RULE_FOLDER = "agents/memory";
+
 export async function listNestFolders(
   nestId: string,
   opts: {
@@ -1699,6 +1702,13 @@ export async function listNestFolders(
       parent = parent.slice(0, parent.lastIndexOf("/"));
       if (!counts.has(parent)) counts.set(parent, 0);
     }
+  }
+  // Memory's rule documents are hidden below write (access-guard isMemoryRuleDoc):
+  // so is their folder, and an "agents" folder that held only it (EX-1.16).
+  if (opts.caller && counts.has(MEMORY_RULE_FOLDER) && !(await seesSurfaceDrafts(nestId, opts.caller.userId))) {
+    for (const p of [...counts.keys()]) if (p === MEMORY_RULE_FOLDER || p.startsWith(`${MEMORY_RULE_FOLDER}/`)) counts.delete(p);
+    const parent = MEMORY_RULE_FOLDER.slice(0, MEMORY_RULE_FOLDER.lastIndexOf("/"));
+    if (!counts.get(parent) && ![...counts.keys()].some((p) => p.startsWith(`${parent}/`))) counts.delete(parent);
   }
   const direct = [...counts].map(([path, count]) => ({ path, count }));
 

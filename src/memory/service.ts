@@ -149,7 +149,8 @@ export async function gate(
   if (denial) {
     // A superadmin who isn't a member is told whose nest it is, so the no-access page can say who to ask (EX-1.26). No rule data.
     if (denial.code === "not_a_member" && nest) {
-      throw new MemoryError(denial.status, denial.code, denial.message, { nest_name: nest.name, owner_name: (await personById(nest.ownerId))?.name ?? null, can_ask_access: true });
+      // `asked`: this person already has an open ask, so the page keeps saying so after any reload (EX-1.26).
+      throw new MemoryError(denial.status, denial.code, denial.message, { nest_name: nest.name, owner_name: (await personById(nest.ownerId))?.name ?? null, can_ask_access: true, asked: await hasOpenAsk(nestId, nest.ownerId, caller.userId!) });
     }
     throw fail(denial);
   }
@@ -1058,18 +1059,23 @@ export async function managerIds(nestId: string): Promise<string[]> {
  * who gets a notice in My Work. Only for that case (403 not_a_member is what
  * the gate answers them); one open ask per person and nest.
  */
+async function hasOpenAsk(nestId: string, ownerId: string, requesterId: string): Promise<boolean> {
+  return (await events({ nestId, kinds: ["notice"], userId: ownerId })).some((e) => e.data.kind === "ask_access" && e.data.requested_by_id === requesterId && !e.data.done);
+}
+
 export async function askAccess(nestId: string, caller: Caller) {
   if (!caller.userId) throw new MemoryError(401, "unauthenticated", "Sign in or send an API key.");
   const nest = await nestRow(nestId);
   if (!nest || (caller.nestScope && caller.nestScope !== nestId)) throw new MemoryError(404, "not_found", core.NOT_FOUND_MESSAGE);
   const { role, superadmin } = await memberRole(nestId, caller.userId);
-  if (role !== "none" || !superadmin) throw new MemoryError(409, "not_needed", "Only a superadmin who isn't a member asks for access here.");
+  // Anyone else outside the nest learns nothing about it, not even that it exists (N-R2-2).
+  if (role === "none" && !superadmin) throw new MemoryError(404, "not_found", core.NOT_FOUND_MESSAGE);
+  if (role !== "none") throw new MemoryError(409, "not_needed", "You're already a member of this nest.");
   if (caller.readOnly) throw new MemoryError(403, "read_only_key", "This key is read-only.");
   await assertWritable(caller.userId);
   const me = (await personById(caller.userId))!;
   const owner = await personById(nest.ownerId);
-  const open = (await events({ nestId, kinds: ["notice"], userId: nest.ownerId })).some((e) => e.data.kind === "ask_access" && e.data.requested_by_id === me.id && !e.data.done);
-  if (!open) {
+  if (!(await hasOpenAsk(nestId, nest.ownerId, me.id))) {
     await notify(nestId, nest.ownerId, {
       kind: "ask_access",
       title: `${me.name} asked for access to ${nest.name}`,
@@ -1218,11 +1224,15 @@ export async function digestsFor(nestId: string, userId: string) {
   return out;
 }
 
-async function digestView(d: DigestRec, viewerId: string) {
+/** A digest as `viewerId` sees it (the gate is the caller's job). Exported for tests. */
+export async function digestView(d: DigestRec, viewerId: string) {
   const rule = d.ruleId ? await getRule(d.nestId, d.ruleId) : null;
   const reviewer = await personById(d.reviewerId);
   const lines = [];
-  for (const l of d.lines) lines.push(await lineView(d, l));
+  // The newer or surviving note is shown only to a viewer who can open it (R2-S2).
+  const others = d.lines.map((l) => l.survivor_node_id ?? l.newer_node_id).filter((x): x is string => !!x);
+  const readable = others.length ? await readableIds(d.nestId, viewerId, others) : new Set<string>();
+  for (const l of d.lines) lines.push(await lineView(d, l, readable));
   const live = lines.filter((l) => l.can_tick).length;
   return {
     id: d.id,
@@ -1249,7 +1259,10 @@ async function digestView(d: DigestRec, viewerId: string) {
   };
 }
 
-async function lineView(d: DigestRec, l: DigestLineRec) {
+/** What a line shows for a note the viewer can't open: no title, no excerpt, no id. */
+export const HIDDEN_NOTE = "a note you can't open";
+
+async function lineView(d: DigestRec, l: DigestLineRec, readable: Set<string>) {
   const current = await noteVersion(d.nestId, l.node_id);
   const withdrawn = d.status === "pending" && l.version !== null && !!current && current.version !== l.version;
   let withdrawnText: string | null = null;
@@ -1260,7 +1273,9 @@ async function lineView(d: DigestRec, l: DigestLineRec) {
     const who = row ? (await personByEmail(row.author))?.name ?? row.author : "Someone";
     withdrawnText = `Withdrawn: ${firstName(who)} edited it on ${core.shortDate(current!.updatedAt ?? nowIso())}, after the verdict. It will be judged again on the next run.`;
   }
-  const other = l.survivor_node_id ?? l.newer_node_id ?? null;
+  const named = l.survivor_node_id ?? l.newer_node_id ?? null;
+  const hidden = !!named && !readable.has(named);
+  const other = hidden ? null : named;
   const otherNote = other ? await noteVersion(d.nestId, other) : null;
   const excerpt = (body: string) => body.replace(/^#.*$/m, "").replace(/\s+/g, " ").trim().slice(0, 140);
   return {
@@ -1272,15 +1287,17 @@ async function lineView(d: DigestRec, l: DigestLineRec) {
     path: l.path,
     reason: l.reason,
     version: l.version,
-    newer_node_id: l.newer_node_id ?? null,
-    newer_title: l.newer_node_id ? otherNote?.title ?? null : null,
-    survivor_node_id: l.survivor_node_id ?? null,
+    newer_node_id: hidden ? null : l.newer_node_id ?? null,
+    newer_title: l.newer_node_id && !hidden ? otherNote?.title ?? null : null,
+    newer_hidden: hidden,
+    hidden_note_text: hidden ? HIDDEN_NOTE : null,
+    survivor_node_id: hidden ? null : l.survivor_node_id ?? null,
     proposed_content: l.proposed_content ?? null,
     merge:
       l.verdict === "merge"
         ? {
             archived: { node_id: l.node_id, title: current?.title ?? l.title, excerpt: excerpt(current?.body ?? ""), label: "Archived on approval" },
-            stays: { node_id: other, title: otherNote?.title ?? other, excerpt: excerpt(otherNote?.body ?? ""), label: "Stays" },
+            stays: hidden ? { node_id: null, title: HIDDEN_NOTE, excerpt: "", label: "Stays", hidden: true } : { node_id: other, title: otherNote?.title ?? other, excerpt: excerpt(otherNote?.body ?? ""), label: "Stays" },
           }
         : null,
     ticked: !withdrawn,

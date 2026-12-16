@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import * as api from "../../../lib/api";
+import { docHref } from "./link";
 
 export interface PreviewSample {
   node_id: string;
@@ -29,7 +30,6 @@ export interface PreviewResult {
 }
 
 const VERDICT: Record<string, string> = { retire: "Retire", keep: "Keep", refresh: "Refresh", merge: "Merge" };
-const docHref = (nestId: string, nodeId: string) => `/nest/${encodeURIComponent(nestId)}?doc=${encodeURIComponent(nodeId)}`;
 
 export function PreviewView({ nestId, result }: { nestId: string; result: PreviewResult }) {
   return (

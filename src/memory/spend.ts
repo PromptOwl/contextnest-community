@@ -27,7 +27,15 @@ async function alone<T>(nestId: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export class CapReached extends Error {}
+/** A note's next turn would pass the cap. `cost`/`calls`: what its earlier turns already spent (recorded, never dropped). */
+export class CapReached extends Error {
+  constructor(
+    readonly cost = 0,
+    readonly calls = 0,
+  ) {
+    super("cap reached");
+  }
+}
 
 /** One run's or one preview's spend: reserve before each call, settle after, close once its cost is recorded. */
 export class SpendSession {

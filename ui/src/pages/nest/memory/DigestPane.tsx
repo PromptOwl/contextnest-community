@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import { keys } from "../../../lib/queries";
+import { docHref } from "./link";
 
 export const digestsKey = [...keys.me, "forget-digests"] as const;
 const VERDICT: Record<string, string> = { retire: "Retire", refresh: "Refresh", merge: "Merge" };
@@ -43,13 +44,13 @@ export function PaneSkeleton() {
 type Outcome = { line_id: string; node_id: string; outcome: string; text?: string };
 
 /** One merge line: both notes, one excerpt each, which goes and which stays (EX-3.6). */
-function MergeNotes({ merge }: { merge: { archived: { title: string; excerpt: string; label: string }; stays: { title: string | null; excerpt: string; label: string } } }) {
+function MergeNotes({ merge }: { merge: { archived: { title: string; excerpt: string; label: string }; stays: { title: string | null; excerpt: string; label: string; hidden?: boolean } } }) {
   return (
     <div className="grid gap-2 sm:grid-cols-2" data-testid="memory-digest-merge">
       {[merge.archived, merge.stays].map((m) => (
         <div key={m.label} className="rounded border bg-muted/30 p-2 text-xs">
           <p className="font-medium">{m.label}</p>
-          <p>“{m.title}”</p>
+          {"hidden" in m && m.hidden ? <p className="text-muted-foreground">{m.title}</p> : <p>“{m.title}”</p>}
           {m.excerpt && <p className="text-muted-foreground">{m.excerpt}</p>}
         </div>
       ))}
@@ -181,6 +182,19 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
                 {l.path ? <span className="text-muted-foreground"> · {l.path}</span> : null}
               </p>
               <p className="text-muted-foreground">{l.withdrawn_text ?? l.reason}</p>
+              {l.verdict === "retire" && (typeof l.newer_node_id === "string" || l.newer_hidden === true) && (
+                // The newer note, when the viewer can open it; otherwise no title (EX-3.2, R2-S2).
+                <p className="text-xs" data-testid="memory-digest-newer">
+                  Newer:{" "}
+                  {typeof l.newer_node_id === "string" ? (
+                    <a className="text-primary underline-offset-2 hover:underline" href={docHref(nestId, l.newer_node_id)} target="_blank" rel="noreferrer">
+                      {String(l.newer_title ?? l.newer_node_id)}
+                    </a>
+                  ) : (
+                    <span className="text-muted-foreground">{String(l.hidden_note_text ?? "a note you can't open")}</span>
+                  )}
+                </p>
+              )}
               {l.merge ? <MergeNotes merge={l.merge as Parameters<typeof MergeNotes>[0]["merge"]} /> : null}
               {l.verdict === "refresh" && typeof l.proposed_content === "string" && (
                 // The judge's new text in full, before anyone approves it (S3). Approving files it as a draft for the nest's review.
