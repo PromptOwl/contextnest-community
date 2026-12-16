@@ -408,6 +408,42 @@ export const newNestTaskRules = (nestName: string): TaskRules => ({
   stage_order: [...NEW_NEST_STAGE_ORDER],
 });
 
+// Common stage names, in workflow order: early ones lead the flow, closing ones end it.
+const EARLY_STAGES = ["icebox", "backlog", "todo", "to-do", "prioritized", "ready", "in-progress", "in-process", "doing", "in-review", "review"];
+const CLOSING_STAGES = ["done", "closed", "cancelled", "canceled", "archived"];
+
+/**
+ * A stage flow for rules that have none, built from the stage values a nest's
+ * tasks already use (`backlog`, not `stage:backlog`). Every other rule is kept.
+ * Null when the rules already have a flow, or no stage is in use and
+ * `orDefault` is off (with it, the new-nest five are used).
+ */
+export function withStageFlowFrom(
+  rules: TaskRules,
+  usedStages: readonly string[],
+  opts: { orDefault?: boolean } = {},
+): TaskRules | null {
+  if (rules.default_stage_tag || rules.stage_order.length > 0) return null;
+  let names = [...new Set(usedStages.map(bareTag).filter((s) => /^[a-z0-9][a-z0-9_-]{0,40}$/.test(s)))];
+  if (names.length === 0) {
+    if (!opts.orDefault) return null;
+    names = [...NEW_NEST_STAGE_ORDER];
+  }
+  const ranked = (list: string[]) => list.filter((s) => names.includes(s));
+  const middle = names.filter((s) => !EARLY_STAGES.includes(s) && !CLOSING_STAGES.includes(s)).sort();
+  const open = [...ranked(EARLY_STAGES), ...middle];
+  // Only closing stages in use: new tasks still need an open one to start in.
+  if (open.length === 0) open.push("backlog");
+  const order = [...open, ...ranked(CLOSING_STAGES)].slice(0, MAX_STAGES);
+  const first = ["icebox", "backlog"].find((s) => order.includes(s)) ?? open[0]!;
+  return {
+    ...rules,
+    exclusive_namespaces: [...new Set([...rules.exclusive_namespaces, "stage"])],
+    default_stage_tag: `stage:${first}`,
+    stage_order: order,
+  };
+}
+
 /** Stored form. */
 export const serializeTaskRules = (rules: TaskRules): string => JSON.stringify(rules);
 
