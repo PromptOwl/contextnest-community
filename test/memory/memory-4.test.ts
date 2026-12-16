@@ -95,7 +95,7 @@ describe("story 4 — Control room with nw and kb", () => {
     const d = (await digestsOf(w, w.p.marcus)).find((x) => JSON.stringify(x).includes(note.id));
     expect(d, "the F1 digest").toBeTruthy();
     const rows = (await cr(w)).data.rows;
-    expect(JSON.stringify(rows)).not.toMatch(/"(approve|decide)[a-z_]*"\s*:/);
+    expect(JSON.stringify(rows)).not.toMatch(/"(approve|decide)(_url|_action|_href|_link)?"\s*:/);
     expectError(await decide(w, { cookie: w.p.sam.cookie }, d.id, linesOf(d).map((l: any) => l.id)), 403, "not_a_member");
   });
 

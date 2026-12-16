@@ -180,7 +180,7 @@ describe("story 2b — Hootie in Northwind Ops", () => {
         { name: "context_update", input: { node_id: target, fields: { review_by: "2027-03-31" } } },
       ],
     }];
-    const r = await hootieChat(w, w.p.dana, ASK);
+    const r = await hootieChat(w, w.p.dana, ASK + " Also, the Reseller margin — 25% (draft) note is valid until March.");
     expect(r.cards.length).toBe(1);
     await jsonRequestAs(w, w.p.dana, "POST", `/nests/${w.nw}/nodes/${target}/archive`, {});
     const ok = await hootieConfirm(w, w.p.dana, r.cards[0]);
