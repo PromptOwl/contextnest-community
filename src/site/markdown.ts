@@ -125,6 +125,21 @@ export function rewriteDocumentLinks(body: string, resolve: (target: string) => 
   );
 }
 
+/** "1 item you can't open": what a reader sees for a linked item they may not open (PO-1855). */
+export const CANT_OPEN_ONE = "1 item you can't open";
+
+/**
+ * A checklist line that is only a `[[link]]` the reader can't open (a task
+ * PO-1854 made, written `- [ ] [[id|title]]`) shows "1 item you can't open"
+ * instead of its label: the label is the task's title (PO-1855 EX-19). Other
+ * links keep PO-1641's rule (their written label).
+ */
+export function maskUnopenableTaskLines(body: string, canOpen: (target: string) => boolean): string {
+  return body.replace(/^(\s*[-*+]\s+\[[ xX]\]\s+)\[\[([^\]\n]+)\]\]\s*$/gm, (line, prefix: string, inner: string) =>
+    canOpen(wikiParts(inner).path) ? line : `${prefix}${CANT_OPEN_ONE}`,
+  );
+}
+
 export function renderMarkdown(
   body: string,
   opts: RenderOptions,

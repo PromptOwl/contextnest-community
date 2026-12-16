@@ -17,6 +17,7 @@ import { ValidationError, NotFoundError } from "../shared/errors.js";
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
 import { convertSelection, undoConvert } from "./convert.js";
+import { linkedNode } from "./wiki-embeds.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -564,6 +565,22 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
 
   const { node, previousId } = await moveNode(nestId, nodeId, body.folder, userEmail);
   return c.json({ ok: true, node: toNodeResponse(node), previousId });
+});
+
+// GET /nests/:nestId/nodes/:nodeId/embed — one linked node as the document
+// page opens it in place (PO-1855): the version this reader gets, its task
+// fields and whether they may edit it. 404 for a node they can't read, the
+// same as one that doesn't exist. MCP twin: context_get { include_links }.
+nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const userId = c.get("userId");
+  const embed = await linkedNode(nestId, c.req.param("nodeId")!, {
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+  });
+  if (!embed) throw new NotFoundError("Not found");
+  return c.json({ embed });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/convert — Make N tasks / Make document

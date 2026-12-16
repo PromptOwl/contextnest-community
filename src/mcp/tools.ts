@@ -170,6 +170,8 @@ import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { CONVERT_TOOL, runConvertTool } from "./convert-tool.js";
+import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
+import { maskUnopenableTaskLines } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -857,6 +859,11 @@ export const TOOL_DEFINITIONS = [
       properties: {
         title: { type: "string", description: "Title of the node" },
         id: { type: "string", description: "ID of the node" },
+        include_links: {
+          type: "boolean",
+          description:
+            "Also return each node this document [[links]] to that you may read (title, type, status, assignee, due, text; one level deep), and hidden_count for the links you can't open, which are never named.",
+        },
       },
     },
   },
@@ -3587,8 +3594,13 @@ async function runTool(
         node.frontmatter.type === "view"
           ? await agentSummaryProse(nestId, node.id, ctx.userId).catch(() => "")
           : "";
+      // Open the links in place (PO-1855): the same answer as the page's embeds.
+      const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx) : null;
+      // A task line linking what the caller can't open says so, never the
+      // link (the same rule as the public page, EX-19).
+      if (linked?.hidden.size) body = maskUnopenableTaskLines(body, (t) => !linked.hidden.has(t));
       return {
-        text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}`,
+        text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
         // `body` is the gated one, not node.body — under stewardship that is
         // the APPROVED snapshot, which can be older than the live draft this
         // frontmatter came from. So the payload carries only the fields the
@@ -3619,6 +3631,7 @@ async function runTool(
                 open_blockers: relations!.open_blockers,
               }
             : {}),
+          ...(linked ? { links: linked.links, hidden_count: linked.hidden_count } : {}),
         },
       };
     }
