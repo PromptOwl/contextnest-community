@@ -45,7 +45,7 @@ import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
-import { DigestPane, MemoryNotices, digestTitle, digestsKey } from "../../nest/memory/DigestPane";
+import { DigestPane, MemoryNotices, PaneSkeleton, digestTitle, digestsKey } from "../../nest/memory/DigestPane";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
 const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
@@ -354,6 +354,10 @@ export default function MyWorkPage() {
   const openDigestRow = digestRows.find((d) => d.id === openDigest) ?? null;
   // The pane shows a digest only on its own queue and while no review is open.
   const shownDigest = queue === "review" && !openRev ? openDigestRow : null;
+  // While the digests load, one placeholder row opens a skeleton pane (EX-3.24).
+  const DIGESTS_LOADING = "loading";
+  const digestsLoading = queue === "review" && digestsQ.isPending;
+  const shownLoading = digestsLoading && !openRev && openDigest === DIGESTS_LOADING;
   const isMemoryItem = (w: api.WorkItem) => (w.target_type as string | undefined) === "document_archive" || (w.type as string) === "memory";
   const memoryNotices = work.items.filter((w) => (w.type as string) === "memory") as unknown as Array<Record<string, unknown>>;
   const { reviews: reviewItems, requests: requestItems } = splitWorkItems(work.items.filter((w) => !isMemoryItem(w)));
@@ -902,7 +906,7 @@ export default function MyWorkPage() {
       {tab === "reviews" ? (
         <div className="min-h-0 flex-1 lg:grid lg:grid-cols-[300px_minmax(0,1fr)]">
           <div
-            className={cn("min-h-0 flex-col border-r lg:flex", openRev || shownDigest ? "hidden" : "flex")}
+            className={cn("min-h-0 flex-col border-r lg:flex", openRev || shownDigest || shownLoading ? "hidden" : "flex")}
             data-testid="my-work-approvals"
           >
             {/* Wraps rather than spill over the pane: "Needs your decision"
@@ -1019,6 +1023,18 @@ export default function MyWorkPage() {
                       Retry
                     </button>
                   </p>
+                )}
+                {digestsLoading && (
+                  <QueueRow
+                    title="Forget digests"
+                    who="Loading…"
+                    when=""
+                    selected={openDigest === DIGESTS_LOADING}
+                    onOpen={() => {
+                      setOpenRev(null);
+                      setOpenDigest(DIGESTS_LOADING);
+                    }}
+                  />
                 )}
                 {queue === "review" &&
                   digestRows.map((d) => {
@@ -1179,10 +1195,12 @@ export default function MyWorkPage() {
             </div>
           </div>
           <div
-            className={cn("min-h-0 min-w-0 overflow-y-auto bg-muted/20 px-5 py-5 lg:block", !openRev && !shownDigest && "hidden")}
+            className={cn("min-h-0 min-w-0 overflow-y-auto bg-muted/20 px-5 py-5 lg:block", !openRev && !shownDigest && !shownLoading && "hidden")}
             data-testid="my-work-review-pane"
           >
-            {shownDigest ? (
+            {shownLoading ? (
+              <PaneSkeleton />
+            ) : shownDigest ? (
               <DigestPane
                 key={shownDigest.id}
                 summary={shownDigest}
