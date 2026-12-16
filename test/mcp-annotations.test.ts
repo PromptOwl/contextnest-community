@@ -103,6 +103,8 @@ const READ_ONLY = [
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
   "context_appearance_update",
+  // Memory: deciding a digest archives the approved notes (restore brings them back).
+  "context_memory_rules",
   // PO-1656: saves a new version of the caller's (or the organization's) instructions.
   "context_hootie_instructions",
   // Templates admin (PO-1620): the server-wide library list.
@@ -287,6 +289,7 @@ async function allDefinedNames(): Promise<string[]> {
   const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
   const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
   const { NEST_SETUP_TOOL_DEFINITION } = await import("../src/mcp/nest-setup-tool.js");
+  const { MEMORY_RULE_TOOL_DEFINITIONS } = await import("../src/mcp/memory-rules-tool.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -298,6 +301,7 @@ async function allDefinedNames(): Promise<string[]> {
     OPENS_ON_TOOL_DEFINITION,
     ...NEST_STREAM_TOOL_DEFINITIONS,
     NEST_SETUP_TOOL_DEFINITION,
+    ...MEMORY_RULE_TOOL_DEFINITIONS,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,
@@ -412,7 +416,7 @@ describe("the classification", () => {
     const { mcpRegistry } = await import("../src/hootie/mcp-provider.js");
     const schemas = new Map(mcpRegistry().map((e) => [e.name, (e.write_schema ?? e.input_schema) as { properties?: Record<string, { enum?: unknown[] }> }]));
     const withReads = Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readActions);
-    expect(withReads.map(([n]) => n).sort()).toEqual(["context_nest_teams", "context_systems"]);
+    expect(withReads.map(([n]) => n).sort()).toEqual(["context_memory_rules", "context_nest_teams", "context_systems"]);
     for (const [name, c] of withReads) {
       expect(c.readOnlyHint, name).toBe(false);
       const declared = schemas.get(name)?.properties?.action?.enum ?? [];

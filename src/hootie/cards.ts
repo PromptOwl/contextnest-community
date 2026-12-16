@@ -84,6 +84,9 @@ export interface ConfirmCard {
   /** Something here removes or changes access: Confirm asks twice. */
   strong: boolean;
   expires_at: string;
+  /** The footer: "Confirm 2 changes" and "Cancel". */
+  confirm_label?: string;
+  cancel_label?: string;
 }
 
 /** What POST /hootie/confirm answers, per action. */

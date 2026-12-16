@@ -94,10 +94,19 @@ export type Executor = (
 
 const executors = new Map<string, Executor>();
 
+/** Asked of every approved action before any of them runs: null, or why it
+ *  can't. One failing check means nothing runs (all or nothing). */
+export type Precheck = (args: Record<string, unknown>, at: Parameters<Executor>[1]) => Promise<string | null>;
+const prechecks = new Map<string, Precheck>();
+
 /** A provider names how its proposals run; Confirm looks the name up. */
-export function registerExecutor(run: string, execute: Executor): void {
+export function registerExecutor(run: string, execute: Executor, precheck?: Precheck): void {
   executors.set(run, execute);
+  if (precheck) prechecks.set(run, precheck);
 }
+
+/** A batch whose precheck failed: nothing ran, and the card stays open. */
+export const NOT_SAVED = "Couldn't save. Nothing was changed. Try again.";
 
 // ─── The gate ───────────────────────────────────────────────────────────
 
@@ -240,7 +249,8 @@ export class Proposals {
     const expires = now + BATCH_TTL_MS;
     const items: Pending[] = this.items.map(({ seat: _seat, ...p }) => p);
     await db.run("INSERT INTO hootie_batches (id, user_id, expires_at, items_json) VALUES (?, ?, ?, ?)", [batch, this.userId, expires, JSON.stringify(items)]);
-    return { kind: "confirm", batch, actions: this.items.map((p) => p.action), strong, expires_at: new Date(expires).toISOString() };
+    const n = this.items.length;
+    return { kind: "confirm", batch, actions: this.items.map((p) => p.action), strong, expires_at: new Date(expires).toISOString(), confirm_label: n === 1 ? "Confirm" : `Confirm ${n} changes`, cancel_label: "Cancel" };
   }
 }
 
@@ -248,6 +258,7 @@ export type ConfirmOutcome =
   | { status: "expired" }
   | { status: "needs_strong" }
   | { status: "cancelled" }
+  | { status: "not_saved"; reason: string }
   | { status: "done"; results: ConfirmResult[] };
 
 /**
@@ -290,6 +301,13 @@ export async function confirmBatch(params: {
   // Asked twice by what runs, edits included: a draft edited to "archived" is a removal.
   const twice = ({ p, args }: (typeof chosen)[number]) => asksTwice(p.action) || asksTwice({ effect: effectOf(p.action.tool, args) });
   if (chosen.some(twice) && !params.strong) return { status: "needs_strong" };
+  // All or nothing: every check before any action runs; a failed one leaves the batch open.
+  const touchedNone = new Set<string>();
+  for (const { p, args } of chosen) {
+    const check = prechecks.get(p.run);
+    const why = check ? await check(args, { who: params.who, tool: p.action.tool, nestId: p.action.nest_id, ref: p.ref, batch: params.batch, touched: touchedNone }).catch((err: Error) => err.message) : null;
+    if (why) return { status: "not_saved", reason: why };
+  }
   // Final: only the request that deletes the row runs it.
   const gone = await db.run("DELETE FROM hootie_batches WHERE id = ?", [params.batch]);
   if (!gone.changes) return { status: "expired" };

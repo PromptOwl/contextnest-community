@@ -1520,3 +1520,41 @@ export async function proposeNewNote(nestId: string, caller: Caller, args: Recor
   }
   return { node_id: created.node.id, review_by: reviewBy, status: "in_review" };
 }
+
+// ─── Hootie's Confirm card for a rule ───────────────────────────────────
+
+/** What a rule draft would do, as the Confirm card lines (EX-2b.1, EX-2b.9). Gated like create: owners and admins. */
+export async function ruleCard(nestId: string, caller: Caller, body: { name?: unknown; config?: unknown; rule_id?: unknown }) {
+  const ctx = await gate(nestId, caller, "manage");
+  const now = nowIso();
+  const rule = typeof body.rule_id === "string" ? await getRule(nestId, body.rule_id) : null;
+  const config = body.config === undefined && rule ? rule.config : parseConfig(body.config);
+  const name = body.name === undefined && rule ? rule.name : parseName(body.name);
+  const notes = (await loadNotes(nestId)).map((n) => n.meta);
+  const { candidates } = core.selectCandidates(notes, config, { epoch: 0, nextLooks: {} }, await openLineNodeIds(nestId), now);
+  const routing = await stewardMap(nestId);
+  const owner = (await personById(ctx.ownerId))?.name ?? "the owner";
+  const reviewer = config.scope.folders.length
+    ? (
+        await Promise.all(
+          config.scope.folders.map(async (f) => {
+            const id = core.resolveReviewer({ path: f, tags: [] }, routing, ctx.ownerId, () => true);
+            const who = (await personById(id))?.name ?? owner;
+            return id === ctx.ownerId && !routing.folders[f] ? `${who}, owner of ${ctx.nestName}` : `${who}, steward of ${f}`;
+          }),
+        )
+      ).join("; ")
+    : `The steward of each note's folder, falling back to ${owner}`;
+  const s = await settingsView(ctx, now);
+  const lines = {
+    name,
+    looks_at: core.scopeLabel(config),
+    due_when: core.dueLabel(config),
+    prompt: config.prompt,
+    cadence: `${core.cadenceLabel(config.cadence)} · First run ${core.dayLongDate(core.nextSlot(config.cadence, now))}`,
+    matches: `${candidates.length} match`,
+    reviewer,
+    budget: `Uses the nest review budget: ${s.weekly_review_budget} a week · ${s.left_this_week} left`,
+  };
+  return { ctx, config, name, lines };
+}

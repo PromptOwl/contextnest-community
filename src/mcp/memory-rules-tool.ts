@@ -49,23 +49,23 @@ const Config = z.record(z.string(), z.unknown()).describe("A Forget rule: {scope
 export const MemoryRulesInput = z.object({
   action: z.enum(MEMORY_ACTIONS).meta({ "x-open-enum": true, description: "What to do. Retiring archives (restore brings a note back); nothing here removes a note for good." }),
   nest: z.string().optional().describe("The nest id (defaults to this endpoint's nest)."),
-  rule_id: z.string().optional(),
+  rule_id: z.string().optional().describe("The rule (get, preview, update, remove, pause, resume, run, set_autopilot, list_retired)."),
   kind: z.string().optional().describe('create: "forget" (Learn rules are agents and distills).'),
-  name: z.string().optional(),
+  name: z.string().optional().describe("create/update: the rule's name, at most 80 characters."),
   config: Config.optional(),
   draft: Config.optional().describe("preview: the rule to try, judged on up to 5 due notes; nothing is written."),
-  sample_size: z.number().int().optional(),
-  scope: z.record(z.string(), z.unknown()).optional(),
-  due_when: z.record(z.string(), z.unknown()).optional(),
-  prompt: z.string().optional(),
-  cadence: z.record(z.string(), z.unknown()).optional(),
-  weekly_review_budget: z.number().int().optional(),
-  cost_cap_usd: z.number().optional(),
+  sample_size: z.number().int().optional().describe("preview: how many due notes to judge (at most 5)."),
+  scope: z.record(z.string(), z.unknown()).optional().describe("create/update, instead of config: {folders, tags}."),
+  due_when: z.record(z.string(), z.unknown()).optional().describe("create/update, instead of config: {review_by_passed?, untouched_days?}."),
+  prompt: z.string().optional().describe("create/update, instead of config: what the rule tells the judge."),
+  cadence: z.record(z.string(), z.unknown()).optional().describe("create/update, instead of config: {unit: day|week|quarter, every, weekday?, at}."),
+  weekly_review_budget: z.number().int().optional().describe("set_budget: digest lines a week for the whole nest (owners and admins)."),
+  cost_cap_usd: z.number().optional().describe("set_budget: the monthly AI cost cap in USD (owner only)."),
   on: z.boolean().optional().describe("set_autopilot: Approve always on or off."),
-  node_id: z.string().optional(),
-  note: z.string().optional(),
-  request_id: z.string().optional(),
-  approve_line_ids: z.array(z.string()).optional(),
+  node_id: z.string().optional().describe("restore/ask_restore: the retired note."),
+  note: z.string().optional().describe("ask_restore: why, for the owner and admins."),
+  request_id: z.string().optional().describe("decide_digest: the digest (a deletion request id)."),
+  approve_line_ids: z.array(z.string()).optional().describe("decide_digest: the lines to approve; the rest are kept."),
 });
 
 export const MEMORY_RULES_TOOL_DEFINITION = {
@@ -78,7 +78,7 @@ export const MEMORY_RULES_TOOL_DEFINITION = {
 };
 
 export const ProposeRetireInput = z.object({
-  node_id: z.string(),
+  node_id: z.string().describe("The note to retire."),
   reason: z.string().describe("Why, in at most 280 characters, for the reviewer."),
   newer_node_id: z.string().optional().describe("The note that replaces it, if any."),
 });
@@ -91,7 +91,7 @@ export const PROPOSE_RETIRE_TOOL_DEFINITION = {
 export const ProposeMergeInput = z.object({
   node_id: z.string().describe("The note that would be archived."),
   into_node_id: z.string().describe("The note that stays."),
-  reason: z.string(),
+  reason: z.string().describe("Why, in at most 280 characters, for the reviewer."),
 });
 export const PROPOSE_MERGE_TOOL_DEFINITION = {
   name: PROPOSE_MERGE_TOOL,
@@ -100,17 +100,33 @@ export const PROPOSE_MERGE_TOOL_DEFINITION = {
 };
 
 export const ProposeNewInput = z.object({
-  title: z.string(),
-  content: z.string(),
-  folder: z.string().optional(),
-  tags: z.array(z.string()).optional(),
+  title: z.string().describe("The new note's title."),
+  content: z.string().describe("The note's markdown."),
+  folder: z.string().optional().describe("Where it goes, e.g. customers."),
+  tags: z.array(z.string()).optional().describe("Tags for the note."),
   review_by: z.string().optional().describe("YYYY-MM-DD: when this note's content stops being true (a contract end, a price valid until)."),
-  note: z.string().optional(),
+  note: z.string().optional().describe("A note for the reviewer."),
 });
 export const PROPOSE_NEW_TOOL_DEFINITION = {
   name: PROPOSE_NEW_TOOL,
   description: "Propose a new note. It is created as a draft and sent for review. Give review_by when the content has an end date, so a Forget rule can look at it then.",
   inputSchema: mcpInputSchema(ProposeNewInput),
+};
+
+/** What a read-only key is offered: the read actions and read-only hints (as READ_KEY_TOOL_VIEWS). */
+export const MEMORY_READ_KEY_TOOL_VIEWS: Record<string, { description: string; schema: { type: "object"; properties: Record<string, unknown> }; annotations: { title: string; readOnlyHint: boolean; destructiveHint: boolean; openWorldHint: boolean } }> = {
+  [MEMORY_RULES_TOOL]: {
+    description: "Setup › Memory, read only: list the nest's Learn and Forget rules, get one rule, or list what a rule retired. This key is read-only: it cannot create, change, run or decide anything.",
+    schema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "get", "list_retired"], "x-open-enum": true, description: "list, get (rule_id) or list_retired (rule_id)." },
+        nest: { type: "string", description: "The nest id (defaults to this endpoint's nest)." },
+        rule_id: { type: "string", description: "The rule (get, list_retired)." },
+      },
+    },
+    annotations: { title: "Memory rules", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
 };
 
 export const MEMORY_RULE_TOOL_DEFINITIONS = [MEMORY_RULES_TOOL_DEFINITION, PROPOSE_RETIRE_TOOL_DEFINITION, PROPOSE_MERGE_TOOL_DEFINITION, PROPOSE_NEW_TOOL_DEFINITION];
