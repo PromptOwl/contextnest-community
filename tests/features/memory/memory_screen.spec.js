@@ -24,6 +24,16 @@ import MyWorkPage from '../../src/page_factory/app/my_work_page.js';
 import { stubMemory, stubDigest, digest, stubControlRoomMemory } from '../../src/lib/memory_stubs.js';
 
 const primaryRole = samples.primary_user ?? null;
+/**
+ * The primary account's signed-in page. Playwright's default `page` has no
+ * session; the role fixture signs in only `primary_user.page` (base_test.js).
+ * @returns {Promise<import('@playwright/test').Page>}
+ */
+async function signedIn(primary_user) {
+  await primary_user.initialize();
+  return primary_user.page;
+}
+
 /** @type {{ nestId: string } | null} */
 let seeded = null;
 
@@ -37,7 +47,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     seeded = { nestId: nest.id };
   });
 
-  test('EX-1.1 the rule-list request has not answered yet: both tables show their column headers with 3 skeleton rows each; no empty-state copy appears while loading', async ({ page }) => {
+  test('EX-1.1 the rule-list request has not answered yet: both tables show their column headers with 3 skeleton rows each; no empty-state copy appears while loading', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubMemory(page, seeded.nestId, 'pending');
     await memory.goto(seeded.nestId);
@@ -48,7 +59,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(page.getByText(/Nothing is (learning|being forgotten)/)).toHaveCount(0);
   });
 
-  test('EX-1.2 (screen) Dana opens Memory: the Learn table has no Backlog column; Setup section 3 is titled "Memory"', async ({ page }) => {
+  test('EX-1.2 (screen) Dana opens Memory: the Learn table has no Backlog column; Setup section 3 is titled "Memory"', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubMemory(page, seeded.nestId);
     await memory.goto(seeded.nestId);
@@ -60,7 +72,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.setupSection(3)).not.toContainText('Metacognition agents');
   });
 
-  test('EX-1.4 (screen) the strip reads "AI cost this month $3.20 of $40.00 cap" and "Review budget this week 9 of 25 digest lines · 16 left"', async ({ page }) => {
+  test('EX-1.4 (screen) the strip reads "AI cost this month $3.20 of $40.00 cap" and "Review budget this week 9 of 25 digest lines · 16 left"', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubMemory(page, seeded.nestId);
     await memory.goto(seeded.nestId);
@@ -68,16 +81,18 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.stripBudget).toContainText('Review budget this week 9 of 25 digest lines · 16 left');
   });
 
-  test('EX-1.5 (screen) a nest with no rules: Learn shows "Nothing is learning into this nest yet" with "Add a Learn rule" and "Ask Hootie to suggest one"; Forget shows "Nothing is being forgotten, so agents can still quote old notes", two starters each with "Set up with Hootie", and "Add a Forget rule"; the strip reads "0 of 25 digest lines · 25 left"', async ({ page }) => {
+  test('EX-1.5 (screen) a nest with no rules: Learn shows "Nothing is learning into this nest yet" with "Add a Learn rule" and "Ask Hootie to suggest one"; Forget shows "Nothing is being forgotten, so agents can still quote old notes", two starters each with "Set up with Hootie", and "Add a Forget rule"; the strip reads "0 of 25 digest lines · 25 left"', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubMemory(page, seeded.nestId, {
-      settings: { weekly_review_budget: 25, used_this_week: 0, left_this_week: 25, week_resets_at: '2026-12-21T00:00:00Z', cost_cap_usd: 40, cost_this_month_usd: 0 },
+      settings: { weekly_review_budget: 25, used_this_week: 0, left_this_week: 25, week_resets_at: '2026-12-21T00:00:00Z', cost_cap_usd: 40, cost_this_month_usd: 0, can_change_budget: true, can_change_cap: true },
       strip: {},
       learn: [],
       forget: [],
       starters: [
-        { id: 'expired_review_by', title: 'Watch expired review_by dates', match_count: 12 },
-        { id: 'old_meetings', title: 'Retire meeting notes older than 180 days', match_count: 84 },
+        // Starter shape is not in the PRD (questions.md Q26).
+        { id: 'expired_review_by', title: 'Watch expired review_by dates', match_count: 12, config: { scope: { folders: [], tags: [] }, due_when: { review_by_passed: true }, prompt: 'Retire a note whose review_by has passed if a newer note replaces it. Otherwise ask its owner to refresh it.', cadence: { unit: 'day', every: 1, at: '06:00' } } },
+        { id: 'old_meetings', title: 'Retire meeting notes older than 180 days', match_count: 84, config: { scope: { folders: ['/meetings'], tags: [] }, due_when: { untouched_days: 180 }, prompt: 'Retire a meeting note when nothing in it is still open. Keep the rest.', cadence: { unit: 'week', every: 1, weekday: 'mon', at: '06:00' } } },
       ],
     });
     await memory.goto(seeded.nestId);
@@ -92,7 +107,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.stripBudget).toContainText('0 of 25 digest lines · 25 left');
   });
 
-  test('EX-1.7 Memory is loaded with F1–F4 and the next refresh returns HTTP 500: an error callout with "Retry" above the tables; the rows stay, greyed and marked stale; Pause and Run now disabled on stale rows; never blank', async ({ page }) => {
+  test('EX-1.7 Memory is loaded with F1–F4 and the next refresh returns HTTP 500: an error callout with "Retry" above the tables; the rows stay, greyed and marked stale; Pause and Run now disabled on stale rows; never blank', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubMemory(page, seeded.nestId, 'ok-then-error');
     await memory.goto(seeded.nestId);
@@ -109,7 +125,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     }
   });
 
-  test('EX-1.8 the first rule-list request returns HTTP 500: an error callout with "Retry" and no rows; no "Nothing is…" copy; Retry re-requests the list', async ({ page }) => {
+  test('EX-1.8 the first rule-list request returns HTTP 500: an error callout with "Retry" and no rows; no "Nothing is…" copy; Retry re-requests the list', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     const calls = await stubMemory(page, seeded.nestId, 'error');
     await memory.goto(seeded.nestId);
@@ -121,7 +138,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect.poll(() => calls.calls).toBeGreaterThan(before);
   });
 
-  test('EX-3.2 (screen) Marcus reads the 8-line digest: all lines ticked; the main button reads "Approve 8"; "delete" appears nowhere in the pane', async ({ page }) => {
+  test('EX-3.2 (screen) Marcus reads the 8-line digest: all lines ticked; the main button reads "Approve 8"; "delete" appears nowhere in the pane', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubDigest(page, { detail: digest() });
     await new MyWorkPage(page).goto();
@@ -132,7 +150,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.digestPane).not.toContainText(/delete/i);
   });
 
-  test('EX-3.3 Marcus unticks 1 line, then clicks "Untick all": the button reads "Approve 7", then "Keep all 8"', async ({ page }) => {
+  test('EX-3.3 Marcus unticks 1 line, then clicks "Untick all": the button reads "Approve 7", then "Keep all 8"', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubDigest(page, { detail: digest() });
     await new MyWorkPage(page).goto();
@@ -143,7 +162,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.digestApprove).toHaveText('Keep all 8');
   });
 
-  test('EX-3.24 the digest request has not answered: the pane shows a skeleton with the headline area and 3 line placeholders; Approve is disabled until the lines load', async ({ page }) => {
+  test('EX-3.24 the digest request has not answered: the pane shows a skeleton with the headline area and 3 line placeholders; Approve is disabled until the lines load', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     await stubDigest(page, { detail: 'pending' });
     await new MyWorkPage(page).goto();
@@ -154,7 +174,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.digestApprove).toBeDisabled();
   });
 
-  test('EX-3.25 the decide request returns HTTP 500 when Marcus clicks "Approve 8": "Couldn\'t approve. Nothing was changed. Try again."; the lines and ticks stay as they were', async ({ page }) => {
+  test('EX-3.25 the decide request returns HTTP 500 when Marcus clicks "Approve 8": "Couldn\'t approve. Nothing was changed. Try again."; the lines and ticks stay as they were', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     const memory = new MemoryPage(page);
     const state = await stubDigest(page, { detail: digest(), decide: 'error' });
     await new MyWorkPage(page).goto();
@@ -167,7 +188,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     await expect(memory.digestApprove).toHaveText('Approve 8');
   });
 
-  test('EX-4.1 (screen) Sam opens Control room: a "Memory" tab appears after "How it works"', async ({ page, primary_user }) => {
+  test('EX-4.1 (screen) Sam opens Control room: a "Memory" tab appears after "How it works"', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     test.skip(!(await primary_user.dashboardApi.isServerAdmin()), 'Control room → Memory is for superadmins; the primary account is not one.');
     const memory = new MemoryPage(page);
     await memory.gotoControlRoom();
@@ -175,7 +197,8 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     expect(names.findIndex((n) => /Memory/.test(n))).toBe(names.findIndex((n) => /How it works/.test(n)) + 1);
   });
 
-  test('EX-4.10 GET /api/control-room/memory first shows a skeleton, then returns HTTP 500: first a skeleton table with headers and no empty copy; then an error callout with Retry and no rows', async ({ page, primary_user }) => {
+  test('EX-4.10 GET /api/control-room/memory first shows a skeleton, then returns HTTP 500: first a skeleton table with headers and no empty copy; then an error callout with Retry and no rows', async ({ primary_user }) => {
+    const page = await signedIn(primary_user);
     test.skip(!(await primary_user.dashboardApi.isServerAdmin()), 'Control room → Memory is for superadmins; the primary account is not one.');
     const memory = new MemoryPage(page);
     const gate = await stubControlRoomMemory(page);

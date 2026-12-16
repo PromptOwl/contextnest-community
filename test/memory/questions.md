@@ -150,3 +150,10 @@ nest). The strip's nest counts are tested through `summarizeControlRoom` with 23
 
 **Q25. EX-2a.6 "the 5 sample judgments".** Read as exactly 5 model calls for a preview with
 17 due.
+
+**Q26. Starter shape and manager flags (asked, from the Playwright harness fix).** The PRD's
+public interfaces (12.2) do not define the `GET …/memory` `starters[]` items or any
+`settings.can_change_budget` / `can_change_cap` flag; EX-1.5, EX-1.6 and EX-2b.9 only name the
+copy. The Playwright stubs send each starter as `{ id, title, match_count, config }` (config is
+a ForgetRuleConfig, Q6) and send `can_change_budget: true, can_change_cap: true` for the owner
+(manager) case. Please define both in the PRD; the stub follows whatever is decided.

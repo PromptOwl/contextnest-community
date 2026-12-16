@@ -36,10 +36,11 @@ export function learnRow(over = {}) {
   };
 }
 
-/** The fixture's Memory response (examples.md fixture). */
+/** The fixture's Memory response (examples.md fixture), as the owner (a manager) sees it.
+ *  `can_change_budget` / `can_change_cap` are not in the PRD (questions.md Q26). */
 export function fixtureMemory() {
   return {
-    settings: { weekly_review_budget: 25, used_this_week: 9, left_this_week: 16, week_resets_at: '2026-12-21T00:00:00Z', cost_cap_usd: 40, cost_this_month_usd: 3.2 },
+    settings: { weekly_review_budget: 25, used_this_week: 9, left_this_week: 16, week_resets_at: '2026-12-21T00:00:00Z', cost_cap_usd: 40, cost_this_month_usd: 3.2, can_change_budget: true, can_change_cap: true },
     strip: {},
     learn: [learnRow(), learnRow({ id: 'l2', name: 'Weekly pricing distill', type: 'distill', creator: { name: 'Priya Shah' }, cost_this_month_usd: null, can_pause: true, can_run: false })],
     forget: [
