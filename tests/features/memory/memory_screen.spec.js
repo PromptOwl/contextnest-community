@@ -193,6 +193,7 @@ test.describe('Memory screen', { tag: ['@regression', '@area-agents-hire-metacog
     test.skip(!(await primary_user.dashboardApi.isServerAdmin()), 'Control room → Memory is for superadmins; the primary account is not one.');
     const memory = new MemoryPage(page);
     await memory.gotoControlRoom();
+    await expect(memory.controlRoomTabs.filter({ hasText: 'Memory' })).toBeVisible();
     const names = await memory.controlRoomTabs.allTextContents();
     expect(names.findIndex((n) => /Memory/.test(n))).toBe(names.findIndex((n) => /How it works/.test(n)) + 1);
   });
