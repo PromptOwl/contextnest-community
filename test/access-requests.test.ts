@@ -71,7 +71,7 @@ describe("request access on a denied write", () => {
   let folderDocId: string;
   let otherDocId: string;
   // Mutated by the plan-limit case; read by the mocked license on every call.
-  const plan: { maxSubscribers?: number | null } = {};
+  const plan: { plan?: string; maxUsers?: number | null } = {};
   const db = async () => (await import("../src/db/client.js")).getDb();
 
   beforeAll(async () => {
@@ -448,7 +448,8 @@ describe("request access on a denied write", () => {
       fresh.apiKey,
     );
     expect(ask.status).toBe(201);
-    plan.maxSubscribers = 0;
+    // A full plan: every seat in use.
+    Object.assign(plan, { plan: "free", maxUsers: (await (await import("../src/auth/seats.js")).countBilled()).users });
     try {
       const refused = await jsonRequest(
         app,
@@ -459,7 +460,8 @@ describe("request access on a denied write", () => {
       );
       expect(refused.status).toBe(402);
     } finally {
-      delete plan.maxSubscribers;
+      delete plan.plan;
+      delete plan.maxUsers;
     }
     const row = (await (await db()).get("SELECT status, resolved_by FROM access_requests WHERE id = ?", [
       ask.data.request.id,

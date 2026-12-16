@@ -174,29 +174,17 @@ export function LicensePanel() {
             </Row>
             {lic.org && <Row label="Licensed to">{lic.org}</Row>}
             {lic.owner_email && <Row label="License admin">{lic.owner_email}</Row>}
-            {/* Each person counts once, at their highest role on any nest. */}
+            {/* A seat is anyone who authors or approves; each person counts once. */}
             <Row
               label={
                 <Counted
-                  label="Users"
-                  help={`${countLine(used, "users", licensed)} Each person counts once, at their highest role on any nest. Users are the license admin, superadmins, nest owners, and anyone who is an admin or reviewer on a nest. Invited people with no role and viewers are free and don't count. Over the limit nobody loses access; only making someone a user is blocked.`}
+                  label="Seats"
+                  help={`${countLine(used, "seats", licensed)} A seat is anyone who writes or approves: the license admin, superadmins, nest owners, and anyone who is an admin, reviewer or editor on a nest. Each person counts once. Viewers, invited people with no role, agents and access keys are free and don't count. Over the limit nobody loses access; only giving someone a new seat is blocked.`}
                 />
               }
             >
               {capLabel(used, licensed)}
             </Row>
-            {lic.subscribers && (
-              <Row
-                label={
-                  <Counted
-                    label="Editors"
-                    help={`${countLine(lic.subscribers.used, "editors", lic.subscribers.licensed)} Editors are people whose highest role is editor: they can write but not approve. Someone who is also an admin or reviewer anywhere counts as a user instead. Viewers are free.${lic.subscribers.licensed === 0 ? " On this plan, adding an editor needs an upgrade." : ""}${lic.plan === "self_hosted" ? " On Self-Hosted, each editor is counted and billed per person." : ""}`}
-                  />
-                }
-              >
-                {capLabel(lic.subscribers.used, lic.subscribers.licensed)}
-              </Row>
-            )}
             {lic.max_account_owners !== undefined && (
               <Row label="Account Owners">
                 {lic.max_account_owners == null ? "Unlimited" : `Up to ${lic.max_account_owners}`}

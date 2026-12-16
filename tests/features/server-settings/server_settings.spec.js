@@ -1,5 +1,5 @@
 /**
- * Server Settings Test Suite — CN-SET-001 … CN-SET-014
+ * Server Settings Test Suite — CN-SET-001 … CN-SET-015
  *
  * Page under test: ui/src/pages/app/settings/page.tsx (route `/settings`,
  * rail → Admin → Server settings): the global draft with its unsaved-changes
@@ -585,6 +585,30 @@ test.describe('Server settings', { tag: ['@regression', '@area-first-run-and-sel
     await ss.openTab('Basic');
     await expect(mb).toHaveValue('25');
     await expect(runs).toHaveValue('90');
+  });
+
+  test('CN-SET-015 EX-6 Settings → License shows one Seats row with editors counted and no Editors row', { tag: ['@po-1807'] }, async ({ primary_user }) => {
+    // Given: a licensed server, read as its admin (read-only: nothing is saved).
+    await asAdmin(primary_user);
+    const { serverSettingsPage: ss } = primary_user;
+    const lic = await primary_user.teammatesApi.expectOk('GET', '/admin/license');
+
+    // When: the admin opens Settings → License.
+    await ss.goto();
+    await ss.openTab('License');
+
+    // Then: one Seats row (the count the server reports) and no Editors or Users row.
+    await expect(ss.licenseTerm('Seats')).toHaveCount(1);
+    await expect(ss.licenseValue('Seats')).toContainText(String(lic.seats.used));
+    await expect(ss.licenseTerm('Editors')).toHaveCount(0);
+    await expect(ss.licenseTerm('Users')).toHaveCount(0);
+    // The help says who takes a seat and who is free.
+    const help = await ss.openLicenseHelp('Seats');
+    for (const word of [/owners/i, /admins/i, /reviewers/i, /editors/i, /viewers/i, /agents/i, /free/i]) {
+      await expect(help).toContainText(word);
+    }
+    // The server reports seats only: editors are not counted apart.
+    expect(lic).not.toHaveProperty('subscribers');
   });
 
   test('CN-SET-014: the workflow plane switch gates the sub-agent runs switch', async ({ primary_user }) => {

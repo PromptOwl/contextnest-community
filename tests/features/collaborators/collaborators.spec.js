@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-037
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-038
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -750,5 +750,22 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect(page.getByRole('textbox', { name: 'Nest name' })).toHaveValue(owner.nest.name, WRITE);
     await expect(owner.page.headerVisibility).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  });
+
+  test('CN-COLLAB-038 EX-1 making a viewer an editor shows "Viewer → Seat" in the billing confirm, and once confirmed they are an Editor', { tag: ['@po-1807'] }, async ({ primary_user, secondary_user, commonFunction }) => {
+    // Given: a nest with secondary_user as a Viewer.
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-viewer-seat');
+    const person = await share(owner, secondary_user, 'read');
+
+    // When: the owner makes them an Editor.
+    await owner.page.goto(owner.nest.id);
+    await owner.page.changeRole(person.email, 'Editor');
+
+    // Then: the billing confirm asks "Viewer → Seat"; after Confirm the role is saved.
+    await expect(owner.page.billingDialog).toBeVisible(WRITE);
+    await expect(owner.page.billingDialog).toContainText('Viewer → Seat');
+    await owner.page.billingConfirm.click();
+    await expect.poll(async () => (await owner.api.collaborator(owner.nest.id, person.email))?.permission, WRITE).toBe('write');
+    await expect(owner.page.rowRole(person.email)).toHaveText('Editor', WRITE);
   });
 });

@@ -959,7 +959,6 @@ export function createApp(): Hono<AuthEnv> {
     const used = billed.users;
     return c.json({
       plan: ent.plan,
-      subscribers: { licensed: ent.maxSubscribers, used: billed.subscribers },
       max_account_owners: ent.maxAccountOwners,
       valid: !!lic?.valid,
       tier: lic?.tier || "none",

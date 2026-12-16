@@ -220,8 +220,8 @@ export interface BillingChange {
   email: string | null;
   /** The name the screen showed for them (RequestOptions.names); client side only. */
   name?: string;
-  from: "viewer" | "subscriber" | "user";
-  to: "viewer" | "subscriber" | "user";
+  from: "viewer" | "user";
+  to: "viewer" | "user";
 }
 export interface BillingConfirmRequest {
   changes: BillingChange[];
@@ -769,8 +769,6 @@ export interface AdminLicense extends LicenseTerms {
   byok?: boolean;
   /** free | trial | self_hosted | enterprise. */
   plan?: string;
-  /** Editors in use and the cap (null = unlimited, 0 = needs a paid plan). */
-  subscribers?: { licensed: number | null; used: number };
   max_account_owners?: number | null;
   /** PromptOwl's page for this key: plan and Upgrade. */
   manage_url?: string | null;

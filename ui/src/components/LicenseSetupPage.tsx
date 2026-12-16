@@ -169,8 +169,8 @@ export function LicenseSetupPage({ onActivated, onCancel }: Props) {
             update, delete) require activation.
           </p>
           <p className="text-xs">
-            New keys start with a free 30-day trial. To license this server
-            for your team, or for help with an existing key,{" "}
+            New keys are Free for up to 10 users. To license this server for
+            more users, or for help with an existing key,{" "}
             <a
               href={DEFAULT_CONTACT.url}
               target="_blank"

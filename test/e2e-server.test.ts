@@ -113,7 +113,7 @@ describe("e2e server launcher (Playwright against this checkout's own build)", (
         suspendedReason: null,
         ownerEmail: answer.owner_email,
       });
-      expect(ent).toEqual({ plan: "enterprise", maxUsers: null, maxAccountOwners: null, maxSubscribers: null });
+      expect(ent).toEqual({ plan: "enterprise", maxUsers: null, maxAccountOwners: null });
     });
   });
 

@@ -232,7 +232,7 @@ test.describe('Assign Steward', { tag: ['@regression', '@area-review-and-approva
   //   // A free account as Reviewer asks first; Cancel assigns nothing.
   //   await page.assign(nest.id, { email: third, scope: 'Entire Nest', role: 'Reviewer' });
   //   await expect(page.billingDialog).toBeVisible(WRITE);
-  //   await expect(page.billingDialog).toContainText(`${third}: Viewer (free) → User`);
+  //   await expect(page.billingDialog).toContainText(`${third}: Viewer → Seat`);
   //   await page.billingCancel.click();
   //   await expect(page.billingDialog).toBeHidden();
   //   expect(await api.stewardOf(nest.id, third)).toBeNull();
