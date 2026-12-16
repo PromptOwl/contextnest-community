@@ -1668,6 +1668,23 @@ async function readableFolderCounts(
 /** Where Memory keeps its rule documents (src/memory/service.ts createRule). */
 const MEMORY_RULE_FOLDER = "agents/memory";
 
+/**
+ * The folders a caller below write must not see (EX-1.16): Memory's rule
+ * documents are hidden from them (access-guard isMemoryRuleDoc), so is the
+ * folder that holds them, and an "agents" folder that then holds nothing of
+ * theirs. One rule for /folders and /census, so the sidebar, the Documents
+ * tree and the folder list never drift. `own(p)`: documents the caller reads directly in p.
+ */
+async function hiddenRuleFolders(nestId: string, userId: string, paths: string[], own: (path: string) => number): Promise<string[]> {
+  const inRule = (p: string) => p === MEMORY_RULE_FOLDER || p.startsWith(`${MEMORY_RULE_FOLDER}/`);
+  if (!paths.some(inRule) || (await seesSurfaceDrafts(nestId, userId))) return [];
+  const drop = paths.filter(inRule);
+  const parent = MEMORY_RULE_FOLDER.slice(0, MEMORY_RULE_FOLDER.lastIndexOf("/"));
+  const kept = paths.filter((p) => !inRule(p));
+  if (kept.includes(parent) && !own(parent) && !kept.some((p) => p.startsWith(`${parent}/`))) drop.push(parent);
+  return drop;
+}
+
 export async function listNestFolders(
   nestId: string,
   opts: {
@@ -1703,13 +1720,7 @@ export async function listNestFolders(
       if (!counts.has(parent)) counts.set(parent, 0);
     }
   }
-  // Memory's rule documents are hidden below write (access-guard isMemoryRuleDoc):
-  // so is their folder, and an "agents" folder that held only it (EX-1.16).
-  if (opts.caller && counts.has(MEMORY_RULE_FOLDER) && !(await seesSurfaceDrafts(nestId, opts.caller.userId))) {
-    for (const p of [...counts.keys()]) if (p === MEMORY_RULE_FOLDER || p.startsWith(`${MEMORY_RULE_FOLDER}/`)) counts.delete(p);
-    const parent = MEMORY_RULE_FOLDER.slice(0, MEMORY_RULE_FOLDER.lastIndexOf("/"));
-    if (!counts.get(parent) && ![...counts.keys()].some((p) => p.startsWith(`${parent}/`))) counts.delete(parent);
-  }
+  if (opts.caller) for (const p of await hiddenRuleFolders(nestId, opts.caller.userId, [...counts.keys()], (p) => counts.get(p) ?? 0)) counts.delete(p);
   const direct = [...counts].map(([path, count]) => ({ path, count }));
 
   const scope = opts.folder ?? "";
@@ -1816,6 +1827,8 @@ export async function nestCensus(
   if (await wholeNestRead(nestId, userId, userEmail)) {
     for (const path of await emptyFolderPaths(nestId)) paths.add(path);
   }
+  // Same hidden folders as listNestFolders (EX-1.16).
+  for (const p of await hiddenRuleFolders(nestId, userId, [...paths], (p) => direct.get(p) ?? 0)) paths.delete(p);
   // Same roll-up the folders endpoint uses — the two describe the same tree
   // and must not drift.
   const folders = withSubtreeTotals(

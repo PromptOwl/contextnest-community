@@ -154,4 +154,34 @@ describe("round 4 — access", () => {
     const dana = paths(await req(w, w.p.dana, "GET", `/nests/${w.nw}/folders`));
     expect(dana.some((p: string) => /agents\/memory/.test(p))).toBe(true);
   });
+
+  it("EX-1.16 Rita's census (sidebar and Documents tree) hides the same folders as /folders; Dana's census has them", async () => {
+    const w: World = W();
+    const census = async (who: any) => ((await req(w, who, "GET", `/nests/${w.nw}/census`)).data.census.folders as any[]).map((f) => f.path).sort();
+    const folders = async (who: any) => ((await req(w, who, "GET", `/nests/${w.nw}/folders`)).data.folders as any[]).map((f) => f.path).sort();
+    const rita = await census(w.p.rita);
+    expect(rita.some((p: string) => /agents\/memory/.test(p))).toBe(false);
+    expect(rita).toEqual(await folders(w.p.rita));
+    expect((await census(w.p.dana)).some((p: string) => /agents\/memory/.test(p))).toBe(true);
+  });
+});
+
+describe("round 4 — an agents folder that holds only Memory's rules (EX-1.16)", () => {
+  const W = useWorld({ noRules: true });
+  it("Rita sees no agents folder at all, in /folders or /census", async () => {
+    const w: World = W();
+    const made = await req(w, w.p.dana, "POST", memoryPath(w.nw, "/rules"), {
+      kind: "forget",
+      name: "Probe rule",
+      config: { scope: { folders: ["/pricing"], tags: [] }, due_when: { untouched_days: 120 }, prompt: "Retire it if replaced.", cadence: { unit: "week", every: 1, weekday: "mon", at: "06:00" } },
+    });
+    expect(made.status, made.text).toBe(201);
+    const paths = (list: any[]) => list.map((f) => String(f.path));
+    const danaCensus = paths((await req(w, w.p.dana, "GET", `/nests/${w.nw}/census`)).data.census.folders);
+    expect(danaCensus).toContain("agents/memory");
+    expect(danaCensus.filter((p) => p === "agents" || p.startsWith("agents/")).every((p) => p === "agents" || p.startsWith("agents/memory"))).toBe(true);
+    const ritaCensus = paths((await req(w, w.p.rita, "GET", `/nests/${w.nw}/census`)).data.census.folders);
+    const ritaFolders = paths((await req(w, w.p.rita, "GET", `/nests/${w.nw}/folders`)).data.folders);
+    for (const list of [ritaCensus, ritaFolders]) expect(list.filter((p) => p === "agents" || p.startsWith("agents/"))).toEqual([]);
+  });
 });
