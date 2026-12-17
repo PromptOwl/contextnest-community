@@ -93,6 +93,10 @@ export function useConvertSelection(opts: Options) {
         await refresh();
         apply(r.content, r.version);
         toast.success(req.to === "document" ? "Made 1 document" : `Made ${plural(r.made.length, "task")}`, {
+          // On a review-on nest the page's new lines are the person's draft.
+          ...(r.status === "draft" || r.status === "pending_review"
+            ? { description: "The change to this page is your draft, waiting for review." }
+            : {}),
           action: { label: "Undo", onClick: () => void undo(r.made) },
         });
         arm(r.made);

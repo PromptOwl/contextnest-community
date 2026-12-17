@@ -182,7 +182,7 @@ export async function convertSelection(
   docId: string,
   req: ConvertRequest,
   caller: Caller,
-): Promise<{ made: ConvertMade[]; version: number; content: string }> {
+): Promise<{ made: ConvertMade[]; version: number; content: string; status: string }> {
   // The agent-write gate: a conversion is creates plus an edit of the source,
   // which a held push can't replay, so on a gated nest an agent is refused
   // before anything is written. A person runs it from the page.
@@ -240,10 +240,11 @@ export async function convertSelection(
       next.splice(planned[i].from, planned[i].to - planned[i].from + 1, made[i].link);
     }
     const content = next.join("\n");
-    const { version } = await updateNode(nestId, docId, { content, client: caller.client }, caller.userEmail, {
+    const { node, version } = await updateNode(nestId, docId, { content, client: caller.client }, caller.userEmail, {
       expectHead: head,
     });
-    return { made, version, content };
+    // "draft" on a review-on nest: the page's new lines wait for review.
+    return { made, version, content, status: String(node.frontmatter.status ?? "published") };
   } catch (err) {
     for (const m of made) await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, m.version).catch(() => {});
     throw err;

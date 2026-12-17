@@ -2465,7 +2465,7 @@ export async function convertNode(
   nodeId: string,
   req: { to: "task"; lines: string[] } | { to: "document"; heading: string },
 ) {
-  return request<{ made: ConvertMade[]; version: number; content: string }>(
+  return request<{ made: ConvertMade[]; version: number; content: string; status?: string }>(
     `/nests/${nestId}/nodes/${nodeId}/convert`,
     { method: "POST", body: JSON.stringify(req) },
   );
