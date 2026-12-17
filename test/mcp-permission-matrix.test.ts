@@ -278,8 +278,9 @@ describe("context_delete — write gate per role", () => {
     ["read collaborator", () => reader],
     ["reviewer steward (read collab)", () => reviewer],
   ])("%s is denied with a clear message", async (_label, who) => {
+    // PO-1568: a published doc, so the reader sees it and the write gate answers.
     const text = await callTool(who().apiKey, "context_delete", {
-      title: "By Owner",
+      title: "Runbook",
     });
     expect(text).toMatch(/don't have permission to delete/i);
   });
@@ -318,8 +319,9 @@ describe("context_move — write gate per role", () => {
     ["read collaborator", () => reader],
     ["reviewer steward (read collab)", () => reviewer],
   ])("%s is denied with a clear message", async (_label, who) => {
+    // PO-1568: a published doc, so the reader sees it and the write gate answers.
     const text = await callTool(who().apiKey, "context_move", {
-      title: "By Admin",
+      title: "Runbook",
       folder: "archive",
     });
     expect(text).toMatch(/don't have permission to move/i);
@@ -351,11 +353,11 @@ describe("context_approve — governance gate per role", () => {
     expect(text).toMatch(/^Cannot approve:/);
   });
 
-  it("read collaborator (non-steward) cannot approve", async () => {
+  it("PO-1568 read collaborator (non-steward) cannot approve: the draft in review answers as missing", async () => {
     const text = await callTool(reader.apiKey, "context_approve", {
       title: "Draft Doc",
     });
-    expect(text).toMatch(/^Cannot approve:/);
+    expect(text).toMatch(/^Node not found: Draft Doc/);
   });
 
   it("reviewer steward can approve", async () => {

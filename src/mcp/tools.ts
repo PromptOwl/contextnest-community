@@ -8,7 +8,7 @@ import type {
 } from "@promptowl/contextnest-engine";
 import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
-import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
+import { isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
@@ -29,6 +29,8 @@ import {
   seesOwnDraft,
   versionHistoryScope,
   versionVisible,
+  approvedOnlyFor,
+  approvedOnlyIdsFor,
 } from "../governance/access-guard.js";
 import {
   matchDocuments,
@@ -2014,7 +2016,7 @@ async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promi
   if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
   if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
   if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
-  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
+  if (await approvedOnlyFor(nestId, node.id, userId)) return null;
   if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
     return null;
   }
@@ -2094,7 +2096,7 @@ async function resolveLlmBodyGated(
     // approved body only (security round 2, M1d).
     // So is an unapproved version a writer that always drafts left on top
     // (an org contributor's suggestion; rollup 6 red team F-1).
-    if ((await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
+    if ((await approvedOnlyFor(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
       const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
       if (approvedV == null) return null;
       try {
@@ -3252,7 +3254,7 @@ async function runTool(
       );
       // A hit on a pending Surfaces edit must not reveal it matched only the
       // chat-derived draft: re-match those on the approved body (round 2, M1d).
-      const surfaceEdits = await surfaceEditsHiddenFor(nestId, userId);
+      const surfaceEdits = await approvedOnlyIdsFor(nestId, userId);
       if (accessible.some((n) => isSurfaceHidden(surfaceEdits, n.id))) {
         const rebodied = await Promise.all(
           accessible.map(async (n) =>

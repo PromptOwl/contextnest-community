@@ -42,7 +42,7 @@ import {
 } from "../shared/errors.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { isPublicReader } from "../shared/access.js";
-import { resolveCallerEmail } from "../governance/access-guard.js";
+import { resolveCallerEmail, withheldDraft } from "../governance/access-guard.js";
 import * as versions from "../governance/version-service.js";
 import { engineCache } from "./engine.js";
 import { getNodeForCaller, toNodeResponse, PDF_NODE_TYPE } from "./service.js";
@@ -150,7 +150,8 @@ pdfNodeRoutes.get("/:nodeId{.+}/pdf", async (c, next) => {
   const approvedOnly =
     c.req.query("approved_only") === "1" || c.req.query("approved_only") === "true";
   let version: number | undefined;
-  if (approvedOnly || (await isPublicReader(nestId, userId))) {
+  // po-1568: so does a view-only member on a draft they do not edit.
+  if (approvedOnly || (await isPublicReader(nestId, userId)) || (await withheldDraft(nestId, nodeId, userId))) {
     const approved = await versions.getApprovedVersion(nestId, nodeId);
     if (approved == null) {
       throw new NotFoundError("This document has no published version yet.");

@@ -753,12 +753,14 @@ export async function resolveNestWideRoles(
 export async function stewardCoverageForUser(
   nestId: string,
   userEmail: string,
+  /** po-1568: only rows with one of these roles (editor/reviewer coverage). */
+  opts: { roles?: string[] } = {},
 ): Promise<{ nestWide: boolean; nodeIds: Set<string> }> {
   const db = getDb();
   const rows = (await db.all(
     `SELECT scope, node_pattern, tag_name FROM stewards
-       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)`,
-    [nestId, userEmail],
+       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)${opts.roles?.length ? ` AND role IN (${opts.roles.map(() => "?").join(", ")})` : ""}`,
+    [nestId, userEmail, ...(opts.roles ?? [])],
   )) as { scope: string; node_pattern: string | null; tag_name: string | null }[];
 
   const nodeIds = new Set<string>();

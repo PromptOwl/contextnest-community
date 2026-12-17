@@ -1013,3 +1013,24 @@ function rowToVersion(row: any): DocumentVersion {
     client: deserializeClient(row.client_json),
   };
 }
+
+/**
+ * po-1568: ids whose newest non-system version row is unpublished (draft, in
+ * review or sent back): the list form of readable-body's workingCopyIsPublished.
+ * With `nodeId`, one indexed lookup for that node only.
+ */
+export async function unpublishedNodeIds(nestId: string, nodeId?: string): Promise<string[]> {
+  const one = nodeId ? " AND node_id = ?" : "";
+  const rows = (await getDb().all(
+    `SELECT nv.node_id AS id
+       FROM node_versions nv
+       JOIN (SELECT node_id, MAX(version) AS v
+               FROM node_versions
+              WHERE nest_id = ?${one} AND author NOT LIKE ? ESCAPE '\\'
+              GROUP BY node_id) latest
+         ON latest.node_id = nv.node_id AND latest.v = nv.version
+      WHERE nv.nest_id = ? AND nv.status IN ('draft', 'pending_review', 'rejected')`,
+    [nestId, ...(nodeId ? [nodeId] : []), SYSTEM_AUTHOR_LIKE, nestId],
+  )) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
