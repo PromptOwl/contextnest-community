@@ -486,11 +486,16 @@ describe("PO-1854 review findings", () => {
     expect.soft(await taskIds(nestId)).toHaveLength(0);
   });
 
-  it("PO-1854 review B4: with the push-confirmation gate on, a key's context_convert and REST convert are held for review like context_create and POST /nodes", async () => {
+  it("PO-1854 review B4 / R2-B2: with the push-confirmation gate on, a key's context_convert and REST convert are refused before anything is written (a conversion can't be held)", async () => {
     const { nestId, planId } = await fernhill("Fernhill review B4");
     const gate = await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { require_push_confirmation: true }, root.apiKey);
     expect(gate.status, JSON.stringify(gate.data)).toBeLessThan(300);
     const key = await agentKey(nestId, "review B4 agent");
+    const queued = async () => {
+      const r = await get(priya, `/nests/${nestId}/pending-pushes`);
+      expect(r.status, JSON.stringify(r.data)).toBe(200);
+      return r.data.count as number;
+    };
 
     // Control: the gate holds this key's creates on both surfaces.
     const created = await mcp(key, nestId, "context_create", { title: "Agent note", content: "x", folder: FOLDER });
@@ -499,14 +504,38 @@ describe("PO-1854 review findings", () => {
     const rest = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Rest note", content: "x", folder: FOLDER }, key);
     expect(rest.status, JSON.stringify(rest.data)).toBe(202);
     expect(rest.data.status).toBe("pending_confirmation");
+    const heldBefore = await queued();
 
-    const conv = await mcp(key, nestId, "context_convert", { id: planId, to: "task", lines: [line(TASKS[0])] });
-    expect.soft(conv.data?.code, conv.text).toBe(created.data?.code);
+    // Decision (round 3): a conversion can't be held, so it is refused, saying why.
     const rconv = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { to: "task", lines: [line(TASKS[1])] }, key);
-    expect.soft(rconv.status, JSON.stringify(rconv.data)).toBe(202);
-    expect.soft(rconv.data?.status).toBe("pending_confirmation");
+    expect.soft(rconv.status, JSON.stringify(rconv.data)).toBe(409);
+    expect.soft(String(rconv.data?.error ?? "")).toMatch(/holds agent writes for review/i);
+    expect.soft(String(rconv.data?.error ?? "")).toMatch(/Make tasks/);
+    const conv = await mcp(key, nestId, "context_convert", { id: planId, to: "task", lines: [line(TASKS[0])] });
+    expect.soft(conv.isError, conv.text).toBe(true);
+    expect.soft(conv.text).toMatch(/holds agent writes for review/i);
+    expect.soft(conv.text).toMatch(/Make tasks/);
 
-    expect.soft(await taskIds(nestId), "nothing made before a reviewer confirms").toHaveLength(0);
-    expect.soft(await bodyOf(priya, nestId, planId)).toBe(PLAN_BODY);
+    expect.soft(await taskIds(nestId), "nothing made").toHaveLength(0);
+    expect.soft(await queued(), "nothing queued for confirmation").toBe(heldBefore);
+    expect.soft(await bodyOf(priya, nestId, planId), "the plan unchanged").toBe(PLAN_BODY);
+  });
+
+  it("PO-1854 review R2-P1: in a review-on nest, Undo of Dana's Make document after she submitted the document for review is refused and changes nothing", async () => {
+    const { nestId, planId } = await fernhill("Fernhill review R2-P1", { review: true });
+    const conv = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { to: "document", heading: "Launch day runbook" }, dana.apiKey);
+    expect(conv.status, JSON.stringify(conv.data)).toBe(200);
+    const made = conv.data.made;
+    expect(made).toHaveLength(1);
+    const sub = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(made[0].id)}/submit-review`, {}, dana.apiKey);
+    expect(sub.status, JSON.stringify(sub.data)).toBeLessThan(300);
+    const planBefore = await bodyOf(dana, nestId, planId);
+    expect(planBefore).toContain(`[[${made[0].id}|`);
+
+    const undo = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { undo: made }, dana.apiKey);
+
+    expect.soft([409, 423], JSON.stringify(undo.data)).toContain(undo.status);
+    expect.soft(await bodyOf(dana, nestId, planId), "the plan keeps the link").toBe(planBefore);
+    expect.soft((await nodeOf(dana, nestId, made[0].id)).status, "the document stays").toBe(200);
   });
 });

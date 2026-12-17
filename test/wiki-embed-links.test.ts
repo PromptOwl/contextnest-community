@@ -332,4 +332,35 @@ describe("PO-1855 review findings", () => {
     expect.soft(everything(r)).not.toContain(HIDDEN_TITLE);
     expect.soft(everything(r)).not.toContain("no-such-item");
   });
+
+  it("PO-1855 review R2-B1: a body that starts with a horizontal rule is served whole by /embed and include_links, and a front-matter-like body is never cut", async () => {
+    const nestId = (await jsonRequest(app, "POST", "/nests", { name: "Fernhill review R2-B1" }, priya.apiKey)).data.nest.id as string;
+    const HR = "---\n\nIntro line\n\n---\n\nRest of the notes";
+    const FM = "---\ntitle: x\n---\nReal body";
+    const hr = await create(priya, nestId, { title: "Launch notes", content: HR, folder: "plans" });
+    const fm = await create(priya, nestId, { title: "Odd notes", content: FM, folder: "plans" });
+    const planId = await create(priya, nestId, { title: "Notes plan", content: `# Notes plan\n\n[[${hr}|Launch notes]]\n`, folder: "plans" });
+    await settleSeals();
+    const stored = async (id: string) => {
+      const g = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${enc(id)}`, undefined, priya.apiKey);
+      expect(g.status).toBe(200);
+      return String(g.data.node.content);
+    };
+
+    const e = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${enc(hr)}/embed`, undefined, priya.apiKey);
+    expect.soft(e.status, JSON.stringify(e.data)).toBe(200);
+    for (const part of ["Intro line", "Rest of the notes"]) expect.soft(String(e.data?.embed?.body ?? ""), "embed").toContain(part);
+    expect.soft(e.data?.embed?.body, "embed body is the stored body").toBe(await stored(hr));
+
+    const r = await mcp(priya.apiKey, nestId, "context_get", { id: planId, include_links: true });
+    expect.soft(r.isError, r.text).toBe(false);
+    const linked = findById(r.data?.links, hr);
+    expect.soft(linked, "the linked notes").toBeDefined();
+    for (const part of ["Intro line", "Rest of the notes"]) expect.soft(String(linked?.body ?? ""), "include_links").toContain(part);
+
+    const e2 = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${enc(fm)}/embed`, undefined, priya.apiKey);
+    expect.soft(e2.status, JSON.stringify(e2.data)).toBe(200);
+    expect.soft(String(e2.data?.embed?.body ?? ""), "front-matter-like body").toContain("Real body");
+    expect.soft(e2.data?.embed?.body, "embed body is the stored body").toBe(await stored(fm));
+  });
 });
