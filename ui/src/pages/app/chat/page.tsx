@@ -59,6 +59,8 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       data-testid={testId}
+      // po-1589: the full name (and nest) on hover; the nest shrinks before the name.
+      title={sub ? `${label} · ${sub}` : label}
       className={cn(
         "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         active && "bg-primary/10 font-medium text-primary hover:bg-primary/10",
@@ -66,8 +68,8 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       )}
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground">{icon}</span>
-      <span className="truncate">{label}</span>
-      {sub && <span className="truncate text-xs font-normal text-muted-foreground">{sub}</span>}
+      <span className="min-w-0 truncate">{label}</span>
+      {sub && <span className="min-w-0 shrink-[3] truncate text-xs font-normal text-muted-foreground">{sub}</span>}
       {/* What is open is being read: its count would only lag behind. */}
       <UnreadBadge count={active ? 0 : (count ?? 0)} className="ml-auto" />
     </button>
