@@ -6,17 +6,15 @@ import type {
   VersionManager,
   ContextNode,
 } from "@promptowl/contextnest-engine";
-import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
-import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
+import { surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
+import { approvedReadableBody } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
 import * as teams from "../governance/teams-service.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import * as versions from "../governance/version-service.js";
-import { reconstructApproved } from "../governance/approved-body.js";
 import { standingBlockFor } from "../governance/always-include-service.js";
 import { loadStewardsConfig } from "../governance/stewards-parser.js";
 import {
@@ -26,7 +24,6 @@ import {
   filterAccessible,
   chatContainerIds,
   readableDeletionRequests,
-  seesOwnDraft,
   versionHistoryScope,
   versionVisible,
 } from "../governance/access-guard.js";
@@ -56,7 +53,6 @@ import {
   isOrgContribution,
   submitReviewVerdict,
   proposeEdit,
-  ownsWorkingDraft,
 } from "../governance/org-contribution.js";
 import { listBoards } from "../nests/board-service.js";
 import { listBoardItems } from "../nests/board-items.js";
@@ -171,7 +167,8 @@ import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
-import { linkedNodes, linkedNodesProse, type ReadLinked } from "../nodes/wiki-embeds.js";
+import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
+import { batchedBodyGate, linkedReader, resolveLlmBody, servedBodyFor } from "../nodes/served-body.js";
 import { maskUnopenableTaskLines } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
@@ -1955,128 +1952,6 @@ export const TOOL_DEFINITIONS = [
   CONVERT_TOOL_DEFINITION,
 ];
 
-// Resolve the LLM-visible body for a node. When the nest enforces
-// stewardship, the LLM must NEVER see post-approval edits — return the
-// reconstructed approved version. Without stewardship, the latest
-// on-disk body is fine (every save is auto-approved). Returns null
-// when stewardship is on but the node has no approved version yet, so
-// callers can skip it instead of leaking draft content.
-/**
- * What a caller that has ALREADY gated a whole list can hand resolveLlmBody so
- * it does no per-node lookups of its own. `filterAccessible` is the batched
- * form of `canReadNode` (same resolution, one query set for the list), so a
- * node that came out of it needs no second check; the nest's stewardship flag
- * and its approved-version map are one read each for the whole nest. Build
- * with `batchedBodyGate`.
- */
-interface BatchedBodyGate {
-  /** The node passed filterAccessible for this caller. */
-  accessChecked: true;
-  stewardshipEnabled: boolean;
-  /** node id → approved version; null when stewardship is off. */
-  approvedVersions: Map<string, number> | null;
-}
-
-async function batchedBodyGate(nestId: string): Promise<BatchedBodyGate> {
-  const stewardshipEnabled = await isStewardshipEnabled(nestId);
-  return {
-    accessChecked: true,
-    stewardshipEnabled,
-    approvedVersions: stewardshipEnabled
-      ? await versions.getApprovedVersions(nestId)
-      : null,
-  };
-}
-
-async function resolveLlmBody(
-  ctx: McpToolContext,
-  node: ContextNode,
-  gate?: BatchedBodyGate,
-): Promise<string | null> {
-  const body = await resolveLlmBodyGated(ctx, node, gate);
-  if (body !== null) ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
-  return body;
-}
-
-/** Is `nodeId` under the calling agent principal's own memory folder? The
- *  address is checked first (pure), the identity only on a match. */
-async function isOwnAgentMemory(ctx: McpToolContext, nodeId: string): Promise<boolean> {
-  const who = parseAgentPrincipalEmail(ctx.userEmail);
-  if (!who || who.nestId !== String(ctx.nestId).toLowerCase()) return false;
-  if (!nodeId.startsWith(`nodes/agents/${who.handle}/memory/`)) return false;
-  const p = await agentPrincipalOf(ctx.userId);
-  if (!p || p.handle !== who.handle || p.nestId !== who.nestId) return false;
-  // The folder is writable by any editor: only text the agent wrote itself
-  // skips review. One version by anyone else (system stamps aside) withholds it.
-  const v = (await getDb().get(
-    `SELECT MAX(CASE WHEN LOWER(author) = ? THEN 1 ELSE 0 END) AS mine,
-            MAX(CASE WHEN LOWER(author) <> ? AND author NOT LIKE 'system:%' THEN 1 ELSE 0 END) AS other
-       FROM node_versions WHERE nest_id = ? AND node_id = ?`,
-    [p.email, p.email, ctx.nestId, nodeId],
-  )) as { mine: number | null; other: number | null } | undefined;
-  return Number(v?.mine) === 1 && Number(v?.other) !== 1;
-}
-
-/** A never-approved node's live draft, for whoever the UI shows it to (PO-1493):
- *  a member, or a visibility-only reader on their own draft. Never a headless
- *  key or a hired agent; a pending Surfaces edit stays hidden below write. */
-async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promise<string | null> {
-  const { nestId, userId, userEmail } = ctx;
-  if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
-  if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
-  if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
-  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
-  if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
-    return null;
-  }
-  const live = Number(node.frontmatter?.version);
-  if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
-  return node.body || "";
-}
-
-/** The body context_get serves this caller for `node`, and its version; null
- *  when it is withheld (no approved version they may read, no draft of theirs).
- *  One choice for context_get, include_links and the document page's embed. */
-export async function servedBodyFor(
-  ctx: McpToolContext,
-  node: ContextNode,
-): Promise<{ body: string; version: number | null; draft: boolean } | null> {
-  ctx.servedVersions ??= new Map();
-  const body = await resolveLlmBody(ctx, node);
-  if (body !== null) return { body, version: ctx.servedVersions.get(node.id) ?? null, draft: false };
-  // Never approved: the caller's draft, by id only — search, query and
-  // resolve still skip it.
-  const draft = await liveDraftForCaller(ctx, node);
-  if (draft === null) return null;
-  ctx.servedBytes?.set(node.id, Buffer.byteLength(draft, "utf8"));
-  return { body: draft, version: ctx.servedVersions.get(node.id) ?? null, draft: true };
-}
-
-/** How a linked node reads for this caller: context_get's read — the same
- *  gate (archived is not there) and the same body. `ownDraft`: the page's
- *  embed also shows a person their own working draft, as the page does. */
-export function linkedReader(ctx: McpToolContext, opts: { ownDraft?: boolean } = {}): ReadLinked {
-  return async (id) => {
-    let node: ContextNode;
-    try {
-      node = await getNodeForCaller(ctx.nestId, { id }, ctx.userId, ctx.userEmail);
-    } catch {
-      return null;
-    }
-    if (
-      opts.ownDraft &&
-      ctx.capability !== "read" &&
-      !(await isHeadlessIdentity(ctx.userId)) &&
-      !(await agentPrincipalOf(ctx.userId)) &&
-      (await ownsWorkingDraft(ctx.nestId, node.id, ctx.userEmail))
-    ) {
-      return { node, body: node.body || "", version: Number(node.frontmatter.version) || null, own: true };
-    }
-    const served = await servedBodyFor(ctx, node);
-    return served && { node, body: served.body, version: served.version, own: false };
-  };
-}
-
 /** context_update { status: "archived" }: the context_archive operation, same
  *  gate and result. Other changes in the same call are refused, not dropped. */
 async function archiveOverUpdate(
@@ -2120,70 +1995,6 @@ async function archiveOverUpdate(
     // context_archive's catalog shape: an archived node's engine status is rejected.
     data: { id: node.id, status: "rejected", archived },
   };
-}
-
-async function resolveLlmBodyGated(
-  ctx: McpToolContext,
-  node: ContextNode,
-  gate?: BatchedBodyGate,
-): Promise<string | null> {
-  // Enforce the SAME per-node access gate as the REST retrieval path. This was
-  // missing here — MCP callers bypassed canUserAccess and could read every
-  // approved node's body regardless of document/tag/steward scope. Route through
-  // canReadNode (the REST helper); deny → return null so callers skip the node
-  // instead of leaking it. Strictly more restrictive; can only remove access.
-  // A caller that already ran the list through filterAccessible (the batched
-  // form of the same check) says so with `gate`, and skips the per-node query.
-  if (
-    !gate?.accessChecked &&
-    !(await canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail))
-  ) {
-    return null;
-  }
-  const stewardship = gate
-    ? gate.stewardshipEnabled
-    : await isStewardshipEnabled(ctx.nestId);
-  if (!stewardship) {
-    // A pending Surfaces edit is a chat-derived draft: below write, the
-    // approved body only (security round 2, M1d).
-    // So is an unapproved version a writer that always drafts left on top
-    // (an org contributor's suggestion; rollup 6 red team F-1).
-    if ((await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
-      const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
-      if (approvedV == null) return null;
-      try {
-        const raw = (await reconstructApproved(ctx.versionManager, ctx.nestId, node.id, approvedV)).raw;
-        ctx.servedVersions?.set(node.id, approvedV);
-        return raw;
-      } catch {
-        return null;
-      }
-    }
-    // Ungoverned: the live body, which is the document's current version.
-    const live = Number(node.frontmatter?.version);
-    if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
-    return node.body || "";
-  }
-  // A hired agent's own memory (agents/principals.ts): the agent reads the
-  // whole working copy of what it was told, in review or not, under
-  // nodes/agents/<its handle>/memory/ — and nothing else unapproved.
-  if (await isOwnAgentMemory(ctx, node.id)) {
-    const live = Number(node.frontmatter?.version);
-    if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
-    return node.body || "";
-  }
-  const approved = gate
-    ? (gate.approvedVersions?.get(node.id) ?? null)
-    : await versions.getApprovedVersion(ctx.nestId, node.id);
-  if (approved == null) return null;
-  try {
-    const raw = (await reconstructApproved(ctx.versionManager, ctx.nestId, node.id, approved)).raw;
-    ctx.servedVersions?.set(node.id, approved);
-    return raw;
-  } catch (err) {
-    console.error("reconstructVersion failed", node.id, approved, err);
-    return null;
-  }
 }
 
 /**
@@ -3532,7 +3343,7 @@ async function runTool(
         );
       }
       const served = await servedBodyFor(ctx, node);
-      let body = served?.body ?? null;
+      let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.

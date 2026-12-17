@@ -16,9 +16,9 @@ import { ValidationError, NotFoundError } from "../shared/errors.js";
 // /nests/:nestId/nodes/:nodeId{.+} in app.ts — covers every node route across
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
-import { HeldConvert, convertSelection, undoConvert } from "./convert.js";
+import { convertSelection, undoConvert } from "./convert.js";
 import { linkedNode } from "./wiki-embeds.js";
-import { linkedReader } from "../mcp/tools.js";
+import { linkedReader } from "./served-body.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -575,10 +575,8 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
 nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
-  const { storage, query, versions: versionManager } = await engineCache.get(nestId);
+  const { versions: versionManager } = await engineCache.get(nestId);
   const ctx = {
-    storage,
-    queryEngine: query,
     versionManager,
     nestId,
     userId,
@@ -612,12 +610,7 @@ nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
     return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
   }
   if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
-  try {
-    return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading }, caller));
-  } catch (err) {
-    if (err instanceof HeldConvert) return c.json(heldWriteResponse(nestId, err.pending), 202);
-    throw err;
-  }
+  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading }, caller));
 });
 
 // Watchers — "tag a person to this node". Watchers of an agent hear when its

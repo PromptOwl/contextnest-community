@@ -4,14 +4,14 @@
  *
  * One answer for the document page's embed (GET …/nodes/:id/embed) and for
  * `context_get { include_links: true }`. What may be read, and which body, is
- * not decided here: the caller passes context_get's read (mcp/tools.ts
+ * not decided here: the caller passes context_get's read (nodes/served-body.ts
  * linkedReader — getNodeForCaller, then the body context_get serves), so an
  * archived node is not there and a key or an agent never gets a draft. Every
  * link that read refuses, and a link to nothing, is counted in `hidden_count`
  * and never named — "1 item you can't open". One level: a linked node's own
  * links are not followed.
  */
-import { buildWikiTitleIndex, extractWikiLinks, parseDocument, resolveWikiTarget, type ContextNode } from "@promptowl/contextnest-engine";
+import { buildWikiTitleIndex, extractWikiLinks, resolveWikiTarget, type ContextNode } from "@promptowl/contextnest-engine";
 import { ensureNodeIndex, readIndexedNodes } from "./node-index.js";
 import { taskFieldsOf } from "./task-fields.js";
 import * as versions from "../governance/version-service.js";
@@ -57,9 +57,7 @@ export interface LinkedNode {
 export async function linkedNode(nestId: string, id: string, caller: EmbedCaller, read: ReadLinked): Promise<LinkedNode | null> {
   const got = await read(linkNodeId(id));
   if (!got) return null;
-  const { node, own } = got;
-  // An approved version is served as the whole file: show its body.
-  const body = got.body.startsWith("---") ? parseDocument(`${node.id}.md`, got.body, node.id).body ?? "" : got.body;
+  const { node, body, own } = got;
   const [current, approved] = await Promise.all([
     versions.getCurrentVersion(nestId, node.id),
     versions.getApprovedVersion(nestId, node.id),
