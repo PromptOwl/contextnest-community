@@ -59,7 +59,7 @@ export function liveLinkFor(
 export function shareLinkGate(mode: api.PublishMode): string {
   switch (mode) {
     case "public":
-      return "Anyone with the link can read the approved version.";
+      return "Anyone with the link can read the published version.";
     case "code":
       return "Readers need the passcode you set.";
     case "email":
@@ -82,7 +82,7 @@ export function publicLinkConfirmCopy(title: string): { title: string; body: str
   return {
     title: `Make “${title}” public?`,
     body:
-      "Anyone with the link will be able to read the approved version of this document, without signing in. " +
+      "Anyone with the link will be able to read the published version of this document, without signing in. " +
       "Drafts stay private. You can remove the link at any time from Publish → Links.",
     confirm: "Make public",
   };
@@ -136,8 +136,8 @@ async function share({ nestId, nodeId, title, onManage, confirmPublic }: ShareRe
     const copied = await copyText(link);
     toast.success(`“${title}” is now public`, {
       description: copied
-        ? "Anyone with the link can read the approved version. Link copied."
-        : `Anyone with the link can read the approved version: ${link}`,
+        ? "Anyone with the link can read the published version. Link copied."
+        : `Anyone with the link can read the published version: ${link}`,
       duration: 12000,
       action: manage,
       cancel: {

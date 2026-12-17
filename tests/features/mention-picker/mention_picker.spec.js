@@ -12,7 +12,7 @@ import { samples } from '../../src/lib/roles.js';
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe('Mention picker', () => {
+test.describe('Mention picker', { tag: ['@regression', '@area-agent-team-stream-and-chat', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user must be configured. See tests/env.template.');
 
   /** @type {{ api: any, nestId: string, docId: string } | null} */
@@ -54,6 +54,10 @@ test.describe('Mention picker', () => {
     await box.press('ArrowDown');
     await box.press('Enter');
     await expect(list).toBeHidden();
-    await expect(box).toHaveValue(new RegExp(secondaryRole.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+    // PO-1650 EX-4/EX-5 (#717): the picker inserts the person's short handle (the email's local part when it is
+    // unique in the list), or the full email when it is not. Either one names exactly this person.
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const [local] = secondaryRole.email.split('@');
+    await expect(box).toHaveValue(new RegExp(`@(${esc(secondaryRole.email)}|${esc(local)})\\s`, 'i'));
   });
 });

@@ -747,6 +747,35 @@ describe("triggering", () => {
     expect(done.run.status).toBe("succeeded");
     expect(done.run.triggered_by).toBe(`schedule:${owner.email}`);
   });
+
+  // Red team 2026-12-07, M7 (PO-1731): a paused agent's schedule still fired
+  // and left a `running` run nobody claims; 50 of them fill the nest's cap.
+  it("PO-1731 EX-1 EX-2 a paused agent's schedule creates no run and does not move; resumed, it fires again", async () => {
+    const { schedulerTick } = await import("../src/workflow/scheduler.js");
+    const { getDb } = await import("../src/db/client.js");
+    const mine = async () =>
+      (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    const runs = async () =>
+      Number(((await getDb().get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = ?", [nestId, "nodes/archivist"])) as { n: number }).n);
+    const later = Date.now() + 61 * 60_000;
+
+    const paused = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, enabled: false }, owner.apiKey);
+    expect(paused.data.agent.enabled).toBe(false);
+    const before = await mine();
+    const runsBefore = await runs();
+    expect(await schedulerTick(later)).toEqual([]);
+    expect(await runs()).toBe(runsBefore);
+    const after = await mine();
+    expect(after.runs_created).toBe(before.runs_created);
+    expect(after.last_run_at).toBe(before.last_run_at);
+    expect(after.enabled).toBe(true);
+
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    script = [say("resumed ok")];
+    const created = await schedulerTick(later);
+    expect(created.length).toBe(1);
+    expect((await waitForRun(created[0])).run.status).toBe("succeeded");
+  });
 });
 
 describe("keys", () => {
@@ -910,5 +939,144 @@ describe("po-1558 EX-8: a monthly cost limit stops the agent and tells the owner
     expect(row.last_run_at).toBe(new Date(later).toISOString());
 
     await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, cost_limit_usd: null }, owner.apiKey);
+  });
+});
+
+// Red team 2026-12-07, L2 (PO-1725): GET listed a keep-current agent's
+// schedule to anyone who reads the nest, and DELETE took it from anyone who
+// writes. Both now ask what POST and PATCH ask: owner or admin.
+describe("a keep-current agent's schedule is owner and admin only on every route (PO-1725)", () => {
+  let agentSchedule: string;
+  let plainSchedule: string;
+  const list = (u: { apiKey: string }) => jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, u.apiKey);
+
+  beforeAll(async () => {
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const have = (await list(owner)).data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    agentSchedule =
+      have?.id ??
+      (await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60 }, owner.apiKey)).data.schedule.id;
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Digest Agent", content: "Write the digest.", type: "agent" }, owner.apiKey);
+    const plain = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/digest-agent", every_minutes: 60, enabled: false }, editor.apiKey);
+    expect(plain.status, JSON.stringify(plain.data)).toBe(201);
+    plainSchedule = plain.data.schedule.id;
+  });
+
+  it("EX-1 EX-2 a viewer and an editor are not shown it, in the list or the count", async () => {
+    for (const u of [reviewer, editor]) {
+      const r = await list(u);
+      expect(r.status).toBe(200);
+      expect(r.data.schedules.map((s: any) => s.id), u.email).toEqual([plainSchedule]);
+      expect(r.data.count).toBe(1);
+      expect(JSON.stringify(r.data)).not.toContain("archivist");
+    }
+  });
+
+  it("EX-3 an editor's delete answers like a missing schedule, and removes nothing", async () => {
+    const hidden = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${agentSchedule}`, undefined, editor.apiKey);
+    const gone = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/sch_00000000-0000-4000-8000-000000000000`, undefined, editor.apiKey);
+    expect(hidden.status).toBe(404);
+    expect(hidden.status).toBe(gone.status);
+    expect(hidden.data).toEqual(gone.data);
+    expect((await list(owner)).data.schedules.map((s: any) => s.id)).toContain(agentSchedule);
+  });
+
+  it("EX-5 an ordinary agent's schedule keeps today's rules", async () => {
+    const r = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${plainSchedule}`, undefined, editor.apiKey);
+    expect(r.status).toBe(200);
+  });
+
+  it("EX-4 the owner lists it and deletes it", async () => {
+    const r = await list(owner);
+    expect(r.data.schedules.map((s: any) => s.id)).toContain(agentSchedule);
+    const d = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${agentSchedule}`, undefined, owner.apiKey);
+    expect(d.status).toBe(200);
+    expect((await list(owner)).data.count).toBe(0);
+  });
+});
+
+// Rollup 4 (PO-1779), review findings on #751: PATCH still answered 403 (so an
+// editor could tell a schedule id belonged to a keep-current agent), the
+// agent's inbound hooks were listed to readers and revocable by writers, and
+// the admin (not owner) branch had no test. One gate now answers all of them.
+describe("a keep-current agent's schedule and hooks are not there for anyone but the owner and admins (PO-1725, rollup 4)", () => {
+  let admin: { apiKey: string; email: string; userId: string };
+  let schedule: string;
+  let hook: string;
+  const missingSchedule = "sch_00000000-0000-4000-8000-000000000000";
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    admin = await registerUser(app, "admin@acme.com", "Admin");
+    const add = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: admin.email, permission: "admin" }, owner.apiKey);
+    expect(add.status, JSON.stringify(add.data)).toBeLessThan(300);
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const mine = (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.agent_node === "nodes/archivist");
+    schedule = mine?.id ?? (await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60, enabled: false }, owner.apiKey)).data.schedule.id;
+    const h = await jsonRequest(app, "POST", `/nests/${nestId}/hooks`, { agent_node: "nodes/archivist", preset: "webhook" }, owner.apiKey);
+    expect(h.status, JSON.stringify(h.data)).toBe(201);
+    hook = h.data.hook.id;
+  });
+
+  it("an editor's PATCH answers like a missing schedule, and changes nothing", async () => {
+    const before = (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.id === schedule);
+    const hidden = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${schedule}`, { every_minutes: 5 }, editor.apiKey);
+    const gone = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${missingSchedule}`, { every_minutes: 5 }, editor.apiKey);
+    expect(hidden.status).toBe(404);
+    expect(hidden.data).toEqual(gone.data);
+    const after = (await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, owner.apiKey)).data.schedules.find((s: any) => s.id === schedule);
+    expect(after).toEqual(before);
+  });
+
+  it("an editor is not shown the agent's hooks, and their revoke answers like a missing hook", async () => {
+    // A reader never reaches the hooks list (write, unchanged).
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}/hooks`, undefined, reviewer.apiKey)).status).toBe(403);
+    const r = await jsonRequest(app, "GET", `/nests/${nestId}/hooks`, undefined, editor.apiKey);
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.data)).not.toContain("archivist");
+    const byAgent = await jsonRequest(app, "GET", `/nests/${nestId}/hooks?agent=nodes/archivist`, undefined, editor.apiKey);
+    expect(byAgent.data.count).toBe(0);
+    const hidden = await jsonRequest(app, "DELETE", `/nests/${nestId}/hooks/${hook}`, undefined, editor.apiKey);
+    const gone = await jsonRequest(app, "DELETE", `/nests/${nestId}/hooks/hk_00000000000000000000000000000000`, undefined, editor.apiKey);
+    expect(hidden.status).toBe(404);
+    expect(hidden.data).toEqual(gone.data);
+    const owners = await jsonRequest(app, "GET", `/nests/${nestId}/hooks?agent=nodes/archivist`, undefined, owner.apiKey);
+    expect(owners.data.count).toBe(1);
+  });
+
+  it("an admin who is not the owner lists, changes and deletes them", async () => {
+    const s = await jsonRequest(app, "GET", `/nests/${nestId}/schedules`, undefined, admin.apiKey);
+    expect(s.data.schedules.map((x: any) => x.id)).toContain(schedule);
+    const p = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${schedule}`, { every_minutes: 120 }, admin.apiKey);
+    expect(p.status, JSON.stringify(p.data)).toBe(200);
+    const h = await jsonRequest(app, "GET", `/nests/${nestId}/hooks?agent=nodes/archivist`, undefined, admin.apiKey);
+    expect(h.data.count).toBe(1);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/hooks/${h.data.hooks[0].id}`, undefined, admin.apiKey)).status).toBe(200);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${schedule}`, undefined, admin.apiKey)).status).toBe(200);
+  });
+});
+
+// Rollup 4 red team, F1: PO-1731 stopped a paused agent's schedule, but its
+// inbound hook still made an unclaimed `running` run that nobody runs (it
+// fills the nest's run cap and shows in the editor's run list).
+describe("a paused keep-current agent's inbound hook does not fire either (PO-1731, rollup 4)", () => {
+  it("answers 409 and makes no run; resumed, the same hook fires", async () => {
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const h = await jsonRequest(app, "POST", `/nests/${nestId}/hooks`, { agent_node: "nodes/archivist", preset: "webhook" }, owner.apiKey);
+    expect(h.status, JSON.stringify(h.data)).toBe(201);
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, { ...CONFIG, enabled: false }, owner.apiKey);
+    const { getDb } = await import("../src/db/client.js");
+    const runs = async () => Number(((await getDb().get("SELECT COUNT(*) AS n FROM runs WHERE nest_id = ? AND agent_node = 'nodes/archivist'", [nestId])) as { n: number | string }).n);
+    const before = await runs();
+    const fire = () => app.request(`http://localhost/hooks/${h.data.hook.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "go" }) });
+    const paused = await fire();
+    expect(paused.status).toBe(409);
+    expect(await runs()).toBe(before);
+    script = [say("resumed")];
+    await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, CONFIG, owner.apiKey);
+    const resumed = await fire();
+    expect(resumed.status).toBe(201);
+    expect(await runs()).toBe(before + 1);
+    await waitForRun((await resumed.json()).run_id);
   });
 });

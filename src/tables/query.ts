@@ -11,11 +11,10 @@
  * too, not the live working copy. Without both, a caller who cannot open a
  * table could still read it one query at a time, pending rows included.
  */
-import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
 import { bodyOnly } from "../nodes/service.js";
-import { canReadNode } from "../governance/access-guard.js";
+import { canReadNode, approvedOnlyFor, withheldDraft } from "../governance/access-guard.js";
 import { getApprovedVersion } from "../governance/version-service.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { ValidationError, NotFoundError, ForbiddenError } from "../shared/errors.js";
@@ -86,6 +85,8 @@ export async function queryTableNode(
     // given. Contain it here, or `../<otherNest>/nodes/x` reads another nest.
     const id = assertSafeNodeId(ref.trim());
     if (!(await canRead(id))) {
+      // po-1568: a draft withheld from a view-only member answers as a missing table.
+      if (await withheldDraft(nestId, id, caller.userId)) throw new NotFoundError(`Table not found: ${ref}`);
       throw new ForbiddenError("Access denied — no steward assignment for this node");
     }
     try {
@@ -106,7 +107,7 @@ export async function queryTableNode(
   let version = (doc.frontmatter.version as number) ?? null;
   // A pending Surfaces edit is a chat-derived draft: below write, the
   // approved rows only (round 3, N4). Views read tables through here too.
-  if (caller.approvedOnly || (await approvedOnlyForSurfaceEdit(nestId, doc.id, caller.userId))) {
+  if (caller.approvedOnly || (await approvedOnlyFor(nestId, doc.id, caller.userId))) {
     const approved = await getApprovedVersion(nestId, doc.id);
     if (approved == null) throw new NotFoundError(`Table not found: ${ref}`);
     const rebuilt = await reconstructApproved(versionManager, nestId, doc.id, approved);

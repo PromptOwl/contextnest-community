@@ -3,6 +3,7 @@ import { existsSync } from "fs";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { z } from "zod";
+import { PROMPTOWL_POSTHOG_KEY } from "./shared/posthog-key.js";
 
 // ── .env loading ────────────────────────────────────────────────────────
 // Load .env before any getter reads process.env. Try cwd first (typical
@@ -12,6 +13,9 @@ import { z } from "zod";
 // vitest, where each test sets DATA_ROOT/PROMPTOWL_KEY before
 // vi.resetModules() re-imports this file; overriding would clobber
 // that test setup and the suite would all read the dev .env values.
+// E2E_SERVER is the same exception for the e2e launcher
+// (tests/e2e-server/start.mjs): a checkout .env would replace its DATA_ROOT
+// and PORT, and the test server would write to the dev database.
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const envCandidates = [
@@ -19,7 +23,7 @@ const envCandidates = [
   join(__dirname, "..", ".env"),
 ];
 const envFileLoaded = envCandidates.find((p) => existsSync(p)) || null;
-const isTestRun = !!process.env.VITEST;
+const isTestRun = !!process.env.VITEST || !!process.env.E2E_SERVER;
 if (envFileLoaded && !isTestRun) {
   dotenv.config({ path: envFileLoaded, override: true });
 }
@@ -223,9 +227,13 @@ export const config = {
   get DB_NAME(): string {
     return process.env.DB_NAME || "";
   },
-  /** Max Postgres pool connections. Keep modest — Cloud SQL tiers cap connections. */
+  /** Max Postgres pool connections. Keep modest — Cloud SQL tiers cap connections.
+   *  At least 2: the boot migration holds one for its advisory lock while it
+   *  works through another, so a pool of one would hang the boot silently. */
   get DB_POOL_MAX(): number {
-    return parseInt(process.env.DB_POOL_MAX || "10", 10);
+    const n = parseInt(process.env.DB_POOL_MAX || "10", 10);
+    if (!(n >= 2)) throw new Error(`DB_POOL_MAX must be at least 2 (got "${process.env.DB_POOL_MAX}"): the boot migration holds one connection for its lock while it works through another.`);
+    return n;
   },
   /** Enable TLS for Postgres TCP connections (not needed over the unix socket). */
   get DB_SSL(): boolean {
@@ -652,21 +660,27 @@ export const config = {
   get ENV_FILE_PATH() {
     return process.env.ENV_FILE_PATH || join(dataRoot(), ".env");
   },
+  /**
+   * Usage telemetry and product analytics. Off unless set: a self-hosted
+   * server sends nothing. PromptOwl's own Cloud Run deploys set it to "true"
+   * (deploy-dev.yml, release.yml). Any value but "false" is on.
+   */
   get TELEMETRY_ENABLED() {
-    return process.env.TELEMETRY_ENABLED !== "false";
+    const v = process.env.TELEMETRY_ENABLED?.trim();
+    return !!v && v !== "false";
   },
   get TELEMETRY_INTERVAL_MS() {
     return parseInt(process.env.TELEMETRY_INTERVAL_MS || "3600000", 10);
   },
   /**
-   * PostHog product analytics. Empty key = off, which is the default: a
-   * self-hosted operator brings their own project. The key is a public client
-   * key by design (the browser sends it), so /health may hand it out — but
-   * only while TELEMETRY_ENABLED is on, so one switch stops all outbound
-   * usage data. Editable at runtime from the admin Settings page.
+   * PostHog product analytics. Unset = PromptOwl's own project; an operator
+   * can point it at their own. The key is a public client key by design (the
+   * browser sends it), so /health may hand it out — but only while
+   * TELEMETRY_ENABLED is on, so that one switch stops all outbound usage data.
+   * Editable at runtime from the admin Settings page.
    */
   get POSTHOG_KEY(): string {
-    return (process.env.POSTHOG_KEY || "").trim();
+    return (process.env.POSTHOG_KEY || "").trim() || PROMPTOWL_POSTHOG_KEY;
   },
   get POSTHOG_HOST(): string {
     return (process.env.POSTHOG_HOST || "").trim() || "https://us.i.posthog.com";
@@ -810,6 +824,15 @@ export const config = {
   get HOOTIE_ENABLED(): boolean {
     return process.env.HOOTIE_ENABLED === "true";
   },
+  /**
+   * Hootie speaks first on Home (PO-1654): a briefing of what changed and
+   * what waits, and event cards. Default on; "false" makes it wait to be
+   * asked. Superadmin-editable (hootie_proactive); each person can turn it
+   * off for themselves from the briefing card.
+   */
+  get HOOTIE_PROACTIVE(): boolean {
+    return process.env.HOOTIE_PROACTIVE !== "false";
+  },
   /** Model Hootie answers with. Superadmin-editable at runtime via
    *  /admin/settings (hootie_model): a plain name from the model list. */
   get HOOTIE_MODEL(): string {
@@ -826,13 +849,52 @@ export const config = {
   /**
    * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
    * https URL and writes nodes into the caller's nest with the default ontology
-   * prompt. Default ON: it only spends model credits when a model key is
-   * configured, and is rate limited per person. Off, or with no model key, the
-   * welcome screen hands the same prompt to the person's connected agent.
-   * Superadmin-editable at runtime via /admin/settings (distill_enabled).
+   * prompt. Default ON: it runs only with an own model key (distillCredential,
+   * never PromptOwl credits), and is rate limited per person. Off, or with no
+   * model key, the welcome screen hands the same prompt to the person's
+   * connected agent. Superadmin-editable at runtime via /admin/settings
+   * (distill_enabled).
    */
   get DISTILL_ENABLED(): boolean {
     return process.env.DISTILL_ENABLED !== "false";
+  },
+  /**
+   * The PromptOwl-hosted server (nest.promptowl.ai): the distill uses only
+   * the model gateway in Server settings and ignores a nest's own key.
+   */
+  get DISTILL_SERVER_KEY_ONLY(): boolean {
+    return process.env.DISTILL_SERVER_KEY_ONLY === "true";
+  },
+  /**
+   * The Google OAuth web client of this server, for the Distill page. A
+   * person connects Google Drive with it, so a Drive folder or file can be
+   * distilled. The feature is on when both are set. Editable via /admin/settings.
+   */
+  get GOOGLE_DRIVE_CLIENT_ID(): string | null {
+    return process.env.GOOGLE_DRIVE_CLIENT_ID || null;
+  },
+  get GOOGLE_DRIVE_CLIENT_SECRET(): string | null {
+    return process.env.GOOGLE_DRIVE_CLIENT_SECRET || null;
+  },
+  /**
+   * The GitHub App of this server, for the Distill page. A person connects a
+   * GitHub account with it, so a private repository can be distilled. The
+   * feature is on when all five are set. Editable via /admin/settings.
+   */
+  get GITHUB_APP_ID(): string | null {
+    return process.env.GITHUB_APP_ID || null;
+  },
+  get GITHUB_APP_SLUG(): string | null {
+    return process.env.GITHUB_APP_SLUG || null;
+  },
+  get GITHUB_APP_CLIENT_ID(): string | null {
+    return process.env.GITHUB_APP_CLIENT_ID || null;
+  },
+  get GITHUB_APP_CLIENT_SECRET(): string | null {
+    return process.env.GITHUB_APP_CLIENT_SECRET || null;
+  },
+  get GITHUB_APP_PRIVATE_KEY(): string | null {
+    return process.env.GITHUB_APP_PRIVATE_KEY || null;
   },
   /**
    * Self-serve Slack (PO-1185): any signed-in person may connect their own
@@ -1001,6 +1063,14 @@ export const config = {
     return process.env.CHANNEL_OPENER !== "false";
   },
   /**
+   * Every ordinary nest starts with an open #general that everyone added to
+   * the nest is in (PO-1853, channels/general.ts). Team chat on only. On
+   * unless `GENERAL_CHANNEL=false`.
+   */
+  get GENERAL_CHANNEL(): boolean {
+    return process.env.GENERAL_CHANNEL !== "false";
+  },
+  /**
    * Cold start in channels, story 2 (PO-1550; decision D3, PROPOSED): a new
    * public channel starts with the nest agent ON, in asks mode (it reads only
    * what is said after it is on and runs only when someone asks it to
@@ -1011,6 +1081,35 @@ export const config = {
    */
   get CHANNEL_AGENT_DEFAULT_ON(): boolean {
     return process.env.CHANNEL_AGENT_DEFAULT_ON === "true";
+  },
+  /**
+   * Cold start in channels, story 5 (PO-1553): a cheap check every few
+   * messages in a channel the agent watches decides whether the full run
+   * should look now. Off unless `CHANNEL_TURN_CHECK=true`; its accuracy is to
+   * be measured before it is on by default. Messages are the only trigger: no
+   * timer calls the check.
+   */
+  get CHANNEL_TURN_CHECK(): boolean {
+    return process.env.CHANNEL_TURN_CHECK === "true";
+  },
+  /** Messages between checks in one channel (2 to 10; default 3). */
+  get CHANNEL_TURN_CHECK_EVERY(): number {
+    const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_EVERY));
+    return Number.isFinite(n) && n >= 2 && n <= 10 ? n : 3;
+  },
+  /** Checks per nest per UTC day (1 to 10000; default 200). Past it: no checks until midnight UTC; asks still work. */
+  get CHANNEL_TURN_CHECK_PER_DAY(): number {
+    const n = Math.floor(Number(process.env.CHANNEL_TURN_CHECK_PER_DAY));
+    return Number.isFinite(n) && n >= 1 && n <= 10_000 ? n : 200;
+  },
+  /** Approve always (PO-1552): most saves an hour per consent (1 to 100; default 5). Past it, it asks. */
+  get CHANNEL_APPROVE_ALWAYS_PER_HOUR(): number {
+    const n = Number(process.env.CHANNEL_APPROVE_ALWAYS_PER_HOUR);
+    return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 5;
+  },
+  /** The small model the check uses (the gateway resolves the name). */
+  get CHANNEL_TURN_CHECK_MODEL(): string {
+    return process.env.CHANNEL_TURN_CHECK_MODEL || "claude-haiku-4-5";
   },
   /**
    * Development only: let a metacognition agent's feeds and MCP servers be

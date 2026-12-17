@@ -16,6 +16,7 @@ import {
   typedColumnIssues,
   tableTypeIssueMessage,
   tableDiffSides,
+  parseTableBody,
 } from "../ui/src/lib/csv-table";
 
 describe("parseDelimited", () => {
@@ -572,5 +573,24 @@ describe("tableDiffSides", () => {
     const { past, current } = tableDiffSides("# note\na,b\n1,2", "a,b\n1,2");
     expect(past.changed).toEqual([false]);
     expect(current.changed).toEqual([false]);
+  });
+});
+
+describe("parseTableBody (PO-1755: the one table parser for read, edit and compare)", () => {
+  const BODY = '# a comment\nsku:key, price:number\nOWL-1,"a, b"\n\n"OWL-2","two\nlines"\n,\n';
+
+  it("drops # comment lines and blank lines; keeps the raw header with its directives", () => {
+    const t = parseTableBody(BODY);
+    expect(t.header).toEqual(["sku:key", " price:number"]);
+    expect(t.columns).toEqual(["sku", "price"]);
+    expect(t.rows).toEqual([["OWL-1", "a, b"], ["OWL-2", "two\nlines"]]);
+  });
+
+  it("keeps a row of blank cells when asked (a row just added in the grid)", () => {
+    expect(parseTableBody(BODY, true).rows).toEqual([["OWL-1", "a, b"], ["OWL-2", "two\nlines"], ["", ""]]);
+  });
+
+  it("is empty for an empty body", () => {
+    expect(parseTableBody("")).toEqual({ header: [], columns: [], rows: [] });
   });
 });

@@ -173,12 +173,12 @@ export function nextRunText(iso: string, timeZone?: string, locale = "en-US"): s
 export function statusLines(s: StatusInput): string[] {
   const out: string[] = [];
   const by = s.reviewers.length ? s.reviewers.join(", ") : "the nest owner";
-  const meanwhile = s.hasApproved ? "The approved instructions run until then." : "Scheduled runs are skipped until then.";
+  const meanwhile = s.hasApproved ? "The published instructions run until then." : "Scheduled runs are skipped until then.";
   if (s.instructions === "in_review") {
     out.push(
       s.hasApproved
-        ? `The new instructions wait for approval by ${by}. ${meanwhile}`
-        : `Waiting for approval by ${by}. ${meanwhile}`,
+        ? `The new instructions wait for ${by} to publish them. ${meanwhile}`
+        : `Waiting for ${by} to publish the instructions. ${meanwhile}`,
     );
   } else if (s.instructions === "draft") {
     out.push(`The instructions are not sent for review yet. Select Send for review. ${meanwhile}`);

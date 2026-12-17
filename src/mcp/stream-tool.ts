@@ -6,6 +6,7 @@
  * (readOnlyDenial) is the nest gate on the per-nest MCP and the licensed-read
  * gate on the server-level one (server-routes.ts, po-1375).
  */
+import { fieldChangeDetail, fieldChangeVerb } from "../governance/stream-phrase.js";
 import { z } from "zod";
 import { config } from "../config.js";
 import { streamForCaller } from "../governance/stream-read.js";
@@ -43,9 +44,11 @@ export function streamToolEnabled(): boolean {
 }
 
 /** What a version was, in words — the same verbs the Stream page uses. */
-export function streamAction(i: Pick<StreamItem, "kind" | "status">): string {
+export function streamAction(i: Pick<StreamItem, "kind" | "status" | "fields">): string {
   if (i.status === "pending_review") return "submitted for review";
   switch (i.kind) {
+    case "fields":
+      return fieldChangeVerb(i.fields);
     case "approved":
       return "got approval on";
     case "rejected":
@@ -116,7 +119,7 @@ export async function streamToolResult(
     const agent = i.client?.agent ? ` via ${i.client.agent}` : "";
     // Names, agent, title, nest and note are caller data: collapse their
     // whitespace, or a newline in one would forge a post line of its own.
-    const head = `- **${who}${agent}** ${streamAction(i)} "${i.title}" in ${i.nestName} · ${i.at}`.replace(/\s+/g, " ");
+    const head = `- **${who}${agent}** ${streamAction(i)} "${i.title}"${i.kind === "fields" && fieldChangeDetail(i.fields) ? ` ${fieldChangeDetail(i.fields)}` : ""} in ${i.nestName} · ${i.at}`.replace(/\s+/g, " ");
     const meta = [
       `id: ${i.nodeId} v${i.version}`,
       i.commentCount !== null ? `${i.commentCount} open comment${i.commentCount === 1 ? "" : "s"}` : null,

@@ -9,7 +9,28 @@ export class AppError extends Error {
 }
 
 /** A review decision refused for a reason written for the person who asked; safe to show them. */
-export class ReviewRefusal extends Error {}
+export class ReviewRefusal extends Error {
+  /** A stable code the UI can branch on (e.g. NOT_IN_REVIEW). */
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
+}
+
+/**
+ * A decision made for one review and version that has moved on (Approvals in
+ * Slack, PO-1762 B2/B3): `decided` when that review is no longer pending
+ * (decided, withdrawn, or replaced by a new submission), `version` when the
+ * author edited the submission since, so the pending review is now on `version`.
+ */
+export class ReviewMoved extends ReviewRefusal {
+  constructor(
+    public readonly reason: "decided" | "version",
+    public readonly version: number | null,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export class NotFoundError extends AppError {
   constructor(message = "Not found") {
@@ -50,7 +71,7 @@ export class PayloadTooLargeError extends AppError {
 /** A role change would take the server past its pricing plan (402). */
 export class PlanLimitError extends AppError {
   constructor(
-    public limit: "users" | "subscribers" | "account_owners",
+    public limit: "users" | "account_owners",
     public max: number,
     message: string,
   ) {
@@ -62,9 +83,10 @@ export class PlanLimitError extends AppError {
 /** A role change raises someone's billed class and wasn't confirmed (409). */
 export class BillingConfirmError extends AppError {
   constructor(
-    public changes: Array<{ userId: string | null; email: string | null; from: string; to: string }>,
+    /** The grant's own change only: never a user id, never a seat held elsewhere (PO-1637). */
+    public changes: Array<{ email: string | null; from: string; to: string }>,
   ) {
-    super(409, "This change raises what someone is billed. Confirm it to continue.");
+    super(409, "This change gives someone a billed role. Confirm it to continue.");
     this.name = "BillingConfirmError";
   }
 }

@@ -40,6 +40,7 @@ import { dispatchEvent } from "../notify/dispatch.js";
 import { notifyNestEvent } from "../notify/notify.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import { insertNotification } from "../notify/inbox.js";
+import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 
 /** The last rung: the nest owner. Nothing escalates past it. */
 export const MAX_ESCALATION_LEVEL = 3;
@@ -280,6 +281,11 @@ export async function reviewSlaTick(
           err,
         );
       }
+      // Approvals in Slack (PO-1762 A6): an "Overdue" reply to people already
+      // DM'd, a new DM to anyone reached for the first time. Outside the try
+      // above: the rung is claimed either way, so a failed inbox or email step
+      // must not cost the DMs too. Fire and forget; it never throws.
+      surfacesReviewEvent({ type: "escalated", reviewId: r.id, recipients: next.recipients });
       escalated.push({ reviewId: r.id, level: next.level, recipients: next.recipients });
     } catch (err) {
       console.error("[review-sla] failed to escalate review", r.id, err);

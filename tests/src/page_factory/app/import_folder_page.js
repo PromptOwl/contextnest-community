@@ -63,10 +63,10 @@ class ImportFolderPage {
     });
   }
 
-  /** Open the Nests page. */
+  /** Open the Nests page (All nests, PO-1628). */
   async goto() {
     this._log('Opening the Nests page');
-    await this.page.goto('/');
+    await this.page.goto('/all-nests');
     await this.userMenu.waitFor({ state: 'visible' });
     await this.importFolderButton.waitFor({ state: 'visible' });
   }

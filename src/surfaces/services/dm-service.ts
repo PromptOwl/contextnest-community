@@ -76,7 +76,7 @@ async function personalNest(install: InstallRow, userId: string): Promise<string
   if (row && (await getDb().get("SELECT 1 AS x FROM nests WHERE id = ?", [row.nest_id]))) return row.nest_id;
   const u = (await getDb().get("SELECT name, email FROM users WHERE id = ?", [userId])) as { name: string | null; email: string };
   const name = `${(u.name?.trim() || u.email.split("@")[0]).slice(0, 60)} (private)`;
-  const nest = await createNest(userId, name, "Your private nest for what you ask Nest to remember in direct messages.");
+  const nest = await createNest(userId, name, "Your private nest for what you ask Nest to remember in direct messages.", { general: false });
   await getDb().run(
     `INSERT INTO surface_personal_nests (install_id, community_user_id, nest_id, created_at) VALUES (?, ?, ?, ?)
      ON CONFLICT (install_id, community_user_id) DO UPDATE SET nest_id = excluded.nest_id`,

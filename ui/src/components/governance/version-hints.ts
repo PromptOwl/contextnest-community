@@ -4,7 +4,7 @@
  * next-step guidance read as two distinct thoughts.
  */
 export const NEVER_PUBLISHED_HINT = {
-  status: "Never published — no approved version exists yet.",
+  status: "Never published — no published version exists yet.",
   guidance:
     "Saving keeps this document a draft; Submit for review to publish it.",
 };

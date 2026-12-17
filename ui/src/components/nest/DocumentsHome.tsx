@@ -11,12 +11,13 @@
  * callbacks into NestView. A nest with nothing in it gets the start actions
  * Overview offered instead of the list.
  */
-import type { ComponentType, ReactNode } from "react";
-import { ChevronRight, FileText, Plus, Sparkles, Upload } from "lucide-react";
+import { FileText } from "lucide-react";
 import { NodeTypeIcon } from "./NodeTypeIcon";
 import { breadcrumbFor } from "@/lib/reader";
 import { formatServerDate, relTime, SHORT_DATE_TIME } from "@/lib/dates";
-import { emptyStateActions, overviewFacts } from "@/lib/nest-overview";
+import { overviewFacts } from "@/lib/nest-overview";
+import { EmptyState } from "../EmptyState";
+import type { EmptyStep, NestRole } from "@/lib/empty-state";
 import { rowLastEdit, type LastEdit } from "@/lib/version-author";
 
 export interface RecentItem {
@@ -34,9 +35,9 @@ interface Props {
   folderCount: number;
   editedThisWeek: number;
   /** Governed nest only: the counts the summary line adds. */
-  governance?: { pending: number; approved: number; reviewable: number };
-  /** Open the Review Queue; omitted when the caller can't see it. */
-  onOpenReview?: () => void;
+  governance?: { pending: number; approved: number; needsDecision: number };
+  /** Open the nest's Stream on a filter; omitted when the caller has no Stream. */
+  onOpenStream?: (filter: "needs" | "everything") => void;
   recent: RecentItem[];
   /** Roster, for display names in place of emails. */
   people?: Array<{ email: string; name?: string | null }>;
@@ -52,7 +53,7 @@ export function DocumentsHome({
   folderCount,
   editedThisWeek,
   governance,
-  onOpenReview,
+  onOpenStream,
   recent,
   people,
   onOpenDocument,
@@ -74,8 +75,8 @@ export function DocumentsHome({
             const dot = f.tone && (
               <span aria-hidden className={"inline-block h-1.5 w-1.5 rounded-full " + (f.tone === "ok" ? "bg-emerald-500" : "bg-amber-500")} />
             );
-            return f.action === "review" && onOpenReview ? (
-              <button key={f.key} type="button" onClick={onOpenReview} className={"inline-flex items-center gap-1.5 rounded-sm text-primary underline-offset-2 hover:underline " + FOCUS}>
+            return f.action && onOpenStream ? (
+              <button key={f.key} type="button" onClick={() => onOpenStream(f.action === "decide" ? "needs" : "everything")} className={"inline-flex items-center gap-1.5 rounded-sm text-primary underline-offset-2 hover:underline " + FOCUS}>
                 {dot}
                 {f.text}
               </button>
@@ -172,91 +173,44 @@ export function LastEditText({ edit }: { edit: { editor: string | null; at: stri
 }
 
 /**
- * A nest with nothing in it: the three ways a first page gets here. Import
- * opens the nest's own Import dialog, so any source it grows (PDF upload) is
- * offered here without a second list of items.
+ * A nest with nothing in it (PO-1853 EX-6): one line on what a nest holds,
+ * and the first steps that fit the person's role, from the one empty state.
+ * Import opens the nest's own Import dialog; Invite people, the people dialog.
  */
 export function EmptyNest({
-  canWrite,
+  role,
   onNewDocument,
   onImport,
   onAddWithAI,
+  onInvite,
 }: {
-  canWrite: boolean;
+  /** The caller's role here: read on an archived nest, whatever they hold. */
+  role: NestRole;
   onNewDocument: () => void;
   onImport?: () => void;
   onAddWithAI?: () => void;
+  onInvite?: () => void;
 }) {
-  const actions = emptyStateActions({ canWrite, canImport: !!onImport, canAddWithAI: !!onAddWithAI });
-  if (actions.length === 0) {
-    return (
-      <div className="rounded-lg border bg-card px-5 py-6 sm:px-8">
-        <h2 className="text-xl font-semibold tracking-tight text-foreground">Contents</h2>
-        <p className="mt-2 text-[15px] leading-7 text-muted-foreground">No documents yet.</p>
-      </div>
-    );
-  }
+  const steps: EmptyStep[] = [
+    { label: "New document", onClick: onNewDocument, need: "write", testId: "nest-empty-new" },
+    ...(onImport ? [{ label: "Import files", onClick: onImport, need: "write" as const }] : []),
+    ...(onAddWithAI ? [{ label: "Add with AI", onClick: onAddWithAI, need: "write" as const }] : []),
+    ...(onInvite ? [{ label: "Invite people", onClick: onInvite, need: "admin" as const, testId: "nest-empty-invite" }] : []),
+  ];
   return (
-    <div className="rounded-lg border bg-card px-5 py-6 sm:px-8 sm:py-8" data-testid="nest-empty">
-      <div className="max-w-2xl">
-        <h2 className="text-xl font-semibold tracking-tight text-foreground">Add the first page</h2>
-        <p className="mt-1.5 text-[15px] leading-7 text-muted-foreground">
-          {canWrite
-            ? "Write one from scratch, bring in files you already have, or have AI draft a starting set."
-            : "Have AI draft a starting set of pages."}
-        </p>
-        <ul className="mt-6 grid gap-3">
-          {actions.map((a) =>
-            a === "new" ? (
-              <EmptyAction key={a} icon={Plus} title="New document" detail="Write a page in the editor." onClick={onNewDocument} primary />
-            ) : a === "import" ? (
-              <EmptyAction key={a} icon={Upload} title="Import files" detail="Markdown or HTML files, or a whole vault folder with its structure." onClick={onImport!} />
-            ) : (
-              <EmptyAction key={a} icon={Sparkles} title="Add with AI" detail="Describe the nest and get draft pages to edit." onClick={onAddWithAI!} />
-            ),
-          )}
-        </ul>
-        {canWrite && <p className="mt-5 text-[13px] text-muted-foreground max-sm:hidden">You can also drop files anywhere on this page.</p>}
-      </div>
+    <div className="rounded-lg border bg-card" data-testid="nest-empty">
+      <EmptyState
+        icon={FileText}
+        title="A nest holds your team's documents, its chat and its agents, in one place."
+        hint="Write the first page, bring in files you already have, or invite the people who will use it."
+        readerHint="Nothing has been written here yet. Documents show up here as soon as someone adds one."
+        steps={steps}
+        permission={role}
+        testId="empty-nest"
+      >
+        {role !== "read" && <p className="text-[13px] text-muted-foreground max-sm:hidden">You can also drop files anywhere on this page.</p>}
+      </EmptyState>
     </div>
   );
 }
 
-/** The reader's previous/next card, as a starting action. */
-function EmptyAction({
-  icon: Icon,
-  title,
-  detail,
-  onClick,
-  primary = false,
-}: {
-  icon: ComponentType<{ className?: string }>;
-  title: ReactNode;
-  detail: ReactNode;
-  onClick: () => void;
-  primary?: boolean;
-}) {
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={onClick}
-        className={"group flex w-full items-center gap-3 rounded-lg border px-4 py-3 text-left hover:border-primary/60 hover:bg-accent/50 " + FOCUS}
-      >
-        <span
-          className={
-            "flex h-8 w-8 shrink-0 items-center justify-center rounded-md " +
-            (primary ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground group-hover:text-primary")
-          }
-        >
-          <Icon className="h-4 w-4" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium text-foreground group-hover:text-primary">{title}</span>
-          <span className="block text-[13px] text-muted-foreground">{detail}</span>
-        </span>
-        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-primary" />
-      </button>
-    </li>
-  );
-}

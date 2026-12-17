@@ -169,6 +169,58 @@ export interface CardRef {
 
 export type VerifyResult = { ok: true; install_id: string } | { ok: false; status: number };
 
+// ─── Approvals in a DM (PO-1762) ─────────────────────────────────────────────
+// The service decides who, when and what; a surface only renders and delivers
+// these models (Slack: Block Kit; Teams: an Adaptive Card). No document text.
+
+/** How a review ended, as an approval DM shows it. */
+export type ApprovalOutcome = "approved" | "changes" | "rejected" | "withdrawn" | "disconnected";
+
+/** A review request DM: the request while open, how it ended once closed. */
+export interface ReviewDmModel {
+  /** The approval DM row: what the surface's buttons carry back. */
+  dmId: string;
+  nest: string;
+  title: string;
+  folder: string | null;
+  version: number;
+  submitter: string;
+  note: string | null;
+  priority: string;
+  prime: boolean;
+  /** "Open in ContextNest"; null when the server has no public URL. */
+  link: string | null;
+  state:
+    | { kind: "open"; updatedTo?: boolean; overdue?: boolean }
+    | { kind: "closed"; outcome: ApprovalOutcome; by: string | null; at: string | null; note?: string | null };
+}
+
+/** The submitter's verdict DM. */
+export interface VerdictModel {
+  outcome: "approved" | "changes" | "rejected";
+  title: string;
+  nest: string;
+  version: number;
+  by: string;
+  note: string | null;
+  link: string | null;
+}
+
+/** One approval message for a surface to render. */
+export type ApprovalMessage =
+  | { kind: "review"; model: ReviewDmModel }
+  /** A burst folded into one message (C3). */
+  | { kind: "summary"; count: number; myWorkUrl: string | null }
+  | { kind: "verdict"; model: VerdictModel }
+  /** The reply under a request when its review escalates (A6). */
+  | { kind: "overdue"; hours: number | null };
+
+/** Where an approval message landed: the bot's 1:1 conversation with the person, and the message there. */
+export interface ApprovalMessageRef {
+  conversation_id: string;
+  message_id: string;
+}
+
 export interface SurfaceConnector {
   readonly surface: Surface;
   /** Signature / JWT / provider auth; constant-time compare; replay window. */
@@ -198,6 +250,19 @@ export interface SurfaceConnector {
   permalink?(install: SurfaceInstallRef, conversation: string, messageId: string): Promise<string | null>;
   /** Explicit-ask fetch (§4.3): one rate-aware history/replies call. */
   fetchMessages?(install: SurfaceInstallRef, method: string, params: Record<string, string>): Promise<FetchedMessage[]>;
+  /**
+   * Approvals (PO-1762). A surface that implements sendApproval and
+   * updateApproval gets review DMs; one that doesn't is skipped. Only ever a
+   * 1:1 conversation between the bot and `surfaceUserId`, never a channel (G1).
+   * `replyTo` posts under an earlier message (its thread, or a reply).
+   */
+  sendApproval?(install: SurfaceInstallRef, surfaceUserId: string, message: ApprovalMessage, replyTo?: ApprovalMessageRef | null): Promise<ApprovalMessageRef>;
+  /** Replace an approval message in place: an outcome, a new version, a summary count. */
+  updateApproval?(install: SurfaceInstallRef, ref: ApprovalMessageRef, message: ApprovalMessage): Promise<void>;
+  /** A time as this surface shows it to the reader (Slack: in their own time zone). */
+  formatDate?(iso: string): string;
+  /** A short code for a failed call, for the message log. */
+  errorCode?(err: unknown): string;
 }
 
 export interface FetchedMessage {

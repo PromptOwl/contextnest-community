@@ -2,6 +2,7 @@
  * MyWorkPage — My Work (/my-work): tasks assigned to you, the cross-nest review inbox, what you are waiting on, and watcher notifications.
  */
 import { useState, useEffect, type ReactNode } from "react";
+import { EmptyState } from "../../../components/EmptyState";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import {
@@ -30,13 +31,26 @@ import { localToday } from "../../../lib/board-tasks";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { QueueRow } from "../../../components/my-work/QueueRow";
-import { reviewQueueTotal, splitDrafts, upToDateReviews, type ReviewQueueKey } from "../../../lib/review-queues";
+import {
+  opensOnSentBack,
+  outsideEditsByNest,
+  reviewQueueTotal,
+  splitDrafts,
+  upToDateReviews,
+  type ReviewQueueKey,
+} from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { requesterName } from "../../../lib/person-name";
+import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
+const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
+function isWorkTab(v: string | null | undefined): v is WorkTab {
+  return !!v && (WORK_TABS as readonly string[]).includes(v);
+}
 
 function RowBadge({ tone, children }: { tone: "red" | "amber"; children: ReactNode }) {
   return (
@@ -59,7 +73,8 @@ function fitTop(el: HTMLDivElement | null) {
 }
 
 export default function MyWorkPage() {
-  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview } = useAppNav();
+  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview, initialSection, openNestTab, openTask } =
+    useAppNav();
   const { adminStatus } = useAuth();
   const currentUserEmail = adminStatus?.me?.email ?? null;
   const [rawWork, setWork] = useState<{
@@ -79,7 +94,7 @@ export default function MyWorkPage() {
     const m = new Map<string, string>();
     for (const w of [...rawWork.items, ...rawWork.waiting]) m.set(w.nest_id, w.nest_name);
     for (const a of rawWork.assigned ?? []) m.set(a.nest_id, a.nest_name);
-    for (const n of rawWork.notifications ?? []) m.set(n.nest_id, n.nest_name);
+    for (const n of rawWork.notifications ?? []) if (n.nest_id) m.set(n.nest_id, n.nest_name ?? n.nest_id);
     for (const x of rawWork.mentions ?? []) m.set(x.nest_id, x.nest_name);
     return [...m].sort((a, b) => a[1].localeCompare(b[1]));
   })();
@@ -89,7 +104,8 @@ export default function MyWorkPage() {
     items: rawWork.items.filter((w) => inNest(w.nest_id)),
     waiting: rawWork.waiting.filter((w) => inNest(w.nest_id)),
     assigned: (rawWork.assigned ?? []).filter((a) => inNest(a.nest_id)),
-    notifications: (rawWork.notifications ?? []).filter((n) => inNest(n.nest_id)),
+    // An account-level notice (no nest) shows under every filter: it is about the person.
+    notifications: (rawWork.notifications ?? []).filter((n) => !n.nest_id || inNest(n.nest_id)),
     mentions: rawWork.mentions?.filter((m) => inNest(m.nest_id)),
   };
   // Gates the "My Work" empty state — without it, the empty message flashes
@@ -120,11 +136,21 @@ export default function MyWorkPage() {
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
   const qc = useQueryClient();
   const [queue, setQueue] = useState<ReviewQueueKey>("review");
+  // Set once the person picks a queue; until then the page opens where the work is.
+  const [queueChosen, setQueueChosen] = useState(false);
   const { data: draftData } = useQuery(reads.myDrafts({ limit: 100 }));
   const [submitDraft, setSubmitDraft] = useState<api.MyDraft | null>(null);
   const [discardTarget, setDiscardTarget] = useState<api.MyDraft | null>(null);
-  // What kind of work is showing; reviews first.
-  const [tab, setTab] = useState<WorkTab>("reviews");
+  // What kind of work is showing; reviews first, unless the page was opened
+  // on one (the Home rail's My tasks › All opens Tasks).
+  const [tab, setTab] = useState<WorkTab>(isWorkTab(initialSection) ? initialSection : "reviews");
+  useEffect(() => {
+    if (isWorkTab(initialSection)) setTab(initialSection);
+  }, [initialSection]);
+  // Edits made outside the app are decided only in their nest's Stream, so
+  // they are not rows here; one line says how many wait and where, so this
+  // queue plus that line is what Home's Needs your decision counts.
+  const { data: railData } = useQuery(reads.homeRail());
   // Finished tasks load only when the Tasks filter asks for Done or All.
   const [withDone, setWithDone] = useState(false);
   const [loadingDone, setLoadingDone] = useState(false);
@@ -203,12 +229,12 @@ export default function MyWorkPage() {
   const openMention = (m: api.MentionItem) => {
     const conv = m.kind === "conversation" ? keyOfConversationId(m.node_id) : null;
     if (conv) {
-      openChannel(m.nest_id, m.nest_name, conv, m.thread_id);
+      openChannel(m.nest_id, m.nest_name, conv, m.thread_id, m.comment_id);
       return;
     }
     if (m.kind === "channel" && m.channel) {
       // In-app, like every other row: no full page load (PO-1189).
-      openChannel(m.nest_id, m.nest_name, m.channel, m.thread_id);
+      openChannel(m.nest_id, m.nest_name, m.channel, m.thread_id, m.comment_id);
       return;
     }
     onOpenReview(m.nest_id, m.nest_name, m.node_id, { thread: m.thread_id });
@@ -280,7 +306,7 @@ export default function MyWorkPage() {
             : x,
         ),
       }));
-      void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
+      rereadWork();
     } catch (e: any) {
       toast.error(e?.message || "Could not mark the task done");
     } finally {
@@ -296,12 +322,17 @@ export default function MyWorkPage() {
     setWorkError(false);
     qc
       .fetchQuery(reads.myWork())
-      .then(setWork)
+      .then((w) => {
+        setWork(w);
+        setWorkLoading(false);
+      })
       .catch(() => {
+        // Error and end of loading in one update: in between, the inbox would
+        // read as loaded and empty (PO-1839).
         setWork({ items: [], waiting: [], notifications: [] });
         setWorkError(true);
-      })
-      .finally(() => setWorkLoading(false));
+        setWorkLoading(false);
+      });
   };
   useEffect(() => {
     loadWork();
@@ -360,13 +391,18 @@ export default function MyWorkPage() {
       return;
     }
     const byNest = new Map<string, string[]>();
+    // Approve carries the version each row showed (see api.approveNode).
+    const shown: Record<string, number> = {};
     for (const w of chosen) {
       byNest.set(w.nest_id, [...(byNest.get(w.nest_id) ?? []), w.node_id]);
+      if (action === "approve" && w.version != null) shown[`${w.nest_id}:${w.node_id}`] = w.version;
     }
+    const shownIn = (nestId: string, nodeIds: string[]) =>
+      Object.fromEntries(nodeIds.filter((id) => `${nestId}:${id}` in shown).map((id) => [id, shown[`${nestId}:${id}`]]));
     const outcomes = await Promise.all(
       [...byNest].map(([nestId, nodeIds]) =>
         api
-          .bulkReview(nestId, action, nodeIds, note || undefined)
+          .bulkReview(nestId, action, nodeIds, note || undefined, shownIn(nestId, nodeIds))
           .then((res) => ({ nestId, ...res }))
           // A whole nest's call failing (offline, 403) is reported like any
           // other failure rather than losing the nests that did go through.
@@ -389,30 +425,35 @@ export default function MyWorkPage() {
         o.results.filter((r) => !r.ok).map((r) => `${o.nestId}:${r.nodeId}`),
       ),
     );
-    const verb = action === "approve" ? "approved" : "rejected";
+    const verb = action === "approve" ? "published" : "rejected";
     if (failed === 0) {
       toast.success(`${succeeded} document${succeeded === 1 ? "" : "s"} ${verb}`);
     } else {
       // Items fail for different reasons ("not a steward", "already
       // resolved"), so name each distinct one rather than whichever came first.
-      const reasons = [
-        ...new Set(
-          outcomes
-            .flatMap((o) => o.results)
-            .filter((r) => !r.ok)
-            .map((r) => r.error || "Unknown reason"),
-        ),
-      ];
+      const titleOf = new Map(chosen.map((w) => [workKey(w), w.title]));
+      const reasons = outcomes.flatMap((o) =>
+        o.results
+          .filter((r) => !r.ok)
+          .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
+      );
       toast.warning(`${succeeded} ${verb}, ${failed} could not be`, {
         description: reasons.join(" "),
         duration: 10000,
       });
     }
+    // The open change was just decided in the batch: move the pane to the next
+    // change still waiting, as a decision in the pane does, instead of leaving
+    // it on a "Not waiting for review" card about a row that is gone (W-4).
+    if (openRev && chosen.some((w) => w.nest_id === openRev.nestId && w.node_id === openRev.nodeId) && !stillFailing.has(`${openRev.nestId}:${openRev.nodeId}`)) {
+      const next = reviewItems.find((w) => !workSelected.has(workKey(w)) || stillFailing.has(workKey(w)));
+      setOpenRev(next ? { nestId: next.nest_id, nodeId: next.node_id } : null);
+    }
     // Keep the failures selected so a retry is one click, and let the inbox
     // reload decide what is actually left.
     setWorkSelected(stillFailing);
     setWorkBulkAction(null);
-    void goToWorkPage(work.pagination?.offset ?? 0);
+    rereadWork();
   };
 
   // An archive ask rides the deletion queue, but it is reversible and it
@@ -429,19 +470,22 @@ export default function MyWorkPage() {
           : "Deletion";
 
   // Access requests (CU-wdqcq041jn): approve grants the access straight away;
-  // deny opens a dialog for an optional note to the requester.
+  // deny opens a dialog for an optional note to the requester. An ask a member
+  // filed for someone else (invited_by, PO-1625/PO-1788) is the same grant, for
+  // that person: "let Vic Reyes edit", never "invite" (walk-through W-3).
+  const accessVerb = (w: api.WorkItem) => (w.level === "read" ? "view" : "edit");
+  const accessTarget = (w: api.WorkItem) =>
+    w.target_type === "nest" ? "this nest" : w.target_type === "folder" ? "this folder" : "this document";
+  const askerName = (w: api.WorkItem) =>
+    requesterName(w.invited_by ? { requested_by: w.invited_by, requested_by_name: w.invited_by_name } : w);
   const approveAccessItem = async (w: api.WorkItem) => {
     setApprovingAccessId(w.request_id!);
     try {
-      await api.approveAccessRequest(w.nest_id, w.request_id!);
-      toast.success(
-        w.invited_by
-          ? `${w.requested_by} is invited to "${w.title}"`
-          : `${w.requested_by} can now ${w.level === "read" ? "view" : "edit"} "${w.title}"`,
-      );
+      await api.approveAccessRequest(w.nest_id, w.request_id!, undefined, api.namesOf([{ email: w.requested_by, name: w.requested_by_name }]));
+      toast.success(`${requesterName(w)} can now ${accessVerb(w)} "${w.title}"`);
       dropWorkItem(w);
     } catch (err: any) {
-      toast.error(err?.message || "Couldn't approve the request");
+      toast.error(err?.message || "Couldn't give access");
     } finally {
       setApprovingAccessId(null);
     }
@@ -519,12 +563,28 @@ export default function MyWorkPage() {
       ...prev,
       notifications: dismissNotification(prev.notifications ?? [], n.id),
     }));
+    // An account-level notice has no nest to open: reading it is the whole action.
+    if (!n.nest_id) return;
     const target = notificationTarget(n);
-    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name, target.nodeId);
-    else onSelectNest(n.nest_id, n.nest_name, false, false, undefined, target.tab);
+    if (target.to === "doc") onOpenReview(n.nest_id, n.nest_name ?? "", target.nodeId);
+    else onSelectNest(n.nest_id, n.nest_name ?? "", false, false, undefined, target.tab);
   };
 
+  // After a write here: re-read the page on screen from the server. The live
+  // read (above) merges it, prunes the selection and steps back from an empty
+  // page. Reading through the cache instead (goToWorkPage) could hand back the
+  // list from before the write, and the row just decided came back.
+  const rereadWork = () => void qc.invalidateQueries({ queryKey: keys.myWorkAll() });
   const dropWorkItem = (w: api.WorkItem) => {
+    // The pane moves on with its row. Left open on a decided request it fell
+    // through to the review card for the same document ("Not waiting for
+    // review … version 2 is live", walk-through W-3).
+    if (isOpen(w, rowRequestId(w))) {
+      const at = listItems.findIndex((i) => workItemKey(i) === workItemKey(w));
+      const rest = listItems.filter((i) => workItemKey(i) !== workItemKey(w));
+      const next = rest[at] ?? rest[at - 1];
+      setOpenRev(next ? { nestId: next.nest_id, nodeId: next.node_id, requestId: rowRequestId(next) } : null);
+    }
     setWork((prev) => ({
       ...prev,
       items: prev.items.filter((i) => workItemKey(i) !== workItemKey(w)),
@@ -535,19 +595,37 @@ export default function MyWorkPage() {
       next.delete(`${w.nest_id}:${w.node_id}`);
       return next;
     });
-    void goToWorkPage(work.pagination?.offset ?? 0);
+    // Re-read from the server (rereadWork's key is part of it) and every other
+    // count of the decision at once, the header's included (walk-through W-3).
+    void refreshAfterDecision(qc, w.nest_id);
   };
 
   const mentionCount = work.mentions_pagination?.total ?? work.mentions?.length ?? 0;
   const { drafts: draftRows, sentBack } = splitDrafts((draftData?.drafts ?? []).filter((d) => inNest(d.nest_id)));
   const draftList = queue === "sent_back" ? sentBack : draftRows;
+  // An author with nothing to decide and a change sent back to them opens on
+  // Sent back, not on an empty "all caught up" (#768 walk-through W-10).
+  useEffect(() => {
+    const open = opensOnSentBack({
+      chosen: queueChosen,
+      loading: workLoading,
+      failed: workError,
+      draftsLoaded: !!draftData,
+      paneOpen: !!openRev,
+      queue,
+      waiting: work.items.length,
+      sentBack: sentBack.length,
+    });
+    if (open) setQueue("sent_back");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queueChosen, workLoading, workError, draftData, work.items.length, sentBack.length]);
   const onePage = !work.pagination || work.pagination.total <= work.pagination.limit;
   const reviewCount =
     onePage || nestFilter !== "all"
       ? listItems.length
       : reviewQueueTotal(work.waiting_on_me_total, work.pagination!.total, mentionCount);
   const queues: Array<{ key: ReviewQueueKey; label: string; count: number }> = [
-    { key: "review", label: "Review", count: reviewCount },
+    { key: "review", label: "Needs your decision", count: reviewCount },
     { key: "sent_back", label: "Sent back", count: sentBack.length },
     { key: "drafts", label: "Drafts", count: draftRows.length },
     { key: "mine", label: "Mine", count: work.waiting.length },
@@ -558,6 +636,8 @@ export default function MyWorkPage() {
     { key: "mentions", label: "Mentions", count: mentionCount },
     { key: "notifications", label: "Notifications", count: work.notifications?.length ?? 0 },
   ];
+  const outsideEdits = outsideEditsByNest(railData?.decisions, inNest);
+  const outsideTotal = outsideEdits.reduce((n, e) => n + e.count, 0);
   const upToDate = upToDateReviews(reviewItems);
   const workRows = queue === "mine" ? work.waiting : listItems;
   const isOpen = (w: { nest_id: string; node_id: string }, requestId?: string) =>
@@ -608,7 +688,7 @@ export default function MyWorkPage() {
   };
   const discard = async (d: api.MyDraft) => {
     const res = await api.discardDraft(d.nest_id, d.node_id);
-    toast.success(res.deleted ? "Draft deleted" : "Restored to the approved version");
+    toast.success(res.deleted ? "Draft deleted" : "Restored to the published version");
     setOpenRev(null);
     void refreshDrafts();
   };
@@ -617,16 +697,14 @@ export default function MyWorkPage() {
   // A deletion, archive or access request: no text to compare, just the ask.
   const requestPane = (w: api.WorkItem) => (
     <div className="max-w-2xl space-y-4" data-testid="my-work-request-pane">
-      <p className="text-xs text-muted-foreground">
-        {w.nest_name} · <span className="font-mono">{w.node_id}</span>
-      </p>
+      <p className="text-xs text-muted-foreground">{w.nest_name}</p>
       <h2 className="text-xl font-semibold">{w.title}</h2>
       <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground/80">{w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}</span>{" "}
+        <span className="font-medium text-foreground/80" title={w.type === "access" && w.invited_by ? w.invited_by : w.requested_by}>{w.type === "access" ? askerName(w) : requesterName(w)}</span>{" "}
         {w.type === "access" && w.invited_by
-          ? `asked to invite ${w.requested_by} to view this nest`
+          ? `asked to let ${requesterName(w)} ${accessVerb(w)} ${accessTarget(w)}`
           : w.type === "access"
-          ? `asked for ${w.level === "read" ? "view" : "edit"} access`
+          ? `asked for ${accessVerb(w)} access`
           : isArchiveAsk(w)
             ? "asked to archive this nest"
             : "asked to delete this"}{" "}
@@ -649,7 +727,7 @@ export default function MyWorkPage() {
               disabled={approvingAccessId === w.request_id}
               data-testid="my-work-access-approve"
             >
-              <CheckCircle2 className="mr-2 h-4 w-4" /> Approve
+              <CheckCircle2 className="mr-2 h-4 w-4" /> Give access
             </Button>
             <Button
               variant="outline"
@@ -657,7 +735,7 @@ export default function MyWorkPage() {
               onClick={() => setDenyAccessTarget(w)}
               data-testid="my-work-access-deny"
             >
-              <XCircle className="mr-2 h-4 w-4" /> Deny
+              <XCircle className="mr-2 h-4 w-4" /> Decline
             </Button>
           </>
         ) : (
@@ -694,9 +772,15 @@ export default function MyWorkPage() {
 
   const draftPanel = (d: api.MyDraft) => (
     <>
-      <p className="text-sm font-semibold">{d.status === "rejected" ? "Sent back to you" : "Your draft"}</p>
+      <p className="text-sm font-semibold">
+        {d.sent_back ? "Sent back to you" : d.status === "rejected" ? "Rejected" : "Your draft"}
+      </p>
       <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
-        {d.status === "rejected" ? "Revise it, then submit it again." : "Nobody else has been asked to review this yet."}
+        {d.sent_back
+          ? "Revise it, then submit it again."
+          : d.status === "rejected"
+            ? "A reviewer declined it for good. Submitting it starts a new review."
+            : "Nobody else has been asked to review this yet."}
       </p>
       <div className="flex flex-col gap-2">
         <Button onClick={() => setSubmitDraft(d)} data-testid="my-work-draft-submit">
@@ -798,7 +882,9 @@ export default function MyWorkPage() {
             className={cn("min-h-0 flex-col border-r lg:flex", openRev ? "hidden" : "flex")}
             data-testid="my-work-approvals"
           >
-            <div role="tablist" aria-label="Review queues" className="flex border-b">
+            {/* Wraps rather than spill over the pane: "Needs your decision"
+                is the Stream's and Home's name for the first queue. */}
+            <div role="tablist" aria-label="Review queues" className="flex flex-wrap border-b">
               {queues.map((q) => (
                 <button
                   key={q.key}
@@ -807,6 +893,7 @@ export default function MyWorkPage() {
                   aria-selected={queue === q.key}
                   onClick={() => {
                     setQueue(q.key);
+                    setQueueChosen(true);
                     setOpenRev(null);
                     setWorkSelected(new Set());
                   }}
@@ -830,6 +917,26 @@ export default function MyWorkPage() {
                 </button>
               ))}
             </div>
+            {queue === "review" && outsideTotal > 0 && (
+              <p className="border-b px-3 py-2 text-xs text-muted-foreground" data-testid="my-work-outside-edits">
+                {outsideTotal === 1
+                  ? "1 edit made outside the app waits in its nest's Stream: "
+                  : `${outsideTotal} edits made outside the app wait in their nests' Streams: `}
+                {outsideEdits.map((e, i) => (
+                  <span key={e.nest_id}>
+                    {i > 0 && " · "}
+                    <button
+                      type="button"
+                      className="font-medium text-primary hover:underline"
+                      onClick={() => openNestTab?.(e.nest_id, e.nest_name, "stream")}
+                    >
+                      {e.nest_name}
+                      {outsideEdits.length > 1 ? ` (${e.count})` : ""}
+                    </button>
+                  </span>
+                ))}
+              </p>
+            )}
             {queue === "review" && reviewItems.length > 1 && (
               <div className="border-b px-3 py-2 text-xs text-muted-foreground">
                 <label className="flex items-center gap-2.5">
@@ -842,7 +949,7 @@ export default function MyWorkPage() {
                     aria-label="Select every up-to-date review"
                     data-testid="work-select-all"
                   />
-                  {workSelected.size > 0 ? `${workSelected.size} selected` : `Select all up-to-date (${upToDate.length})`}
+                  {workSelected.size > 0 ? `${workSelected.size} selected` : `Select all up-to-date on this page (${upToDate.length})`}
                 </label>
                 {workSelectionOverflow > 0 && (
                   <p className="mt-1 text-destructive">
@@ -858,7 +965,7 @@ export default function MyWorkPage() {
                       onClick={() => setWorkBulkAction("approve")}
                       data-testid="work-bulk-approve"
                     >
-                      Approve {workSelected.size}
+                      Publish {workSelected.size}
                     </Button>
                     <Button
                       size="sm"
@@ -890,8 +997,8 @@ export default function MyWorkPage() {
                     <QueueRow
                       key={`${w.type}:${workItemKey(w)}`}
                       title={w.title}
-                      path={w.node_id}
-                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${w.invited_by}: invite ${w.requested_by}` : w.requested_by}
+                      path={w.type !== "review" && w.node_id !== w.nest_id ? w.node_id : undefined}
+                      who={queue === "mine" ? w.nest_name : w.invited_by ? `${askerName(w)}: let ${requesterName(w)} ${accessVerb(w)}` : requesterName(w)}
                       when={nestFilter === "all" && queue === "review" ? `${relTime(w.requested_at)} · ${w.nest_name}` : relTime(w.requested_at)}
                       selected={isOpen(w, rowRequestId(w))}
                       onOpen={() => openRow(w)}
@@ -927,7 +1034,7 @@ export default function MyWorkPage() {
                           <Button
                             size="sm"
                             className="h-7 bg-green-600 px-2 text-xs text-white hover:bg-green-700"
-                            aria-label={`Approve ${w.title}`}
+                            aria-label={`Publish ${w.title}`}
                             onClick={() => {
                               setWorkSelected(new Set([key]));
                               setRowApprove(true);
@@ -935,7 +1042,7 @@ export default function MyWorkPage() {
                             }}
                             data-testid="my-work-row-approve"
                           >
-                            <Check className="mr-1 h-3.5 w-3.5" /> Approve
+                            <Check className="mr-1 h-3.5 w-3.5" /> Publish
                           </Button>
                         ) : undefined
                       }
@@ -947,7 +1054,6 @@ export default function MyWorkPage() {
                   <QueueRow
                     key={`${d.nest_id}:${d.node_id}`}
                     title={d.title}
-                    path={d.node_id}
                     who={d.nest_name}
                     when={relTime(d.updated_at)}
                     selected={isOpen(d)}
@@ -963,8 +1069,8 @@ export default function MyWorkPage() {
                   </Button>
                 </div>
               ) : !workLoading && !firstRow && (
-                <p className="px-4 py-10 text-center text-sm text-muted-foreground" data-testid="my-work-no-approvals">
-                  {
+                <EmptyState
+                  title={
                     {
                       review: "You're all caught up — nothing waiting on you.",
                       sent_back: "Nothing has been sent back to you.",
@@ -972,7 +1078,16 @@ export default function MyWorkPage() {
                       mine: "You are not waiting on anyone.",
                     }[queue]
                   }
-                </p>
+                  hint={
+                    {
+                      review: "Changes someone sends you to review show up here.",
+                      sent_back: "A change a reviewer sends back to you shows up here, with their reason.",
+                      drafts: "A document you edit but have not sent for review shows up here.",
+                      mine: "A change you send for review shows up here until someone decides it.",
+                    }[queue]
+                  }
+                  testId="my-work-no-approvals"
+                />
               )}
               {(draftData?.pagination.total ?? 0) > (draftData?.drafts.length ?? 0) && (queue === "drafts" || queue === "sent_back") && (
                 <p className="px-4 py-3 text-xs text-muted-foreground">
@@ -1024,7 +1139,9 @@ export default function MyWorkPage() {
                 <p className="mt-1 text-sm text-muted-foreground">
                   {
                     {
-                      review: "Pick a change from the list to read it, compare it with the published version, and approve it or send it back.",
+                      review: reviewItems.length
+                        ? "Pick a change from the list to read it, compare it with the published version, and publish it or send it back."
+                        : "Nothing is waiting for your decision. Changes sent back to you are under Sent back.",
                       sent_back: "Pick a change to read the reviewer's reason, then edit it and submit it again.",
                       drafts: "Pick a draft to read it, then submit it for review or discard it.",
                       mine: "Pick a submission to see where it stands, or withdraw it.",
@@ -1045,7 +1162,7 @@ export default function MyWorkPage() {
                     layout="workspace"
                     nestId={openDraft.nest_id}
                     nestName={openDraft.nest_name}
-                    state={openDraft.status === "rejected" ? "sent_back" : "draft"}
+                    state={openDraft.sent_back ? "sent_back" : openDraft.status === "rejected" ? "rejected" : "draft"}
                     request={{
                       id: openDraft.node_id,
                       nodeId: openDraft.node_id,
@@ -1062,6 +1179,7 @@ export default function MyWorkPage() {
                     onRequestChanges={async () => {}}
                     onEditDraft={() => {}}
                     onOpenDocument={(id) => onOpenReview(openDraft.nest_id, openDraft.nest_name, id)}
+                    onOpenNest={openNestTab ? () => openNestTab(openDraft.nest_id, openDraft.nest_name, "documents") : undefined}
                     onClose={closePane}
                   />
                 ) : (
@@ -1079,6 +1197,7 @@ export default function MyWorkPage() {
                         : undefined
                     }
                     onOpenDocument={(id) => onOpenReview(openRev.nestId, openNestName, id)}
+                    onOpenNest={openNestTab ? () => openNestTab(openRev.nestId, openNestName, "documents") : undefined}
                     onClose={closePane}
                   />
                 )}
@@ -1094,7 +1213,8 @@ export default function MyWorkPage() {
                 today={localToday()}
                 loadingDone={loadingDone}
                 onStatusChange={(st) => void onTaskStatusChange(st)}
-                onOpen={(a) => onOpenReview(a.nest_id, a.nest_name, a.node_id)}
+                // The card on its nest's Board, as the Home rail opens a task.
+                onOpen={(a) => (openTask ? openTask(a.nest_id, a.nest_name, a.node_id) : onOpenReview(a.nest_id, a.nest_name, a.node_id))}
                 onMarkDone={(a) => void markTaskDone(a)}
                 markingDone={markingDone}
               />
@@ -1111,7 +1231,7 @@ export default function MyWorkPage() {
               onPage={goToMentionsPage}
             />
           ) : (
-            <p className="text-sm text-muted-foreground" data-testid="my-work-tab-empty">No mentions waiting on you.</p>
+            <EmptyState compact title="No mentions waiting on you." hint="When someone @mentions you in a document or a channel, it shows up here." testId="my-work-tab-empty" />
           ))}
           {tab === "notifications" && ((work.notifications?.length ?? 0) > 0 ? (
                 <div className="rounded-lg border border-amber-300/50 bg-amber-500/5">
@@ -1205,7 +1325,7 @@ export default function MyWorkPage() {
                   )}
                 </div>
           ) : (
-            <p className="text-sm text-muted-foreground" data-testid="my-work-tab-empty">No notifications.</p>
+            <EmptyState compact title="No notifications." hint="Nests you are added to, decisions on your changes and replies to you show up here." testId="my-work-tab-empty" />
           ))}
         </div>
       )}
@@ -1220,7 +1340,7 @@ export default function MyWorkPage() {
             await api.submitForReview(submitDraft.nest_id, submitDraft.node_id, note, priority);
             setOpenRev(null);
             void refreshDrafts();
-            void goToWorkPage(work.pagination?.offset ?? 0);
+            rereadWork();
           }}
         />
       )}
@@ -1229,7 +1349,7 @@ export default function MyWorkPage() {
           open
           onOpenChange={(o) => !o && setDiscardTarget(null)}
           title={`Discard "${discardTarget.title}"?`}
-          description="A document that was approved before goes back to that version. One that never was is deleted."
+          description="A document that was published before goes back to that version. One that never was is deleted."
           confirmLabel="Discard draft"
           destructive
           onConfirm={() => discard(discardTarget)}
@@ -1248,13 +1368,13 @@ export default function MyWorkPage() {
           }}
           title={
             workBulkAction === "approve"
-              ? `Approve ${workSelected.size} document${workSelected.size === 1 ? "" : "s"}?`
+              ? `Publish ${workSelected.size} document${workSelected.size === 1 ? "" : "s"}?`
               : `Reject ${workSelected.size} document${workSelected.size === 1 ? "" : "s"}?`
           }
           description={`${
             workBulkAction === "approve"
-              ? "Approving publishes each one. Anything that changed since this inbox loaded is reported back and left alone."
-              : "Each author gets the same reason and the work goes back to them."
+              ? "Each one goes live. Anything that changed since this list loaded is reported back and left alone."
+              : "Each author gets the same reason. Each review closes for good; the author can start a new one."
           } ${(() => {
             const titles = reviewItems.filter((w) => workSelected.has(workKey(w))).map((w) => w.title);
             const shown = titles.slice(0, 6).join(", ");
@@ -1267,7 +1387,7 @@ export default function MyWorkPage() {
           optionalReason={workBulkAction === "approve"}
           placeholder="Shared with every author in this batch"
           confirmLabel={
-            workBulkAction === "approve" ? "Approve all" : "Reject all"
+            workBulkAction === "approve" ? "Publish all" : "Reject all"
           }
           destructive={workBulkAction === "reject"}
           onConfirm={(reason) => runWorkBulkReview(workBulkAction, reason)}
@@ -1278,12 +1398,12 @@ export default function MyWorkPage() {
         <ReasonDialog
           open
           onOpenChange={(o) => !o && setDenyAccessTarget(null)}
-          title={`Deny ${denyAccessTarget.requested_by}'s request?`}
+          title={`Decline ${requesterName(denyAccessTarget)}'s request?`}
           description={`They asked to edit "${denyAccessTarget.title}"${denyAccessTarget.reason ? `: "${denyAccessTarget.reason}"` : ""}. They keep the access they have now and are told your answer.`}
           label="Note to them (optional)"
           optionalReason
           placeholder="e.g. pricing is locked until the quarter closes"
-          confirmLabel="Deny"
+          confirmLabel="Decline"
           destructive
           onConfirm={denyAccessItem}
         />
@@ -1300,7 +1420,7 @@ export default function MyWorkPage() {
                 ? `Archive "${deletionTarget.title}"?`
                 : `Delete "${deletionTarget.title}"?`
           }
-          description={`${deletionTarget.requested_by} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
+          description={`${requesterName(deletionTarget)} asked for this: "${deletionTarget.reason ?? ""}". ${deletionAction !== "delete"
               ? isArchiveAsk(deletionTarget)
                 ? "The nest stays where it is; your note is the record, and the requester is notified."
                 : "The document stays; your note is the record, and the requester is notified."

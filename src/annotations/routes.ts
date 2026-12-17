@@ -21,7 +21,8 @@ import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { channelPostRefusal } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
-import { fanOutPostedMessage, inviteFields } from "../channels/post-message.js";
+import { fanOutPostedMessage } from "../channels/post-message.js";
+import { inviteFields } from "../mentions/invite-offer.js";
 
 /**
  * Routes for hosted-artifact annotations + sandboxed serving.
@@ -112,7 +113,7 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
   });
-  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted) }, 201);
+  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) }, 201);
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments — reply.
@@ -162,7 +163,7 @@ export async function handleAnnotationReply(
     authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
   });
-  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted) });
+  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) });
 }
 
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments", async (c) =>

@@ -34,25 +34,23 @@ export const BILLING_CONFIRM_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Billing per person (pricing spec §3.3): each person bills once, at their
- * highest role on any nest. Owner, admin, reviewer or server admin = user;
- * editor = subscriber; everyone else = viewer (free).
+ * Billing per person (pricing spec §3.3): each person bills once. Anyone who
+ * authors or approves (owner, admin, reviewer, editor, server admin) holds a
+ * seat ("user"); everyone else is a viewer (free). po-1807: editors are seats.
  */
-export type BillingClass = "user" | "subscriber" | "viewer";
+export type BillingClass = "user" | "viewer";
 
-const RANK: Record<BillingClass, number> = { viewer: 0, subscriber: 1, user: 2 };
-const CLASSES: BillingClass[] = ["viewer", "subscriber", "user"];
+const RANK: Record<BillingClass, number> = { viewer: 0, user: 1 };
+const CLASSES: BillingClass[] = ["viewer", "user"];
 
 /** A nest permission (collaborator, team or grant) as a billing class. */
 export function permissionClass(permission: string | null | undefined): BillingClass {
-  if (permission === "admin" || permission === "owner") return "user";
-  return permission === "write" ? "subscriber" : "viewer";
+  return permission === "admin" || permission === "owner" || permission === "write" ? "user" : "viewer";
 }
 
-/** A steward role: reviewers and admins approve, so they are users. */
+/** A steward role: editors author, reviewers and admins approve; all hold a seat. */
 export function stewardClass(role: string | null | undefined): BillingClass {
-  if (role === "viewer") return "viewer";
-  return role === "editor" ? "subscriber" : "user";
+  return role === "viewer" ? "viewer" : "user";
 }
 
 /**
@@ -64,12 +62,12 @@ export async function billingClasses(): Promise<Map<string, BillingClass>> {
   const db = getDb();
   const [rows, nests, users] = await Promise.all([
     db.all(
-      `SELECT user_id, 2 AS r FROM nests
+      `SELECT user_id, 1 AS r FROM nests
        UNION ALL
-       SELECT user_id, CASE permission WHEN 'admin' THEN 2 WHEN 'write' THEN 1 ELSE 0 END
+       SELECT user_id, CASE WHEN permission IN ('admin', 'write') THEN 1 ELSE 0 END
          FROM nest_collaborators
        UNION ALL
-       SELECT u.id, CASE s.role WHEN 'viewer' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END
+       SELECT u.id, CASE s.role WHEN 'viewer' THEN 0 ELSE 1 END
          FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
         WHERE s.is_active = 1
           -- a creator auto-stewarding their own document is not a reviewer grant
@@ -130,33 +128,58 @@ function parseJsonArray(json: string | null | undefined): any[] {
 
 function tally(classes: Map<string, BillingClass>) {
   let users = 0;
-  let subscribers = 0;
-  for (const c of classes.values()) {
-    if (c === "user") users++;
-    else if (c === "subscriber") subscribers++;
-  }
-  return { users, subscribers };
+  for (const c of classes.values()) if (c === "user") users++;
+  return { users };
 }
 
-/** Billed users and subscribers on this server — what the license poll reports. */
-export async function countBilled(): Promise<{ users: number; subscribers: number }> {
+/** Seats in use on this server — what the license poll reports. */
+export async function countBilled(): Promise<{ users: number }> {
   return tally(await billingClasses());
 }
 
 /**
- * Refuse a role change that would take the server past its plan (402), then
- * one that raises someone's billed class without confirmation (409, pricing
- * spec v21). Only a raise is checked, so demotions and viewers always pass.
- * `userId` null = a person with no account yet (e.g. a steward invited by email).
+ * One grant's billed-class change. `from` is the level THIS grant starts at:
+ * "viewer" for a new grant (the default), or the person's current level on
+ * this same nest, grant or steward row when a caller changes it. It is never
+ * the person's seat elsewhere on the server.
+ */
+export interface GrantChange {
+  /** null = a person with no account yet (e.g. a steward invited by email). */
+  userId: string | null | undefined;
+  next: BillingClass;
+  /** The address the caller named, echoed back in the confirm. */
+  email?: string;
+  from?: BillingClass;
+}
+
+/**
+ * Ask before a grant gives a billed role (409, pricing spec v21), then refuse
+ * a change that would take the server past its plan (402).
+ *
+ * The confirm is decided by the grant, not the person: a server hosts several
+ * organizations, and an answer that changed with someone's seat elsewhere
+ * (or with whether they have an account at all) would tell one organization
+ * about another's people (PO-1637). So the 409 carries only the address the
+ * caller named and this grant's own change, and asks whether or not the person
+ * already holds that seat. It comes before the plan check for the same reason:
+ * an unconfirmed probe always gets the same answer.
+ *
+ * Billing itself stays per person: the plan check below counts real seats
+ * (each person once, at their highest role), so confirming a grant for someone
+ * who already holds that seat costs nothing and never trips the cap.
+ * Demotions and viewers always pass.
  * ponytail: best-effort — count and write aren't atomic, so two grants at the
  * last seat can both pass; serialise check+write if the cap must be exact.
  */
-export async function assertCanGrant(
-  changes: Array<{ userId: string | null | undefined; next: BillingClass; email?: string }>,
-): Promise<void> {
+export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
   const ent = getEntitlement();
-  let raises = changes.filter((c) => c.next !== "viewer" && c.userId !== ANON_USER_ID);
+  let raises = changes.filter(
+    (c) => c.next !== "viewer" && c.userId !== ANON_USER_ID && RANK[c.next] > RANK[c.from ?? "viewer"],
+  );
   // Service identities (access keys, agent personas) are never billed, so they never take a seat.
+  // Skipping them before the confirm is not an account oracle (review of #704):
+  // their addresses are reserved `.invalid` ones (access-key-…@headless.invalid,
+  // persona-…@agents.invalid, …@contextnest.invalid) that belong to no person.
   const ids = raises.map((c) => c.userId).filter((id): id is string => !!id);
   if (ids.length) {
     const svc = (await getDb().all(
@@ -168,53 +191,48 @@ export async function assertCanGrant(
   }
   if (!raises.length) return;
 
+  // No store = an internal call (seed, job), not a request: nothing to confirm.
+  if (billingConfirmed.getStore() === false) {
+    // Only a caller who named the person by id gets their address looked up;
+    // one who named an address gets back exactly what they sent.
+    const unnamed = [...new Set(raises.filter((r) => !r.email && r.userId).map((r) => r.userId as string))];
+    const emails = new Map<string, string>();
+    if (unnamed.length) {
+      const rows = (await getDb().all(
+        `SELECT id, email FROM users WHERE id IN (${unnamed.map(() => "?").join(",")})`,
+        unnamed,
+      )) as Array<{ id: string; email: string }>;
+      for (const r of rows) emails.set(r.id, r.email);
+    }
+    const seen = new Set<string>();
+    const asked: Array<{ email: string | null; from: BillingClass; to: BillingClass }> = [];
+    for (const r of raises) {
+      const email = r.email ?? (r.userId ? emails.get(r.userId) : undefined) ?? null;
+      const key = r.userId ?? `email:${(email ?? "").toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      asked.push({ email, from: r.from ?? "viewer", to: r.next });
+    }
+    throw new BillingConfirmError(asked);
+  }
+
   const classes = await billingClasses();
   const before = tally(classes);
   const after = { ...before };
   const seen = new Set<string>();
-  const raised: Array<{ userId: string | null; email?: string; from: BillingClass; to: BillingClass }> = [];
-  for (const { userId, next, email } of raises) {
+  for (const { userId, next } of raises) {
     if (userId) {
       if (seen.has(userId)) continue;
       seen.add(userId);
     }
     const cur = (userId && classes.get(userId)) || "viewer";
     if (RANK[next] <= RANK[cur]) continue;
-    raised.push({ userId: userId ?? null, email, from: cur, to: next });
-    if (cur === "subscriber") after.subscribers--;
-    if (next === "user") after.users++;
-    else after.subscribers++;
+    after.users++;
   }
 
   if (ent.maxUsers != null && after.users > ent.maxUsers && after.users > before.users) {
     throw new PlanLimitError("users", ent.maxUsers, planLimitMessage("users", ent.maxUsers, true));
   }
-  if (
-    ent.maxSubscribers != null &&
-    after.subscribers > ent.maxSubscribers &&
-    after.subscribers > before.subscribers
-  ) {
-    throw new PlanLimitError(
-      "subscribers",
-      ent.maxSubscribers,
-      planLimitMessage("subscribers", ent.maxSubscribers, true),
-    );
-  }
-
-  // No store = an internal call (seed, job), not a request: nothing to confirm.
-  if (!raised.length || billingConfirmed.getStore() !== false) return;
-  const raisedIds = raised.map((r) => r.userId).filter((id): id is string => !!id);
-  const emails = new Map<string, string>();
-  if (raisedIds.length) {
-    const rows = (await getDb().all(
-      `SELECT id, email FROM users WHERE id IN (${raisedIds.map(() => "?").join(",")})`,
-      raisedIds,
-    )) as Array<{ id: string; email: string }>;
-    for (const r of rows) emails.set(r.id, r.email);
-  }
-  throw new BillingConfirmError(
-    raised.map((r) => ({ ...r, email: (r.userId && emails.get(r.userId)) || r.email || null })),
-  );
 }
 
 /**
@@ -223,18 +241,14 @@ export async function assertCanGrant(
  * error handler picks the audience per request.
  */
 export function planLimitMessage(
-  limit: "users" | "subscribers" | "account_owners",
+  limit: "users" | "account_owners",
   max: number,
   forAdmin: boolean,
 ): string {
   const full =
     limit === "users"
-      ? `This server's plan includes ${max} ${max === 1 ? "user" : "users"} (nest owners, admins and reviewers), and all are in use.`
-      : limit === "subscribers"
-        ? max === 0
-          ? "Editors aren't included in this server's plan."
-          : `This server's plan includes ${max} ${max === 1 ? "editor" : "editors"}, and all are in use.`
-        : `This server's plan includes ${max} account ${max === 1 ? "owner" : "owners"}.`;
+      ? `This server's plan includes ${max} ${max === 1 ? "seat" : "seats"} (people who author or approve), and all are in use.`
+      : `This server's plan includes ${max} account ${max === 1 ? "owner" : "owners"}.`;
   return forAdmin
     ? `${full} Upgrade the plan from Settings → License to add more.`
     : `${full} Ask your server admin to add seats.`;
@@ -242,7 +256,7 @@ export function planLimitMessage(
 
 /**
  * Refuse a new server admin (Account Owner) past the plan's cap — Free has one.
- * A server admin is also a billed user, so the user cap applies too.
+ * A server admin also holds a seat, so the seat cap applies too.
  */
 export async function assertCanAddAccountOwner(email: string): Promise<void> {
   const max = getEntitlement().maxAccountOwners;

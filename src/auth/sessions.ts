@@ -131,6 +131,23 @@ export async function sessionGuard(c: Context, userId: string): Promise<() => Pr
   return async () => (await sessionOwner(id).catch(() => null)) === userId;
 }
 
+/**
+ * The same, for whichever credential authenticated the request: the session
+ * (sessionGuard), and for a request that came in on an API key, that the key
+ * still exists and is still this user's. Deleting a key ends what it opened.
+ */
+export async function credentialGuard(c: Context, userId: string): Promise<() => Promise<boolean>> {
+  const sessionAlive = await sessionGuard(c, userId);
+  const keyId = (c.get("apiKeyId") as string | null | undefined) ?? null;
+  if (!keyId) return sessionAlive;
+  return async () => (await sessionAlive()) && (await apiKeyOwner(keyId).catch(() => null)) === userId;
+}
+
+async function apiKeyOwner(id: string): Promise<string | null> {
+  const row = (await getDb().get(`SELECT user_id FROM api_keys WHERE id = ?`, [id])) as { user_id: string } | undefined;
+  return row?.user_id ?? null;
+}
+
 async function sessionOwner(id: string): Promise<string | null> {
   const row = (await getDb().get(`SELECT user_id, expires_at FROM sessions WHERE id = ?`, [id])) as
     | { user_id: string; expires_at: string }

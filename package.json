@@ -1,6 +1,6 @@
 {
   "name": "@promptowl/contextnest-community",
-  "version": "4.4.0",
+  "version": "4.5.0",
   "description": "ContextNest Community Edition — self-hosted context governance server for AI workflows. Commercial software by Promptowl LLC.",
   "private": false,
   "type": "module",
@@ -64,6 +64,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:playwright": "playwright test --project=test-suite",
+    "regression:tag": "node scripts/regression/tag.mjs",
+    "regression:check": "node scripts/regression/tag.mjs --check",
+    "regression:plan": "node scripts/regression/run-local.mjs --plan",
+    "regression:local": "node scripts/regression/run-local.mjs",
     "prepublishOnly": "npm run build",
     "version-packages": "changeset version && npm install --package-lock-only",
     "release": "npm run build && changeset publish"
@@ -154,6 +158,7 @@
     "cmdk": "^1.0.0",
     "concurrently": "^9.2.1",
     "d3-force": "^3.0.0",
+    "diff": "^9.0.0",
     "katex": "^0.16.47",
     "lowlight": "^3.3.0",
     "lucide-react": "^0.577.0",

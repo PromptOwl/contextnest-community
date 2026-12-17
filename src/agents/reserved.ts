@@ -33,11 +33,22 @@ export const SERVER_CLIENT_KEYS: ReadonlySet<string> = new Set([
   "citations",
   "proposal",
   "proposal_outcome",
+  "confirm",
   "handoff",
   "handoff_update",
   // Cold start in channels (PO-1549): the nest agent's messages and its first message.
   "nest_agent",
   "opener",
+  // A Hootie answer still being written (PO-1661).
+  "streaming",
+  // PO-1657: "What shaped this answer" on a Hootie answer.
+  "shaped",
+  // Agents room (PO-1655): an agent run's trace, its run id, the agent's
+  // display name, and wakes the back-and-forth limit held back.
+  "steps",
+  "run",
+  "agent_name",
+  "wake_paused",
 ]);
 
 /** A caller-supplied attribution with a reserved `agent` dropped (node writes

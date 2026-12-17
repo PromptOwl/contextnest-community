@@ -94,14 +94,6 @@ beforeAll(async () => {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission }, priya.apiKey);
     expect(r.status).toBeLessThan(300);
   }
-  const st = await jsonRequest(
-    app,
-    "POST",
-    `/nests/${nestId}/stewards`,
-    { scope: "nest", users: [{ email: alex.email, role: "reviewer" }] },
-    priya.apiKey,
-  );
-  expect(st.status).toBeLessThan(300);
 
   const tId = await mk({ title: "Pipeline", type: "table", content: T_CSV });
   const aId = await mk({ title: "Pipeline app", type: "artifact", content: ART_HTML });
@@ -123,6 +115,16 @@ beforeAll(async () => {
     content: "Leads.",
     view: { blocks: [{ id: "h", html: { ref: aId } }] },
   });
+
+  // PO-1568: the steward turns stewardship on after the docs exist, so they are published for readers.
+  const st = await jsonRequest(
+    app,
+    "POST",
+    `/nests/${nestId}/stewards`,
+    { scope: "nest", users: [{ email: alex.email, role: "reviewer" }] },
+    priya.apiKey,
+  );
+  expect(st.status).toBeLessThan(300);
 
   // Vic reads Pipeline board only (a document grant), not Leads app.
   const g = await jsonRequest(
@@ -150,14 +152,14 @@ describe("PO-1613 pin an app to Home or to a nest", () => {
     expect(p).toMatchObject({ node_id: pipelineId, title: "Pipeline board", type: "view", app: true });
   });
 
-  it("EX-7: a view without an html block stays an ordinary pin (app false) and MCP refuses it as an app", async () => {
+  it("EX-7 (superseded by PO-1634, Misha D4): a view without an html block is not an app, but still pins as a view tile", async () => {
     expect((await pin(priya, notesId, "nest")).status).toBe(201);
     const res = await pins(alex);
-    expect(res.data.editorial.find((x: any) => x.node_id === notesId)).toMatchObject({ app: false });
+    expect(res.data.editorial.find((x: any) => x.node_id === notesId)).toMatchObject({ app: false, kind: "view", tile: true });
     const r = await call(priya.apiKey, "context_app_pin", { nest: nestId, node: notesId, target: "home" });
-    expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/not an app/i);
-    expect((await homeApps(priya)).data.apps).toEqual([]);
+    expect(r.isError, r.text).toBe(false);
+    expect((await homeApps(priya)).data.apps).toEqual([expect.objectContaining({ node_id: notesId, kind: "view" })]);
+    expect((await call(priya.apiKey, "context_app_pin", { nest: nestId, node: notesId, target: "home", pinned: false })).isError).toBe(false);
   });
 
   it("EX-4 (denied): an editor cannot pin to the nest front, by REST or MCP", async () => {
@@ -182,19 +184,18 @@ describe("PO-1613 pin an app to Home or to a nest", () => {
     expect(r.data.apps.map((a: any) => a.node_id)).toEqual([pipelineId]);
     expect(r.text).not.toContain("Leads app");
 
-    // The curator sees both app tiles (and not the non-app view).
+    // The curator sees both app tiles, and the plain view as a view tile (PO-1634).
     const own = await call(priya.apiKey, "context_app_pins", { nest: nestId });
-    expect(own.data.apps.map((a: any) => a.node_id).sort()).toEqual([leadsId, pipelineId].sort());
+    expect(own.data.apps.filter((a: any) => a.kind === "app").map((a: any) => a.node_id).sort()).toEqual([leadsId, pipelineId].sort());
+    expect(own.data.apps.find((a: any) => a.node_id === notesId)).toMatchObject({ kind: "view" });
   });
 
   it("EX-3: pin for me puts the app on my Home with its nest; nobody else's Home changes", async () => {
     expect((await pin(dana, pipelineId, "user")).status).toBe(201);
-    // A non-app view pinned for me is not a Home app.
-    expect((await pin(dana, notesId, "user")).status).toBe(201);
     const res = await homeApps(dana);
     expect(res.status).toBe(200);
     expect(res.data.apps).toEqual([
-      expect.objectContaining({ nest_id: nestId, nest_name: "Fernhill", node_id: pipelineId, title: "Pipeline board" }),
+      expect.objectContaining({ nest_id: nestId, nest_name: "Fernhill", node_id: pipelineId, title: "Pipeline board", kind: "app" }),
     ]);
     expect((await homeApps(alex)).data.apps).toEqual([]);
   });
@@ -276,14 +277,16 @@ describe("PO-1613 pin an app to Home or to a nest", () => {
 
       expect((await patch({ blocks: [{ callout: { text: "no app now" } }] })).status).toBeLessThan(300);
       expect(await flag()).toBe(false);
-      const refused = await call(priya.apiKey, "context_app_pin", { nest: nestId, node: flipId, target: "home" });
-      expect(refused.isError).toBe(true);
-      expect(refused.data.code).toBe("NOT_AN_APP");
+      // PO-1634: anything pins now, so a view that lost its html block pins as a plain view.
+      const asView = await call(priya.apiKey, "context_app_pin", { nest: nestId, node: flipId, target: "home" });
+      expect(asView.isError, asView.text).toBe(false);
+      expect(asView.data.kind).toBe("view");
 
       expect((await patch(withHtml)).status).toBeLessThan(300);
       expect(await flag()).toBe(true);
       const ok = await call(priya.apiKey, "context_app_pin", { nest: nestId, node: flipId, target: "home" });
       expect(ok.isError, ok.text).toBe(false);
+      expect(ok.data.kind).toBe("app");
     } finally {
       await unpin(priya, flipId, "nest");
       await unpin(priya, flipId, "user");

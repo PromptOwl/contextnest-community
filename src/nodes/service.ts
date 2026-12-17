@@ -67,7 +67,7 @@ import {
   documentPrimeFlag,
   documentAlwaysIncludeFlag,
 } from "../governance/prime-service.js";
-import { getPendingReview, repointPendingReview } from "../governance/review-service.js";
+import { getPendingReview, repointPendingReview, withdrawReviewForRejectedFile } from "../governance/review-service.js";
 import { notifyMentions as sendMentions } from "../governance/mention-notify.js";
 import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
 import { newMentions } from "../shared/mentions.js";
@@ -84,7 +84,31 @@ import {
   wholeNestRead,
   isChatFolder,
   ownDraftIds,
+  withheldDrafts,
+  withheldDraft,
 } from "../governance/access-guard.js";
+
+/**
+ * Who last edited each served row (po-1568): `upTo` bounds every row (the
+ * approved-only view); otherwise only the withheld drafts are bounded at their
+ * approved version, so a viewer's byline never names a hidden draft's writer.
+ */
+async function latestEditsServed(
+  nestId: string,
+  ids: string[],
+  upTo: Map<string, number> | undefined,
+  withheld: Set<string>,
+  approvedMap: Map<string, number> | null,
+) {
+  if (upTo || withheld.size === 0) return versions.getLatestVersionAttributions(nestId, ids, upTo);
+  const bounded = new Map([...withheld].filter((id) => approvedMap?.has(id)).map((id) => [id, approvedMap!.get(id)!] as [string, number]));
+  const [live, served] = await Promise.all([
+    versions.getLatestVersionAttributions(nestId, ids.filter((id) => !withheld.has(id))),
+    versions.getLatestVersionAttributions(nestId, ids, bounded),
+  ]);
+  for (const [id, v] of served) live.set(id, v);
+  return live;
+}
 import { isPublicReader } from "../shared/access.js";
 import { isHeadlessIdentity } from "../auth/headless.js";
 import { CHANNEL_TAG, hasTag, isChannelDoc } from "../channels/channel-node.js";
@@ -109,6 +133,7 @@ import {
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
 import { nestDoneTagSet, nestTaskRules, storeDefaultTaskRules } from "../nests/service.js";
+import { isSystemNest } from "../nests/system-nest-guard.js";
 import { validateInstructions, writeInstructions } from "../nests/instructions-service.js";
 import {
   applyExclusiveNamespaces,
@@ -517,6 +542,62 @@ export function bodyOnly(nodeId: string, raw: string): string {
     return parseDocument(`${nodeId}.md`, raw, nodeId).body ?? "";
   } catch {
     return raw;
+  }
+}
+
+/**
+ * The reviewable properties of a document (PO-1678): what the review pane
+ * compares beside the body. Read through toNodeResponse so tags and titles are
+ * normalized exactly as every other read shows them.
+ */
+export type VersionProperties = Pick<NodeResponse, "title" | "type" | "tags" | "description" | "fields"> & {
+  /** Every other frontmatter key a person can change, by key. */
+  other?: Record<string, unknown>;
+};
+
+/** Frontmatter the server stamps on a save, or that `propertiesOfNode` names
+ *  itself: never a reviewable change. Anything not listed here is compared, so
+ *  a key added later shows up in review rather than reading as "unchanged". */
+const NOT_REVIEWED_FRONTMATTER = new Set([
+  "title", "type", "tags", "description", "metadata",
+  "status", "version", "author", "created_at", "updated_at", "checksum",
+]);
+const NOT_REVIEWED_METADATA = new Set(["fields", "assigned_at", "moved_at", "completed_at"]);
+
+function otherFrontmatter(fm: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const take = (source: unknown, skip: Set<string>) => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return;
+    for (const [k, v] of Object.entries(source as Record<string, unknown>)) {
+      if (skip.has(k) || v === undefined || v === null) continue;
+      // YAML reads a bare 2026-10-10 as a Date — the day is what was written.
+      out[k] = v instanceof Date ? v.toISOString().slice(0, 10) : v;
+    }
+  };
+  take(fm, NOT_REVIEWED_FRONTMATTER);
+  take(fm.metadata, NOT_REVIEWED_METADATA);
+  return out;
+}
+
+export function propertiesOfNode(node: ContextNode): VersionProperties {
+  const r = toNodeResponse(node);
+  const other = otherFrontmatter(node.frontmatter as unknown as Record<string, unknown>);
+  return {
+    title: r.title,
+    type: r.type,
+    tags: r.tags,
+    ...(r.description != null ? { description: r.description } : {}),
+    ...(r.fields ? { fields: r.fields } : {}),
+    ...(Object.keys(other).length > 0 ? { other } : {}),
+  };
+}
+
+/** propertiesOfNode for raw version bytes; unparseable → null. */
+export function propertiesOfRaw(nodeId: string, raw: string): VersionProperties | null {
+  try {
+    return propertiesOfNode(parseDocument(`${nodeId}.md`, raw, nodeId));
+  } catch {
+    return null;
   }
 }
 
@@ -1056,6 +1137,8 @@ export async function getNodeForCaller(
   // reveals which documents a governed nest holds. Denying an id that does not
   // exist is the point — the two cases have to look identical.
   if (selector.id && !(await canReadNode(nestId, selector.id, userId, userEmail))) {
+    // po-1568: a draft withheld from a view-only member answers as a miss.
+    if (await withheldDraft(nestId, selector.id, userId)) throw new NotFoundError(`Node not found: ${selector.id}`);
     throw new ForbiddenError(
       "Access denied — no steward assignment for this node",
     );
@@ -1244,9 +1327,12 @@ export async function listNodesForCaller(
   // the access gate, below) — filtering on the live file here would let them
   // probe an unapproved draft's values.
   const approvedFields = approvedOnly || filters.approvedFields === true;
+  // po-1568: a view-only member's withheld drafts are served (and filtered) at
+  // their approved version, like a public reader's documents.
+  const withheld = approvedOnly ? new Set<string>() : await withheldDrafts(nestId, userId);
   const scoped = !hasFieldFilters || approvedFields
     ? folderScoped
-    : folderScoped.filter((d) => matchesFields(d.frontmatter.type, storedFieldsOf(d.frontmatter.metadata)));
+    : folderScoped.filter((d) => withheld.has(d.id) || matchesFields(d.frontmatter.type, storedFieldsOf(d.frontmatter.metadata)));
   const nodes: ContextNode[] = scoped.map((d) => ({
     id: d.id,
     filePath: "",
@@ -1301,7 +1387,7 @@ export async function listNodesForCaller(
 
   // Approved versions, reconstructed at most once per node and shared by the
   // approved field filter and the enrichment below. null = none / unreadable.
-  const approvedMap = approvedVersions ?? (approvedFields ? await versions.getApprovedVersions(nestId) : null);
+  const approvedMap = approvedVersions ?? (approvedFields || withheld.size ? await versions.getApprovedVersions(nestId) : null);
   const approvedRaw = new Map<string, Promise<{ raw: string; version: number } | null>>();
   const loadApproved = (id: string) => {
     let p = approvedRaw.get(id);
@@ -1317,11 +1403,12 @@ export async function listNodesForCaller(
     }
     return p;
   };
-  if (approvedFields && hasFieldFilters) {
+  if ((approvedFields || withheld.size) && hasFieldFilters) {
     // ponytail: reconstructs every accessible node's approved version to
     // filter — an approved-values index if governed nests grow large.
     const keep = await Promise.all(
       accessible.map(async (d) => {
+        if (!approvedFields && !withheld.has(d.id)) return true; // matched on live values above
         const a = await loadApproved(d.id);
         if (own.has(d.id)) return matchesFields(d.frontmatter.type, storedFieldsOf(d.frontmatter.metadata));
         return !!a && matchesFields(d.frontmatter.type, fieldsOfRaw(d.id, a.raw));
@@ -1375,10 +1462,12 @@ export async function listNodesForCaller(
   // ?approved_only) gets the approved version's writers, as context_get
   // names them: a hidden draft's author and agent stay behind the gate.
   const lastEdits = (await canSeeEditors(nestId, userId, { publicReader }))
-    ? await versions.getLatestVersionAttributions(
+    ? await latestEditsServed(
         nestId,
         accessible.map((d) => d.id),
         approvedFields ? (approvedMap ?? new Map()) : undefined,
+        withheld,
+        approvedMap,
       )
     : null;
 
@@ -1402,11 +1491,12 @@ export async function listNodesForCaller(
 
       // Field values from the approved version, never the live draft.
       const isOwn = own.has(doc.id);
-      const approved = approvedFields && !isOwn ? await loadApproved(doc.id) : null;
-      if (approvedFields && !isOwn) setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
+      const servedApproved = (approvedFields && !isOwn) || withheld.has(doc.id);
+      const approved = servedApproved ? await loadApproved(doc.id) : null;
+      if (servedApproved) setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
 
-      if (approvedVersions && !isOwn) {
-        const wanted = approvedVersions.get(doc.id);
+      if ((approvedVersions && !isOwn) || withheld.has(doc.id)) {
+        const wanted = (approvedVersions ?? approvedMap)?.get(doc.id);
         if (wanted != null) {
           r.content = approved ? bodyOnly(doc.id, approved.raw) : "";
           r.version = approved?.version ?? wanted;
@@ -1756,10 +1846,12 @@ export async function nestCensus(
   );
 
   const { statuses: statusMap, approved } = await versions.getDisplayState(nestId);
+  // po-1568: a view-only member's withheld drafts count as the approved version they are served.
+  const withheld = await withheldDrafts(nestId, userId);
   const statuses: Record<string, number> = {};
   let aiReady = 0;
   for (const d of visible) {
-    const st = statusMap.get(d.id) ?? "draft";
+    const st = withheld.has(d.id) ? "published" : (statusMap.get(d.id) ?? "draft");
     statuses[st] = (statuses[st] || 0) + 1;
     if (approved.has(d.id)) aiReady++;
   }
@@ -1793,7 +1885,7 @@ export async function nestCensus(
   // mode, so everyone who gets here is reading the live nest — the latest
   // edit, draft included, is the honest editor, as on a member's list.
   const recentEdits = (await canSeeEditors(nestId, userId))
-    ? await versions.getLatestVersionAttributions(nestId, recentDocs.map((d) => d.id))
+    ? await latestEditsServed(nestId, recentDocs.map((d) => d.id), undefined, withheld, withheld.size ? await versions.getApprovedVersions(nestId) : null)
     : null;
   const recent = recentDocs.map((d) => {
     const last = recentEdits?.get(d.id);
@@ -2021,6 +2113,16 @@ export interface WriteOptions {
    */
   publishOnly?: boolean;
   /**
+   * The caller's own rule has already approved this write — a person's own
+   * Hootie instructions, Hootie's first-run seed, a server admin publishing
+   * the organization's instructions (src/hootie/system-nest.ts): publish it
+   * as ONE version, whatever the nest's posture, and pin it approved. The
+   * value is the reason, stamped on the version like the posture's reasons.
+   * (Submitting and then approving would seal the draft and publish the
+   * next number: two versions for one save — rollup 6 walk-through W-1.)
+   */
+  publishReason?: string;
+  /**
    * A reviewer's edit to someone else's pending submission, made on the way
    * to approving it (POST …/approve-with-edits, CU-wdqcq04wnw). Lifts the
    * pending-review lock exactly as an author's own edit does: drafts a new
@@ -2114,7 +2216,9 @@ async function autoPublishReason(
   // Board work moves column many times a day; gating every drag behind a
   // reviewer would make a project board unusable. Prime still wins (above):
   // a steward who flags a task prime has asked for review on purpose.
-  if (doc.type === TASK_NODE_TYPE) return AUTO_PUBLISH_REASONS.task;
+  // Not in Hootie's system nest: there a document of any type is what Hootie
+  // is told, and only Publish makes it so (rollup 6 red team F-3).
+  if (doc.type === TASK_NODE_TYPE && !(await isSystemNest(nestId))) return AUTO_PUBLISH_REASONS.task;
   // Creator-reviews (a create, in a nest with the posture on): the author is
   // this document's reviewer, so v1 is theirs to publish. Only v1 — every
   // later edit, theirs included, is a change to a reviewed document and goes
@@ -2481,7 +2585,7 @@ async function createNodeOnce(
     try {
       const publishReason = opts.alwaysDraft
         ? null
-        : await autoPublishReason(
+        : opts.publishReason ?? await autoPublishReason(
             nestId,
             userEmail,
             { tags, metadata, type: input.type },
@@ -2638,8 +2742,9 @@ async function createNodeOnce(
         nextBody: node.body || "",
         actorEmail: userEmail,
       });
-      // PO-1625: who it named that is not in the nest. Reported, never granted.
-      inviteOffer = await mentionInviteOffer({ nestId, nodeId: id, names: newMentions("", node.body || ""), actorEmail: userEmail });
+      // PO-1625/PO-1788: who it named (or assigned) that lacks access. Reported, never granted.
+      const named = newMentions("", node.body || "");
+      inviteOffer = await mentionInviteOffer({ nestId, nodeId: id, names: createdAssignee ? [...named, createdAssignee] : named, actorEmail: userEmail });
     }
     return { node, version: savedVersion, inviteOffer };
   });
@@ -3444,7 +3549,7 @@ export async function updateNode(
       // Resolved from the POST-patch tags and metadata — so an edit that adds
       // a prime tag gates itself, and one that clears the doc flag can't
       // un-gate a prime-tagged doc.
-      const publishReason = opts.alwaysDraft ? null : await autoPublishReason(nestId, userEmail, {
+      const publishReason = opts.alwaysDraft ? null : opts.publishReason ?? await autoPublishReason(nestId, userEmail, {
         tags: currentTags,
         metadata: node.frontmatter.metadata,
         // A task only if it is one before AND after this edit: converting a
@@ -3476,7 +3581,7 @@ export async function updateNode(
       }
       if (pendingReview && !isAuthorEditingOwnReview) {
         throw new LockedError(
-          "This document is awaiting steward review and is locked. Approve or reject the pending review before editing."
+          "This document is awaiting steward review and is locked. Publish, send back or reject the pending review before editing."
         );
       }
 
@@ -3488,6 +3593,7 @@ export async function updateNode(
         );
       }
 
+      const markedRejected = patch.status !== undefined && normalizeStatus(patch.status) === "rejected";
       let responseVersion: number;
       // Author editing their own pending review always drafts a new version
       // (never auto-publishes past the reviewer), then repoints the review.
@@ -3548,7 +3654,7 @@ export async function updateNode(
         });
         // Author revised their own pending submission: move the open review
         // onto this fresh version so the steward approves the edited content.
-        if (isAuthorEditingOwnReview) {
+        if (isAuthorEditingOwnReview && !markedRejected) {
           await repointPendingReview({ nestId, nodeId, newVersion });
         }
         // The working file keeps the last published frontmatter status; the
@@ -3613,6 +3719,11 @@ export async function updateNode(
         responseVersion = publishedVersion;
       }
 
+      // The author marked it rejected: an open review is withdrawn with it,
+      // so Approve can't publish what they pulled (PO-1724). Under this
+      // node's lock, like the write above.
+      if (markedRejected) await withdrawReviewForRejectedFile({ nestId, nodeId, by: userEmail });
+
       const retagged = patch.tags ? tagChangeDetail(priorTags, currentTags) : null;
       if (retagged) {
         // The write already landed: a missing history line must not fail it.
@@ -3650,8 +3761,10 @@ export async function updateNode(
           nextBody: node.body || "",
           actorEmail: userEmail,
         });
-        // PO-1625: who the save newly named that is not in the nest.
-        inviteOffer = await mentionInviteOffer({ nestId, nodeId, names: newMentions(previousBody, node.body || ""), actorEmail: userEmail });
+        // PO-1625/PO-1788: who the save newly named (or assigned) that lacks access.
+        const named = newMentions(previousBody, node.body || "");
+        const assigned = nextAssignee && nextAssignee !== priorAssignee ? [nextAssignee] : [];
+        inviteOffer = await mentionInviteOffer({ nestId, nodeId, names: [...named, ...assigned], actorEmail: userEmail });
       }
 
       return { node, version: responseVersion, inviteOffer };
@@ -3685,7 +3798,7 @@ async function assertNotReviewLocked(
   if (!(await getPendingReview(nestId, nodeId))) return;
   if (canApproveWith(await resolveUserRoles(nestId, userEmail, { nodeId }))) return;
   throw new LockedError(
-    `This document is awaiting steward review and is locked. Approve or reject the pending review before ${action}, or ask a reviewer to.`,
+    `This document is awaiting steward review and is locked. Publish, send back or reject the pending review before ${action}, or ask a reviewer to.`,
   );
 }
 
@@ -4187,7 +4300,7 @@ export function archiveNode(
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     // Refused for reviewers too: approving later could not publish it.
     if (await getPendingReview(nestId, nodeId)) {
-      throw new LockedError("This document is awaiting review. Approve or reject it before archiving.");
+      throw new LockedError("This document is awaiting review. Publish, send back or reject it before archiving.");
     }
     // One cap for REST and MCP alike; the engine stores whatever it is given.
     const reason = opts.reason?.trim().slice(0, ARCHIVE_REASON_MAX);

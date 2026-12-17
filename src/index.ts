@@ -17,6 +17,7 @@ import {
   startLicenseSafetyPoll,
 } from "./auth/license.js";
 import { moveStoredAnthropicKey } from "./shared/model-credential.js";
+import { assertScriptedModelAllowed } from "./hootie/scripted-model.js";
 import { startTelemetryLoop, trackEvent } from "./telemetry/tracker.js";
 import {
   loadAccessConfig,
@@ -44,6 +45,8 @@ if (config.LOG_FORMAT === "json") installJsonLogs();
 async function main() {
   // Refuse to boot on a malformed TRUSTED_PROXIES rather than guess who to trust.
   parseTrustedProxies(config.TRUSTED_PROXIES);
+  // Refuse to boot a production server with the test-only scripted model.
+  assertScriptedModelAllowed();
 
   // Refuse to boot, with the chown fix, on a data directory this user can't
   // write (e.g. a volume left root-owned by an older image that ran as root).
@@ -305,6 +308,17 @@ ${config.AUTH_MODE === "key" ? `
     createServer: lowercaseHostServer,
   });
 
+  // Migration 122 (PO-1853 EX-4): every ordinary nest gets its #general, once,
+  // in the background so a large deployment's boot is not held up by it.
+  void (async () => {
+    try {
+      const n = await (await import("./channels/general.js")).migrateGeneralChannels();
+      if (n) console.log(`  Gave ${n} nest(s) a #general channel`);
+    } catch (err) {
+      console.error("[migrate] #general channels failed:", err);
+    }
+  })();
+
   // Workflow-plane interval schedules → run rows (no-op unless the flag is on).
   startScheduler();
   startRunRetention();
@@ -349,10 +363,14 @@ ${config.AUTH_MODE === "key" ? `
   // Distill jobs (PO-1185) run in this process too: any still "running" from a
   // previous process will never finish, and would block that person's next
   // distill until it went stale. Close them.
-  void import("./onboarding/distill.js")
+  void import("./distill/service.js")
     .then((m) => m.recoverOrphanedDistills())
     .then((n) => n && console.log(`[distill] closed ${n} job(s) left running by a previous process`))
     .catch((err) => console.error("[distill] orphan sweep failed", err));
+
+  // Saved distills on a schedule: a 60-second check in this process. It reads
+  // DISTILL_ENABLED on each pass, so the admin switch works at runtime.
+  void import("./distill/schedules.js").then((m) => m.startDistillScheduler());
 
   // Rate-limit bucket GC — bounded keys can still accumulate across a long
   // uptime; sweep expired buckets every 10 minutes.

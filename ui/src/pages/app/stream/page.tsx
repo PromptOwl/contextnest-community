@@ -3,7 +3,7 @@
  * feed (po-1214). What people and agents changed in every nest you can read,
  * newest first; reply, review, open and copy a link in place. Gated by /health experimental.doc_stream (see meta.ts).
  */
-import { Rss } from "lucide-react";
+import { AlignLeft } from "lucide-react";
 import { useAppNav } from "../../../lib/app-nav";
 import { PageTitle } from "@/components/ui/page-title";
 import { DocStream } from "../../../components/DocStream";
@@ -13,7 +13,7 @@ export default function StreamPage() {
   return (
     <div className="space-y-3">
       <PageTitle
-        icon={Rss}
+        icon={AlignLeft}
         title={
           <span className="flex items-center gap-2">
             Stream

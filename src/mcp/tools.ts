@@ -8,8 +8,8 @@ import type {
 } from "@promptowl/contextnest-engine";
 import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
-import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody } from "../nodes/readable-body.js";
+import { isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
+import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
@@ -21,6 +21,7 @@ import { standingBlockFor } from "../governance/always-include-service.js";
 import { loadStewardsConfig } from "../governance/stewards-parser.js";
 import {
   canReadNode,
+  canSeeToDecide,
   canRequestDeletion,
   filterAccessible,
   chatContainerIds,
@@ -28,6 +29,8 @@ import {
   seesOwnDraft,
   versionHistoryScope,
   versionVisible,
+  approvedOnlyFor,
+  approvedOnlyIdsFor,
 } from "../governance/access-guard.js";
 import {
   matchDocuments,
@@ -53,7 +56,7 @@ import {
   assertNotPushGated,
   contributeDocument,
   isOrgContribution,
-  ownsWorkingDraft,
+  submitReviewVerdict,
   proposeEdit,
 } from "../governance/org-contribution.js";
 import { listBoards } from "../nests/board-service.js";
@@ -165,6 +168,9 @@ import { conversationIdOf, isConversationDoc, isConversationId } from "../chat/c
 import { nestChatEnabled } from "../chat/settings.js";
 import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
+import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
+import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
+import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -175,7 +181,7 @@ import { channelsHint } from "./channel-tools.js";
 import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
-import { inviteOfferLine } from "../mentions/invite-offer.js";
+import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
 import { actingAgentHandle, markMentionDone } from "../mentions/mention-index.js";
 import { HEADLESS_READER_TOOLS, headlessToolRefusal, isHeadlessIdentity } from "../auth/headless.js";
 import * as headless from "../auth/headless.js";
@@ -183,7 +189,7 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
-import { APP_RECIPE, APP_RECIPE_UPDATE_HINT } from "../views/app-recipe.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, appFilesOfView } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
@@ -548,8 +554,12 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_review_queue",
   "context_my_drafts",
   "context_stream",
+  // The nest's Stream (PO-1629): what waits on a decision, decisions, changes.
+  "context_nest_stream",
   // My Work (PO-1180): the caller's own queue, read-only.
   "context_my_work",
+  // The nest's Setup page (PO-1635): a read; gates inside (viewer refused).
+  "context_nest_setup",
   // Hire (PO-1201): the catalog, the hired list, and the recommendations
   // list (a read-only key is offered a list-only view; dismiss is refused).
   "context_hire_catalog",
@@ -636,6 +646,7 @@ export const MCP_ADMIN_TOOLS = new Set<string>([
   "context_metacognition_preview",
   "context_metacognition_configure",
   "context_metacognition_run",
+  "context_metacognition_schedule",
   "context_metacognition_remove",
   // The channel watcher (team chat C6, PO-1199) is NOT listed here since cold
   // start story 2 (PO-1550): any member reads its state and may turn it off
@@ -1071,6 +1082,11 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           description:
             'Folder path under nodes/ (e.g. "gtm/deals"); segments are slugified. A leading "nodes/" is accepted and not doubled, so "nodes/gtm/deals" and "gtm/deals" mean the same folder.',
+        },
+        publish: {
+          type: "boolean",
+          description:
+            "false: write a draft that a person reviews, whatever the review rules of the nest. Use it for text from outside the nest (a distill, an import). Omitted or true: the review rules of the nest decide.",
         },
         ...TASK_FIELD_PROPERTIES,
         fields: {
@@ -1563,7 +1579,7 @@ export const TOOL_DEFINITIONS = [
     // governance tables, so there is no upstream descriptor to import.
     name: "context_request_access",
     description:
-      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner to invite someone outside the nest that you mentioned (reported as not_in_nest) when you cannot share the nest yourself; that returns a receipt with no request id.",
+      "Ask a nest owner/admin for write access when a write was refused — to one document, a folder, or the whole nest. Nothing changes until someone approves it; you're told the verdict. Use this when context_update / context_create / context_delete / context_move return a permission error that mentions it. Asking twice for the same thing returns the pending request instead of a second one. With `invite`, ask an owner about someone a write of yours reported under needs_access when you cannot share yourself: someone outside the nest is asked into the nest (read); someone already in the nest, with `id` set to the document, is asked edit access to it. That returns a receipt with no request id.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1587,7 +1603,7 @@ export const TOOL_DEFINITIONS = [
         invite: {
           type: "string",
           description:
-            "Instead of asking for yourself: the email of someone outside the nest you mentioned and want an owner to invite (read access). Use when a write reported them under not_in_nest and you cannot share the nest yourself.",
+            "Instead of asking for yourself: the email of someone a write reported under needs_access, when you cannot share. Outside the nest: an invite (read). In the nest (in_nest true): pass `id` too, to ask that they may edit that document.",
         },
       },
     },
@@ -1681,14 +1697,16 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_approve",
     description:
-      "Approve a node that is pending review. Only stewards with approval permission can do this. The approved version becomes available to AI queries.",
+      "Approve a node that is pending review. Only stewards with approval permission can do this. The approved version becomes available to AI queries. Approve publishes the document's current version, which an author may have revised since you read it: pass `base_version` (the version you read) and a newer one is refused instead of published unread. Without it the current version is approved; the answer names which.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        title: { type: "string", description: "Title of the node to approve" },
+        id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
+        title: { type: "string", description: "Title of the node to approve (when you have no id)" },
         note: { type: "string", description: "Optional approval note" },
+        base_version: { type: "integer", description: "The version you read; a different current version is refused as a conflict." },
       },
-      required: ["title"],
+      required: [],
     },
   },
   {
@@ -1698,10 +1716,11 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object" as const,
       properties: {
-        title: { type: "string", description: "Title of the node to reject" },
+        id: { type: "string", description: 'Node id (e.g. "nodes/projects/launch-plan"). Prefer it: titles can repeat' },
+        title: { type: "string", description: "Title of the node to reject (when you have no id)" },
         note: { type: "string", description: "Required: explain what needs to change" },
       },
-      required: ["title", "note"],
+      required: ["note"],
     },
   },
   {
@@ -1876,16 +1895,18 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_nest_teams",
     description:
-      "Share this nest with whole teams. Nest owners/admins only. action: list (the teams shared with this nest, with their members, plus the teams you can share) | share (team_id) | unshare (team_id). Each member gets the role they hold on the team. On a server that hosts several organizations, you can share only a team you are an editor, admin or owner of; on a single-organization server, any team. Prefer this to visibility 'org' when the nest is for one group of people. Mirrors GET/POST/DELETE /nests/:id/teams.",
+      "Share this nest with whole teams. Nest owners/admins only. action: list (the teams shared with this nest, with their members, plus the teams you can share) | share (team_id) | unshare (team_id) | create (name, members: emails of people already in this nest — makes the team, each person keeping their nest role, and shares it here in one step). Each member gets the role they hold on the team. On a server that hosts several organizations, you can share only a team you are an editor, admin or owner of; on a single-organization server, any team. Prefer this to visibility 'org' when the nest is for one group of people. Mirrors GET/POST/DELETE /nests/:id/teams.",
     inputSchema: {
       type: "object" as const,
       properties: {
         action: {
           type: "string",
-          enum: ["list", "share", "unshare"],
+          enum: ["list", "share", "unshare", "create"],
           description: "What to do.",
         },
         team_id: { type: "string", description: "Team id (share, unshare), from list." },
+        name: { type: "string", description: "The new team's name (create)." },
+        members: { type: "array", items: { type: "string" }, description: "Emails of people already in this nest (create)." },
       },
       required: ["action"],
     },
@@ -1995,7 +2016,7 @@ async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promi
   if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
   if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
   if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
-  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
+  if (await approvedOnlyFor(nestId, node.id, userId)) return null;
   if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
     return null;
   }
@@ -2012,7 +2033,9 @@ async function archiveOverUpdate(
   args: Record<string, any>,
 ): Promise<ToolResult> {
   const extra = Object.keys(args).filter(
-    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client"].includes(k),
+    // `nest` names where, not a change: the server-level dispatcher passes it
+    // through (#773 red team RT-F2).
+    (k) => args[k] !== undefined && !["id", "title", "status", "changeNote", "client", "nest"].includes(k),
   );
   if (extra.length) {
     return toolError(
@@ -2071,7 +2094,9 @@ async function resolveLlmBodyGated(
   if (!stewardship) {
     // A pending Surfaces edit is a chat-derived draft: below write, the
     // approved body only (security round 2, M1d).
-    if (await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) {
+    // So is an unapproved version a writer that always drafts left on top
+    // (an org contributor's suggestion; rollup 6 red team F-1).
+    if ((await approvedOnlyFor(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
       const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
       if (approvedV == null) return null;
       try {
@@ -2353,12 +2378,12 @@ export async function handleToolCall(
     if (err instanceof BillingConfirmError) {
       status = 409;
       // Same words as Settings → License and the UI dialog.
-      const label: Record<string, string> = { viewer: "viewer", subscriber: "editor", user: "user" };
+      const label: Record<string, string> = { viewer: "viewer", user: "seat" };
       const who = err.changes
         .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
-        `This raises what ${who} is billed. Ask the user to confirm, then call this tool again with confirm_billing: true.`,
+        `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
         "BILLING_CONFIRMATION_REQUIRED",
         { changes: err.changes },
       );
@@ -2412,10 +2437,24 @@ export async function handleToolCall(
  * the candidate ids, which is a better answer than a coin flip.)
  */
 async function resolveTargetNode(
-  storage: NestStorage,
+  ctx: Pick<McpToolContext, "storage" | "nestId" | "userId" | "userEmail">,
   args: Record<string, any>,
+  /** For approve and send back: someone party to the document's open review
+   *  resolves it too (canSeeToDecide). */
+  opts: { toDecide?: boolean } = {},
 ): Promise<ContextNode | string> {
   if (!args.id && !args.title) return "Provide a title or an id.";
+  const { storage } = ctx;
+  // A document the caller can't read is, to them, not there: the same words
+  // as a miss, by id and by title, so no tool built on this tells a caller
+  // that a private channel, a DM or someone's unpublished draft exists
+  // (PO-1722).
+  const readable = (node: ContextNode) =>
+    (opts.toDecide ? canSeeToDecide : canReadNode)(ctx.nestId, node.id, ctx.userId, ctx.userEmail).catch((err) => {
+      // Fail closed, but never silently: an outage must show in the logs.
+      console.error("[mcp] read gate failed", ctx.nestId, node.id, err);
+      return false;
+    });
 
   // An id IS the storage key, so read it directly. Ambiguity is impossible
   // here and a discoverDocuments() scan would parse every document in the
@@ -2429,17 +2468,21 @@ async function resolveTargetNode(
       // app.ts; MCP never did, so the id branch was uncontained for
       // context_delete/context_move too. Inside the try on purpose: a bad id
       // answers "Node not found" in prose like every other miss here.
-      return await storage.readDocument(assertSafeNodeId(args.id));
+      const node = await storage.readDocument(assertSafeNodeId(args.id));
+      if (await readable(node)) return node;
     } catch {
-      return `Node not found: ${args.id}`;
+      /* a miss, below */
     }
+    return `Node not found: ${args.id}`;
   }
 
   // Titles have no index, so this branch has to scan.
   const docs = await storage.discoverDocuments();
-  const matches = docs.filter(
+  const titled = docs.filter(
     (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
   );
+  const matches: ContextNode[] = [];
+  for (const n of titled) if (await readable(n)) matches.push(n);
   if (matches.length > 1) {
     return `${matches.length} nodes share the title "${args.title}". Re-run with one of these ids instead: ${matches
       .map((n) => n.id)
@@ -2649,16 +2692,29 @@ async function runNestTeamsTool(
       ];
       return { text: lines.join("\n"), data: { shared, available } };
     }
-    if (action !== "share" && action !== "unshare") {
-      return toolError("action must be list, share or unshare.", "VALIDATION_FAILED");
+    if (action !== "share" && action !== "unshare" && action !== "create") {
+      return toolError("action must be list, share, unshare or create.", "VALIDATION_FAILED");
     }
-    if (!teamId) return toolError("team_id is required.", "VALIDATION_FAILED");
-    if (action === "share") {
+    if (!teamId && action !== "create") return toolError("team_id is required.", "VALIDATION_FAILED");
+    if (action === "share" || action === "create") {
       // Same refusal as REST (re-review R3-L1): a sealed personal nest stays private.
       const { sealedNest } = await import("../surfaces/sealed.js");
       if (await sealedNest(ctx.nestId)) {
         return toolError("Private nests can't be shared with a team.", "UNAUTHORIZED_ACTION");
       }
+    }
+    if (action === "create") {
+      const made = await teams.createTeamFromNest({
+        nestId: ctx.nestId,
+        name: String(args.name ?? ""),
+        members: args.members,
+        callerUserId: ctx.userId,
+        allowAdmin: await isLicenseAdminUserId(ctx.userId),
+        baseUrl: ctx.baseUrl,
+      });
+      return { text: `Made the team "${made.team.name}" (${made.team.members.length} people) and shared this nest with it.`, data: made };
+    }
+    if (action === "share") {
       const refs = await teams.shareTeamWithNest({
         nestId: ctx.nestId,
         teamId,
@@ -3198,7 +3254,7 @@ async function runTool(
       );
       // A hit on a pending Surfaces edit must not reveal it matched only the
       // chat-derived draft: re-match those on the approved body (round 2, M1d).
-      const surfaceEdits = await surfaceEditsHiddenFor(nestId, userId);
+      const surfaceEdits = await approvedOnlyIdsFor(nestId, userId);
       if (accessible.some((n) => isSurfaceHidden(surfaceEdits, n.id))) {
         const rebodied = await Promise.all(
           accessible.map(async (n) =>
@@ -3493,6 +3549,16 @@ async function runTool(
         fieldDefs,
       );
       const webUrl = documentWebUrl(ctx.baseUrl, nestId, node.id);
+      // A view's app files (PO-1653): the table and page its blocks bind, so
+      // an agent can read and edit an app file by file. Prose only, like the
+      // lines below; an id this caller can't read is never named.
+      let appFilesLine: string | null = null;
+      if (node.frontmatter.type === "view") {
+        const f = appFilesOfView(node.frontmatter.view);
+        const readable = async (id: string | null) => (id && (await canReadNode(nestId, id, ctx.userId, userEmail).catch(() => false)) ? id : null);
+        const [table, page] = [await readable(f.data), await readable(f.page)];
+        if (table || page) appFilesLine = `**App files:** ${[table ? `table ${table}` : null, page ? `page ${page}` : null].filter(Boolean).join(" · ")}`;
+      }
       const meta = [
         `**Title:** ${node.frontmatter.title}`,
         `**Type:** ${node.frontmatter.type || "document"}`,
@@ -3510,6 +3576,7 @@ async function runTool(
         // App mode (prose only, like the lines above): whether the view has
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
+        appFilesLine,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -3739,7 +3806,7 @@ async function runTool(
     case "context_relations":
     case "context_add_relation":
     case "context_remove_relation": {
-      const target = await resolveTargetNode(storage, args);
+      const target = await resolveTargetNode(ctx, args);
       const caller = { nestId, userId: ctx.userId, userEmail };
       if (
         typeof target === "string" ||
@@ -4043,8 +4110,9 @@ async function runTool(
         ? `Replied on "${label}", in thread ${thread.id}.`
         : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
-      const invite = inviteOfferLine(posted.not_in_nest && posted.invite_action ? { not_in_nest: posted.not_in_nest, invite_action: posted.invite_action } : null);
-      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: posted };
+      const invite = inviteOfferLine(posted.invite);
+      const { invite: offer, ...rest } = posted;
+      return { text: [said, reached, invite].filter(Boolean).join("\n"), data: { ...rest, ...inviteFields(offer) } };
     }
 
     case "context_create": {
@@ -4159,6 +4227,8 @@ async function runTool(
             ...(args.view !== undefined ? { view: args.view } : {}),
           },
           userEmail,
+          // publish: false only makes the write stricter (a draft), never looser.
+          args.publish === false ? { alwaysDraft: true } : {},
         );
         } catch (err) {
           if (err instanceof ValidationError) {
@@ -4191,7 +4261,7 @@ async function runTool(
       return runUploadTool(args, ctx);
 
     case "context_update": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // What the caller called it. Mirrors resolveTargetNode's precedence: an
       // id wins, so a title sent alongside one was ignored and must not be
@@ -4285,7 +4355,7 @@ async function runTool(
       const ref = typeof args.table === "string" ? args.table.trim() : "";
       if (!ref) return toolError('table is required: "[[Title]]" or a node id', "VALIDATION_FAILED");
       const title = /^\[\[(.+)\]\]$/.exec(ref)?.[1];
-      const node = await resolveTargetNode(storage, title ? { title } : { id: ref });
+      const node = await resolveTargetNode(ctx, title ? { title } : { id: ref });
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // PRIMARY write gate, as context_update: the /mcp transport admits read-tier callers.
       const editCheck = await stewardship.canUserEdit(nestId, node.id, userEmail);
@@ -4361,7 +4431,7 @@ async function runTool(
     }
 
     case "context_task_log": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // PRIMARY write gate — logging is a write. The same per-node edit check
       // context_update applies; the /mcp transport admits read-tier callers.
@@ -4509,7 +4579,7 @@ async function runTool(
           bulkDeleteNodes(nestId, { userId, userEmail }, { ids: args.ids }, { client: ctx.client }),
         );
       }
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // PRIMARY write gate — the /mcp transport admits read-tier callers, so
       // this per-tool check is the only thing standing between a viewer and a
@@ -4537,7 +4607,7 @@ async function runTool(
 
     case "context_archive":
     case "context_unarchive": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       const verb = toolName === "context_archive" ? "archive" : "unarchive";
       if (!(await canArchiveNode(nestId, node.id, userEmail))) {
@@ -4589,7 +4659,7 @@ async function runTool(
           data,
         };
       }
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return node;
       // PRIMARY write gate, same reasoning as context_delete: a move rewrites
       // the node's id across every governance table, so it is at least as
@@ -4763,7 +4833,7 @@ async function runTool(
       // Resolving stewards for a specific node above stays open so callers
       // can see who'd review their work.
       if (!(await stewardship.canManageStewards(ctx.nestId, ctx.userId))) {
-        return "You don't have permission to list stewards. Only a nest admin, the nest owner, or the server admin can do this.";
+        return toolError("You don't have permission to list stewards. Only a nest admin, the nest owner, or the server admin can do this.", "UNAUTHORIZED_ACTION");
       }
 
       // List all stewards for the nest
@@ -4845,7 +4915,7 @@ async function runTool(
       }
 
       // Document — resolved by title or id like every other node tool.
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return node;
       // Read gate first, so a caller who can't see the node learns nothing
       // beyond "not found"; then the editor gate (see canRequestDeletion —
@@ -4917,7 +4987,7 @@ async function runTool(
       // only thing between a viewer and a deleted nest.
       const roles = await stewardship.resolveUserRoles(nestId, userEmail);
       if (!roles.includes("owner") && !roles.includes("admin")) {
-        return `You don't have permission to resolve deletion requests in this nest — only a nest owner or admin can. You can add to the discussion, but the verdict is theirs.`;
+        return toolError(`You don't have permission to resolve deletion requests in this nest — only a nest owner or admin can. You can add to the discussion, but the verdict is theirs.`, "UNAUTHORIZED_ACTION");
       }
 
       const label = await reviews.deletionTargetTitle(request);
@@ -4978,11 +5048,15 @@ async function runTool(
             askerId: userId,
             askerEmail: userEmail,
             inviteEmail: args.invite,
+            nodeId: args.id,
             note: args.note,
             baseUrl: ctx.baseUrl,
           });
           return {
-            text: `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
+            text:
+              receipt.target_type === "node"
+                ? `Asked a nest owner or admin to let **${receipt.requested_by}** edit ${receipt.target_id}. Nothing changes until one of them approves.`
+                : `Asked a nest owner or admin to invite **${receipt.requested_by}** (read access). Nothing changes until one of them approves.`,
             data: receipt,
           };
         } catch (err) {
@@ -5002,7 +5076,7 @@ async function runTool(
         targetType = "folder";
         targetId = args.folder;
       } else {
-        const node = await resolveTargetNode(storage, args);
+        const node = await resolveTargetNode(ctx, args);
         if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
         targetType = "node";
         targetId = node.id;
@@ -5241,7 +5315,7 @@ async function runTool(
       const list = drafts
         .map(
           (d, i) =>
-            `${i + 1}. **${d.title}** v${d.version} — ${d.status}\n   Path: ${d.nodeId}\n   Last edited: ${d.updatedAt}`,
+            `${i + 1}. **${d.title}** v${d.version} — ${d.sentBack ? "sent back" : d.status}\n   Path: ${d.nodeId}\n   Last edited: ${d.updatedAt}`,
         )
         .join("\n\n");
       // Say when the list is cut off rather than letting an agent read a capped
@@ -5261,20 +5335,22 @@ async function runTool(
     }
 
     case "context_submit_review": {
-      const resolved = await resolveTargetNode(storage, args);
+      const resolved = await resolveTargetNode(ctx, args);
       if (typeof resolved === "string") return toolError(resolved, "DOCUMENT_NOT_FOUND");
       const node = resolved;
       const nodeLabel = args.title || args.id;
 
-      // Defense-in-depth: submitting a draft for review is an edit-level
-      // action — gate it with the same per-node edit check.
-      const submitCheck = await stewardship.canUserEdit(ctx.nestId, node.id, userEmail);
-      // An org contributor (CU-wdqcq05rz6) may send their OWN draft to review.
-      const ownContribution =
-        !submitCheck.allowed &&
-        (await isOrgContribution(ctx.nestId, userId, ctx.contributorCredential === true)) &&
-        (await ownsWorkingDraft(ctx.nestId, node.id, userEmail));
-      if (!submitCheck.allowed && !ownContribution) {
+      // Submitting is an edit-level action: the one question the REST route
+      // asks too (an editor, or an org contributor's own draft), before
+      // submitForReview writes anything.
+      const submitCheck = await submitReviewVerdict({
+        nestId: ctx.nestId,
+        nodeId: node.id,
+        userId,
+        userEmail,
+        contributorCredential: ctx.contributorCredential === true,
+      });
+      if (!submitCheck.allowed) {
         return toolError(
           `You don't have permission to submit "${nodeLabel}" for review: ${submitCheck.reason}`,
           "UNAUTHORIZED_ACTION",
@@ -5341,11 +5417,17 @@ async function runTool(
     }
 
     case "context_approve": {
-      const docs = await storage.discoverDocuments();
-      const node = docs.find(
-        (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
-      );
-      if (!node) return `Node not found: ${args.title}`;
+      // By id (one read), or by a title only one document has: picking the
+      // first of two same-titled documents approved — or refused, "no pending
+      // review" — the wrong one.
+      const node = await resolveTargetNode(ctx, args, { toDecide: true });
+      if (typeof node === "string") return node;
+      const label = args.title ?? node.frontmatter.title;
+      // Same rule as REST: a version that is not an integer is bad input, not
+      // "the document changed since you opened it".
+      if (args.base_version !== undefined && !Number.isInteger(args.base_version)) {
+        return toolError("base_version must be the integer version you read.", "VALIDATION_FAILED");
+      }
 
       try {
         // Report the version the resolution actually landed on (request.version),
@@ -5357,22 +5439,21 @@ async function runTool(
           approvedBy: ctx.userEmail,
           deciderKeyId: ctx.apiKeyId ?? null,
           note: args.note,
+          baseVersion: args.base_version,
           baseUrl: ctx.baseUrl,
           client: ctx.client,
         });
 
-        return `Approved "${args.title}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
+        return `Approved "${label}" v${request.version}. This version is now live for AI queries.${args.note ? `\nNote: ${args.note}` : ""}`;
       } catch (err: any) {
-        return `Cannot approve: ${err.message}`;
+        return toolError(`Cannot approve: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
     case "context_reject": {
-      const docs = await storage.discoverDocuments();
-      const node = docs.find(
-        (n) => n.frontmatter.title.toLowerCase() === args.title.toLowerCase(),
-      );
-      if (!node) return `Node not found: ${args.title}`;
+      const node = await resolveTargetNode(ctx, args, { toDecide: true });
+      if (typeof node === "string") return node;
+      const label = args.title ?? node.frontmatter.title;
 
       try {
         const request = await reviews.reject({
@@ -5384,14 +5465,14 @@ async function runTool(
           baseUrl: ctx.baseUrl,
         });
 
-        return `Rejected "${args.title}" v${request.version}.\nReason: ${args.note}`;
+        return `Rejected "${label}" v${request.version}.\nReason: ${args.note}`;
       } catch (err: any) {
-        return `Cannot reject: ${err.message}`;
+        return toolError(`Cannot reject: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
     case "context_versions": {
-      const node = await resolveTargetNode(storage, args);
+      const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // Version history is a node read, gated like REST GET .../versions: a
       // caller who cannot open the node does not get its editors, statuses and
@@ -5487,7 +5568,7 @@ async function runTool(
       // stewards. MCP calls don't pass through the /stewards HTTP middleware,
       // so gate here with the shared helper.
       if (!(await stewardship.canManageStewards(ctx.nestId, ctx.userId))) {
-        return "You don't have permission to manage stewards. Only a nest admin, the nest owner, or the server admin can do this.";
+        return toolError("You don't have permission to manage stewards. Only a nest admin, the nest owner, or the server admin can do this.", "UNAUTHORIZED_ACTION");
       }
 
       try {
@@ -5510,7 +5591,7 @@ async function runTool(
         return `Assigned **${args.email}** as ${args.role || "reviewer"} for ${targetDesc}.`;
       } catch (err: any) {
         if (err instanceof BillingConfirmError) throw err;
-        return `Failed to assign steward: ${err.message}`;
+        return toolError(`Failed to assign steward: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5524,7 +5605,7 @@ async function runTool(
           ? ("owner" as const)
           : await resolveNestPermission(ctx.nestId, ctx.userId);
       if (permissionLevel(callerPermission) < permissionLevel("write")) {
-        return "You don't have permission to share this nest. Sharing needs write access — ask a nest admin or the owner.";
+        return toolError("You don't have permission to share this nest. Sharing needs write access — ask a nest admin or the owner.", "UNAUTHORIZED_ACTION");
       }
       const permission = (args.permission as string) || "read";
       try {
@@ -5544,14 +5625,14 @@ async function runTool(
         return `Shared this nest with **${args.email}** as ${label}.`;
       } catch (err: any) {
         if (err instanceof BillingConfirmError) throw err;
-        return `Failed to share nest: ${err.message}`;
+        return toolError(`Failed to share nest: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
     case "context_grant": {
       // Owner/admin only — same authority as steward/sharing management.
       if (!(await stewardship.canManageStewards(ctx.nestId, ctx.userId))) {
-        return "You don't have permission to share documents in this nest (owner/admin only).";
+        return toolError("You don't have permission to share documents in this nest (owner/admin only).", "UNAUTHORIZED_ACTION");
       }
       const targetType = String(args.target_type || "");
       const target = String(args.target || "").trim();
@@ -5568,6 +5649,13 @@ async function runTool(
         const { normalizeEmail } = await import("../shared/email.js");
         const e = normalizeEmail(String(args.email || ""));
         if (!e) return "email is required.";
+        // Confirm a billed grant before minting anyone (PO-1637): an unconfirmed
+        // share leaves no placeholder behind and answers the same for every address.
+        const { assertCanGrant, permissionClass } = await import("../auth/seats.js");
+        const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
+          | { id: string }
+          | undefined;
+        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
@@ -5577,11 +5665,12 @@ async function runTool(
           userId: row.id,
           role,
           grantedBy: ctx.userEmail,
+          email: e,
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {
         if (err instanceof BillingConfirmError) throw err;
-        return `Failed to share: ${err.message}`;
+        return toolError(`Failed to share: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5589,7 +5678,7 @@ async function runTool(
       // Same admin gate as REST GET /nests/unsynced — listing reflects
       // server-side filesystem state, so non-admins shouldn't probe it.
       if (config.AUTH_MODE !== "open" && !(await isServerAdminUserId(userId))) {
-        return "You don't have permission to list unsynced folders. Server admin only.";
+        return toolError("You don't have permission to list unsynced folders. Server admin only.", "UNAUTHORIZED_ACTION");
       }
       const folders = listUnsyncedFolders();
       if (!folders.length) return "No unsynced folders found.";
@@ -5605,7 +5694,7 @@ async function runTool(
     case "context_sync_folder": {
       // Same admin gate as REST POST /nests/unsynced/sync.
       if (config.AUTH_MODE !== "open" && !(await isServerAdminUserId(userId))) {
-        return "You don't have permission to sync folders. Server admin only.";
+        return toolError("You don't have permission to sync folders. Server admin only.", "UNAUTHORIZED_ACTION");
       }
       try {
         const { nest, documents } = await syncUnsyncedFolder(
@@ -5616,7 +5705,7 @@ async function runTool(
         );
         return `Synced folder "${args.name}" → nest **${nest.name}** (${nest.id}) with ${documents} document(s).`;
       } catch (err: any) {
-        return `Failed to sync folder: ${err.message}`;
+        return toolError(`Failed to sync folder: ${err.message}`, "VALIDATION_FAILED");
       }
     }
 
@@ -5660,6 +5749,18 @@ async function runTool(
       // Promote a thread (PO-1181): always registered (mcp/routes.ts).
       if (isStreamTool(toolName)) {
         return runStreamTool(toolName, args, ctx);
+      }
+      // Where the nest opens (PO-1627): always registered (mcp/routes.ts).
+      if (toolName === OPENS_ON_TOOL) {
+        return runOpensOnTool(args, ctx);
+      }
+      // The nest's Stream (PO-1629): always registered (mcp/routes.ts).
+      if (isNestStreamTool(toolName)) {
+        return runNestStreamTool(toolName, args, ctx);
+      }
+      // The nest's Setup page, read (PO-1635): always registered.
+      if (toolName === NEST_SETUP_TOOL) {
+        return runNestSetupTool(args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

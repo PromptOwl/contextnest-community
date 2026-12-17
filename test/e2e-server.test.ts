@@ -63,6 +63,18 @@ describe("e2e server launcher (Playwright against this checkout's own build)", (
       });
     });
 
+    it("does not read a checkout .env, which would send it to the dev database", () => {
+      expect(env.E2E_SERVER).toBe("1");
+      expect(readFileSync(join(repoRoot, "src/config.ts"), "utf8")).toContain("!!process.env.E2E_SERVER");
+    });
+
+    it("answers Hootie with the scripted model, never a real one", () => {
+      expect(env.HOOTIE_SCRIPTED_MODEL).toBe("true");
+      expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+      expect(env).not.toHaveProperty("NODE_ENV");
+      expect(serverEnv(readSettings({ ...ACCOUNTS, E2E_SCRIPTED_MODEL: "false" }), "/tmp/data").HOOTIE_SCRIPTED_MODEL).toBe("false");
+    });
+
     it("never reaches PromptOwl: the license check goes to the launcher and telemetry is off", () => {
       expect(env.PROMPTOWL_API_URL).toBe("http://127.0.0.1:4010");
       expect(env.TELEMETRY_ENABLED).toBe("false");
@@ -101,7 +113,7 @@ describe("e2e server launcher (Playwright against this checkout's own build)", (
         suspendedReason: null,
         ownerEmail: answer.owner_email,
       });
-      expect(ent).toEqual({ plan: "enterprise", maxUsers: null, maxAccountOwners: null, maxSubscribers: null });
+      expect(ent).toEqual({ plan: "enterprise", maxUsers: null, maxAccountOwners: null });
     });
   });
 

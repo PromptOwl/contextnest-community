@@ -14,6 +14,7 @@ import {
   registerUser,
   jsonRequest,
 } from "./helpers";
+import { PROMPTOWL_POSTHOG_KEY } from "../src/shared/posthog-key.js";
 
 /** Read a persisted setting straight from the DB the running app uses. */
 async function persistedSetting(key: string): Promise<string | null | undefined> {
@@ -55,6 +56,7 @@ const SETTING_ENV = [
   "SURFACES_SLACK_HOSTED_CLIENT_ID",
   "SURFACES_SLACK_HOSTED_CLIENT_SECRET",
   "SURFACES_SLACK_HOSTED_SIGNING_SECRET",
+  "SHARED_DEPLOYMENT",
 ];
 
 beforeEach(() => {
@@ -190,7 +192,10 @@ describe("/admin/settings — validation", () => {
     expect(ok.data.settings.posthog_host).toBe("https://eu.i.posthog.com");
     expect(await persistedSetting("POSTHOG_KEY")).toBe("phc_TestProjectKey0123456789abcdefXYZ");
 
-    // The browser gets the key from /health — but only while telemetry is on.
+    // The browser gets the key from /health — but only while telemetry is on,
+    // and a self-hosted server starts with it off.
+    expect((await jsonRequest(app, "GET", "/health")).data.posthog_key).toBeNull();
+    await jsonRequest(app, "PATCH", "/admin/settings", { telemetry_enabled: true }, admin.apiKey);
     const health = await jsonRequest(app, "GET", "/health");
     expect(health.data.posthog_key).toBe("phc_TestProjectKey0123456789abcdefXYZ");
     await jsonRequest(app, "PATCH", "/admin/settings", { telemetry_enabled: false }, admin.apiKey);
@@ -222,11 +227,29 @@ describe("/admin/settings — validation", () => {
     }
     expect(await persistedSetting("POSTHOG_KEY")).toBe("phc_TestProjectKey0123456789abcdefXYZ");
 
-    // Clearing the key is still allowed — that is how analytics turns off.
+    // Clearing the key goes back to PromptOwl's project, not off: only
+    // telemetry off stops analytics.
     const cleared = await jsonRequest(
-      app, "PATCH", "/admin/settings", { posthog_key: "" }, admin.apiKey,
+      app, "PATCH", "/admin/settings", { posthog_key: "", telemetry_enabled: true }, admin.apiKey,
     );
     expect(cleared.status).toBe(200);
+    const healthDefault = await jsonRequest(app, "GET", "/health");
+    expect(healthDefault.data.posthog_key).toBe(PROMPTOWL_POSTHOG_KEY);
+  });
+
+  it("telemetry is off unless set; PromptOwl's deploys set it on", async () => {
+    const app = await createTestApp("key", { ownerEmail: OWNER_EMAIL });
+    const health = async () => (await jsonRequest(app, "GET", "/health")).data.posthog_key;
+
+    // Self-hosted, nothing set: off, even on a server hosting several orgs.
+    expect(await health()).toBeNull();
+    process.env.SHARED_DEPLOYMENT = "true";
+    expect(await health()).toBeNull();
+    // What deploy-dev.yml and release.yml set: on, with PromptOwl's project.
+    process.env.TELEMETRY_ENABLED = "true";
+    expect(await health()).toBe(PROMPTOWL_POSTHOG_KEY);
+    process.env.TELEMETRY_ENABLED = "false";
+    expect(await health()).toBeNull();
   });
 
   it("rejects an out-of-range max_body_bytes", async () => {

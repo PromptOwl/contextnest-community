@@ -112,6 +112,10 @@ import AppPinsApi from './app_pins_api.js';
 import VersionHistoryPage from '../page_factory/app/version_history_page.js';
 // REST helper used to arrange Version History preconditions (versions, reviews, shares)
 import VersionHistoryApi from './version_history_api.js';
+// Team chat (channels, inline replies, dms)
+import ChatPage from '../page_factory/app/chat_page.js';
+// REST helper used to arrange chat preconditions (channels, posts, replies)
+import ChatApi from './chat_api.js';
 
 /**
  * Global fixtures available to all tests
@@ -573,6 +577,20 @@ const roleFixtures = roleAliases.reduce((acc, roleName) => {
       get versionHistoryApi() {
         if (!this._versionHistoryApi) this._versionHistoryApi = new VersionHistoryApi(this.page);
         return this._versionHistoryApi;
+      },
+
+      // Nest → Chat: channels, posts and their inline replies
+      get chatPage() {
+        return new ChatPage(this.page, role.alias);
+      },
+
+      /**
+       * REST helper for the chat suites. One instance per role and test, so
+       * the nests it remembers for cleanup belong to that test alone.
+       */
+      get chatApi() {
+        if (!this._chatApi) this._chatApi = new ChatApi(this.page);
+        return this._chatApi;
       },
 
       /**

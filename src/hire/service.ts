@@ -424,6 +424,8 @@ function watcherInstructions(handle: string, channels: string[]): string {
 
 export async function hireAgent(caller: HireCaller, input: HireInput): Promise<HireResult> {
   if (await isSystemUser(caller.userId)) throw new ForbiddenError(SYSTEM_DENIED);
+  // A hired agent is a write collaborator: never one on the system nest (F7).
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(caller.nestId, "share");
   const kind = parseKind(input.kind);
   const handle = kind === "hootie" ? HOOTIE_HANDLE : parseAgentHandle(input.handle);
   const channels = parseChannels(input.channels);

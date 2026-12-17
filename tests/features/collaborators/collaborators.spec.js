@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-037
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-038
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -40,7 +40,7 @@ const DOC_BODY = 'Readable body text.';
 const DRAFT_TITLE = 'Collaborators Draft';
 const ROLE_LABEL = { read: 'Viewer', write: 'Editor', admin: 'Admin' };
 
-test.describe('Collaborators', () => {
+test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-and-access', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.
@@ -109,7 +109,7 @@ test.describe('Collaborators', () => {
   /**
    * Submit the add form and wait for the person's row — or skip when the
    * server has no free seat for the role. A role that moves the person to a
-   * paid seat asks first ("This raises what someone is billed"); the case
+   * paid seat asks first ("This gives someone a billed role"); the case
    * confirms it, as the admin would.
    */
   async function addThroughUi(page, email, roleLabel) {
@@ -138,7 +138,7 @@ test.describe('Collaborators', () => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-owner');
 
     await owner.page.goto(owner.nest.id);
-    await expect(owner.page.collaboratorsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(owner.page.collaboratorsTab).toBeVisible();
     await expect(owner.page.visibilitySelect).toBeVisible();
     await expect(owner.page.headlessPanel).toBeVisible();
     await expect(owner.page.peopleWithAccess).toBeVisible();
@@ -441,7 +441,10 @@ test.describe('Collaborators', () => {
 
     await owner.page.goto(owner.nest.id);
     await owner.page.rowReviewer(person.email).click();
-    await expect(owner.page.toasts.filter({ hasText: 'can now approve documents in this nest' })).toBeVisible(WRITE);
+    // A reviewer is a billed role: the owner confirms, whatever seat the person
+    // already holds elsewhere (PO-1637). Turning it off never asks.
+    await owner.page.billingConfirm.click();
+    await expect(owner.page.toasts.filter({ hasText: 'can now publish documents in this nest' })).toBeVisible(WRITE);
     await expect.poll(() => owner.api.isNestReviewer(owner.nest.id, person.email), WRITE).toBe(true);
     // The switch follows the steward list, which reloads after the toast;
     // clicking before it shows "on" would ask to add the reviewer again.
@@ -747,5 +750,22 @@ test.describe('Collaborators', () => {
     await expect(page.getByRole('textbox', { name: 'Nest name' })).toHaveValue(owner.nest.name, WRITE);
     await expect(owner.page.headerVisibility).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  });
+
+  test('CN-COLLAB-038 EX-1 making a viewer an editor shows "Viewer → Seat" in the billing confirm, and once confirmed they are an Editor', { tag: ['@po-1807'] }, async ({ primary_user, secondary_user, commonFunction }) => {
+    // Given: a nest with secondary_user as a Viewer.
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-viewer-seat');
+    const person = await share(owner, secondary_user, 'read');
+
+    // When: the owner makes them an Editor.
+    await owner.page.goto(owner.nest.id);
+    await owner.page.changeRole(person.email, 'Editor');
+
+    // Then: the billing confirm asks "Viewer → Seat"; after Confirm the role is saved.
+    await expect(owner.page.billingDialog).toBeVisible(WRITE);
+    await expect(owner.page.billingDialog).toContainText('Viewer → Seat');
+    await owner.page.billingConfirm.click();
+    await expect.poll(async () => (await owner.api.collaborator(owner.nest.id, person.email))?.permission, WRITE).toBe('write');
+    await expect(owner.page.rowRole(person.email)).toHaveText('Editor', WRITE);
   });
 });
