@@ -148,6 +148,8 @@ export function linkedTaskState(
 }
 export { tickTask };
 
+const stopReact = (e: { stopPropagation: () => void }) => e.stopPropagation();
+
 type Phase = "loading" | "ready" | "error" | "deleted";
 
 /** The status line under the body. */
@@ -172,22 +174,29 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
   const version = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loaded = useRef(false);
+  /** The body as the server last had it. */
+  const lastSaved = useRef("");
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const load = useCallback(async () => {
     try {
       const { embed } = await api.getEmbed(scope.nestId, id);
       loaded.current = true;
       version.current = embed.version;
+      lastSaved.current = embed.body;
       setNode(embed);
       setText(embed.body);
       setPhase("ready");
     } catch (err: any) {
-      if (err?.status === 404 && loaded.current) {
+      // Only links to nodes that existed get an embed, so a 404 means deleted.
+      if (err?.status === 404) {
         setPhase("deleted");
-        setTimeout(onClose, 1500);
+        setTimeout(() => onCloseRef.current(), 1500);
       } else setPhase("error");
     }
-  }, [scope.nestId, id, onClose]);
+  }, [scope.nestId, id]);
 
   useEffect(() => {
     void load();
@@ -214,6 +223,7 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
         const r: any = await api.updateNode(scope.nestId, id, { content }, version.current);
         version.current = Number(r?.version ?? r?.node?.version ?? version.current + 1);
         dirty.current = false;
+        lastSaved.current = content;
         setSaved(node.type === "task" ? "Saved to the task" : "Saved to the document");
         void qc.invalidateQueries({ queryKey: keys.nodes(scope.nestId) });
       } catch (err: any) {
@@ -240,6 +250,12 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
       data-testid="wiki-embed"
       data-wiki-target={id}
       contentEditable={false}
+      // Rendered through a portal inside the page: React would carry these
+      // up to the page (click-to-edit, click-to-focus). Not mouseup or keys:
+      // the editors here listen for those on the document.
+      onClick={stopReact}
+      onMouseDown={stopReact}
+      onFocus={stopReact}
       className="wiki-embed not-prose my-2 rounded-md border bg-card text-card-foreground"
     >
       <div data-testid="wiki-embed-header" className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
@@ -287,6 +303,8 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
               <MarkdownEditor
                 content={text}
                 onChange={(next) => {
+                  // The editor re-serialises on load; only a real change is an edit.
+                  if (next.trim() === lastSaved.current.trim()) return;
                   setText(next);
                   dirty.current = true;
                   setSaved(null);

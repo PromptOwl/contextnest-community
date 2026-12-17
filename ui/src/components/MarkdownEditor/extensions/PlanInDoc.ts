@@ -118,6 +118,21 @@ export const ConvertLock = Extension.create<{ isLocked: () => boolean }>({
   },
 });
 
+/**
+ * Ctrl+End / Ctrl+Home stay in this editor. The browser's own move goes to
+ * the end of the outermost editable area, which for an editor open in place
+ * inside a page is the page, not the embed.
+ */
+export const StayInEditor = Extension.create({
+  name: "stayInEditor",
+  addKeyboardShortcuts() {
+    return {
+      "Mod-End": () => this.editor.commands.focus("end"),
+      "Mod-Home": () => this.editor.commands.focus("start"),
+    };
+  },
+});
+
 export interface SelectionOffer {
   /** The checklist lines that can become tasks, as `- [ ] text`. */
   lines: string[];

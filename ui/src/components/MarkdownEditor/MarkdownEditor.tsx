@@ -233,7 +233,7 @@ import { toggleExtensions } from "./extensions/Toggle";
 import { columnExtensions } from "./extensions/Columns";
 import { TableControls } from "./TableControls";
 import { TaskCheckbox } from "./extensions/TaskCheckbox";
-import { CONVERT_APPLY, ConvertLock, LinkedTaskItem, selectionOffer, type LinkedTasks } from "./extensions/PlanInDoc";
+import { CONVERT_APPLY, ConvertLock, LinkedTaskItem, StayInEditor, selectionOffer, type LinkedTasks } from "./extensions/PlanInDoc";
 import { WIKI_LINK_REDRAW, type EmbedHost } from "./extensions/WikiLink";
 import { WikiEmbed, canEmbed, linkedTaskState, tickTask, toggleElement, useEmbedScope, useNestNodes } from "../WikiEmbed";
 import { VideoPreview } from "./extensions/VideoPreview";
@@ -552,6 +552,7 @@ export const MarkdownEditor = forwardRef<
   const embedScopeRef = useRef(embedScope);
   embedScopeRef.current = embedScope;
   const openEmbedsRef = useRef(new Set<string>());
+  const hostEls = useRef(new Map<string, HTMLElement>()).current;
   const [embedHosts, setEmbedHosts] = useState<Array<{ id: string; el: HTMLElement }>>([]);
   const redrawLinks = () => {
     const ed = editorRef.current;
@@ -567,8 +568,24 @@ export const MarkdownEditor = forwardRef<
       redrawLinks();
     },
     toggleElement: (id, open) => toggleElement(id, open, () => embedHost.toggle(id)),
-    mount: (id, el) => setEmbedHosts((h) => [...h.filter((x) => x.el !== el), { id, el }]),
-    unmount: (_id, el) => setEmbedHosts((h) => h.filter((x) => x.el !== el)),
+    mount: (id) => {
+      let el = hostEls.get(id);
+      if (!el) {
+        el = document.createElement("div");
+        el.contentEditable = "false";
+        el.className = "wiki-embed-host";
+        hostEls.set(id, el);
+        const host = el;
+        setEmbedHosts((h) => [...h, { id, el: host }]);
+      }
+      return el;
+    },
+    unmount: (id, el) =>
+      queueMicrotask(() => {
+        if (el.isConnected) return;
+        hostEls.delete(id);
+        setEmbedHosts((h) => h.filter((x) => x.el !== el));
+      }),
   }).current;
   // A task line's checkbox is the task's (LinkedTaskItem).
   const linkedNodes = useNestNodes(embedScope ? nestId : undefined);
@@ -631,6 +648,7 @@ export const MarkdownEditor = forwardRef<
       TaskList,
       LinkedTaskItem.configure({ nested: true, linkedTasks: embedScope ? linkedTasks : undefined }),
       ConvertLock.configure({ isLocked: () => convertLockRef.current }),
+      StayInEditor,
       // Block-level images — required for tiptap-markdown to round-trip
       // ![alt](url) instead of dropping it. Rendering constrained via
       // editor-styles.css. Custom markdown serializer: the built-in one
@@ -1057,10 +1075,11 @@ export const MarkdownEditor = forwardRef<
   ]);
 
   // Sync external content only when not focused — avoids selection
-  // loss + onUpdate loop on re-render.
+  // loss + onUpdate loop on re-render. Typing in a link open in place counts:
+  // resetting the page would rebuild that editor under the caret.
   useEffect(() => {
     if (!editor) return;
-    if (editor.isFocused) return;
+    if (editor.isFocused || editor.view.dom.contains(document.activeElement)) return;
     if (content === getEditorMarkdown(editor)) return;
     editor.commands.setContent(escapeUnknownInlineHtml(content), {
       emitUpdate: false,

@@ -16,7 +16,9 @@ export interface EmbedHost {
   toggle: (id: string) => void;
   /** The + itself, drawn the same as the read view's (WikiEmbed.toggleElement). */
   toggleElement: (id: string, open: boolean) => HTMLElement;
-  mount: (id: string, el: HTMLElement) => void;
+  /** The element an open embed lives in: the same one on every redraw, so it is not rebuilt. */
+  mount: (id: string) => HTMLElement;
+  /** A redraw dropped the element; it is let go if it stays off the page. */
   unmount: (id: string, el: HTMLElement) => void;
 }
 
@@ -191,13 +193,7 @@ export function collectWikiLinkDecorations(
           decorations.push(
             Decoration.widget(
               $end.depth > 0 ? $end.after($end.depth) : end,
-              () => {
-                const el = document.createElement("div");
-                el.contentEditable = "false";
-                el.className = "wiki-embed-host";
-                embeds.mount(docId, el);
-                return el;
-              },
+              () => embeds.mount(docId),
               {
                 key: `wiki-embed:${docId}`,
                 side: 1,

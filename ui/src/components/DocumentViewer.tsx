@@ -275,18 +275,24 @@ const InPlaceContext = createContext<InPlace | null>(null);
 /** The target of the task line being rendered, for its checkbox. */
 const TaskLineContext = createContext<string | null>(null);
 
+/** A hast wikilink's target (hProperties keep their written name). */
+const targetOf = (el: any): string | null => {
+  const t = el?.properties?.["data-wiki-target"] ?? el?.properties?.dataWikiTarget;
+  return typeof t === "string" ? t : null;
+};
+
 /** The node a link target names, for a page in an embed scope. */
 function resolvedId(ctx: InPlace | null, target: string): string | null {
   return ctx?.nodes ? (resolveWikiTarget(ctx.nodes as any, target)?.id ?? null) : null;
 }
 
-/** `[[…]]` targets inside a hast node, not inside nested lists (their own items carry them). */
+/** `[[…]]` targets inside a hast node, not inside nested lists or paragraphs (they carry their own). */
 function linkTargetsIn(node: any, out: string[] = [], top = true): string[] {
   if (!node) return out;
-  if (!top && (node.tagName === "ul" || node.tagName === "ol")) return out;
+  if (!top && (node.tagName === "ul" || node.tagName === "ol" || node.tagName === "p")) return out;
   if (node.tagName === "wikilink") {
-    const t = node.properties?.dataWikiTarget;
-    if (typeof t === "string") out.push(t);
+    const t = targetOf(node);
+    if (t) out.push(t);
   }
   for (const c of node.children ?? []) linkTargetsIn(c, out, false);
   return out;
@@ -302,7 +308,7 @@ function taskLineTarget(li: any): string | null {
       !(c.tagName === "input") &&
       !(c.tagName === "ul" || c.tagName === "ol"),
   );
-  return rest.length === 1 && rest[0].tagName === "wikilink" ? (rest[0].properties?.dataWikiTarget ?? null) : null;
+  return rest.length === 1 && rest[0].tagName === "wikilink" ? targetOf(rest[0]) : null;
 }
 
 /** The open embeds of the links in `node`, under its line. */
