@@ -26,7 +26,7 @@ import {
   type AccessTarget,
 } from "./access-requests";
 import type { NestBranding } from "./branding";
-import { apiShape, track } from "./analytics";
+import { track } from "./analytics";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -142,7 +142,10 @@ async function request<T = any>(
     // license banner offers admins the way to change plans (one listener).
     if (res.status === 402 && data.code === "plan_limit" && typeof window !== "undefined") {
       // The paywall step of the funnel: the free plan's limit was reached.
-      track("plan_limit_hit", { path: apiShape(path) });
+      track("plan_limit_hit", {
+        limit: typeof data.limit === "string" ? data.limit : null,
+        max: typeof data.max === "number" ? data.max : null,
+      });
       window.dispatchEvent(new CustomEvent("license:plan-limit", { detail: data }));
     }
     // A write refused for someone who could ask for the access instead
@@ -6829,11 +6832,17 @@ export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
 /** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
-  distillTracked(request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }), { source_kind: "site", from: "onboarding" });
+  distillTracked(
+    request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
+    { source_kind: "site", from: "onboarding" },
+  );
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** The Distill page: a typed source, and the last runs of the caller. */
 export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
-  distillTracked(request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }), { source_kind: source.kind, from: "distill_form" });
+  distillTracked(
+    request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }),
+    { source_kind: source.kind, from: "distill_form" },
+  );
 export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
 /** A saved distill with a schedule (src/distill/schedules.ts). */
 export interface DistillScheduleView {

@@ -95,11 +95,18 @@ export function Login() {
         if (cancelled) return;
         setPromptowlGate(h.promptowl_sign_in_gate ?? "open");
         setManualMode(h.manual_sign_in ?? "open");
-        if ((cameFromShare || cameToSignUp) && (h.manual_sign_in ?? "open") === "open") setMode("register");
+        const registerOpen = (h.manual_sign_in ?? "open") === "open";
+        if ((cameFromShare || cameToSignUp) && registerOpen) setMode("register");
+        // The sign-up step of the contextnest.ai funnel, with where the visit
+        // came from and whether the page could open on Register.
+        if (cameToSignUp) track("signup_page_arrival", { ...attributionProps(landingAttribution()), register_open: registerOpen });
         setOidc({ enabled: !!h.oidc_enabled, issuer: h.oidc_issuer ?? "" });
         setGoogleUrl(h.promptowl_google_url ?? "");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && cameToSignUp)
+          track("signup_page_arrival", { ...attributionProps(landingAttribution()), register_open: false });
+      });
     return () => {
       cancelled = true;
     };
@@ -109,8 +116,6 @@ export function Login() {
   // told apart (a no-op on a server with analytics off).
   useEffect(() => {
     if (cameFromShare) track("share_page_arrival", { ref: "share" });
-    // The sign-up step of the contextnest.ai funnel, with where the visit came from.
-    if (cameToSignUp) track("signup_page_arrival", attributionProps(landingAttribution()));
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
