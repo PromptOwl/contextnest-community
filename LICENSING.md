@@ -115,7 +115,7 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 - **lowering** someone's role. This frees their seat right away, unless they still have access to a private or organization nest.
 - anything a server already has. A server that is over its plan (for example, after moving to a smaller plan) keeps every person and role it has. Only *new* raises are refused until the count is back under the limit.
 
-> Grants that raise a seat are checked one at a time, so two grants of the very last seat at the same moment give it to one person only. The other grant is refused. On a deployment with more than one server process on the same database, this lock does not reach across processes.
+> Grants that raise a seat are checked one at a time, so two grants of the very last seat at the same moment give it to one person only. The other grant is refused. On a deployment with more than one server process on the same database, this lock does not reach across processes. Work that runs after its request ends is not locked either. An example is a Slack direct message that makes a personal nest after Slack gets its answer.
 
 ---
 

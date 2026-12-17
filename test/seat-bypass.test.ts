@@ -135,3 +135,31 @@ describe("a channel's own nest under a public parent", () => {
     expect(read.status).not.toBe(200);
   });
 });
+
+describe("parallel MCP shares at the last seat", () => {
+  beforeAll(async () => {
+    await boot();
+    await fillTo(29);
+  });
+
+  async function mcp(name: string, args: Record<string, unknown>) {
+    const res = await app.request(`/nests/${nestId}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${owner.apiKey}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const ct = res.headers.get("content-type") || "";
+    const body = ct.includes("application/json")
+      ? await res.json()
+      : JSON.parse(((await res.text()).split("\n").find((l: string) => l.startsWith("data: ")) ?? "data: {}").slice(6));
+    return body.result ?? body;
+  }
+
+  it("lets exactly one of ten through", async () => {
+    const rs = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => mcp("context_share_nest", { email: mail(`mcprace${i}`), permission: "read", confirm_billing: true })),
+    );
+    expect(rs.filter((r) => !r.isError), JSON.stringify(rs[0]).slice(0, 300)).toHaveLength(1);
+    expect(await used()).toBe(30);
+  });
+});
