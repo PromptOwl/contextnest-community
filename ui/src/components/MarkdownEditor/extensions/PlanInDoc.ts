@@ -10,6 +10,7 @@
  *    a section from its heading → a document).
  */
 import { Extension } from "@tiptap/core";
+import { LINK_ONLY } from "../../../../../src/shared/linked-lines";
 import TaskItem from "@tiptap/extension-task-item";
 import type { EditorState } from "@tiptap/pm/state";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -28,12 +29,11 @@ export interface LinkedTasks {
   subscribe: (redraw: () => void) => () => void;
 }
 
-const ONLY_LINK = /^\s*\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]\s*$/;
 
 /** A checklist item whose text is only a `[[link]]`: its target. */
 export function linkOnlyTarget(item: ProseMirrorNode): string | null {
   const first = item.firstChild;
-  const m = first ? ONLY_LINK.exec(first.textContent) : null;
+  const m = first ? LINK_ONLY.exec(first.textContent) : null;
   return m ? m[1].trim() : null;
 }
 
@@ -148,7 +148,7 @@ export function selectionOffer(state: EditorState): SelectionOffer {
   state.doc.nodesBetween(from, to, (node) => {
     if (node.type.name !== "taskItem") return true;
     const text = node.firstChild?.textContent ?? "";
-    if (text.trim() && !ONLY_LINK.test(text)) lines.push(`- [${node.attrs.checked ? "x" : " "}] ${text.trim()}`);
+    if (text.trim() && !LINK_ONLY.test(text)) lines.push(`- [${node.attrs.checked ? "x" : " "}] ${text.trim()}`);
     return true;
   });
   const heading = $from.parent.type.name === "heading" && $from.parent.textContent.trim() ? $from.parent.textContent.trim() : null;

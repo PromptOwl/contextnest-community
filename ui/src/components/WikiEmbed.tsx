@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 /** Embeds open two levels deep; a link inside the second has no +. */
 export const EMBED_MAX_DEPTH = 2;
 /** What a reader sees for a task line linking a node they can't open. */
-export const CANT_OPEN = "1 item you can't open";
+export { CANT_OPEN_ONE as CANT_OPEN } from "../../../src/shared/linked-lines";
 
 export interface EmbedScope {
   nestId: string;
@@ -237,9 +237,15 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
     [node, scope.nestId, id, qc],
   );
 
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
+  // Closed (or gone) inside the save delay: the typed text is saved now, not lost.
+  const flush = useRef<() => void>(() => {});
+  flush.current = () => {
+    if (!timer.current) return;
+    clearTimeout(timer.current);
+    timer.current = null;
+    void save(text);
+  };
+  useEffect(() => () => flush.current(), []);
 
   const inner: EmbedScope = { ...scope, depth: scope.depth + 1, ancestors: [...scope.ancestors, id] };
   const spec = nodeTypeSpec(node?.type);
@@ -309,7 +315,10 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
                   dirty.current = true;
                   setSaved(null);
                   if (timer.current) clearTimeout(timer.current);
-                  timer.current = setTimeout(() => void save(next), 800);
+                  timer.current = setTimeout(() => {
+                    timer.current = null;
+                    void save(next);
+                  }, 800);
                 }}
                 nestId={scope.nestId}
                 currentNodeId={id}

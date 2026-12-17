@@ -91,8 +91,10 @@ export function useConvertSelection(opts: Options) {
           action: { label: "Undo", onClick: () => void undo(r.made) },
         });
         arm(r.made);
-      } catch {
-        toast.error(req.to === "document" ? "No document was made" : "No tasks were made", {
+      } catch (err: any) {
+        // A refusal says why (a line gone, no right to edit); a failure says what didn't happen.
+        const refused = err?.status >= 400 && err?.status < 500 && err?.message;
+        toast.error(refused || (req.to === "document" ? "No document was made" : "No tasks were made"), {
           action: { label: "Try again", onClick: () => void convert(req) },
         });
       }
