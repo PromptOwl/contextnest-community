@@ -47,7 +47,7 @@ export function NestPinButton({ nestId, nest: given, variant, className }: Props
       disabled={busy.has(nestId)}
       aria-pressed={pinned}
       aria-label={pinned ? `Unpin nest ${nest.name}` : `Pin nest ${nest.name}`}
-      title={pinned ? "Unpin — stop keeping this nest at the top" : "Pin — keep this nest at the top for you"}
+      title={pinned ? "Unpin — take it off your Home's Pinned nests" : "Pin — keep this nest at the top, and on your Home's Pinned nests"}
       data-testid={rail ? "document-sidebar-nest-pin" : card ? "pin-nest" : "nest-header-pin"}
       className={cn(
         "shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",

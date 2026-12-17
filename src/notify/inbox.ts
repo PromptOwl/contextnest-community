@@ -7,9 +7,12 @@
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { recordOutbound, senderFor, type OutboundContext } from "./outbound-log.js";
+import { announceWorkTo } from "../me/work-events.js";
 
 export interface InboxRow {
-  nestId: string;
+  /** The nest the row is about; null for an account-level notice, which is
+   *  about the person and no nest (W-1: "You no longer have access to …"). */
+  nestId: string | null;
   userEmail: string;
   kind: string;
   subjectId: string;
@@ -47,12 +50,14 @@ export async function insertNotification(
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [uuid(), row.nestId, email, row.kind, row.subjectId, row.message, row.createdAt ?? new Date().toISOString()],
   );
+  // The person's open streams re-read My Work now (PO-1681).
+  void announceWorkTo(email, "work");
   const { from, ...rest } = ctx;
   await recordOutbound({
     channel: "inbox",
     ...senderFor(from),
     ...rest,
-    nestId: rest.nestId ?? row.nestId,
+    nestId: rest.nestId ?? row.nestId ?? undefined,
     recipients: [email],
     subject: row.kind,
     body: row.message,

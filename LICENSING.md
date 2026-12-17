@@ -15,7 +15,7 @@ Setting the key up for the first time is covered in [README.md → License setup
 ## The short version
 
 - Every server runs on a **PromptOwl Community License key** (`pk_...`). The key decides the **plan**. A server with no key behaves like **Free**: it accepts writes while it has 10 or fewer users, and goes read-only past that until a key is installed.
-- The plan sets how many **users**, **editors** and **Account Owners** the server may have. **Viewers are always free.**
+- The plan sets how many **seats** and **Account Owners** the server may have. A seat is anyone who writes or approves: nest owners, admins, reviewers and **editors**. **Viewers, agents and access keys are always free.**
 - Each person is counted **once**, at their **highest role on any nest**.
 - When a change would take the server past its plan, that change is refused. **Nothing you already have is ever taken away.**
 - **AI models** (Hootie, workflow agents) run on **PromptOwl credits** by default. Enterprise servers may use their own model key instead.
@@ -27,10 +27,9 @@ Setting the key up for the first time is covered in [README.md → License setup
 
 | | **Free** | **Self-Hosted** | **Enterprise** |
 |---|---|---|---|
-| Price | $0, no card | Per user (talk to us) | Talk to us |
-| **Users** (nest owners, admins, reviewers, Account Owners) | 10 | The number you bought (30 by default) | Unlimited |
+| Price | $0, no card | $10 per seat a month, 30-seat minimum (talk to us) | Talk to us |
+| **Seats** (nest owners, admins, reviewers, editors, Account Owners) | 10 | The number you bought (30 by default) | Unlimited |
 | **Account Owners** (license owner + server admins) | 1 | Unlimited | Unlimited |
-| **Editors** | None | Billed per person, $1 each | Unlimited |
 | **Viewers** | Unlimited, free | Unlimited, free | Unlimited, free |
 | **Model credits** per user, per month | 1,000 | 5,000 | 5,000 |
 | **Your own model key** (BYOK) | No | No | Yes |
@@ -65,22 +64,21 @@ Each person is counted **once**, at the highest role they hold on **any** nest o
 
 | Counts as | Roles |
 |---|---|
-| **User** | Owns a nest, nest admin, steward **reviewer** or **admin**, server admin (superadmin), license owner |
-| **Editor** (subscriber) | Nest collaborator with **write**, steward **editor**, a **write** grant |
+| **Seat** | Owns a nest, nest admin, steward **reviewer**, **editor** or **admin**, nest collaborator with **write**, a **write** grant, server admin (superadmin), license owner |
 | **Viewer** (free) | Read-only access, or no role at all |
 
-On **Self-Hosted**, editors have no limit, but each one is counted and billed per person. PromptOwl bills them from the counts your server sends on each [license check](#what-each-check-sends).
+Editors take a seat like everyone else who writes or approves (po-1807). There is no separate editor count.
 
 Some examples:
 
-- Someone who reviews on three nests is **one** user.
-- Someone who edits on one nest and reviews on another is **one user**, since reviewer is higher.
+- Someone who reviews on three nests is **one** seat.
+- Someone who edits on one nest and reviews on another is **one** seat.
 - A team role counts only once the team is **shared onto a nest**. Until then it reaches no nest, so it costs nothing.
 - When you write a document, the server makes you its reviewer automatically. That row does **not** take a seat. A reviewer role that someone else gives you does.
 - **Access keys** (headless, API-only identities) never take a seat.
 - **Signing up never takes a seat.** A new account is a viewer until someone gives it a role.
 
-To see the live counts, open **Settings → License**. The **Users** and **Editors** rows show *used of allowed*, and the info icon next to each explains what is counted.
+To see the live counts, open **Settings → License**. The **Seats** row shows *used of allowed*, and the info icon next to it explains what is counted.
 
 ---
 
@@ -98,7 +96,7 @@ If the change would go past the plan, it is refused and the person sees why:
 - **A server admin** reads that the plan is full, with a pointer to **Settings → License** to upgrade.
 - **Anyone else** reads that the plan is full and that they should ask their server admin.
 
-Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | "subscribers" | "account_owners", "max": <n> }`.
+Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | "account_owners", "max": <n> }`. `users` is the seat limit.
 
 **Never refused:**
 
@@ -113,11 +111,13 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 
 ## Confirming a price increase
 
-A change that moves someone to a higher-priced role asks first, even when the plan has room (and on unlimited plans). Moving a **Viewer** to **Editor**, or anyone to **User**, opens a confirmation that names each person with their current and new role. Nothing is saved until you choose **Confirm and save**. Cancel leaves everything as it was.
+A change that gives someone a priced role asks first, even when the plan has room (and on unlimited plans). Giving someone a **seat** (editor, reviewer, admin or owner) opens a confirmation that names each person with the role this change starts from and the new one. Nothing is saved until you choose **Confirm**. Cancel leaves everything as it was.
 
-This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access and lowering a role never ask. The plan limit is checked first, so a change the plan can't fit is refused without asking.
+The confirmation is about this change, not about the person: it asks even when the person already holds that role somewhere else on the server, and it looks the same whether or not they have an account yet. A server can host several organizations, and a prompt that changed with someone's role elsewhere would tell one organization about another's people. Billing does not change: each person is billed once, at their highest role, so confirming a role someone already pays for costs nothing.
 
-Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "userId", "email", "from", "to" }] }`, where `from` / `to` are `viewer`, `subscriber` (Editor) or `user`. Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
+This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
+
+Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, where `from` / `to` are `viewer` or `user` (a seat), and `from` is where this grant starts (`viewer` for a new one). Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
 
 ---
 
@@ -137,6 +137,8 @@ Does the license include "byok" (Enterprise)?
 └── no  → use PromptOwl credits (any own key is kept but ignored)
 ```
 
+**Distill is different.** It never uses PromptOwl credits, on any plan. It uses the nest's own model key, then the server's model gateway (Settings → Hootie → Model gateway). With neither, it gives a prompt for your own agent, and a private repository cannot be distilled. On the PromptOwl-hosted server (`DISTILL_SERVER_KEY_ONLY=true`), it uses only the server's model gateway.
+
 ### PromptOwl credits (every plan)
 
 - With the license, PromptOwl gives your server its own **model gateway key**. The server stores it **encrypted** and never shows it in any API response. If the license stops being valid, the key is dropped.
@@ -149,7 +151,7 @@ Does the license include "byok" (Enterprise)?
 - Your own key is used for its provider. Calls with no own key still use PromptOwl credits.
 - Or run every call through **your own model gateway** (LiteLLM in front of Bedrock, Azure, Ollama or any provider): set its URL and key in **Settings → Hootie → Model gateway** (`ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY`). Hootie and agent runs then never use PromptOwl's gateway, so prompts and nest content stay on your network. The key is checked against your gateway when you save and stays on this server.
 - A nest's key and base URL always come **as a pair**. If a nest sets only a base URL, no key is sent there.
-- On other plans the Model keys and Model gateway cards are hidden, and the server refuses to save a key or gateway URL (`403`).
+- On other plans the Model keys card is hidden, and the server refuses to save a provider key (`403`). The Model gateway card shows on every plan, but only the distill uses it there. A nest can also hold its own Anthropic key on every plan; only the distill uses it there.
 
 ### Choosing the model
 
@@ -170,7 +172,7 @@ Does the license include "byok" (Enterprise)?
 Each check tells PromptOwl:
 
 - the key;
-- the number of billed users and editors;
+- the number of seats in use (`users`; editors included, `subscribers` is always 0);
 - the number of nests;
 - the server version;
 - `PUBLIC_BASE_URL`, if set.

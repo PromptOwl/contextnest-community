@@ -92,7 +92,7 @@ describe("form ⇄ config", () => {
         feeds: [{ name: "news", url: "https://feeds.example.com/a.xml" }],
         mcp_servers: [
           { name: "desk", url: "https://desk.example.com/mcp", allowed_tools: ["search", "get"], auth_env: "MCP_DESK_TOKEN" },
-          { name: "wiki", url: "https://wiki.example.com/mcp", allowed_tools: ["read"] },
+          { name: "wiki", url: "https://wiki.example.com/mcp", allowed_tools: ["read"], hootie_use: "write" },
         ],
         model: "claude-sonnet-5",
         notify: { recipients: [], channels: [], max_per_run: 3 },

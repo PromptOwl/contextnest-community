@@ -27,7 +27,8 @@ import {
   type BudgetLite,
 } from "../../../lib/control-room-overview";
 import { SETUP_STEPS } from "../../../lib/control-room-setup";
-import { AgentIcon, Card, CardHead, EmptyState, ErrorLine, Loading, Segmented, ToneBadge } from "./parts";
+import { AgentIcon, Card, CardHead, ErrorLine, Loading, Segmented, ToneBadge } from "./parts";
+import { EmptyState } from "@/components/EmptyState";
 import { CumulativeLine, StackedBars } from "./charts";
 import { useRead, type ControlRoomScope } from "./scope";
 import { cn } from "@/lib/utils";
@@ -84,12 +85,18 @@ export function Overview({
   if (empty) {
     return (
       <div className="space-y-4" data-testid="cr-overview-empty">
-        <EmptyState icon={Gauge} title="Nothing is listening yet" testId="cr-empty-overview">
-          <p>
-            {onSetup
+        <EmptyState
+          icon={Gauge}
+          title="Nothing is listening yet"
+          hint={
+            onSetup
               ? "Surfaces is switched on for this server, but no channel is listening yet. Once one is, this page shows what the listeners reviewed, what people saved, and what it cost."
-              : "No channel in your nests is listening yet. A server administrator connects Slack and turns listening on; then this page shows what the listeners reviewed, what people saved, and what it cost."}
-          </p>
+              : "No channel in your nests is listening yet. A server administrator connects Slack and turns listening on; then this page shows what the listeners reviewed, what people saved, and what it cost."
+          }
+          testId="cr-empty-overview"
+          className="rounded-lg border border-dashed py-8"
+        >
+          <div className="text-sm text-muted-foreground">
           {onSetup && (
             <>
               <ol className="mx-auto mt-5 max-w-sm text-left text-foreground">
@@ -114,6 +121,7 @@ export function Overview({
             </button>{" "}
             without Slack.
           </p>
+          </div>
         </EmptyState>
         <Tiles tiles={null} />
         <RollupsCard scope={scope} onLedger={onLedger} hideWhenEmpty />

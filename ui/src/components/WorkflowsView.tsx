@@ -1,7 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
 import type React from "react";
-import { useQuery } from "@tanstack/react-query";
-import { reads } from "../lib/queries";
 import { formatServerDate } from "../lib/dates";
 import {
   ArrowLeft,
@@ -85,15 +83,23 @@ import {
 import { useAuth } from "../auth/AuthContext";
 import { NodeTypeIcon } from "./NestView";
 import { NestPageHeader } from "./NestPageHeader";
-import { MetacognitionPanel, RunCost } from "./MetacognitionPanel";
-import { canManageMetacognition } from "../lib/metacognition-form";
+import { RunCost } from "./MetacognitionPanel";
 import { WEEKDAYS } from "../lib/keep-current";
+import { asDocumentListing } from "../lib/queries";
 
 interface Props {
   nestId: string;
   nestName: string;
   onBack: () => void;
 }
+
+/** The nest's documents, as every document surface lists them: a channel
+ *  (#general) is chat, never a step to wire in (walk W-2). */
+const documentNodes = (nestId: string) =>
+  listNodes(nestId)
+    .then((r) => asDocumentListing(nestId, r))
+    .then((r) => r.nodes)
+    .catch(() => []);
 
 const statusVariant = (
   s: string,
@@ -141,18 +147,11 @@ function runFromUrl(): string | null {
 }
 
 export function WorkflowsView({ nestId, nestName, onBack }: Props) {
-  const [focusRun, setFocusRun] = useState<string | null>(runFromUrl);
+  const [focusRun] = useState<string | null>(runFromUrl);
   const [tab, setTab] = useState(() => (runFromUrl() ? "run" : "canvas"));
-  const openRun = (runId: string) => {
-    setFocusRun(runId);
-    setTab("run");
-  };
-  const { metacognitionEnabled } = useAuth();
-  // Metacognition agents are owner/admin only, for every action: a writer
-  // doesn't see the Agents tab at all.
-  const { data: nestMeta } = useQuery({ ...reads.nest(nestId), enabled: metacognitionEnabled });
-  const permission = (nestMeta as { permission?: string } | undefined)?.permission;
-  const showAgents = canManageMetacognition(metacognitionEnabled, permission);
+  // Workflows → Agents (the agents that keep a nest current) moved to the
+  // nest's Setup page, section Agents (PO-1635); an old ?tab=agents link to
+  // this page lands there (App, retiredNestPageTarget).
 
   return (
     <div>
@@ -172,11 +171,6 @@ export function WorkflowsView({ nestId, nestName, onBack }: Props) {
           <TabsTrigger value="table">Table</TabsTrigger>
           <TabsTrigger value="run">Run</TabsTrigger>
           <TabsTrigger value="activity">Activity</TabsTrigger>
-          {showAgents && (
-            <TabsTrigger value="agents" data-testid="workflows-agents-tab">
-              Agents
-            </TabsTrigger>
-          )}
         </TabsList>
         <TabsContent value="canvas" className="mt-4">
           <CanvasPanel nestId={nestId} />
@@ -187,11 +181,6 @@ export function WorkflowsView({ nestId, nestName, onBack }: Props) {
         <TabsContent value="run" className="mt-4">
           <RunsPanel nestId={nestId} focusRunId={focusRun} />
         </TabsContent>
-        {showAgents && (
-          <TabsContent value="agents" className="mt-4">
-            <MetacognitionPanel nestId={nestId} onOpenRun={openRun} />
-          </TabsContent>
-        )}
         <TabsContent value="activity" className="mt-4 space-y-6">
           <RunnerKeyCallout nestId={nestId} />
           <SchedulesPanel nestId={nestId} />
@@ -282,7 +271,7 @@ function EdgesPanel({ nestId }: { nestId: string }) {
       const [e, t, n] = await Promise.all([
         listEdges(nestId),
         listEdgeTypes(nestId),
-        listNodes(nestId).then((r) => r.nodes).catch(() => []),
+        documentNodes(nestId),
       ]);
       setEdges(e);
       setTypes(t);
@@ -828,7 +817,7 @@ function RunsPanel({ nestId, focusRunId }: { nestId: string; focusRunId?: string
         // Wider window (server clamps to 500) so childCount/chainAgents see
         // more of the tree — the eligibility checks derive from this list.
         listRuns(nestId, undefined, 500),
-        listNodes(nestId).then((x) => x.nodes).catch(() => []),
+        documentNodes(nestId),
       ]);
       setRuns(r);
       setNodes(n);
@@ -1598,7 +1587,7 @@ function CanvasPanel({ nestId }: { nestId: string }) {
       const [e, t, n, s] = await Promise.all([
         listEdges(nestId),
         listEdgeTypes(nestId),
-        listNodes(nestId).then((r) => r.nodes).catch(() => []),
+        documentNodes(nestId),
         listSchedules(nestId).catch(() => []),
       ]);
       setEdges(e);
@@ -2636,7 +2625,7 @@ function SchedulesPanel({ nestId }: { nestId: string }) {
     try {
       const [s, n] = await Promise.all([
         listSchedules(nestId),
-        listNodes(nestId).then((x) => x.nodes).catch(() => []),
+        documentNodes(nestId),
       ]);
       setSchedules(s);
       setNodes(n);

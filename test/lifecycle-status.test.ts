@@ -5,7 +5,8 @@ describe("lifecycleStatusHint", () => {
   it("names the submitter of a pending review", () => {
     const hint = lifecycleStatusHint("pending_review", { submittedBy: "ana@example.com" });
     expect(hint).toContain("Submitted for review by ana@example.com");
-    expect(hint).toContain("steward");
+    // A reviewer, in the glossary's word (#768 W-5: no "steward" in copy).
+    expect(hint).toContain("reviewer");
   });
 
   it("omits the submitter when unknown", () => {

@@ -71,7 +71,7 @@ describe("seats are reported, never enforced", () => {
     const res = await jsonRequest(app, "GET", "/admin/license", undefined, owner.apiKey);
     expect(res.status).toBe(200);
     expect(res.data.seats).toEqual({ licensed: 1, used: 2, over_limit: true, at_limit: true });
-    expect(res.data.subscribers).toEqual({ licensed: null, used: 0 });
+    expect(res.data).not.toHaveProperty("subscribers");
     expect(res.data.plan).toBe("enterprise");
     expect(res.data.contact.url).toMatch(/^https:\/\//);
     expect(res.data).toHaveProperty("grace_ends_at");
@@ -98,6 +98,38 @@ describe("seats are reported, never enforced", () => {
     const res = await jsonRequest(app, "GET", "/admin/license", undefined, owner.apiKey);
     expect(res.data.seats.licensed).toBeNull();
     expect(res.data.seats.over_limit).toBe(false);
+  });
+});
+
+describe("PO-1807 an editor is a seat", () => {
+  /** Register `email` and make them an editor on member's nest. */
+  async function addEditor(email: string) {
+    await resetAuthRateLimit();
+    await registerUser(app, email);
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email, permission: "write" }, member.apiKey);
+    expect(res.status).toBe(201);
+  }
+
+  it("EX-6 /admin/license counts editors in seats and has no subscribers field", async () => {
+    // Given: a licensed server.
+    const before = (await jsonRequest(app, "GET", "/admin/license", undefined, owner.apiKey)).data.seats.used;
+    // When: someone becomes an editor, and the admin reads the licence.
+    await addEditor("editor-six@co.com");
+    const res = await jsonRequest(app, "GET", "/admin/license", undefined, owner.apiKey);
+    // Then: one Seats count that includes the editor, and no separate editors count.
+    expect(res.status).toBe(200);
+    expect(res.data.seats.used).toBe(before + 1);
+    expect(res.data).not.toHaveProperty("subscribers");
+  });
+
+  it("EX-7 countBilled counts an editor as a seat", async () => {
+    const { countBilled } = await import("../src/auth/seats.js");
+    // Given: the current seat count.
+    const before = (await countBilled()).users;
+    // When: someone becomes an editor.
+    await addEditor("editor-seven@co.com");
+    // Then: they take a seat.
+    expect((await countBilled()).users).toBe(before + 1);
   });
 });
 

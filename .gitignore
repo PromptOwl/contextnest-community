@@ -1,11 +1,12 @@
 data/
 dist/
-node_modules/
+node_modules
 coverage/
 .env
-ui/node_modules/
+ui/node_modules
 .claude/*
 !.claude/agents/
+!.claude/skills/
 # Playwright e2e
 tests/.env/
 tests/test-results/

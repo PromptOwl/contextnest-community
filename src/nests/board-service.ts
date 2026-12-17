@@ -428,5 +428,9 @@ export async function deleteBoard(
   if (board.created_by !== userId && !isCaretaker) {
     throw new ForbiddenError("Only the board's creator or a nest admin can delete it");
   }
-  await getDb().run("DELETE FROM boards WHERE id = ?", [boardId]);
+  await getDb().transaction(async (tx) => {
+    // Its pins (PO-1634: a pinned board is a node_pins row `board:<id>`).
+    await tx.run("DELETE FROM node_pins WHERE nest_id = ? AND node_id = ?", [nestId, `board:${boardId}`]);
+    await tx.run("DELETE FROM boards WHERE id = ?", [boardId]);
+  });
 }

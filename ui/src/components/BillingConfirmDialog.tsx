@@ -13,22 +13,21 @@ import { BILLING_CONFIRM_EVENT, type BillingChange, type BillingConfirmRequest }
 
 /** Each billing class in the words Settings → License uses (pricing spec v21). */
 export const BILLING_CLASS_LABEL: Record<BillingChange["from"], string> = {
-  viewer: "Viewer (free)",
-  subscriber: "Editor",
-  user: "User (owner, admin or reviewer)",
+  viewer: "Viewer",
+  user: "Seat",
 };
 
 function ChangeLine({ c }: { c: BillingChange }) {
   return (
     <>
-      <strong>{c.email ?? "A person without an account yet"}</strong>: {BILLING_CLASS_LABEL[c.from]} →{" "}
+      <strong>{c.name ?? c.email ?? "A person without an account yet"}</strong>: {BILLING_CLASS_LABEL[c.from]} →{" "}
       {BILLING_CLASS_LABEL[c.to]}
     </>
   );
 }
 
 /**
- * Asks before a role change raises someone's billed class. api.ts fires the
+ * Asks before a grant gives someone a billed role. api.ts fires the
  * event on a 409 billing_confirm and resends with the confirm header on a yes.
  */
 export function BillingConfirmHost() {
@@ -55,10 +54,13 @@ export function BillingConfirmHost() {
     <AlertDialog open={!!current} onOpenChange={(open) => !open && answer(false)}>
       <AlertDialogContent data-testid="billing-confirm-dialog">
         <AlertDialogHeader>
-          <AlertDialogTitle>This raises what someone is billed</AlertDialogTitle>
+          <AlertDialogTitle>This gives someone a billed role</AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="space-y-2">
-              <p>Each person is billed once, at their highest role. Saving this change moves:</p>
+              <p>
+                Each person is billed once, so someone who already holds a seat is not billed again. This change
+                moves:
+              </p>
               {/* A list only when one change raises several people (e.g. sharing with a team). */}
               {current && current.changes.length === 1 ? (
                 <p>
@@ -67,7 +69,7 @@ export function BillingConfirmHost() {
               ) : (
                 <ul className="list-disc pl-5">
                   {current?.changes.map((c, i) => (
-                    <li key={c.userId ?? `${c.email}-${i}`}>
+                    <li key={`${c.email}-${i}`}>
                       <ChangeLine c={c} />
                     </li>
                   ))}
@@ -79,7 +81,7 @@ export function BillingConfirmHost() {
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction onClick={() => answer(true)} data-testid="billing-confirm">
-            Confirm and save
+            Confirm
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

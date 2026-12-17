@@ -15,6 +15,11 @@
 import MyWorkApi from './my_work_api.js';
 import { markDeleted } from './entity_registry.js';
 
+/** A channel or conversation node, as ui/src/lib/channel-docs.ts isChannelDoc reads it. */
+const isChatNode = (n) =>
+  (/^nodes\/channels\/[^/]+$/.test(n.id) && (n.tags ?? []).includes('#channel')) ||
+  (/^nodes\/conversations\/[^/]+$/.test(n.id) && (n.tags ?? []).includes('#conversation'));
+
 class NewDocumentApi extends MyWorkApi {
   /**
    * @param {import('@playwright/test').Page} page - Authenticated page
@@ -32,10 +37,14 @@ class NewDocumentApi extends MyWorkApi {
     return nest;
   }
 
-  /** GET /nests/:id/nodes — every document the nest lists. */
+  /**
+   * GET /nests/:id/nodes — every document the nest lists, without its chat
+   * (a channel or conversation node; every nest starts with #general, PO-1853),
+   * which the Documents page leaves out too (ui/src/lib/channel-docs.ts).
+   */
   async listDocuments(nestId) {
     const data = await this.expectOk('GET', `/nests/${nestId}/nodes`);
-    return data?.nodes ?? [];
+    return (data?.nodes ?? []).filter((n) => !isChatNode(n));
   }
 
   /** GET /nests/:id/nodes/:nodeId — the document, or null when there is none. */

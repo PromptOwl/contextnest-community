@@ -39,13 +39,23 @@ export function initialViewMode(r: { available: boolean; authorDefault: boolean;
   return r.authorDefault ? "app" : "page";
 }
 
-/** `app=1` in a query string: open the view's app full screen. */
-export function appParamOn(search: string): boolean {
-  return new URLSearchParams(search.startsWith("?") ? search.slice(1) : search).get("app") === "1";
+/** How a link opens a view's app full screen: alone (`app=1`), or with
+ *  Hootie beside it (`app=hootie`). */
+export type AppLink = "app" | "hootie";
+
+/** The `app` parameter of a query string, if it opens the app full screen. */
+export function appParam(search: string): AppLink | null {
+  const v = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search).get("app");
+  return v === "1" ? "app" : v === "hootie" ? "hootie" : null;
 }
 
-/** The same URL with `app=1` added or removed, everything else kept. */
-export function withAppParam(url: string, on: boolean): string {
+/** `app=1` or `app=hootie` in a query string: open the view's app full screen. */
+export function appParamOn(search: string): boolean {
+  return appParam(search) !== null;
+}
+
+/** The same URL with `app=1` (true or "app"), `app=hootie`, or neither (false), everything else kept. */
+export function withAppParam(url: string, on: boolean | AppLink): string {
   const hashAt = url.indexOf("#");
   const hash = hashAt >= 0 ? url.slice(hashAt) : "";
   const rest = hashAt >= 0 ? url.slice(0, hashAt) : url;
@@ -53,7 +63,7 @@ export function withAppParam(url: string, on: boolean): string {
   const path = qAt >= 0 ? rest.slice(0, qAt) : rest;
   const query = qAt >= 0 ? rest.slice(qAt + 1) : "";
   const parts = query ? query.split("&").filter((p) => p !== "" && !/^app=/.test(p)) : [];
-  if (on) parts.push("app=1");
+  if (on) parts.push(on === "hootie" ? "app=hootie" : "app=1");
   return `${path}${parts.length ? `?${parts.join("&")}` : ""}${hash}`;
 }
 

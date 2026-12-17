@@ -31,3 +31,34 @@ describe("chat across nests", () => {
     expect(chatRows(summary, convs, "all", "@ed").direct).toHaveLength(1);
   });
 });
+
+describe("PO-1639 a private channel is marked so it draws a lock, not a #", () => {
+  it("EX-P1 the row carries private from the summary; an open channel is not private", () => {
+    const s = {
+      total: 0, mentions: 0,
+      nests: [{ nest_id: "f", nest_name: "Fernhill", unread: 0, mentions: 0, conversations: [],
+        channels: [{ id: "a", name: "general", unread: 0, private: false }, { id: "b", name: "leadership", unread: 0, private: true }] }],
+    } as any;
+    const rows = chatRows(s, new Map(), "all", "").nests[0].channels;
+    expect(rows.map((c) => [c.label, c.private])).toEqual([["general", false], ["leadership", true]]);
+  });
+  it("EX-P1 a summary from an older server (no flag) counts as open", () => {
+    expect(chatRows(summary, convs, "all", "").nests[0].channels.every((c) => c.private === false)).toBe(true);
+  });
+});
+
+describe("po-1588 a nest with no channel", () => {
+  const s = {
+    total: 0, mentions: 0,
+    nests: [
+      { nest_id: "f", nest_name: "Fernhill", unread: 0, mentions: 0, conversations: [], channels: [{ id: "x", name: "general", unread: 0 }] },
+      { nest_id: "e", nest_name: "Empty", unread: 0, mentions: 0, conversations: [], channels: [] },
+    ],
+  } as any;
+  it("is left out of All nests", () => {
+    expect(chatRows(s, new Map(), "all", "").nests.map((n) => n.nestName)).toEqual(["Fernhill"]);
+  });
+  it("still shows (empty) when it is the nest picked", () => {
+    expect(chatRows(s, new Map(), "e", "").nests).toEqual([{ nestId: "e", nestName: "Empty", channels: [] }]);
+  });
+});

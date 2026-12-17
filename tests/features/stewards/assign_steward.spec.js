@@ -18,7 +18,7 @@
  * - CN-STEW-004/005 also use a QA test account (qa-…@example.com) from the
  *   server's directory as a third person, and skip when there is none.
  *   CN-STEW-005 makes it a Reviewer, which moves a free account to a paid seat
- *   ("This raises what someone is billed"); the nest and the steward row are
+ *   ("This gives someone a billed role"); the nest and the steward row are
  *   deleted after the test.
  * - Preconditions (nests, documents, submissions, steward rows, shares,
  *   archive) are arranged through the REST API (`stewardsApi`); the step under
@@ -41,7 +41,7 @@ const secondaryRole = samples.secondary_user ?? null;
 /** A write on a shared server can take a while to land. */
 const WRITE = { timeout: 60_000 };
 
-test.describe('Assign Steward', () => {
+test.describe('Assign Steward', { tag: ['@regression', '@area-review-and-approval', '@area-sharing-visibility-and-access', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.
@@ -218,7 +218,7 @@ test.describe('Assign Steward', () => {
   // ── Assigning, and the list ────────────────────────────────────────────────
 
   // CN-STEW-005 fails on development in the e2e PR build (runs 44718607629 and 44710632066, 2026-11-20), not because of this branch.
-  // test('CN-STEW-005: Verify that a steward can be assigned to the entire nest, a tag or a document and appears in the Stewards list with the right scope and role, that the scope and role filters show only matching rows, and that making a free account a Reviewer shows "This raises what someone is billed", where Cancel assigns nothing and "Confirm and save" assigns them', async ({ primary_user, secondary_user, commonFunction }) => {
+  // test('CN-STEW-005: Verify that a steward can be assigned to the entire nest, a tag or a document and appears in the Stewards list with the right scope and role, that the scope and role filters show only matching rows, and that making a free account a Reviewer shows "This gives someone a billed role", where Cancel assigns nothing and "Confirm" assigns them', async ({ primary_user, secondary_user, commonFunction }) => {
   //   test.skip(!secondaryRole, 'secondary_user is not configured. See tests/env.template.');
   //   const owner = await ownerNest(primary_user, commonFunction, 'stew-assign');
   //   const { page, api, nest } = owner;
@@ -232,13 +232,13 @@ test.describe('Assign Steward', () => {
   //   // A free account as Reviewer asks first; Cancel assigns nothing.
   //   await page.assign(nest.id, { email: third, scope: 'Entire Nest', role: 'Reviewer' });
   //   await expect(page.billingDialog).toBeVisible(WRITE);
-  //   await expect(page.billingDialog).toContainText(`${third}: Viewer (free) → User`);
+  //   await expect(page.billingDialog).toContainText(`${third}: Viewer → Seat`);
   //   await page.billingCancel.click();
   //   await expect(page.billingDialog).toBeHidden();
   //   expect(await api.stewardOf(nest.id, third)).toBeNull();
   //   if (await page.assignDialog.isVisible()) await page.page.keyboard.press('Escape');
 
-  //   // "Confirm and save" assigns them.
+  //   // "Confirm" assigns them.
   //   await page.assign(nest.id, { email: third, scope: 'Entire Nest', role: 'Reviewer' });
   //   await page.billingConfirm.click();
   //   const confirmed = await expect
@@ -418,7 +418,7 @@ test.describe('Assign Steward', () => {
 
     await page.gotoStewards(nest.id);
     await page.rowAction(secondaryRole.email, 'Remove');
-    await expect(page.removeDialog).toContainText('They lose approval rights immediately. The user account and any documents stay intact.');
+    await expect(page.removeDialog).toContainText('They lose reviewer rights immediately. The user account and any documents stay intact.');
     await page.removeCancel.click();
     await expect(page.removeDialog).toBeHidden();
     expect(await api.stewardOf(nest.id, secondaryRole.email)).not.toBeNull();

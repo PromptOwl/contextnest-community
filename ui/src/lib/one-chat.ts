@@ -7,7 +7,7 @@ export type ChatPlace =
   | { kind: "updates" }
   | { kind: "mentions" }
   | { kind: "agents" }
-  | { kind: "channel"; nestId: string; nestName: string; channel: string; thread: string | null };
+  | { kind: "channel"; nestId: string; nestName: string; channel: string; thread: string | null; message?: string | null };
 
 export interface ChatRow {
   key: string;
@@ -18,6 +18,8 @@ export interface ChatRow {
   label: string;
   unread: number;
   kind: "channel" | "conversation";
+  /** A private channel draws a lock, never "#" (PO-1639). Conversations: false. */
+  private: boolean;
 }
 
 /** The rows of one scope ("all", or one nest), filtered by what was typed. */
@@ -39,13 +41,14 @@ export function chatRows(
     }
     for (const c of conversations.get(n.nest_id) ?? []) {
       const key = keyOfConversationId(c.id);
-      if (key && match(c.title)) direct.push({ key: `${n.nest_id}/${key}`, nestId: n.nest_id, nestName: n.nest_name, channel: key, label: c.title, unread: c.unread, kind: "conversation" });
+      if (key && match(c.title)) direct.push({ key: `${n.nest_id}/${key}`, nestId: n.nest_id, nestName: n.nest_name, channel: key, label: c.title, unread: c.unread, kind: "conversation", private: false });
     }
     const channels = n.channels
       .filter((c) => match(c.name))
       .sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.name.localeCompare(b.name))
-      .map((c): ChatRow => ({ key: `${n.nest_id}/${c.name}`, nestId: n.nest_id, nestName: n.nest_name, channel: c.name, label: c.name, unread: c.unread, kind: "channel" }));
-    if (channels.length || !q) nests.push({ nestId: n.nest_id, nestName: n.nest_name, channels });
+      .map((c): ChatRow => ({ key: `${n.nest_id}/${c.name}`, nestId: n.nest_id, nestName: n.nest_name, channel: c.name, label: c.name, unread: c.unread, kind: "channel", private: c.private === true }));
+    // po-1588: across all nests, a nest with no channel is left out; picked on its own it shows the empty state.
+    if (channels.length || (!q && scope !== "all")) nests.push({ nestId: n.nest_id, nestName: n.nest_name, channels });
   }
   direct.sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.label.localeCompare(b.label));
   return { direct, nests, elsewhere };

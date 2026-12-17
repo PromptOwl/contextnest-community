@@ -81,16 +81,16 @@ The key is read at boot. The server validates against PromptOwl on startup; if v
 
 ### 3. How licensing behaves at runtime
 
-- **Unlicensed / Free tier** — a server with 10 or fewer users accepts writes without a key, matching the published Free tier ("free for up to 10 users"). Users are counted as a Free key counts them (nest owners, admins, reviewers, server admins); viewers are free and never count. With more than 10 users and no valid key, reads still work but every write returns `503` until a key is installed.
+- **Unlicensed / Free tier** — a server with 10 or fewer users accepts writes without a key, matching the published Free tier ("free for up to 10 users"). Users are counted as a Free key counts seats (nest owners, admins, reviewers, editors, server admins); viewers and agents are free and never count. With more than 10 users and no valid key, reads still work but every write returns `503` until a key is installed.
 - **Live license checks** — the server re-checks its key with PromptOwl every minute. If the key is rejected or suspended, the server goes read-only within minutes: reads keep working, nobody is signed out, and writing comes back on its own once the key is valid again.
-- **Plans, seats and models** — the key's plan (Free, Self-Hosted, Enterprise) sets how many users, editors and server admins you can have, and how AI models are paid for. See [LICENSING.md](./LICENSING.md).
+- **Plans, seats and models** — the key's plan (Free, Self-Hosted, Enterprise) sets how many seats (people who write or approve, editors included) and server admins you can have, and how AI models are paid for. See [LICENSING.md](./LICENSING.md).
 - **Admin identity follows the license** — the admin user is whichever PromptOwl account owns the installed key, resolved live per request. Transferring the license to another account immediately promotes the new owner and demotes the old one.
 
 For redistribution, hosted-service, OEM, or regulated-industry licensing, contact **hoot@promptowl.ai**.
 
 ## First five minutes
 
-1. **Create a nest.** A new account with no nest opens on **Getting started**: one click makes your own nest, connects your agents and fills it (write, distill a public site or GitHub repo, or connect Slack). Otherwise use the Nests page, or **Import folder** to bring in Markdown you already have.
+1. **Create a nest.** A new account with no nest opens on **Getting started**: one click makes your own nest, connects your agents and fills it (write, distill a public site or GitHub repo, or connect Slack). The **Distill** page does the same for any nest you can edit, for a private GitHub repository after you connect GitHub, and for a Google Drive folder after you connect Google Drive. Your own agent can do the same through the MCP endpoint (`context_distill`). A distill can also repeat on a schedule (for example, your meeting notes each day), and each run reads only what is new. Otherwise use the Nests page, or **Import folder** to bring in Markdown you already have.
 2. **Write a document.** `[[Title]]` links another document, `@name` mentions a person, tags go under the title. Every save is a version.
 3. **Turn on stewardship** (nest Settings) if you want review. Saves become drafts; **Submit for review**; a steward approves or rejects. Alone? Allow self-approve and you get the history without the ceremony.
 4. **Connect an agent.** Inside a nest, **Connect** (bottom of the sidebar) gives you the MCP URL and a REST snippet; **Add with AI** (nest overview) is a prompt that has an agent write context in. Mint a key under Workspace → API keys.
@@ -166,7 +166,7 @@ The **Community Edition** column is the Free and Self-Hosted plans. Enterprise f
 | Team chat (`TEAM_CHAT_ENABLED`) — channels, private channels, direct and group messages, reactions, pins, saved messages, search, presence and live updates, for people and agents alike | ✅ | ✅ |
 | Agents in the conversation — `@hootie` answers in a thread, agents are hired from a catalog, @mentions wake an agent's webhook, a thread becomes a decision or task node, **Remember this** turns chat into reviewed knowledge | ✅ | ✅ |
 | Control room (with Surfaces on) — decision ledger of every agent decision, rollups, agent event API, guided Slack setup | ✅ | ✅ |
-| Getting started — first-run onboarding: own nest, connect agents, distill a site or repo into drafts | ✅ | ✅ |
+| Getting started — first-run onboarding: own nest, connect agents, distill a site, repo or Google Drive folder into drafts, once, on a schedule or from your agent over MCP | ✅ | ✅ |
 | One-click public link for a document, with link previews in Slack and chat | ✅ | ✅ |
 | Review queue in My Work — Request changes vs Reject, bulk approve, a plain "What changed" summary | ✅ | ✅ |
 | Archive documents — out of lists, search and AI retrieval, history kept, restore any time | ✅ | ✅ |

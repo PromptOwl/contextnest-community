@@ -15,6 +15,7 @@
  * Same failure posture as the Slack connector: fire-and-forget, a broken
  * SMTP server must never slow down or fail the governance action; warn once.
  */
+import { isServiceAddress } from "../shared/service-address.js";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import {
@@ -361,7 +362,7 @@ async function sendMailWithRetry(
  * a persona's proposal is the common case: reject() emails its requester.
  */
 export function deliverableRecipients(to: string | string[]): string[] {
-  return (Array.isArray(to) ? to : [to]).filter((a) => !!a && !/\.invalid$/i.test(a.trim()));
+  return (Array.isArray(to) ? to : [to]).filter((a) => !!a && !isServiceAddress(a));
 }
 
 /** What a send came to: "off" = no transport/sender configured. Callers that

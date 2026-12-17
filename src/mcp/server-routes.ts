@@ -28,6 +28,7 @@
  * the per-nest endpoint only.
  */
 import { Hono } from "hono";
+import { DOCUMENTS_ONLY_SQL } from "../governance/stream-service.js";
 import { mcpNoStream } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
@@ -90,7 +91,9 @@ import { HEADLESS_READER_SERVER_TOOLS, isHeadlessIdentity } from "../auth/headle
 import { isSystemUser } from "../auth/systems.js";
 import { ONBOARDING_READ_TOOL_NAMES, ONBOARDING_TOOL_DEFINITIONS, ONBOARDING_TOOL_NAMES, handleOnboardingTool } from "./onboarding-tools.js";
 import { logTraceEvent } from "../telemetry/trace-log.js";
+import { HOOTIE_INSTRUCTIONS_TOOL, HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS, handleHootieInstructionsTool } from "./hootie-instructions-tool.js";
 import { APPEARANCE_READ_TOOL_NAMES, APPEARANCE_TOOL_DEFINITIONS, APPEARANCE_TOOL_NAMES, handleAppearanceTool } from "./appearance-tools.js";
+import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAMES, handleTemplateTool } from "./template-tools.js";
 import { isInitializeRequest, serverConnectInstructions } from "./connect-instructions.js";
 import { nestWebUrl } from "../shared/web-links.js";
 
@@ -174,7 +177,7 @@ async function canRead(nestId: string, userId: string): Promise<boolean> {
  * user's name-based resolution ("Deal Brain" suddenly stops resolving). The
  * final canRead gate in handleServerToolCall still governs the read itself.
  */
-async function resolveNestRef(
+export async function resolveNestRef(
   ref: string,
   userId: string,
 ): Promise<Nest | null> {
@@ -255,13 +258,14 @@ export async function buildNestIndex(
   if (rows.length) {
     try {
       const countRows = (await db.all(
-        `SELECT nest_id,
+        `SELECT v.nest_id AS nest_id,
                 COUNT(DISTINCT CASE
-                  WHEN ${suffixOf(db, "node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
-                  THEN node_id END) AS c
-           FROM node_versions
-          WHERE nest_id IN (${rows.map(() => "?").join(", ")})
-          GROUP BY nest_id`,
+                  WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
+                   AND ${DOCUMENTS_ONLY_SQL}
+                  THEN v.node_id END) AS c
+           FROM node_versions v
+          WHERE v.nest_id IN (${rows.map(() => "?").join(", ")})
+          GROUP BY v.nest_id`,
         [DERIVED_ANNOTATIONS_SUFFIX, ...rows.map((n) => n.id)],
       )) as Array<{ nest_id: string; c: number }>;
       // Number(): Postgres returns COUNT as a string.
@@ -387,7 +391,7 @@ const SERVER_NEST_TOOLS = [
   STREAM_TOOL,
 ];
 
-function withNestArg(tool: { name: string; description: string; inputSchema: unknown }) {
+export function withNestArg(tool: { name: string; description: string; inputSchema: unknown }) {
   const fanout = FANOUT_READ_TOOLS.has(tool.name) || tool.name === STREAM_TOOL;
   const schema = tool.inputSchema as { properties?: object; required?: string[] };
   return {
@@ -441,6 +445,10 @@ export const SERVER_TOOL_DEFINITIONS = [
   ...ONBOARDING_TOOL_DEFINITIONS,
   // Server appearance (PO-1430): the navigation rail color, server-level only.
   ...APPEARANCE_TOOL_DEFINITIONS,
+  // Hootie's instruction layers (PO-1656): the caller's own and the organization's.
+  ...HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS,
+  // Nest templates (PO-1619, PO-1620): they name their source nest and library, so server-level.
+  ...TEMPLATE_TOOL_DEFINITIONS,
   // Agent control room (po-1186): org-wide ledger + rollups (GET /ledger,
   // GET /rollups twins). Advertised only while the workflow plane is on.
   ...AGENT_ORG_TOOL_DEFINITIONS,
@@ -461,6 +469,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   "nest_index",
   ...ONBOARDING_READ_TOOL_NAMES,
   ...APPEARANCE_READ_TOOL_NAMES,
+  ...TEMPLATE_READ_TOOL_NAMES,
   "context_agent_ledger_org",
   "context_agent_rollups_org",
   "context_query",
@@ -497,7 +506,7 @@ export function scopeAllows(granted: string[], toolName: string): boolean {
   return serverToolNeedsWrite(toolName) ? canWrite : canRead;
 }
 
-async function handleServerToolCall(
+export async function handleServerToolCall(
   toolName: string,
   args: any,
   userId: string,
@@ -563,6 +572,30 @@ async function handleServerToolCall(
       userId,
       userEmail,
       status,
+      durationMs: Date.now() - started,
+      client,
+    });
+    return out;
+  }
+
+  // Hootie's instruction layers (PO-1656): the same rules as /hootie/instructions.
+  if (toolName === HOOTIE_INSTRUCTIONS_TOOL) {
+    const started = Date.now();
+    const out = await handleHootieInstructionsTool(args ?? {}, { userId, userEmail, nestScope });
+    void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status: typeof out !== "string" && out.isError ? 400 : 200, durationMs: Date.now() - started, client });
+    return out;
+  }
+
+  if (TEMPLATE_TOOL_NAMES.has(toolName)) {
+    const started = Date.now();
+    const out = await handleTemplateTool(toolName, args ?? {}, { userId, nestScope, contributorCredential: contributorCredential === true });
+    void logTraceEvent({
+      kind: "mcp",
+      tool: toolName,
+      nestId: null,
+      userId,
+      userEmail,
+      status: typeof out === "object" && out.isError ? 400 : 200,
       durationMs: Date.now() - started,
       client,
     });

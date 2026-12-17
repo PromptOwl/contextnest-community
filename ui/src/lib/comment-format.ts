@@ -35,3 +35,33 @@ export function mentionsToLinks(segments: MentionSegment[]): string {
     .map((s, i) => (s.kind === "text" ? s.text : `[${s.text.replace(/[[\]\\]/g, "\\$&")}](#mention-${i})`))
     .join("");
 }
+
+const BULLET_LINE = /^[ \t]*(?:[-*+•●◦▪‣]|\d+[.)])[ \t]/;
+
+/**
+ * po-1606: a list pasted from elsewhere often has blank lines between its
+ * items, which renders as a loose list (each item a spaced paragraph). Drop
+ * the blank lines between two bullet lines; fenced code is left alone.
+ */
+export function compactLists(markdown: string): string {
+  return markdown
+    .split(/(^```[\s\S]*?^```)/m)
+    .map((part, i) => {
+      if (i % 2) return part;
+      const lines = part.split("\n");
+      const out: string[] = [];
+      for (let j = 0; j < lines.length; j++) {
+        if (lines[j].trim() === "" && out.length && BULLET_LINE.test(out[out.length - 1])) {
+          let k = j;
+          while (k < lines.length && lines[k].trim() === "") k++;
+          if (k < lines.length && BULLET_LINE.test(lines[k])) {
+            j = k - 1;
+            continue;
+          }
+        }
+        out.push(lines[j]);
+      }
+      return out.join("\n");
+    })
+    .join("");
+}
