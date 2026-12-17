@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { AppError } from "../shared/errors.js";
-import { HeldConvert, convertSelection, editableSource } from "../nodes/convert.js";
+import { convertSelection, editableSource } from "../nodes/convert.js";
 import type { McpToolContext, ToolResult } from "./tools.js";
 
 export const CONVERT_TOOL = "context_convert";
@@ -36,7 +36,7 @@ export const CONVERT_TOOL_DEFINITION = {
   inputSchema: mcpInputSchema(ConvertInput),
 };
 
-function toolError(text: string, code: "DOCUMENT_NOT_FOUND" | "UNAUTHORIZED_ACTION" | "VALIDATION_FAILED" | "PENDING_CONFIRMATION"): ToolResult {
+function toolError(text: string, code: "DOCUMENT_NOT_FOUND" | "UNAUTHORIZED_ACTION" | "VALIDATION_FAILED"): ToolResult {
   return { text, isError: true, data: { code, message: text } };
 }
 
@@ -68,12 +68,6 @@ export async function runConvertTool(
       data: { id: doc.id, version: r.version, made: r.made.map(({ id, title }) => ({ id, title })) },
     };
   } catch (err) {
-    if (err instanceof HeldConvert) {
-      return toolError(
-        `This nest holds agent writes for review. Making these from ${doc.frontmatter.title} is queued as ${err.pending.id} until a reviewer confirms it in ${err.pending.nest_name}; nothing exists yet, so do not reference it.`,
-        "PENDING_CONFIRMATION",
-      );
-    }
     if (err instanceof AppError && err.statusCode === 404) return toolError(err.message, "DOCUMENT_NOT_FOUND");
     if (err instanceof AppError && err.statusCode === 403) return toolError(err.message, "UNAUTHORIZED_ACTION");
     if (err instanceof AppError && (err.statusCode === 409 || err.statusCode === 400 || err.statusCode === 422)) {

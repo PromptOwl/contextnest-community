@@ -4343,26 +4343,39 @@ export function deleteNode(
   });
 }
 
+/**
+ * Why `userEmail` can't delete `nodeId` now, or null: every check deleteNode
+ * makes before it writes, so a caller removing several nodes (Undo of a
+ * conversion) can ask for all of them before changing anything.
+ */
+export async function deleteRefusal(nestId: string, nodeId: string, userEmail: string): Promise<AppError | null> {
+  // A seed's admin-only folders: non-admins delete nothing there (S7-R3 R2-L3).
+  const adminOnly = await adminFolderRefusal(nestId, nodeId, userEmail);
+  if (adminOnly) return new ForbiddenError(adminOnly);
+  // A channel is archived, not deleted (see channelRetireRefusal).
+  const { storage } = await engineCache.get(nestId);
+  const live = await storage.readDocument(nodeId).catch(() => null);
+  const channelRefusal = live ? channelRetireRefusal(live, "deleting it") : null;
+  if (channelRefusal) return channelRefusal;
+  // Stewardship lock: a node under open review can't be deleted out from
+  // under the reviewer (423). Mirrors the edit lock in updateNode.
+  try {
+    await assertNotReviewLocked(nestId, nodeId, userEmail, "deleting");
+  } catch (err) {
+    if (err instanceof AppError) return err;
+    throw err;
+  }
+  return null;
+}
+
 async function deleteNodeInner(
   nestId: string,
   nodeId: string,
   userEmail: string,
   opts: { client?: ClientMetadata },
 ): Promise<void> {
-  const { storage } = await engineCache.get(nestId);
-
-  // A seed's admin-only folders: non-admins delete nothing there (S7-R3 R2-L3).
-  const adminOnly = await adminFolderRefusal(nestId, nodeId, userEmail);
-  if (adminOnly) throw new ForbiddenError(adminOnly);
-
-  // A channel is archived, not deleted (see channelRetireRefusal).
-  const live = await storage.readDocument(nodeId).catch(() => null);
-  const channelRefusal = live ? channelRetireRefusal(live, "deleting it") : null;
-  if (channelRefusal) throw channelRefusal;
-
-  // Stewardship lock: a node under open review can't be deleted out from
-  // under the reviewer (423). Mirrors the edit lock in updateNode.
-  await assertNotReviewLocked(nestId, nodeId, userEmail, "deleting");
+  const refusal = await deleteRefusal(nestId, nodeId, userEmail);
+  if (refusal) throw refusal;
 
   // Through the operation, which also regenerates the index — deleting the file
   // alone left context.yaml still listing the node, so graph-mode reads kept

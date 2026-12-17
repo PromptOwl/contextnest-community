@@ -17,16 +17,17 @@
  */
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { engineCache } from "./engine.js";
-import { createNode, deleteNodeIfUnchanged, derivedNodeId, updateNode } from "./service.js";
+import { createNode, deleteNodeIfUnchanged, deleteRefusal, derivedNodeId, updateNode } from "./service.js";
 import * as versions from "../governance/version-service.js";
 import * as stewardship from "../governance/stewardship-service.js";
 import { canReadNode } from "../governance/access-guard.js";
 import { displayNames } from "../channels/message-meta.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { LINK_ONLY } from "../shared/linked-lines.js";
-import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
-import { holdWriteIfGated, type PendingPushView } from "../nests/push-confirmation-service.js";
+import { isPushAllowlisted } from "../nests/push-confirmation-service.js";
+import { nestRequiresPushConfirmation } from "../nests/service.js";
 import { htmlWriteGuard } from "./html-artifact.js";
 
 export type ConvertTo = "task" | "document";
@@ -57,17 +58,11 @@ export interface Caller {
   /** "read" for a read-only key: never allowed to convert. */
   capability?: "read" | "write";
   client?: ClientMetadata;
-  /** An agent surface (an API key on REST; MCP always): its creates go through
-   *  the same agent-write gate and HTML guard as POST /nodes and context_create. */
+  /** An agent surface (an API key on REST; MCP always): the agent-write gate
+   *  and the HTML guard apply, as on POST /nodes and context_create. */
   agent?: { keyId: string | null; keyLabel: string | null } | null;
 }
 
-/** A gated nest queued the conversion for a reviewer; nothing was made. */
-export class HeldConvert extends Error {
-  constructor(readonly pending: PendingPushView) {
-    super("held for review");
-  }
-}
 
 /** `- [ ] text` (any bullet, any indent, ticked or not): prefix and text. */
 const CHECKLIST = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*?)\s*$/;
@@ -188,6 +183,18 @@ export async function convertSelection(
   req: ConvertRequest,
   caller: Caller,
 ): Promise<{ made: ConvertMade[]; version: number; content: string }> {
+  // The agent-write gate: a conversion is creates plus an edit of the source,
+  // which a held push can't replay, so on a gated nest an agent is refused
+  // before anything is written. A person runs it from the page.
+  if (
+    caller.agent &&
+    (await nestRequiresPushConfirmation(nestId)) &&
+    !(await isPushAllowlisted(nestId, caller.userId, caller.agent.keyId))
+  ) {
+    throw new ConflictError(
+      "This nest holds agent writes for review, and a conversion can't wait for one. Nothing was made: a person can run Make tasks (or Make document) on the document page.",
+    );
+  }
   // The head before the body is read: an edit landing after the read makes
   // the write below a 409, never an overwrite.
   const head = await versions.getCurrentVersion(nestId, docId);
@@ -203,17 +210,6 @@ export async function convertSelection(
     const html = caller.agent ? htmlWriteGuard({ type, content: p.content }) : null;
     return { ...p, type: html?.type ?? type, content: html?.content ?? p.content };
   });
-  if (caller.agent) {
-    const held = await holdWriteIfGated({
-      nestId,
-      userId: caller.userId,
-      keyId: caller.agent.keyId,
-      keyLabel: caller.agent.keyLabel,
-      userEmail: caller.userEmail,
-      payload: { documents: planned.map((p) => ({ title: p.title, content: p.content, type: p.type, folder: folderOf(docId) })) },
-    });
-    if (held) throw new HeldConvert(held);
-  }
 
   const made: ConvertMade[] = [];
   try {
@@ -285,8 +281,14 @@ export async function undoConvert(
       kept.push({ id: m.id, title: m.title, by });
       continue;
     }
-    if (now !== 0 && !(await stewardship.canUserEdit(nestId, m.id, caller.userEmail)).allowed) {
-      throw new ForbiddenError(`You can't remove ${m.title}.`);
+    // Every node is checked before anything is written: one that can't be
+    // removed refuses the whole Undo, and nothing changes.
+    if (now !== 0) {
+      if (!(await stewardship.canUserEdit(nestId, m.id, caller.userEmail)).allowed) {
+        throw new ForbiddenError(`You can't remove ${m.title}.`);
+      }
+      const refusal = await deleteRefusal(nestId, m.id, caller.userEmail);
+      if (refusal) throw refusal;
     }
     restore.push(m);
   }
