@@ -56,6 +56,7 @@ import {
   isOrgContribution,
   submitReviewVerdict,
   proposeEdit,
+  ownsWorkingDraft,
 } from "../governance/org-contribution.js";
 import { listBoards } from "../nests/board-service.js";
 import { listBoardItems } from "../nests/board-items.js";
@@ -170,7 +171,7 @@ import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
-import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
+import { linkedNodes, linkedNodesProse, type ReadLinked } from "../nodes/wiki-embeds.js";
 import { maskUnopenableTaskLines } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
@@ -2033,6 +2034,49 @@ async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promi
   return node.body || "";
 }
 
+/** The body context_get serves this caller for `node`, and its version; null
+ *  when it is withheld (no approved version they may read, no draft of theirs).
+ *  One choice for context_get, include_links and the document page's embed. */
+export async function servedBodyFor(
+  ctx: McpToolContext,
+  node: ContextNode,
+): Promise<{ body: string; version: number | null; draft: boolean } | null> {
+  ctx.servedVersions ??= new Map();
+  const body = await resolveLlmBody(ctx, node);
+  if (body !== null) return { body, version: ctx.servedVersions.get(node.id) ?? null, draft: false };
+  // Never approved: the caller's draft, by id only — search, query and
+  // resolve still skip it.
+  const draft = await liveDraftForCaller(ctx, node);
+  if (draft === null) return null;
+  ctx.servedBytes?.set(node.id, Buffer.byteLength(draft, "utf8"));
+  return { body: draft, version: ctx.servedVersions.get(node.id) ?? null, draft: true };
+}
+
+/** How a linked node reads for this caller: context_get's read — the same
+ *  gate (archived is not there) and the same body. `ownDraft`: the page's
+ *  embed also shows a person their own working draft, as the page does. */
+export function linkedReader(ctx: McpToolContext, opts: { ownDraft?: boolean } = {}): ReadLinked {
+  return async (id) => {
+    let node: ContextNode;
+    try {
+      node = await getNodeForCaller(ctx.nestId, { id }, ctx.userId, ctx.userEmail);
+    } catch {
+      return null;
+    }
+    if (
+      opts.ownDraft &&
+      ctx.capability !== "read" &&
+      !(await isHeadlessIdentity(ctx.userId)) &&
+      !(await agentPrincipalOf(ctx.userId)) &&
+      (await ownsWorkingDraft(ctx.nestId, node.id, ctx.userEmail))
+    ) {
+      return { node, body: node.body || "", version: Number(node.frontmatter.version) || null, own: true };
+    }
+    const served = await servedBodyFor(ctx, node);
+    return served && { node, body: served.body, version: served.version, own: false };
+  };
+}
+
 /** context_update { status: "archived" }: the context_archive operation, same
  *  gate and result. Other changes in the same call are refused, not dropped. */
 async function archiveOverUpdate(
@@ -3487,14 +3531,9 @@ async function runTool(
           "DOCUMENT_NOT_FOUND",
         );
       }
-      let body = await resolveLlmBody(ctx, node);
-      // Never approved: the caller's draft, by id only — search, query and
-      // resolve still skip it.
-      const draftBody = body === null ? await liveDraftForCaller(ctx, node) : null;
-      if (draftBody !== null) {
-        body = draftBody;
-        ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
-      }
+      const served = await servedBodyFor(ctx, node);
+      let body = served?.body ?? null;
+      const draftBody = served?.draft ? body : null;
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3597,7 +3636,7 @@ async function runTool(
           ? await agentSummaryProse(nestId, node.id, ctx.userId).catch(() => "")
           : "";
       // Open the links in place (PO-1855): the same answer as the page's embeds.
-      const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx) : null;
+      const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
       // A task line linking what the caller can't open says so, never the
       // link (the same rule as the public page, EX-19).
       if (linked?.hidden.size) body = maskUnopenableTaskLines(body, (t) => !linked.hidden.has(t));

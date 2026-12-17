@@ -14,6 +14,7 @@
 import MarkdownIt from "markdown-it";
 type Token = ReturnType<MarkdownIt["parse"]>[number];
 import { contextLinkTarget } from "@promptowl/contextnest-engine";
+import { CANT_OPEN_ONE, CHECKLIST_LINK_LINE, linkNodeId } from "../shared/linked-lines.js";
 
 export interface Heading {
   level: number;
@@ -125,9 +126,6 @@ export function rewriteDocumentLinks(body: string, resolve: (target: string) => 
   );
 }
 
-/** "1 item you can't open": what a reader sees for a linked item they may not open (PO-1855). */
-export const CANT_OPEN_ONE = "1 item you can't open";
-
 /**
  * A checklist line that is only a `[[link]]` the reader can't open (a task
  * PO-1854 made, written `- [ ] [[id|title]]`) shows "1 item you can't open"
@@ -135,8 +133,8 @@ export const CANT_OPEN_ONE = "1 item you can't open";
  * links keep PO-1641's rule (their written label).
  */
 export function maskUnopenableTaskLines(body: string, canOpen: (target: string) => boolean): string {
-  return body.replace(/^(\s*[-*+]\s+\[[ xX]\]\s+)\[\[([^\]\n]+)\]\]\s*$/gm, (line, prefix: string, inner: string) =>
-    canOpen(wikiParts(inner).path) ? line : `${prefix}${CANT_OPEN_ONE}`,
+  return body.replace(CHECKLIST_LINK_LINE, (line, prefix: string, inner: string) =>
+    canOpen(linkNodeId(inner)) ? line : `${prefix}${CANT_OPEN_ONE}`,
   );
 }
 
