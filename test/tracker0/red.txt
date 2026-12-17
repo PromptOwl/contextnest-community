@@ -2,6 +2,7 @@
 # docker run --rm --user 1000:1000 -e HOME=/tmp --memory=2g -e NO_COLOR=1 -v <worktree>:/app -v t0-community-nm:/app/node_modules -w /app node:22 node_modules/.bin/vitest run test/tracker0/ --pool=forks --maxWorkers=1
 # node_modules: the volume t0-community-nm installed in round 1 (package-lock.json unchanged from origin/development, so no reinstall)
 # Playwright spec tests/features/tracker0 not run (needs a built server); node --check passes.
+# 2026-12-17T22:39Z after TD-1/TD-2 fixes, with the built engine installed in t0-community-nm and the implementation in the worktree: 120 tests, 120 passed. The red output below is kept as the pre-implementation record.
 #
 # 120 tests: 116 red, 4 green already.
 # green already: EX-72; EX-90 AT-rokey-create; EX-90 AT-rokey-move; EX-90 AT-rokey-assign (read-only keys are refused today)

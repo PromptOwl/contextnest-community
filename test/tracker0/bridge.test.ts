@@ -468,6 +468,10 @@ describe("trust re-checked per request", () => {
     const { bridge, token, page } = await openApp(g, ctx.u.ed);
     expect(page.config.frames.h.targets.t.via).toBe(VIA);
     // answers Q6: o PATCHes A's content, and the draft is approved the way the fixture approves T1's prime draft.
+    // TD-2: allow_self_approve may auto-publish the edit, so no version number is hard-coded.
+    const before = await g.rest(ctx.u.o, "GET", `/nodes/${A}/versions`);
+    const approvedBefore = before.data?.approvedVersion;
+    expect(typeof approvedBefore, JSON.stringify(before.data)).toBe("number");
     const edit = await g.rest(ctx.u.o, "PATCH", `/nodes/${A}`, { content: APP_HTML.replace("<pre id=\"result\"></pre>", "<pre id=\"result\"></pre><p>v2</p>") });
     expect(edit.status, JSON.stringify(edit.data)).toBe(200);
     const draftVersion = edit.data.version ?? edit.data.node?.version;
@@ -475,9 +479,11 @@ describe("trust re-checked per request", () => {
     await g.rest(ctx.u.o, "POST", `/nodes/${A}/submit-review`, {});
     const ok = await g.rest(ctx.u.o, "POST", `/nodes/${A}/approve`, { baseVersion: draftVersion, note: "ok" });
     expect(ok.status, JSON.stringify(ok.data)).toBeLessThan(300);
-    // R2-5: GET …/app/versions has a top-level approvedVersion.
+    // R2-5: GET …/app/versions has a top-level approvedVersion; after the approval it moved past the
+    // version the page was opened on and is A's current version.
     const av = await g.rest(ctx.u.o, "GET", `/nodes/${A}/versions`);
-    expect(av.data?.approvedVersion, JSON.stringify(av.data)).toBe(2);
+    expect(av.data?.approvedVersion, JSON.stringify(av.data)).toBeGreaterThan(approvedBefore);
+    expect(av.data?.approvedVersion, JSON.stringify(av.data)).toBe(av.data?.currentVersion);
     await bridge.post("h", update(token(), { due: "2026-12-31" }));
     expect(last(bridge)).toMatchObject({ ok: false, status: 403, error: "view_write_refused", reason: "artifact_changed" });
     const now = await g.node(T1);

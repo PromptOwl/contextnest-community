@@ -56,7 +56,7 @@ export const TASK_FIELDS = [
 const PREFIX = "Users on Safari can't sign in…"; // 30 code points
 export const T1_BODY = PREFIX + "x".repeat(249) + "😀" + "y".repeat(120);
 export const T1_EXCERPT = PREFIX + "x".repeat(249) + "😀";
-export const T2_BODY = "Document the login fix for support staff."; // 40 code points
+export const T2_BODY = "Document the login fix for support team."; // 40 code points
 
 /** The app the artifact serves. Inert in Vitest; in Playwright it posts nest-open on a click. */
 export const APP_HTML = `<!doctype html><html><head><script>
@@ -256,7 +256,7 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
     const t2 = await must(
       rest(u.o, "POST", "/nodes", {
         title: "Write docs",
-        content: "Document the login fix for support team.",
+        content: "Document the login fix.", // v1; v2 sets T2_BODY
         type: "task",
         folder: "tracker",
         tags: ["tracker", "stage:doing"],

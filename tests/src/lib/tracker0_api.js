@@ -66,7 +66,7 @@ class Tracker0Api extends NestSettingsApi {
     });
     await this.expectOk('POST', `${base}/nodes`, {
       title: 'Write docs',
-      content: 'Document the login fix for support staff.',
+      content: 'Document the login fix for support team.',
       type: 'task',
       folder: 'tracker',
       tags: ['tracker', 'stage:doing'],
