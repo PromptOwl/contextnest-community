@@ -828,3 +828,27 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
       Tests  116 failed | 4 passed (120)
    Start at  21:13:10
    Duration  26.40s (transform 5.11s, setup 0ms, collect 1.38s, tests 23.59s, environment 4ms, prepare 466ms)
+
+## Review round 1 (2026-12-17T22:52Z), test/tracker0/review1.test.ts: 9 tests, 9 red
+# docker run --rm --user 1000:1000 -e HOME=/tmp --memory=2g -e NO_COLOR=1 -v <worktree>:/app -v t0-community-nm:/app/node_modules -w /app node:22 node_modules/.bin/vitest run test/tracker0/review1.test.ts --pool=forks --maxWorkers=1
+   × R1-B1 FRAME_ANCESTORS on a page with a write config > R1-B1 with FRAME_ANCESTORS="https://app.promptowl.ai", editor ed's view page (with cn-write-config) has a frame-ancestors CSP containing both 'self' and https://app.promptowl.ai 35ms
+     → expected 'frame-ancestors \'self\'' to contain 'https://app.promptowl.ai'
+   × review round 1 on the shared fixture > R1-B2 anonymous visitor, no session: a PUBLIC nest's view page (/view/hosted) and its block frame answer 200, as on base; a private nest's still answer 401 (EX-70) 1164ms
+     → view page, anonymous, public nest: expected 401 to be 200 // Object.is equality
+   × review round 1 on the shared fixture > R1-S1 public reader pu: with a user-type task field reviewer:"ed@t.test" on T1, no "@t.test" appears anywhere in nest-data (EX-12's rule covers every user-type field, not just assignee); member ed still sees it 1346ms
+     → a person's address reaches a public reader through fields: expected '{"t":{"ok":true,"kind":"data","source…' not to contain '@t.test'
+   × review round 1 on the shared fixture > R1-S1 anonymous reader of a public nest: with reviewer:"ed@t.test" on T1, the frame answers 200 and no "@t.test" appears anywhere in nest-data 1378ms
+     → view page, anonymous, public nest: expected 401 to be 200 // Object.is equality
+   × review round 1 on the shared fixture > R1-S1 org reader or still sees reviewer:"ed@t.test" (n1 visibility org); a public reader in the same setup does not 1358ms
+     → expected '{"t":{"ok":true,"kind":"data","source…' not to contain '@t.test'
+   × review round 1 on the shared fixture > R1-K a request with a read-WRITE API key of ed: GET the view page with the key — 200, T1 in the frame's nest-data, no cn-write-config, CSP script-src 'none' (no API-key requests through the bridge, as for read-only keys, EX-71) 17ms
+     → expected { v: 1, …(2) } to be null
+   × review round 1 on the shared fixture > R1-M the server-level /mcp tools/list (ed's key) includes context_board_rank 60ms
+     → expected [ 'nest_index', 'nest_create', …(40) ] to include 'context_board_rank'
+   × review round 1 on the shared fixture > R1-S3 nest-open when the top window is another origin (top.location.assign throws): the bridge falls back to the page's own location and returns {ok:true} 73ms
+     → {"ok":false,"error":"not_openable","type":"nest-open-result","id":"open-1","node":"nodes/tracker/fix-login"}: expected { ok: false, …(4) } to match object { type: 'nest-open-result', …(2) }
+   × review round 1 on the shared fixture > R1-S2 a view "Projects/Board View" and artifact "Projects/Café 計画 App" (a space and a non-Latin-1 character): the X-CN-Via-View value is header-safe, round-trips through parseViaHeader, and a bridge write with it is sent as for a plain id 1ms
+     → header-safe (encoded): Projects/Board View@2;Projects/Café 計画 App@1;h;t: expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 9 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  9 failed (9)
