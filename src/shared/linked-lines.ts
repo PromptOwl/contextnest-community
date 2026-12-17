@@ -13,8 +13,10 @@ export const cantOpenProse = (n: number) => (n === 1 ? CANT_OPEN_ONE : `${n} ite
 /** Text that is only one `[[target]]` or `[[target|label]]`; group 1 is the raw target. */
 export const LINK_ONLY = /^\s*\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]\s*$/;
 
-/** A checklist line that is only a link: group 1 the `- [ ] ` prefix, group 2 what is inside `[[ ]]`. */
-export const CHECKLIST_LINK_LINE = /^(\s*[-*+]\s+\[[ xX]\]\s+)\[\[([^\]\n]+)\]\]\s*$/gm;
+/** Every checklist line that is only a link, for `String.replace`: group 1 the
+ *  `- [ ] ` prefix, group 2 what is inside `[[ ]]`. A fresh global regex per
+ *  call, so no shared `lastIndex` can make a `.test` or `.exec` skip a line. */
+export const checklistLinkLines = () => /^(\s*[-*+]\s+\[[ xX]\]\s+)\[\[([^\]\n]+)\]\]\s*$/gm;
 
 /** The node a link target names: no `|label`, no `#heading`. */
 export function linkNodeId(target: string): string {

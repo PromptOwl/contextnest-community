@@ -14,7 +14,7 @@
 import MarkdownIt from "markdown-it";
 type Token = ReturnType<MarkdownIt["parse"]>[number];
 import { contextLinkTarget } from "@promptowl/contextnest-engine";
-import { CANT_OPEN_ONE, CHECKLIST_LINK_LINE, linkNodeId } from "../shared/linked-lines.js";
+import { CANT_OPEN_ONE, checklistLinkLines, linkNodeId } from "../shared/linked-lines.js";
 
 export interface Heading {
   level: number;
@@ -133,7 +133,7 @@ export function rewriteDocumentLinks(body: string, resolve: (target: string) => 
  * links keep PO-1641's rule (their written label).
  */
 export function maskUnopenableTaskLines(body: string, canOpen: (target: string) => boolean): string {
-  return body.replace(CHECKLIST_LINK_LINE, (line, prefix: string, inner: string) =>
+  return body.replace(checklistLinkLines(), (line, prefix: string, inner: string) =>
     canOpen(linkNodeId(inner)) ? line : `${prefix}${CANT_OPEN_ONE}`,
   );
 }
