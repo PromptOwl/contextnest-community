@@ -26,7 +26,7 @@ import {
   type AccessTarget,
 } from "./access-requests";
 import type { NestBranding } from "./branding";
-import { track } from "./analytics";
+import { apiShape, track } from "./analytics";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -142,7 +142,7 @@ async function request<T = any>(
     // license banner offers admins the way to change plans (one listener).
     if (res.status === 402 && data.code === "plan_limit" && typeof window !== "undefined") {
       // The paywall step of the funnel: the free plan's limit was reached.
-      track("plan_limit_hit", { path: path.split("?")[0].replace(/\/[0-9a-f]{8}-[0-9a-f-]{4,}/gi, "/:id") });
+      track("plan_limit_hit", { path: apiShape(path) });
       window.dispatchEvent(new CustomEvent("license:plan-limit", { detail: data }));
     }
     // A write refused for someone who could ask for the access instead
@@ -6807,6 +6807,10 @@ export type DistillStart =
 /** distill_started, with mode: "server" runs here and later sends distill_completed
  *  or distill_failed; "agent" hands a prompt to the person's own agent, which this
  *  page never hears back from. */
+/** `distill_started` once the server accepted the start, with the mode it
+ *  chose. A refused start (plan limit, bad source) is not counted here: it
+ *  shows up as plan_limit_hit or as the form's error, so the started-to-finished
+ *  step only measures runs that actually began. */
 function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
   return call.then((out) => {
     track("distill_started", { ...props, mode: out.mode });

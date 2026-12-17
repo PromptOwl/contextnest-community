@@ -57,6 +57,18 @@ export function routeShape(value: string, origin: string): string {
   return value.startsWith("/") ? path : origin + path;
 }
 
+/** An API path cut to its route words, for events that name the call that
+ *  failed (plan_limit_hit). Every segment that is not a plain lower-case word
+ *  becomes `:id`, and so does the segment after `nests`: that drops nest ids
+ *  and slugs, encoded document ids (`nodes%2F…`), emails and job ids, so no
+ *  name from a nest reaches PostHog. The query goes. */
+export function apiShape(path: string): string {
+  const segs = path.split(/[?#]/)[0].split("/");
+  return segs
+    .map((seg, i) => (seg && (segs[i - 1] === "nests" || !/^[a-z][a-z_-]*$/.test(seg)) ? ":id" : seg))
+    .join("/");
+}
+
 function scrubProps(props: Props, origin: string) {
   for (const [key, v] of Object.entries(props)) {
     if (TITLE_KEYS.has(key)) delete props[key];
@@ -166,7 +178,9 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         // A visitor who came from contextnest.ai (and accepted analytics there)
         // keeps that anonymous id, so the later identify() joins the site visit
         // to the account in one PostHog person. Ignored when this browser
-        // already has an id of its own.
+        // already has an id of its own. Accepted risk: a link carrying someone
+        // else's id would join this browser's events to theirs, but the ids are
+        // random UUIDs that only the site's own links carry.
         ...(arrival.siteDistinctId ? { bootstrap: { distinctID: arrival.siteDistinctId } } : {}),
         api_host: host || "https://us.i.posthog.com",
         // Self-hosted installs have no accounts on the PostHog side — only

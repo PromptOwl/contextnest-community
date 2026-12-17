@@ -97,14 +97,10 @@ export function DistillForm({
   // Counted once per job; a run opened from the recent list is not counted again.
   const reported = useRef<string | null>(null);
   useEffect(() => {
-    if (!job || job.status === "running" || reported.current === job.id) return;
-    if (!startedHere.current.has(job.id)) return;
+    const ev = distillOutcomeEvent(job, startedHere.current, reported.current);
+    if (!ev || !job) return;
     reported.current = job.id;
-    track(job.status === "done" ? "distill_completed" : "distill_failed", {
-      source_kind: job.source_kind,
-      documents: job.nodes?.length ?? 0,
-      ...(job.status === "failed" && job.error_code ? { error_code: job.error_code } : {}),
-    });
+    track(ev.name, ev.props);
   }, [job?.id, job?.status]);
 
   const start = async (source: DistillSourceInput) => {
@@ -246,4 +242,22 @@ export function DistillForm({
       )}
     </div>
   );
+}
+
+/** The funnel event for a finished job, or null: only for a job this form
+ *  started (not one opened from the recent runs), and once per job. */
+export function distillOutcomeEvent(
+  job: Pick<api.DistillJobView, "id" | "status" | "source_kind" | "nodes" | "error_code"> | undefined,
+  startedHere: ReadonlySet<string>,
+  lastReported: string | null,
+): { name: "distill_completed" | "distill_failed"; props: Record<string, unknown> } | null {
+  if (!job || job.status === "running" || lastReported === job.id || !startedHere.has(job.id)) return null;
+  return {
+    name: job.status === "done" ? "distill_completed" : "distill_failed",
+    props: {
+      source_kind: job.source_kind,
+      documents: job.nodes?.length ?? 0,
+      ...(job.status === "failed" && job.error_code ? { error_code: job.error_code } : {}),
+    },
+  };
 }
