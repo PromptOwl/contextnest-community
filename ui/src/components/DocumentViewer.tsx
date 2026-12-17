@@ -302,12 +302,17 @@ function linkTargetsIn(node: any, out: string[] = [], top = true): string[] {
 function taskLineTarget(li: any): string | null {
   const cls = li?.properties?.className;
   if (!Array.isArray(cls) || !cls.includes("task-list-item")) return null;
-  const rest = (li.children ?? []).filter(
-    (c: any) =>
-      !(c.type === "text" && !c.value.trim()) &&
-      !(c.tagName === "input") &&
-      !(c.tagName === "ul" || c.tagName === "ol"),
-  );
+  // What the line says: no checkbox, blank text or nested list. A loose list
+  // (blank lines between items, as the editor saves) wraps it in one <p>.
+  const said = (nodes: any[] = []) =>
+    nodes.filter(
+      (c: any) =>
+        !(c.type === "text" && !c.value.trim()) &&
+        !(c.tagName === "input") &&
+        !(c.tagName === "ul" || c.tagName === "ol"),
+    );
+  let rest = said(li.children);
+  if (rest.length === 1 && rest[0].tagName === "p") rest = said(rest[0].children);
   return rest.length === 1 && rest[0].tagName === "wikilink" ? targetOf(rest[0]) : null;
 }
 
