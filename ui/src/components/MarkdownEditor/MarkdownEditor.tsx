@@ -552,6 +552,7 @@ export const MarkdownEditor = forwardRef<
   const embedScopeRef = useRef(embedScope);
   embedScopeRef.current = embedScope;
   const openEmbedsRef = useRef(new Set<string>());
+  const selectionMenuRef = useRef<HTMLDivElement | null>(null);
   const hostEls = useRef(new Map<string, HTMLElement>()).current;
   const [embedHosts, setEmbedHosts] = useState<Array<{ id: string; el: HTMLElement }>>([]);
   const redrawLinks = () => {
@@ -846,7 +847,17 @@ export const MarkdownEditor = forwardRef<
         void runMediaUploadRef.current(ed, file, pos);
         return true;
       },
-      handleKeyDown: (_view, event) => {
+      handleKeyDown: (view, event) => {
+        // Tab from a selection reaches its menu (Make N tasks, Bold …), as a
+        // mouse would; Shift+Tab and Tab with no selection keep their meaning.
+        if (event.key === "Tab" && !event.shiftKey && !view.state.selection.empty) {
+          const first = selectionMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
+          if (first) {
+            event.preventDefault();
+            first.focus();
+            return true;
+          }
+        }
         const popup = pickerPopupRef.current;
         const results = pickerResultsRef.current;
         if (popup && results.length > 0) {
@@ -1672,6 +1683,7 @@ export const MarkdownEditor = forwardRef<
           onMouseDown-preventDefault guard so the selection survives the click. */}
       {editable && !previewing && (
         <BubbleMenu
+          ref={selectionMenuRef}
           editor={editor}
           // The menu is appended inside the overflow-y-auto content viewport, so
           // a top-of-doc selection would place it above the first line where it
