@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import * as api from "../lib/api";
 import { keys } from "../lib/queries";
+import { clearWikiExistsCache } from "./MarkdownEditor/extensions/WikiLink";
 import type { ConvertRequest } from "./MarkdownEditor/MarkdownEditor";
 
 interface Options {
@@ -35,10 +36,14 @@ export function useConvertSelection(opts: Options) {
   const disarm = useRef<(() => void) | null>(null);
   useEffect(() => () => disarm.current?.(), []);
 
-  const refresh = useCallback(() => {
+  /** The nest's list as the server now has it, and the links' existence checks
+   *  forgotten, before the new body is shown: a made link draws as a link with
+   *  its +, a removed one as broken (the WikiLink plugin re-checks and redraws). */
+  const refresh = useCallback(async () => {
     const { nestId, nodeId } = optsRef.current;
-    void qc.invalidateQueries({ queryKey: keys.nodes(nestId) });
+    clearWikiExistsCache(nestId);
     void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
+    await qc.invalidateQueries({ queryKey: keys.nodes(nestId) }).catch(() => {});
   }, [qc]);
 
   const undo = useCallback(
@@ -47,8 +52,8 @@ export function useConvertSelection(opts: Options) {
       const { nestId, nodeId, apply } = optsRef.current;
       try {
         const r = await api.undoConvert(nestId, nodeId, made);
+        await refresh();
         apply(r.content, r.version);
-        refresh();
         if (r.kept.length) toast(keptText(r.kept));
       } catch (err: any) {
         toast.error(err?.message || "Couldn't undo");
@@ -85,8 +90,8 @@ export function useConvertSelection(opts: Options) {
       try {
         if (!(await save())) throw new Error("not saved");
         const r = await api.convertNode(nestId, nodeId, req);
+        await refresh();
         apply(r.content, r.version);
-        refresh();
         toast.success(req.to === "document" ? "Made 1 document" : `Made ${plural(r.made.length, "task")}`, {
           action: { label: "Undo", onClick: () => void undo(r.made) },
         });
