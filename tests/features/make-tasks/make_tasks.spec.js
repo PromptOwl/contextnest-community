@@ -1,5 +1,5 @@
 /**
- * Make Tasks and Documents from a Selection — CN-PLAN-001 … CN-PLAN-015 (PO-1854)
+ * Make Tasks and Documents from a Selection — CN-PLAN-001 … CN-PLAN-016 (PO-1854)
  *
  * Page under test: the document page's editor selection menu
  * (ui/src/components/MarkdownEditor/MarkdownEditor.tsx, the TipTap
@@ -421,5 +421,37 @@ test.describe('Make tasks and documents from a selection', { tag: ['@regression'
     await expect.poll(async () => linkedIds(await api.bodyOf(nest.id, plan.id)).length, WRITE).toBe(2);
     expect((await api.bodyOf(nest.id, plan.id)).split('\n')).toContain('- [ ]');
     expect(await api.tasks(nest.id)).toHaveLength(2);
+  });
+
+  test('CN-PLAN-016 PO-1854 review P6: when the server refuses the conversion, the toast says the server\'s reason, not "No tasks were made"', { tag: ['@po-1854'] }, async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const { page, api, nest, plan } = await fernhill(primary_user, commonFunction, 'plan-refused');
+    await page.gotoDocument(nest.id, plan.id);
+    await page.startEditing();
+    // A real refusal from the real server: the request names a line the plan
+    // no longer has (as when someone else removed it), so it answers 400 with its reason.
+    const GONE = '- [ ] Hire a DJ for the launch';
+    await page.page.route(
+      (url) => url.pathname.endsWith('/convert'),
+      async (route) => {
+        const sent = JSON.parse(route.request().postData() || '{}');
+        await route.continue({ postData: JSON.stringify({ ...sent, lines: [GONE] }) });
+      }
+    );
+    cleanups.push(() => page.page.unrouteAll({ behavior: 'ignoreErrors' }));
+    const answered = page.page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/convert'));
+
+    await page.selectLines(VENUE, PRESS);
+    await page.makeTasksButton(3).click();
+
+    const res = await answered;
+    expect(res.status()).toBe(400);
+    const reason = String((await res.json()).error ?? '');
+    expect(reason).toContain('Hire a DJ for the launch');
+    await expect(page.toast(reason)).toBeVisible(WRITE);
+    await expect(page.toast('No tasks were made')).toHaveCount(0);
+    expect(await api.tasks(nest.id)).toHaveLength(0);
   });
 });

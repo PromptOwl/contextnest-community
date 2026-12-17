@@ -242,3 +242,92 @@ describe("PO-1855 include_links: access", () => {
     }
   });
 });
+
+/** A headless access key for Fernhill: the nest published headless, a key that reads approved content only. */
+async function headlessKey(nestId: string): Promise<string> {
+  const on = await jsonRequest(app, "PUT", `/nests/${nestId}/headless`, { enabled: true }, priya.apiKey);
+  expect(on.status, JSON.stringify(on.data)).toBeLessThan(300);
+  const k = await jsonRequest(app, "POST", `/nests/${nestId}/headless/keys`, { label: "Fernhill site" }, priya.apiKey);
+  expect(k.status, JSON.stringify(k.data)).toBeLessThan(300);
+  return k.data.api_key;
+}
+
+/** A key agent Priya hires into Fernhill: its own principal, an editor of this nest only. */
+async function hiredAgentKey(nestId: string, handle: string): Promise<string> {
+  // Hiring is part of the agent harness, off unless the server turns it on.
+  const was = process.env.EXPERIMENTAL_AGENT_STREAM;
+  process.env.EXPERIMENTAL_AGENT_STREAM = "true";
+  try {
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/hire`, { kind: "key", handle }, priya.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    return r.data.api_key;
+  } finally {
+    if (was === undefined) delete process.env.EXPERIMENTAL_AGENT_STREAM;
+    else process.env.EXPERIMENTAL_AGENT_STREAM = was;
+  }
+}
+
+describe("PO-1855 review findings", () => {
+  it("PO-1855 review B1: an archived linked node is not there for a reader who may not archive it: /embed is 404 and include_links neither includes nor names it (read collaborator and headless key)", async () => {
+    const f = await fernhill("Fernhill review B1");
+    const headless = await headlessKey(f.nestId);
+    const arch = await mcp(priya.apiKey, f.nestId, "context_archive", { id: f.runbook });
+    expect(arch.isError, arch.text).toBe(false);
+    // Control: to Vic the archived runbook itself is not there.
+    expect((await jsonRequest(app, "GET", `/nests/${f.nestId}/nodes/${enc(f.runbook)}`, undefined, vic.apiKey)).status).toBe(404);
+
+    const embed = await jsonRequest(app, "GET", `/nests/${f.nestId}/nodes/${enc(f.runbook)}/embed`, undefined, vic.apiKey);
+    expect.soft(embed.status, JSON.stringify(embed.data)).toBe(404);
+    expect.soft(JSON.stringify(embed.data ?? {})).not.toContain("Doors open at nine.");
+
+    for (const [who, key] of [
+      ["Vic, a read collaborator", vic.apiKey],
+      ["a headless key", headless],
+    ] as const) {
+      const r = await mcp(key, f.nestId, "context_get", { id: f.planId, include_links: true });
+      expect(r.isError, `${who}: ${r.text}`).toBe(false);
+      expect.soft(findById(r.data?.links, f.runbook), `${who}: the archived runbook in links`).toBeUndefined();
+      expect.soft(everything(r), who).not.toContain("Doors open at nine.");
+      expect.soft(everything(r), who).not.toContain(`### Launch day runbook (${f.runbook})`);
+    }
+  });
+
+  it("PO-1855 review B2: a headless key or a hired agent gets no never-approved draft of a linked node through include_links, only what context_get on that node gives it", async () => {
+    const DRAFT_ID = "nodes/plans/draft-terms";
+    const DRAFT_TEXT = "Offer Juniper two seats free.";
+    const f = await fernhill("Fernhill review B2", { review: true, hiddenLink: `[[${DRAFT_ID}|Draft terms]]` });
+    const headless = await headlessKey(f.nestId);
+    const agent = await hiredAgentKey(f.nestId, "planner");
+    // Dana's new document waits for review: it has never been approved.
+    expect(await create(dana, f.nestId, { title: "Draft terms", content: DRAFT_TEXT, folder: "plans" })).toBe(DRAFT_ID);
+    const approved = await jsonRequest(app, "GET", `/nests/${f.nestId}/nodes/${enc(DRAFT_ID)}?approved_only=1`, undefined, priya.apiKey);
+    expect(JSON.stringify(approved.data ?? {}), "never approved").not.toContain(DRAFT_TEXT);
+
+    for (const [who, key] of [
+      ["a headless key", headless],
+      ["a hired agent", agent],
+    ] as const) {
+      // Control: context_get on the node itself never gives this caller the draft.
+      const direct = await mcp(key, f.nestId, "context_get", { id: DRAFT_ID });
+      expect(everything(direct), `${who}: context_get on the node`).not.toContain(DRAFT_TEXT);
+
+      const r = await mcp(key, f.nestId, "context_get", { id: f.planId, include_links: true });
+      expect(r.isError, `${who}: ${r.text}`).toBe(false);
+      expect.soft(everything(r), `${who}: include_links`).not.toContain(DRAFT_TEXT);
+    }
+  });
+
+  it("PO-1855 review P3: a checklist line linking a heading of a node the reader can't open ([[id#h|t]]) is masked in include_links", async () => {
+    // The same stand-in as EX-18: a made-up id is a node this reader can't open.
+    const f = await fernhill("Fernhill review P3", { hiddenLink: `[[nodes/finance/no-such-item#costs|${HIDDEN_TITLE}]]` });
+    const key = await vicReadKey(f.nestId);
+
+    const r = await mcp(key, f.nestId, "context_get", { id: f.planId, include_links: true });
+
+    expect(r.isError, r.text).toBe(false);
+    expect(r.data?.hidden_count).toBe(1);
+    expect.soft(r.text).toContain("- [ ] 1 item you can't open");
+    expect.soft(everything(r)).not.toContain(HIDDEN_TITLE);
+    expect.soft(everything(r)).not.toContain("no-such-item");
+  });
+});

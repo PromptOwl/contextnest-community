@@ -1,5 +1,5 @@
 /**
- * Open Any [[link]] in Place — CN-EMBED-001 … CN-EMBED-017 (PO-1855)
+ * Open Any [[link]] in Place — CN-EMBED-001 … CN-EMBED-018 (PO-1855)
  *
  * Page under test: the document page (ui/src/components/DocumentEditor.tsx):
  * the + beside every [[link]] in the read view and the editor
@@ -513,5 +513,26 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
     await f.page.page.unroute(fail);
     await retry.click();
     await expect(f.page.embedBody(f.juniper.id)).toContainText(JUNIPER_BODY, WRITE);
+  });
+
+  test('CN-EMBED-018 PO-1855 review B5: a line typed in an open embed and closed with − at once (inside the 800 ms save delay) is saved', { tag: ['@po-1855'] }, async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const f = await fernhill(primary_user, commonFunction, 'embed-quick-close');
+    await f.page.gotoDocument(f.nest.id, f.plan.id);
+    await f.page.openEmbed(f.juniper.id);
+    await expect(f.page.embedBody(f.juniper.id)).toContainText(JUNIPER_BODY, WRITE);
+
+    await f.page.typeInEmbed(f.juniper.id, NEW_LINE);
+    const typed = Date.now();
+    await f.page.embedCollapse(f.juniper.id).click();
+    expect(Date.now() - typed, 'closed inside the save delay').toBeLessThan(800);
+    await expect(f.page.embed(f.juniper.id)).toHaveCount(0);
+
+    await expect.poll(() => f.api.bodyOf(f.nest.id, f.juniper.id), { timeout: 15_000 }).toContain(NEW_LINE);
+    await f.page.gotoDocument(f.nest.id, f.plan.id);
+    await f.page.openEmbed(f.juniper.id);
+    await expect(f.page.embedBody(f.juniper.id)).toContainText(NEW_LINE, WRITE);
   });
 });

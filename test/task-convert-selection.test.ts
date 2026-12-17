@@ -20,7 +20,7 @@
  *   - A converted line is stored as `- [ ] [[<task id>]]` or, per the approved
  *     decision 1, `- [ ] [[<task id>|<title>]]`. Both are accepted here.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -32,6 +32,24 @@ import {
   settleSeals,
 } from "./helpers.js";
 
+// Review B3: a test sets `__convertRace` to land an edit while convert (or
+// Undo) is between reading the document and writing it. The permission check
+// runs in that window, so the hook fires there; otherwise it passes through.
+vi.mock("../src/governance/stewardship-service.js", async (importOriginal) => {
+  const orig: any = await importOriginal();
+  return {
+    ...orig,
+    canCreateInNest: async (...a: any[]) => {
+      const race = (globalThis as any).__convertRace;
+      if (race) {
+        (globalThis as any).__convertRace = null;
+        await race();
+      }
+      return orig.canCreateInNest(...a);
+    },
+  };
+});
+
 const MCP_HEADERS = {
   "Content-Type": "application/json",
   Accept: "application/json, text/event-stream",
@@ -41,7 +59,7 @@ type User = { apiKey: string; userId: string; email: string };
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
-let priya: User, dana: User, vic: User, outsider: User;
+let priya: User, dana: User, vic: User, outsider: User, root: User;
 let rpc = 1;
 
 const enc = encodeURIComponent;
@@ -179,12 +197,15 @@ async function writeKey(nestId: string): Promise<string> {
 
 beforeAll(async () => {
   env = setupTestEnv();
-  app = await createTestApp("key");
+  app = await createTestApp("key", { superAdmins: ["root@fernhill.test"] });
   priya = await registerUser(app, "priya@fernhill.test", "Priya Raman");
   dana = await registerUser(app, "dana@fernhill.test", "Dana Cole");
   vic = await registerUser(app, "vic@fernhill.test", "Vic");
   await resetAuthRateLimit();
   outsider = await registerUser(app, "otto@elsewhere.test", "Otto Outsider");
+  await resetAuthRateLimit();
+  // The server superadmin: only they turn a nest's push-confirmation gate on (review B4).
+  root = await registerUser(app, "root@fernhill.test", "Root");
   await resetAuthRateLimit();
 }, 60_000);
 
@@ -409,4 +430,83 @@ describe("PO-1854 context_convert: access", () => {
       expect(await bodyOf(priya, nestId, planId)).toBe(afterControl);
     });
   }
+});
+
+describe("PO-1854 review findings", () => {
+  const CONCURRENT = "Dana: the venue is booked for the 14th.";
+  /** A write key scoped to this nest, named for the test that uses it. */
+  const agentKey = async (nestId: string, label: string) => {
+    const k = await jsonRequest(app, "POST", "/auth/keys", { label, nest_id: nestId }, priya.apiKey);
+    expect(k.status, JSON.stringify(k.data)).toBe(201);
+    return k.data.api_key as string;
+  };
+  /** Dana's edit of the plan, landing while convert (or Undo) is mid-way. */
+  const danaEditsMidway = (nestId: string, planId: string, body: string) => {
+    (globalThis as any).__convertRace = async () => {
+      const r = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${enc(planId)}`, { content: `${body}\n${CONCURRENT}\n` }, dana.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBe(200);
+    };
+  };
+
+  it("PO-1854 review B3: an edit that lands between convert reading the plan and writing it is kept: convert answers 409 and makes nothing", async () => {
+    const { nestId, planId } = await fernhill("Fernhill review B3 convert");
+    danaEditsMidway(nestId, planId, PLAN_BODY);
+
+    const conv = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { to: "task", lines: [line(TASKS[0])] }, priya.apiKey);
+    (globalThis as any).__convertRace = null;
+
+    expect.soft(await bodyOf(priya, nestId, planId), "Dana's edit").toContain(CONCURRENT);
+    expect.soft(conv.status, JSON.stringify(conv.data)).toBe(409);
+    expect.soft(await taskIds(nestId)).toHaveLength(0);
+  });
+
+  it("PO-1854 review B3: an edit that lands between Undo reading the plan and writing it is kept: Undo answers 409", async () => {
+    const { nestId, planId } = await fernhill("Fernhill review B3 undo");
+    const conv = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { to: "task", lines: [line(TASKS[0])] }, priya.apiKey);
+    expect(conv.status, JSON.stringify(conv.data)).toBe(200);
+    danaEditsMidway(nestId, planId, conv.data.content);
+
+    const undo = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { undo: conv.data.made }, priya.apiKey);
+    (globalThis as any).__convertRace = null;
+
+    expect.soft(await bodyOf(priya, nestId, planId), "Dana's edit").toContain(CONCURRENT);
+    expect.soft(undo.status, JSON.stringify(undo.data)).toBe(409);
+  });
+
+  it("PO-1854 review B3 (MCP): context_convert refuses, and keeps an edit that lands mid-way", async () => {
+    const { nestId, planId } = await fernhill("Fernhill review B3 mcp");
+    const key = await agentKey(nestId, "review B3 agent");
+    danaEditsMidway(nestId, planId, PLAN_BODY);
+
+    const r = await mcp(key, nestId, "context_convert", { id: planId, to: "task", lines: [line(TASKS[0])] });
+    (globalThis as any).__convertRace = null;
+
+    expect.soft(await bodyOf(priya, nestId, planId), "Dana's edit").toContain(CONCURRENT);
+    expect.soft(r.isError, r.text).toBe(true);
+    expect.soft(await taskIds(nestId)).toHaveLength(0);
+  });
+
+  it("PO-1854 review B4: with the push-confirmation gate on, a key's context_convert and REST convert are held for review like context_create and POST /nodes", async () => {
+    const { nestId, planId } = await fernhill("Fernhill review B4");
+    const gate = await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { require_push_confirmation: true }, root.apiKey);
+    expect(gate.status, JSON.stringify(gate.data)).toBeLessThan(300);
+    const key = await agentKey(nestId, "review B4 agent");
+
+    // Control: the gate holds this key's creates on both surfaces.
+    const created = await mcp(key, nestId, "context_create", { title: "Agent note", content: "x", folder: FOLDER });
+    expect(created.isError, created.text).toBe(true);
+    expect(created.data?.code).toBe("PENDING_CONFIRMATION");
+    const rest = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Rest note", content: "x", folder: FOLDER }, key);
+    expect(rest.status, JSON.stringify(rest.data)).toBe(202);
+    expect(rest.data.status).toBe("pending_confirmation");
+
+    const conv = await mcp(key, nestId, "context_convert", { id: planId, to: "task", lines: [line(TASKS[0])] });
+    expect.soft(conv.data?.code, conv.text).toBe(created.data?.code);
+    const rconv = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { to: "task", lines: [line(TASKS[1])] }, key);
+    expect.soft(rconv.status, JSON.stringify(rconv.data)).toBe(202);
+    expect.soft(rconv.data?.status).toBe("pending_confirmation");
+
+    expect.soft(await taskIds(nestId), "nothing made before a reviewer confirms").toHaveLength(0);
+    expect.soft(await bodyOf(priya, nestId, planId)).toBe(PLAN_BODY);
+  });
 });
