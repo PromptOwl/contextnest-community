@@ -92,6 +92,21 @@ describe("parallel grants at the last seat", () => {
     expect(rs.filter((r) => r.status === 402)).toHaveLength(9);
     expect(await used()).toBe(30);
   });
+
+  it("work that outlives its request (a Slack event after the ack) does not hold the lock", async () => {
+    const { withSeatLock, assertCanGrant, permissionClass } = await import("../src/auth/seats.js");
+    let late!: Promise<unknown>;
+    await withSeatLock(async () => {
+      late = new Promise((r) => setTimeout(r, 0)).then(() =>
+        assertCanGrant([{ userId: null, next: permissionClass("read"), email: mail("late"), nestId }]).catch(() => {}),
+      );
+    });
+    await late;
+    const t = Date.now();
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: mail("after-late"), permission: "read" }, owner.apiKey);
+    expect(r.status).toBe(402);
+    expect(Date.now() - t).toBeLessThan(5_000);
+  });
 });
 
 describe("a channel's own nest under a public parent", () => {

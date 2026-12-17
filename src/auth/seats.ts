@@ -22,21 +22,25 @@ export const billingConfirmed = new AsyncLocalStorage<boolean>();
  * an advisory lock. A holder that hangs frees the queue after 15 s.
  */
 let seatQueue: Promise<void> = Promise.resolve();
-const seatSlot = new AsyncLocalStorage<{ release?: () => void }>();
+const seatSlot = new AsyncLocalStorage<{ release?: () => void; done?: boolean }>();
 
 /** Run one request with a slot for the seat lock; the end of the request frees it. */
 export async function withSeatLock<T>(fn: () => Promise<T>): Promise<T> {
-  const slot: { release?: () => void } = {};
+  const slot: { release?: () => void; done?: boolean } = {};
   try {
     return await seatSlot.run(slot, fn);
   } finally {
+    slot.done = true;
     slot.release?.();
   }
 }
 
 async function takeSeatLock(): Promise<void> {
   const slot = seatSlot.getStore();
-  if (!slot || slot.release) return; // not a request, or this request holds it already
+  // Not a request, this request holds it already, or work that outlived its request
+  // (a Slack event handled after the ack): nobody would release it.
+  // ponytail: such late work runs unlocked; give it its own withSeatLock if it races.
+  if (!slot || slot.release || slot.done) return;
   let release!: () => void;
   const mine = new Promise<void>((r) => (release = r));
   const before = seatQueue;
