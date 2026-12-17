@@ -119,6 +119,8 @@ const DESTRUCTIVE = [
   "context_update",
   "context_delete",
   "context_bulk_update",
+  // Tracker 0 (PO-1894): rewrites one column's stored card order.
+  "context_board_rank",
   "context_update_field",
   "context_delete_field",
   "context_resolve_deletion",

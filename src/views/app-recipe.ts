@@ -24,6 +24,13 @@ export const APP_RECIPE =
   'Tag the view "view:app" to open it as the app, "view:viewer" for the signed-in {id,email,name} in #nest-viewer. ' +
   'An app reads and writes table rows; list and md are read only; use a button, not a <form>. Data and writes need the view and the artifact approved.';
 
+/** The same recipe over tasks (Tracker 0, PO-1894): a data block bound to a
+ *  task selector instead of a table. At most 400 characters. */
+export const TASK_APP_RECIPE =
+  'Task app: a data block with data.select (e.g. "type:task + #x"; optional fields, board) and an html block writing to it. ' +
+  'In a user gesture, one op per nest-write: create {set}, update {task,set}, move {task,stage} or {task,rank:{key,order}}, comment {task,body}, ' +
+  'with base_version. Stage then rank is two-step, no rollback. nest-open {node} opens a row.';
+
 /** The context_update hint: the same blocks, on an existing view. */
 export const APP_RECIPE_UPDATE_HINT =
   'To make a view an app, set `view` to a data block bound to a table plus an html block whose data_from and write_to name it, ' +

@@ -148,7 +148,11 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
-const BASELINE = 137;
+//   137->138 context_board_rank (Tracker 0, PO-1894, src/mcp/tools.ts) — twin of POST /nests/:id/boards/:boardId/rank:
+//   reorders one column of a saved board with the same merge a live view's drag uses. Saved boards are a Community-only
+//   table (boards) the engine does not model, so no engine op exists. Same maintainer decision 2026-10-24
+//   (Community-only MCP tools ship inline).
+const BASELINE = 138;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 
