@@ -127,6 +127,41 @@ export function tagNamespace(tag: unknown): string | null {
   return i > 0 && i < bare.length - 1 ? bare.slice(0, i) : null;
 }
 
+/** The stage group's namespace: the namespace of `default_stage_tag`, else the
+ *  first exclusive namespace; null when the nest has neither. Boards, the done
+ *  set, relations and live views all read the stage column through this. */
+export function stageNamespaceOf(r: Pick<TaskRules, "default_stage_tag" | "exclusive_namespaces">): string | null {
+  const ns = tagNamespace(r.default_stage_tag) ?? r.exclusive_namespaces[0] ?? null;
+  return ns ? ns.toLowerCase() : null;
+}
+
+/** `tags` with the task moved to `stage`: the stage tag replaced where it
+ *  sits (or added last), any other tag in the stage group dropped. */
+export function withStage(
+  tags: readonly string[],
+  stage: unknown,
+  rules: Pick<TaskRules, "default_stage_tag" | "exclusive_namespaces">,
+): string[] {
+  const ns = stageNamespaceOf(rules);
+  if (!ns) throw new ValidationError("This nest has no stage group to move a task in.");
+  const value = typeof stage === "string" ? bareTag(stage) : "";
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value)) {
+    throw new ValidationError("stage must be a stage name like \"doing\"");
+  }
+  const next = `#${ns}:${value}`;
+  const out: string[] = [];
+  let placed = false;
+  for (const t of tags) {
+    if (tagNamespace(t) !== ns) out.push(t);
+    else if (!placed) {
+      out.push(next);
+      placed = true;
+    }
+  }
+  if (!placed) out.push(next);
+  return out;
+}
+
 /** Every tag that means "done". A done column stores its bare key ("done"),
  *  but on a board grouped by a namespace the tag itself is `stage:done`. */
 export function doneTagSet(doneTags: string[], namespaces: string[]): Set<string> {

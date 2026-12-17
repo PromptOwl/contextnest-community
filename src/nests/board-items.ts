@@ -43,7 +43,7 @@ export type BoardConfig = SavedBoardConfig & {
 /** `stage_order` applies to the namespace of the default stage tag, else the
  *  first exclusive namespace. */
 function stageOrderOf(r: { default_stage_tag: string | null; exclusive_namespaces: string[]; stage_order: string[] }) {
-  const ns = (r.default_stage_tag?.split(":")[0] ?? r.exclusive_namespaces[0] ?? "").toLowerCase();
+  const ns = stageNamespaceOf(r);
   return ns && r.stage_order.length ? { namespace: ns, order: r.stage_order } : undefined;
 }
 const levelsOf = (c: { priorities?: readonly PriorityLevel[] }): readonly PriorityLevel[] =>
@@ -59,7 +59,7 @@ const STATUS_LABELS: Record<string, string> = {
   rejected: "Rejected",
   external_edit_pending: "External Edit",
 };
-import { DEFAULT_PRIORITIES, effectivePriorities, ticketFromTag, ticketTagOf, type PriorityLevel } from "../nodes/task-rules.js";
+import { DEFAULT_PRIORITIES, effectivePriorities, stageNamespaceOf, ticketFromTag, ticketTagOf, type PriorityLevel } from "../nodes/task-rules.js";
 export const PRIORITY_ORDER = DEFAULT_PRIORITIES.map((p) => p.key);
 
 export const LIST_SORTS = [
@@ -436,6 +436,33 @@ export function parseListQuery(q: Record<string, unknown>): {
   return { sort, dir, limit, offset, filters: { assignees, q: typeof q.q === "string" ? q.q : undefined } };
 }
 
+/** A saved board's config with what its columns need from the nest: the field
+ *  definitions it names, the priority levels and the stage order. Shared by the
+ *  list view and a live view's task rows (src/views/deps.ts). */
+export async function boardConfigOf(nestId: string, board: Board): Promise<BoardConfig> {
+  const usesFields = board.config.dimension === "field" || !!board.config.filterFields;
+  const fieldDefs = usesFields ? await listFieldDefinitions(nestId) : undefined;
+  const rules = await nestTaskRules(nestId);
+  return {
+    ...board.config,
+    fieldDefs,
+    field: board.config.dimension === "field" ? fieldDefs?.find((d) => d.key === board.config.fieldKey) : undefined,
+    priorities: effectivePriorities(rules),
+    stageOrder: stageOrderOf(rules),
+  };
+}
+
+/** What a reader is told about a board: its id, name and grouping. */
+export function boardSummary(board: Board, c: BoardConfig): BoardListResult["board"] {
+  return {
+    id: board.id,
+    name: board.name,
+    dimension: c.dimension,
+    ...(c.tagNamespace ? { tag_namespace: c.tagNamespace } : {}),
+    ...(c.fieldKey ? { field_key: c.fieldKey } : {}),
+  };
+}
+
 /** One page of a board's list view, as the caller is allowed to see it. */
 export async function listBoardItems(
   nestId: string,
@@ -445,15 +472,7 @@ export async function listBoardItems(
 ): Promise<BoardListResult> {
   const { sort, dir, limit, offset, filters } = parseListQuery(query);
   const board: Board = await getBoard(nestId, boardId, userId);
-  const usesFields = board.config.dimension === "field" || !!board.config.filterFields;
-  const fieldDefs = usesFields ? await listFieldDefinitions(nestId) : undefined;
-  const c: BoardConfig = {
-    ...board.config,
-    fieldDefs,
-    field: board.config.dimension === "field" ? fieldDefs?.find((d) => d.key === board.config.fieldKey) : undefined,
-    priorities: effectivePriorities(await nestTaskRules(nestId)),
-    stageOrder: stageOrderOf(await nestTaskRules(nestId)),
-  };
+  const c = await boardConfigOf(nestId, board);
   // The caller-gated listing the board UI reads (metadata only, no bodies).
   const all = await listNodesForCaller(nestId, userId);
   const titles = new Map(all.map((n) => [n.id, n.title]));
@@ -484,13 +503,7 @@ export async function listBoardItems(
     }
   }
   return {
-    board: {
-      id: board.id,
-      name: board.name,
-      dimension: c.dimension,
-      ...(c.tagNamespace ? { tag_namespace: c.tagNamespace } : {}),
-      ...(c.fieldKey ? { field_key: c.fieldKey } : {}),
-    },
+    board: boardSummary(board, c),
     sort,
     dir,
     total: rows.length,

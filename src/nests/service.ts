@@ -19,7 +19,7 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
-import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, stageNamespaceOf, type TaskRules } from "../nodes/task-rules.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -614,8 +614,8 @@ export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
     ]) as Promise<Array<{ config_json: string }>>,
   ]);
   const namespaces = new Set<string>();
-  const stage = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0];
-  if (stage) namespaces.add(stage.toLowerCase());
+  const stage = stageNamespaceOf(rules);
+  if (stage) namespaces.add(stage);
   for (const b of boards) {
     try {
       const c = JSON.parse(b.config_json);
