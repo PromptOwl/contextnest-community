@@ -98,6 +98,15 @@ export class ConflictError extends AppError {
   }
 }
 
+/** The node's head moved past the version the caller saw (a compare-and-set
+ *  write's `base_version` / expectHead). Carries the head it found. */
+export class VersionConflictError extends ConflictError {
+  constructor(message: string, public currentVersion: number) {
+    super(message);
+    this.name = "VersionConflictError";
+  }
+}
+
 /**
  * An error whose JSON body carries a machine-readable `code` (and optional
  * extra fields / headers), for APIs agents parse: the agent event API's

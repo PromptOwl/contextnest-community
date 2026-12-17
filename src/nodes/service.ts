@@ -25,6 +25,7 @@ import {
   viewMetaSchema,
   TITLE_MAX_LENGTH,
   withVaultLock,
+  isForgotten,
 } from "@promptowl/contextnest-engine";
 import type { ArchivedMeta, ContextNode, NestStorage, PdfMeta } from "@promptowl/contextnest-engine";
 import { rm, stat } from "node:fs/promises";
@@ -45,6 +46,7 @@ import {
   ReviewRequiredError,
   VaultBusyError,
   isVaultLockTimeout,
+  VersionConflictError,
 } from "../shared/errors.js";
 import { serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
@@ -116,6 +118,7 @@ import {
   bareTag,
   effectivePriorities,
   tagNamespace,
+  withStage,
   ticketPrefixOf,
   ticketTag,
   ticketTagOf,
@@ -1957,6 +1960,9 @@ export interface CreateNodeInput extends TaskFieldsPatch {
 }
 
 export interface UpdateNodePatch extends TaskFieldsPatch {
+  /** Move a task to this stage: its stage-group tag, set under the write
+   *  lock against the stored tags (or `tags`, when sent too). */
+  stage?: string;
   content?: string;
   append?: string;
   tags?: string[];
@@ -2103,8 +2109,9 @@ async function assertHead(nestId: string, nodeId: string, expectHead: number | u
   if (expectHead === undefined) return;
   const current = await versions.getCurrentVersion(nestId, nodeId);
   if (current !== expectHead) {
-    throw new ConflictError(
+    throw new VersionConflictError(
       `This document changed while you were looking at it (now v${current}, you saw v${expectHead}). Reload and try again.`,
+      current,
     );
   }
 }
@@ -2203,6 +2210,7 @@ function taskFieldsContext(
   nestId: string,
   storage: NestStorage,
   nodeId: string | null,
+  writerEmail: string,
 ) {
   return {
     nodeId,
@@ -2211,13 +2219,17 @@ function taskFieldsContext(
       effectivePriorities(await nestTaskRules(nestId)).map((p) => p.key),
     roster: async () =>
       new Set((await listNestPeople(nestId)).map((p) => p.email.toLowerCase())),
-    nodeExists: async (id: string) => {
+    parentReadable: async (id: string) => {
       try {
-        await storage.readDocument(id);
-        return true;
+        if (isForgotten(await storage.readDocument(id))) return false;
       } catch {
         return false;
       }
+      // A writer with no account (a system write) is not narrowed by access.
+      const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [writerEmail])) as
+        | { id: string }
+        | undefined;
+      return !user || (await canReadNode(nestId, id, user.id, writerEmail));
     },
     parentOf: async (id: string) => {
       try {
@@ -2504,7 +2516,7 @@ async function createNodeOnce(
       const { metadata: withFields } = await applyTaskFields(
         metadata,
         input,
-        taskFieldsContext(nestId, storage, null),
+        taskFieldsContext(nestId, storage, null, userEmail),
       );
       // Nulls on a create mean "not set" — nothing to clear yet.
       Object.assign(metadata, withFields);
@@ -2522,7 +2534,7 @@ async function createNodeOnce(
           current: {},
           patch: input.fields,
           isCreate: true,
-          roster: taskFieldsContext(nestId, storage, null).roster,
+          roster: taskFieldsContext(nestId, storage, null, userEmail).roster,
         });
         if (Object.keys(fields).length > 0) metadata.fields = fields;
       }
@@ -3244,12 +3256,20 @@ export async function updateNode(
       const previousBody = node.body || "";
       // For the board's moved_at stamp: a tag change is a column change.
       const priorTags = [...((node.frontmatter.tags || []) as string[])];
+      // Prime is decided from what the document IS as well as what this edit
+      // makes it: an edit that drops the prime tag or clears the flag is
+      // itself a change to a prime document, and goes to review.
+      const priorMetadata = node.frontmatter.metadata;
       const priorAssignee = taskFieldsOf(node.frontmatter.metadata).assignee ?? null;
 
       // Assemble the op's input alongside a local projection of the patched
       // node. The projection is what governance reads (auto-publish gate, tag
       // index) BEFORE the write happens; the engine performs the actual write.
       const opInput: Record<string, unknown> = {};
+      if (patch.stage !== undefined) {
+        if (node.frontmatter.type !== TASK_NODE_TYPE) throw new ValidationError("stage applies to tasks only");
+        patch = { ...patch, tags: withStage(patch.tags ?? priorTags, patch.stage, await nestTaskRules(nestId)) };
+      }
       if (patch.content !== undefined) {
         node = { ...node, body: patch.content };
         opInput.content = patch.content;
@@ -3440,7 +3460,7 @@ export async function updateNode(
         const { metadata, opMetadata } = await applyTaskFields(
           { ...((node.frontmatter.metadata as Record<string, unknown>) ?? {}) },
           patch,
-          taskFieldsContext(nestId, storage, nodeId),
+          taskFieldsContext(nestId, storage, nodeId, userEmail),
         );
         node = { ...node, frontmatter: { ...node.frontmatter, metadata: metadata as any } };
         opInput.metadata = { ...(opInput.metadata as object), ...opMetadata };
@@ -3458,7 +3478,7 @@ export async function updateNode(
           current,
           patch: patch.fields,
           isCreate: false,
-          roster: taskFieldsContext(nestId, storage, nodeId).roster,
+          roster: taskFieldsContext(nestId, storage, nodeId, userEmail).roster,
         });
         if (changed) {
           const empty = Object.keys(fields).length === 0;
@@ -3513,8 +3533,9 @@ export async function updateNode(
       const currentTags = (node.frontmatter.tags || []) as string[];
       // Resolved from the POST-patch tags and metadata — so an edit that adds
       // a prime tag gates itself, and one that clears the doc flag can't
-      // un-gate a prime-tagged doc.
-      const publishReason = opts.alwaysDraft ? null : opts.publishReason ?? await autoPublishReason(nestId, userEmail, {
+      // un-gate a prime-tagged doc — and from the stored ones (wasPrime).
+      const wasPrime = hasStewards && !opts.publishReason && (await isPrimeDocument(nestId, priorTags, priorMetadata));
+      const publishReason = opts.alwaysDraft || wasPrime ? null : opts.publishReason ?? await autoPublishReason(nestId, userEmail, {
         tags: currentTags,
         metadata: node.frontmatter.metadata,
         // A task only if it is one before AND after this edit: converting a
