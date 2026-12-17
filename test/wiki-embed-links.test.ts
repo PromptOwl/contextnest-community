@@ -207,23 +207,24 @@ describe("PO-1855 context_get include_links", () => {
     expect(all).not.toContain(HIDDEN_BODY);
   });
 
-  it("EX-11 (MCP) while Dana's draft of a linked task is in review, the plan's linked task is the published version for Priya", async () => {
+  it("EX-11 (MCP) while Dana's draft of a linked document is in review, the plan's linked document is the published version for Priya", async () => {
+    // Tasks publish on every save (board work skips review), so the node holding a waiting draft is a linked document.
     const f = await fernhill("Fernhill EX-11", { review: true });
     const edit = await jsonRequest(
       app,
       "PATCH",
-      `/nests/${f.nestId}/nodes/${enc(f.juniper)}`,
-      { content: `${JUNIPER_BODY}\n\nAsk for a signed copy by Feb 25` },
+      `/nests/${f.nestId}/nodes/${enc(f.runbook)}`,
+      { content: `${RUNBOOK_BODY}\n\nDraft: open the doors at eight.` },
       dana.apiKey,
     );
     expect(edit.status, JSON.stringify(edit.data)).toBe(200);
 
     const r = await mcp(priya.apiKey, f.nestId, "context_get", { id: f.planId, include_links: true });
     expect(r.isError, r.text).toBe(false);
-    const linked = findById(r.data, f.juniper);
-    expect(linked, "the linked task").toBeDefined();
-    expect(JSON.stringify(linked)).toContain("Send the renewal to Juniper");
-    expect(JSON.stringify(linked)).not.toContain("Ask for a signed copy by Feb 25");
+    const linked = findById(r.data, f.runbook);
+    expect(linked, "the linked document").toBeDefined();
+    expect(JSON.stringify(linked)).toContain("Doors open at nine.");
+    expect(JSON.stringify(linked)).not.toContain("Draft: open the doors at eight.");
   });
 });
 

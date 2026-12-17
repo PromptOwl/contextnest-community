@@ -59,7 +59,7 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
   const cleanups = [];
   test.afterEach(async () => {
     while (cleanups.length > 0) {
-      await cleanups.pop()().catch(() => {});
+      await Promise.resolve().then(cleanups.pop()).catch(() => {});
     }
   });
 
@@ -145,7 +145,7 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
     await f.page.link(f.juniper.id).click();
 
     await expect(f.page.page).toHaveURL(new RegExp(`doc=${encodeURIComponent(f.juniper.id)}`), WRITE);
-    await expect(f.page.title).toContainText(JUNIPER);
+    await expect(f.page.title).toHaveValue(JUNIPER);
   });
 
   test('CN-EMBED-003 EX-3 + opens an embed under the line with title, Task, To do, Dana Cole, Due Feb 20, Open and the task\'s text; + is now −; the plan has no new version', { tag: ['@po-1855'] }, async ({
@@ -326,26 +326,28 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
     expect(all).not.toContain(HIDDEN_BODY);
   });
 
-  test('CN-EMBED-010 EX-10 Dana\'s embed of her task in review shows her draft, labelled "Your draft · In review", and her edits go into that draft', { tag: ['@po-1855'] }, async ({
+  test('CN-EMBED-010 EX-10 Dana\'s embed of her document in review shows her draft, labelled "Your draft · In review", and her edits go into that draft', { tag: ['@po-1855'] }, async ({
     primary_user,
     secondary_user,
     commonFunction,
   }) => {
+    // Tasks publish on every save (board work skips review), so the node holding a waiting draft is a linked document.
     const f = await fernhill(primary_user, commonFunction, 'embed-own-draft', { person: 'write', secondary: secondary_user });
     const dana = f.other;
+    const runbookBody = await f.api.bodyOf(f.nest.id, f.runbook.id);
     await f.api.governNest(f.nest.id);
-    await dana.api.updateDocument(f.nest.id, f.juniper.id, { content: `${JUNIPER_BODY}\n\nDraft: offer two seats free.` });
-    await dana.api.submitForReview(f.nest.id, f.juniper.id);
+    await dana.api.updateDocument(f.nest.id, f.runbook.id, { content: `${runbookBody}\n\nDraft: open the doors at eight.` });
+    await dana.api.submitForReview(f.nest.id, f.runbook.id);
     await dana.page.gotoDocument(f.nest.id, f.plan.id);
 
-    await dana.page.openEmbed(f.juniper.id);
+    await dana.page.openEmbed(f.runbook.id);
 
-    const embed = dana.page.embed(f.juniper.id);
+    const embed = dana.page.embed(f.runbook.id);
     await expect(embed).toContainText('Your draft · In review', WRITE);
-    await expect(dana.page.embedBody(f.juniper.id)).toContainText('Draft: offer two seats free.');
-    await dana.page.typeInEmbed(f.juniper.id, NEW_LINE);
-    await expect.poll(() => dana.api.bodyOf(f.nest.id, f.juniper.id), WRITE).toContain(NEW_LINE);
-    expect(await f.api.approvedBodyOf(f.nest.id, f.juniper.id)).not.toContain(NEW_LINE);
+    await expect(dana.page.embedBody(f.runbook.id)).toContainText('Draft: open the doors at eight.');
+    await dana.page.typeInEmbed(f.runbook.id, NEW_LINE);
+    await expect.poll(() => dana.api.bodyOf(f.nest.id, f.runbook.id), WRITE).toContain(NEW_LINE);
+    expect(await f.api.approvedBodyOf(f.nest.id, f.runbook.id)).not.toContain(NEW_LINE);
   });
 
   test('CN-EMBED-011 EX-11 while Dana\'s draft is in review, Priya\'s embed shows the published version, labelled "Published · version N"', { tag: ['@po-1855'] }, async ({
@@ -353,23 +355,25 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
     secondary_user,
     commonFunction,
   }) => {
+    // Tasks publish on every save (board work skips review), so the node holding a waiting draft is a linked document.
     const f = await fernhill(primary_user, commonFunction, 'embed-others-draft', { person: 'write', secondary: secondary_user });
-    // Two more published versions: the published one is version 3.
-    await f.api.updateDocument(f.nest.id, f.juniper.id, { content: `${JUNIPER_BODY}\n\nPricing v2.` });
-    await f.api.updateDocument(f.nest.id, f.juniper.id, { content: `${JUNIPER_BODY}\n\nPricing v3.` });
+    const runbookBody = await f.api.bodyOf(f.nest.id, f.runbook.id);
+    // Two more published versions before review is on.
+    await f.api.updateDocument(f.nest.id, f.runbook.id, { content: `${runbookBody}\n\nDoors v2.` });
+    await f.api.updateDocument(f.nest.id, f.runbook.id, { content: `${runbookBody}\n\nDoors v3.` });
     await f.api.governNest(f.nest.id);
-    await f.other.api.updateDocument(f.nest.id, f.juniper.id, { content: `${JUNIPER_BODY}\n\nDraft: offer two seats free.` });
-    await f.other.api.submitForReview(f.nest.id, f.juniper.id);
-    const published = await f.api.approvedVersion(f.nest.id, f.juniper.id);
+    await f.other.api.updateDocument(f.nest.id, f.runbook.id, { content: `${runbookBody}\n\nDraft: open the doors at eight.` });
+    await f.other.api.submitForReview(f.nest.id, f.runbook.id);
+    const published = await f.api.approvedVersion(f.nest.id, f.runbook.id);
     expect(published).not.toBeNull();
     await f.page.gotoDocument(f.nest.id, f.plan.id);
 
-    await f.page.openEmbed(f.juniper.id);
+    await f.page.openEmbed(f.runbook.id);
 
-    const embed = f.page.embed(f.juniper.id);
+    const embed = f.page.embed(f.runbook.id);
     await expect(embed).toContainText(`Published · version ${published}`, WRITE);
-    await expect(f.page.embedBody(f.juniper.id)).toContainText('Pricing v3.');
-    await expect(f.page.embedBody(f.juniper.id)).not.toContainText('Draft: offer two seats free.');
+    await expect(f.page.embedBody(f.runbook.id)).toContainText('Doors v3.');
+    await expect(f.page.embedBody(f.runbook.id)).not.toContainText('Draft: open the doors at eight.');
   });
 
   test('CN-EMBED-012 EX-12 a deleted task\'s open embed says "This item was deleted" and closes; its link is broken with no +, and its checkbox ticks as plain text', { tag: ['@po-1855'] }, async ({
@@ -503,7 +507,7 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
     await expect(embed).toContainText("Couldn't open this item", WRITE);
     const retry = embed.getByRole('button', { name: 'Try again' });
     await expect(retry).toBeVisible();
-    await expect(f.page.title).toContainText(PLAN);
+    await expect(f.page.title).toHaveValue(PLAN);
     await expect(f.page.link(f.venue.id)).toBeVisible();
     expect(await f.api.bodyOf(f.nest.id, f.plan.id)).toBe(planBody);
     await f.page.page.unroute(fail);

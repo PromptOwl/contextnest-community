@@ -52,7 +52,7 @@ test.describe('Make tasks and documents from a selection', { tag: ['@regression'
   const cleanups = [];
   test.afterEach(async () => {
     while (cleanups.length > 0) {
-      await cleanups.pop()().catch(() => {});
+      await Promise.resolve().then(cleanups.pop()).catch(() => {});
     }
   });
 
