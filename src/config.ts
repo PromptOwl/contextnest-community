@@ -661,13 +661,13 @@ export const config = {
     return process.env.ENV_FILE_PATH || join(dataRoot(), ".env");
   },
   /**
-   * Usage telemetry and product analytics. Unset: on only for PromptOwl's
-   * hosted service (SHARED_DEPLOYMENT), off on a self-hosted server. Any
-   * explicit value wins: "false" is off, anything else on.
+   * Usage telemetry and product analytics. Off unless set: a self-hosted
+   * server sends nothing. PromptOwl's own Cloud Run deploys set it to "true"
+   * (deploy-dev.yml, release.yml). Any value but "false" is on.
    */
   get TELEMETRY_ENABLED() {
     const v = process.env.TELEMETRY_ENABLED?.trim();
-    return v ? v !== "false" : this.SHARED_DEPLOYMENT;
+    return !!v && v !== "false";
   },
   get TELEMETRY_INTERVAL_MS() {
     return parseInt(process.env.TELEMETRY_INTERVAL_MS || "3600000", 10);

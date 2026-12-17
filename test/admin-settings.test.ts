@@ -237,20 +237,19 @@ describe("/admin/settings — validation", () => {
     expect(healthDefault.data.posthog_key).toBe(PROMPTOWL_POSTHOG_KEY);
   });
 
-  it("telemetry is off by default on a self-hosted server, on for the hosted service", async () => {
+  it("telemetry is off unless set; PromptOwl's deploys set it on", async () => {
     const app = await createTestApp("key", { ownerEmail: OWNER_EMAIL });
     const health = async () => (await jsonRequest(app, "GET", "/health")).data.posthog_key;
 
+    // Self-hosted, nothing set: off, even on a server hosting several orgs.
     expect(await health()).toBeNull();
-    // PromptOwl's hosted service: on, with PromptOwl's PostHog project.
     process.env.SHARED_DEPLOYMENT = "true";
-    expect(await health()).toBe(PROMPTOWL_POSTHOG_KEY);
-    // An explicit value beats the default either way.
-    process.env.TELEMETRY_ENABLED = "false";
     expect(await health()).toBeNull();
-    process.env.SHARED_DEPLOYMENT = "false";
+    // What deploy-dev.yml and release.yml set: on, with PromptOwl's project.
     process.env.TELEMETRY_ENABLED = "true";
     expect(await health()).toBe(PROMPTOWL_POSTHOG_KEY);
+    process.env.TELEMETRY_ENABLED = "false";
+    expect(await health()).toBeNull();
   });
 
   it("rejects an out-of-range max_body_bytes", async () => {

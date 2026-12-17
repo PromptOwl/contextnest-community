@@ -76,4 +76,5 @@ jobs:
         env:
           IMAGE_REPO: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT }}/cloud-run-source-deploy/${{ env.SERVICE }}
           IMAGE_TAG: ${{ steps.tag.outputs.tag }}
-        run: gcloud run deploy "$SERVICE" --image="$IMAGE_REPO:$IMAGE_TAG" --project="$PROJECT" --region="$REGION"
+        # Telemetry is off by default (self-hosted); PromptOwl's own deploys turn it on.
+        run: gcloud run deploy "$SERVICE" --image="$IMAGE_REPO:$IMAGE_TAG" --project="$PROJECT" --region="$REGION" --update-env-vars=TELEMETRY_ENABLED=true

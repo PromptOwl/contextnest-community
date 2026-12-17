@@ -9,7 +9,7 @@ export const POSTHOG_KEY_MIN_TOKEN = 20;
 /** PromptOwl's own PostHog project: where product analytics goes unless an
  *  operator sets their own POSTHOG_KEY. A public client key by design (every
  *  browser that loads the app sends it). Sent only while TELEMETRY_ENABLED is
- *  on, which by default is PromptOwl's hosted service only. */
+ *  on: off by default, on in PromptOwl's own Cloud Run deploys. */
 export const PROMPTOWL_POSTHOG_KEY = "phc_9aDcdCSlwFG7iGlnbtdke50bPNHEDlGUJe2fwNaTGgX";
 
 export function posthogKeyError(value: string): string | null {

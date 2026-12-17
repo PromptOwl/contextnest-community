@@ -217,4 +217,5 @@ jobs:
           docker buildx imagetools create --tag "$TARGET:$VERSION" "$SOURCE:$VERSION"
 
       - name: Deploy to Cloud Run
-        run: gcloud run deploy community-nest --image="$TARGET:$VERSION" --project=theowl-462315 --region=us-central1
+        # Telemetry is off by default (self-hosted); PromptOwl's own deploys turn it on.
+        run: gcloud run deploy community-nest --image="$TARGET:$VERSION" --project=theowl-462315 --region=us-central1 --update-env-vars=TELEMETRY_ENABLED=true
