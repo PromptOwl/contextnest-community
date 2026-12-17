@@ -58,14 +58,15 @@ export function routeShape(value: string, origin: string): string {
 }
 
 /** An API path cut to its route words, for events that name the call that
- *  failed (plan_limit_hit). Every segment that is not a plain lower-case word
- *  becomes `:id`, and so does the segment after `nests`: that drops nest ids
- *  and slugs, encoded document ids (`nodes%2F…`), emails and job ids, so no
- *  name from a nest reaches PostHog. The query goes. */
+ *  failed (plan_limit_hit). REST paths alternate collection and id
+ *  (`/nests/:id/members/:id`), so every second segment becomes `:id`, and a
+ *  collection segment that is not a plain lower-case word does too. That drops
+ *  nest, team, tag and user names, encoded document ids, emails and job ids,
+ *  so no name from a nest reaches PostHog. The query goes. */
 export function apiShape(path: string): string {
   const segs = path.split(/[?#]/)[0].split("/");
   return segs
-    .map((seg, i) => (seg && (segs[i - 1] === "nests" || !/^[a-z][a-z_-]*$/.test(seg)) ? ":id" : seg))
+    .map((seg, i) => (seg && (i % 2 === 0 || !/^[a-z][a-z_-]*$/.test(seg)) ? ":id" : seg))
     .join("/");
 }
 

@@ -6804,13 +6804,12 @@ export type DistillStart =
   | { mode: "server"; job: DistillJobView }
   | { mode: "agent"; reason: string; prompt: string; ontology_id: string };
 
-/** distill_started, with mode: "server" runs here and later sends distill_completed
- *  or distill_failed; "agent" hands a prompt to the person's own agent, which this
- *  page never hears back from. */
 /** `distill_started` once the server accepted the start, with the mode it
- *  chose. A refused start (plan limit, bad source) is not counted here: it
- *  shows up as plan_limit_hit or as the form's error, so the started-to-finished
- *  step only measures runs that actually began. */
+ *  chose: "server" runs here and later sends distill_completed or
+ *  distill_failed; "agent" hands a prompt to the person's own agent, which this
+ *  page never hears back from. A refused start (plan limit, bad source) is not
+ *  counted here: it shows up as plan_limit_hit or as the form's error, so the
+ *  started-to-finished step only measures runs that actually began. */
 function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
   return call.then((out) => {
     track("distill_started", { ...props, mode: out.mode });
@@ -6830,7 +6829,7 @@ export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
 /** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
-  distillTracked(request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }), { from: "onboarding" });
+  distillTracked(request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }), { source_kind: "site", from: "onboarding" });
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** The Distill page: a typed source, and the last runs of the caller. */
 export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>

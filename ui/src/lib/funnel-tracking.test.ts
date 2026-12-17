@@ -13,8 +13,10 @@ describe("apiShape", () => {
   it("keeps route words and replaces ids, slugs, document ids and emails", () => {
     expect(apiShape("/nests/acme-handbook/nodes/nodes%2Fprojects%2Fsecret-plan?x=1")).toBe("/nests/:id/nodes/:id");
     expect(apiShape("/nests/0918c6ae-07a2-4ba2-b0b8-cd8f254b23a2/members/jo@example.com")).toBe("/nests/:id/members/:id");
-    expect(apiShape("/distill/jobs")).toBe("/distill/jobs");
-    expect(apiShape("/onboarding/nest")).toBe("/onboarding/nest");
+    expect(apiShape("/teams/marketing/members")).toBe("/teams/:id/members");
+    expect(apiShape("/tags/secret-launch")).toBe("/tags/:id");
+    expect(apiShape("/users/jo-handle/nests")).toBe("/users/:id/nests");
+    expect(apiShape("/onboarding/nest")).toBe("/onboarding/:id");
   });
 });
 
