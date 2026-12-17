@@ -169,6 +169,12 @@ async function editStewardOf(nestId: string, nodeId: string, userEmail: string):
   );
 }
 
+/** po-1568: the one rule for "this view-only member sees this draft": a write
+ *  grant, their own draft (seesOwnDraft), or an editor/reviewer steward row. */
+async function seesDraftOf(nestId: string, nodeId: string, userId: string, userEmail: string): Promise<boolean> {
+  return (await seesOwnDraft(nestId, nodeId, userId, userEmail)) || (await editStewardOf(nestId, nodeId, userEmail));
+}
+
 /**
  * po-1568: a view-only member (read at most) is served the approved version of
  * a node whose working copy is an unpublished draft — unless they edit it (a
@@ -178,15 +184,17 @@ async function editStewardOf(nestId: string, nodeId: string, userEmail: string):
 export async function withheldDraft(nestId: string, nodeId: string, userId: string): Promise<boolean> {
   const access = await resolveNestAccess(nestId, userId);
   if (!access.viewOnly || isChannelId(nodeId) || isConversationId(nodeId)) return false;
+  // Only governance has approval: an ungoverned nest keeps full read, leftover draft rows included.
+  if (!(await isStewardshipEnabled(nestId))) return false;
   if ((await unpublishedNodeIds(nestId, nodeId)).length === 0) return false;
   const email = access.callerEmail ?? "";
-  return !(await seesOwnDraft(nestId, nodeId, userId, email)) && !(await editStewardOf(nestId, nodeId, email));
+  return !(await seesDraftOf(nestId, nodeId, userId, email));
 }
 
 /** List form of `withheldDraft`: one nest-wide query, plus two for the exceptions. */
 export async function withheldDrafts(nestId: string, userId: string): Promise<Set<string>> {
   const access = await resolveNestAccess(nestId, userId);
-  if (!access.viewOnly) return new Set();
+  if (!access.viewOnly || !(await isStewardshipEnabled(nestId))) return new Set();
   const ids = (await unpublishedNodeIds(nestId)).filter((id) => !isChannelId(id) && !isConversationId(id));
   if (ids.length === 0) return new Set();
   const email = access.callerEmail ?? "";
@@ -250,11 +258,11 @@ export async function versionHistoryScope(
   const publicReader = access.isPublicReader;
   const identities = !publicReader && !opts.readOnlyKey && !(await isHeadlessIdentity(userId));
   // po-1568: a view-only member sees the history a public reader sees (names
-  // kept), unless they edit this document (a write grant or an editor steward).
+  // kept), unless they see this document's draft (the same rule as the body).
   const viewer =
     !!access.viewOnly &&
-    (await resolveNodeGrant(nestId, userId, nodeId)) !== "write" &&
-    !(await editStewardOf(nestId, nodeId, access.callerEmail ?? userEmail));
+    (await isStewardshipEnabled(nestId)) &&
+    !(await seesDraftOf(nestId, nodeId, userId, access.callerEmail ?? userEmail));
   if (!publicReader && !viewer) return { approvedOnly: false, approvedVersion: null, ownDraftVersion: null, identities };
   const approvedVersion = await getApprovedVersion(nestId, nodeId);
   const liveVersion = typeof opts.liveVersion === "function" ? await opts.liveVersion() : opts.liveVersion;

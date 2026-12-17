@@ -14,7 +14,7 @@
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
 import { bodyOnly } from "../nodes/service.js";
-import { canReadNode, approvedOnlyFor } from "../governance/access-guard.js";
+import { canReadNode, approvedOnlyFor, withheldDraft } from "../governance/access-guard.js";
 import { getApprovedVersion } from "../governance/version-service.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { ValidationError, NotFoundError, ForbiddenError } from "../shared/errors.js";
@@ -85,6 +85,8 @@ export async function queryTableNode(
     // given. Contain it here, or `../<otherNest>/nodes/x` reads another nest.
     const id = assertSafeNodeId(ref.trim());
     if (!(await canRead(id))) {
+      // po-1568: a draft withheld from a view-only member answers as a missing table.
+      if (await withheldDraft(nestId, id, caller.userId)) throw new NotFoundError(`Table not found: ${ref}`);
       throw new ForbiddenError("Access denied — no steward assignment for this node");
     }
     try {
