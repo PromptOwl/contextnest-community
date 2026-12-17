@@ -19,16 +19,26 @@ import type { ContextNode, ViewMeta } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { engineCache } from "../nodes/engine.js";
-import { bodyOnly } from "../nodes/service.js";
 import { filterAccessible, resolveCallerEmail } from "../governance/access-guard.js";
 import { getApprovedVersion, getApprovedVersions, getVersion } from "../governance/version-service.js";
-import { isPublicReader, resolveNestPermission } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { queryTableNode } from "../tables/query.js";
 import { summarizeNodes } from "./summary.js";
 import { NotFoundError, ForbiddenError, ValidationError } from "../shared/errors.js";
-import { blockIdOf, blockKindOf, resolveBlocks, servedBlocks } from "./core.js";
-import type { AuthorInfo, ErrorCode, FrameViewer, NodeSummary, Principal, TableRows, ViewDeps } from "./core.js";
+import { blockIdOf, blockKindOf, orderTaskRows, resolveBlocks, servedBlocks, stageOf, taskExcerpt, visibleRank } from "./core.js";
+import type {
+  AuthorInfo, ErrorCode, FrameViewer, NodeSummary, Principal, TableRows, TaskFieldDef, TaskRow, TaskRowsResult, ViewDeps,
+} from "./core.js";
+import { bodyOnly, toNodeResponse } from "../nodes/service.js";
+import { TASK_NODE_TYPE } from "../nodes/task-fields.js";
+import { ticketFromTag, ticketTagOf, effectivePriorities } from "../nodes/task-rules.js";
+import { addComputedFields, appliesTo, listFieldDefinitions, type FieldDefinition } from "../nodes/custom-fields.js";
+import { nestTaskRules } from "../nests/service.js";
+import { getBoard, type Board } from "../nests/board-service.js";
+import { boardConfigOf, boardSummary, columnKeysOf, layoutKeyOf, resolvedColumns, type BoardConfig } from "../nests/board-items.js";
+import { addedToNest, listNestPeople } from "../nests/people-service.js";
+import { getDisplayState } from "../governance/version-service.js";
 import { hasViewTag, VIEW_VIEWER_TAG } from "./app-mode.js";
 import { displayNames } from "../channels/message-meta.js";
 
@@ -66,6 +76,116 @@ async function visibleTo(nestId: string, ids: string[], p: Principal[]): Promise
     left = kept.map((n) => n.id);
   }
   return new Set(left);
+}
+
+/**
+ * The documents a selector matches that every principal may read, and the
+ * readable set it was evaluated over. An approved-only principal is entitled
+ * to approved VALUES, not just approved ids: a live copy's `status:
+ * published` is a claim, not a review, so evaluation runs over each node's
+ * approved version. Members see live copies: published ones, plus drafts
+ * when `drafts` (a task row shows a task in review as it now reads).
+ */
+async function selectDocs(
+  nestId: string,
+  selector: string,
+  p: Principal[],
+  drafts: boolean,
+): Promise<{ matched: ContextNode[]; seen: Set<string> }> {
+  const { storage, versions: versionManager } = await engineCache.get(nestId);
+  const all = await storage.discoverDocuments();
+  let docs = all.filter((d) => (drafts || isPublished(d)) && !isForgotten(d));
+  if (p.some((x) => x.approvedOnly)) {
+    const approved = await getApprovedVersions(nestId);
+    const live = all.filter((d) => !isForgotten(d) && !isRejected(d));
+    const rebuilt: ContextNode[] = [];
+    for (const d of live) {
+      const v = approved.get(d.id);
+      if (v == null) continue;
+      try {
+        const raw = await versionManager.reconstructVersion(d.id, v);
+        const past = parseDocument(`${d.id}.md`, raw, d.id);
+        rebuilt.push({ ...past, id: d.id, frontmatter: { ...past.frontmatter, status: "published" as any } });
+      } catch {
+        /* an unreadable approved version is simply not listed */
+      }
+    }
+    docs = rebuilt;
+  }
+  const seen = await visibleTo(nestId, docs.map((d) => d.id), p);
+  const documents = docs.filter((d) => seen.has(d.id));
+  // The engine evaluates the selector over the reader's own scope, as it
+  // asks: a node nobody in `p` may read cannot even steer the result.
+  const matched = await evaluate(parseSelector(selector), {
+    resolver: new Resolver({ documents }),
+  });
+  return { matched: matched.filter((d) => seen.has(d.id) && (drafts || isPublished(d))), seen };
+}
+
+const fieldDefOf = (d: FieldDefinition): TaskFieldDef => ({
+  key: d.key,
+  label: d.label,
+  type: d.type,
+  options: [...d.options],
+  unit: d.unit,
+  required: d.required,
+});
+
+/**
+ * Task documents as TaskRows, keyed by id: the node response every other
+ * surface reads (toNodeResponse, with computed fields), plus the stage and,
+ * on a board, the column and the rank among what every principal can read.
+ */
+async function taskRowsOf(
+  nestId: string,
+  docs: ContextNode[],
+  p: Principal[],
+  board?: { cfg: BoardConfig; readable: Set<string> },
+): Promise<Map<string, TaskRow>> {
+  const out = new Map<string, TaskRow>();
+  if (docs.length === 0) return out;
+  const approvedOnly = p.some((x) => x.approvedOnly);
+  const [rules, defs, display] = await Promise.all([
+    nestTaskRules(nestId),
+    listFieldDefinitions(nestId),
+    approvedOnly ? null : getDisplayState(nestId),
+  ]);
+  const taskDefs = defs.filter((d) => appliesTo(d, TASK_NODE_TYPE));
+  const nodes = addComputedFields(docs.map(toNodeResponse), defs);
+  const lk = board ? layoutKeyOf(board.cfg) : "";
+  for (const n of nodes) {
+    const body = String(n.content ?? "").trim();
+    const { excerpt, truncated } = taskExcerpt(body);
+    const ticketTag = ticketTagOf(n.tags);
+    const columns = board ? columnKeysOf(n, board.cfg) : undefined;
+    const rankKey = columns ? `${lk}::${columns[0]}` : undefined;
+    out.set(n.id, {
+      id: n.id,
+      title: n.title,
+      body,
+      excerpt,
+      excerpt_truncated: truncated,
+      status: approvedOnly ? "published" : (display?.statuses.get(n.id) ?? n.status),
+      stage: stageOf(n.tags, rules),
+      ...(board
+        ? {
+            columns,
+            rank_key: rankKey,
+            rank: visibleRank(board.cfg.ranks?.[rankKey!] ?? [], n.id, board.readable),
+          }
+        : {}),
+      assignee: n.assignee ?? null,
+      due: n.due ?? null,
+      priority: n.priority ?? null,
+      parent: n.parent ?? null,
+      tags: n.tags,
+      ticket: (ticketTag && ticketFromTag(ticketTag)) || null,
+      fields: Object.fromEntries(taskDefs.map((d) => [d.key, n.fields?.[d.key] ?? null])),
+      version: n.version,
+      updated_at: n.updated_at == null ? null : String(n.updated_at),
+    });
+  }
+  return out;
 }
 
 export function createViewDeps(): ViewDeps {
@@ -113,47 +233,55 @@ export function createViewDeps(): ViewDeps {
     },
 
     async selectNodes(nestId, selector, p) {
-      const { storage, versions: versionManager } = await engineCache.get(nestId);
-      const all = await storage.discoverDocuments();
-      let docs = all.filter((d) => isPublished(d) && !isForgotten(d));
-      // An approved-only principal is entitled to approved VALUES, not just
-      // approved ids: a live copy's `status: published` is a claim, not a
-      // review. Evaluate and project over each node's approved version.
-      if (p.some((x) => x.approvedOnly)) {
-        const approved = await getApprovedVersions(nestId);
-        const live = all.filter((d) => !isForgotten(d) && !isRejected(d));
-        const rebuilt: ContextNode[] = [];
-        for (const d of live) {
-          const v = approved.get(d.id);
-          if (v == null) continue;
-          try {
-            const raw = await versionManager.reconstructVersion(d.id, v);
-            const past = parseDocument(`${d.id}.md`, raw, d.id);
-            rebuilt.push({ ...past, id: d.id, frontmatter: { ...past.frontmatter, status: "published" as any } });
-          } catch {
-            /* an unreadable approved version is simply not listed */
-          }
+      const { matched } = await selectDocs(nestId, selector, p, false);
+      const tasks = matched.filter((d) => d.frontmatter.type === TASK_NODE_TYPE);
+      const rows = tasks.length ? await taskRowsOf(nestId, tasks, p) : new Map<string, TaskRow>();
+      return matched.map(
+        (d): NodeSummary => ({
+          id: d.id,
+          title: String(d.frontmatter.title ?? d.id),
+          ...(typeof d.frontmatter.version === "number" ? { version: d.frontmatter.version } : {}),
+          ...(d.frontmatter.status ? { status: String(d.frontmatter.status) } : {}),
+          tags: (d.frontmatter.tags ?? []) as string[],
+          ...(rows.has(d.id) ? { task: rows.get(d.id)! } : {}),
+        }),
+      );
+    },
+
+    async taskRows(nestId, q, p): Promise<TaskRowsResult | { error: ErrorCode }> {
+      const viewer = p[0];
+      if (!viewer) return { error: "not_found" };
+      // The board, as every principal may see it (someone else's private board is not there).
+      let board: Board | undefined;
+      let cfg: BoardConfig | undefined;
+      if (q.board) {
+        try {
+          for (const x of p) board = await getBoard(nestId, q.board, x.userId);
+        } catch (err) {
+          if (err instanceof NotFoundError || err instanceof ForbiddenError) return { error: "not_found" };
+          throw err;
         }
-        docs = rebuilt;
+        cfg = await boardConfigOf(nestId, board!);
       }
-      const seen = await visibleTo(nestId, docs.map((d) => d.id), p);
-      const documents = docs.filter((d) => seen.has(d.id));
-      // The engine evaluates the selector over the reader's own scope, as it
-      // asks: a node nobody in `p` may read cannot even steer the result.
-      const matched = await evaluate(parseSelector(selector), {
-        resolver: new Resolver({ documents }),
-      });
-      return matched
-        .filter((d) => seen.has(d.id) && isPublished(d))
-        .map(
-          (d): NodeSummary => ({
-            id: d.id,
-            title: String(d.frontmatter.title ?? d.id),
-            ...(typeof d.frontmatter.version === "number" ? { version: d.frontmatter.version } : {}),
-            ...(d.frontmatter.status ? { status: String(d.frontmatter.status) } : {}),
-            tags: (d.frontmatter.tags ?? []) as string[],
-          }),
-        );
+      const { matched, seen } = await selectDocs(nestId, q.select, p, true);
+      const tasks = matched.filter((d) => d.frontmatter.type === TASK_NODE_TYPE && (!q.ids || q.ids.includes(d.id)));
+      const byId = await taskRowsOf(nestId, tasks, p, cfg && { cfg, readable: seen });
+      const ordered = orderTaskRows([...byId.values()], cfg && { columns: resolvedColumns(cfg).order ?? [] });
+      const limit = q.ids ? ordered.length : q.limit;
+      const [rules, defs, people] = await Promise.all([
+        nestTaskRules(nestId),
+        listFieldDefinitions(nestId),
+        listNestPeople(nestId),
+      ]);
+      return {
+        rows: ordered.slice(0, limit),
+        truncated: ordered.length > limit,
+        field_defs: defs.filter((d) => appliesTo(d, TASK_NODE_TYPE)).map(fieldDefOf),
+        priorities: effectivePriorities(rules).map((x) => ({ key: x.key, label: x.label })),
+        stages: [...rules.stage_order],
+        assignees: people.filter((x) => addedToNest(x) && !x.partial).map((x) => ({ email: x.email, name: x.name ?? x.email })),
+        ...(board && cfg ? { board: boardSummary(board, cfg) } : {}),
+      };
     },
 
     async tableRows(nestId, id, approvedOnly, p): Promise<TableRows | { error: ErrorCode }> {
@@ -257,23 +385,44 @@ export async function authorInfos(nestId: string, emails: string[]): Promise<Aut
       out.push({ email, userId: row.id, isSystem: true, nestPermission: "none" });
       continue;
     }
+    // A server admin who was never added to the nest is not one of its
+    // writers: admin access to every nest is not a vouch for this one's code.
+    const access = await resolveNestAccess(nestId, row.id);
     out.push({
       email,
       userId: row.id,
       isSystem: false,
-      nestPermission: await resolveNestPermission(nestId, row.id),
-      approvedOnly: await isPublicReader(nestId, row.id),
+      nestPermission: access.serverAdmin ? "none" : access.permission,
+      approvedOnly: access.isPublicReader,
     });
   }
   return out;
 }
 
 export async function viewerPrincipal(nestId: string, userId: string): Promise<Principal> {
+  const access = await resolveNestAccess(nestId, userId);
   return {
     userId,
     email: await resolveCallerEmail(userId),
-    approvedOnly: await isPublicReader(nestId, userId),
+    approvedOnly: access.isPublicReader,
+    ...(access.isPublicReader ? { visibility: access.visibility === "public" ? "public" : "org" } : {}),
   };
+}
+
+/**
+ * Someone the nest itself was given to (owner, collaborator, steward, team
+ * member) — not a visibility-only reader, a document or folder grantee, an
+ * access key, or a server admin through the admin override alone. Only they
+ * get a view's write bridge.
+ */
+export async function isViewMember(nestId: string, userId: string): Promise<boolean> {
+  const access = await resolveNestAccess(nestId, userId);
+  return isChatMember(access) && !access.isHeadlessReader;
+}
+
+/** A server admin who reaches this nest only through the admin override. */
+export async function isServerAdminOnly(nestId: string, userId: string): Promise<boolean> {
+  return !!(await resolveNestAccess(nestId, userId)).serverAdmin;
 }
 
 /** The viewer as a `view:viewer` frame sees them: display name, else email. */

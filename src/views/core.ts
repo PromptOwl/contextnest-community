@@ -20,7 +20,14 @@
  *  - The JSON is escaped so it can never leave its <script> element.
  */
 import type { ViewMeta } from "@promptowl/contextnest-engine";
-import { VIEW_BLOCK_KINDS } from "@promptowl/contextnest-engine";
+import { VIEW_BLOCK_KINDS, VIEW_LIST_FIELDS, VIEW_LIST_TASK_FIELDS, VIEW_TASK_FIELDS } from "@promptowl/contextnest-engine";
+import { bareTag, stageNamespaceOf, tagNamespace } from "../nodes/task-rules.js";
+
+/** What a task-bound data block may ask for per task: the engine's list, not a copy. */
+export { VIEW_TASK_FIELDS };
+export type TaskField = (typeof VIEW_TASK_FIELDS)[number];
+/** Task fields that only mean something on a board. */
+const BOARD_FIELDS: readonly string[] = ["columns", "rank_key", "rank"];
 
 /** Caps (spec §2.3). Exported so tests and callers share one set of numbers. */
 export const CAPS = {
@@ -32,6 +39,8 @@ export const CAPS = {
   MAX_NEST_DATA_BYTES: 1048576,
   /** A `summary` block's `max_nodes` when it sets none. */
   DEFAULT_SUMMARY_NODES: 25,
+  /** A task row's `excerpt`: the first this many code points of its body. */
+  TASK_EXCERPT_CHARS: 280,
 } as const;
 
 export type Caps = { readonly [K in keyof typeof CAPS]: number };
@@ -50,8 +59,62 @@ export const ERROR_CODES = [
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
-/** Someone whose read access bounds what a view resolves to. */
-export type Principal = { userId: string; email: string; approvedOnly: boolean };
+/** Someone whose read access bounds what a view resolves to. `visibility`
+ *  is set only for an approved-only principal: which nest visibility let
+ *  them in. A public reader never sees who a task is assigned to. */
+export type Principal = { userId: string; email: string; approvedOnly: boolean; visibility?: "org" | "public" };
+
+/** One task as a live view reads it, before projection to the block's fields. */
+export interface TaskRow {
+  id: string;
+  title: string;
+  /** The full served body. */
+  body: string;
+  excerpt: string;
+  excerpt_truncated: boolean;
+  status: string;
+  stage: string | null;
+  /** Board only. */
+  columns?: string[];
+  rank_key?: string;
+  rank?: number | null;
+  assignee: string | null;
+  due: string | null;
+  priority: string | null;
+  parent: string | null;
+  tags: string[];
+  ticket: string | null;
+  /** Every field definition that applies to tasks, key → value or null. */
+  fields: Record<string, unknown>;
+  version: number;
+  updated_at: string | null;
+}
+
+/** A field definition as a live view's pickers need it. */
+export type TaskFieldDef = {
+  key: string;
+  label: string;
+  type: string;
+  options: string[];
+  unit: string | null;
+  required: boolean;
+};
+
+/** A board's column order, for ordering task rows. */
+export interface BoardOrder {
+  columns: string[];
+}
+
+/** What `ViewDeps.taskRows` hands back: rows in order, already limited. */
+export interface TaskRowsResult {
+  rows: TaskRow[];
+  truncated: boolean;
+  field_defs: TaskFieldDef[];
+  priorities: { key: string; label: string }[];
+  stages: string[];
+  assignees: { email: string; name: string }[];
+  board?: { id: string; name: string; dimension: string; tag_namespace?: string };
+}
 
 /** One member of a `list` block, before field projection. */
 export interface NodeSummary {
@@ -60,6 +123,8 @@ export interface NodeSummary {
   version?: number;
   status?: string;
   tags?: string[];
+  /** Set when the member is a task: its task values. */
+  task?: TaskRow;
 }
 
 export type TableRows = { columns: string[]; rows: Record<string, unknown>[] };
@@ -92,6 +157,14 @@ export interface ViewDeps {
   /** Published nodes matching an engine selector, in selector order,
    *  evaluated over the documents visible to `p`. */
   selectNodes(nestId: string, selector: string, p: Principal[]): Promise<NodeSummary[]>;
+  /** The tasks a selector matches that every principal can read, in board
+   *  order (else newest first), at most `limit`. Approved values for
+   *  approved-only principals. */
+  taskRows(
+    nestId: string,
+    q: { select: string; fields: TaskField[]; limit: number; board?: string; ids?: string[] },
+    p: Principal[],
+  ): Promise<TaskRowsResult | { error: ErrorCode }>;
   /** A table node's rows (approved rows when `approvedOnly`). */
   tableRows(
     nestId: string,
@@ -125,6 +198,8 @@ export type ResolvedBlock =
       columns: string[];
       rows: Record<string, unknown>[];
       truncated?: true;
+      /** Set for a task-bound block (`data {select}`). */
+      task?: TaskBlock;
     })
   | (BlockBase & { kind: "callout"; ok: true; text: string; tone: "info" | "warning" })
   | (BlockBase & { kind: "html"; ok: true; artifactId: string; dataFrom: string[] })
@@ -140,13 +215,185 @@ export type ResolvedBlock =
     })
   | (BlockBase & { ok: false; error: ErrorCode });
 
+/** What a task-bound data block carries beyond its rows. */
+export interface TaskBlock {
+  fields: TaskField[];
+  board?: string;
+  /** Row ids, in order. */
+  ids: string[];
+  /** Parents of the rows that every principal can read. */
+  parents: string[];
+  /** Row id → its rank key (board only). */
+  rankKeys?: Record<string, string>;
+  /** The rest of the nest-data entry: pickers and the board. */
+  extra: Omit<TaskRowsResult, "rows" | "truncated">;
+}
+
 export type NestDataEntry = Record<string, unknown> & { ok: boolean };
 export type NestData = Record<string, NestDataEntry>;
 
 type RawBlock = Record<string, unknown> & { id?: unknown };
 
 const KINDS: ReadonlySet<string> = new Set(VIEW_BLOCK_KINDS);
-const LIST_FIELDS = ["id", "title", "version", "status", "tags"] as const;
+const LIST_FIELDS: readonly string[] = [...VIEW_LIST_FIELDS, ...VIEW_LIST_TASK_FIELDS];
+
+// ─── Tasks ──────────────────────────────────────────────────────────────
+
+/** The first `max` code points of a body (never half a surrogate pair). */
+export function taskExcerpt(body: string, max: number = CAPS.TASK_EXCERPT_CHARS): { excerpt: string; truncated: boolean } {
+  const chars = Array.from(body);
+  return chars.length > max ? { excerpt: chars.slice(0, max).join(""), truncated: true } : { excerpt: body, truncated: false };
+}
+
+/** The value of a task's tag in the stage namespace, or null. */
+export function stageOf(
+  tags: string[],
+  rules: { default_stage_tag: string | null; exclusive_namespaces: string[] },
+): string | null {
+  const ns = stageNamespaceOf(rules);
+  if (!ns) return null;
+  const tag = tags.map(bareTag).find((t) => tagNamespace(t) === ns);
+  return tag ? tag.slice(ns.length + 1) : null;
+}
+
+/** 0-based index of `id` among the ids of `order` that `readable` holds; null when unranked. */
+export function visibleRank(order: string[], id: string, readable: Set<string>): number | null {
+  const i = order.filter((x) => readable.has(x)).indexOf(id);
+  return i < 0 ? null : i;
+}
+
+const newestFirst = (a: TaskRow, b: TaskRow) => {
+  const x = a.updated_at ?? "";
+  const y = b.updated_at ?? "";
+  if (x !== y) return x < y ? 1 : -1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+};
+
+/** Board order (column, then rank, unranked newest first), or newest first then id. */
+export function orderTaskRows(rows: TaskRow[], board?: BoardOrder): TaskRow[] {
+  if (!board) return [...rows].sort(newestFirst);
+  const col = (r: TaskRow) => {
+    const i = board.columns.indexOf(r.columns?.[0] ?? "");
+    return i < 0 ? board.columns.length : i;
+  };
+  return [...rows].sort((a, b) => {
+    if (col(a) !== col(b)) return col(a) - col(b);
+    const ra = a.rank ?? null;
+    const rb = b.rank ?? null;
+    if (ra !== rb) return ra === null ? 1 : rb === null ? -1 : ra - rb;
+    return newestFirst(a, b);
+  });
+}
+
+/** A row as a frame receives it: `id` plus exactly the asked fields
+ *  (`excerpt` brings `excerpt_truncated`). Never author or editors. */
+export function projectTaskRow(row: TaskRow, fields: readonly string[], approvedOnly: boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = { id: row.id };
+  for (const f of fields) {
+    if (f === "excerpt") {
+      out.excerpt = row.excerpt;
+      out.excerpt_truncated = row.excerpt_truncated;
+    } else if (f === "status" && approvedOnly) {
+      out.status = "published";
+    } else if ((VIEW_TASK_FIELDS as readonly string[]).includes(f)) {
+      const v = (row as unknown as Record<string, unknown>)[f];
+      if (v !== undefined) out[f] = v;
+    }
+  }
+  return out;
+}
+
+/** A task block's fields: the layout's, else every field but `body` (and
+ *  the board-only three without a board). */
+export function taskFieldsFor(fields: unknown, board: boolean): TaskField[] {
+  if (Array.isArray(fields) && fields.length > 0) {
+    return fields.filter((f): f is TaskField => (VIEW_TASK_FIELDS as readonly string[]).includes(f as string));
+  }
+  return VIEW_TASK_FIELDS.filter((f) => f !== "body" && (board || !BOARD_FIELDS.includes(f)));
+}
+
+/** Whose rows a public reader is among: they get no assignee. */
+const hidesAssignee = (p: Principal[]) => p.some((x) => x.visibility === "public");
+
+/** A task's parent only when every principal can read it. */
+async function readableParents(deps: ViewDeps, nestId: string, rows: TaskRow[], p: Principal[]): Promise<Set<string>> {
+  const parents = [...new Set(rows.map((r) => r.parent).filter((x): x is string => !!x))];
+  return parents.length ? deps.visible(nestId, parents, p) : new Set();
+}
+
+/** Rows as every principal may see them: unreadable parents and, for a public reader, assignees blanked. */
+async function shareableRows(deps: ViewDeps, nestId: string, rows: TaskRow[], p: Principal[]): Promise<TaskRow[]> {
+  const parents = await readableParents(deps, nestId, rows, p);
+  const noAssignee = hidesAssignee(p);
+  return rows.map((r) => ({
+    ...r,
+    parent: r.parent && parents.has(r.parent) ? r.parent : null,
+    ...(noAssignee ? { assignee: null } : {}),
+  }));
+}
+
+/** A task-bound data block, resolved for `p`. */
+async function resolveTasks(
+  base: BlockBase,
+  opts: Record<string, unknown>,
+  nestId: string,
+  p: Principal[],
+  deps: ViewDeps,
+  caps: Caps,
+): Promise<ResolvedBlock> {
+  const board = typeof opts.board === "string" && opts.board ? opts.board : undefined;
+  const fields = taskFieldsFor(opts.fields, !!board);
+  const limit = Math.min(typeof opts.limit === "number" && opts.limit > 0 ? opts.limit : caps.MAX_ROWS, caps.MAX_ROWS);
+  let out: TaskRowsResult | { error: ErrorCode };
+  try {
+    out = await deps.taskRows(nestId, { select: String(opts.select), fields, limit, ...(board ? { board } : {}) }, p);
+  } catch {
+    return fail(base, "query_failed");
+  }
+  if ("error" in out) return fail(base, out.error);
+  const rows = await shareableRows(deps, nestId, out.rows, p);
+  const approvedOnly = p.some((x) => x.approvedOnly);
+  const { rows: _r, truncated, ...extra } = out;
+  return {
+    ...base,
+    kind: "data",
+    ok: true,
+    columns: [...fields],
+    rows: rows.map((r) => projectTaskRow(r, fields, approvedOnly)),
+    sources: rows.map((r) => r.id),
+    ...(truncated ? { truncated: true as const } : {}),
+    task: {
+      fields,
+      ...(board ? { board } : {}),
+      ids: rows.map((r) => r.id),
+      parents: [...new Set(rows.map((r) => r.parent).filter((x): x is string => !!x))],
+      ...(board ? { rankKeys: Object.fromEntries(rows.filter((r) => r.rank_key).map((r) => [r.id, r.rank_key!])) } : {}),
+      extra: { ...extra, assignees: approvedOnly ? [] : extra.assignees },
+    },
+  };
+}
+
+/** The one row a write produced, projected exactly as the view's frame
+ *  receives it; null when the task no longer matches the view. */
+export async function taskRowFor(
+  view: ViewMeta,
+  dataBlock: string,
+  taskId: string,
+  nestId: string,
+  p: Principal[],
+  deps: ViewDeps,
+): Promise<Record<string, unknown> | null> {
+  const blocks = servedBlocks(view);
+  const i = blocks.findIndex((b, j) => blockIdOf(b, j) === dataBlock);
+  const opts = i >= 0 && blockKindOf(blocks[i]) === "data" ? (blocks[i].data as Record<string, unknown>) : null;
+  if (!opts || typeof opts.select !== "string") return null;
+  const board = typeof opts.board === "string" && opts.board ? opts.board : undefined;
+  const fields = taskFieldsFor(opts.fields, !!board);
+  const out = await deps.taskRows(nestId, { select: opts.select, fields, limit: 1, ids: [taskId], ...(board ? { board } : {}) }, p);
+  if ("error" in out) return null;
+  const row = (await shareableRows(deps, nestId, out.rows, p)).find((r) => r.id === taskId);
+  return row ? projectTaskRow(row, fields, p.some((x) => x.approvedOnly)) : null;
+}
 
 /** The one kind a block declares (engine rule 32), or null. */
 export function blockKindOf(block: RawBlock): string | null {
@@ -255,9 +502,7 @@ async function resolveOne(
       if (typeof opts.select !== "string") return fail(base, "query_failed");
       const fields = (
         Array.isArray(opts.fields) && opts.fields.length > 0 ? opts.fields : ["id", "title"]
-      ).filter((f): f is (typeof LIST_FIELDS)[number] =>
-        (LIST_FIELDS as readonly string[]).includes(f as string),
-      );
+      ).filter((f): f is string => LIST_FIELDS.includes(f as string));
       const limit = Math.min(
         typeof opts.limit === "number" && opts.limit > 0 ? opts.limit : caps.MAX_LIST_ITEMS,
         caps.MAX_LIST_ITEMS,
@@ -269,10 +514,15 @@ async function resolveOne(
         return fail(base, "query_failed");
       }
       const shown = matched.slice(0, limit);
+      // Task members carry their task values, under the same sharing rules as task rows.
+      const tasks = await shareableRows(deps, nestId, shown.flatMap((m) => (m.task ? [m.task] : [])), p);
+      const taskOf = new Map(tasks.map((t) => [t.id, projectTaskRow(t, fields, p.some((x) => x.approvedOnly))]));
       const items = shown.map((m) => {
         const item: Record<string, unknown> = {};
+        const task = taskOf.get(m.id);
         for (const f of fields) {
-          const v = f === "tags" ? (m.tags ?? []) : m[f];
+          const own = (VIEW_LIST_FIELDS as readonly string[]).includes(f);
+          const v = own ? (f === "tags" ? (m.tags ?? []) : m[f as keyof NodeSummary]) : task?.[f];
           if (v !== undefined) item[f] = v;
         }
         return item;
@@ -317,6 +567,7 @@ async function resolveOne(
       return { ...base, kind: "callout", ok: true, text: String(opts.text ?? ""), tone };
     }
     case "data": {
+      if (typeof opts.select === "string") return resolveTasks(base, opts, nestId, p, deps, caps);
       const target = await visibleRef(deps, nestId, opts.binding, p);
       if (!target) return fail(base, "not_found");
       if (target.type !== "table") return fail(base, "unsupported_binding");
@@ -420,6 +671,21 @@ function entryOf(b: ResolvedBlock): NestDataEntry {
     case "list":
       return { ok: true, kind: "list", items: b.items, ...(b.truncated ? { truncated: true } : {}) };
     case "data":
+      if (b.task) {
+        const { board, ...pickers } = b.task.extra;
+        return {
+          ok: true,
+          kind: "data",
+          source: "tasks",
+          columns: b.columns,
+          rows: b.rows,
+          ...pickers,
+          // The frame route sets this for a frame that may write (routes.ts).
+          viewer: { can_write: false },
+          ...(board ? { board } : {}),
+          ...(b.truncated ? { truncated: true } : {}),
+        };
+      }
       return {
         ok: true,
         kind: "data",

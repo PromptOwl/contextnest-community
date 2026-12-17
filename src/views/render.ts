@@ -309,6 +309,9 @@ export function renderViewAppPage(r: {
     `<!doctype html><html><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +
     `<title>${esc(r.title)}</title><style>${APP_CSS}</style></head>` +
-    `<body><main class="cn-app">${blockHtml(b, r.frameUrl, undefined, writes)}</main>${tail}</body></html>`
+    // An app page's one frame is always named, bridge or not: the frame is
+    // the page (nothing else to confuse it with), and a reader of the markup
+    // finds it the same way on every app page.
+    `<body><main class="cn-app">${blockHtml(b, r.frameUrl, undefined, true)}</main>${tail}</body></html>`
   );
 }
