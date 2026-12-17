@@ -16,8 +16,9 @@ import { ValidationError, NotFoundError } from "../shared/errors.js";
 // /nests/:nestId/nodes/:nodeId{.+} in app.ts — covers every node route across
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
-import { convertSelection, undoConvert } from "./convert.js";
+import { HeldConvert, convertSelection, undoConvert } from "./convert.js";
 import { linkedNode } from "./wiki-embeds.js";
+import { linkedReader } from "../mcp/tools.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -574,11 +575,18 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
 nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
-  const embed = await linkedNode(nestId, c.req.param("nodeId")!, {
+  const { storage, query, versions: versionManager } = await engineCache.get(nestId);
+  const ctx = {
+    storage,
+    queryEngine: query,
+    versionManager,
+    nestId,
     userId,
     userEmail: await resolveCallerEmail(userId),
     capability: c.get("keyCapability"),
-  });
+  };
+  // context_get's read, plus the person's own working draft, as the page shows it.
+  const embed = await linkedNode(nestId, c.req.param("nodeId")!, ctx, linkedReader(ctx, { ownDraft: true }));
   if (!embed) throw new NotFoundError("Not found");
   return c.json({ embed });
 });
@@ -596,13 +604,20 @@ nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
     userEmail: await resolveCallerEmail(userId),
     capability: c.get("keyCapability"),
     client: attributeRequest(c, undefined),
+    // An API key is an agent surface, as on POST /nodes; a person's session is not.
+    agent: c.get("apiKeyId") ? { keyId: c.get("apiKeyId") ?? null, keyLabel: c.get("apiKeyLabel") ?? null } : null,
   };
   const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
   if (Array.isArray(body.undo)) {
     return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
   }
   if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
-  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading }, caller));
+  try {
+    return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading }, caller));
+  } catch (err) {
+    if (err instanceof HeldConvert) return c.json(heldWriteResponse(nestId, err.pending), 202);
+    throw err;
+  }
 });
 
 // Watchers — "tag a person to this node". Watchers of an agent hear when its

@@ -23,8 +23,11 @@ import * as stewardship from "../governance/stewardship-service.js";
 import { canReadNode } from "../governance/access-guard.js";
 import { displayNames } from "../channels/message-meta.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
+import { LINK_ONLY } from "../shared/linked-lines.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
+import { holdWriteIfGated, type PendingPushView } from "../nests/push-confirmation-service.js";
+import { htmlWriteGuard } from "./html-artifact.js";
 
 export type ConvertTo = "task" | "document";
 
@@ -54,11 +57,20 @@ export interface Caller {
   /** "read" for a read-only key: never allowed to convert. */
   capability?: "read" | "write";
   client?: ClientMetadata;
+  /** An agent surface (an API key on REST; MCP always): its creates go through
+   *  the same agent-write gate and HTML guard as POST /nodes and context_create. */
+  agent?: { keyId: string | null; keyLabel: string | null } | null;
+}
+
+/** A gated nest queued the conversion for a reviewer; nothing was made. */
+export class HeldConvert extends Error {
+  constructor(readonly pending: PendingPushView) {
+    super("held for review");
+  }
 }
 
 /** `- [ ] text` (any bullet, any indent, ticked or not): prefix and text. */
 const CHECKLIST = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*?)\s*$/;
-const LINK_ONLY = /^\[\[[^\]\n]+\]\]$/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const FENCE = /^\s*(```|~~~)/;
 
@@ -176,14 +188,32 @@ export async function convertSelection(
   req: ConvertRequest,
   caller: Caller,
 ): Promise<{ made: ConvertMade[]; version: number; content: string }> {
+  // The head before the body is read: an edit landing after the read makes
+  // the write below a 409, never an overwrite.
+  const head = await versions.getCurrentVersion(nestId, docId);
   const doc = await editableSource(nestId, docId, caller);
   const title = doc.frontmatter.title;
-  const head = await versions.getCurrentVersion(nestId, docId);
   const lines = (doc.body || "").split("\n");
-  const planned =
+  const planned = (
     req.to === "document"
       ? planDocument(lines, String(req.heading ?? ""), title)
-      : planTasks(lines, Array.isArray(req.lines) ? req.lines.map(String) : [], title);
+      : planTasks(lines, Array.isArray(req.lines) ? req.lines.map(String) : [], title)
+  ).map((p) => {
+    const type = req.to === "task" ? "task" : undefined;
+    const html = caller.agent ? htmlWriteGuard({ type, content: p.content }) : null;
+    return { ...p, type: html?.type ?? type, content: html?.content ?? p.content };
+  });
+  if (caller.agent) {
+    const held = await holdWriteIfGated({
+      nestId,
+      userId: caller.userId,
+      keyId: caller.agent.keyId,
+      keyLabel: caller.agent.keyLabel,
+      userEmail: caller.userEmail,
+      payload: { documents: planned.map((p) => ({ title: p.title, content: p.content, type: p.type, folder: folderOf(docId) })) },
+    });
+    if (held) throw new HeldConvert(held);
+  }
 
   const made: ConvertMade[] = [];
   try {
@@ -195,7 +225,7 @@ export async function convertSelection(
           folder: folderOf(docId),
           title: p.title,
           content: p.content,
-          ...(req.to === "task" ? { type: "task" } : {}),
+          ...(p.type ? { type: p.type } : {}),
           client: caller.client,
         },
         caller.userEmail,
@@ -234,8 +264,8 @@ export async function undoConvert(
   made: ConvertMade[],
   caller: Caller,
 ): Promise<{ kept: Array<{ id: string; title: string; by: string }>; version: number; content: string }> {
-  const doc = await editableSource(nestId, docId, caller);
   const head = await versions.getCurrentVersion(nestId, docId);
+  const doc = await editableSource(nestId, docId, caller);
   const kept: Array<{ id: string; title: string; by: string }> = [];
   const restore: ConvertMade[] = [];
   const lines = (doc.body || "").split("\n");
@@ -255,11 +285,8 @@ export async function undoConvert(
       kept.push({ id: m.id, title: m.title, by });
       continue;
     }
-    if (now !== 0) {
-      if (!(await stewardship.canUserEdit(nestId, m.id, caller.userEmail)).allowed) {
-        throw new ForbiddenError(`You can't remove ${m.title}.`);
-      }
-      await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, Number(m.version), { client: caller.client });
+    if (now !== 0 && !(await stewardship.canUserEdit(nestId, m.id, caller.userEmail)).allowed) {
+      throw new ForbiddenError(`You can't remove ${m.title}.`);
     }
     restore.push(m);
   }
@@ -272,6 +299,11 @@ export async function undoConvert(
     content === (doc.body || "")
       ? { version: head }
       : await updateNode(nestId, docId, { content, client: caller.client }, caller.userEmail, { expectHead: head });
+  // Only once the document is back: a 409 above leaves every node in place.
+  for (const m of restore) {
+    if ((await versions.getCurrentVersion(nestId, m.id)) === 0) continue; // already gone
+    await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, Number(m.version), { client: caller.client });
+  }
   const names = await displayNames(kept.map((k) => k.by));
   return {
     kept: kept.map((k) => ({ ...k, by: names.get(k.by.toLowerCase()) ?? k.by })),
