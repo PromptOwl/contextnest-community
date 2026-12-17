@@ -151,8 +151,10 @@ async function fernhill(name: string, { review = false, hiddenLink = "[[nodes/fi
 }
 
 /** Vic's read key for Fernhill: the kind an agent that only reads connects with. */
+let vicKeys = 0;
 async function vicReadKey(nestId: string): Promise<string> {
-  const k = await jsonRequest(app, "POST", "/auth/keys", { label: "vic agent", nest_id: nestId, capability: "read" }, vic.apiKey);
+  // Key labels are unique per user: one label per key.
+  const k = await jsonRequest(app, "POST", "/auth/keys", { label: `vic agent ${++vicKeys}`, nest_id: nestId, capability: "read" }, vic.apiKey);
   expect(k.status, JSON.stringify(k.data)).toBe(201);
   return k.data.api_key;
 }
