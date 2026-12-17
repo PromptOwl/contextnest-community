@@ -397,15 +397,28 @@ export interface DocumentViewerProps {
   plainLinks?: boolean;
 }
 
-export function DocumentViewer({
+type InPlaceData = { scope: EmbedScope | null; nodes: ReturnType<typeof useNestNodes> };
+
+export function DocumentViewer(props: DocumentViewerProps) {
+  const scope = useEmbedScope();
+  // The nest's list is read only on a page that can open links in place.
+  return scope ? <ScopedViewer {...props} scope={scope} /> : <ViewerBody {...props} scope={null} nodes={null} />;
+}
+
+function ScopedViewer(props: DocumentViewerProps & { scope: EmbedScope }) {
+  const nodes = useNestNodes(props.scope.nestId);
+  return <ViewerBody {...props} nodes={nodes} />;
+}
+
+function ViewerBody({
   content,
   onWikiLinkClick,
   previewFor,
   className,
   plainLinks = false,
-}: DocumentViewerProps) {
-  const scope = useEmbedScope();
-  const nodes = useNestNodes(scope?.nestId);
+  scope,
+  nodes,
+}: DocumentViewerProps & InPlaceData) {
   const [open, setOpen] = useState<string[]>([]);
   const inPlace: InPlace = {
     scope,

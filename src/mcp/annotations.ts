@@ -111,7 +111,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_upload: overwriteOutside("Upload file", "Downloads from any public https URL; node_id replaces an Office document's file with a new version."),
   // Decided 2026-12-16 (PO-1854): makes nodes in the source's folder with the
   // nest's own rules; never changes who can read anything.
-  context_convert: { ...overwriteOutside("Make tasks from document", "Creates tasks or a document from part of a document and rewrites those lines as links, in one write; on a nest with a docs site, this can change a public page."), access: () => false },
+  context_convert: { ...add("Make tasks from document", "Creates tasks or a document from part of a document and turns those lines into links to them, in one write; nothing is removed and the change can be undone."), access: () => false },
   context_update: overwriteOutside("Update document", "Replaces content, tags and fields of an existing node. On a nest with a docs site, this can change a public page."),
   context_bulk_update: overwriteOutside("Update many documents", "Changes tags, fields and columns on up to 100 existing nodes. On a nest with a docs site, this can change a public page."),
   context_delete: overwriteOutside("Delete documents", "Deletes nodes with their history, irreversibly. On a nest with a docs site, this can change a public page."),

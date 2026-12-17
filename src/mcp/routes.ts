@@ -38,7 +38,7 @@ import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
-import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, convertReadKeyRefusal } from "./convert-tool.js";
+import { CONVERT_TOOL, convertReadKeyRefusal } from "./convert-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { NEST_AGENT_TOOL_DEFINITIONS } from "./nest-agent-tools.js";
@@ -111,8 +111,6 @@ export function nestToolDefinitions() {
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).
     NEST_SETUP_TOOL_DEFINITION,
-    // Make tasks / a document from part of a document (PO-1854).
-    CONVERT_TOOL_DEFINITION,
     // Memory snowball (team chat C6, PO-1199): remember / correct / the
     // decision ledger always (document threads too); the channel knowledge
     // view and the watcher follow the channels switch.

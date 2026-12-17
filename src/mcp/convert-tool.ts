@@ -12,7 +12,7 @@ import { z } from "zod";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { AppError } from "../shared/errors.js";
 import { convertSelection, editableSource } from "../nodes/convert.js";
-import { resolveTargetNode, toolError, type McpToolContext, type ToolResult } from "./tools.js";
+import type { McpToolContext, ToolResult } from "./tools.js";
 
 export const CONVERT_TOOL = "context_convert";
 
@@ -36,9 +36,16 @@ export const CONVERT_TOOL_DEFINITION = {
   inputSchema: mcpInputSchema(ConvertInput),
 };
 
-export async function runConvertTool(args: Record<string, any>, ctx: McpToolContext): Promise<ToolResult> {
-  const doc = await resolveTargetNode(ctx, args);
-  if (typeof doc === "string") return toolError(doc, "DOCUMENT_NOT_FOUND");
+function toolError(text: string, code: "DOCUMENT_NOT_FOUND" | "UNAUTHORIZED_ACTION" | "VALIDATION_FAILED"): ToolResult {
+  return { text, isError: true, data: { code, message: text } };
+}
+
+/** Runs for the source document tools.ts resolved from `id` or `title`. */
+export async function runConvertTool(
+  doc: { id: string; frontmatter: { title: string } },
+  args: Record<string, any>,
+  ctx: McpToolContext,
+): Promise<ToolResult> {
   try {
     const r = await convertSelection(
       ctx.nestId,

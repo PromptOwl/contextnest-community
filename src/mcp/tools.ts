@@ -169,7 +169,7 @@ import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
-import { CONVERT_TOOL, runConvertTool } from "./convert-tool.js";
+import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
 import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
 import { maskUnopenableTaskLines } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
@@ -1950,6 +1950,8 @@ export const TOOL_DEFINITIONS = [
   ...PUBLIC_LINK_TOOL_DEFINITIONS,
   // The model route (po-1419), defined in model-route-tools.ts.
   ...MODEL_ROUTE_TOOL_DEFINITIONS,
+  // Make tasks / a document from part of a document (PO-1854), defined in convert-tool.ts.
+  CONVERT_TOOL_DEFINITION,
 ];
 
 // Resolve the LLM-visible body for a node. When the nest enforces
@@ -2442,7 +2444,7 @@ export async function handleToolCall(
  * recoverable from history. It now refuses like the rest: the message names
  * the candidate ids, which is a better answer than a coin flip.)
  */
-export async function resolveTargetNode(
+async function resolveTargetNode(
   ctx: Pick<McpToolContext, "storage" | "nestId" | "userId" | "userEmail">,
   args: Record<string, any>,
   /** For approve and send back: someone party to the document's open review
@@ -5776,7 +5778,9 @@ async function runTool(
       }
       // Make tasks / a document from part of a document (PO-1854).
       if (toolName === CONVERT_TOOL) {
-        return runConvertTool(args, ctx);
+        const doc = await resolveTargetNode(ctx, args);
+        if (typeof doc === "string") return toolError(doc, "DOCUMENT_NOT_FOUND");
+        return runConvertTool(doc, args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);
