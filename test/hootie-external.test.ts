@@ -29,7 +29,8 @@
  *   H-C7  (PO-1713) the outside server's own annotations decide nothing: a
  *         tool it calls read-only is proposed unless the owner marked it a
  *         read, and the card is titled from the tool's name
- *   H-C8  (PO-1714) Confirm re-checks the connection's allowed tools
+ *   H-C8  (PO-1714) Confirm re-checks the connection's allowed tools, and
+ *         that the server is still on the agent
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { playRound, type ScriptedRound } from "../src/hootie/scripted-model.js";
@@ -367,6 +368,21 @@ describe("outside tools a nest connected", () => {
     scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: juniper, server: "desk", tool: "close_ticket", arguments: { id: "42" } } }] }, { text: "Proposed." }];
     const [card] = confirmCard((await chat(priya, "close ticket 42")).events);
     await saveDesk({ allowed_tools: ["search_tickets"], read_tools: ["search_tickets"] });
+    try {
+      const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+      expect(res.data.results[0]).toMatchObject({ ok: false, text: "No connected tool by that name that you may use. external_tools lists them." });
+      expect(calls).toEqual([]);
+    } finally {
+      await saveDesk({ allowed_tools: ALLOWED, read_tools: ["search_tickets"] });
+    }
+  });
+
+  it("H-C8 (PO-1714) EX-2: Confirm does not run a tool whose server was removed since the card was drawn", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: juniper, server: "desk", tool: "close_ticket", arguments: { id: "42" } } }] }, { text: "Proposed." }];
+    const [card] = confirmCard((await chat(priya, "close ticket 42")).events);
+    const { upsertAgent } = await import("../src/metacognition/store.js");
+    const { parseConfig } = await import("../src/metacognition/config.js");
+    await upsertAgent({ nestId: juniper, nodeId: agentNode, enabled: false, savedBy: priya.email, config: parseConfig({ persona: { name: "Desk" }, mcp_servers: [] }) });
     try {
       const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
       expect(res.data.results[0]).toMatchObject({ ok: false, text: "No connected tool by that name that you may use. external_tools lists them." });
