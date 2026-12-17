@@ -36,7 +36,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { reads } from "./lib/queries";
 import { ANON_USER_ID } from "./lib/constants";
 import { navigateGuarded } from "./lib/nav-guard";
-import { track } from "./lib/analytics";
+import { pageviewFor, track } from "./lib/analytics";
 import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath, nestViewFromLocation } from "./lib/nest-url";
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
@@ -353,11 +353,6 @@ export default function App() {
   // channel for a URL that named none: Back would land on the bare URL and be
   // sent forward again). Consumed by the next URL write.
   const replaceNextRef = useRef(false);
-  // Route views for product analytics. The SPA keeps one URL, so the view is
-  // the event property; no-op unless the server configured a PostHog key.
-  useEffect(() => {
-    track("$pageview", { page: view.page });
-  }, [view.page]);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   // /nest/<id> (or legacy ?nest=<id>) deep-link probe; 200 → skip Login,
   // mount NestView.
@@ -1394,6 +1389,26 @@ export default function App() {
     }
   }, [currentUserEmail]);
 
+  // The gates below draw a screen in place of the view; the pageview names it.
+  const booting = loading || authMode === null || licenseLoading || deepLinkProbe.status === "loading";
+  const licenseGate = !!licenseStatus && !licenseStatus.valid && licenseStatus.setup_required !== false;
+  const loginGate =
+    !authenticated &&
+    authMode === "key" &&
+    (deepLinkProbe.status !== "ok" || !("nestId" in view || view.page === "docs"));
+  // One $pageview per app page, nest tab, nest and document, and per gate;
+  // none while booting. No-op unless the server configured a PostHog key.
+  const pageview =
+    error || booting
+      ? null
+      : pageviewFor(
+          view.page === "dashboard" ? { ...view, tab: view.tab ?? DEFAULT_PAGE_ID } : view,
+          licenseGate || installingKey ? "license_setup" : loginGate ? "login" : null,
+        );
+  useEffect(() => {
+    if (pageview) track("$pageview", pageview.props);
+  }, [pageview?.key]);
+
   if (error) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -1407,12 +1422,7 @@ export default function App() {
     );
   }
 
-  if (
-    loading ||
-    authMode === null ||
-    licenseLoading ||
-    deepLinkProbe.status === "loading"
-  ) {
+  if (booting) {
     return (
       // Branded, and worded as loading: a bare "Connecting..." on a blank page
       // read as a connection fault rather than a normal boot (CU-wdqcpzzzrr).
@@ -1431,11 +1441,7 @@ export default function App() {
   // it stays open read-only, admins get the specifics in the license banner
   // (with "Install a new key" → the screen below), everyone else a neutral
   // line. setup_required is absent only on a pre-v2 server: keep the old gate.
-  if (
-    licenseStatus &&
-    !licenseStatus.valid &&
-    licenseStatus.setup_required !== false
-  ) {
+  if (licenseGate) {
     return <LicenseSetupPage onActivated={refreshLicense} />;
   }
   if (installingKey) {
@@ -1553,11 +1559,7 @@ export default function App() {
 
   // Unauth + key mode → Login, unless deep-link probe resolved a public nest
   // and the view is still that nest (or Docs) — dashboard pages need an account.
-  if (
-    !authenticated &&
-    authMode === "key" &&
-    (deepLinkProbe.status !== "ok" || !("nestId" in view || view.page === "docs"))
-  ) {
+  if (loginGate) {
     return (
       <>
         <Login />

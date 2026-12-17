@@ -3,6 +3,7 @@ import { existsSync } from "fs";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { z } from "zod";
+import { PROMPTOWL_POSTHOG_KEY } from "./shared/posthog-key.js";
 
 // ── .env loading ────────────────────────────────────────────────────────
 // Load .env before any getter reads process.env. Try cwd first (typical
@@ -659,21 +660,28 @@ export const config = {
   get ENV_FILE_PATH() {
     return process.env.ENV_FILE_PATH || join(dataRoot(), ".env");
   },
+  /**
+   * Usage telemetry and product analytics. Unset: on only for PromptOwl's
+   * hosted service (SHARED_DEPLOYMENT), off on a self-hosted server. Any
+   * explicit value wins: "false" is off, anything else on.
+   */
   get TELEMETRY_ENABLED() {
-    return process.env.TELEMETRY_ENABLED !== "false";
+    const v = process.env.TELEMETRY_ENABLED?.trim();
+    return v ? v !== "false" : this.SHARED_DEPLOYMENT;
   },
   get TELEMETRY_INTERVAL_MS() {
     return parseInt(process.env.TELEMETRY_INTERVAL_MS || "3600000", 10);
   },
   /**
-   * PostHog product analytics. Empty key = off, which is the default: a
-   * self-hosted operator brings their own project. The key is a public client
-   * key by design (the browser sends it), so /health may hand it out — but
-   * only while TELEMETRY_ENABLED is on, so one switch stops all outbound
-   * usage data. Editable at runtime from the admin Settings page.
+   * PostHog product analytics. Unset = PromptOwl's own project; an operator
+   * can point it at their own. The
+   * key is a public client key by design (the browser sends it), so /health
+   * may hand it out — but only while TELEMETRY_ENABLED is on, so that one
+   * switch stops all outbound usage data. Editable at runtime from the admin
+   * Settings page.
    */
   get POSTHOG_KEY(): string {
-    return (process.env.POSTHOG_KEY || "").trim();
+    return (process.env.POSTHOG_KEY || "").trim() || PROMPTOWL_POSTHOG_KEY;
   },
   get POSTHOG_HOST(): string {
     return (process.env.POSTHOG_HOST || "").trim() || "https://us.i.posthog.com";

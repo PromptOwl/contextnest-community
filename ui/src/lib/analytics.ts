@@ -1,6 +1,7 @@
 /**
- * PostHog product analytics, off unless the server hands out a project key
- * (POSTHOG_KEY, cleared whenever usage telemetry is switched off).
+ * PostHog product analytics, on whenever the server hands out a project key:
+ * PromptOwl's project by default, or the operator's own POSTHOG_KEY. The
+ * server sends none while usage telemetry is switched off.
  *
  * posthog-js is imported dynamically so an instance with analytics off never
  * downloads it. The key arrives with /health, one round-trip after the app
@@ -99,12 +100,17 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         enable_heatmaps: false,
         capture_dead_clicks: false,
         disable_surveys: true,
+        // PromptOwl's project runs the Conversations chat widget on its website;
+        // it must not pop up inside the app.
+        disable_conversations: true,
         capture_performance: false,
         capture_exceptions: false,
         mask_all_text: true,
         mask_all_element_attributes: true,
         before_send: (event) => scrubEvent(event, origin),
       });
+      // Every install shares PromptOwl's project with its website: tag ours.
+      posthog.register({ app: "contextnest-community" });
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
       return posthog as unknown as Loaded;
     })
@@ -113,6 +119,21 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
       pending.length = 0;
       return null;
     });
+}
+
+/** The $pageview for what is on screen, and the key that decides when the
+ *  next one fires: every app page, nest tab, nest and document is a view of
+ *  its own. `gate` names a screen drawn in place of the view (sign-in, license
+ *  setup). Ids stay out of the props; the route-shaped URL carries them. */
+export function pageviewFor(
+  view: { page: string; tab?: string; nestId?: string; nodeId?: string },
+  gate?: string | null,
+): { key: string; props: Props } {
+  if (gate) return { key: gate, props: { page: gate } };
+  return {
+    key: [view.page, view.tab, view.nestId, view.nodeId].join("|"),
+    props: view.tab ? { page: view.page, tab: view.tab } : { page: view.page },
+  };
 }
 
 /** Fire an event; buffered until init, and dropped when analytics is off. */
