@@ -674,11 +674,10 @@ export const config = {
   },
   /**
    * PostHog product analytics. Unset = PromptOwl's own project; an operator
-   * can point it at their own. The
-   * key is a public client key by design (the browser sends it), so /health
-   * may hand it out — but only while TELEMETRY_ENABLED is on, so that one
-   * switch stops all outbound usage data. Editable at runtime from the admin
-   * Settings page.
+   * can point it at their own. The key is a public client key by design (the
+   * browser sends it), so /health may hand it out — but only while
+   * TELEMETRY_ENABLED is on, so that one switch stops all outbound usage data.
+   * Editable at runtime from the admin Settings page.
    */
   get POSTHOG_KEY(): string {
     return (process.env.POSTHOG_KEY || "").trim() || PROMPTOWL_POSTHOG_KEY;

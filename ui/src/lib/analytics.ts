@@ -109,8 +109,9 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         mask_all_element_attributes: true,
         before_send: (event) => scrubEvent(event, origin),
       });
-      // Every install shares PromptOwl's project with its website: tag ours.
-      posthog.register({ app: "contextnest-community" });
+      // PromptOwl's project is shared with its marketing sites: tag ours. Same
+      // property as the contextnest.ai attribution work (PO-1898).
+      posthog.register({ site: "contextnest_app" });
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
       return posthog as unknown as Loaded;
     })

@@ -48,7 +48,7 @@ describe("analytics", () => {
   it("tags every event as this app's", async () => {
     // Installs share PromptOwl's project with its website.
     initAnalytics("phc_test");
-    await vi.waitFor(() => expect(register).toHaveBeenCalledWith({ app: "contextnest-community" }));
+    await vi.waitFor(() => expect(register).toHaveBeenCalledWith({ site: "contextnest_app" }));
   });
 
   it("captures events fired after init", async () => {
