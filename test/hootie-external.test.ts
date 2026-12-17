@@ -20,7 +20,8 @@
  *   H-D7  (denied) a reader of that nest gets nothing; hootie_use takes only
  *         admin / write / read
  *   H-D8  (PO-1716) below admin, only the tools the owner marked as reads:
- *         a changing tool is not listed, not proposed, not run
+ *         a changing tool is not listed, not proposed, not run; with no
+ *         read_tools marked, nothing at all (EX-5)
  *   H-D9  (PO-1716, denied) someone who reaches the nest only through its
  *         visibility never uses its connection
  *
@@ -29,7 +30,8 @@
  *   H-C7  (PO-1713) the outside server's own annotations decide nothing: a
  *         tool it calls read-only is proposed unless the owner marked it a
  *         read, and the card is titled from the tool's name
- *   H-C8  (PO-1714) Confirm re-checks the connection's allowed tools
+ *   H-C8  (PO-1714) Confirm re-checks the connection's allowed tools, and
+ *         that the server is still on the agent
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { playRound, type ScriptedRound } from "../src/hootie/scripted-model.js";
@@ -324,6 +326,9 @@ describe("outside tools a nest connected", () => {
     expect(usableTools({ permission: "write", isPublicReader: false }, wiki)).toEqual(["search_tickets"]);
     expect(usableTools({ permission: "admin", isPublicReader: false }, wiki)).toEqual(["search_tickets", "close_ticket"]);
     expect(usableTools({ permission: "write", isPublicReader: false }, { ...wiki, hootie_use: undefined })).toEqual([]);
+    // EX-5: hootie_use set but no tool marked a read: nothing below admin
+    expect(usableTools({ permission: "read", isPublicReader: false }, { ...wiki, read_tools: [] })).toEqual([]);
+    expect(usableTools({ permission: "read", isPublicReader: false }, { ...wiki, read_tools: undefined })).toEqual([]);
   });
 
   it("H-D7 (denied): a reader of that nest gets nothing", async () => {
@@ -367,6 +372,21 @@ describe("outside tools a nest connected", () => {
     scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: juniper, server: "desk", tool: "close_ticket", arguments: { id: "42" } } }] }, { text: "Proposed." }];
     const [card] = confirmCard((await chat(priya, "close ticket 42")).events);
     await saveDesk({ allowed_tools: ["search_tickets"], read_tools: ["search_tickets"] });
+    try {
+      const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
+      expect(res.data.results[0]).toMatchObject({ ok: false, text: "No connected tool by that name that you may use. external_tools lists them." });
+      expect(calls).toEqual([]);
+    } finally {
+      await saveDesk({ allowed_tools: ALLOWED, read_tools: ["search_tickets"] });
+    }
+  });
+
+  it("H-C8 (PO-1714) EX-2: Confirm does not run a tool whose server was removed since the card was drawn", async () => {
+    scriptedRounds = [{ calls: [{ name: "call_external", input: { nest: juniper, server: "desk", tool: "close_ticket", arguments: { id: "42" } } }] }, { text: "Proposed." }];
+    const [card] = confirmCard((await chat(priya, "close ticket 42")).events);
+    const { upsertAgent } = await import("../src/metacognition/store.js");
+    const { parseConfig } = await import("../src/metacognition/config.js");
+    await upsertAgent({ nestId: juniper, nodeId: agentNode, enabled: false, savedBy: priya.email, config: parseConfig({ persona: { name: "Desk" }, mcp_servers: [] }) });
     try {
       const res = await post("/hootie/confirm", priya, { batch: card.batch, approve: [{ id: card.actions[0].id }] });
       expect(res.data.results[0]).toMatchObject({ ok: false, text: "No connected tool by that name that you may use. external_tools lists them." });
