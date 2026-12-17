@@ -229,7 +229,7 @@ import {
   type LicenseInfo,
 } from "./auth/license.js";
 import { OutOfCreditsError, outOfCreditsBody } from "./shared/out-of-credits.js";
-import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
+import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed, withSeatLock } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
   resolveModelCredential,
@@ -663,7 +663,7 @@ export function createApp(): Hono<AuthEnv> {
 
   // Pricing spec v21: a role change that raises someone's billed class needs
   // explicit confirmation; apps and scripts give it with this header.
-  app.use("*", (c, next) => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next));
+  app.use("*", (c, next) => withSeatLock(() => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next)));
 
   // Clickjacking guard — only the origins in config.FRAME_ANCESTORS may frame
   // this server. CORS does not cover this: it governs who may *read* our

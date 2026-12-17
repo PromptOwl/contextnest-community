@@ -201,10 +201,16 @@ export async function createGrant(params: {
     [nestId, targetType, target, userId],
   )) as { id: string; role: string } | undefined;
   // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
-  const check = () =>
-    assertCanGrant([
-      { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined, nestId },
-    ]);
+  // A channel with its own nest: membership also opens that nest, which bills
+  // by itself under a public parent.
+  const ownNest =
+    targetType === "document"
+      ? ((await db.get("SELECT nest_id FROM container_nests WHERE parent_nest_id = ? AND container_id = ?", [nestId, target])) as
+          | { nest_id: string }
+          | undefined)?.nest_id
+      : undefined;
+  const change = { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined };
+  const check = () => assertCanGrant([{ ...change, nestId }, ...(ownNest ? [{ ...change, nestId: ownNest }] : [])]);
   // A channel membership is bookkeeping for someone already in the nest: no
   // confirm to ask, but a private nest's plan still holds (PO-1868).
   await (params.chatMembership ? billingConfirmed.run(true, check) : check());

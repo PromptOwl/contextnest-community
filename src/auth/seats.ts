@@ -13,6 +13,40 @@ import type { NestVisibility } from "../shared/types.js";
 /** Per request: whether the caller confirmed a billed-class raise (X-Confirm-Billing). */
 export const billingConfirmed = new AsyncLocalStorage<boolean>();
 
+/*
+ * The seat lock (PO-1864): a grant checks the plan, then its caller writes.
+ * Two grants at the last seat must not both pass the check, so the first
+ * grant that raises a seat takes one process-wide lock and holds it until its
+ * request ends, after the write.
+ * ponytail: one lock per process; a multi-instance Postgres deployment needs
+ * an advisory lock. A holder that hangs frees the queue after 15 s.
+ */
+let seatQueue: Promise<void> = Promise.resolve();
+const seatSlot = new AsyncLocalStorage<{ release?: () => void }>();
+
+/** Run one request with a slot for the seat lock; the end of the request frees it. */
+export async function withSeatLock<T>(fn: () => Promise<T>): Promise<T> {
+  const slot: { release?: () => void } = {};
+  try {
+    return await seatSlot.run(slot, fn);
+  } finally {
+    slot.release?.();
+  }
+}
+
+async function takeSeatLock(): Promise<void> {
+  const slot = seatSlot.getStore();
+  if (!slot || slot.release) return; // not a request, or this request holds it already
+  let release!: () => void;
+  const mine = new Promise<void>((r) => (release = r));
+  const before = seatQueue;
+  seatQueue = before.then(() => mine);
+  slot.release = release;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([before, new Promise<void>((r) => (timer = setTimeout(r, 15_000)))]);
+  clearTimeout(timer);
+}
+
 /** The MCP counterpart of X-Confirm-Billing, offered on BILLING_CONFIRM_TOOLS. */
 export const confirmBillingToolField = {
   confirm_billing: z
@@ -90,8 +124,15 @@ export async function billingClasses(opts: { byRole?: boolean } = {}): Promise<M
           AND LOWER(s.assigned_by) != LOWER(s.user_email)
        UNION ALL
        SELECT g.user_id, CASE WHEN ${PAID("n")} THEN 2 WHEN g.role = 'write' THEN 1 ELSE 0 END
-         FROM grants g JOIN nests n ON n.id = g.nest_id`,
-      p(3),
+         FROM grants g JOIN nests n ON n.id = g.nest_id
+       UNION ALL
+       -- a member of a channel whose own nest bills by itself (a public parent)
+       SELECT g.user_id, 2
+         FROM grants g
+         JOIN container_nests cn ON cn.parent_nest_id = g.nest_id AND cn.container_id = g.target
+         JOIN nests n ON n.id = cn.nest_id
+        WHERE g.target_type = 'document' AND ${PAID("n")}`,
+      p(4),
     ) as Promise<Array<{ user_id: string | null; r: number }>>,
     db.all(
       `SELECT n.shared_teams, CASE WHEN ${PAID("n")} THEN 1 ELSE 0 END AS paid
@@ -148,9 +189,14 @@ export async function billingClasses(opts: { byRole?: boolean } = {}): Promise<M
   return out;
 }
 
-/** SQL: nest `n` bills every role as a user (private or org; not the system nest, not a channel's own nest). One `?` = the system nest id. */
+/**
+ * SQL: nest `n` bills every role as a user: private or org, not the system
+ * nest, and not a channel's own nest under a private or org parent (its people
+ * already hold a seat there). A channel's own nest under a public parent bills
+ * by itself. One `?` = the system nest id.
+ */
 const PAID_NEST = (n: string) =>
-  `(${n}.visibility IN ('private', 'org') AND ${n}.id != ? AND NOT EXISTS (SELECT 1 FROM container_nests cn WHERE cn.nest_id = ${n}.id))`;
+  `(${n}.visibility IN ('private', 'org') AND ${n}.id != ? AND NOT EXISTS (SELECT 1 FROM container_nests cn JOIN nests cp ON cp.id = cn.parent_nest_id WHERE cn.nest_id = ${n}.id AND cp.visibility IN ('private', 'org')))`;
 
 /** The first of these nests that bills every role as a user, or null. */
 export async function paidNestOf(nestIds: Array<string | null | undefined>): Promise<string | null> {
@@ -222,8 +268,8 @@ export interface GrantChange {
  * (each person once, at their highest role), so confirming a grant for someone
  * who already holds that seat costs nothing and never trips the cap.
  * Demotions and viewers always pass.
- * ponytail: best-effort — count and write aren't atomic, so two grants at the
- * last seat can both pass; serialise check+write if the cap must be exact.
+ * A grant that raises a seat holds the seat lock until its request ends, so
+ * parallel grants at the last seat are checked one after the other.
  */
 export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
   const ent = getEntitlement();
@@ -287,6 +333,7 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
     throw new BillingConfirmError(asked);
   }
 
+  await takeSeatLock();
   const classes = await billingClasses();
   const before = tally(classes);
   const after = { ...before };

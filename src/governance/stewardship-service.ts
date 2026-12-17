@@ -1246,6 +1246,21 @@ export async function syncFromConfig(
   const db = getDb();
   let count = 0;
 
+  // PO-1864: a steward from the file is a grant like any other. Ask to confirm
+  // a billed role and refuse past the plan, before anything changes.
+  const entries = [
+    ...(config.nest ?? []),
+    ...Object.values(config.tags ?? {}).flat(),
+    ...Object.values(config.documents ?? {}).flat(),
+  ];
+  const changes = [];
+  for (const entry of entries) {
+    const email = entry.email.toLowerCase();
+    const user = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+    changes.push({ userId: user?.id, next: stewardClass(entry.role || "reviewer"), email, nestId });
+  }
+  await assertCanGrant(changes);
+
   // Deactivate existing stewards for this nest (will re-create from config)
   await db.run(
     "UPDATE stewards SET is_active = 0 WHERE nest_id = ?",
