@@ -141,6 +141,8 @@ async function request<T = any>(
     // A role grant past the pricing plan: the dialog shows the message; the
     // license banner offers admins the way to change plans (one listener).
     if (res.status === 402 && data.code === "plan_limit" && typeof window !== "undefined") {
+      // The paywall step of the funnel: the free plan's limit was reached.
+      track("plan_limit_hit", { path: path.split("?")[0].replace(/\/[0-9a-f]{8}-[0-9a-f-]{4,}/gi, "/:id") });
       window.dispatchEvent(new CustomEvent("license:plan-limit", { detail: data }));
     }
     // A write refused for someone who could ask for the access instead
@@ -6802,6 +6804,16 @@ export type DistillStart =
   | { mode: "server"; job: DistillJobView }
   | { mode: "agent"; reason: string; prompt: string; ontology_id: string };
 
+/** distill_started, with mode: "server" runs here and later sends distill_completed
+ *  or distill_failed; "agent" hands a prompt to the person's own agent, which this
+ *  page never hears back from. */
+function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
+  return call.then((out) => {
+    track("distill_started", { ...props, mode: out.mode });
+    return out;
+  });
+}
+
 export const getOnboarding = () => request<OnboardingState>("/onboarding");
 export const dismissOnboarding = () => request<OnboardingState>("/onboarding/dismiss", { method: "POST", body: "{}" });
 export const reopenOnboarding = () => request<OnboardingState>("/onboarding/reopen", { method: "POST", body: "{}" });
@@ -6814,11 +6826,11 @@ export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
 /** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
-  request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
+  distillTracked(request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }), { from: "onboarding" });
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** The Distill page: a typed source, and the last runs of the caller. */
 export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
-  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
+  distillTracked(request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }), { source_kind: source.kind, from: "distill_form" });
 export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
 /** A saved distill with a schedule (src/distill/schedules.ts). */
 export interface DistillScheduleView {

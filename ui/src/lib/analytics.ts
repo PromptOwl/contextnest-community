@@ -20,6 +20,7 @@ type Loaded = {
   capture: (e: string, p?: Record<string, unknown>) => void;
   identify: (id: string) => void;
   reset: () => void;
+  register?: (props: Record<string, unknown>) => void;
   get_property?: (key: string) => unknown;
 };
 
@@ -73,6 +74,83 @@ export function scrubEvent<T extends { properties?: Props } | null>(event: T, or
   return event;
 }
 
+/** Marketing parameters a visitor can arrive with from contextnest.ai. */
+export const ATTRIBUTION_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"] as const;
+const ATTRIBUTION_STORE = "cn_attribution";
+/** A PostHog distinct id the marketing site hands over (`ph_did`) — only sent
+ *  there when the visitor accepted analytics cookies. Anything else is ignored. */
+const DISTINCT_ID = /^[A-Za-z0-9_.:-]{8,128}$/;
+
+export interface Attribution {
+  utm: Partial<Record<(typeof ATTRIBUTION_KEYS)[number], string>>;
+  /** `ref` on the link (e.g. "contextnest.ai", "share"). */
+  ref?: string;
+  /** The marketing site's PostHog distinct id, to join the visit to the sign-up. */
+  siteDistinctId?: string;
+  /** Internal test traffic (`ph_test=1`), tagged so it can be filtered out. */
+  test?: boolean;
+}
+
+/** Read the arrival parameters from a query string. Values are trimmed and capped. */
+export function parseAttribution(search: string): Attribution {
+  const q = new URLSearchParams(search);
+  const cap = (v: string | null) => (v ? v.trim().slice(0, 200) : "");
+  const utm: Attribution["utm"] = {};
+  for (const k of ATTRIBUTION_KEYS) {
+    const v = cap(q.get(k));
+    if (v) utm[k] = v;
+  }
+  const out: Attribution = { utm };
+  const ref = cap(q.get("ref"));
+  if (ref) out.ref = ref;
+  const did = (q.get("ph_did") || "").trim();
+  if (DISTINCT_ID.test(did)) out.siteDistinctId = did;
+  if (q.get("ph_test") === "1") out.test = true;
+  return out;
+}
+
+const LANDING_SENT = "cn_landing_sent";
+/** True after the first call in this tab (app_landing is sent once per tab). */
+function landingSent(): boolean {
+  try {
+    if (sessionStorage.getItem(LANDING_SENT)) return true;
+    sessionStorage.setItem(LANDING_SENT, "1");
+  } catch {
+    // No storage: send it, at worst once per page load.
+  }
+  return false;
+}
+
+const isEmpty = (a: Attribution) => !Object.keys(a.utm).length && !a.ref && !a.siteDistinctId && !a.test;
+
+/** The arrival parameters of this browser tab. The app rewrites its address
+ *  bar as people move around, and a sign-in reloads the page, so the first
+ *  values seen are kept in sessionStorage for the rest of the tab. */
+export function landingAttribution(): Attribution {
+  if (typeof window === "undefined") return { utm: {} };
+  const fresh = parseAttribution(window.location.search);
+  try {
+    if (!isEmpty(fresh)) {
+      sessionStorage.setItem(ATTRIBUTION_STORE, JSON.stringify(fresh));
+      return fresh;
+    }
+    const kept = sessionStorage.getItem(ATTRIBUTION_STORE);
+    if (kept) {
+      const a = JSON.parse(kept) as Partial<Attribution>;
+      return { ...a, utm: a.utm ?? {} };
+    }
+  } catch {
+    // Storage blocked (private mode): use what the address bar has.
+  }
+  return fresh;
+}
+
+/** Event properties for the arrival: UTM tags, ref, and whether the visit was
+ *  joined to a contextnest.ai session. */
+export function attributionProps(a: Attribution): Props {
+  return { ...a.utm, ...(a.ref ? { ref: a.ref } : {}), from_site: !!a.siteDistinctId };
+}
+
 export function initAnalytics(key: string | null | undefined, host?: string) {
   if (!key) {
     // No analytics on this server: nothing will ever flush the buffer.
@@ -81,9 +159,15 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
   }
   if (ready) return;
   origin = typeof window !== "undefined" ? window.location.origin : "";
+  const arrival = landingAttribution();
   ready = import("posthog-js")
     .then(({ default: posthog }) => {
       posthog.init(key, {
+        // A visitor who came from contextnest.ai (and accepted analytics there)
+        // keeps that anonymous id, so the later identify() joins the site visit
+        // to the account in one PostHog person. Ignored when this browser
+        // already has an id of its own.
+        ...(arrival.siteDistinctId ? { bootstrap: { distinctID: arrival.siteDistinctId } } : {}),
         api_host: host || "https://us.i.posthog.com",
         // Self-hosted installs have no accounts on the PostHog side — only
         // identify someone when the app deliberately calls identify().
@@ -105,7 +189,12 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         mask_all_element_attributes: true,
         before_send: (event) => scrubEvent(event, origin),
       });
+      // The PostHog project is shared with the marketing sites: tag every event
+      // from the nest app, and mark internal test traffic for filtering.
+      posthog.register?.({ site: "contextnest_app", ...(arrival.test ? { is_test: true } : {}) });
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
+      // Once per tab: where this visitor came from, as the first funnel step.
+      if (!isEmpty(arrival) && !landingSent()) posthog.capture("app_landing", attributionProps(arrival));
       return posthog as unknown as Loaded;
     })
     .catch((e) => {
@@ -149,6 +238,12 @@ export function identifyUser(email: string | null | undefined) {
 
 /** Test seam: forget the loaded client, the identity and buffered events. */
 export function resetAnalyticsForTests() {
+  try {
+    sessionStorage.removeItem(ATTRIBUTION_STORE);
+    sessionStorage.removeItem(LANDING_SENT);
+  } catch {
+    // No storage in this test environment.
+  }
   ready = null;
   identified = null;
   pending.length = 0;
