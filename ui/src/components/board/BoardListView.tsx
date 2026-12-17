@@ -405,13 +405,14 @@ export function BoardListView({
         const shown = visibleTags(n.tags).filter((t) => !ns || namespaceKey(t.includes(":") ? t : "") !== ns);
         return shown.length ? (
           <span className="flex min-w-0 items-center gap-1 overflow-hidden" title={shown.join(" ")}>
+            {/* po-1574: a long tag ends in "…" (full name on hover) and +N stays visible, instead of a hard clip. */}
             {shown.slice(0, 2).map((t) => (
-              <span key={t} className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
+              <span key={t} title={t.replace(/^#/, "")} className="min-w-0 truncate rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
                 {t.replace(/^#/, "")}
               </span>
             ))}
             {shown.length > 2 && (
-              <span className="text-[10px] text-muted-foreground">+{shown.length - 2}</span>
+              <span className="shrink-0 text-[10px] text-muted-foreground">+{shown.length - 2}</span>
             )}
           </span>
         ) : (

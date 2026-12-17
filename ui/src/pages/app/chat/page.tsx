@@ -12,6 +12,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlignLeft, AtSign, Bot, ListTodo, MessageSquare, PanelLeft, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import { useAuth } from "../../../auth/AuthContext";
@@ -59,6 +60,8 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       data-testid={testId}
+      // po-1589: the full name (and nest) on hover; the nest shrinks before the name.
+      title={sub ? `${label} · ${sub}` : label}
       className={cn(
         "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         active && "bg-primary/10 font-medium text-primary hover:bg-primary/10",
@@ -66,8 +69,8 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       )}
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground">{icon}</span>
-      <span className="truncate">{label}</span>
-      {sub && <span className="truncate text-xs font-normal text-muted-foreground">{sub}</span>}
+      <span className="min-w-0 truncate">{label}</span>
+      {sub && <span className="min-w-0 shrink-[3] truncate text-xs font-normal text-muted-foreground">{sub}</span>}
       {/* What is open is being read: its count would only lag behind. */}
       <UnreadBadge count={active ? 0 : (count ?? 0)} className="ml-auto" />
     </button>
@@ -209,14 +212,20 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
     <nav className="flex h-full min-h-0 flex-col" aria-label="Chat" data-testid="one-chat-list">
       <div className="space-y-2 px-3 pt-3">
         {nests.length > 1 && (
-          <select value={scoped} onChange={(e) => setScope(e.target.value)} aria-label="Nests shown" data-testid="one-chat-scope" className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm">
-            <option value="all">All nests</option>
-            {nests.map((n) => (
-              <option key={n.nest_id} value={n.nest_id}>
-                {n.nest_name}
-              </option>
-            ))}
-          </select>
+          // po-1591: the app's dropdown, as wide as its box, not the browser's (as wide as the longest name).
+          <Select value={scoped} onValueChange={setScope}>
+            <SelectTrigger aria-label="Nests shown" data-testid="one-chat-scope" className="h-8 px-2">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
+              <SelectItem value="all">All nests</SelectItem>
+              {nests.map((n) => (
+                <SelectItem key={n.nest_id} value={n.nest_id}>
+                  {n.nest_name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         )}
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a channel or person" aria-label="Find a channel or person" data-testid="one-chat-find" className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm placeholder:text-muted-foreground" />
       </div>

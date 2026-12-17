@@ -709,11 +709,30 @@ function PickNest({
   nests: NestOption[];
   onPick: (n: NestOption) => void;
 }) {
+  // po-1590: filter the list as you type; Enter picks the first match.
+  const [q, setQ] = useState("");
+  const shown = nests.filter((n) => n.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <div className="flex-1 overflow-y-auto px-4 py-4 text-sm">
       <p className="mb-3 text-muted-foreground">
         {name} answers about one nest at a time. Which one?
       </p>
+      {nests.length > 1 && (
+        <input
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && shown[0]) onPick(shown[0]);
+          }}
+          placeholder="Find a nest"
+          aria-label="Find a nest"
+          autoFocus
+          data-testid="hootie-nest-search"
+          className="mb-2 h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm placeholder:text-muted-foreground"
+        />
+      )}
+      {nests.length > 0 && shown.length === 0 && <p className="px-2 py-1.5 text-muted-foreground">No nest matches.</p>}
       {nests.length === 0 ? (
         // PO-1853 EX-8: Hootie's first open with no nest says what to do first.
         <EmptyState
@@ -725,7 +744,7 @@ function PickNest({
         />
       ) : (
         <ul className="space-y-1" data-testid="hootie-nest-list">
-          {nests.map((n) => (
+          {shown.map((n) => (
             <li key={n.id}>
               <button
                 type="button"

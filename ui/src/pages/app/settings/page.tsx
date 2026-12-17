@@ -550,7 +550,7 @@ function GithubAppGuide({ baseUrl }: { baseUrl: string | null | undefined }) {
   );
 }
 
-function TextField({
+export function TextField({
   id,
   value,
   placeholder,
@@ -588,12 +588,15 @@ function TextField({
         {...noAutofill(type)}
       />
       {isPassword && (
+        // po-1525: a saved secret never comes back to the browser, so an empty
+        // box has nothing to reveal: disable the eye and say why.
         <button
           type="button"
           tabIndex={-1}
+          disabled={!value}
           onClick={() => setReveal((r) => !r)}
-          className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted-foreground hover:text-foreground"
-          title={reveal ? "Hide" : "Show"}
+          className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-muted-foreground"
+          title={!value ? "Saved values stay hidden. Type a new value to show it." : reveal ? "Hide" : "Show"}
           aria-label={reveal ? "Hide value" : "Show value"}
         >
           {reveal ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

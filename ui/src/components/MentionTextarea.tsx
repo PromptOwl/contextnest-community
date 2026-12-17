@@ -23,7 +23,7 @@ import {
   type MentionMember,
 } from "./MarkdownEditor/picker-match";
 import { applyMentionPick, mentionHandle, mentionSegments, type MentionRef } from "../lib/comment-mentions";
-import { applyFormat, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
+import { applyFormat, compactLists, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Bold, Bot, Heading, List, ListOrdered } from "lucide-react";
@@ -434,7 +434,7 @@ export function CommentBody({
   className?: string;
 }) {
   const segments = useMemo(
-    () => mentionSegments(body, members, mentions),
+    () => mentionSegments(compactLists(body), members, mentions),
     [body, members, mentions],
   );
   // Mentions become `#mention-<i>` links (i = the segment), and, for a channel

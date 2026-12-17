@@ -107,7 +107,7 @@ export const LIST_COLUMNS: ListColumn[] = [
   {
     id: "tags",
     label: "Tags",
-    width: "140px",
+    width: "180px",
     sortable: true,
     hideBelow: "lg",
     value: (n) =>
