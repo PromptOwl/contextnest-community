@@ -169,10 +169,16 @@ export function attributeRequest(
 ): ClientMetadata | undefined {
   // A reserved agent handle (hootie, nest, …) is nobody's to claim on any
   // write (team chat C7, src/agents/reserved.ts).
-  const client = dropReservedAgent(mergeClient(
+  const merged = dropReservedAgent(mergeClient(
     derivedClient(c, connection),
     parseClientMetadata(supplied),
   ));
+  // `via_view` is the server's record of a write a live view's bridge sent
+  // (viewWriteGuard sets it after re-checking the header): never the caller's
+  // to claim or to drop, and outside the attribution opt-out.
+  const via = c.get("viaView") as string | undefined;
+  const { via_view: _claimed, ...rest } = merged ?? {};
+  const client = orAbsent(via ? { ...rest, via_view: via } : rest);
   if (client) c.set("clientMetadata", client);
   return client;
 }

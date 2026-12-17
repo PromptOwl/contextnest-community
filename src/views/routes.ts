@@ -38,6 +38,7 @@ import { assertSafeNodeId } from "../shared/node-id.js";
 import { readArtifact, resolveHostedNodeId } from "../annotations/service.js";
 import {
   CAPS,
+  decideDataTrust,
   findHtmlBlock,
   frameCarriesViewer,
   frameNestData,
@@ -45,16 +46,19 @@ import {
   resolveBlocks,
   serializeNestData,
   viewerTag,
+  type NestData,
   type Principal,
   type ResolvedBlock,
 } from "./core.js";
+import { permissionLevel } from "../shared/access.js";
 import {
   declaredWriteTo,
   decideWriteTrust,
   FRAME_TOKEN_RE,
   frameTokenTag,
   mintFrameToken,
-  rowsUrl,
+  openIds,
+  viaHeader,
   viewWritesKillSwitch,
   withWriteBridge,
   writeConfigJson,
@@ -69,6 +73,8 @@ import {
   createViewDeps,
   frameViewer,
   isSealedVersion,
+  isServerAdminOnly,
+  isViewMember,
   listVersionAuthors,
   liveViewVersion,
   readViewVersion,
@@ -147,6 +153,8 @@ interface Served {
   viewApproved: boolean;
   /** The ?v the caller asked for, echoed onto frame URLs. */
   pinned: number | undefined;
+  /** The request came with a read-only key: it gets no write bridge. */
+  readOnlyKey: boolean;
 }
 
 type Gate = { next: true } | { status: 404; error: string } | { served: Served };
@@ -179,6 +187,9 @@ async function loadServedView(c: any, tail: string): Promise<Gate> {
   }
 
   const userId = c.get("userId");
+  // A server admin who was never added to this nest gets no view of it: the
+  // view path is for the nest's own people (and its visibility readers).
+  if (await isServerAdminOnly(nestId, userId)) return { status: 404, error: "Not found" };
   const viewer = await viewerPrincipal(nestId, userId);
   const deps = createViewDeps();
   if (
@@ -232,55 +243,78 @@ async function loadServedView(c: any, tail: string): Promise<Gate> {
   // A view written for agents only is not served to people.
   const audience = layout.meta?.audience;
   if (audience && !audience.includes("human")) return { status: 404, error: "Not found" };
-  return { served: { nestId, viewId, viewer, layout, served, viewApproved, pinned } };
+  return { served: { nestId, viewId, viewer, layout, served, viewApproved, pinned, readOnlyKey: c.get("keyCapability") === "read" } };
 }
 
 /**
  * View write-back: for each html block of the served layout that declares
- * `write_to`, the targets the viewer's page may write through (write.ts).
- * Empty — so the page carries no script — unless the served layout is an
- * approved version, no kill switch is on, the viewer is a member (not a
- * visibility-only reader), and the block passes decideWriteTrust. Whether
- * the viewer may write a given table is the rows endpoint's call, per request.
+ * `write_to` or reads task rows, its frame's token, its write targets and the
+ * rows it may open (write.ts). Empty — so the page carries no script —
+ * unless the served layout is an approved version, no kill switch is on, the
+ * viewer is a member (not a visibility-only reader, a grantee or a key), and
+ * the block passes decideWriteTrust. Targets are resolved under the same
+ * principals as the frame's data (viewer and authors), so the ids a frame may
+ * name are exactly the rows it was given. Whether the viewer may write is the
+ * server's call, per request.
  */
 async function writeFramesFor(
   s: Served,
   blocks: ResolvedBlock[],
 ): Promise<{ frames: WriteFrames; artifactVersions: Record<string, number> }> {
   const none = { frames: {}, artifactVersions: {} };
-  if (!s.layout.meta || !s.viewApproved || s.served == null || s.viewer.approvedOnly) return none;
+  if (!s.layout.meta || !s.viewApproved || s.served == null || s.viewer.approvedOnly || s.readOnlyKey) return none;
   const killSwitch = viewDataKillSwitch() || viewWritesKillSwitch();
   if (killSwitch) return none;
-  const declared = declaredWriteTo(s.layout.meta);
-  if (declared.size === 0) return none;
+  const meta = s.layout.meta;
+  const served = s.served;
+  const declared = declaredWriteTo(meta);
+  const readsTasks = (b: { dataFrom: string[] }) =>
+    b.dataFrom.some((id) => blocks.some((r) => r.id === id && r.ok && r.kind === "data" && !!r.task));
+  const wanted = blocks.filter((b) => b.ok && b.kind === "html" && (declared.has(b.id) || readsTasks(b)));
+  if (wanted.length === 0 || !(await isViewMember(s.nestId, s.viewer.userId))) return none;
   const frames: WriteFrames = {};
   const artifactVersions: Record<string, number> = {};
+  const deps = { ...createViewDeps(), summarize: undefined };
   let viewAuthors: string[] | null | undefined;
-  for (const b of blocks) {
+  for (const b of wanted) {
     if (!b.ok || b.kind !== "html") continue;
-    const writeTo = declared.get(b.id);
-    if (!writeTo) continue;
-    const targets = writeTargets(writeTo, blocks);
-    if (Object.keys(targets).length === 0) continue;
+    const writeTo = declared.get(b.id) ?? [];
     // The frame serves the artifact's approved version (readArtifact), so
     // that version's chain is the code that would ask for the write.
     const artVersion = await getApprovedVersion(s.nestId, b.artifactId);
-    if (viewAuthors === undefined) viewAuthors = await listVersionAuthors(s.nestId, s.viewId, s.served);
+    if (viewAuthors === undefined) viewAuthors = await listVersionAuthors(s.nestId, s.viewId, served);
     const artAuthors = artVersion != null ? await listVersionAuthors(s.nestId, b.artifactId, artVersion) : null;
     const authorsIncomplete = viewAuthors === null || artAuthors === null;
+    const authors = authorsIncomplete ? [] : await authorInfos(s.nestId, [...viewAuthors!, ...artAuthors!]);
     const trust = decideWriteTrust({
       killSwitch,
       viewApproved: s.viewApproved,
       artifactApproved: artVersion != null,
-      authors: authorsIncomplete ? [] : await authorInfos(s.nestId, [...viewAuthors!, ...artAuthors!]),
+      authors,
       authorsIncomplete,
     });
     if (!trust.ok || artVersion == null) continue;
+    const data = decideDataTrust({
+      stewardship: false,
+      viewApproved: true,
+      artifactApproved: true,
+      viewer: s.viewer,
+      authors,
+      killSwitch: false,
+    });
+    if (!data.ok) continue;
+    const scoped = await resolveBlocks(meta, s.nestId, data.principals, deps, [...new Set([...writeTo, ...b.dataFrom])]);
+    const targets = writeTargets(writeTo, scoped, {
+      nestId: s.nestId,
+      via: (dataBlock) =>
+        viaHeader({ id: s.viewId, version: served }, { id: b.artifactId, version: artVersion }, b.id, dataBlock),
+    });
+    const open = openIds(b.dataFrom, scoped);
+    if (Object.keys(targets).length === 0 && open.length === 0) continue;
     frames[b.id] = {
       token: mintFrameToken(),
-      targets: Object.fromEntries(
-        Object.entries(targets).map(([dataBlock, tableId]) => [dataBlock, rowsUrl(s.nestId, tableId)]),
-      ),
+      targets,
+      ...(open.length ? { open: { base: `/nest/${encodeURIComponent(s.nestId)}?doc=`, ids: open } } : {}),
     };
     artifactVersions[b.id] = artVersion;
   }
@@ -448,6 +482,20 @@ viewRoutes.get("/:nodeId{.+}/view/blocks/:blockId/hosted", async (c, next) => {
     !viewWritesKillSwitch()
       ? frameTokenTag(wt)
       : "";
+  // A task block this frame writes to tells the app whether this viewer may
+  // edit: a frame with a token, a member with write access. The server still
+  // decides every request.
+  const writeTo = declaredWriteTo(s.layout.meta).get(decoded(c.req.param("blockId")!)) ?? [];
+  if (writeTo.length) {
+    const canWrite =
+      token !== "" &&
+      permissionLevel(c.get("nestPermission")) >= permissionLevel("write") &&
+      (await isViewMember(s.nestId, s.viewer.userId));
+    for (const id of writeTo) {
+      const entry = (data as NestData)[id];
+      if (entry && entry.ok && entry.source === "tasks") entry.viewer = { can_write: canWrite };
+    }
+  }
   // PO-1770: a view tagged `view:viewer` (in the served version) hands its
   // frames the person viewing, under the same gate as the data. This route
   // is private, no-store, so one person's frame is never served to another.

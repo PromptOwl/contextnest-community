@@ -3222,6 +3222,15 @@ export function runMigrations(db: Database.Database): void {
     })();
     recordMigration("123_surface_approval_dms");
   }
+
+  // 124: Tracker 0 (PO-1894). A comment a live view's bridge sent records the
+  //   view, artifact and blocks it came through (X-CN-Via-View), as a version
+  //   does in client.via_view. Checked before it is added: re-running is harmless.
+  if (!hasMigration("124_comment_via_view")) {
+    const cols = db.prepare("PRAGMA table_info(comments)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "via_view")) db.exec("ALTER TABLE comments ADD COLUMN via_view TEXT");
+    recordMigration("124_comment_via_view");
+  }
 }
 
 /**

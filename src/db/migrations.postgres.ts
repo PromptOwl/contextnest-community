@@ -159,6 +159,7 @@ export const HISTORICAL_MIGRATIONS = [
   "114_distill_job_schedule",
   "121_account_notices",
   "123_surface_approval_dms",
+  "124_comment_via_view",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1881,6 +1882,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.
   await db.exec(approvalDmsPostgres(NOW));
+
+  // Migration 124 parity: the view a comment was sent through (PO-1894).
+  await db.exec("ALTER TABLE comments ADD COLUMN IF NOT EXISTS via_view TEXT;");
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

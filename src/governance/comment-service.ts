@@ -30,6 +30,8 @@ export async function createComment(params: {
   version?: number;
   anchor?: { start?: number; end?: number; text?: string };
   parentId?: string;
+  /** X-CN-Via-View of a comment a live view's bridge sent. */
+  viaView?: string;
 }): Promise<Comment> {
   const db = getDb();
 
@@ -56,8 +58,8 @@ export async function createComment(params: {
   await db.run(
     `INSERT INTO comments
        (id, nest_id, node_id, version, anchor_start, anchor_end, anchor_text,
-        parent_id, author, body)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        parent_id, author, body, via_view)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       params.nestId,
@@ -69,6 +71,7 @@ export async function createComment(params: {
       params.parentId ?? null,
       params.author,
       body,
+      params.viaView ?? null,
     ],
   );
 
@@ -371,5 +374,6 @@ function rowToComment(row: any): Comment {
     createdAt: row.created_at,
     resolvedBy: row.resolved_by ?? undefined,
     resolvedAt: row.resolved_at ?? undefined,
+    ...(row.via_view ? { viaView: row.via_view } : {}),
   };
 }

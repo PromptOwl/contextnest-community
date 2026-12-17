@@ -1112,6 +1112,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/comments", async (c) => {
       version: body.version,
       anchor: body.anchor,
       parentId: body.parentId,
+      viaView: c.get("viaView"),
     });
   } catch (err) {
     // Empty body / dangling parent are user errors, not 500s.

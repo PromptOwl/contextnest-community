@@ -72,6 +72,7 @@ import { resolveNodeGrant } from "./governance/grants-service.js";
 import { nodeRoutes } from "./nodes/routes.js";
 import { annotationRoutes } from "./annotations/routes.js";
 import { viewRoutes } from "./views/routes.js";
+import { viewWriteGuard } from "./views/guard.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
@@ -410,6 +411,10 @@ function isPublicReadEligiblePath(method: string, path: string): boolean {
   // node-level resolve (/nests/:id/nodes/:nid/stewards) stays public so the
   // editor UI can still resolve a caller's per-node role.
   if (/^\/nests\/[^/]+\/stewards/.test(path)) return false;
+  // A live view's page and frames are for signed-in people only (Tracker 0
+  // EX-70): their frames read nest data as the viewer and may carry a write
+  // bridge, so an anonymous caller is asked to sign in, on any nest.
+  if (/\/view\/(hosted|blocks\/[^/]+\/hosted)$/.test(path)) return false;
   return !/\/(collaborators|visibility|settings|mcp)/.test(path);
 }
 
@@ -4111,6 +4116,10 @@ export function createApp(): Hono<AuthEnv> {
     assertSafeNodeId(c.req.param("nodeId")!);
     return next();
   });
+
+  // A write a live view's bridge sent (X-CN-Via-View): re-checked here, after
+  // the access gate, so the header only ever narrows what the caller may do.
+  nestsApp.use("*", viewWriteGuard);
 
   // A browser opening a node's API URL (a pasted or agent-written link) gets
   // the app's document page, not raw JSON. Such links often drop the `nodes/`
