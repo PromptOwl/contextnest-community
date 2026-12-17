@@ -6,6 +6,7 @@
  * same tokens (navRail), so what the admin sees here is what everyone gets
  * after Save, and the preview can't drift from the rail.
  */
+import { useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check, LayoutGrid } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,8 +42,12 @@ export function NavColorField({
 }) {
   const inlineError = navColorError(value);
   const shown = inlineError ?? error;
-  // An invalid draft previews the color last typed validly — i.e. the default.
-  const valid = inlineError ? null : normalizeHex(value.trim());
+  // po-1587: an invalid draft keeps previewing the last valid color (the saved
+  // one on first load), not the default.
+  const typed = inlineError ? null : normalizeHex(value.trim());
+  const lastValid = useRef(typed);
+  if (!inlineError) lastValid.current = typed;
+  const valid = inlineError ? lastValid.current : typed;
   const rail = navRail(valid);
   const { isAdmin, authMode, adminStatus } = useAuth();
   const displayName = adminStatus?.me?.name?.trim() || adminStatus?.me?.email || "You";
