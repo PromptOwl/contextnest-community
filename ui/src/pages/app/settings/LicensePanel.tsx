@@ -173,7 +173,7 @@ export function LicensePanel() {
               {lic.plan ? PLAN_LABELS[lic.plan] ?? lic.plan : tierLabel(lic.tier, lic.trial)}
             </Row>
             {lic.org && <Row label="Licensed to">{lic.org}</Row>}
-            {lic.owner_email && <Row label="License admin">{lic.owner_email}</Row>}
+            {lic.owner_email && <Row label="License owner">{lic.owner_email}</Row>}
             {/* Each person counts once, at their highest role on any nest. */}
             <Row
               label={

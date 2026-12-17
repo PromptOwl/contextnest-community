@@ -4475,11 +4475,22 @@ export function createApp(): Hono<AuthEnv> {
       });
     }
     if (err instanceof PlanLimitError) {
-      // Only a server admin can change the plan; everyone else is told who to ask.
+      // Only the license owner can change the plan; everyone else is told who to ask.
       const userId = (c as any).get?.("userId") as string | undefined;
-      const forAdmin = !!userId && (await isServerAdminUserId(userId).catch(() => false));
+      const audience = !userId
+        ? "member"
+        : (await isLicenseOwnerUser(userId).catch(() => false))
+          ? "owner"
+          : (await isServerAdminUserId(userId).catch(() => false))
+            ? "admin"
+            : "member";
       return c.json(
-        { error: planLimitMessage(err.limit, err.max, forAdmin), code: "plan_limit", limit: err.limit, max: err.max },
+        {
+          error: planLimitMessage(err.limit, err.max, audience, getLicenseOwnerEmail()),
+          code: "plan_limit",
+          limit: err.limit,
+          max: err.max,
+        },
         402,
       );
     }

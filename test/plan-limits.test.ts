@@ -26,7 +26,7 @@ const share = (email: string, permission: string) =>
 
 beforeAll(async () => {
   env = setupTestEnv();
-  app = await createTestApp("key", { ownerEmail: "owner@co.com", entitlement });
+  app = await createTestApp("key", { ownerEmail: "owner@co.com", entitlement, credits: null });
   owner = await registerUser(app, "owner@co.com");
   alice = await registerUser(app, "alice@co.com");
   await resetAuthRateLimit();

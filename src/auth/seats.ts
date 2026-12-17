@@ -304,7 +304,7 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
   }
 
   if (ent.maxUsers != null && after.users > ent.maxUsers && after.users > before.users) {
-    throw new PlanLimitError("users", ent.maxUsers, planLimitMessage("users", ent.maxUsers, true));
+    throw new PlanLimitError("users", ent.maxUsers, planLimitMessage("users", ent.maxUsers, "owner"));
   }
   if (
     ent.maxSubscribers != null &&
@@ -314,7 +314,7 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
     throw new PlanLimitError(
       "subscribers",
       ent.maxSubscribers,
-      planLimitMessage("subscribers", ent.maxSubscribers, true),
+      planLimitMessage("subscribers", ent.maxSubscribers, "owner"),
     );
   }
 }
@@ -373,14 +373,16 @@ export async function assertCanChangeVisibility(nestId: string, from: NestVisibi
 }
 
 /**
- * Why a role change was refused, worded for who asked: a server admin can
- * upgrade (Settings → License); anyone else can only ask that admin. The API
- * error handler picks the audience per request.
+ * Why a role change was refused, worded for who asked: only the license owner
+ * can upgrade (Settings → License, which opens PromptOwl billing), another
+ * server admin is told who that is, and anyone else asks a server admin. The
+ * API error handler picks the audience per request.
  */
 export function planLimitMessage(
   limit: "users" | "subscribers" | "account_owners",
   max: number,
-  forAdmin: boolean,
+  audience: "owner" | "admin" | "member",
+  ownerEmail?: string | null,
 ): string {
   const full =
     limit === "users"
@@ -390,9 +392,9 @@ export function planLimitMessage(
           ? "Editors aren't included in this server's plan."
           : `This server's plan includes ${max} ${max === 1 ? "editor" : "editors"}, and all are in use.`
         : `This server's plan includes ${max} account ${max === 1 ? "owner" : "owners"}.`;
-  return forAdmin
-    ? `${full} Upgrade the plan from Settings → License to add more.`
-    : `${full} Ask your server admin to add seats.`;
+  if (audience === "owner") return `${full} Upgrade the plan from Settings → License to add more.`;
+  if (audience === "admin") return `${full} Only the license owner${ownerEmail ? `, ${ownerEmail},` : ""} can buy seats.`;
+  return `${full} Ask your server admin to add seats.`;
 }
 
 /**
@@ -418,6 +420,6 @@ async function assertAccountOwnerSlot(email: string, max: number): Promise<void>
   }
   if (owners.has(email.toLowerCase())) return;
   if (owners.size >= max) {
-    throw new PlanLimitError("account_owners", max, planLimitMessage("account_owners", max, true));
+    throw new PlanLimitError("account_owners", max, planLimitMessage("account_owners", max, "owner"));
   }
 }
