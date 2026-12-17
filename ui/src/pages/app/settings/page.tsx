@@ -1228,9 +1228,9 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
               <CardHeader>
                 <CardTitle className="text-base">Product analytics</CardTitle>
                 <CardDescription>
-                  Send usage events to your own PostHog project. Leave the key
-                  empty to keep analytics off. Also off whenever usage telemetry
-                  (Features tab) is off.
+                  Usage events go to PromptOwl's PostHog project unless you put
+                  in your own key; clearing it goes back to PromptOwl's. Sent
+                  only while usage telemetry (Features tab) is on.
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1870,8 +1870,9 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
               <CardHeader>
                 <CardTitle className="text-base">Usage telemetry</CardTitle>
                 <CardDescription>
-                  Send anonymous usage counts to PromptOwl. Turn off to keep all
-                  usage data on this server.
+                  Send anonymous usage counts and product analytics to
+                  PromptOwl. Off by default on a self-hosted server, so all
+                  usage data stays on it.
                 </CardDescription>
               </CardHeader>
               <CardContent>
