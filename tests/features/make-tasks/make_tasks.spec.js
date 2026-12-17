@@ -1,5 +1,5 @@
 /**
- * Make Tasks and Documents from a Selection — CN-PLAN-001 … CN-PLAN-016 (PO-1854)
+ * Make Tasks and Documents from a Selection — CN-PLAN-001 … CN-PLAN-019 (PO-1854)
  *
  * Page under test: the document page's editor selection menu
  * (ui/src/components/MarkdownEditor/MarkdownEditor.tsx, the TipTap
@@ -453,5 +453,95 @@ test.describe('Make tasks and documents from a selection', { tag: ['@regression'
     await expect(page.toast(reason)).toBeVisible(WRITE);
     await expect(page.toast('No tasks were made')).toHaveCount(0);
     expect(await api.tasks(nest.id)).toHaveLength(0);
+  });
+
+  test('CN-PLAN-017 PO-1854 walk W-B1: right after Make 1 task and after Make document (and after Undo then Make again), the new link is a normal link with its + within seconds, no reload, and its embed opens', { tag: ['@po-1854'] }, async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const { page, api, nest, plan } = await fernhill(primary_user, commonFunction, 'plan-fresh-link');
+    const SOON = { timeout: 5_000 };
+    /** The link to `id` is live in the page as it stands: not broken, its + shown, its embed opens. */
+    const live = async (id, title) => {
+      await expect(page.link(id)).toBeVisible(SOON);
+      await expect(page.link(id)).not.toHaveClass(/wiki-link-broken/, SOON);
+      await expect(page.toggle(id)).toBeVisible(SOON);
+      await page.openEmbed(id);
+      await expect(page.embedHeader(id)).toContainText(title, WRITE);
+      await page.toggle(id).click();
+      await expect(page.embed(id)).toHaveCount(0);
+    };
+    const docIdIn = (body) => body.split('\n').find((l) => /^\[\[[^\]]+\]\]\s*$/.test(l))?.match(/^\[\[([^\]|]+)/)?.[1];
+    await page.gotoDocument(nest.id, plan.id);
+    await page.startEditing();
+
+    // Make 1 task.
+    await page.selectLines(PLAN_TASKS[3]);
+    await page.makeTasksButton(1).click();
+    await expect(page.toast('Made 1 task')).toBeVisible(WRITE);
+    const [taskId] = linkedIds(await api.bodyOf(nest.id, plan.id));
+    expect(taskId).toBeTruthy();
+    await live(taskId, PLAN_TASKS[3]);
+
+    // Make document.
+    await page.selectSection('Launch day runbook', RUNBOOK_PARAGRAPH);
+    await page.makeDocumentButton.click();
+    const made = page.toast('Made 1 document');
+    await expect(made).toBeVisible(WRITE);
+    await expect.poll(async () => docIdIn(await api.bodyOf(nest.id, plan.id)), WRITE).toBeTruthy();
+    const docId = docIdIn(await api.bodyOf(nest.id, plan.id));
+    await live(docId, 'Launch day runbook');
+
+    // Undo, then Make document again.
+    await made.getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => api.bodyOf(nest.id, plan.id), WRITE).toContain('## Launch day runbook');
+    await page.selectSection('Launch day runbook', RUNBOOK_PARAGRAPH);
+    await page.makeDocumentButton.click();
+    await expect.poll(async () => docIdIn(await api.bodyOf(nest.id, plan.id)), WRITE).toBeTruthy();
+    await live(docIdIn(await api.bodyOf(nest.id, plan.id)), 'Launch day runbook');
+  });
+
+  test('CN-PLAN-018 PO-1854 walk W-P1: after Dana\'s Make 2 tasks on a review-on nest, she is told the plan change is her draft and waits for review', { tag: ['@po-1854'] }, async ({
+    primary_user,
+    secondary_user,
+    commonFunction,
+  }) => {
+    const owner = await fernhill(primary_user, commonFunction, 'plan-review-toast');
+    const dana = await addPerson(owner, secondary_user, 'write');
+    await owner.api.governNest(owner.nest.id);
+    await dana.page.gotoDocument(owner.nest.id, owner.plan.id);
+    await dana.page.startEditing();
+
+    await dana.page.selectLines(VENUE, JUNIPER);
+    await dana.page.makeTasksButton(2).click();
+
+    await expect(dana.page.toast(/Made 2 tasks/)).toBeVisible(WRITE);
+    await expect(dana.page.toasts.filter({ hasText: /draft/i }).filter({ hasText: /review/i })).toBeVisible(WRITE);
+  });
+
+  test('CN-PLAN-019 PO-1854 walk W-P7: after a keyboard selection (Shift+End), Tab reaches the menu\'s buttons and Enter on "Make 1 task" makes it', { tag: ['@po-1854'] }, async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const { page, api, nest, plan } = await fernhill(primary_user, commonFunction, 'plan-keyboard');
+    await page.gotoDocument(nest.id, plan.id);
+    await page.startEditing();
+    await page.lineText(PLAN_TASKS[3]).click();
+    await page.page.keyboard.press('Home');
+    await page.page.keyboard.press('Shift+End');
+    await expect(page.makeTasksButton(1)).toBeVisible(WRITE);
+
+    const focused = () =>
+      page.page.evaluate(() => {
+        const el = document.activeElement;
+        return el?.tagName === 'BUTTON' ? `BUTTON:${(el.getAttribute('aria-label') || el.textContent || '').trim()}` : el?.tagName ?? '';
+      });
+    await page.page.keyboard.press('Tab');
+    expect(await focused(), 'Tab leaves the text for the menu').toMatch(/^BUTTON:/);
+    for (let i = 0; i < 15 && (await focused()) !== 'BUTTON:Make 1 task'; i++) await page.page.keyboard.press('Tab');
+    expect(await focused()).toBe('BUTTON:Make 1 task');
+    await page.page.keyboard.press('Enter');
+
+    await expect.poll(async () => linkedIds(await api.bodyOf(nest.id, plan.id)).length, WRITE).toBe(1);
   });
 });

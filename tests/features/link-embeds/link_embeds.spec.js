@@ -1,5 +1,5 @@
 /**
- * Open Any [[link]] in Place — CN-EMBED-001 … CN-EMBED-018 (PO-1855)
+ * Open Any [[link]] in Place — CN-EMBED-001 … CN-EMBED-020 (PO-1855)
  *
  * Page under test: the document page (ui/src/components/DocumentEditor.tsx):
  * the + beside every [[link]] in the read view and the editor
@@ -534,5 +534,73 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
     await f.page.gotoDocument(f.nest.id, f.plan.id);
     await f.page.openEmbed(f.juniper.id);
     await expect(f.page.embedBody(f.juniper.id)).toContainText(NEW_LINE, WRITE);
+  });
+
+  test('CN-EMBED-019 PO-1855 walk W-B2: in a loose list (blank lines between items, as the editor saves it), a folder grantee sees "1 item you can\'t open" for a [[id|title]] line and a bare-id line, never the title or the id (tight list: the same)', { tag: ['@po-1855'] }, async ({
+    primary_user,
+    secondary_user,
+    commonFunction,
+  }) => {
+    test.skip(!secondaryRole, 'secondary_user is not configured. See tests/env.template.');
+    const f = await fernhill(primary_user, commonFunction, 'embed-loose');
+    const hidden = await f.api.createTaskIn(f.nest.id, { title: HIDDEN_TITLE, content: HIDDEN_BODY, folder: 'finance' });
+    const bands = await f.api.createTaskIn(f.nest.id, { title: 'Salary bands', content: 'Band C moves up.', folder: 'finance' });
+    const items = [
+      `- [ ] [[${f.venue.id}|${VENUE}]]`,
+      `- [ ] [[${hidden.id}|${HIDDEN_TITLE}]]`,
+      `- [ ] [[${bands.id}]]`,
+      `- [ ] [[${f.juniper.id}|${JUNIPER}]]`,
+    ];
+    const planWith = (sep) => `# ${PLAN}\n\n${items.join(sep)}\n`;
+    // Gail (secondary_user) reads the plans folder only.
+    await f.api.shareFolder(f.nest.id, { email: secondaryRole.email, folder: 'nodes/plans' });
+    await secondary_user.initialize();
+    const gail = secondary_user.planInDocPage;
+    cleanups.push(() => secondary_user.planInDocApi.settleNotificationsFor(f.nest.id));
+    const unseen = async (layout) => {
+      await expect(gail.toggle(f.juniper.id), `${layout}: control, a task she can open`).toBeVisible(WRITE);
+      await expect.soft(gail.cantOpen, `${layout}: "1 item you can't open" per hidden line`).toHaveCount(2);
+      await expect.soft(gail.main.getByText(HIDDEN_TITLE), layout).toHaveCount(0);
+      await expect.soft(gail.main.getByText(hidden.id), layout).toHaveCount(0);
+      await expect.soft(gail.main.getByText(bands.id), layout).toHaveCount(0);
+      await expect.soft(gail.main.locator('.wiki-link-broken'), `${layout}: no broken link`).toHaveCount(0);
+    };
+
+    // Control: a tight list.
+    await f.api.updateDocument(f.nest.id, f.plan.id, { content: planWith('\n') });
+    await gail.gotoDocument(f.nest.id, f.plan.id);
+    await unseen('tight list');
+
+    // A loose list.
+    await f.api.updateDocument(f.nest.id, f.plan.id, { content: planWith('\n\n') });
+    await gail.gotoDocument(f.nest.id, f.plan.id);
+    await unseen('loose list');
+  });
+
+  test('CN-EMBED-020 PO-1855 walk W-P2: in the editor, an open embed whose task is deleted closes, or shows only the deleted notice with no editor', { tag: ['@po-1855'] }, async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const f = await fernhill(primary_user, commonFunction, 'embed-deleted-editor');
+    await f.page.gotoDocument(f.nest.id, f.plan.id);
+    await f.page.startEditing();
+    await f.page.openEmbed(f.press.id);
+    await expect(f.page.embedBody(f.press.id)).toContainText('Three paragraphs.', WRITE);
+
+    await f.api.deleteNode(f.nest.id, f.press.id);
+    expect(await f.api.nodeStatusCode(f.nest.id, f.press.id)).toBe(404);
+    await f.page.refocus();
+
+    await expect(f.page.main.getByText('This item was deleted')).toBeVisible(WRITE);
+    await expect
+      .poll(
+        async () => {
+          if ((await f.page.embed(f.press.id).count()) === 0) return 'closed';
+          return (await f.page.embedEditable(f.press.id).count()) === 0 ? 'notice only' : 'still an editor';
+        },
+        { timeout: 10_000 }
+      )
+      .not.toBe('still an editor');
+    await expect(f.page.main.getByText('Three paragraphs.')).toHaveCount(0);
   });
 });
